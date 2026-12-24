@@ -26,6 +26,8 @@ DESCRIPTIONS = (
     'You can choose whether to set up CV inspection records later. Page inspection is unavailable.',
     'Continue to Today skips this step. If Today creates a workspace first, you can’t add these original records to it later.',
 )
+CAMPAIGN_SHORTLIST_CHECKS = ('row-owner', 'document-crossing', 'content-ancestry',
+                             'row-title', 'ranked-list', 'region', 'selected-goal')
 REASONS = frozenset({'account-paths', 'session-start', 'window-start', 'window-identity', 'dialog-window',
     'dialog-question', 'dialog-label', 'dialog-path', 'dialog-choices', 'dialog-focus', 'dialog-clipped',
     'dialog-changed', 'choice-focus', 'choice-input', 'pre-activation', 'supervisor', 'today-window',
@@ -37,7 +39,8 @@ REASONS = frozenset({'account-paths', 'session-start', 'window-start', 'window-i
     'campaign-picker-ready', 'campaign-picker-identity', 'campaign-picker-activation',
     'campaign-draft', 'campaign-file', 'campaign-comparison', 'campaign-setup', 'campaign-history'}
     | {f'campaign-{view}-{detail}' for view in ('shortlist', 'picker')
-       for detail in ('choice', 'description', 'relation', 'caption-projection', 'enclosing-view')})
+       for detail in ('choice', 'description', 'relation', 'caption-projection', 'enclosing-view')}
+    | {f'campaign-shortlist-{detail}' for detail in CAMPAIGN_SHORTLIST_CHECKS})
 STATES = ('FOCUSED', 'FOCUSABLE', 'VISIBLE', 'SHOWING', 'ENABLED', 'SENSITIVE', 'EDITABLE')
 BUTTON_ROLES = ('push button', 'button')
 LABEL_ROLES = ('label', 'static', 'heading')

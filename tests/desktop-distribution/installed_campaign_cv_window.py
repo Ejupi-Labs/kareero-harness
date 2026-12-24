@@ -5,7 +5,8 @@ import re
 import time
 
 from installed_workspace_window import (WindowFailure, require, command, in_view, campaign_window_rows,
-                                        campaign_ancestry, campaign_document_path, BUTTON_ROLES)
+                                        campaign_ancestry, campaign_document_path, BUTTON_ROLES,
+                                        CAMPAIGN_SHORTLIST_CHECKS)
 from installed_campaign_cv_records import GOAL, ROLE, FACTS, SOURCE_URL
 
 VALUES = {'text', 'static', 'label', 'paragraph', 'section-text', 'heading', 'description term', 'term', 'definition'}
@@ -21,6 +22,12 @@ ID = r'[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}'
 MATCHES = 'Text matches · 3 paragraphs. Page layout and CV approval require separate checks.'
 CAPTION_ROLES = {'paragraph', 'section-text', 'static', 'text'}
 CAPTION_REFUSALS = ('choice', 'description', 'relation', 'caption-projection', 'enclosing-view')
+SHORTLIST_NAME = 'Campaign shortlist'
+RANKED_LIST_NAME = 'Eligible vacancies in ranked order'
+REGION_ROLES = {'landmark', 'region', 'section', 'panel'}
+WORKSPACE_ROLES = {'section', 'panel', 'filler', 'group', 'grouping'}
+LAYOUT_ROLES = WORKSPACE_ROLES | {'header', 'landmark'}
+DOCUMENT_ROLES = {'document web', 'document frame'}
 CaptionProof = namedtuple('CaptionProof', 'caption related leaf')
 
 
@@ -440,17 +447,125 @@ def caption_values(row):
     return {word for value in (row['name'], row['text']) if (word := caption_words(value))}
 
 
+def immediate_children(tree, owner):
+    return [row for row in tree if row['parent'] == owner['id']]
+
+
+def branch_under(index, root, row):
+    lineage = [row['id'], *ancestors(index, row)]
+    if root['id'] not in lineage[1:]:
+        return None
+    return index[lineage[lineage.index(root['id']) - 1]]
+
+
+def visible_readonly(row):
+    return 'VISIBLE' in row['states'] and not row['states'] & {'EDITABLE', 'DEFUNCT'}
+
+
+def structural_layout(row, *, name=''):
+    return (row['role'] == row['native_role'] and row['role'] in LAYOUT_ROLES and row['name'] in ('', name)
+            and not row['states'] & {'FOCUSED', 'FOCUSABLE', 'ACTIVE', 'EDITABLE'})
+
+
+def heading_projection(tree, heading, expected, reason):
+    chain = [heading]
+    current = heading
+    while True:
+        require(visible_readonly(current), reason)
+        allowed = {expected, ''} if current is not heading else {expected, '', '\ufffc'}
+        require(current['name'] in {expected, ''} and current['text'] in allowed, reason)
+        descendants = immediate_children(tree, current)
+        if not descendants:
+            require(values(current) == {expected}, reason)
+            return chain
+        require(len(descendants) == 1, reason)
+        child = descendants[0]
+        require(child['role'] in CAPTION_ROLES | {'label'} and child['position'] == 0, reason)
+        chain.append(child)
+        current = child
+
+
+def owned_heading(tree, index, root, branch, expected, reason):
+    # The leading heading branch is independent of the action and its
+    # description. Requirements and later headings belong to other branches.
+    candidates = [row for row in tree if row['role'] == row['native_role'] == 'heading'
+                  and branch_under(index, root, row) == branch and visible_readonly(row)]
+    require(len(candidates) == 1, reason)
+    heading = candidates[0]
+    for key in ancestors(index, heading):
+        if key == root['id']:
+            break
+        require(structural_layout(index[key]), reason)
+    return heading_projection(tree, heading, expected, reason)
+
+
+def shortlist_publication_context(tree, index, owner, choice, proof):
+    row_reason = publication_reason(True, 'row-owner')
+    list_reason = publication_reason(True, 'ranked-list')
+    region_reason = publication_reason(True, 'region')
+    goal_reason = publication_reason(True, 'selected-goal')
+    title_reason = publication_reason(True, 'row-title')
+    content_reason = publication_reason(True, 'content-ancestry')
+    document_reason = publication_reason(True, 'document-crossing')
+
+    ranked = index.get(owner['parent'])
+    require(ranked is not None and ranked['role'] == ranked['native_role'] == 'list'
+            and ranked['name'] == RANKED_LIST_NAME, list_reason)
+    choices_branch = branch_under(index, owner, choice)
+    caption_branch = branch_under(index, owner, proof.caption)
+    require(choices_branch is not None and caption_branch is not None and choices_branch != caption_branch
+            and tree.index(caption_branch) < tree.index(choices_branch), row_reason)
+    parts = immediate_children(tree, owner)
+    require(parts and parts[0] not in (choices_branch, caption_branch), title_reason)
+    title = owned_heading(tree, index, owner, parts[0], ROLE, title_reason)
+
+    # The normal renderer can expose the content div or flatten it into the
+    # named section. No named sibling container can be used as that div.
+    region = index.get(ranked['parent'])
+    if region is not None and structural_layout(region):
+        region = index.get(region['parent'])
+    require(region is not None and region['role'] == region['native_role']
+            and region['role'] in REGION_ROLES and region['name'] == SHORTLIST_NAME, region_reason)
+    region_children = immediate_children(tree, region)
+    ranked_branch = branch_under(index, region, ranked)
+    require(region_children and ranked_branch is not None and region_children[0] != ranked_branch, region_reason)
+    heading = owned_heading(tree, index, region, region_children[0], SHORTLIST_NAME, region_reason)
+
+    # The goal workspace has an independent leading header. An anonymous
+    # attachment for the shortlist may be traversed only as its direct holder.
+    workspace = index.get(region['parent'])
+    if workspace is not None and structural_layout(workspace) and immediate_children(tree, workspace) == [region]:
+        workspace = index.get(workspace['parent'])
+    require(workspace is not None and workspace['role'] in WORKSPACE_ROLES
+            and structural_layout(workspace, name=GOAL), goal_reason)
+    sections = immediate_children(tree, workspace)
+    shortlist_branch = branch_under(index, workspace, region)
+    require(sections and shortlist_branch is not None and sections[0] != shortlist_branch, goal_reason)
+    goal = owned_heading(tree, index, workspace, sections[0], GOAL, goal_reason)
+
+    documents = [candidate for candidate in tree if candidate['role'] in DOCUMENT_ROLES]
+    require(len(documents) == 1 and documents[0]['role'] == documents[0]['native_role']
+            and {'VISIBLE', 'SHOWING'} <= documents[0]['states'], document_reason)
+    document = documents[0]
+    evidence = [owner, choice, proof.caption, proof.related, proof.leaf, ranked, region, workspace,
+                *title, *heading, *goal]
+    for node in evidence:
+        lineage = [node['id'], *ancestors(index, node)]
+        require(document['id'] in lineage[1:], document_reason)
+        content = [index[key] for key in lineage[:lineage.index(document['id'])]]
+        require(all(visible_readonly(row) and row['actual_parent'] == row['parent']
+                    and row.get('pid') == document.get('pid') for row in content), content_reason)
+    return evidence, workspace['id']
+
+
 def publication_context(tree, owner, choice, proof, *, shortlist=False):
     reason = publication_reason(shortlist, 'enclosing-view')
     index = index_nodes(tree)
-    heading = leaf_projection(tree, 'Campaign shortlist' if shortlist else 'Campaign document packet', reason, {'heading'})
-    evidence = [owner, choice, proof.caption, proof.related, proof.leaf, heading]
     if shortlist:
-        title = leaf_projection(tree, ROLE, reason, {'heading'}, within=children(tree, owner))
-        require(nearest_item(tree, title, reason)['id'] == owner['id'], reason)
-        evidence.append(title)
-    else:
-        evidence.append(leaf_projection(tree, 'Current eligible assessment.', reason))
+        return shortlist_publication_context(tree, index, owner, choice, proof)
+    heading = leaf_projection(tree, 'Campaign document packet', reason, {'heading'})
+    evidence = [owner, choice, proof.caption, proof.related, proof.leaf, heading,
+                leaf_projection(tree, 'Current eligible assessment.', reason)]
     paths = [ancestors(index, item) for item in evidence]
     common = next((key for key in paths[0] if all(key in path for path in paths[1:])), None)
     require(common is not None and index[common]['role'] not in STRUCTURAL, reason)
@@ -510,9 +625,10 @@ def caption_projection(tree, index, owner, choice, related, context, *, shortlis
     while True:
         require(current['role'] in CAPTION_ROLES and 'VISIBLE' in current['states']
                 and (shortlist or 'SHOWING' in current['states']) and 'EDITABLE' not in current['states'], reason)
+        content_reason = publication_reason(True, 'content-ancestry') if shortlist else view_reason
         require(nearest_item(tree, current, view_reason)['id'] == owner['id']
                 and current['actual_parent'] == current['parent']
-                and current.get('pid') == owner.get('pid'), view_reason)
+                and current.get('pid') == owner.get('pid'), content_reason)
         require(not caption_values(current) or caption_values(current) == {context}, reason)
         members.append(current)
         direct = [row for row in tree if row['parent'] == current['id']]
@@ -525,18 +641,30 @@ def caption_projection(tree, index, owner, choice, related, context, *, shortlis
     require(caption['id'] not in ancestors(index, choice) and tree.index(current) < tree.index(choice), reason)
     member_ids = {row['id'] for row in members}
     require(all(row['id'] in member_ids for row in children(tree, owner)
-                if row['role'] in CAPTION_ROLES and context in caption_values(row)), reason)
-    visible_caption_path(tree, index, current, view_reason)
+                if row['role'] in CAPTION_ROLES and context in caption_values(row)
+                and (not shortlist or (visible_readonly(row) and nearest_item(tree, row, view_reason)['id'] == owner['id']))), reason)
+    if shortlist:
+        content_reason = publication_reason(True, 'content-ancestry')
+        document_reason = publication_reason(True, 'document-crossing')
+        path = [index[key] for key in ancestors(index, current)]
+        documents = [position for position, row in enumerate(path) if row['role'] in DOCUMENT_ROLES]
+        require(len(documents) == 1, document_reason)
+        position = documents[0]
+        require(all(visible_readonly(row) for row in path[:position]), content_reason)
+        require({'VISIBLE', 'SHOWING'} <= path[position]['states'], document_reason)
+        visible_caption_path(tree, index, current, document_reason)
+    else:
+        visible_caption_path(tree, index, current, view_reason)
     return CaptionProof(caption, related, current)
 
 
 def publication_caption(tree, choice, context, *, shortlist=False):
     view_reason = publication_reason(shortlist, 'enclosing-view')
     relation_reason = publication_reason(shortlist, 'relation')
-    owner = nearest_item(tree, choice, view_reason)
+    owner_reason = publication_reason(True, 'row-owner') if shortlist else view_reason
+    owner = nearest_item(tree, choice, owner_reason)
     index = index_nodes(tree)
-    require('VISIBLE' in owner['states'] and 'EDITABLE' not in owner['states'] and
-            (shortlist or 'SHOWING' in owner['states']), view_reason)
+    require(visible_readonly(owner) and (shortlist or 'SHOWING' in owner['states']), owner_reason)
     # The visible text and the separate accessible description must both
     # identify this row. Neither one can replace the explicit relation.
     require(caption_words(choice.get('description', '')) == context,
@@ -556,12 +684,28 @@ def publication_caption(tree, choice, context, *, shortlist=False):
     return proof
 
 
+def eligible_shortlist_choice(index, choice):
+    path = [index[key] for key in ancestors(index, choice)]
+    item = next((row for row in path if row['role'] == 'list item'), None)
+    if item is None:
+        return False
+    ranked = index.get(item['parent'])
+    if ranked is None or ranked['role'] != 'list' or ranked['name'] != RANKED_LIST_NAME:
+        return False
+    return all(visible_readonly(row) for row in path[:path.index(ranked) + 1])
+
+
 def publication_control(tree, action, context, *, shortlist=False):
     reason = publication_reason(shortlist, 'choice')
     choices = [row for row in tree if row['role'] in BUTTON_ROLES and row['name'] == action and 'VISIBLE' in row['states']]
     if shortlist and len(choices) > 1:
-        choices = [choice for choice in choices if caption_words(choice.get('description', '')) == context]
-        require(bool(choices), publication_reason(shortlist, 'description'))
+        index = index_nodes(tree)
+        eligible = [choice for choice in choices if eligible_shortlist_choice(index, choice)]
+        if eligible:
+            choices = eligible
+        if len(choices) > 1:
+            choices = [choice for choice in choices if caption_words(choice.get('description', '')) == context]
+            require(bool(choices), publication_reason(shortlist, 'description'))
     require(len(choices) <= 1, reason)
     if choices:
         publication_caption(tree, choices[0], context, shortlist=shortlist)
@@ -571,10 +715,11 @@ def publication_control(tree, action, context, *, shortlist=False):
 def activate_publication(journey, action, context, *, shortlist=False):
     choice_reason = publication_reason(shortlist, 'choice')
     activation = publication_reason(shortlist, 'activation')
-    refusals = tuple(publication_reason(shortlist, detail) for detail in CAPTION_REFUSALS)
+    details = CAPTION_REFUSALS + (CAMPAIGN_SHORTLIST_CHECKS if shortlist else ())
+    refusals = tuple(publication_reason(shortlist, detail) for detail in details)
 
     def binding(tree, choice):
-        owner = nearest_item(tree, choice, publication_reason(shortlist, 'enclosing-view'))
+        owner = nearest_item(tree, choice, publication_reason(shortlist, 'row-owner' if shortlist else 'enclosing-view'))
         proof = publication_caption(tree, choice, context, shortlist=shortlist)
         evidence, common = publication_context(tree, owner, choice, proof, shortlist=shortlist)
         index = index_nodes(tree)
