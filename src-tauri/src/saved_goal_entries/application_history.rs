@@ -6,9 +6,7 @@ use super::{
 use crate::campaign::prior_application_history::{
     OriginalPosting, OwnedPosting, PostingReference, ShortlistRow,
 };
-use serde::Deserialize;
-#[cfg(target_os = "linux")]
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tauri::{State, WebviewWindow};
 use uuid::Uuid;
@@ -37,10 +35,22 @@ use crate::{
         anchor::{HeldWritingOwner, WritingAccess, report_store},
     },
     prior_application_history::{
-        OriginalReportForm, ReportAdmission, ReportRequest, ReportResult, ReportSettlementLease,
-        initialize_original, read_admitted_original, read_personal_reports,
+        OriginalReportForm, PersonalReportReturnSummary, ReportAdmission, ReportRequest,
+        ReportResult, ReportSettlementLease, initialize_original, read_admitted_original,
+        read_personal_report_return, read_personal_reports,
     },
 };
+
+#[derive(Serialize)]
+pub(crate) struct PersonalHistoryReturn {
+    pub(crate) entry: Uuid,
+    #[cfg(target_os = "linux")]
+    pub(crate) summary: Option<PersonalReportReturnSummary>,
+    #[cfg(not(target_os = "linux"))]
+    pub(crate) summary: Option<()>,
+}
+
+type HistoryRouteResult<T> = Result<(T, Option<(Uuid, Route)>), Unavailable>;
 
 impl Entries {
     fn open_application_history(
@@ -96,6 +106,46 @@ impl Entries {
                 Ok((direct, Some((direct, Route::Direct))))
             },
         )
+    }
+
+    pub(crate) fn return_personal_application_history(
+        &self,
+        caller: &Caller,
+        child: Uuid,
+        issuer: &dyn ApplicantAuthority,
+    ) -> Result<PersonalHistoryReturn, Unavailable> {
+        #[cfg(target_os = "linux")]
+        {
+            self.with_original_history_route(
+                caller,
+                child,
+                issuer,
+                read_personal_summary_for_return,
+                |summary| {
+                    let direct = Uuid::new_v4();
+                    if direct == child {
+                        return Err(Unavailable);
+                    }
+                    // A private read can fail while the original goal and
+                    // applicant still authorize an ordinary return.
+                    Ok((
+                        PersonalHistoryReturn {
+                            entry: direct,
+                            summary: summary.ok(),
+                        },
+                        Some((direct, Route::Direct)),
+                    ))
+                },
+            )
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            self.return_to_saved_goal(caller, child, issuer)
+                .map(|entry| PersonalHistoryReturn {
+                    entry,
+                    summary: None,
+                })
+        }
     }
 
     pub(crate) fn with_application_history<T>(
@@ -164,6 +214,24 @@ impl Entries {
             &dyn super::HeldApplicantSelection,
         ) -> Result<T, Unavailable>,
     ) -> Result<T, Unavailable> {
+        self.with_original_history_route(caller, child, issuer, use_original, |value| {
+            value.map(|value| (value, None))
+        })
+    }
+
+    fn with_original_history_route<T, U>(
+        &self,
+        caller: &Caller,
+        child: Uuid,
+        issuer: &dyn ApplicantAuthority,
+        use_original: impl FnOnce(
+            &HeldSavedGoal<'_>,
+            &OwnedPosting,
+            &OriginalPosting,
+            &dyn super::HeldApplicantSelection,
+        ) -> Result<T, Unavailable>,
+        complete: impl FnOnce(Result<T, Unavailable>) -> HistoryRouteResult<U>,
+    ) -> Result<U, Unavailable> {
         self.with_applicant_route_checks(
             caller,
             child,
@@ -214,8 +282,8 @@ impl Entries {
                             selection,
                         )
                     },
-                )?;
-                Ok((value, None))
+                );
+                complete(value)
             },
         )
     }
@@ -745,6 +813,44 @@ pub(crate) fn read_previous_application_report_saves(
         let _ = (window, state, input);
         Err(Unavailable)
     }
+}
+
+#[cfg(target_os = "linux")]
+fn read_personal_summary_for_return(
+    held: &HeldSavedGoal<'_>,
+    posting: &OwnedPosting,
+    original: &OriginalPosting,
+    selected: &dyn HeldApplicantSelection,
+) -> Result<PersonalReportReturnSummary, Unavailable> {
+    with_report_owner(selected, WritingAccess::Read, |owner| {
+        report_store::with_existing_scoped(
+            owner,
+            &|| held.check_current().is_ok(),
+            |pair, custody| {
+                read_personal_report_return(
+                    pair.as_ref().map(report_store::ReportPair::read),
+                    custody,
+                    held,
+                    posting,
+                    &original.form,
+                    &original.changes,
+                )
+                .map_err(|_| Unconfirmed)
+            },
+        )
+    })
+}
+
+#[tauri::command]
+pub(crate) fn return_from_personal_application_history(
+    window: WebviewWindow,
+    state: State<'_, Arc<Entries>>,
+    input: EntryInput,
+) -> Result<PersonalHistoryReturn, Unavailable> {
+    let caller = Caller::from_window(&window)?;
+    let issuer =
+        applicant_issuer(&window, ApplicantPurpose::PriorApplicationHistory).ok_or(Unavailable)?;
+    state.return_personal_application_history(&caller, handle(input)?, issuer.as_ref())
 }
 
 #[tauri::command]

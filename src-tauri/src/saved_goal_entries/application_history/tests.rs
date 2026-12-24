@@ -149,6 +149,104 @@ impl Workspace {
     }
 }
 
+#[test]
+fn the_personal_return_rejects_lost_ownership_and_transfers_without_an_unavailable_private_read() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let profile = temp.path().join("profile");
+    fs::create_dir(&profile).unwrap();
+    fs::set_permissions(&profile, fs::Permissions::from_mode(0o700)).unwrap();
+    let (goal, rows) = crate::campaign::save_personal_report_occurrences(&profile);
+    let applicant = Workspace {
+        caller: Caller {
+            window: "main".into(),
+            profile: profile.clone(),
+        },
+        applicant: ControlledApplicant {
+            original: File::open(&profile).unwrap(),
+            selection: ApplicantSelection {
+                applicant_id: Uuid::new_v4(),
+                enrollment_generation: Uuid::new_v4(),
+                selection_generation: Uuid::new_v4(),
+            },
+            active: AtomicBool::new(true),
+        },
+        goal,
+        rows: rows.to_vec(),
+    };
+    let entries = Entries::default();
+    let open = || {
+        let direct = applicant.parent(&entries, applicant.goal, Some(&applicant.applicant));
+        applicant
+            .enter(&entries, direct, applicant.rows[0])
+            .unwrap()
+    };
+    let original = open();
+    applicant.applicant.active.store(false, Ordering::Release);
+    assert!(
+        entries
+            .return_personal_application_history(&applicant.caller, original, &applicant.applicant)
+            .is_err()
+    );
+    applicant.applicant.active.store(true, Ordering::Release);
+
+    let child = open();
+    let files = contents(&profile);
+    let wrong_window = Caller {
+        window: "other".into(),
+        profile: profile.clone(),
+    };
+    assert!(
+        entries
+            .return_personal_application_history(&wrong_window, child, &applicant.applicant)
+            .is_err()
+    );
+    let returned = entries
+        .return_personal_application_history(&applicant.caller, child, &applicant.applicant)
+        .unwrap();
+    assert_ne!(returned.entry, child);
+    assert_eq!(
+        serde_json::to_value(&returned).unwrap(),
+        serde_json::json!({"entry": returned.entry, "summary": null})
+    );
+    assert!(
+        entries
+            .return_personal_application_history(&applicant.caller, child, &applicant.applicant)
+            .is_err()
+    );
+    assert!(
+        entries
+            .return_personal_application_history(
+                &applicant.caller,
+                returned.entry,
+                &applicant.applicant
+            )
+            .is_err()
+    );
+    assert_eq!(contents(&profile), files);
+    assert!(
+        applicant
+            .enter(&entries, returned.entry, applicant.rows[1])
+            .is_ok()
+    );
+}
+
+#[test]
+fn personal_history_return_input_contains_only_the_existing_child_handle() {
+    let entry = Uuid::new_v4();
+    let input: EntryInput = serde_json::from_value(serde_json::json!({"entry": entry})).unwrap();
+    assert_eq!(handle(input).unwrap(), entry);
+    for value in [
+        serde_json::json!({"entry": entry, "row": {"campaignId": entry, "assessmentId": entry}}),
+        serde_json::json!({"entry": entry, "summary": null}),
+        serde_json::json!({"entry": entry, "applicant": entry}),
+        serde_json::json!({}),
+    ] {
+        assert!(serde_json::from_value::<EntryInput>(value).is_err());
+    }
+}
+
 /// Keep the same History child and physical Campaign file across a normal reassessment.
 pub(crate) fn compare_history_before_and_after_reassessment(
     root: &Path,

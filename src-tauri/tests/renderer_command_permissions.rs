@@ -763,6 +763,7 @@ fn personal_report_commands_have_one_distinct_local_main_permission() {
     let permission = "allow-prior-application-reports";
     let commands = BTreeSet::from([
         "read_personal_application_reports",
+        "return_from_personal_application_history",
         "save_prior_application_report",
         "check_prior_application_report",
         "prepare_prior_application_report_retry",
@@ -804,6 +805,33 @@ fn personal_report_commands_have_one_distinct_local_main_permission() {
             );
         }
     }
+}
+
+#[test]
+fn the_personal_history_return_is_only_available_to_the_local_main_window() {
+    let mut context: tauri::Context<tauri::test::MockRuntime> = tauri::generate_context!();
+    let authority = context.runtime_authority_mut();
+    let command = "return_from_personal_application_history";
+    assert!(
+        authority
+            .resolve_access(command, "main", "main", &Origin::Local)
+            .is_some()
+    );
+    for (window, webview) in [("other", "other"), ("other", "main")] {
+        assert!(
+            authority
+                .resolve_access(command, window, webview, &Origin::Local)
+                .is_none()
+        );
+    }
+    let remote = Origin::Remote {
+        url: "https://example.test/".parse().unwrap(),
+    };
+    assert!(
+        authority
+            .resolve_access(command, "main", "main", &remote)
+            .is_none()
+    );
 }
 
 #[test]

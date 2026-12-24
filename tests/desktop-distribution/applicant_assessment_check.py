@@ -174,10 +174,10 @@ REPORT_STEPS = {
                       "earlier_correction", "original_email", "sibling_email", "namesake", "unrelated", "complete"),
     "report-verifier": ("handoff", "applicant", "history", "chain", "correction_check", "withdrawal_check",
                         "originals", "original_email", "sibling_email", "namesake", "unrelated", "complete"),
-    "report-retainer": ("handoff", "applicant", "history", "retained", "namesake", "complete"),
-    "report-resolver": ("handoff", "applicant", "history", "fenced", "namesake", "complete"),
-    "report-retrier": ("handoff", "applicant", "history", "recovered", "namesake", "complete"),
-    "report-witness": ("handoff", "applicant", "history", "committed", "namesake", "complete"),
+    "report-retainer": ("handoff", "applicant", "history", "retained", "shortlist", "namesake", "complete"),
+    "report-resolver": ("handoff", "applicant", "history", "fenced", "shortlist", "namesake", "complete"),
+    "report-retrier": ("handoff", "applicant", "history", "recovered", "shortlist", "namesake", "complete"),
+    "report-witness": ("handoff", "applicant", "history", "committed", "shortlist", "namesake", "complete"),
 }
 REPORT_PROGRESS = "KAREERO_REPORT_PROGRESS"
 # The company shelf fixture calls only the four ordinary report helpers.
