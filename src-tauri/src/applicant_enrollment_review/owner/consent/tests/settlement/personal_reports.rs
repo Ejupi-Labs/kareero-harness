@@ -178,3 +178,51 @@ fn deliberate_first_use_commits_the_two_original_names_and_never_recreates_a_mis
     assert_eq!(fs::metadata(&main).unwrap().ino(), original_main.ino());
     assert_eq!(fs::read(&record).unwrap(), complete);
 }
+
+#[test]
+fn a_consumed_unused_witness_cannot_return_to_first_use_after_its_prefix_is_restored() {
+    let Some((location, config)) = isolated_application_paths() else {
+        return;
+    };
+    let writing = confirmed(&location, &config);
+    let record = config.join("applicant-enrollment").join(RECORD);
+    let spent = config
+        .join("applicant-enrollment")
+        .join("prior-application-reports.spent");
+    let unused = fs::read(&record).unwrap();
+    assert!(!spent.exists());
+    let prepare = || {
+        with_protected_writing(
+            &config,
+            &location,
+            WritingAccess::Write,
+            report_store::prepare_first,
+        )
+    };
+    prepare().unwrap();
+    let completed = fs::read(&record).unwrap();
+    let consumed = fs::read(&spent).unwrap();
+    // Losing the spent marker alone cannot make the otherwise complete pair usable.
+    fs::rename(&spent, spent.with_extension("moved")).unwrap();
+    let read = || {
+        with_protected_writing(&config, &location, WritingAccess::Read, |owner| {
+            report_store::with_existing(owner, |_, _| -> Result<(), Unconfirmed> {
+                panic!("lost consumption authorized storage")
+            })
+        })
+    };
+    assert!(read().is_err());
+    assert!(prepare().is_err());
+    fs::rename(spent.with_extension("moved"), &spent).unwrap();
+    assert_eq!(fs::read(&record).unwrap(), completed);
+    // Returning the original witness inode to its unused bytes while both
+    // named SQLite objects are gone is still a consumed first-use state.
+    fs::remove_file(writing.join(MAIN)).unwrap();
+    fs::remove_file(writing.join(JOURNAL)).unwrap();
+    fs::write(&record, &unused).unwrap();
+    assert!(read().is_err());
+    assert!(prepare().is_err());
+    assert!(!writing.join(MAIN).exists());
+    assert!(!writing.join(JOURNAL).exists());
+    assert_eq!(fs::read(&spent).unwrap(), consumed);
+}
