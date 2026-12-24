@@ -2051,22 +2051,33 @@ class OriginalDraftArrival(unittest.TestCase):
         evidence = [row('name', 'file', 'paragraph', cv.FILENAME),
                     row('version', 'file', 'paragraph', f'Saved file version {self.version}'),
                     row('length', 'file', 'paragraph', 'Revision 1 · 42 bytes')]
-        inspect = row('inspect', 'file', 'push button', inspect_name)
+        name = f'Saved Word file · {cv.FILENAME} · Version {self.version}'
+        receipt = row('receipt', 'file', 'grouping', name)
+        inspect = row('inspect', 'receipt', 'push button', inspect_name)
         tree = [row('doc', None, 'document web'), *start]
-        self.assertEqual(cv.saved_file([*tree, *evidence, inspect])[:2], (self.version, 42))
+        self.assertEqual(cv.saved_file([*tree, *evidence, receipt, inspect])[:2], (self.version, 42))
         evidence_group = row('evidence', 'file', 'grouping',
                              f'{cv.FILENAME} Saved file version {self.version} Revision 1 · 42 bytes')
         grouped = [dict(item, parent='evidence', actual_parent='evidence') for item in evidence]
-        self.assertEqual(cv.saved_file([*tree, evidence_group, *grouped, inspect])[:2], (self.version, 42))
+        self.assertEqual(cv.saved_file([*tree, evidence_group, *grouped, receipt, inspect])[:2], (self.version, 42))
         foreign = row('outside', 'file', 'article', 'Another activity')
-        for action_region in ([dict(inspect, parent='evidence')],
-                              [foreign, dict(inspect, parent='outside')]):
-            with self.assertRaisesRegex(cv.WindowFailure, '^campaign-draft-original-file-inspect$'):
+        for action_region in (
+                [dict(inspect, parent='evidence', actual_parent='evidence')],
+                [foreign, dict(inspect, parent='outside', actual_parent='outside')],
+                [dict(receipt, name=''), inspect],
+                [dict(receipt, name=name + ' other'), inspect],
+                [dict(receipt, name=name[:-1] + 'd'), inspect],
+                [dict(receipt, native_role='section'), inspect],
+                [dict(receipt, actual_parent='editor'), inspect],
+                [receipt, dict(receipt, id='copy'), inspect],
+                [receipt, dict(inspect, actual_parent='editor')]):
+            with self.subTest(action_region=action_region), self.assertRaisesRegex(
+                    cv.WindowFailure, '^campaign-draft-original-file-inspect$'):
                 cv.saved_file([*tree, evidence_group, *grouped, *action_region])
         for invalid in (
-                [inspect, *evidence],
-                [*evidence, row('next', 'file', 'heading', 'Another file'), inspect],
-                [*evidence, dict(inspect, parent='editor', actual_parent='editor')]):
+                [receipt, inspect, *evidence],
+                [*evidence, row('next', 'file', 'heading', 'Another file'), receipt, inspect],
+                [*evidence, dict(receipt, parent='editor', actual_parent='editor'), inspect]):
             with self.assertRaisesRegex(cv.WindowFailure, '^campaign-draft-original-file-inspect$'):
                 cv.saved_file([*tree, *invalid])
 
@@ -2662,7 +2673,8 @@ class LiveInspect(unittest.TestCase):
 
     def saved(self):
         fixture = self.fixture()
-        fixture.panel = ArrivalNode('section', parent=fixture.editor)
+        name = f'Saved Word file · {cv.FILENAME} · Version {self.version}'
+        fixture.panel = ArrivalNode('grouping', name, fixture.editor)
         fixture.editor.children.remove(fixture.activation)
         fixture.activation.parent = fixture.panel
         fixture.panel.children.append(fixture.activation)
@@ -2809,6 +2821,59 @@ class LiveInspect(unittest.TestCase):
                 fixture.journey.activate.assert_not_called()
                 fixture.journey.mark.assert_not_called()
                 self.assertEqual(fixture.listener.deregister.call_count, len(cv.ARRIVAL_EVENTS))
+
+    def test_inspect_pins_the_original_receipt_group_at_every_read(self):
+        for stage in ('before Return', 'pending', 'confirmed', 'final projection'):
+            for fault in ('renamed', 'replacement', 'duplicate', 'foreign owner'):
+                with self.subTest(stage=stage, fault=fault):
+                    fixture = self.saved()
+
+                    def change():
+                        panel = fixture.panel
+                        if fault == 'renamed':
+                            panel.name = panel.name[:-1] + 'd'
+                        elif fault == 'replacement':
+                            replacement = ArrivalNode(panel.role, panel.name)
+                            replacement.parent, replacement.registration = panel.parent, panel.registration
+                            replacement.children = panel.children
+                            for child in replacement.children:
+                                child.parent = replacement
+                            panel.parent.children[panel.get_index_in_parent()] = replacement
+                        elif fault == 'duplicate':
+                            ArrivalNode(panel.role, panel.name, panel.parent)
+                        else:
+                            panel.pid = 86
+
+                    def key(_):
+                        self.back(fixture)
+                        if stage == 'pending':
+                            name = f'Checking the saved file… {cv.FILENAME} · Version {self.version}'
+                            self.outcome(fixture, name)
+                        else:
+                            self.confirmed(fixture)
+                        if stage != 'final projection':
+                            change()
+
+                    if stage == 'before Return':
+                        change()
+                    elif stage == 'final projection':
+                        snapshot = fixture.journey.snapshot.side_effect
+
+                        def project():
+                            if fixture.journey.key.called:
+                                change()
+                            return snapshot()
+
+                        fixture.journey.snapshot.side_effect = project
+                    fixture.journey.key.side_effect = key
+                    with self.clock(), self.assertRaisesRegex(cv.WindowFailure, '^campaign-draft-original-inspect-'):
+                        self.run_live(fixture)
+                    if stage == 'before Return':
+                        fixture.journey.key.assert_not_called()
+                    else:
+                        fixture.journey.key.assert_called_once_with('Return')
+                    fixture.journey.activate.assert_not_called()
+                    fixture.journey.mark.assert_not_called()
 
     def test_broken_read_and_interrupted_scan_are_terminal_with_recovery_queued(self):
         for stage, failure_read in (('read', 3), ('position', 4)):
