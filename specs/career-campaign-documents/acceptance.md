@@ -39,3 +39,7 @@ Use the standard installed package and exact candidate and a disposable profile.
 ### Independent visual and accessibility evidence
 
 Inspect the normal UI using keyboard and assistive technology at 600 × 480 and 960 × 480, light and dark themes, normal and doubled text. Tab and Shift+Tab between the exact member, reader result, Compare and Back using their actual focus order. Check actual spoken names and explanation, all painted focus edges, text wrapping and access to the full version, digest, role, paragraphs and source captions, including repeated text at distinct positions. Confirm deliberate Back returns to the exact member and later focus, intentional scroll and copying keep their position through delayed replies. Record the observed result separately from native read evidence and renderer timing controls. A mounted fixture or native comparison alone does not establish real keyboard, speech, visual or installed behavior.
+
+## Compare the chosen CV with the latest saved revision
+
+Exercise [the complete comparison matrix](contracts/compare-a-packet-cv-with-the-current-draft.md#acceptance) from Direct and Agent. Use real saved packet versions including a plain generated CV before and after draft takeover. Confirm that comparison is passive, survives a cold switch of entry, and ends back on the exact member without changing either attachment. Record mounted, native, installed, visual and assistive-technology results separately.

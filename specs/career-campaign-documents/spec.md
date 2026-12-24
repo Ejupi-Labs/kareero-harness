@@ -90,3 +90,7 @@ All fixtures are fictional and small. Verification uses actual native operations
 ## Boundaries and dependencies
 
 The native runtime owns selection, parsing, file bytes, identity, persistence, versioning, rendering and correlated work state. The renderer displays bounded projections and sends typed requests; it does not invent a filesystem path, mutate records directly, infer delivery or execute imported content. The proposed logical contract is in `contracts/runtime-import-export.md` and is not an implemented IPC API. The first runtime vertical has an approved review/authorize/run-due/status boundary bound to `goalId` and mandate revision; materials and presentations must also bind exact goal, fact revisions and packet version. The remaining exact wire names, formats, limits, supported platforms, background lifetime and recovery behavior must be confirmed jointly before coding. QA retains custody of real personal materials and provides only generalized requirements; implementation fixtures and committed examples are synthetic.
+
+## Check a packet before choosing which CV to use
+
+- **FR-009 — See changes since the saved CV.** From the original [Campaign packet member](contracts/compare-a-packet-cv-with-the-current-draft.md), let the person compare its verified Word content with the latest saved revision of the same draft. Show changes in text and order. The original, letter, packet choices and application permissions remain intact. Decline an unverified comparison and keep the original reading and return paths usable.
