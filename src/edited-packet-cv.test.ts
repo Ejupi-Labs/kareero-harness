@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { validDraftSaveHistory } from './campaign-cv-draft';
 import { fixtureId as id } from './campaign-cv-draft.test-fixture';
 import { createCampaignPacket, validGoalReceipt, type CampaignPacketService } from './campaign-document-packet';
 import { createNativeSavedPacketCvService } from './native-saved-campaign-packet-cv';
@@ -47,6 +48,67 @@ function authoredFile() {
   });
   return { ...data, packet, fact, call, service: createNativeSavedPacketCvService(call) };
 }
+
+function reorderedExport() {
+  const data = authoredFile();
+  const { current, original, matched } = data;
+  // The actual draft lookup returns the current and previous revisions plus
+  // the retained order request. The earlier wording editor has its own history.
+  const exported = structuredClone(current.head);
+  original.review.operation = exported.operation;
+  original.review.draft = structuredClone(current.review.draft);
+  matched.paragraphs = original.review.draft.paragraphs.map(({ text, provenance }, index) => ({
+    style: index === 0 ? 'title' : 'body', text, source: provenance, equivalent: false,
+  }));
+  current.requests.saves.push({
+    request: { requestId: id(770), parent: exported.parent!, binding: current.binding, intent: { kind: 'reorder' }, order: exported.order },
+    payloadDigest: 'a'.repeat(64), outcome: { state: 'committed', revision: exported },
+  });
+  const later = 'Recorded the stock count before the next shift.';
+  current.previous = exported;
+  current.head = { ...exported, ordinal: 4, parent: exported.operation, authoredWordingDigest: '4'.repeat(64),
+    operation: { operationId: id(244), reviewDigest: '9'.repeat(64) } };
+  current.review.operation = current.head.operation;
+  current.review.draft.request.operationId = current.head.operation.operationId;
+  current.review.draft.authoredWording!.edits[0].text = later;
+  current.review.draft.paragraphs.at(-1)!.text = later;
+  current.review.contentDigest = '9'.repeat(64);
+  return { ...data, later, exported };
+}
+
+it('compares a saved reorder after another edit without guessing the order of the first revision', async () => {
+  const { original, service, later } = reorderedExport();
+  expect(await service.compareDraft!(original, () => true)).toMatchObject({
+    state: 'ready', revision: 4, sections: { kind: 'compared', changes: [
+      { earlier: { paragraphs: ['Checked stock.', savedWords] },
+        current: { paragraphs: ['Checked stock.', later] }, wording: true, moved: false },
+    ] },
+  });
+});
+
+it.each(['known root', 'known parent', 'different root order'] as const)(
+  'requires an actual change of order with a %s', async which => {
+    const { current, original, service, exported, prior } = reorderedExport();
+    const order = which === 'different root order' ? prior.head.order : exported.order;
+    const revision = which === 'known parent'
+      ? { ...prior.head, parent: current.root, ordinal: 2, operation: exported.parent!, authoredWordingDigest: exported.authoredWordingDigest, order }
+      : { ...prior.head, order };
+    current.requests.saves.push({
+      request: { requestId: id(771), parent: revision.operation, binding: current.binding, intent: { kind: 'reorder' }, order },
+      payloadDigest: 'c'.repeat(64), outcome: { state: 'unchanged', revision },
+    });
+    const result = await service.compareDraft!(original, () => true);
+    expect(result.state).toBe(which === 'different root order' ? 'ready' : 'draft_unavailable');
+  });
+
+it('rejects a supposed committed move of a single known group even without the parent order', () => {
+  const { current, exported } = reorderedExport();
+  const only = exported.order.slice(0, 1);
+  current.head.order = only;
+  exported.order = only;
+  current.requests.saves[0].request.order = only;
+  expect(validDraftSaveHistory(current, current.requests.saves)).toBe(false);
+});
 
 describe('the saved edited CV in a local Campaign packet', () => {
   it('compares the actual edited occurrence with the file and then with a later reorder', async () => {
