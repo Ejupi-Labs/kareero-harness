@@ -84,6 +84,8 @@ export function listingDecision(
   const input = { capture: true, signal: lifetime.signal };
   const repeats = new WeakSet<Event>();
   const pressed = new Map<string, ListingEnterPress>();
+  let preparationKey: KeyboardEvent | undefined;
+  let preparationPointer: PointerEvent | undefined;
   if (openingPress) pressed.set(listingEnterKey(openingPress.start), openingPress);
   const window = doc.defaultView!;
   function owns(target: EventTarget | null) {
@@ -99,10 +101,12 @@ export function listingDecision(
       for (const press of pressed.values()) press.modifierChanged = true;
     }
   }
+  const activationKey = (event: KeyboardEvent) => event.key === 'Enter' ? listingEnterKey(event) :
+    kind === 'browser-inbox' && (event.key === ' ' || event.key === 'Spacebar') ? 'Space' : undefined;
   window.addEventListener('keydown', event => {
-    if (event.key !== 'Enter') { observeModifier(event); return; }
+    const key = activationKey(event);
+    if (!key) { observeModifier(event); return; }
     if (event.isComposing) return;
-    const key = listingEnterKey(event);
     const press = pressed.get(key);
     // A listener later in dispatch may have cancelled the opener.
     const held = press && !press.start.defaultPrevented && (event.repeat || press.modifierChanged);
@@ -110,29 +114,72 @@ export function listingDecision(
     const target = event.target;
     if (!owns(target)) return;
     const action = target instanceof HTMLButtonElement;
+    if (action) preparationKey = event;
     if (held && (target === heading || target === inboxResult || target === status || target === doc.body || action)) {
       event.preventDefault();
       repeats.add(event);
     } else if (action && !event.repeat && !event.defaultPrevented &&
       !target.closest('[hidden], [inert], [aria-hidden="true"], [aria-disabled="true"], :disabled')) {
       pressed.set(key, { start: event, modifierChanged: false });
+      preparationPointer = undefined;
     }
   }, input);
   window.addEventListener('keyup', event => {
-    if (event.key === 'Enter') pressed.delete(listingEnterKey(event));
-    else observeModifier(event);
+    const key = activationKey(event);
+    if (!key) { observeModifier(event); return; }
+    pressed.delete(key);
+    const previous = preparationKey;
+    // Space may provide the native click as the keyup default action.
+    if (previous && activationKey(previous) === key) window.setTimeout(() => {
+      if (preparationKey === previous) preparationKey = undefined;
+    }, 0);
   }, input);
   // A press on a destination can precede both the change and a page read.
   const presses = new Map<number, Node>();
   doc.addEventListener('pointerdown', event => {
     const target = event.target as Node;
-    if (event.button === 0 && host.contains(target)) presses.set(event.pointerId, target);
+    if (event.button === 0) {
+      preparationPointer = event;
+      preparationKey = undefined;
+      if (host.contains(target)) presses.set(event.pointerId, target);
+    }
   }, input);
-  const release = (event: PointerEvent) => { presses.delete(event.pointerId); };
+  const release = (event: PointerEvent) => {
+    presses.delete(event.pointerId);
+    const previous = preparationPointer;
+    if (previous?.pointerId === event.pointerId) {
+      if (event.type === 'pointercancel') preparationPointer = undefined;
+      else window.setTimeout(() => { if (preparationPointer === previous) preparationPointer = undefined; }, 0);
+    }
+  };
   doc.addEventListener('pointerup', release, input);
   doc.addEventListener('pointercancel', release, input);
-  window.addEventListener('blur', () => { pressed.clear(); presses.clear(); }, { signal: lifetime.signal });
-  doc.addEventListener('visibilitychange', () => { if (doc.hidden) pressed.clear(); }, input);
+  function clearInput() {
+    pressed.clear();
+    presses.clear();
+    preparationKey = preparationPointer = undefined;
+  }
+  window.addEventListener('blur', clearInput, { signal: lifetime.signal });
+  doc.addEventListener('visibilitychange', () => { if (doc.hidden) clearInput(); }, input);
+
+  function preparationActivation(target: HTMLButtonElement, event: MouseEvent) {
+    if (doc.hidden || !doc.hasFocus() || doc.getSelection()?.isCollapsed === false) return false;
+    if (preparationPointer || event.detail > 0) {
+      const previous = preparationPointer;
+      preparationPointer = undefined;
+      if (!previous || previous.defaultPrevented || !(previous.target instanceof Node) ||
+          !target.contains(previous.target)) return false;
+      // Some platforms leave the earlier control focused on a pointer click.
+      if (doc.activeElement !== target) focusWithoutMovingReadingPosition(target);
+      return owns(target);
+    }
+    const key = preparationKey;
+    return owns(target) && (!key || key.target === target && !key.repeat && !key.defaultPrevented);
+  }
+
+  function showPreparation(active: boolean) {
+    heading.hidden = section.hidden = active;
+  }
 
   function report(text: string, continuation?: HTMLButtonElement, beside?: HTMLButtonElement, liveStatus = true) {
     clearAssignment(liveStatus && !continuation);
@@ -412,26 +459,30 @@ export function listingDecision(
   function afterAssignment() {
     const { controller, leave, waiting } = waitAtHeading();
     const finish = whenStatusFree(controller, leave);
-    return (target: HTMLButtonElement, message: string) => finish(() => {
+    return (target: HTMLButtonElement, message: string, prepare?: HTMLButtonElement) => finish(() => {
       pending = undefined;
       const destination = target === back ? back : controls;
       const transfer = waiting() && controls.contains(destination)
         && !destination.closest('[hidden], [inert], [aria-hidden="true"], [aria-disabled="true"], :disabled');
       report(message, transfer ? target : undefined);
       if (target !== back) controls.prepend(target);
+      if (prepare && target === back && controls.contains(back)) {
+        displayed = [prepare, ...displayed];
+        controls.prepend(prepare);
+      }
       if (transfer) focus(target);
     });
   }
 
   // A retired recovery control can still be connected if it is restored
   // under the persistent button group. Act only on the current invitation.
-  function action(label: string, run: () => void, primary = false) {
+  function action(label: string, run: (event: MouseEvent) => void, primary = false) {
     const target = button(doc, label, primary);
-    target.onclick = () => {
+    target.onclick = event => {
       if (disposed || !section.isConnected || section.parentElement !== host || decision.parentElement !== section
         || controls.parentElement !== decision || target.parentElement !== controls || !displayed.includes(target)
         || target.textContent !== label || target.closest('[hidden], [inert], [aria-hidden="true"], [aria-disabled="true"], :disabled')) return;
-      run();
+      run(event);
     };
     return target;
   }
@@ -600,6 +651,7 @@ export function listingDecision(
 
   return { heading, status, controls, content, report, show, focus, afterAction, afterRead, beginInboxRead,
     hasBack: () => showsBack && back.parentElement === controls, stopInboxRead, currentReview, afterRowChoice, afterGoalRead, afterChoice, afterAssignment, beginManualDecision, action,
+    preparationActivation, showPreparation,
     dispose() {
       disposed = true;
       lifetime.abort();
@@ -613,7 +665,7 @@ export function listingDecision(
   };
 }
 
-function validSummary(goal: GoalSummary) {
+export function validSummary(goal: GoalSummary) {
   if (!goal || !isGoalId(goal.id) || typeof goal.title !== 'string' || typeof goal.createdAt !== 'string') return false;
   const created = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z$/.test(goal.createdAt) && new Date(goal.createdAt);
   const checked = validateDraft(goal.title, '');
