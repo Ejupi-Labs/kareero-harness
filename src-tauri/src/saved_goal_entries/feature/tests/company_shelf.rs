@@ -247,7 +247,7 @@ fn check_company_shelf_wire(
             let id = Uuid::parse_str(text).unwrap();
             assert_eq!(id.to_string(), text);
             assert_eq!(id.get_version_num(), 4);
-            assert_ne!(id, *token);
+            assert!(!fresh.contains(&id));
             assert!(handles.insert(id));
             assert_eq!(observed, details);
         }
