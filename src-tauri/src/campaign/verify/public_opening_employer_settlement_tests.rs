@@ -115,7 +115,7 @@ fn original_greenhouse_producer_retains_the_exact_reverse_page_through_cold_read
                     };
                     let (outcome, page) = receiver.verify_posting_with_page(request).await;
                     assert!(page.is_some());
-                    RouteOutcome::GreenhouseWithPage(outcome, page)
+                    RouteOutcome::GreenhouseWithPage(outcome, page.map(Box::new))
                 }
             },
         )
@@ -206,6 +206,33 @@ fn original_greenhouse_producer_retains_the_exact_reverse_page_through_cold_read
             assert!(rows.next().unwrap().employer_page.is_none());
             assert!(rows.next().is_none());
         }
+        let evidence: String = tx
+            .query_row(
+                "SELECT evidence FROM attempts WHERE id=?1",
+                [operation.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let mut changed: Value = stored(&evidence).unwrap();
+        changed["postings"][0]["posting"]["contentSha256"] = json!("c".repeat(64));
+        changed["postings"][0]["observation"]["contentSha256"] = json!("c".repeat(64));
+        tx.execute("UPDATE requests SET receipt=?2 WHERE id=?1", (&key, &raw))
+            .unwrap();
+        tx.execute(
+            "UPDATE attempts SET evidence=?2 WHERE id=?1",
+            (operation.to_string(), changed.to_string()),
+        )
+        .unwrap();
+        assert!(verify::prove_historical_producer(&tx, &key, &digest, &raw).unwrap());
+        let groups = publication_groups(&tx).unwrap();
+        let mut rows = groups.values().flat_map(|group| &group.verified);
+        assert!(rows.next().unwrap().employer_page.is_none());
+        assert!(rows.next().is_none());
+        tx.execute(
+            "UPDATE attempts SET evidence=?2 WHERE id=?1",
+            (operation.to_string(), evidence),
+        )
+        .unwrap();
         tx.execute(
             "UPDATE requests SET receipt=?2 WHERE id=?1",
             (&key, &before_raw),
@@ -290,7 +317,7 @@ fn failed_settlement(fail_late: bool) {
                 )
                 .unwrap();
             }
-            RouteOutcome::GreenhouseWithPage(outcome, page)
+            RouteOutcome::GreenhouseWithPage(outcome, page.map(Box::new))
         },
     ));
     received.join().unwrap();

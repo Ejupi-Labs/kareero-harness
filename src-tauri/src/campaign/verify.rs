@@ -43,7 +43,7 @@ pub(super) enum RouteRequest {
 }
 pub(super) enum RouteOutcome {
     Greenhouse(VerifyOutcome),
-    GreenhouseWithPage(VerifyOutcome, Option<ReportedPage>),
+    GreenhouseWithPage(VerifyOutcome, Option<Box<ReportedPage>>),
     JobPosting(ReadOutcome),
     OfficialApi(provider_connections::ats_posting::Outcome),
 }
@@ -64,7 +64,7 @@ pub(super) async fn dispatch(request: RouteRequest) -> RouteOutcome {
         }
         RouteRequest::Greenhouse(request) if cfg!(feature = "verified-employer-openings") => {
             let (outcome, page) = provider_connections::greenhouse::verify_with_page(request).await;
-            RouteOutcome::GreenhouseWithPage(outcome, page)
+            RouteOutcome::GreenhouseWithPage(outcome, page.map(Box::new))
         }
         RouteRequest::Greenhouse(request) => {
             RouteOutcome::Greenhouse(provider_connections::greenhouse::verify(request).await)
