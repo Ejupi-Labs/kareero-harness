@@ -76,7 +76,10 @@ LETTER_OWNER_ENTRY = (
 )
 LETTER_CUSTODY_ENTRY = "LOCAL_LETTER_WRITING_CUSTODY_FIXTURE_ENTERED"
 COMPANY_OWNER = PARENT + "company_shelf::"
-COMPANY_SHELF = ("company-existing", "company-settled", "company-reader")
+COMPANY_SHELF = ("company-direct", "company-existing", "company-settled", "company-reader")
+CASES["company-direct"] = (COMPANY_OWNER +
+                           "review_an_official_source_and_recover_its_actual_follow_from_the_selected_goal")
+CHECKS["company-direct"] = "KAREERO_COMPANY_SHELF_CHECK direct saved=1 returned=1"
 CASES["company-existing"] = (COMPANY_OWNER +
                              "existing_writing_and_report_effects_keep_their_original_owner_after_company_extension")
 CASES["company-settled"] = (COMPANY_OWNER +
@@ -95,6 +98,7 @@ COMPANY_WRITES = (
     "withdraw_after_company_provisioning_start",
     "withdraw_after_company_directory_creation",
     "withdraw_after_company_main_creation",
+    "actual_follow_reuses_only_exact_identity_and_keeps_each_original_receipt",
 )
 CASES.update({name: COMPANY_OWNER + "writer::" + name for name in COMPANY_WRITES})
 CHECKS.update({name: "KAREERO_COMPANY_WRITE_CHECK " + name for name in COMPANY_WRITES})
