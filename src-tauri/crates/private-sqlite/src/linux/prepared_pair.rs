@@ -245,8 +245,51 @@ pub fn write_prepared_pair<T>(
     guard: &impl PreparedPairCustody,
     change: impl FnOnce(&PreparedRows<'_>) -> Result<T, PrivateStoreUnavailable>,
 ) -> PreparedPairResult<T> {
+    write_pair(pair, guard, None, change)
+}
+
+/// A positively unused employer owner can reoffer the same two originals
+/// after a rejected first decision. Other domains keep ordinary PERSIST.
+pub fn write_first_employer_pair<T>(
+    pair: PreparedPair<'_>,
+    guard: &impl PreparedPairCustody,
+    change: impl FnOnce(&PreparedRows<'_>) -> Result<T, PrivateStoreUnavailable>,
+) -> PreparedPairResult<T> {
+    let Some(originals) = EmptyOriginals::hold(&pair) else {
+        return PreparedPairResult::CheckOriginal;
+    };
+    write_pair(pair, guard, Some(&originals), change)
+}
+
+struct EmptyOriginals([std::fs::File; 2]);
+
+impl EmptyOriginals {
+    fn hold(pair: &PreparedPair<'_>) -> Option<Self> {
+        // Keep both duplicates alive until after SQLite closes. Closing an
+        // ordinary main descriptor while locked can release process locks.
+        let held = Self([
+            pair.main.leaf.try_clone_to_owned().ok()?.into(),
+            pair.journal.try_clone_to_owned().ok()?.into(),
+        ]);
+        held.empty().then_some(held)
+    }
+
+    fn empty(&self) -> bool {
+        self.0
+            .iter()
+            .all(|file| file.metadata().is_ok_and(|m| m.is_file() && m.len() == 0))
+    }
+}
+
+fn write_pair<T>(
+    pair: PreparedPair<'_>,
+    guard: &impl PreparedPairCustody,
+    first: Option<&EmptyOriginals>,
+    change: impl FnOnce(&PreparedRows<'_>) -> Result<T, PrivateStoreUnavailable>,
+) -> PreparedPairResult<T> {
     fn transact<T>(
         mut connection: PairConnection<'_>,
+        first: Option<&EmptyOriginals>,
         change: impl FnOnce(&PreparedRows<'_>) -> Result<T, PrivateStoreUnavailable>,
     ) -> Result<PreparedPairResult<T>, PrivateStoreUnavailable> {
         let db = &mut connection.db;
@@ -258,7 +301,7 @@ pub fn write_prepared_pair<T>(
         }
         let mode: String =
             db.query_row("PRAGMA main.journal_mode=PERSIST", [], |row| row.get(0))?;
-        if mode != "persist" {
+        if mode != "persist" || first.is_some_and(|files| !files.empty()) {
             return Err(PrivateStoreUnavailable);
         }
         db.execute_batch(
@@ -294,14 +337,27 @@ pub fn write_prepared_pair<T>(
                 Ok(PreparedPairResult::CommittedCandidate(value))
             }
             Err(_) => {
+                if first.is_some() {
+                    // BEGIN EXCLUSIVE can journal page one before the domain
+                    // accepts a row. Let SQLite itself truncate and sync its
+                    // original journal during this rollback under the lock.
+                    let limit: i64 =
+                        db.query_row("PRAGMA main.journal_size_limit=0", [], |row| row.get(0))?;
+                    if limit != 0 || db.is_autocommit() {
+                        return Err(PrivateStoreUnavailable);
+                    }
+                }
                 db.execute_batch("ROLLBACK")?;
                 connection.finish(false)?;
+                if first.is_some_and(|files| !files.empty()) {
+                    return Err(PrivateStoreUnavailable);
+                }
                 Ok(PreparedPairResult::RolledBack)
             }
         }
     }
     open_pair(pair, guard, true)
-        .and_then(|db| transact(db, change))
+        .and_then(|db| transact(db, first, change))
         .unwrap_or(PreparedPairResult::CheckOriginal)
 }
 
