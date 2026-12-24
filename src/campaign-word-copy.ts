@@ -11,6 +11,19 @@ type WordCopyOptions = {
   onClose: () => void;
 };
 
+type FolderPress = {
+  key: string;
+  trigger: HTMLButtonElement;
+  clicked: boolean;
+  interrupted: boolean;
+  release?: KeyboardEvent;
+};
+
+function physicalActivation(event: KeyboardEvent) {
+  if (event.key === 'Enter') return event.code === 'NumpadEnter' || event.location === 3 ? 'NumpadEnter' : 'Enter';
+  if (event.key === ' ' || event.code === 'Space') return 'Space';
+}
+
 const messages: Record<Exclude<WordCopyResult['state'], 'unconfirmed'>, string> = {
   unavailable: 'The original Word files or the chosen folder could not be verified.',
   saved: 'Word copy saved in the chosen folder.',
@@ -31,29 +44,33 @@ export function mountCampaignWordCopy({ slot, opener, original, service, current
     campaignWordCopyEnabled() && !doc.hidden && !panel.closest('[hidden], [inert], [aria-hidden="true"]');
   let letterIndex: number | null = null, ready = false;
   let request: { trigger: HTMLButtonElement; interrupted: boolean } | undefined;
+  let press: FolderPress | undefined;
+  let releaseTimer: ReturnType<typeof setTimeout> | undefined;
 
   function paragraph(text: string) {
     const node = doc.createElement('p');
     node.textContent = text; node.dir = 'auto';
     return node;
   }
-  function button(text: string, key: string, activate: (node: HTMLButtonElement) => void) {
+  function button(text: string, key: string, activate: (node: HTMLButtonElement, event: MouseEvent) => void) {
     const node = doc.createElement('button');
     node.type = 'button'; node.className = 'button button-secondary';
     node.dataset.packetCvAction = key; node.textContent = text;
     node.onclick = event => {
       if (!active() || event.detail > 1 || node.getAttribute('aria-disabled') === 'true') return;
-      activate(node);
+      activate(node, event);
     };
     return node;
   }
-  const save = button('Choose folder and save', 'word-copy-save', trigger => start(trigger, 'save'));
-  const check = button('Check saved copy', 'word-copy-check', trigger => start(trigger, 'check'));
+  const save = button('Choose folder and save', 'word-copy-save', activateFolder);
+  const check = button('Check saved copy', 'word-copy-check', activateFolder);
   const back = button('Back to saved CV', 'word-copy-back', () => close(true));
 
   function close(restore: boolean) {
     const ownsFocus = restore && active() && doc.hasFocus() && doc.activeElement === back;
     lifetime.abort();
+    clearTimeout(releaseTimer);
+    press = undefined;
     panel.remove();
     opener.setAttribute('aria-expanded', 'false');
     onClose();
@@ -78,6 +95,57 @@ export function mountCampaignWordCopy({ slot, opener, original, service, current
   }
   for (const event of ['pointerdown', 'keydown', 'focusin', 'wheel', 'touchmove', 'selectionchange', 'visibilitychange'])
     doc.addEventListener(event, interrupt, inputOptions);
+
+  function activateFolder(trigger: HTMLButtonElement, event: MouseEvent) {
+    if (press) {
+      if (event.detail === 0 && trigger === press.trigger && !press.interrupted) press.clicked = true;
+      return;
+    }
+    // Pointer and accessibility activations need no keyboard release.
+    void start(trigger, trigger === save ? 'save' : 'check');
+  }
+
+  function beginPress(event: KeyboardEvent) {
+    const key = physicalActivation(event);
+    if (press) {
+      if (!event.repeat || key !== press.key || event.target !== press.trigger) press.interrupted = true;
+      return;
+    }
+    const trigger = event.target === save ? save : event.target === check ? check : undefined;
+    if (!key || !trigger || doc.activeElement !== trigger || !active()) return;
+    press = { key, trigger, clicked: false, interrupted: event.repeat || event.defaultPrevented ||
+      event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+      trigger.getAttribute('aria-disabled') === 'true' };
+  }
+
+  function endPress(event: KeyboardEvent) {
+    const pending = press;
+    if (!pending || pending.release || physicalActivation(event) !== pending.key) return;
+    pending.release = event;
+    if (event.target !== pending.trigger || event.isComposing) pending.interrupted = true;
+    // Space issues its native click after keyup. Wait through that dispatch
+    // and finish the physical release before opening the native modal.
+    releaseTimer = setTimeout(() => {
+      if (press !== pending) return;
+      press = undefined;
+      if (!pending.clicked || pending.interrupted || event.defaultPrevented ||
+          doc.activeElement !== pending.trigger) return;
+      void start(pending.trigger, pending.trigger === save ? 'save' : 'check');
+    }, 0);
+  }
+
+  function interruptPress(event: Event) {
+    if (!press || (event.type === 'selectionchange' && doc.getSelection()?.isCollapsed !== false)) return;
+    press.interrupted = true;
+  }
+  doc.addEventListener('keydown', beginPress, inputOptions);
+  doc.addEventListener('keyup', endPress, inputOptions);
+  for (const event of ['focusout', 'pointerdown', 'wheel', 'touchmove', 'selectionchange', 'visibilitychange'])
+    doc.addEventListener(event, interruptPress, inputOptions);
+  doc.defaultView?.addEventListener('blur', () => {
+    clearTimeout(releaseTimer);
+    press = undefined;
+  }, inputOptions);
 
   async function start(trigger: HTMLButtonElement, action: WordCopyAction) {
     if (!active() || request || !ready || !doc.hasFocus() || doc.getSelection()?.isCollapsed === false) return;
