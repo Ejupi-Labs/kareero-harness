@@ -8,6 +8,7 @@ import types
 import unittest
 from unittest.mock import Mock, call, patch
 
+from installed_inbox_check import SEARCH_STEPS
 from test_installed_inbox_window import (
     CheckFailure, FIRST, SECOND, controls, record, require, window as inbox_window,
 )
@@ -333,13 +334,13 @@ class CapturedAttachmentControls(unittest.TestCase):
                                     packet_time=Mock(return_value=TIME), read_attachment_pair=Mock(), verify_search_selection=Mock()):
                     if fail is None:
                         capture.review_saved_search(driver, FIRST, second, ORIGINAL, FILES, mark)
-                        self.assertEqual(mark.call_args_list, [call(step) for step in capture.SEARCH_STEPS])
+                        self.assertEqual(mark.call_args_list, [call(step) for step in SEARCH_STEPS])
                         capture.read_attachment_pair.assert_called_once_with(driver, ORIGINAL, FILES)
                         self.assertEqual([entry.args[1] for entry in capture.read_search_listing.call_args_list], [FIRST, second, second])
                     else:
                         with self.assertRaises(CheckFailure):
                             capture.review_saved_search(driver, FIRST, second, ORIGINAL, FILES, mark)
-                        self.assertNotEqual(mark.call_count, len(capture.SEARCH_STEPS))
+                        self.assertNotEqual(mark.call_count, len(SEARCH_STEPS))
                     actions = ['Search saved vacancies', 'Search saved vacancies', inbox_window.agent_inspect(FIRST),
                                'Back to saved results', inbox_window.agent_inspect(second), capture.saved_search_packet_action(second),
                                'Open saved version 1', 'Review Word attachments', 'Back to saved version', 'Back to listing',

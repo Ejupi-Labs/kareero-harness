@@ -127,6 +127,18 @@ FIRST_FACT_ATTACHMENT_STEPS = (*STEPS[:6], *FIRST_FACT_PREPARE, 'first-window-cl
     'third-window', *ATTACHMENT_VISIT, 'third-window-closed', 'original-selection-and-files-verified', 'scope-retired')
 
 
+SEARCH_STEPS = (
+    'saved-search-goal-reopened', 'saved-search-query-completed', 'saved-search-other-result-matched',
+    'saved-search-other-returned', 'saved-search-original-result-matched', 'saved-search-original-packet-reopened',
+    'saved-search-word-pair-matched', 'saved-search-version-returned', 'saved-search-listing-returned',
+    'saved-search-results-returned', 'saved-search-goal-returned', 'saved-search-agent-selection-preserved',
+)
+SEARCH_FAILURES = {
+    'saved-search-query', 'saved-search-result', 'saved-search-source', 'saved-search-packet',
+    'saved-search-files', 'saved-search-return', 'saved-search-focus', 'saved-search-selection',
+}
+
+
 FIRST_FACT_HANDBACK_SCHEMA = 'installed-browser-first-fact-attachment-handback-v1'
 HANDBACK_VISIT = ('attachment-handback-focus', 'attachment-handback-version', 'attachment-handback-pair-matched',
                   'attachment-handback-returned')
@@ -138,7 +150,6 @@ CLOSE_FAILURES = {'window-close-timeout', 'window-close-exit', 'window-close-gro
 
 def contract(documents, attachments, first_fact_attachments=False, first_fact_attachment_handback=False, saved_search=False):
     if saved_search:
-        from installed_capture_window import SEARCH_STEPS, SEARCH_FAILURES
         _, handback, failures = contract(False, False, first_fact_attachment_handback=True)
         steps = (*handback[:-1], 'fourth-window', *SEARCH_STEPS, 'fourth-window-closed',
                  'saved-search-records-and-files-verified', 'scope-retired')

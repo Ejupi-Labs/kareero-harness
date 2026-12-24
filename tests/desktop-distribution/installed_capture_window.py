@@ -69,16 +69,6 @@ HANDBACK_STEPS = (
     "attachment-handback-focus", "attachment-handback-version", "attachment-handback-pair-matched",
     "attachment-handback-returned",
 )
-SEARCH_STEPS = (
-    "saved-search-goal-reopened", "saved-search-query-completed", "saved-search-other-result-matched",
-    "saved-search-other-returned", "saved-search-original-result-matched", "saved-search-original-packet-reopened",
-    "saved-search-word-pair-matched", "saved-search-version-returned", "saved-search-listing-returned",
-    "saved-search-results-returned", "saved-search-goal-returned", "saved-search-agent-selection-preserved",
-)
-SEARCH_FAILURES = {
-    "saved-search-query", "saved-search-result", "saved-search-source", "saved-search-packet",
-    "saved-search-files", "saved-search-return", "saved-search-focus", "saved-search-selection",
-}
 ATTACHMENT_NAMES = ("CV.docx", "Cover letter.docx")
 ATTACHMENT_SESSION = "Continue with reviewed Word attachments"
 ACCOUNT_GUIDANCE = "Open Connections to connect a Gmail account before reviewing this application."
