@@ -668,7 +668,7 @@ fn actual_follow_reuses_only_exact_identity_and_keeps_each_original_receipt() {
         .unwrap();
     assert_eq!(totals, (2, 3, 3, 4));
     connection.close().unwrap();
-    record_controlled_later_observation(&pair, saved);
+    let real_current = record_controlled_later_observation(&pair, saved, "alder.example");
     let inspect = |rows: &PreparedRows<'_>, ready: &ReadyShelf| {
         let first = follow::cold(rows, ready, first_goal, original_request)?;
         assert!(first.receipt() == &saved);
@@ -793,6 +793,60 @@ fn actual_follow_reuses_only_exact_identity_and_keeps_each_original_receipt() {
         },
     );
     assert!(read_second.is_ok());
+
+    // A namesake has its own internally consistent page and evidence digest.
+    // Even when all the association IDs agree, never show that publisher's
+    // instructions for the original company, as current or earlier evidence.
+    let forged = record_controlled_later_observation(&pair, saved, "other-alder.example");
+    for as_history in [false, true] {
+        if as_history {
+            edit_controlled_company_pair(&pair, |rows| {
+                assert_eq!(
+                    rows.execute(
+                        "UPDATE followed_company_follows SET current_observation=?1 WHERE id=?2",
+                        rusqlite::params![
+                            real_current.as_bytes().as_slice(),
+                            saved.association.as_bytes().as_slice()
+                        ]
+                    )?,
+                    1
+                );
+                Ok(())
+            });
+        }
+        let checked = Cell::new(false);
+        let held = write_company_follow(
+            &config,
+            &location,
+            &original,
+            &|_, _| true,
+            |_, _, _| panic!("opening a company must not write"),
+            |rows, ready| {
+                let companies = follow::saved_companies(rows, ready, first_goal)?;
+                let saved = &companies[0];
+                assert!(follow::read_company(rows, ready, first_goal, saved).is_err());
+                if as_history {
+                    assert!(
+                        follow::read_company_history(rows, ready, first_goal, saved, None).is_err()
+                    );
+                }
+                checked.set(true);
+                follow::confirm_first(rows, ready, &original)
+            },
+        );
+        assert!(held.is_ok() && checked.get());
+    }
+    edit_controlled_company_pair(&pair, |rows| {
+        assert_eq!(
+            rows.execute(
+                "DELETE FROM followed_company_observations WHERE id=?1",
+                [forged.as_bytes().as_slice()]
+            )?,
+            1
+        );
+        Ok(())
+    });
+    assert!(recover().unwrap() == saved);
 
     // A second confirmation may have exactly the first reason and source.
     // The independently recorded first operation still decides which won.
@@ -935,9 +989,11 @@ fn edit_controlled_company_pair(
     assert!(identity() == prior);
 }
 
-fn record_controlled_later_observation(pair: &Path, original: FollowReceipt) {
+fn record_controlled_later_observation(pair: &Path, original: FollowReceipt, domain: &str) -> Uuid {
     let observation = Uuid::new_v4();
-    let final_url = "https://alder.example/works/current";
+    let url = URL.replace("alder.example", domain);
+    let proof = PROOF.replace("alder.example", domain);
+    let final_url = format!("{url}/current");
     let excerpt = "A later official observation for Alder Works.";
     let body = [0x73; 32];
     let time = DATE + 600;
@@ -945,14 +1001,14 @@ fn record_controlled_later_observation(pair: &Path, original: FollowReceipt) {
         observation.simple().to_string(),
         original.association.simple().to_string(),
         original.company.simple().to_string(),
-        URL,
-        final_url,
+        &url,
+        &final_url,
         "Alder Works",
         time,
         Some("2023-11-14"),
         excerpt,
         hex(&body),
-        PROOF,
+        &proof,
         None::<String>,
         None::<String>,
         None::<String>,
@@ -967,7 +1023,7 @@ fn record_controlled_later_observation(pair: &Path, original: FollowReceipt) {
         assert_eq!(rows.execute(
             "INSERT INTO followed_company_observations VALUES (?1,?2,?3,?4,?5,'Alder Works',?6,'2023-11-14',?7,?8,?9,NULL,NULL,NULL,NULL,?10)",
             rusqlite::params![observation.as_bytes().as_slice(), original.association.as_bytes().as_slice(),
-                original.company.as_bytes().as_slice(), URL, final_url, time, excerpt, body.as_slice(), PROOF, evidence.as_slice()],
+                original.company.as_bytes().as_slice(), &url, &final_url, time, excerpt, body.as_slice(), &proof, evidence.as_slice()],
         )?, 1);
         assert_eq!(rows.execute(
             "UPDATE followed_company_follows SET current_observation=?1,check_status='changed' WHERE id=?2",
@@ -975,4 +1031,5 @@ fn record_controlled_later_observation(pair: &Path, original: FollowReceipt) {
         )?, 1);
         Ok(())
     });
+    observation
 }
