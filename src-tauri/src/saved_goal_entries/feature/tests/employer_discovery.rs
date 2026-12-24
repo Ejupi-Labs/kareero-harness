@@ -20,12 +20,15 @@ use serde_json::json;
 use time::OffsetDateTime;
 
 const PAGE: &str = "https://rail.example/teams/rail/jobs/engineer";
-const BOARD: &str = "https://boards.greenhouse.io/rail/jobs/41";
+const BOARD: &str = "https://boards.greenhouse.io/synthetic/jobs/42";
 const OTHER_PAGE: &str = "https://rail.example/teams/signal/jobs/engineer";
-const OTHER_BOARD: &str = "https://boards.greenhouse.io/rail/jobs/42";
+const OTHER_BOARD: &str = "https://boards.greenhouse.io/synthetic/jobs/43";
 const TITLE: &str = "Rail engineer";
 const PUBLISHER: &str = "Synthetic Rail Cooperative";
-const OBSERVED: i64 = 2_000;
+fn observed() -> i64 {
+    static TIME: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+    *TIME.get_or_init(|| crate::campaign::now() - 60)
+}
 
 fn follow_opening(
     fixture: &local_letter_test_owner::Fixture,
@@ -52,7 +55,7 @@ fn follow_opening(
     let body = format!(
         r#"<html><head><script type="application/ld+json">{graph}</script></head><body><main><h1>{PUBLISHER}</h1><p>Open position.</p></main></body></html>"#
     );
-    let (page, opening) = observed_opening(body.as_bytes(), page, OBSERVED).unwrap();
+    let (page, opening) = observed_opening(body.as_bytes(), page, observed()).unwrap();
     assert!(opening.is_some());
     let observation = ReviewedObservation::from_source_with_opening(page, opening).unwrap();
     with_original_company_writer(&fixture.config, &fixture.root, |writer| {
@@ -131,7 +134,7 @@ fn exclude_company(
             company: saved.company,
             association: saved.association,
             observation: saved.observation,
-            observed_at: OffsetDateTime::from_unix_timestamp(OBSERVED).unwrap(),
+            observed_at: OffsetDateTime::from_unix_timestamp(observed()).unwrap(),
             cue: "rail.example · Synthetic 47".into(),
         })
     };
@@ -195,7 +198,7 @@ fn discovery_joins_the_real_enrolled_company_and_policy_owners() {
             })
         })
     };
-    let original = |child| read(child, purpose, PAGE, BOARD, OBSERVED);
+    let original = |child| read(child, purpose, PAGE, BOARD, observed());
     assert!(original(parent).is_err());
     let child = entries
         .change_feature(&caller, parent, feature, false, &issuer)
@@ -206,10 +209,36 @@ fn discovery_joins_the_real_enrolled_company_and_policy_owners() {
             ApplicantPurpose::Feature(feature),
             PAGE,
             BOARD,
-            OBSERVED
+            observed()
         )
         .is_err()
     );
+    let prepare_read = |child, request| {
+        entries.compute_with_purpose(caller.clone(), child, feature, purpose, &issuer, |held| {
+            crate::campaign::ComputedPublicRead::compute_json(held, request)
+        })
+    };
+    let release_read = |pending| -> Result<serde_json::Value, Unavailable> {
+        let wire = entries.release_for(
+            &caller,
+            feature,
+            pending,
+            &issuer,
+            |held, computed: crate::campaign::ComputedPublicRead| computed.release(held),
+        )?;
+        let answer = crate::campaign::complete_read(purpose, Ok(wire)).map_err(|_| Unavailable)?;
+        serde_json::from_str(&answer).map_err(|_| Unavailable)
+    };
+    let search = || json!({"action":"search","terms":"rail engineer","continuation":null});
+    let results = |child| release_read(prepare_read(child, search()).unwrap()).unwrap();
+    let pages = |child| {
+        results(child)["openings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|job| job["sourceUrl"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
     let control = fixture.config.join("applicant-enrollment");
     let owner = control.join("employer-exclusions.owner");
     let owner_before = std::fs::read(&owner).unwrap();
@@ -234,41 +263,72 @@ fn discovery_joins_the_real_enrolled_company_and_policy_owners() {
     assert_eq!(clear.1, DiscoveryMatch::Clear(saved.company));
     assert_ne!(clear.0, unused.0);
     for (page, board, now, expected) in [
-        (PAGE, BOARD, OBSERVED - 1, DiscoveryMatch::Unresolved),
+        (PAGE, BOARD, observed() - 1, DiscoveryMatch::Unresolved),
         (
             PAGE,
             BOARD,
-            OBSERVED + 86_399,
+            observed() + 86_399,
             DiscoveryMatch::Clear(saved.company),
         ),
-        (PAGE, BOARD, OBSERVED + 86_400, DiscoveryMatch::Unresolved),
+        (PAGE, BOARD, observed() + 86_400, DiscoveryMatch::Unresolved),
         (PAGE, BOARD, i64::MIN, DiscoveryMatch::Unresolved),
-        (PAGE, OTHER_BOARD, OBSERVED, DiscoveryMatch::Unresolved),
+        (PAGE, OTHER_BOARD, observed(), DiscoveryMatch::Unresolved),
         (
             OTHER_PAGE,
             OTHER_BOARD,
-            OBSERVED,
+            observed(),
             DiscoveryMatch::Clear(namesake.company),
         ),
     ] {
         assert_eq!(read(child, purpose, page, board, now).unwrap().1, expected);
     }
 
+    // Real connector reads in both directions. No UI or substitute decision
+    // callback chooses which of the two same-name publishers is eligible.
+    for (posting, page) in [(42, PAGE), (43, OTHER_PAGE)] {
+        crate::campaign::settle_employer_job(
+            &fixture.root,
+            goal,
+            posting,
+            page,
+            PUBLISHER,
+            TITLE,
+            observed(),
+        );
+    }
+    let campaign_before = crate::campaign::public_read_fixture_bytes(&fixture.root).unwrap();
+    assert_eq!(pages(child), [BOARD, OTHER_BOARD]);
+    let first = results(child);
+    assert_eq!(first["unavailableSources"], json!([]));
+    let preview = || json!({"action":"preview","reference":first["openings"][0]["reference"]});
+    assert_eq!(
+        release_read(prepare_read(child, preview()).unwrap()).unwrap()["status"],
+        "available"
+    );
+    let late_page = prepare_read(child, search()).unwrap();
+    let late_preview = prepare_read(child, preview()).unwrap();
     let entry = store::Entry { goal, entry: child };
     exclude_company(
         &fixture,
         entry,
         saved,
         DecisionScopeChoice::AllGoals,
-        OBSERVED,
+        observed(),
     );
     let originals_before = std::fs::read(&requests).unwrap();
     let changed = original(child).unwrap();
     assert_eq!(changed.1, DiscoveryMatch::Excluded(saved.company));
     assert_ne!(changed.0, clear.0);
+    assert!(release_read(late_page).is_err());
+    assert!(release_read(late_preview).is_err());
+    assert_eq!(pages(child), [OTHER_BOARD]);
+    assert_eq!(
+        release_read(prepare_read(child, preview()).unwrap()).unwrap()["status"],
+        "held"
+    );
     assert_eq!(original(child).unwrap(), changed);
     assert_eq!(
-        read(child, purpose, OTHER_PAGE, OTHER_BOARD, OBSERVED)
+        read(child, purpose, OTHER_PAGE, OTHER_BOARD, observed())
             .unwrap()
             .1,
         DiscoveryMatch::Clear(namesake.company)
@@ -278,6 +338,7 @@ fn discovery_joins_the_real_enrolled_company_and_policy_owners() {
     let displaced = owner.with_extension("displaced");
     std::fs::rename(&owner, &displaced).unwrap();
     assert!(original(child).is_err());
+    assert!(prepare_read(child, search()).is_err());
     std::fs::rename(displaced, owner).unwrap();
     assert_eq!(original(child).unwrap(), changed);
 
@@ -311,11 +372,17 @@ fn discovery_joins_the_real_enrolled_company_and_policy_owners() {
         entry: later_child,
     };
     assert_eq!(original(later_child).unwrap().1, DiscoveryMatch::Unresolved);
+    assert!(pages(later_child).is_empty());
+    assert_eq!(
+        results(later_child)["unavailableSources"],
+        json!(["employer_unconfirmed"])
+    );
     let at_destination = follow_opening(&fixture, later_goal, "rail", "Synthetic 47", PAGE, BOARD);
     assert_eq!(at_destination.company, saved.company);
     assert_ne!(at_destination.association, saved.association);
     let excluded_later = original(later_child).unwrap();
     assert_eq!(excluded_later.1, DiscoveryMatch::Excluded(saved.company));
+    assert!(pages(later_child).is_empty());
 
     let close = with_protected_writing(
         &fixture.config,
@@ -340,25 +407,32 @@ fn discovery_joins_the_real_enrolled_company_and_policy_owners() {
             later_entry,
             &close,
             store::ReviewedAction::Reinstatement,
-            OBSERVED + 1
+            observed() + 1
         ),
         ReceiptOutcome::Reinstated
     );
     let clear_later = original(later_child).unwrap();
     assert_eq!(clear_later.1, DiscoveryMatch::Clear(saved.company));
     assert_ne!(clear_later.0, excluded_later.0);
+    assert_eq!(pages(later_child), [BOARD]);
     exclude_company(
         &fixture,
         later_entry,
         at_destination,
         DecisionScopeChoice::ThisGoal,
-        OBSERVED + 2,
+        observed() + 2,
     );
     assert_eq!(
         original(later_child).unwrap().1,
         DiscoveryMatch::Excluded(saved.company)
     );
+    assert!(pages(later_child).is_empty());
     let reopened_child = open(goal);
+    assert_eq!(pages(reopened_child), [BOARD, OTHER_BOARD]);
+    assert_eq!(
+        crate::campaign::public_read_fixture_bytes(&fixture.root).unwrap(),
+        campaign_before
+    );
     assert_eq!(
         original(reopened_child).unwrap().1,
         DiscoveryMatch::Clear(saved.company)
