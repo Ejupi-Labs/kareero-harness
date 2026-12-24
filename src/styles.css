@@ -174,7 +174,13 @@ input[readonly], textarea[readonly] { background: var(--soft); }
 .saved-cv-text li + li { margin-block-start: .9rem; }
 [data-saved-cv-paragraph] { margin: 0; white-space: pre-wrap; unicode-bidi: plaintext; }
 [data-saved-cv-paragraph="title"] { font-weight: 600; }
-.saved-cv-text small { color: var(--muted); }
+.saved-cv-attribution {
+  margin: .25rem 0 0;
+  color: var(--muted);
+  font-size: .9375em;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
 .saved-cv-supporting-details {
   margin-block-start: 1.15rem;
   padding-block-start: .75rem;
@@ -352,7 +358,15 @@ textarea[data-material-focus="excerpt"] { margin-block-start: .4rem; }
 }
 .campaign-cv-actions > .campaign-cv-wording-action { margin-inline-start: auto; position: relative; left: var(--cv-wording-frame-x, 0px); top: var(--cv-wording-frame-y, 0px); }
 .campaign-cv-wording-action > .campaign-cv-wording-label { position: relative; left: var(--cv-wording-label-x, 0px); top: var(--cv-wording-label-y, 0px); }
-.campaign-cv-file { display: grid; grid-template-columns: minmax(0, 1fr); gap: .75rem; margin-top: 1rem; scroll-margin-block: 12px; }
+.campaign-cv-file {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: .75rem;
+  margin-top: 1rem;
+  /* The following goal action sits outside this grid and its gap. */
+  padding-block-end: .75rem;
+  scroll-margin-block: 12px;
+}
 .campaign-cv-file > .button { justify-self: start; }
 .campaign-cv-file > .feedback { margin: 0; }
 .campaign-cv-draft > [data-cv-focus="back"] + [data-cv-focus="result"] { margin-block-start: max(8px, .75rem); }
