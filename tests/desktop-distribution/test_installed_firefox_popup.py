@@ -2792,6 +2792,54 @@ class FirefoxPopupControls(unittest.TestCase):
         self.extension_structure(rows)
         return rows
 
+    def paired_stock_permission(self):
+        rows = self.stock_permission_rows()
+        baseline = self.no_layout_notification(False)
+        tab = next(item for item in rows if item["role"] == "page tab")
+        baseline.append(dict(tab))
+        baseline[2]["native_path"] = "/original-empty"
+        self.extension_structure(baseline)
+        session = self.empty_notification_session(baseline)
+        session.capture_empty_notification_baseline()
+        session.permission_context = firefox.permission_context(baseline, PID)
+        session.empty_notification = (firefox.empty_chrome_surface(baseline), None)
+        session.permission_request_started = True
+        empty = dict(baseline[2], path=(0, 0, 2))
+        rows.append(empty)
+        self.extension_structure(rows)
+        return session, baseline, rows
+
+    def test_distinct_stock_question_can_coexist_with_the_proven_empty_notification(self):
+        session, baseline, rows = self.paired_stock_permission()
+        self.assertEqual(firefox.permission_offer(rows, VIEW, PID, detailed=True)[0],
+                         "firefox-permission-offer-notifications")
+        with self.failure(firefox.PERMISSION_OFFER_AMBIGUOUS):
+            firefox.empty_chrome_surface(rows)
+        session.permission_snapshot.return_value = rows
+        state, offer = session.observe_permission()
+        self.assertEqual(state, "live")
+        session.permission_prior = offer
+        session.permission_click_started = True
+        session.permission_click_completed = True
+        session.permission_snapshot.side_effect = [baseline, rows]
+        self.assertNotEqual(session.observe_permission(baseline)[0], "absent")
+        session.permission_snapshot.side_effect = None
+        session.permission_snapshot.return_value = baseline
+        self.assertEqual(session.observe_permission(baseline), ("absent", None))
+
+    def test_paired_offer_refuses_a_replaced_or_changed_empty_object(self):
+        for changed in (
+                {"native_path": "/replacement"}, {"owner": PID + 1}, {"empty_native": False},
+                {"empty_action": "click"}, {"states": {"VISIBLE", "SHOWING", "ACTIVE"}},
+                {"permission_marks": frozenset({"caption"})}, {"empty_layout": "unproved"},
+        ):
+            with self.subTest(field=tuple(changed)):
+                session, _, rows = self.paired_stock_permission()
+                rows[-1].update(changed)
+                self.extension_structure(rows)
+                self.assertEqual(session.observe_permission(rows),
+                                 ("firefox-permission-offer-paired-baseline", None))
+
     def test_native_permission_attributes_keep_only_the_exact_stock_markers(self):
         visible = {"VISIBLE", "SHOWING", "ENABLED", "SENSITIVE"}
         allow = native_node("button", "Allow", visible)
