@@ -1200,6 +1200,107 @@ class FirefoxPopupControls(unittest.TestCase):
                 self.assertIsNone(session.preopen_notification)
                 send.assert_not_called()
 
+    def test_preopen_native_diagnostic_refuses_either_sample_before_any_extension_action(self):
+        cases = []
+        for detail in ("empty-name", "empty-description", "empty-child-count", "empty-child-count-changed",
+                       "empty-interface-inventory", "empty-interactive-interface", "empty-text-count",
+                       "empty-text-value", "empty-read"):
+            bad = self.delegated_notification(False)
+            bad[2].update(empty_native=False, empty_native_reason="firefox-permission-before-" + detail)
+            cases.append((bad, detail))
+        for detail, change in (
+                ("empty-visibility", lambda rows: rows[2].update(states={"SHOWING"})),
+                ("empty-focus", lambda rows: rows[2]["states"].add("FOCUSABLE")),
+                ("empty-geometry", lambda rows: rows[2].update(rect=None)),
+                ("empty-presentation-text", lambda rows: rows[2].update(text="private native text")),
+                ("empty-presentation-description", lambda rows: rows[2].update(description="private description")),
+                ("empty-unconfirmed", lambda rows: rows[2].update(empty_native=False,
+                    empty_native_reason="private unknown native diagnostic")),
+                ("other-content", lambda rows: rows.append(dict(row("", "panel", ancestors=(*rows[2]["ancestors"],
+                    ("notification", ""))), path=(0, 0, 1, 0), native_path="/notification/other", owner=PID))),
+                ("offer-ambiguous", lambda rows: rows.append(dict(rows[2], path=(0, 0, 9), native_path="/other-notification")))):
+            bad = self.delegated_notification(False)
+            change(bad)
+            cases.append((bad, detail))
+        for bad, detail in cases:
+            for phase in ("first", "second"):
+                with self.subTest(detail=detail, phase=phase):
+                    good = self.delegated_notification(False)
+                    session = self.send_session()
+                    session.capture_empty_notification_baseline = types.MethodType(
+                        firefox.FirefoxSession.capture_empty_notification_baseline, session)
+                    session.process = types.SimpleNamespace(pid=PID)
+                    session.active = Mock(return_value=MAIN)
+                    session.owned_windows = Mock(return_value=[MAIN_ROW])
+                    session.viewport = Mock(return_value=VIEW)
+                    session.fixture_selected = Mock(return_value=True)
+                    session.permission_snapshot = Mock(side_effect=[bad, good] if phase == "first" else [good, bad])
+                    with self.failure("firefox-permission-preopen-" + phase + "-" + detail), \
+                            patch.object(firefox, "input_command") as send:
+                        session.send_once()
+                    self.assertIsNone(session.preopen_notification)
+                    self.assertEqual(session.permission_snapshot.call_count, 1 if phase == "first" else 2)
+                    session.open_popup.assert_not_called()
+                    session.read.assert_not_called()
+                    session.grant.assert_not_called()
+                    send.assert_not_called()
+
+    def test_preopen_classifications_keep_precedence_and_unknown_reasons_generic(self):
+        # Exercise only closed existing classifications, including ones whose
+        # higher-level permission state may have provided no native fragment.
+        for source, detail in (
+                ("firefox-permission-before-incomplete", "incomplete"),
+                ("firefox-permission-before-inactive", "inactive"),
+                ("firefox-permission-before-partial-wording", "partial-wording"),
+                ("firefox-permission-before-partial-choices", "partial-choices"),
+                ("firefox-permission-before-empty-presentation-name", "empty-presentation-name"),
+                (firefox.PERMISSION_EVIDENCE, "evidence"),
+                ("private native value", "surface"),
+                ("firefox-permission-before-popup-title", "surface")):
+            with self.subTest(source=source):
+                rows = self.delegated_notification(False)
+                session = self.empty_notification_session(rows)
+                with patch.object(firefox, "before_native_permission", side_effect=CheckFailure(source)), \
+                        self.failure("firefox-permission-preopen-first-" + detail):
+                    session.capture_empty_notification_baseline()
+                self.assertIsNone(session.preopen_notification)
+        rows = native_permission()
+        session = self.empty_notification_session(rows)
+        with patch.object(firefox, "before_native_permission", side_effect=CheckFailure("firefox-permission-before-empty-action")), \
+                self.failure("firefox-permission-preopen-first-action"):
+            session.capture_empty_notification_baseline()
+        with patch.object(firefox, "before_native_permission", side_effect=CheckFailure("firefox-permission-before-empty-text-count")), \
+                self.failure("firefox-permission-preopen-first-permission-fragments"):
+            session.capture_empty_notification_baseline()
+        context = self.delegated_notification(False)
+        context.append(dict(row("Synthetic other window", "dialog", ancestors=context[1]["ancestors"]),
+                            path=(0, 1), native_path="/dialog", owner=PID))
+        session = self.empty_notification_session(context)
+        with self.failure("firefox-permission-preopen-first-context"):
+            session.capture_empty_notification_baseline()
+
+    def test_preopen_later_native_refusal_does_not_repeat_the_toolbar_or_select_the_addon(self):
+        initial = self.delegated_notification(False)
+        toolbar = dict(row("Extensions", "button", ancestors=(("application", "Firefox"),
+            ("frame", MAIN_ROW[4]), ("tool bar", "Navigation"))), path=(0, 0, 4))
+        invalid = self.delegated_notification(False)
+        invalid[2].update(empty_native=False, empty_native_reason="firefox-permission-before-empty-interface-inventory")
+        for phase in ("toolbar", "menu"):
+            with self.subTest(phase=phase):
+                session = self.empty_notification_session(initial)
+                session.capture_empty_notification_baseline()
+                baseline = session.preopen_notification
+                samples = [invalid] if phase == "toolbar" else [[*initial, toolbar], invalid]
+                session.permission_snapshot.side_effect = chain(samples, repeat(invalid))
+                session.click = Mock()
+                with self.permission_clock(), self.failure("firefox-permission-preopen-" + phase + "-empty-interface-inventory"):
+                    session.open_popup()
+                self.assertEqual(session.preopen_notification, baseline)
+                if phase == "toolbar":
+                    session.click.assert_not_called()
+                else:
+                    session.click.assert_called_once_with(toolbar, "firefox-toolbar")
+
     def test_first_menu_refuses_missing_tree_or_changed_baseline_after_one_toolbar_click(self):
         initial = self.delegated_notification(False)
         toolbar = dict(row("Extensions", "button", ancestors=(("application", "Firefox"),
@@ -1658,7 +1759,11 @@ class FirefoxPopupControls(unittest.TestCase):
         for reason in ("firefox-permission-preopen-baseline", "firefox-permission-preopen-action",
                        "firefox-permission-preopen-first-acquisition", "firefox-permission-preopen-second-object-changed",
                        "firefox-permission-preopen-toolbar-context", "firefox-permission-preopen-menu-permission-fragments",
-                       "firefox-permission-preopen-menu-presentation-changed"):
+                       "firefox-permission-preopen-menu-presentation-changed",
+                       "firefox-permission-preopen-first-empty-child-count-changed",
+                       "firefox-permission-preopen-second-empty-presentation-text",
+                       "firefox-permission-preopen-toolbar-incomplete", "firefox-permission-preopen-menu-offer-ambiguous",
+                       "firefox-permission-preopen-first-evidence"):
             current = dict(receipt, reason=reason, observations=list(check.FIREFOX_VISIT[:baseline]))
             self.assertEqual(checked(current), current)
             self.assertFalse(check.accepted(current))
@@ -1667,6 +1772,11 @@ class FirefoxPopupControls(unittest.TestCase):
             self.assertIsNone(checked(dict(current, observations=list(check.FIREFOX_VISIT[:baseline - 1]))))
             self.assertIsNone(checked(dict(current, observations=list(check.FIREFOX_VISIT[:baseline + 1]))))
             self.assertIsNone(checked(dict(current, permissionReturn="retained")))
+        for reason in ("firefox-permission-preopen-unknown-empty-text-count",
+                       "firefox-permission-preopen-first-empty-baseline",
+                       "firefox-permission-preopen-menu-popup-title",
+                       "firefox-permission-preopen-first-empty-text-count private text"):
+            self.assertIsNone(checked(dict(receipt, reason=reason, observations=list(check.FIREFOX_VISIT[:baseline]))))
         for reason in ("firefox-fixture-native-caption", "firefox-fixture-native-context", "firefox-fixture-native-permission"):
             current = dict(receipt, reason=reason, observations=list(check.FIREFOX_VISIT[:baseline - 1]))
             self.assertEqual(checked(current), current)
