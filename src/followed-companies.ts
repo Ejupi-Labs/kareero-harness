@@ -1,0 +1,420 @@
+import { escapeHtml } from './workspace-controls';
+import {
+  companyText, officialPageUrl, type CompanyDetails, type CompanyFollowResult,
+  type CompanyReview, type CompanyShelf, type CompanySource, type CompanySummary, type FollowedCompaniesNative,
+} from './native-followed-companies';
+
+const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' });
+const statusCopy: Record<CompanyDetails['checkStatus'], string> = {
+  confirmed: 'Original source confirmed.',
+  unchanged: 'The official source was unchanged at its last check.',
+  changed: 'The official source has changed since you followed this company.',
+  unavailable: 'The last source check could not verify the page. Saved evidence is still available.',
+  wrong_publisher: 'The last source check could not confirm the publisher. Saved evidence is still available.',
+};
+
+function companyButton(label: string, action: string, primary = false, extra = '') {
+  return `<button type="button" class="button button-${primary ? 'primary' : 'secondary'}" data-company-action="${action}" ${extra}>${escapeHtml(label)}</button>`;
+}
+
+function companyLabel(company: Omit<CompanySummary, 'company'>) {
+  return `${escapeHtml(company.officialDomain)}${company.qualifier ? ` · ${escapeHtml(company.qualifier)}` : ''}`;
+}
+
+function sameLabel(a: Omit<CompanySummary, 'company'>, b: Omit<CompanySummary, 'company'>) {
+  return a.name === b.name && a.officialDomain === b.officialDomain && a.qualifier === b.qualifier;
+}
+
+function sourceEvidence(source: CompanySource, title: string, preview = false) {
+  const { channel } = source;
+  const observed = new Date(source.observedAt * 1000);
+  return `<section class="company-evidence">
+    <h3>${escapeHtml(title)}</h3>
+    <dl class="company-source-facts">
+      <div><dt>Publisher</dt><dd>${escapeHtml(source.publisher)}</dd></div>
+      <div><dt>Observed</dt><dd><time datetime="${escapeHtml(observed.toISOString())}">${escapeHtml(dateFormat.format(observed))}</time></dd></div>
+      ${source.publisherDate ? `<div><dt>Publication date</dt><dd>${escapeHtml(source.publisherDate)}</dd></div>` : ''}
+      <div><dt>Page</dt><dd>${escapeHtml(source.sourceUrl)}</dd></div>
+      ${source.finalUrl !== source.sourceUrl ? `<div><dt>Final page</dt><dd>${escapeHtml(source.finalUrl)}</dd></div>` : ''}
+    </dl>
+    <blockquote>${escapeHtml(source.excerpt)}</blockquote>
+    ${channel ? `<details class="company-disclosure"${preview ? ' open' : ''}>
+      <summary>${preview ? 'View application instructions' : 'View saved application instructions'}</summary>
+      <dl class="company-source-facts">
+        <div><dt>Destination</dt><dd>${escapeHtml(channel.destination)}</dd></div>
+        <div><dt>Applies to</dt><dd>${escapeHtml(channel.scope)}</dd></div>
+      </dl>
+      <p class="company-exact-text">${escapeHtml(channel.instructions)}</p>
+      ${channel.excerpt !== channel.instructions ? `<blockquote>${escapeHtml(channel.excerpt)}</blockquote>` : ''}
+    </details>` : '<p class="company-channel-unknown">Application channel unknown</p>'}
+  </section>`;
+}
+
+function historyItems(history: CompanySource[]) {
+  return history.map((source) => `<li>${sourceEvidence(source, 'Earlier official source')}</li>`).join('');
+}
+
+function evidenceChanged(a: CompanySource, b: CompanySource) {
+  return !sameLabel(a, b) || a.publisher !== b.publisher || a.sourceUrl !== b.sourceUrl
+    || a.finalUrl !== b.finalUrl || a.observedAt !== b.observedAt || a.publisherDate !== b.publisherDate
+    || a.excerpt !== b.excerpt || a.channel?.destination !== b.channel?.destination
+    || a.channel?.scope !== b.channel?.scope || a.channel?.instructions !== b.channel?.instructions
+    || a.channel?.excerpt !== b.channel?.excerpt;
+}
+
+function messageFor(result: Exclude<CompanyFollowResult, { status: 'unconfirmed' }>) {
+  return result.status === 'saved' ? 'Company followed.' : 'Already followed for this goal.';
+}
+
+/** A child-scoped view. Pending work may update only the same pane, and can
+ * move focus only while the original activation still owns it. */
+export function mountFollowedCompanies(
+  host: HTMLElement,
+  initial: Exclude<CompanyShelf, { status: 'unavailable' }>,
+  native: FollowedCompaniesNative,
+  goalTitle: string,
+  current: () => boolean,
+) {
+  const doc = host.ownerDocument;
+  const view = doc.defaultView!;
+  let companies = initial.status === 'available' ? initial.companies : [];
+  let pane: AbortController | undefined;
+  let disposed = false;
+
+  function begin(markup: string) {
+    pane?.abort();
+    const next = new AbortController();
+    pane = next;
+    host.innerHTML = markup;
+    return {
+      signal: next.signal,
+      active: () => !disposed && pane === next && !next.signal.aborted && host.isConnected && current(),
+    };
+  }
+
+  function find<T extends HTMLElement>(attribute: string) {
+    return host.querySelector<T>(`[data-company-${attribute}]`)!;
+  }
+
+  function control(action: string) {
+    return host.querySelector<HTMLButtonElement>(`[data-company-action="${action}"]`)!;
+  }
+
+  function listen(action: string, signal: AbortSignal, run: (button: HTMLButtonElement) => void) {
+    const button = control(action);
+    button.addEventListener('click', () => {
+      if (button.getAttribute('aria-disabled') !== 'true') run(button);
+    }, { signal });
+    return button;
+  }
+
+  function disable(button: HTMLButtonElement, value: boolean) {
+    if (value) button.setAttribute('aria-disabled', 'true');
+    else button.removeAttribute('aria-disabled');
+  }
+
+  function focusLease(trigger: HTMLElement, paneSignal: AbortSignal) {
+    const temporary = new AbortController();
+    const { signal } = temporary;
+    const left = view.scrollX, top = view.scrollY;
+    let owns = doc.activeElement === trigger && doc.hasFocus() && doc.getSelection()?.isCollapsed !== false;
+    const retire = () => { owns = false; };
+    for (const event of ['focusin', 'keydown', 'pointerdown', 'visibilitychange']) {
+      doc.addEventListener(event, retire, { signal });
+    }
+    doc.addEventListener('selectionchange', () => {
+      if (doc.getSelection()?.isCollapsed === false) retire();
+    }, { signal });
+    view.addEventListener('blur', retire, { signal });
+    const abort = () => { retire(); temporary.abort(); };
+    paneSignal.addEventListener('abort', abort, { once: true });
+    return () => {
+      paneSignal.removeEventListener('abort', abort);
+      temporary.abort();
+      return owns && !doc.hidden && doc.activeElement === trigger && doc.hasFocus()
+        && view.scrollX === left && view.scrollY === top && doc.getSelection()?.isCollapsed !== false;
+    };
+  }
+
+  function returnToList(focusCompany?: CompanySummary) {
+    const { signal } = begin(`
+      <div class="company-list">
+        ${initial.status === 'empty' && companies.length === 0 ? '<p class="supporting">No followed companies for this goal.</p>' : ''}
+        ${companyButton('Follow a company', 'open-form', true)}
+        ${companies.length ? `<ul class="company-rows">${companies.map(company =>
+          `<li><button type="button" class="company-row" data-company-row="${escapeHtml(company.company)}">
+            <span class="company-row-name">${escapeHtml(company.name)}</span>
+            <span class="company-row-identity">${companyLabel(company)}</span>
+          </button></li>`).join('')}</ul>` : ''}
+      </div>`);
+    const openForm = listen('open-form', signal, showForm);
+    for (const row of host.querySelectorAll<HTMLButtonElement>('[data-company-row]')) {
+      const company = companies.find(item => item.company === row.dataset.companyRow)!;
+      row.addEventListener('click', () => openCompany(company), { signal });
+    }
+    if (focusCompany) {
+      const row = Array.from(host.querySelectorAll<HTMLButtonElement>('[data-company-row]'))
+        .find(button => button.dataset.companyRow === focusCompany.company);
+      (row ?? openForm).focus();
+    }
+  }
+
+  function remember(company: CompanySummary) {
+    const at = companies.findIndex(item => item.company === company.company || sameLabel(item, company));
+    companies = at < 0 ? [...companies, company] : companies.map((item, index) => index === at ? company : item);
+    companies.sort((a, b) => {
+      for (const [left, right] of [[a.name, b.name], [a.officialDomain, b.officialDomain], [a.qualifier ?? '', b.qualifier ?? '']]) {
+        if (left !== right) return left < right ? -1 : 1;
+      }
+      return 0;
+    });
+  }
+
+  function showForm() {
+    const { active, signal } = begin(`
+      <section class="company-pane" aria-labelledby="company-form-heading">
+        <h2 id="company-form-heading">Follow a company</h2>
+        <form data-company-lookup-form novalidate>
+          <div class="field">
+            <label for="company-official-page">Official company page</label>
+            <input id="company-official-page" data-company-url type="url" inputmode="url" autocomplete="off" spellcheck="false">
+          </div>
+          <div class="actions">
+            ${companyButton('Look up official source', 'lookup', true)}
+          </div>
+        </form>
+        <div class="field">
+          <label for="company-reason">Why you follow</label>
+          <textarea id="company-reason" data-company-reason-field aria-describedby="company-reason-hint"></textarea>
+          <p class="hint" id="company-reason-hint">Saved privately for this goal.</p>
+        </div>
+        <div data-company-review></div>
+        <p data-company-note role="status" aria-live="polite" aria-atomic="true"></p>
+        <div class="actions">
+          ${companyButton('Follow company', 'submit', true, 'hidden')}
+          ${companyButton('Check this follow', 'check', true, 'hidden')}
+          ${companyButton('View saved company', 'view', true, 'hidden')}
+          ${companyButton('Go back to the list', 'back')}
+        </div>
+      </section>`);
+    const url = find<HTMLInputElement>('url');
+    const reason = find<HTMLTextAreaElement>('reason-field');
+    const reviewPanel = find('review');
+    const note = find('note');
+    let revision = 0;
+    let reviewed: CompanyReview | null = null;
+    let busy: 'lookup' | 'submit' | 'check' | null = null;
+    let frozen = false;
+    let held = false;
+    let committed: Exclude<CompanyFollowResult, { status: 'unconfirmed' }> | null = null;
+
+    function announce(text: string) { note.textContent = text; }
+
+    function update() {
+      url.readOnly = frozen;
+      reason.readOnly = frozen;
+      disable(lookup, frozen || busy === 'lookup');
+      submit.hidden = !reviewed || (held || committed !== null) && doc.activeElement !== submit;
+      disable(submit, frozen || !reviewed);
+      check.hidden = !held && doc.activeElement !== check;
+      disable(check, busy !== null || !held);
+      showSaved.hidden = committed === null;
+      disable(back, frozen && committed === null);
+    }
+
+    function discardReview() {
+      if (reviewed) void native.retire(reviewed.review);
+      reviewed = null;
+      reviewPanel.replaceChildren();
+    }
+
+    async function lookupSource() {
+      if (!active() || frozen || busy) return;
+      if (!officialPageUrl(url.value)) {
+        url.setAttribute('aria-invalid', 'true');
+        announce('Enter a full HTTPS address for the official company page.');
+        url.focus();
+        return;
+      }
+      const addressed = url.value;
+      const attempt = ++revision;
+      discardReview();
+      busy = 'lookup';
+      url.removeAttribute('aria-invalid');
+      announce('Looking up the official source…');
+      update();
+      let reply: CompanyReview | null = null;
+      try { reply = await native.review(addressed); } catch { /* The form remains available for another deliberate lookup. */ }
+      if (!active() || revision !== attempt || addressed !== url.value) {
+        if (reply && current()) void native.retire(reply.review);
+        return;
+      }
+      busy = null;
+      if (!reply || reply.goal !== goalTitle) {
+        if (reply) void native.retire(reply.review);
+        announce('The official company page could not be verified. Check the address and look it up again.');
+      } else {
+        reviewed = reply;
+        const observed = reply.source;
+        reviewPanel.innerHTML = `<section class="company-review" aria-labelledby="company-review-heading">
+          <h3 id="company-review-heading">${escapeHtml(observed.name)}</h3>
+          <p class="supporting">${companyLabel(observed)}</p>
+          ${sourceEvidence(observed, 'Official source', true)}
+          ${reply.firstUse ? '<p class="company-setup-note">Following this company also sets up saved companies for you.</p>' : ''}
+        </section>`;
+        announce('Official page verified. Review the evidence before following.');
+      }
+      update();
+    }
+
+    async function save(trigger: HTMLButtonElement, checking: boolean) {
+      if (!active() || !reviewed || busy || committed || (checking ? !held : frozen)) return;
+      if (!checking && !companyText(reason.value, 4096)) {
+        reason.setAttribute('aria-invalid', 'true');
+        announce('Enter a reason of up to 4,096 bytes.');
+        reason.focus();
+        return;
+      }
+      const token = reviewed;
+      const owns = focusLease(trigger, signal);
+      frozen = true;
+      busy = checking ? 'check' : 'submit';
+      announce(checking ? 'Checking the original follow…' : 'Saving this follow…');
+      update();
+      const result = await (checking ? native.checkReview(token.review) : native.submit(token.review, reason.value));
+      const canMove = owns();
+      if (!active() || reviewed !== token) return;
+      busy = null;
+      if (result.status === 'unconfirmed' || !sameLabel(result.company, token.source)) {
+        held = true;
+        announce('The follow is unconfirmed. Use Check this follow to look for the original result.');
+        update();
+        if (canMove) {
+          check.focus({ preventScroll: true });
+          update();
+        }
+      } else {
+        committed = result;
+        held = false;
+        remember(result.company);
+        announce(messageFor(result));
+        update();
+        if (canMove) openCompany(result.company, messageFor(result));
+      }
+    }
+
+    const lookup = listen('lookup', signal, lookupSource);
+    const submit = listen('submit', signal, trigger => { void save(trigger, false); });
+    const check = listen('check', signal, trigger => { void save(trigger, true); });
+    const showSaved = listen('view', signal, () => {
+      if (committed) openCompany(committed.company, messageFor(committed));
+    });
+    const back = listen('back', signal, () => {
+      discardReview();
+      returnToList();
+      control('open-form').focus();
+    });
+    find<HTMLFormElement>('lookup-form').addEventListener('submit', event => {
+      event.preventDefault();
+      if (lookup.getAttribute('aria-disabled') !== 'true') void lookupSource();
+    }, { signal });
+    url.addEventListener('input', () => {
+      if (!frozen) {
+        revision++;
+        busy = null;
+        url.removeAttribute('aria-invalid');
+        discardReview();
+        announce('');
+        update();
+      }
+    }, { signal });
+    reason.addEventListener('input', () => reason.removeAttribute('aria-invalid'), { signal });
+    update();
+    url.focus();
+  }
+
+  function openCompany(company: CompanySummary, outcome?: string) {
+    const { active, signal } = begin(`
+      <section class="company-pane" aria-labelledby="company-detail-heading">
+        <h2 id="company-detail-heading" tabindex="-1">${escapeHtml(company.name)}</h2>
+        <p class="company-row-identity">${companyLabel(company)}</p>
+        ${outcome ? `<p class="success">${escapeHtml(outcome)}</p>` : ''}
+        <p data-company-note role="status" aria-live="polite" aria-atomic="true">Reading saved company evidence…</p>
+        <div class="actions">${companyButton('Go back to the list', 'back')}</div>
+        <div data-company-detail></div>
+      </section>`);
+    listen('back', signal, () => returnToList(company));
+    host.querySelector<HTMLElement>('#company-detail-heading')!.focus();
+    const note = find('note');
+    const detail = find('detail');
+    void native.read(company.company).then(value => {
+      if (!active()) return;
+      if (!value || !sameLabel(value.company, company)) {
+        note.textContent = 'The saved company evidence is unavailable.';
+        return;
+      }
+      note.textContent = statusCopy[value.checkStatus];
+      detail.innerHTML = `
+        <section class="company-reason"><h3>Why you follow</h3><p class="company-exact-text" data-company-reason>${escapeHtml(value.reason)}</p></section>
+        ${sourceEvidence(value.current, 'Official source')}
+        ${evidenceChanged(value.original, value.current) ? sourceEvidence(value.original, 'Original reviewed source') : ''}
+        ${value.history.length || value.more ? `<details class="company-disclosure company-history" data-company-history>
+          <summary>Earlier observations</summary>
+          <ol data-company-history-items>${historyItems(value.history)}</ol>
+          ${companyButton('Load earlier observations', 'history', false, value.more ? '' : 'hidden')}
+          <p data-company-history-note role="status" aria-live="polite"></p>
+        </details>` : ''}
+        <div class="actions">${companyButton('Check saved follow', 'check-saved')}</div>
+        <p data-company-check-note role="status" aria-live="polite" aria-atomic="true"></p>`;
+      listen('check-saved', signal, trigger => {
+        disable(trigger, true);
+        const status = find('check-note');
+        status.textContent = 'Checking the original follow…';
+        void native.checkSaved(company.company).then(result => {
+          if (!active()) return;
+          disable(trigger, false);
+          status.textContent = result.status !== 'unconfirmed' && sameLabel(result.company, company)
+            ? result.status === 'saved' ? 'Original follow confirmed.' : 'Already followed for this goal.'
+            : 'Could not confirm the original follow.';
+        });
+      });
+      if (value.history.length || value.more) {
+        let cursor = value.more;
+        listen('history', signal, trigger => {
+          if (!cursor) return;
+          const originalCursor = cursor;
+          disable(trigger, true);
+          const status = find('history-note');
+          status.textContent = 'Reading earlier observations…';
+          void native.history(company.company, originalCursor).then(page => {
+            if (!active()) return;
+            disable(trigger, false);
+            if (!page) {
+              status.textContent = 'Earlier observations are unavailable.';
+              return;
+            }
+            cursor = page.more;
+            find('history-items').insertAdjacentHTML('beforeend', historyItems(page.history));
+            status.textContent = cursor ? 'Earlier observations loaded.' : 'All saved observations are shown.';
+            if (!cursor) {
+              if (doc.activeElement === trigger) {
+                status.tabIndex = -1;
+                status.focus({ preventScroll: true });
+              }
+              trigger.hidden = true;
+            }
+          }, () => {
+            if (!active()) return;
+            disable(trigger, false);
+            status.textContent = 'Earlier observations are unavailable.';
+          });
+        });
+      }
+    }, () => {
+      if (active()) note.textContent = 'The saved company evidence is unavailable.';
+    });
+  }
+
+  returnToList();
+  return { dispose() { disposed = true; pane?.abort(); host.replaceChildren(); } };
+}

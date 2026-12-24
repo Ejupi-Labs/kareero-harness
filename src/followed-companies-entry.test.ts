@@ -1355,3 +1355,167 @@ it('retires the aligned answer on departure without taking over manual scrolling
   expect(current.isConnected).toBe(false);
   expect(root.querySelector('.followed-companies-displaced-answer')).toBeNull();
 });
+
+const railCompany = { company: id(20), name: 'Alder Works', officialDomain: 'alder.example', qualifier: 'Rail' };
+const hotelCompany = { company: id(21), name: 'Alder Works', officialDomain: 'hotel.example', qualifier: 'Hospitality' };
+const source = {
+  name: railCompany.name, officialDomain: railCompany.officialDomain, qualifier: railCompany.qualifier,
+  publisher: 'Alder Works', sourceUrl: 'https://alder.example/rail', finalUrl: 'https://alder.example/careers',
+  observedAt: 1_700_000_000, publisherDate: null, excerpt: 'Companies within the rail group.',
+  channel: { destination: 'jobs@alder.example', scope: 'Rail', instructions: 'Send a CV.', excerpt: 'We welcome unsolicited rail applications.' },
+};
+const currentSource = {
+  ...source, observedAt: source.observedAt + 3600, excerpt: 'Rail careers information was updated.', channel: null,
+};
+const detail = {
+  company: railCompany, reason: '  My original reason for rail.\n', original: source, current: currentSource,
+  checkStatus: 'changed', history: [source], more: id(24),
+};
+function companyButton(label: string) {
+  const button = Array.from(root.querySelectorAll('button')).find(node => !node.hidden && node.textContent?.trim() === label);
+  if (!button) throw new Error(`Followed-company control is missing: ${label}`);
+  return button;
+}
+function companyField<T extends HTMLInputElement | HTMLTextAreaElement>(label: string, value: string) {
+  const field = Array.from(root.querySelectorAll<HTMLLabelElement>('label')).find(node => node.textContent?.trim() === label)?.control as T | null;
+  if (!field) throw new Error(`Followed-company field is missing: ${label}`);
+  field.value = value;
+  field.dispatchEvent(new Event('input', { bubbles: true }));
+  return field;
+}
+function nativeCompanyRoute(command: string) {
+  if (command === 'open_saved_goal_entry') return { goal, entry: id(2) };
+  if (command === 'enter_followed_companies') return id(3);
+  if (command === 'return_from_followed_companies') return id(4);
+  if (command === 'leave_saved_goal_entry') return null;
+  throw new Error(`Unexpected navigation command: ${command}`);
+}
+
+it('looks up only on request, preserves a held form and reads the exact winning reason after a duplicate', async () => {
+  const reason = '  Vorrei conoscere l’officina.\n';
+  const review = id(22);
+  const call = vi.fn<Invoke>(async command => {
+    switch (command) {
+      case 'read_followed_companies_shelf': return { status: 'first_review' };
+      case 'review_company_source': return { review, goal: goal.title, firstUse: true, source };
+      case 'submit_company_follow': throw new Error('No response');
+      case 'check_company_follow': return { status: 'already_followed', company: railCompany };
+      case 'read_followed_company': return detail;
+      default: return nativeCompanyRoute(command);
+    }
+  });
+  await openSavedGoal(call);
+  action('open-followed-companies').click();
+  await vi.waitFor(() => expect(companyButton('Follow a company')).toBeTruthy());
+  expect(root.querySelector('main')?.textContent).not.toContain('No followed companies');
+  expect(call.mock.calls.filter(([name]) => name === 'review_company_source')).toHaveLength(0);
+  companyButton('Follow a company').click();
+  companyField<HTMLInputElement>('Official company page', source.sourceUrl);
+  const reasonField = companyField<HTMLTextAreaElement>('Why you follow', reason);
+  const look = companyButton('Look up official source');
+  look.focus();
+  look.click();
+  await vi.waitFor(() => expect(companyButton('Follow company').getAttribute('aria-disabled')).not.toBe('true'));
+  expect(root.querySelector('main')?.textContent).toContain('also sets up saved companies');
+  expect(call).toHaveBeenCalledWith('review_company_source', { input: { entry: id(3), url: source.sourceUrl } });
+  expect(reasonField.value).toBe(reason);
+  companyButton('Follow company').focus();
+  companyButton('Follow company').click();
+  await vi.waitFor(() => expect(companyButton('Check this follow')).toBeTruthy());
+  expect(document.activeElement).toBe(companyButton('Check this follow'));
+  expect(reasonField.value).toBe(reason);
+  expect(reasonField.readOnly).toBe(true);
+  expect(call.mock.calls.filter(([name]) => name === 'submit_company_follow')).toEqual([
+    ['submit_company_follow', { input: { entry: id(3), review, reason } }],
+  ]);
+  companyButton('Check this follow').click();
+  await vi.waitFor(() => expect(root.querySelector('[data-company-reason]')?.textContent).toBe(detail.reason));
+  expect(call).toHaveBeenCalledWith('check_company_follow', { input: { entry: id(3), review } });
+  expect(call).toHaveBeenCalledWith('read_followed_company', { input: { entry: id(3), company: railCompany.company } });
+  expect(companyButton('Go back to the list')).toBeTruthy();
+  expect(root.querySelector('main')?.textContent).toContain('Application channel unknown');
+  expect(root.querySelector('main')?.textContent).toContain('We welcome unsolicited rail applications.');
+  expect(root.querySelector('.followed-companies a')).toBeNull();
+});
+
+it('retires the reviewed URL on edit and rejects an out-of-date official reply without disclosing it', async () => {
+  const stale = deferred<unknown>();
+  const newest = { ...source, excerpt: 'Evidence for the current page.' };
+  const reviewed = id(22);
+  const call = vi.fn<Invoke>(async (command, args) => {
+    switch (command) {
+      case 'read_followed_companies_shelf': return { status: 'empty' };
+      case 'review_company_source': return (args?.input as { url: string }).url.endsWith('first')
+        ? stale.promise : { review: reviewed, goal: goal.title, firstUse: true, source: newest };
+      case 'retire_company_review': return null;
+      default: return nativeCompanyRoute(command);
+    }
+  });
+  await openSavedGoal(call);
+  action('open-followed-companies').click();
+  await vi.waitFor(() => expect(companyButton('Follow a company')).toBeTruthy());
+  companyButton('Follow a company').click();
+  companyField<HTMLInputElement>('Official company page', 'https://alder.example/first');
+  companyButton('Look up official source').click();
+  companyField<HTMLInputElement>('Official company page', 'https://alder.example/second');
+  companyButton('Look up official source').click();
+  await vi.waitFor(() => expect(root.textContent).toContain(newest.excerpt));
+  stale.resolve({ review: id(23), goal: goal.title, firstUse: true, source: { ...source, excerpt: 'Stale private page evidence' } });
+  await vi.waitFor(() => expect(call).toHaveBeenCalledWith('retire_company_review', { input: { entry: id(3), review: id(23) } }));
+  expect(root.textContent).not.toContain('Stale private page evidence');
+  companyField<HTMLInputElement>('Official company page', 'https://alder.example/third');
+  await vi.waitFor(() => expect(call).toHaveBeenCalledWith('retire_company_review', { input: { entry: id(3), review: reviewed } }));
+  expect(root.textContent).not.toContain(newest.excerpt);
+  expect(call.mock.calls.some(([name]) => name === 'submit_company_follow')).toBe(false);
+});
+
+it('opens and returns to a distinguishable saved row with passive receipt and history checks', async () => {
+  const call = vi.fn<Invoke>(async command => {
+    switch (command) {
+      case 'read_followed_companies_shelf': return { status: 'available', companies: [railCompany, hotelCompany] };
+      case 'read_followed_company': return detail;
+      case 'read_followed_company_history': return { history: [{ ...source, excerpt: 'An earlier rail publication.' }], more: null };
+      case 'check_saved_company_follow': return { status: 'saved', company: railCompany };
+      default: return nativeCompanyRoute(command);
+    }
+  });
+  await openSavedGoal(call);
+  action('open-followed-companies').click();
+  await vi.waitFor(() => expect(root.querySelectorAll('[data-company-row]')).toHaveLength(2));
+  expect(root.textContent).toContain(railCompany.officialDomain);
+  expect(root.textContent).toContain(hotelCompany.officialDomain);
+  root.querySelector<HTMLButtonElement>(`[data-company-row="${railCompany.company}"]`)!.click();
+  await vi.waitFor(() => expect(root.querySelector('[data-company-reason]')?.textContent).toBe(detail.reason));
+  root.querySelector<HTMLDetailsElement>('[data-company-history]')!.open = true;
+  companyButton('Load earlier observations').click();
+  await vi.waitFor(() => expect(root.textContent).toContain('An earlier rail publication.'));
+  expect(call).toHaveBeenCalledWith('read_followed_company_history', { input: { entry: id(3), company: railCompany.company, after: detail.more } });
+  companyButton('Check saved follow').click();
+  await vi.waitFor(() => expect(root.textContent).toContain('Original follow confirmed.'));
+  expect(call).toHaveBeenCalledWith('check_saved_company_follow', { input: { entry: id(3), company: railCompany.company } });
+  companyButton('Go back to the list').click();
+  expect(document.activeElement).toBe(root.querySelector(`[data-company-row="${railCompany.company}"]`));
+  expect(call.mock.calls.some(([name]) => ['review_company_source', 'submit_company_follow'].includes(name))).toBe(false);
+});
+
+it('closes private company evidence when the exact native reply retires the Direct entry', async () => {
+  const call = vi.fn<Invoke>(async command => {
+    switch (command) {
+      case 'read_followed_companies_shelf': return { status: 'available', companies: [railCompany] };
+      case 'read_followed_company': return detail;
+      case 'check_saved_company_follow': throw 'stale_parent';
+      default: return nativeCompanyRoute(command);
+    }
+  });
+  await openSavedGoal(call);
+  action('open-followed-companies').click();
+  await vi.waitFor(() => expect(root.querySelector('[data-company-row]')).toBeTruthy());
+  root.querySelector<HTMLButtonElement>('[data-company-row]')!.click();
+  await vi.waitFor(() => expect(root.querySelector('[data-company-reason]')?.textContent).toBe(detail.reason));
+  companyButton('Check saved follow').focus();
+  companyButton('Check saved follow').click();
+  await vi.waitFor(() => expect(status()).toBe('Followed companies are unavailable for this goal.'));
+  expect(root.querySelector('[data-company-reason]')).toBeNull();
+  expect(root.textContent).not.toContain(source.excerpt);
+  expect(document.activeElement).toBe(action('back-from-followed-companies'));
+});
