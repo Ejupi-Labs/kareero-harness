@@ -14,6 +14,7 @@ const TIMEOUT: Duration = Duration::from_secs(12);
 const READY: &[u8] = b"source evidence held";
 const PROCEED: &[u8] = b"attempt source settlement";
 const REFUSED: &[u8] = b"stale source evidence refused";
+const COMMITTED: &[u8] = b"held source evidence committed";
 
 #[derive(Clone, Copy)]
 #[repr(u8)]
@@ -21,6 +22,7 @@ enum HeldResponse {
     Changed,
     Failure,
     ChangedWithEqualEvidence,
+    WinningChange,
 }
 
 fn expect_signal(stream: &mut UnixStream, expected: &[u8]) {
@@ -64,9 +66,9 @@ impl EvidenceHolder {
         holder
     }
 
-    fn require_refusal(mut self) {
+    fn finish(mut self, signal: &[u8]) {
         self.stream.write_all(PROCEED).unwrap();
-        expect_signal(&mut self.stream, REFUSED);
+        expect_signal(&mut self.stream, signal);
         assert_eq!(self.stream.read(&mut [0]).unwrap(), 0);
         let deadline = Instant::now() + TIMEOUT;
         loop {
@@ -146,6 +148,10 @@ fn updated_page(detail: &CompanyDetail, excerpt: &str, digest: u8) -> ReviewedOb
     page
 }
 
+fn child_page(detail: &CompanyDetail) -> ReviewedObservation {
+    updated_page(detail, "The official page describes the evening workshops.", 0x31)
+}
+
 #[test]
 #[ignore = "private process for the isolated original source test"]
 fn hold_original_source_evidence() {
@@ -161,15 +167,10 @@ fn hold_original_source_evidence() {
     let watch = BeforeSourceEffect::observe(&fixture.pair);
     let (company, original) = fixture.read(&fixture.original, fixture.receipt);
     assert!(watch.current(), "the initial evidence read must be passive");
-    let changed = || {
-        SourceCheckResponse::Page(updated_page(
-            &original,
-            "A new page from the delayed check.",
-            0x31,
-        ))
-    };
+    let changed = || SourceCheckResponse::Page(child_page(&original));
+    let wins = response[0] == HeldResponse::WinningChange as u8;
     let (response, require_witness) = match response[0] {
-        value if value == HeldResponse::Changed as u8 => (changed(), false),
+        value if value == HeldResponse::Changed as u8 || wins => (changed(), false),
         value if value == HeldResponse::Failure as u8 => (SourceCheckResponse::Unavailable, false),
         value if value == HeldResponse::ChangedWithEqualEvidence as u8 => (changed(), true),
         _ => panic!("unexpected source process response"),
@@ -183,6 +184,12 @@ fn hold_original_source_evidence() {
         witness_refused.set(witness_refused.get() || !current);
         current
     });
+    if wins {
+        assert_eq!(result.unwrap(), CompanyCheckStatus::Changed);
+        assert_eq!(watch.admissions.get(), 1);
+        stream.write_all(COMMITTED).unwrap();
+        return;
+    }
     assert!(result.is_err(), "stale evidence reached settlement");
     assert_eq!(watch.admissions.get(), 0);
     if require_witness {
@@ -215,7 +222,7 @@ fn settle(
 fn require_refusal(fixture: &OriginalSourceFixture, holder: EvidenceHolder) -> CompanyDetail {
     let before = fixture.store();
     let (_, winning_detail) = fixture.read(&fixture.original, fixture.receipt);
-    holder.require_refusal();
+    holder.finish(REFUSED);
     assert!(
         fixture.store() == before,
         "the refused process changed the original pair"
@@ -308,4 +315,81 @@ fn source_check_rejects_stale_evidence_held_by_another_process() {
     println!(
         "\nKAREERO_COMPANY_WRITE_CHECK source_check_rejects_stale_evidence_held_by_another_process"
     );
+}
+
+#[test]
+fn first_source_check_can_commit_before_a_later_check() {
+    let Some(fixture) = OriginalSourceFixture::install() else {
+        return;
+    };
+    let account_before = original_bytes(&fixture.config);
+
+    // The parent claims its evidence first. The child holds a later,
+    // different candidate before the original invitation is withdrawn.
+    let watch = BeforeSourceEffect::observe(&fixture.pair);
+    let (company, original) = fixture.read(&fixture.original, fixture.receipt);
+    let holder = EvidenceHolder::start(fixture.receipt, HeldResponse::Changed);
+    let mut withdrawn = original.current.clone();
+    assert!(withdrawn.channel.take().is_some());
+    assert_eq!(
+        fixture
+            .apply(
+                &company,
+                &original.expected,
+                SourceCheckResponse::Page(withdrawn.clone()),
+                &|cut| watch.at(cut),
+            )
+            .unwrap(),
+        CompanyCheckStatus::Changed
+    );
+    assert_eq!(watch.admissions.get(), 1);
+    let first = require_refusal(&fixture, holder);
+    assert_eq!(first.check_status, CompanyCheckStatus::Changed);
+    assert!(first.current == withdrawn && first.original == original.original);
+    assert_eq!(first.history.len(), 1);
+    assert!(first.history[0].observation() == &original.current);
+
+    // Reverse the process roles. The child claims first and commits its own
+    // revision while the parent holds a different candidate from that view.
+    let holder = EvidenceHolder::start(fixture.receipt, HeldResponse::WinningChange);
+    let watch = BeforeSourceEffect::observe(&fixture.pair);
+    let (company, later) = fixture.read(&fixture.original, fixture.receipt);
+    assert!(later == first);
+    let losing_page = updated_page(
+        &later,
+        "The official page describes the weekend workshops.",
+        0x34,
+    );
+    let winning_page = child_page(&later);
+    assert!(losing_page != winning_page);
+    let before = fixture.store();
+    holder.finish(COMMITTED);
+    let after = fixture.store();
+    assert!(after[0] != before[0]);
+    assert!(
+        fixture
+            .apply(
+                &company,
+                &later.expected,
+                SourceCheckResponse::Page(losing_page),
+                &|cut| watch.at(cut),
+            )
+            .is_err()
+    );
+    assert_eq!(watch.admissions.get(), 0);
+    assert!(fixture.store() == after);
+    let (_, second) = fixture.read(&fixture.original, fixture.receipt);
+    assert_eq!(second.check_status, CompanyCheckStatus::Changed);
+    assert_eq!(second.reason, REASON);
+    assert!(second.original == original.original && second.current == winning_page);
+    assert_eq!(second.history.len(), 2);
+    assert!(
+        second
+            .history
+            .iter()
+            .any(|entry| entry.observation() == &withdrawn)
+    );
+    assert!(second.history.contains(&first.history[0]));
+    assert_eq!(original_bytes(&fixture.config), account_before);
+    println!("\nKAREERO_COMPANY_WRITE_CHECK first_source_check_can_commit_before_a_later_check");
 }
