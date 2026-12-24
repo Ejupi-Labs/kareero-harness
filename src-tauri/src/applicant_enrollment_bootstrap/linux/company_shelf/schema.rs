@@ -117,7 +117,9 @@ impl StoreVersion {
             |row| row.get::<_, i64>(0),
         )? {
             1 => Ok(Self::Original),
-            2 => Ok(Self::Openings),
+            // A build without opening reads cannot distinguish a withdrawal
+            // from structured evidence that it did not inspect.
+            2 if cfg!(feature = "verified-employer-openings") => Ok(Self::Openings),
             _ => Err(PrivateStoreUnavailable),
         }
     }
