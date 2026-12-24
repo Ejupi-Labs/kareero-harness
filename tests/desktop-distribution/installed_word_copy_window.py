@@ -25,6 +25,7 @@ READY = cv.AVAILABLE - {'SHOWING'}
 TEXT = cv.VALUES | {'list item', 'status', 'status bar'}
 COPY = 'Save a Word copy…'
 DETAILS = 'File and review details'
+LIBRARY_LOADING = 'Loading saved documents and reviews…'
 DISCLOSURES = {*cv.BUTTON_ROLES, 'toggle button', 'disclosure triangle'}
 SAVE = 'Choose folder and save'
 CHECK = 'Check saved copy'
@@ -226,8 +227,26 @@ def pick_document(journey, document):
     def library_arrived(tree):
         return section(tree, 'Saved documents', 'library-heading') if has(tree, 'Saved documents', {'heading'}) else None
 
-    tree, _, _ = wait(journey, library_arrived, 'library-heading')
-    initial, _ = library_choice(tree, document)
+    tree, _, (heading, _) = wait(journey, library_arrived, 'library-heading')
+    library_context = cv.form_context(tree, heading, 'Saved documents')
+
+    def loaded(tree):
+        heading, scope = section(tree, 'Saved documents', 'library-heading')
+        require(cv.form_context(tree, heading, 'Saved documents') == library_context, 'library-heading')
+        if has(tree, LIBRARY_LOADING):
+            loading = leaf(tree, LIBRARY_LOADING, 'library-file')
+            require(loading in scope and not any(
+                row['native_role'] in (*cv.CHECKBOXES, *cv.SELECTS) and VISIBLE <= row['states'] for row in scope
+            ), 'library-file')
+            caption = f'{document.filename} · DOCX Version {document.version}'
+            require(not has(scope, caption), 'library-file')
+            return None
+        return library_choice(tree, document)
+
+    bound = loaded(tree)
+    if bound is None:
+        _, _, bound = wait(journey, loaded, 'library-file')
+    initial, _ = bound
     require('CHECKED' not in initial['states'], 'library-selection')
 
     def unchecked(tree):
