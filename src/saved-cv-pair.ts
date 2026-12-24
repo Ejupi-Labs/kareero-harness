@@ -1,5 +1,6 @@
 import { exactOperation } from './campaign-cv-draft';
-import { validGraphicalReview, type GraphicalFileService, type SavedFileContents, type SavedGraphicalReview } from './campaign-cv-graphical-file';
+import { sameGraphicalVersion } from './goal-graphical-history';
+import { validGraphicalReview, type GraphicalReview, type GraphicalFileService, type SavedFileContents, type SavedGraphicalReview } from './campaign-cv-graphical-file';
 import { denseArray, fields, matches } from './campaign-cv-layout';
 import { distinctGeneratedVersion } from './campaign-material-document';
 import { sameMaterialReview, type MaterialReview } from './campaign-reviewed-material';
@@ -26,6 +27,9 @@ function sameSource(plain: MaterialReview, graphical: SavedGraphicalReview) {
 export function createSavedCvPairs(call: Invoke, goalId: string, receipts: SavedCvReceipts,
   readGraphical: GraphicalFileService['readContents']) {
   const known = new Map<string, MaterialReview>();
+  const layouts = new Map<string, GraphicalReview>();
+  const files = new Map<string, { document: SavedDocument }>();
+  const versions = new Map<string, string>();
   const holds = new Set<string>();
 
   function hold(id: string) {
@@ -37,8 +41,39 @@ export function createSavedCvPairs(call: Invoke, goalId: string, receipts: Saved
     return holds.has(id);
   }
 
+  // Keep the first known file even when refreshing replaces the visible History page.
+  // Disagreements affect only the optional comparison until History is reopened.
+  function rememberFile(id: string, document: SavedDocument) {
+    const owner = versions.get(document.fileVersionId);
+    if (owner && owner !== id) {
+      hold(owner);
+      hold(id);
+      return;
+    }
+    const previous = files.get(id);
+    if (previous) {
+      if (!matches(document, previous.document)) hold(id);
+      return;
+    }
+    if (!distinctGeneratedVersion(document, files.values())) {
+      hold(id);
+      return;
+    }
+    versions.set(document.fileVersionId, id);
+    files.set(id, { document: structuredClone(document) });
+  }
+
+  function observeGraphical(review: GraphicalReview) {
+    const id = review.operation.operationId;
+    const earlier = layouts.get(id);
+    if (known.has(id) || (earlier && !sameGraphicalVersion(earlier, review))) hold(id);
+    if (review.document) rememberFile(id, review.document);
+    if (!held(id)) layouts.set(id, structuredClone(review));
+  }
+
   function observe(review: MaterialReview) {
     const id = review.operation.operationId;
+    if (layouts.has(id)) hold(id);
     if (held(id)) return;
     const earlier = known.get(id), recorded = receipts.last(id);
     const document = review.state === 'saved' ? review.document : null;
@@ -49,23 +84,13 @@ export function createSavedCvPairs(call: Invoke, goalId: string, receipts: Saved
       hold(id);
       return;
     }
-    if (document) {
-      const peers = [];
-      for (const [peerId, peer] of known) {
-        if (peerId === id || !peer.document) continue;
-        if (peer.document.fileVersionId === document.fileVersionId) {
-          hold(peerId);
-          hold(id);
-        }
-        peers.push({ document: peer.document });
-      }
-      if (!distinctGeneratedVersion(document, peers)) hold(id);
-    }
+    if (document) rememberFile(id, document);
     if (!held(id)) known.set(id, structuredClone(review));
   }
 
   async function read(file: SavedGraphicalReview, signal: AbortSignal): Promise<SavedCvPair> {
     if (signal.aborted || !validGraphicalReview(file, goalId) || file.state !== 'saved') return { state: 'held' };
+    observeGraphical(file);
     const original = structuredClone(file);
     const { binding, root, revision } = original.composition;
     const id = revision.operationId;
@@ -146,5 +171,5 @@ export function createSavedCvPairs(call: Invoke, goalId: string, receipts: Saved
     }
   }
 
-  return { observe, hold, held, read };
+  return { observe, observeGraphical, hold, held, read };
 }
