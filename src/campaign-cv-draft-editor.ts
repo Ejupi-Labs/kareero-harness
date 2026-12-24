@@ -180,13 +180,20 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
   let deferredFile: AbortController | undefined;
   const filePointer = watchCvFilePointer(doc);
   let fileReader: ReturnType<typeof watchCvFileReader> | undefined;
+  let retainedRead: ReturnType<typeof watchCvFileReader> | undefined;
   const savedFileMessage = 'CV file saved on this device.';
   const pendingFileMessage = 'An earlier file save is unconfirmed. Its original receipt is available in document review history when confirmed.';
   const unconfirmedFile = 'This file save is unconfirmed. Check this file save for its receipt.';
   const exportReference = (): ExportReference => ({ binding, revision: view.head.operation });
   const pendingMembershipFile = () => view.review.draft.sectionMembership && view.review.state === 'save_pending'
     ? exportReference() : null;
+  const pendingOrdinaryFile = () => !view.review.draft.sectionMembership && view.review.state === 'save_pending' &&
+    view.review.document === null ? structuredClone(exportReference()) : null;
   let fileReview: MaterialReview | null = null, filePending: ExportReference | null = pendingMembershipFile();
+  // An observed pending save of the displayed revision does not own this
+  // editor's working order or wording, unlike a Save initiated in this visit.
+  let retainedFilePending = pendingOrdinaryFile();
+  let retainedFileFeedback = 'Check the original file save.';
   let fileFeedback = unconfirmedFile;
   let checkedReceipt = !inconsistent && !pending && first && first.outcome.state !== 'pending' ? first : null;
   let savedFile: SavedDocument | null = view.review.document;
@@ -194,13 +201,13 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
   // Remember only verified versions in this editor. A later passive read
   // cannot withdraw an existing file or assign it to a different revision.
   const knownFiles = new Map<string, { revision: OrderRevision; document: SavedDocument }>();
-  function acceptFileVersion(revision: OrderRevision, document: SavedDocument | null) {
+  function acceptFileVersion(revision: OrderRevision, document: SavedDocument | null, remember = true) {
     const id = revision.operation.operationId, known = knownFiles.get(id);
     if (!document) return !known;
     const metadata = { ...document, duplicateOf: document.duplicateOf ?? null };
     if (known) return sameValue(known.revision, revision) && sameValue(known.document, metadata);
     if (!distinctGeneratedVersion(document, knownFiles.values())) return false;
-    knownFiles.set(id, structuredClone({ revision, document: metadata }));
+    if (remember) knownFiles.set(id, structuredClone({ revision, document: metadata }));
     return true;
   }
   acceptFileVersion(view.head, savedFile);
@@ -211,11 +218,15 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
   }
 
   function readFileState() {
+    retireRetainedRead();
     fileReview = null;
     if (confirmedFile && (!exactOperation(confirmedFile.revision, view.head.operation) ||
         !options.documentIsValid(confirmedFile.document, view.review))) confirmedFile = null;
     savedFile = confirmedFile?.document ?? view.review.document;
     filePending = savedFile ? null : pendingMembershipFile();
+    retainedFilePending = savedFile ? null : pendingOrdinaryFile() ??
+      (exactExport(retainedFilePending, exportReference()) ? retainedFilePending : null);
+    retainedFileFeedback = 'Check the original file save.';
     fileFeedback = unconfirmedFile;
   }
   const terminalSaves = new Map<string, OrderSave>();
@@ -276,6 +287,11 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     if (mountedSection && operationMessage === generation) publish(mountedSection, input, local?.announcement ?? text);
   };
   const sayFile = (text: string) => { fileFeedback = text; return say(text); };
+  function retireRetainedRead() {
+    const read = retainedRead;
+    retainedRead = undefined;
+    read?.dispose();
+  }
   const focused = () => doc.activeElement instanceof HTMLElement && mountedSection?.contains(doc.activeElement)
     ? doc.activeElement.dataset.cvFocus : undefined;
   const normalizeLabel = (label: string) => label.normalize().trim().replace(/\s+/g, ' ');
@@ -630,6 +646,9 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     orderSettlement?: OrderRequest, reflow?: ReadReflow, ordinaryOrderPosition = false, ordinarySaveEntry?: OrdinarySaveEntry,
     wordingPosition?: WordingPosition, steadyOrder = false, retireProgress?: () => void) {
     if (disposed || wordingEditor || (mountedSection && mountedSection.parentElement !== host)) return;
+    // A replacement editor has its own connected file action. The prior
+    // passive read cannot settle it, even for the same saved revision.
+    retireRetainedRead();
     if (layoutVisit) {
       layoutVisit.dispose();
       layoutVisit = null;
@@ -1225,11 +1244,11 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       files.append(documentRecoveryFeedback(separateFileStatus ? text('p', fileFeedback) : status,
         button('Check this file save', 'file-check', () => void checkFile(), busy),
         'campaign-cv-file-recovery-status'));
-    } else if (!savedFile && !dirty()) {
-      if (!fileReview) {
+    } else if (!savedFile && (retainedFilePending || !dirty())) {
+      if (!fileReview && !retainedFilePending) {
         if (reviewMessageAtAction) files.append(status);
         files.append(button('Review CV file', 'present-file', () => void presentFile(), editHeld));
-      } else if (fileReview.state === 'reviewed') {
+      } else if (!retainedFilePending && fileReview?.state === 'reviewed') {
         const submit = saveFileButton();
         if (fileScope) {
           const preview = doc.createElement('div');
@@ -1246,13 +1265,21 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
         }
         files.append(submit);
       }
-      if (!savedMembership && (reviewingFile || fileReview?.state === 'save_pending')) {
+      if (!savedMembership && (reviewingFile || retainedFilePending || fileReview?.state === 'save_pending')) {
         const result = doc.createElement('div');
         const title = heading('h3', 'CV file save unconfirmed', 'file-held');
         const explanation = text('p', pendingFileMessage);
         explanation.id = 'campaign-cv-pending-file-review';
         title.setAttribute('aria-describedby', explanation.id);
         result.append(title, explanation);
+        const appendRetainedCheck = () => {
+          if (!retainedFilePending) return;
+          const description = text('p', `Revision ${view.head.ordinal}. ${retainedFileFeedback}`, 'retained-file-status');
+          const check = button('Check this file save', 'file-check', () => void checkFile(),
+            busy || checkingRestoreSources || confirming || refreshRequired || !currentHead(view.head));
+          result.append(documentRecoveryFeedback(description, check, 'campaign-cv-file-recovery-status'));
+        };
+        appendRetainedCheck();
         result.hidden = reviewingFile;
         files.append(result);
         const review = files.querySelector<HTMLButtonElement>('[data-cv-focus="present-file"]');
@@ -1299,7 +1326,10 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
             // Save stays next after Review, ahead of the layout comparison.
             result.replaceWith(decision.note, submit);
             enableDrag();
-          } else result.hidden = false;
+          } else {
+            appendRetainedCheck();
+            result.hidden = false;
+          }
           const selected = doc.getSelection();
           const includes = (node: Node) => !!selected && !selected.isCollapsed && selected.rangeCount > 0 &&
             selected.getRangeAt(0).intersectsNode(node);
@@ -2772,12 +2802,19 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
         render('file-check', 'present-file', false, preserve ?? 'reveal');
         return;
       }
-      if (fileReview.state === 'save_pending' && showFileReviewInPlace) {
-        const showResult = showFileReviewInPlace;
-        showFileReviewInPlace = undefined;
-        // The heading and its description are the one pending result.
-        record(pendingFileMessage);
-        showResult(!preserve);
+      if (fileReview.state === 'save_pending') {
+        retainedFilePending = structuredClone(input);
+        retainedFileFeedback = 'Check the original file save.';
+        if (showFileReviewInPlace) {
+          const showResult = showFileReviewInPlace;
+          showFileReviewInPlace = undefined;
+          // The heading and its description are the one pending result.
+          record(pendingFileMessage);
+          showResult(!preserve);
+        } else {
+          report(pendingFileMessage);
+          render('file-held', 'present-file', false, preserve);
+        }
         return;
       }
       if (savedFile) record(savedFileMessage);
@@ -2814,8 +2851,59 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
   }
 
   function checkFile() {
-    if (busy || !filePending) return;
-    return settleFile(filePending, 'check');
+    if (busy) return;
+    if (filePending) return settleFile(filePending, 'check');
+    if (retainedRead || !retainedFilePending || checkingRestoreSources || confirming || refreshRequired ||
+        !currentHead(view.head) || !exactExport(retainedFilePending, exportReference())) return;
+    return checkRetainedFile(retainedFilePending);
+  }
+
+  async function checkRetainedFile(input: ExportReference) {
+    const owner = mountedSection;
+    const control = owner?.querySelector<HTMLButtonElement>('[data-cv-focus="file-check"]');
+    if (!owner || !control?.isConnected || owner.parentElement !== host) return;
+    const parked = filePointer.beforeReveal();
+    if (doc.activeElement !== control) control.focus({ preventScroll: true });
+    if (disposed || !control.isConnected || mountedSection !== owner || owner.parentElement !== host ||
+        !owner.contains(control) || !exactExport(retainedFilePending, input)) return;
+    const read = watchCvFileReader(control, host, parked());
+    retainedRead = read;
+    const result = await service.checkFile(input);
+    if (disposed || retainedRead !== read) return;
+    const owned = read.waiting() && exactExport(input, exportReference()) &&
+      exactExport(retainedFilePending, input) && currentHead(view.head);
+    retireRetainedRead();
+    // Keep the original question, focus and selected text connected after
+    // interruption. The retained operation is still available for an explicit
+    // new Check. Only a waiting reader gets a handoff to the receipt.
+    if (!owned) return;
+
+    const reply = result.ok ? result.value : null;
+    const closedCheck = !!reply && typeof reply === 'object' && Object.keys(reply).length === 4 &&
+      ['binding', 'revision', 'document', 'origin'].every(key => Object.hasOwn(reply, key));
+    const exact = closedCheck && exactExport(reply, input);
+    if (exact && reply?.origin?.kind === 'generated' && exactOperation(reply.origin.review, input.revision) &&
+        reply.document && options.documentIsValid(reply.document, view.review) &&
+        Object.keys(reply.origin).length === 2 && Object.keys(reply.document).length === 8 &&
+        ['fileVersionId', 'filename', 'format', 'interpretation', 'byteLength', 'contentDigest', 'duplicateOf', 'parentVersionId']
+          .every(key => Object.hasOwn(reply.document!, key)) && reply.document.duplicateOf !== undefined &&
+        acceptFileVersion(view.head, reply.document, false)) {
+      const receipt = structuredClone({ ...reply, document: reply.document, origin: reply.origin });
+      if (options.receipts?.observe({ ...view.review, state: 'saved', document: receipt.document }, { receipt, view }) !== false) {
+        acceptFileVersion(view.head, receipt.document);
+        confirmedFile = receipt;
+        savedFile = receipt.document;
+        retainedFilePending = null;
+        quietFileResult = true;
+        render('file-saved', 'file-check');
+        return;
+      }
+    }
+    retainedFileFeedback = exact && reply?.document === null && reply.origin === null
+      ? 'No saved file was confirmed. You can check it again.'
+      : 'This file save could not be checked. You can check it again.';
+    quietFileResult = true;
+    render(undefined, undefined, false, 'reveal');
   }
 
   async function settleFile(input: ExportReference, action: 'save' | 'check') {
@@ -2839,7 +2927,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       confirmedFile = structuredClone({ ...result.value, document: result.value.document, origin: result.value.origin });
       options.receipts?.observe({ ...view.review, state: 'saved', document: confirmedFile.document },
         { receipt: confirmedFile, view });
-      savedFile = confirmedFile.document; filePending = null; record(savedFileMessage);
+      savedFile = confirmedFile.document; filePending = null; retainedFilePending = null; record(savedFileMessage);
       render('file-saved', 'file-check', false, preserve);
     } else if (refused) {
       filePending = null; fileReview = null; refreshRequired = true;
@@ -2861,6 +2949,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       releaseKeys();
       feedback.retire();
       retireOrderProgress();
+      retireRetainedRead();
       restoreSourceRead?.dispose(); restoreSourceRead = undefined;
       fileProgress?.retire?.(); fileProgress = undefined;
       retireDrag?.(); retireDrag = undefined;
