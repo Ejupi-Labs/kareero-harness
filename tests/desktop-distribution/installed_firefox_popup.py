@@ -1279,7 +1279,7 @@ def preopen_difference(before, after):
 NativeMenuTree = namedtuple("NativeMenuTree", "nodes selected")
 NativeMenuChoice = namedtuple("NativeMenuChoice", "tree branch heading action status")
 MENU_BRANCH_ROLES = {"panel", "menu", "popup menu", "section", "grouping", "filler"}
-MENU_STRUCTURAL_ROLES = {"panel", "section", "grouping", "filler", "tool bar"}
+MENU_STRUCTURAL_ROLES = {"panel", "section", "grouping", "filler", "tool bar", "scroll pane", "viewport"}
 MENU_STATUS_ROLES = {"label", "static", "text"}
 FRESH_SITE_STATUS = frozenset({"Permission needed to read and change data", "Run for this visit only"})
 TEMPORARY_SITE_STATUS = "Can read and change data for this visit"
@@ -1371,6 +1371,13 @@ def menu_geometry(row, viewport):
     return typed_bounds(row["rect"], positive=True) and in_view(row, viewport)
 
 
+def visible_menu_structure(row, role, owner, pid):
+    return (row is not None and owner == pid and row.get("owner") == pid
+            and role in MENU_STRUCTURAL_ROLES and row["role"] == role and not row["name"]
+            and VISIBLE <= row["states"]
+            and not ({"ACTIVE", "FOCUSED", "FOCUSABLE", "EDITABLE"} & row["states"]))
+
+
 def extension_site_status(rows, tree, action, viewport, pid, reason, *, returning=False):
     """Retain the selected status, including an independently traversed XUL label."""
     allowed = FRESH_SITE_STATUS | {TEMPORARY_SITE_STATUS} if returning else FRESH_SITE_STATUS
@@ -1382,6 +1389,7 @@ def extension_site_status(rows, tree, action, viewport, pid, reason, *, returnin
         status = description[len(ADDON) + 1:] if description.startswith(ADDON + " ") else description
         evidence.append((status, "description"))
     selected = []
+    native_rows = {row["path"]: row for row in rows}
     for row in rows:
         if row["role"] not in MENU_STATUS_ROLES or not picker_descendant(row, action):
             continue
@@ -1394,8 +1402,9 @@ def extension_site_status(rows, tree, action, viewport, pid, reason, *, returnin
         require(len(values) == 1 and row.get("owner") == pid and row.get("native_path")
                 and menu_geometry(row, viewport) and menu_geometry(row, action["rect"])
                 and not ({"EDITABLE", "FOCUSED", "FOCUSABLE"} & row["states"])
-                and all(owner == pid and visible for path, (_, owner, _), visible in tree.nodes
-                        if len(action["path"]) < len(path) <= len(row["path"])
+                and all(visible and visible_menu_structure(native_rows.get(path), role, owner, pid)
+                        for path, (_, owner, role), visible in tree.nodes
+                        if len(action["path"]) < len(path) < len(row["path"])
                         and row["path"][:len(path)] == path), reason)
         selected.append((next(iter(values)), menu_row_proof(row)))
     # An unselected deck label cannot stand in for the selected visible one.
@@ -1417,26 +1426,21 @@ def same_notification_transition(before, after):
     return old.identity[1:] == new.identity[1:] and old._replace(identity=new.identity) == new
 
 
-def same_menu_panel(tree, chrome, branch_path, heading, action):
+def same_menu_panel(tree, chrome, branch_path, heading, action, pid):
     # Firefox's XUL panel contains structural header and body containers. The
-    # paths must converge in the one newly presented outer menu; named panels
-    # and additional popup menus cannot be supplied by a sibling surface.
+    # paths must converge in the one newly presented outer menu; named panels,
+    # hidden containers and interactive controls cannot supply ancestry.
     nodes = {row["path"]: row for row in chrome}
     paths = (heading["path"], action["path"])
-    for path, identity, visible in tree.nodes:
+    for path, (_, owner, role), visible in tree.nodes:
         if len(path) <= len(branch_path) or path[:len(branch_path)] != branch_path:
             continue
-        role = identity[2]
         if visible and role in {"menu", "popup menu"}:
             return False
         if not any(target[:len(path)] == path and target != path for target in paths):
             continue
-        if role in MENU_STRUCTURAL_ROLES:
-            row = nodes.get(path)
-            ancestry = [target["ancestors"][len(path)-1] for target in (heading, action)
-                        if target["path"][:len(path)] == path and target["path"] != path]
-            if any(parent != (role, "") for parent in ancestry) or (row is not None and row["name"]):
-                return False
+        if not visible or not visible_menu_structure(nodes.get(path), role, owner, pid):
+            return False
     return True
 
 
@@ -1458,7 +1462,7 @@ def prove_extension_menu(rows, tree, toolbar_tree, viewport, pid, reason, *, ret
     root = next((row for row in chrome if row["path"] == path), None)
     require(root is not None and picker_descendant(heading, root) and picker_descendant(action, root)
             and heading["path"] < action["path"]
-            and same_menu_panel(tree, chrome, path, heading, action), reason("ancestry"))
+            and same_menu_panel(tree, chrome, path, heading, action, pid), reason("ancestry"))
     require(same_transition(toolbar_tree, tree, {branch}), reason("traversal-changed"))
     status = extension_site_status(chrome, tree, action, viewport, pid, reason("status"), returning=returning)
     return NativeMenuChoice(tree, branch, menu_row_proof(heading), menu_row_proof(action), status), action
@@ -1477,6 +1481,22 @@ def menu_controls_departed(tree, menu):
     controls = {menu.heading[0][1:], menu.action[0][1:]}
     controls.update(proof[0][1:] for _, proof in menu.status if isinstance(proof, tuple))
     return not any((address, owner) in controls and visible for _, (address, owner, _), visible in tree.nodes)
+
+
+def prove_menu_popup(tree, chrome, menu, root, viewport, pid, reason):
+    require(root.get("owner") == pid and menu_geometry(root, viewport), reason("popup"))
+    # The old heading, primary button and selected status must all cease
+    # showing by identity. No other visible primary or menu heading may replace them.
+    require(menu_controls_departed(tree, menu) and not any(VISIBLE <= row["states"] and
+                    ((row["role"] in ("heading", "label", "section") and value(row) == "Extensions")
+                     or primary_extension_action(row)) for row in chrome), reason("action"))
+    transition_reason = reason("traversal-changed")
+    _, branch = presented_branch(menu.tree, tree, (root["path"],), pid, transition_reason,
+                                 roles=MENU_BRANCH_ROLES | {"document web", "internal frame"})
+    require(not any(identity == menu.branch and visible and root["path"][:len(path)] != path
+                    for path, identity, visible in tree.nodes), transition_reason)
+    require(same_transition(menu.tree, tree, {menu.branch, branch}), transition_reason)
+    return branch
 
 
 def retained_notification(surface, tree, branches):
@@ -2159,12 +2179,10 @@ class FirefoxSession:
                         reason)
                 self.return_menu_departed = True
             else:
-                require(not any(VISIBLE <= row["states"] and
-                                ((row["role"] in ("heading", "label", "section") and value(row) == "Extensions")
-                                 or primary_extension_action(row)) for row in chrome),
-                        return_menu_reason("action"))
-                self.return_menu_choice = None
+                prove_menu_popup(tree, chrome, menu, root, self.viewport(), self.process.pid, return_menu_reason)
         self.preopen_focus(return_menu_reason("context"))
+        if root is not None:
+            self.return_menu_choice = None
 
     def observe_permission(self, raw=None):
         rows = self.permission_snapshot() if raw is None else raw
@@ -2313,20 +2331,9 @@ class FirefoxSession:
                 self.preopen_menu_departed = True
             self.preopen_focus(preopen_reason(phase, "context"))
             return None
-        require(root.get("owner") == self.process.pid and in_view(root, self.viewport()),
-                preopen_reason(phase, "popup"))
-        # Departed wording alone cannot retire a reused native action. The
-        # original heading and activation must also cease showing by identity.
-        require(controls_departed and not any(VISIBLE <= row["states"] and
-                        ((row["role"] in ("heading", "label", "section") and value(row) == "Extensions")
-                         or primary_extension_action(row)) for row in chrome),
-                action_reason)
-        _, branch = presented_branch(menu.tree, tree, (root["path"],), self.process.pid, reason,
-                                     roles=MENU_BRANCH_ROLES | {"document web", "internal frame"})
-        require(not any(identity == menu.branch and visible and root["path"][:len(path)] != path
-                        for path, identity, visible in tree.nodes), reason)
-        require(same_transition(menu.tree, tree, {menu.branch, branch})
-                and retained_notification(surface, tree, {menu.branch, branch}), reason)
+        branch = prove_menu_popup(tree, chrome, menu, root, self.viewport(), self.process.pid,
+                                  lambda detail: preopen_reason(phase, detail))
+        require(retained_notification(surface, tree, {menu.branch, branch}), reason)
         self.preopen_focus(preopen_reason(phase, "context"))
         return surface, tree, native_identity(root)
 

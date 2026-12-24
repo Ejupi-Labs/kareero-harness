@@ -160,7 +160,7 @@ FIREFOX_PREOPEN_CHANGES = (
 )
 FIREFOX_MENU_DETAILS = ("heading", "choice", "owner", "disabled", "geometry", "ancestry", "status", "reacquired")
 FIREFOX_RETURN_MENU = frozenset("firefox-permission-return-menu-" + detail for detail in (
-    *FIREFOX_MENU_DETAILS, "acquisition", "context", "action", "traversal-changed",
+    *FIREFOX_MENU_DETAILS, "acquisition", "context", "action", "popup", "traversal-changed",
 ))
 FIREFOX_PREOPEN = frozenset(
     {"firefox-permission-preopen-baseline", "firefox-permission-preopen-action"}

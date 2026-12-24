@@ -2704,7 +2704,7 @@ class FirefoxPopupControls(unittest.TestCase):
                 samples.append([frame.getChildAtIndex(index) for index in range(2, frame.childCount)])
             sequence = chain(samples, repeat(samples[-1]))
 
-            def acquire():
+            def acquire(_desktop_index):
                 current = stable + next(sequence)
                 held_frame.childCount = len(current)
                 held_frame.getChildAtIndex.side_effect = current.__getitem__
