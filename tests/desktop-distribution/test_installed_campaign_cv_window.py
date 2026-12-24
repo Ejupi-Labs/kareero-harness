@@ -1179,6 +1179,39 @@ class KeyboardEvidence(unittest.TestCase):
         self.assertEqual(len(matching), 1)
         self.assertFalse(matching[0].kwargs.get('reverse', False))
 
+    def test_packet_entry_requires_a_unique_enabled_button_inside_the_original_section(self):
+        action = 'Prepare a document from confirmed facts'
+        rows = [row('document', None, 'document web'),
+                row('packet', 'document', 'section'),
+                row('heading', 'packet', 'heading', 'Prepare documents'),
+                row('intro', 'packet', 'paragraph', text=cv.PACKET_INTRO, position=1),
+                row('prepare', 'packet', 'push button', action, states=cv.AVAILABLE, position=2)]
+        self.assertEqual(cv.ready_packet_entry(rows), [rows[-1]])
+        for controls in (rows[:-1], [*rows[:-1], dict(rows[-1], states={'VISIBLE', 'SHOWING', 'FOCUSABLE'})],
+                         [*rows[:-1], dict(rows[-1], parent='document')],
+                         [*rows, dict(rows[-1], id='duplicate', position=3)]):
+            with self.subTest(controls=len(controls)), self.assertRaises(cv.WindowFailure) as failure:
+                cv.ready_packet_entry(controls)
+            self.assertEqual(failure.exception.reason, 'campaign-draft-packet-control')
+
+    def test_review_verifies_the_opportunity_and_each_fact_in_order_in_one_section(self):
+        facts = tuple({'contribution': words, 'source': source, 'revision': f'revision-{n}'}
+                      for n, (words, source) in enumerate(cv.FACTS))
+        inputs = SimpleNamespace(facts=facts)
+        expected = [f'{cv.ROLE} · greenhouse / synthetic / 42',
+                    'Document language: en. Selected text is not translated.', cv.ROLE, 'Verified opportunity']
+        for fact in facts:
+            expected.extend([fact['contribution'], f"Confirmed fact · {fact['source']} · Revision {fact['revision']}"])
+        rows = [row('document', None, 'document web'), row('area', 'document', 'section'),
+                row('review', 'area', 'heading', 'Review draft text'),
+                *[row(str(n), 'area', 'paragraph', text=text, position=n + 1) for n, text in enumerate(expected)]]
+        self.assertEqual([group[0] for group in cv.material_review_groups(rows, inputs)], rows[2:])
+        for broken in (rows[:5] + rows[6:], rows[:5] + [dict(rows[5], parent='document')] + rows[6:],
+                       rows[:-2] + list(reversed(rows[-2:]))):
+            with self.subTest(broken=len(broken)), self.assertRaises(cv.WindowFailure) as failure:
+                cv.material_review_groups(broken, inputs)
+            self.assertEqual(failure.exception.reason, 'campaign-draft-review-evidence')
+
     def test_document_language_is_entered_before_reviewing_the_real_facts(self):
         class JourneyRecorder:
             def __init__(self):
