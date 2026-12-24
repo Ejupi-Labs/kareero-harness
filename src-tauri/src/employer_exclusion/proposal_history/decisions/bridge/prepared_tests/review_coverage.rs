@@ -99,12 +99,25 @@ fn prepared_review_preserves_the_original_choice_when_only_an_exact_competing_op
             .len(),
         1
     );
+    let broad = owner.freeze(DecisionScopeChoice::AllGoals);
+    assert!(owner.recheck(&overlap, &broad).is_ok());
+    owner.submit(outcome.head, &broad, 2_002);
+    let both = owner.review_coverage();
+    assert_eq!(
+        both.active(),
+        RemainingCoverage {
+            all_goals: true,
+            this_goal: true,
+        }
+    );
+    assert!(!both.allows(DecisionScopeChoice::AllGoals));
+    assert!(!both.allows(DecisionScopeChoice::ThisGoal));
 }
 
 #[test]
 fn prepared_review_rejects_an_overlapping_change_and_an_entire_open_and_close_interval() {
     let owner = Fixture::new();
-    let original = owner.review_coverage();
+    let original = adapter::review_coverage(None, &owner, &owner.selected_employer()).unwrap();
     let local = owner.freeze(DecisionScopeChoice::ThisGoal);
     let broad = owner.freeze(DecisionScopeChoice::AllGoals);
     let opening = owner.submit(LedgerHead::empty(), &broad, 2_000);
@@ -134,7 +147,7 @@ fn prepared_review_rejects_an_overlapping_change_and_an_entire_open_and_close_in
 #[test]
 fn prepared_review_ignores_unrelated_history_and_holds_changed_identity_or_authority() {
     let owner = Fixture::new();
-    let original = owner.review_coverage();
+    let original = adapter::review_coverage(None, &owner, &owner.selected_employer()).unwrap();
     let local = owner.freeze(DecisionScopeChoice::ThisGoal);
     let unrelated = adapter::freeze_exclusion(
         &owner,
