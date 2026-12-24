@@ -3851,6 +3851,37 @@ class FirefoxPopupControls(unittest.TestCase):
                     self.assertFalse(session.permission_click_started)
                 actions.doAction.assert_not_called()
 
+    def test_interrupted_paired_menu_offer_stops_without_reading_two_valid_recoveries(self):
+        for count in (0, 1):
+            with self.subTest(count=count):
+                menu = self.permission_menu_node()
+                actions = menu.queryAction.return_value
+                actions.nActions = count
+                actions.getName.return_value = "clickAncestor"
+                question = self.permission_question_with_menu(menu, nested=bool(count))
+                children = question.getChildAtIndex.side_effect
+                acquisitions = deque((True, False, True, True))
+
+                def child(index):
+                    if index == 0 and not acquisitions.popleft():
+                        return None
+                    return children(index)
+
+                with self.permission_clock() as elapsed, \
+                        self.materialized_permission_session(question, pregrant=True) as session, \
+                        patch.object(firefox, "input_command") as send:
+                    question.getChildAtIndex.side_effect = child
+                    with self.failure(firefox.PERMISSION_EVIDENCE):
+                        session.wait_permission_offer(1)
+                    self.assertEqual(list(acquisitions), [True, True])
+                    self.assertEqual(session.permission_snapshot.call_count, 2)
+                    self.assertEqual(elapsed, [0.12])
+                    self.assertIsNone(session.permission_prior)
+                    self.assertFalse(session.permission_click_started)
+                    send.assert_not_called()
+                menu.get_interfaces.assert_called_once_with()
+                actions.doAction.assert_not_called()
+
     def test_pregrant_zero_action_still_needs_two_complete_count_reads(self):
         menu = self.permission_menu_node()
         actions = menu.queryAction.return_value
