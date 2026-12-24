@@ -27,14 +27,17 @@ DRAFT_ENTRY_REASONS = frozenset('campaign-draft-' + stage for stage in (
     'review-evidence', 'takeover', 'takeover-control', 'takeover-held', 'takeover-review',
     'takeover-position', 'takeover-focus', 'editor-arrival',
 ))
+ARRIVAL_DETAILS = ('binding', 'registration', 'section', 'presentation', 'signal', 'owner', 'document',
+                   'conflict', 'timeout', 'teardown', 'refused',
+                   'no-signal-timeout', 'progress-timeout', 'presentation-timeout', 'read-timeout', 'position-timeout')
 ORIGINAL_SAVE_REASONS = frozenset('campaign-draft-original-' + stage for stage in (
     'heading', 'opportunity', 'revision', 'facts', 'order', 'position',
     'review-control', 'review-focus', 'review-arrival', 'save-control', 'save-focus',
     'file-heading', 'file-name', 'file-version', 'file-length', 'file-inspect', 'file-evidence',
-    *(f'{phase}-arrival-{detail}' for phase in ('review', 'save') for detail in (
-        'binding', 'registration', 'section', 'presentation', 'signal', 'owner', 'document',
-        'conflict', 'timeout', 'teardown', 'refused',
-        'no-signal-timeout', 'progress-timeout', 'presentation-timeout', 'read-timeout', 'position-timeout')),
+    *(f'{phase}-arrival-{detail}' for phase in ('review', 'save') for detail in ARRIVAL_DETAILS),
+))
+LIVE_INSPECT_REASONS = frozenset('campaign-draft-original-inspect-' + stage for stage in (
+    'control', 'focus', 'read', 'position', *(f'arrival-{detail}' for detail in ARRIVAL_DETAILS),
 ))
 POST_DRAFT_REASONS = POST_DRAFT_TREE_REASONS | ORIGINAL_SAVE_REASONS
 ID = r'[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}'
@@ -60,13 +63,13 @@ def index_nodes(tree):
 
 class DraftEntryFailure(WindowFailure):
     def __init__(self, reason):
-        self.reason = reason if reason in DRAFT_ENTRY_REASONS | ORIGINAL_SAVE_REASONS else 'window-identity'
+        self.reason = reason if reason in DRAFT_ENTRY_REASONS | ORIGINAL_SAVE_REASONS | LIVE_INSPECT_REASONS else 'window-identity'
         Exception.__init__(self, self.reason)
 
 
 def campaign_failure(reason):
     # These reasons belong to specific Campaign CV receipt checkpoints.
-    if reason in DRAFT_ENTRY_REASONS | ORIGINAL_SAVE_REASONS:
+    if reason in DRAFT_ENTRY_REASONS | ORIGINAL_SAVE_REASONS | LIVE_INSPECT_REASONS:
         return DraftEntryFailure(reason)
     return WindowFailure(reason)
 
@@ -222,6 +225,10 @@ def action_label(action, version):
     return f'{action} · {FILENAME} · Version {version}'
 
 
+def file_confirmation(version):
+    return f'File confirmed · {FILENAME} · Version {version}. This check verifies the file only.'
+
+
 def scoped_after(tree, heading, reason):
     title = leaf_projection(tree, heading, reason, {'heading'})
     # The heading's parent denotes the same section. Descriptions after it
@@ -357,7 +364,7 @@ def native_arrival_api():
 
 class DraftArrival:
     def __init__(self, journey, tree, chosen, stage):
-        require(stage in ('review', 'save'), 'campaign-input')
+        require(stage in ('review', 'save', 'inspect'), 'campaign-input')
         self.journey, self.stage, self.chosen = journey, stage, chosen
         self.deadline = time.monotonic() + 15
         path = campaign_document_path(tree)
@@ -447,24 +454,25 @@ class DraftArrival:
                 and (node.name or self.presented_text(node)) == title)
 
     def at_heading(self, parent, slot, title, before):
-        node = self.at_slot(parent, slot, before, replace=True)
+        node = self.at_slot(parent, slot, before, replace=self.stage != 'inspect')
         self.need(self.heading_matches(node, title), 'binding' if before else 'section')
         return node
 
     def current_file(self, *, before=False):
         editor = self.document
+        replace = self.stage != 'inspect'
         for offset, slot in enumerate(self.editor_path, start=1):
-            editor = self.at_slot(editor, slot, before, replace=offset == len(self.editor_path))
+            editor = self.at_slot(editor, slot, before, replace=replace and offset == len(self.editor_path))
         self.at_heading(editor, self.editor_title, 'Campaign CV draft', before)
         file = editor
         if self.file_slot is not None:
             position, count, _, _ = self.file_slot
             # Announcements may change sibling positions before an originally
             # final file section. The section must still occupy that last slot.
-            file = self.at_slot(editor, self.file_slot, before, final=position == count - 1, replace=True)
+            file = self.at_slot(editor, self.file_slot, before, final=replace and position == count - 1, replace=replace)
             self.need(controls_in_file_branch(file.getRoleName(), file.name or '') is True,
                       'binding' if before else 'section')
-        if self.file_slot is not None or before:
+        if self.file_slot is not None or before or not replace:
             title = self.at_heading(file, self.file_title, 'CV file', before)
         else:
             # With no exposed file wrapper, only headings following the bound
@@ -724,6 +732,8 @@ class DraftArrival:
                     kind, source, child = self.queue.popleft()
                     notified.append(self.event_target(source, child, kind))
                 self.need(not self.overflow, 'signal')
+                if self.stage == 'inspect':
+                    self.journey.app.active()
                 self.current_registration()
                 editor, file, title = self.current_file()
                 for target in notified:
@@ -736,7 +746,7 @@ class DraftArrival:
                     self.budget('read-timeout')
                     self.need(self.inspect_file(file, title) == matches, 'presentation')
                     self.budget('read-timeout')
-                    return
+                    return matches
                 time.sleep(min(.04, max(0, self.deadline - time.monotonic())))
         except WindowFailure:
             raise
@@ -758,6 +768,89 @@ class DraftArrival:
                 except Exception:
                     retired = False
             self.need(retired, 'teardown')
+
+
+class LiveInspectArrival(DraftArrival):
+    def __init__(self, journey, tree, chosen, file):
+        super().__init__(journey, tree, chosen, 'inspect')
+        self.version = file.document.version
+        self.length = f'Revision 1 · {file.document.size} bytes'
+        self.opened = False
+
+    def reject_reported_failure(self, editor, target):
+        # Inspect has its own result group inside the exact file panel.
+        # Notifications can wake the observer but cannot attest a result.
+        pass
+
+    def inspect_file(self, file, title, *, before=False):
+        detail = 'binding' if before else 'section'
+        title_position = title.get_index_in_parent()
+        remembered, matches, metadata = {}, {}, set()
+        pending = f'Checking the saved file… {FILENAME} · Version {self.version}'
+        current_version = f'Saved file version {self.version}'
+        for node, role, path, controls in self.file_children(file, title_position + 1, {file, title}, detail):
+            if role == 'heading':
+                self.need(not self.heading_matches(node, 'CV file'), detail)
+                break
+            state = self.presented_state(node)
+            if not self.has_states(state, ('VISIBLE',)):
+                continue
+            name = node.name or ''
+            self.need(isinstance(name, str) and len(name) <= 4096, 'signal')
+            value = name or (self.presented_text(node) if role in PRESENTED_TEXT and self.native_count(node) == 0 else '')
+            if role in SAVED_GROUP_ROLES and (saved := SAVED_GROUP_PRESENTATION.fullmatch(name)):
+                self.need(saved[1] == self.version and name.endswith(self.length), detail)
+                metadata.update(('version', 'length'))
+            if role in PRESENTED_TEXT and value:
+                for kind, prefix, expected in (('version', 'Saved file version ', current_version),
+                                               ('length', 'Revision 1 · ', self.length)):
+                    if value.startswith(prefix):
+                        self.need(value == expected, detail)
+                        metadata.add(kind)
+            if node == self.chosen['id']:
+                back = action_label('Back', self.version)
+                self.opened |= not before and name == back
+                expected = back if self.opened else self.chosen['name']
+                relative = self.relative_path(path, title_position)
+                original = self.relative_path(self.action_path, self.file_title[0])
+                self.need(controls and name == expected and relative == original
+                          and self.has_states(state, AVAILABLE - {'SHOWING'}), detail)
+                remembered[node] = (relative, None)
+                matches['back'] = (node, path, state)
+            elif role in BUTTON_ROLES and name.startswith((f'Back · {FILENAME}', f'Inspect exported CV · {FILENAME}')):
+                self.need(not controls, 'conflict')
+            kind = None
+            if role in SAVED_GROUP_ROLES and name.startswith(('File confirmed · ', 'Unconfirmed · ',
+                                                              'Checking the saved file… ')):
+                self.need(not before and controls, 'conflict')
+                self.need(not name.startswith('Unconfirmed · '), 'refused')
+                self.need(name in (file_confirmation(self.version), pending), 'conflict')
+                kind = 'outcome'
+                self.presentation_timeout = 'progress-timeout' if name == pending else 'presentation-timeout'
+            elif role in BUTTON_ROLES and name.startswith('Compare saved text · '):
+                self.need(not before and controls and name == action_label('Compare saved text', self.version)
+                          and self.has_states(state, AVAILABLE - {'SHOWING'}), 'conflict')
+                kind = 'compare'
+            if kind is not None:
+                self.need(kind not in matches, 'conflict')
+                matches[kind] = (node, path, state)
+        self.need(metadata == {'version', 'length'} and self.chosen['id'] in remembered, detail)
+        if before:
+            return remembered
+        back, _, back_state = matches['back']
+        outcome = matches.get('outcome')
+        self.need(self.opened or len(matches) == 1, 'conflict')
+        if outcome is not None:
+            self.need(outcome[0].get_parent() == back.get_parent(), 'conflict')
+        focused = self.has_states(back_state, ('FOCUSED',))
+        transferred = outcome is not None and self.has_states(outcome[2], ('FOCUSED', 'FOCUSABLE'))
+        self.need(focused != transferred, 'presentation')
+        if 'compare' not in matches:
+            return {}
+        compare, _, _ = matches['compare']
+        self.need(outcome is not None and outcome[0].name == file_confirmation(self.version)
+                  and compare.get_parent() == back.get_parent(), 'conflict')
+        return {kind: (self.version, path, True) for kind, (_, path, _) in matches.items()}
 
 
 class Journey:
@@ -993,7 +1086,7 @@ class Journey:
             direction, count = ('4', '36') if index == 0 else ('4' if above else '5', '2')
             left, top, _, height = view
             self.owned_keyboard()
-            staged_reason = reason in DRAFT_ENTRY_REASONS | ORIGINAL_SAVE_REASONS
+            staged_reason = reason in DRAFT_ENTRY_REASONS | ORIGINAL_SAVE_REASONS | LIVE_INSPECT_REASONS
             with draft_refusal(reason) if staged_reason else nullcontext():
                 command('xdotool', 'mousemove', str(left + 8), str(top + height // 2), 'click', '--repeat', count,
                         direction, reason='campaign-input' if staged_reason else reason)
@@ -1611,7 +1704,7 @@ def draft_groups(tree, inputs, ordinal, reverse=False, *, original=False):
     return output
 
 
-def saved_file(tree):
+def saved_file_identity(tree):
     _, heading, rows = original_file_scope(tree, 'campaign-draft-original-file-heading')
     filename = leaf_projection(tree, FILENAME, 'campaign-draft-original-file-name', within=rows)
     version_row, version = pattern_leaf(tree, re.compile('Saved file version ' + ID),
@@ -1622,11 +1715,16 @@ def saved_file(tree):
     byte_length = int(length.split(' · ')[1].removesuffix(' bytes'))
     require(tree.index(filename) < tree.index(version_row) < tree.index(length_row)
             and 0 < byte_length <= 512 * 1024, 'campaign-draft-original-file-evidence')
+    return version, byte_length, rows, [[heading], [filename], [version_row], [length_row]]
+
+
+def saved_file(tree):
+    version, byte_length, rows, groups = saved_file_identity(tree)
     reason = 'campaign-draft-original-file-inspect'
     with draft_refusal(reason):
         inspect = unique(named_buttons(tree, action_label('Inspect exported CV', version)), reason)
-        require(inspect in rows and tree.index(length_row) < tree.index(inspect), reason)
-    return version, byte_length, [[heading], [filename], [version_row], [length_row], [inspect]]
+        require(inspect in rows and tree.index(groups[-1][0]) < tree.index(inspect), reason)
+    return version, byte_length, [*groups, [inspect]]
 
 
 def save_original(journey, inputs):
@@ -1668,7 +1766,7 @@ def save_original(journey, inputs):
 def file_detail_groups(tree, file, comparing=False):
     reason = 'campaign-file'
     version = file.document.version
-    status = leaf_projection(tree, f'File confirmed · {FILENAME} · Version {version}. This check verifies the file only.', reason)
+    status = leaf_projection(tree, file_confirmation(version), reason)
     control = unique(named_buttons(tree, action_label('Back to file check' if comparing else 'Compare saved text', version)), reason)
     lineage = file.lineage['lineage']
     expected = [('Size', f'{file.document.size} bytes'), ('SHA-256', file.document.digest),
@@ -1676,6 +1774,102 @@ def file_detail_groups(tree, file, comparing=False):
                 ('Saved revision and export claim', lineage['revisionId']), ('Original review', lineage['root']['operationId']),
                 ('Original review digest', lineage['root']['reviewDigest']), ('Exported review digest', lineage['exportedReview']['reviewDigest'])]
     return [[status], [control], *detail_pairs(tree, 'Confirmed file details', expected, reason)]
+
+
+def inspect_reason(stage):
+    return 'campaign-draft-original-inspect-' + stage
+
+
+@contextmanager
+def inspect_refusal(stage):
+    try:
+        yield
+    except WindowFailure as error:
+        if error.reason in LIVE_INSPECT_REASONS or error.reason == 'window-identity':
+            raise
+        raise campaign_failure(inspect_reason(stage)) from None
+
+
+def live_file_groups(tree, file, observed, matches, reason):
+    version, length, _, heading_groups = saved_file_identity(tree)
+    require((version, length) == (file.document.version, file.document.size)
+            and heading_groups[0][0]['id'] == observed.file_title[-1], reason)
+    index = index_nodes(tree)
+    resulting = {kind: index.get(path[-1][-1]) for kind, (_, path, _) in matches.items()}
+    require(all(resulting.values()), reason)
+    title = heading_groups[0][0]
+    for kind, row in resulting.items():
+        path = observed.projected_path(index, title['parent'], row)
+        require(observed.relative_path(path, title['position']) == observed.relative_path(
+            matches[kind][1], observed.file_title[0]), reason)
+    back, outcome, compare = (resulting[kind] for kind in ('back', 'outcome', 'compare'))
+    panel = back['parent']
+    require(panel is not None
+            and all(row['parent'] == row['actual_parent'] == panel and 'VISIBLE' in row['states']
+                    for row in resulting.values())
+            and back['name'] == action_label('Back', version) and outcome['name'] == file_confirmation(version), reason)
+    groups = file_detail_groups(tree, file)
+    status = groups[0][0]
+    require(groups[1][0] == compare and (status == outcome or outcome['id'] in ancestors(index, status))
+            and tree.index(back) < tree.index(outcome) <= tree.index(status) < tree.index(compare)
+            and all(panel in ancestors(index, row) for group in groups[2:] for row in group), reason)
+    return groups
+
+
+def inspect_live_file(journey, file, current):
+    control, focus = inspect_reason('control'), inspect_reason('focus')
+
+    def saved_action(tree):
+        version, length, groups = saved_file(tree)
+        require((version, length) == (file.document.version, file.document.size), control)
+        _, _, rows = original_file_scope(tree, control)
+        require(not any(row['native_role'] in SAVED_GROUP_ROLES | set(BUTTON_ROLES)
+                        and 'VISIBLE' in row['states']
+                        and row['name'].startswith(('File confirmed · ', 'Unconfirmed · ', 'Checking the saved file… ',
+                                                    'Compare saved text · ', f'Back · {FILENAME}'))
+                        for row in rows), control)
+        return groups[-1][0], tuple(control_binding(tree, group[0]) for group in groups)
+
+    previous = journey.after_draft
+    journey.after_draft = 'inspect'
+    try:
+        with inspect_refusal('control'):
+            tree, _ = journey.snapshot()
+            _, baseline = saved_action(tree)
+
+        def selector(tree):
+            candidate, binding = saved_action(tree)
+            require(binding == baseline, focus)
+            return [candidate]
+
+        with inspect_refusal('focus'):
+            expected = journey.focus(selector, focus, verified=True)
+            tree, view = journey.snapshot()
+            chosen = selector(tree)[0]
+            focused = focus_leaf(tree)
+            require(focused is not None and chosen['id'] == expected['id'] == focused['id']
+                    and AVAILABLE <= chosen['states'] and in_view(chosen, view), focus)
+            observed = LiveInspectArrival(journey, tree, chosen, file)
+            require(current(), control)
+            journey.app.active()
+            with observed.observe():
+                journey.key('Return')
+                matches = observed.wait()
+            observed.budget('teardown')
+
+        with inspect_refusal('read'):
+            reason = inspect_reason('read')
+            first = journey.arrival_snapshot(observed.deadline, 'inspect')
+            live_file_groups(first[0], file, observed, matches, reason)
+            expected_focus = [path[-1][-1] for kind, (_, path, _) in matches.items() if kind in ('back', 'outcome')]
+            focused = focus_leaf(first[0])
+            require(focused is not None and focused['id'] in expected_focus, reason)
+        with inspect_refusal('position'):
+            reason = inspect_reason('position')
+            journey.scan(lambda tree: live_file_groups(tree, file, observed, matches, reason),
+                         reason, first=first, arrival=observed.deadline)
+    finally:
+        journey.after_draft = previous
 
 
 def comparison_groups(tree, file, inputs):
@@ -1813,10 +2007,14 @@ def compare_current_draft(journey, workspace, file, inputs):
     journey.mark('cold-draft-comparison-closed')
 
 
-def inspect_and_compare(journey, file, inputs, prefix, *, keep_open=False):
+def inspect_and_compare(journey, file, inputs, prefix, *, keep_open=False, current=None):
     version = file.document.version
-    journey.activate(action_label('Inspect exported CV', version), 'campaign-file')
-    journey.scan(lambda tree: file_detail_groups(tree, file), 'campaign-file')
+    if prefix == 'live':
+        require(current is not None, inspect_reason('control'))
+        inspect_live_file(journey, file, current)
+    else:
+        journey.activate(action_label('Inspect exported CV', version), 'campaign-file')
+        journey.scan(lambda tree: file_detail_groups(tree, file), 'campaign-file')
     journey.mark(prefix + '-file-confirmed')
     journey.activate(action_label('Compare saved text', version), 'campaign-comparison')
     journey.scan(lambda tree: comparison_groups(tree, file, inputs), 'campaign-comparison')
