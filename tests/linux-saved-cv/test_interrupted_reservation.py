@@ -84,6 +84,33 @@ class InterruptedReservationControls(unittest.TestCase):
         self.assertEqual(released.call_count, 2)
         self.assertEqual(run.report['interruptedReservationColdReads'], 2)
 
+    def test_earlier_empty_ledger_readers_distinguish_lock_only_from_pristine(self):
+        import later_word_save as later
+        import reorder_during_inspection as reorder
+
+        for module, reader_name, counter in (
+                (later, 'read_reservation', 'laterSaveEmptyReads'),
+                (reorder, 'cold_custody', 'reorderEmptyReads')):
+            for inventory, mode in (({}, 'empty'), ({first.LOCK: 'retained'}, 'lock-without-proof')):
+                with self.subTest(reader=reader_name, mode=mode), ExitStack() as patches:
+                    run = SimpleNamespace(no_actors=Mock(), report={counter: 0})
+                    case = SimpleNamespace(root=Path('/specimen'), unchanged=Mock())
+                    reader = MagicMock()
+                    reader.__enter__.return_value = reader
+                    launch = patches.enter_context(patch.object(module, 'ReservationActor', return_value=reader))
+                    patches.enter_context(patch.object(module.publication, 'Movement'))
+                    patches.enter_context(patch.object(first, 'ledger', return_value=None))
+                    patches.enter_context(patch.object(first, 'materials_rows', return_value={}))
+                    patches.enter_context(patch.object(reorder, 'assert_original', return_value={}))
+                    if module is later:
+                        later.read_reservation(run, case, inventory, 'generation', {})
+                    else:
+                        reorder.cold_custody(run, case, inventory, {}, (), (), None, 'campaign',
+                                             'generation', None, None)
+                    self.assertEqual(launch.call_args_list, [call(run, case, mode)] * 2)
+                    self.assertEqual(reader.paused.call_args_list, [call('reservation-' + mode)] * 2)
+                    self.assertEqual(run.report[counter], 2)
+
     def test_invalid_boundary_does_not_start_a_process_or_credit_a_case(self):
         with patch.object(interruption, 'ReservationActor') as actor:
             with self.assertRaisesRegex(observe.Refusal, 'RESERVATION_SEQUENCE'):
