@@ -269,6 +269,7 @@ MAX_PRESENTED_NODES = 224
 PRESENTED_BRANCHES = WORKSPACE_ROLES | {'list', 'list item', 'landmark', 'region', 'article', 'form'}
 PRESENTED_TEXT = VALUES | {'section', 'status', 'status bar'}
 PRESENTED_ROLES = PRESENTED_TEXT | PRESENTED_BRANCHES | set(BUTTON_ROLES)
+SAVED_GROUP_ROLES = {'group', 'grouping', 'panel', 'section'}
 ARRIVAL_PROGRESS = {'review': 'Reviewing the retained CV file…', 'save': 'Saving the CV file…'}
 ARRIVAL_REFUSALS = {
     'review': {
@@ -287,6 +288,17 @@ SAVED_GROUP_PRESENTATION = re.compile(
 INSPECT_PRESENTATION = re.compile(r'Inspect exported CV · ' + re.escape(FILENAME) + r' · Version (' + ID + ')')
 
 
+def controls_in_file_branch(role, name):
+    """Distinguish control paths, evidence-only paths and unrelated branches."""
+    if role in WORKSPACE_ROLES and not name:
+        return True
+    if role in SAVED_GROUP_ROLES and SAVED_GROUP_PRESENTATION.fullmatch(name):
+        return False
+    if role in PRESENTED_TEXT - WORKSPACE_ROLES - {'heading'}:
+        return False
+    return None
+
+
 def original_file_scope(tree, reason):
     def heading(title):
         return unique([row for row in tree if row['native_role'] == 'heading' and values(row) == {title}
@@ -295,19 +307,27 @@ def original_file_scope(tree, reason):
     editor, file = [heading(title) for title in ('Campaign CV draft', 'CV file')]
     index = index_nodes(tree)
     owner = index.get(file['parent'])
-    require(owner is not None and editor['parent'] is not None
-            and editor['parent'] in (owner['id'], owner['parent'])
-            and tree.index(editor) < tree.index(file), reason)
+    require(owner is not None and editor['parent'] is not None and tree.index(editor) < tree.index(file)
+            and (editor['parent'] == owner['id']
+                 or editor['parent'] == owner['parent']
+                 and controls_in_file_branch(owner['native_role'], owner['name']) is True), reason)
     rows = []
+    branches = {owner['id']: True}
     for row in tree[tree.index(file) + 1:]:
         lineage = ancestors(index, row)
         if owner['id'] not in lineage:
             break
-        if file['id'] in lineage:
+        controls = branches.get(row['parent'])
+        if controls is None:
             continue
-        if row['native_role'] == 'heading':
+        role = row['native_role']
+        if role == 'heading':
             break
-        rows.append(row)
+        if controls or role not in BUTTON_ROLES:
+            rows.append(row)
+        branch_controls = controls_in_file_branch(role, row['name'])
+        if branch_controls is not None:
+            branches[row['id']] = controls and branch_controls
     return editor, file, rows
 
 
@@ -315,7 +335,7 @@ def match_file_presentation(stage, role, name, text, ready):
     if stage == 'review':
         return ('save-button', None) if role in BUTTON_ROLES and name == REVIEWED_SAVE and ready else None
     for kind, roles, pattern, value in (
-            ('file-group', {'group', 'grouping', 'panel', 'section'}, SAVED_GROUP_PRESENTATION, name),
+            ('file-group', SAVED_GROUP_ROLES, SAVED_GROUP_PRESENTATION, name),
             ('file-version', VALUES | {'section'}, VERSION_PRESENTATION, name or text),
             ('inspect-button', BUTTON_ROLES, INSPECT_PRESENTATION, name)):
         if role in roles and value and (match := pattern.fullmatch(value)):
@@ -442,6 +462,8 @@ class DraftArrival:
             # Announcements may change sibling positions before an originally
             # final file section. The section must still occupy that last slot.
             file = self.at_slot(editor, self.file_slot, before, final=position == count - 1, replace=True)
+            self.need(controls_in_file_branch(file.getRoleName(), file.name or '') is True,
+                      'binding' if before else 'section')
         if self.file_slot is not None or before:
             title = self.at_heading(file, self.file_title, 'CV file', before)
         else:
@@ -641,7 +663,7 @@ class DraftArrival:
             text = target.name or (self.presented_text(target) if self.native_count(target) == 0 else None)
             self.need(text not in ARRIVAL_REFUSALS[self.stage], 'refused')
 
-    def file_children(self, parent, start, visited, detail, path=()):
+    def file_children(self, parent, start, visited, detail, path=(), controls=True):
         count = self.native_count(parent)
         for position in range(start, count):
             node = self.native_child(parent, position, count, detail)
@@ -649,9 +671,11 @@ class DraftArrival:
             visited.add(node)
             role = node.getRoleName()
             self.need(role not in DOCUMENT_ROLES, detail)
-            slot = (position, count, role, node)
-            yield node, role, (*path, slot)
-            yield from self.file_children(node, 0, visited, detail, (*path, slot))
+            next_path = (*path, (position, count, role, node))
+            yield node, role, next_path, controls
+            branch_controls = controls_in_file_branch(role, (node.name or '') if role in WORKSPACE_ROLES else '')
+            if branch_controls is not None:
+                yield from self.file_children(node, 0, visited, detail, next_path, controls and branch_controls)
 
     def inspect_file(self, file, title, *, before=False):
         detail = 'binding' if before else 'section'
@@ -660,22 +684,22 @@ class DraftArrival:
                   and title.getRoleName() == 'heading' and self.heading_matches(title, 'CV file'), detail)
         matches = {}
         baseline = {}
-        for node, role, path in self.file_children(file, title_position + 1, {file, title}, detail):
+        for node, role, path, controls in self.file_children(file, title_position + 1, {file, title}, detail):
             if role == 'heading':
                 self.need(not self.heading_matches(node, 'CV file'), detail)
                 break
             state = self.presented_state(node)
-            if role not in PRESENTED_ROLES:
-                continue
-            match = self.presentation(node, role, state, before=before)
+            match = None
+            if role in PRESENTED_ROLES and (controls or role not in BUTTON_ROLES):
+                match = self.presentation(node, role, state, before=before)
             relative = self.relative_path(path, title_position)
             if before:
                 baseline[node] = (relative, match)
             elif match:
                 label, version = match
                 self.need(label not in matches, 'conflict')
-                fresh = node not in self.old
-                if not fresh and node in self.prior and node in self.earlier:
+                fresh = node not in self.old and node not in self.earlier
+                if node in self.prior and node in self.earlier:
                     # An existing native object can change in place. Both
                     # pre-input reads must place it here without this result.
                     earlier_path, earlier_match = self.earlier[node]
