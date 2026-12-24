@@ -636,6 +636,25 @@ class FirefoxPopupControls(unittest.TestCase):
         self.assertEqual(session.dismissed_picker, (PICKER, pinned))
         input_call.assert_not_called()
 
+    def test_incomplete_dismissal_never_authorizes_input_and_expires_at_original_deadline(self):
+        session, pinned, _ = self.dismissal_session()
+        session.observe_dismissing_picker = Mock(return_value=False)
+        target = str(int(PICKER, 16))
+        present = [MAIN_ROW, [*PICKER_ROW[:4], OTHER_TITLE]]
+        clock = [0]
+        replies = [target, target, PICKER_PROPERTIES.replace(FILE_TITLE, OTHER_TITLE), str(PID)]
+        def read(*args, **kwargs):
+            return replies[(session.dismissal_command.call_count - 1) % 4]
+        session.dismissal_command.side_effect = read
+        with patch.object(firefox, "window_rows", return_value=present), \
+                patch.object(firefox.time, "monotonic", side_effect=lambda: clock[0]), \
+                patch.object(firefox.time, "sleep", side_effect=lambda _: clock.__setitem__(0, clock[0] + 5)), \
+                patch.object(firefox, "input_command") as native_input, \
+                self.failure("firefox-file-picker-dismissal-incomplete"):
+            session.wait_for_dismissal(PICKER, pinned)
+        self.assertEqual(clock[0], 15)
+        native_input.assert_not_called()
+
     def test_dismissal_incomplete_root_or_competing_native_window_remains_terminal(self):
         session, pinned, rows = self.dismissal_session()
         repeated = next(item for item in rows if item["role"] in ("dialog", "file chooser"))
@@ -1204,6 +1223,42 @@ class FirefoxPopupControls(unittest.TestCase):
         with patch.object(firefox, "window_rows", return_value=[MAIN_ROW, [*PICKER_ROW[:4], 'Open File']]), \
                 self.failure('firefox-file-picker-caption-changed'):
             session.wait_for_dismissal(PICKER, pinned)
+
+    def test_partial_first_chooser_contradictions_cannot_authorize_later_input(self):
+        registration = object()
+        for change in ("caption", "owner", "web", "frame", "document", "registration", "inner-active", "sibling-focus"):
+            with self.subTest(change=change):
+                session = self.bound_session(registration)
+                session.wait_for_picker = Mock(return_value=PICKER)
+                healthy = bound_picker(registration, location=True)
+                observed = [dict(item) for item in healthy]
+                outer = observed[3]
+                if change == "caption":
+                    outer["caption"] = "Different title"
+                elif change == "owner":
+                    outer["owner"] = PID + 1
+                elif change == "web":
+                    observed.append(dict(row("Unexpected", "document web",
+                                             ancestors=(*outer["ancestors"], (outer["role"], outer["name"]))),
+                                         path=(*outer["path"], 8), native_path="/unexpected", owner=PID))
+                elif change == "frame":
+                    observed[1]["native_path"] += "-substitute"
+                elif change == "document":
+                    observed[2]["native_path"] += "-substitute"
+                elif change == "inner-active":
+                    inner = next(item for item in observed[4:] if item["role"] == "file chooser")
+                    inner["states"] = inner["states"] | {"ACTIVE"}
+                elif change == "sibling-focus":
+                    observed[4]["states"] = observed[4]["states"] | {"FOCUSED"}
+                else:
+                    observed[0]["registration"] = object()
+                partial = firefox.PickerIncomplete(firefox.PICKER_INCOMPLETE)
+                partial.rows = observed
+                with patch.object(firefox, "firefox_tree", side_effect=[partial, healthy]) as tree, \
+                        patch.object(firefox, "input_command") as native_input, self.assertRaises(CheckFailure):
+                    session.load_file()
+                tree.assert_called_once()
+                native_input.assert_not_called()
 
     def test_title_observed_before_a_complete_chooser_cannot_be_replaced(self):
         def owned(title):

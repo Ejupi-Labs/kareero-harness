@@ -3521,7 +3521,7 @@ class FirefoxSession:
             self.presentation_title = title
         return title
 
-    def partial_picker_conflicts(self, rows, identity):
+    def partial_picker_conflicts(self, rows, identity, x_title=None):
         if not rows:
             return
         if self.load_binding is not None:
@@ -3548,12 +3548,35 @@ class FirefoxSession:
             if branch:
                 require(not any(descends(row, branch) and (row["role"] == "document web"
                             or row.get("owner") not in (None, self.process.pid)) for row in rows), PICKER_SHAPE)
-                focused = [row for row in rows if "FOCUSED" in row["states"]]
-                require(len(focused) <= 1 and all(descends(row, branch) or row is branch for row in focused),
-                        PICKER_FOCUS)
-        elif len(windows) > 1:
+        elif windows:
             outer = windows[0]
-            require(len(windows) == 2 and picker_descendant(windows[1], outer), PICKER_SHAPE)
+            require(len(windows) <= 2 and
+                    (len(windows) == 1 or picker_descendant(windows[1], outer)), PICKER_SHAPE)
+            require(all(item.get("owner") == self.process.pid for item in windows), PICKER_OWNER)
+            caption = outer.get("caption", outer["name"])
+            if caption and x_title:
+                require(caption == x_title, CAPTION_OUTER_CONFLICT)
+            if len(windows) == 2:
+                inner = windows[1]
+                caption = inner.get("caption", inner["name"])
+                if caption and x_title and (inner["role"] == "dialog" or caption in FILE_TITLES):
+                    require(caption == x_title, CAPTION_INNER)
+            require(not any(descends(row, outer) and (row["role"] == "document web"
+                            or row.get("owner") not in (None, self.process.pid)) for row in rows), PICKER_SHAPE)
+
+        inner_path = (identity[0][1][0] if identity is not None and len(identity[0]) == 2
+                      else windows[1]["path"] if len(windows) == 2 else None)
+        if inner_path is not None:
+            require(not any(item["path"] == inner_path and "ACTIVE" in item["states"] for item in windows),
+                    PICKER_SHAPE)
+            focused = [row for row in rows if "FOCUSED" in row["states"]]
+            require(len(focused) <= 1 and all(len(row["path"]) > len(inner_path)
+                    and row["path"][:len(inner_path)] == inner_path for row in focused), PICKER_FOCUS)
+        elif identity is not None and windows:
+            outer = windows[0]
+            focused = [row for row in rows if "FOCUSED" in row["states"]]
+            require(len(focused) <= 1 and all(descends(row, outer) or row is outer for row in focused),
+                    PICKER_FOCUS)
 
     def observe_picker(self, target, identity=None, until=None):
         deadline = time.monotonic() + 15 if until is None else until
@@ -3566,10 +3589,17 @@ class FirefoxSession:
                 rows = firefox_tree(self.process.pid, chooser_only=True, browser_caption=before[2])
             except PickerIncomplete as incomplete:
                 failure = incomplete
-                self.partial_picker_conflicts(getattr(incomplete, "rows", ()), identity)
+                partial = getattr(incomplete, "rows", ())
+                self.partial_picker_conflicts(partial, identity, before_title or self.presentation_title)
+                # The browser is visited first. Chooser-child failures may
+                # only settle when that independently pinned branch matched.
+                if incomplete.reason == PICKER_INCOMPLETE and self.load_binding is not None:
+                    self.current_load_binding(partial, before[2])
             after = self.picker_owner(target)
             require(before[2] == after[2], PICKER_OWNER)
             after_title = self.observe_presentation_title(after[1])
+            if failure is not None and before_title is None and after_title is not None:
+                self.partial_picker_conflicts(partial, identity, after_title)
             if identity is not None:
                 require(all(not title or title == identity[1] for title in (before_title, after_title)), CAPTION_CHANGED)
             if failure is None:
