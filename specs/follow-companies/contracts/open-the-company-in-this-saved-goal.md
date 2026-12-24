@@ -27,3 +27,7 @@ An uncertain submission returns unconfirmed or fails closed. Keep **Check this f
 ## Verification
 
 Exercise strict JSON boundaries, main-window and actual compiled platform grants, neutral first entry, same-titled goals and namesakes, duplicate and lost reply, held source, original and earlier instructions, wrong publisher, visible focus through delayed replies, return and stale child. Keep the existing passive close-cut counts and original files unchanged. Verify public data contains no private owner or storage identifiers. Renew installed evidence after integration with controlled company pages only.
+
+## Recheck the official page on the selected Direct detail
+
+[Check the saved official source](check-the-saved-official-source.md) extends a verified detail with a single active evidence handle and two additional Linux Direct commands. Only the new official page action may update an existing association's current evidence. Only the original confirmed Follow may create an association or set up storage. Neither passive Follow Check acquires new authority.

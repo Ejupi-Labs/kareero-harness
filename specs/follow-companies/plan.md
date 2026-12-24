@@ -102,3 +102,7 @@ In [the arrival handler](../../src/followed-companies-arrival.ts), choose a publ
 Use the existing shelf and action identifiers in [the workspace stylesheet](../../src/styles.css). Scope the outline to the actual focused button. Match the current theme and the forced colors override without broadening the global keyboard selector. Reuse the existing clearance calculation. Leave the arrival handler, selection and navigation logic unchanged.
 
 Start with a failing pointer comparison. In the previous controlled reader, the original Back node retained focus while its computed outline style was none. Compare the current renderer before and after the change, including the keyboard path and an actual departure from Back. Check the [four edges in the rendered window](quickstart.md#see-where-mouse-focus-remains). Visual evidence, installed storage and spoken feedback each need separate verification.
+
+## Recheck the official page on the selected Direct detail
+
+[Check the saved official source](contracts/check-the-saved-official-source.md) is the next Direct increment. Reuse original Ready custody, reviewed publisher proof and the bounded connector. Implement and qualify the existing-only writer separately from the child-local detail authorization and appearance. Verify late writers and equal dispositions in isolated processes before relying on physical denial witnesses. Keep the existing schema, stock foreground entry and passive actions. Do not grant the new source action before independent review.

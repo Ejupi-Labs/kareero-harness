@@ -132,3 +132,7 @@ While I select the goal, the previous message or the artwork notice, I can finis
 When I press **Back to goal** and move off the button before releasing, I can see whether Back still has focus. I can continue reading the answer or choose to return.
 
 On this shelf, draw the normal focus outline whenever Back actually has focus, including during a mouse press and after an outside release that leaves focus there. Keep all four edges visible with the status under the existing [passive release conditions](contracts/company-shelf-reader.md#keep-the-visible-back-group-through-passive-release). Remove the outline when Back loses focus. A hover or an earlier press alone must never show it. Keep the existing behavior for keyboard input, unavailable results, later scrolling, text selection and leaving the window. This refines FR-001 and SC-005.
+
+## Recheck the official page on the selected Direct detail
+
+[Check the saved official source](contracts/check-the-saved-official-source.md) qualifies FR-005 through FR-011 for an existing Linux Direct association. Check only the saved official source on request. Show a newly observed invitation or its removal, unchanged information and uncertainty distinctly, without replacing the private reason, original outcome or any other goal’s evidence. The page check is a separate action from checking the local receipt.
