@@ -118,6 +118,8 @@ class KeyboardEvidence(unittest.TestCase):
         nodes = cv.index_nodes(rows)
         nodes['workspace'].update(role='landmark', native_role='landmark')
         nodes['goal-header'].update(role='header', native_role='header')
+        nodes['list'].update(parent='section', actual_parent='section')
+        rows.remove(nodes['content'])
         if focused:
             nodes['prepare']['states'].add('FOCUSED')
         return rows
@@ -531,7 +533,7 @@ class KeyboardEvidence(unittest.TestCase):
 
         journey = cv.Journey(Mock(), Mock())
         view = (0, 0, 100, 100)
-        journey.snapshot = Mock(side_effect=[(rows, view) for rows in (initial, initial, focused, focused)])
+        journey.snapshot = Mock(side_effect=[(rows, view) for rows in (initial, initial, initial, focused, focused)])
         journey.owned_keyboard = Mock()
         journey.key = Mock()
         with patch.object(cv.time, 'sleep'):
@@ -592,7 +594,7 @@ class KeyboardEvidence(unittest.TestCase):
                 journey = cv.Journey(Mock(), Mock())
                 view = (0, 0, 100, 100)
                 journey.snapshot = Mock(side_effect=[(rows, view) for rows in
-                    (initial, initial, focused, replacement)])
+                    (initial, initial, initial, focused, replacement)])
                 journey.owned_keyboard = Mock()
                 journey.key = Mock()
                 action, context = initial[-1]['name'], initial[-1]['description']
