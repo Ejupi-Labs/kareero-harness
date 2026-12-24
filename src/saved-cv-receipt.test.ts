@@ -1956,7 +1956,9 @@ it.each(contexts)('keeps the %s reader geometry while holding drag through Word 
     const top = paragraph.getBoundingClientRect().top;
     const stableGeometry = () => {
       expect(help.isConnected).toBe(true);
-      expect([...host.querySelectorAll('[data-cv-grip]')]).toEqual(grips);
+      const currentGrips = [...host.querySelectorAll('[data-cv-grip]')];
+      expect(currentGrips).toHaveLength(grips.length);
+      grips.forEach((grip, index) => expect(currentGrips[index]).toBe(grip));
       expect(paragraph.getBoundingClientRect().top).toBe(top);
       expect(scroll.scrollTop).toBe(73);
     };
@@ -1981,6 +1983,69 @@ it.each(contexts)('keeps the %s reader geometry while holding drag through Word 
     expect(sectionSequence(host)).toEqual(originalOrder);
   } finally { drag.dispose(); }
 });
+
+it.each(contexts.flatMap(source => (['history first', 'file first'] as const).flatMap(first =>
+  [true, false].map(pageFound => ({ source, first, pageFound })))))(
+  'keeps the $source Word Save mounted when the earlier history page settles $first (page found = $pageFound)',
+  async ({ source, first, pageFound }) => {
+    const { view, root, receipt } = fileExample(source, 'order');
+    const orderSave = (id: number): OrderSave => ({
+      request: { binding: view.binding, requestId: fixtureId(id), parent: view.head.operation,
+        order: view.head.order, intent: { kind: 'reorder' } },
+      payloadDigest: 'b'.repeat(64), outcome: { state: 'unchanged', revision: view.head },
+    });
+    const newer = Array.from({ length: 12 }, (_, index) => orderSave(359 - index));
+    const older = orderSave(344), before = newer.at(-1)!.request.requestId;
+    view.requests = { saves: newer, nextBefore: before };
+    const historyCommand = 'read_campaign_cv_save_recovery';
+    const history = delayed(), save = delayed();
+    const page = { saves: [older], nextBefore: null };
+    let next = history.response;
+    const app = await openSectionRestoreRoute(source === 'Campaign' ? 'Direct' : 'Agent', root,
+      () => structuredClone(view), async name => {
+        if (name === 'list_profile_facts') return { facts: root.draft.facts };
+        if (name === 'present_campaign_cv_draft_export') return { binding: view.binding, revision: view.head.operation, review: view.review };
+        if (name === historyCommand) return next;
+        if (name === 'save_campaign_cv_draft_export') return save.response;
+        throw Error(name);
+      });
+    mounted.push(app);
+    const { host, call } = app;
+    activateCv(host, 'present-file'); await flush();
+    await click(button(host, 'Review CV saves'));
+    await click(button(host, 'More CV saves'));
+    const editor = host.querySelector('.campaign-cv-draft')!;
+    const heading = editor.querySelector('h1')!;
+    const file = editor.querySelector('.campaign-cv-file')!;
+    const fileHeading = file.querySelector('h2')!;
+    const more = button(host, 'More CV saves')!;
+    const stillInPlace = () => {
+      expect(host.querySelector('.campaign-cv-draft')).toBe(editor);
+      expect(editor.querySelector('h1')).toBe(heading);
+      expect(editor.querySelector('.campaign-cv-file')).toBe(file);
+      expect(file.querySelector('h2')).toBe(fileHeading);
+    };
+    const historyRead = [historyCommand, { input: { goalId, review: view.root, before } }];
+    const reads = () => call.mock.calls.filter(([name]) => name === historyCommand);
+    const olderRow = () => host.querySelector(`[data-cv-focus="select-${older.request.requestId}"]`);
+    await click(button(host, 'Save this document'));
+    stillInPlace();
+    if (first === 'history first') history.deliver(pageFound ? page : null);
+    else save.deliver(receipt);
+    await flush(); stillInPlace();
+    if (first === 'history first') save.deliver(receipt);
+    else history.deliver(pageFound ? page : null);
+    await flush(); stillInPlace();
+    expect(file.textContent).toContain(receipt.document.fileVersionId);
+    expect(olderRow()).toBeNull();
+    expect(button(host, 'More CV saves')).toBe(more);
+    expect(reads()).toEqual([historyRead]);
+    next = Promise.resolve(page);
+    await click(more);
+    expect(reads()).toEqual([historyRead, historyRead]);
+    expect(olderRow()).not.toBeNull();
+    expect(call.mock.calls.filter(([name]) => name === 'save_campaign_cv_draft_export')).toHaveLength(1);
+  });
 
 it.each(contexts.flatMap(source => (['held Space', 'held pointer', 'leave'] as const).map(input => ({ source, input }))))(
   'guards the $source Word Save handoff against $input', async ({ source, input }) => {
