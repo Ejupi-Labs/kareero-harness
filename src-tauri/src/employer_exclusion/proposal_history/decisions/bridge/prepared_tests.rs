@@ -281,18 +281,27 @@ fn prepared_admission_separates_replay_stale_authority_and_original_retention() 
     let original = owner.freeze(DecisionScopeChoice::ThisGoal);
     let committed = owner.submit(LedgerHead::empty(), &original, 2_000);
     let replay = FrozenRequest::new(original.request.clone()).unwrap();
-    let PreparedPairResult::CommittedCandidate(replayed) = owner.write(|rows| {
-        adapter::submit(rows, &owner, committed.head, &replay, || {
-            panic!("replaying an exact receipt must not read the clock")
-        })
-    }) else {
-        panic!("same canonical request must recover its own receipt");
-    };
-    assert_eq!(replayed.head, committed.head);
+    let observed = RefCell::new(None);
+    let contents = owner.material();
     assert_eq!(
-        replayed.receipt.committed_at,
-        committed.receipt.committed_at
+        owner.write(|rows| {
+            let receipt = adapter::submit(rows, &owner, committed.head, &replay, || {
+                panic!("replaying an exact receipt must not read the clock")
+            })?;
+            observed.replace(Some(receipt));
+            Ok(())
+        }),
+        PreparedPairResult::CheckOriginal
     );
+    let replayed = observed.into_inner().unwrap();
+    assert_eq!(replayed.head, committed.head);
+    assert_eq!(replayed.receipt.committed_at, committed.receipt.committed_at);
+    let persisted = owner
+        .read(|rows| adapter::check_original(rows, &owner, replay.as_bytes()))
+        .unwrap()
+        .unwrap();
+    assert_eq!(persisted.committed_at, committed.receipt.committed_at);
+    assert_eq!(owner.material(), contents);
 
     let pending = owner.freeze(DecisionScopeChoice::AllGoals);
     owner.review.replace(Some(pending.as_bytes().to_vec()));
