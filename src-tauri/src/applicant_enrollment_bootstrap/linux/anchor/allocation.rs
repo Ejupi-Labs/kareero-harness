@@ -616,6 +616,8 @@ pub(super) enum DirectoryAccess {
     #[cfg(feature = "protected-employer-discovery")]
     EmployerDiscovery,
     #[cfg(feature = "protected-employer-discovery")]
+    CampaignApplication,
+    #[cfg(feature = "protected-employer-discovery")]
     PersonalPublication,
 }
 
@@ -629,7 +631,7 @@ impl DirectoryAccess {
 
     fn reads_company(self) -> bool {
         #[cfg(feature = "protected-employer-discovery")]
-        if self == Self::EmployerDiscovery {
+        if matches!(self, Self::EmployerDiscovery | Self::CampaignApplication) {
             return true;
         }
         matches!(
@@ -701,7 +703,9 @@ fn with_verified_first_active<T>(
     #[cfg(feature = "protected-employer-discovery")]
     let _discovery_settlement_lock = matches!(
         access,
-        DirectoryAccess::EmployerDiscovery | DirectoryAccess::PersonalPublication
+        DirectoryAccess::EmployerDiscovery
+            | DirectoryAccess::CampaignApplication
+            | DirectoryAccess::PersonalPublication
     )
     .then(|| settlement.lock_shared())
     .transpose()?;
@@ -881,8 +885,26 @@ pub(super) fn with_first_active(
         #[cfg(feature = "protected-employer-discovery")]
         discovery_context: Option<WritingContext<'a>>,
         #[cfg(feature = "protected-employer-discovery")]
+        application_context: Option<WritingContext<'a>>,
+        #[cfg(feature = "protected-employer-discovery")]
         publication_context: Option<WritingContext<'a>>,
         company_review: bool,
+    }
+    #[cfg(feature = "protected-employer-discovery")]
+    impl FirstSelection<'_> {
+        fn lend_company_policy(
+            &self,
+            context: Option<WritingContext<'_>>,
+            visit: &mut crate::saved_goal_entries::DiscoveryOwnerVisit<'_>,
+        ) -> Result<(), Unavailable> {
+            let context = context.ok_or(Unavailable)?;
+            let company = self.first.company_root.as_ref().ok_or(Unavailable)?;
+            let binding = self.first.company_owner.as_ref().ok_or(Unavailable)?;
+            lend_writing_owner(&self.first, context, WritingAccess::Read, |owner| {
+                visit(owner, company, binding).map_err(|_| Unconfirmed)
+            })
+            .map_err(|_| Unavailable)
+        }
     }
     impl HeldApplicantSelection for FirstSelection<'_> {
         fn original_profile(&self) -> &File {
@@ -940,13 +962,14 @@ pub(super) fn with_first_active(
             &self,
             visit: &mut crate::saved_goal_entries::DiscoveryOwnerVisit<'_>,
         ) -> Result<(), Unavailable> {
-            let context = self.discovery_context.ok_or(Unavailable)?;
-            let company = self.first.company_root.as_ref().ok_or(Unavailable)?;
-            let binding = self.first.company_owner.as_ref().ok_or(Unavailable)?;
-            lend_writing_owner(&self.first, context, WritingAccess::Read, |owner| {
-                visit(owner, company, binding).map_err(|_| Unconfirmed)
-            })
-            .map_err(|_| Unavailable)
+            self.lend_company_policy(self.discovery_context, visit)
+        }
+        #[cfg(feature = "protected-employer-discovery")]
+        fn with_campaign_application_owner(
+            &self,
+            visit: &mut crate::saved_goal_entries::DiscoveryOwnerVisit<'_>,
+        ) -> Result<(), Unavailable> {
+            self.lend_company_policy(self.application_context, visit)
         }
         #[cfg(feature = "protected-employer-discovery")]
         fn with_assessment_writer(
@@ -981,6 +1004,9 @@ pub(super) fn with_first_active(
                     .then(|| WritingContext::new(outer, settlement)),
                 #[cfg(feature = "protected-employer-discovery")]
                 discovery_context: (access == DirectoryAccess::EmployerDiscovery)
+                    .then(|| WritingContext::new(outer, settlement)),
+                #[cfg(feature = "protected-employer-discovery")]
+                application_context: (access == DirectoryAccess::CampaignApplication)
                     .then(|| WritingContext::new(outer, settlement)),
                 #[cfg(feature = "protected-employer-discovery")]
                 publication_context: (access == DirectoryAccess::PersonalPublication)

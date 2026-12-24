@@ -24,15 +24,15 @@ impl DiscoveryCompany {
         self.current_page == company_page || self.current_board.as_deref() == Some(board_url)
     }
 
-    pub(crate) fn confirms(
+    pub(crate) fn confirmed_employer(
         &self,
         company_page: &str,
         board_url: &str,
         title: &str,
         publisher: &str,
         now: i64,
-    ) -> bool {
-        self.verified.as_ref().is_some_and(|evidence| {
+    ) -> Option<&VerifiedEmployerEvidence> {
+        self.verified.as_ref().filter(|evidence| {
             self.publisher == publisher
                 && evidence.name == publisher
                 && evidence.opening() == Some((company_page, board_url, title))
