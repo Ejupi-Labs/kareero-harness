@@ -157,6 +157,45 @@ it('withholds the pair when image decoding fails and bounds a stalled native rea
   expect(stalled.section()).toBeNull();
 });
 
+it.each(['late read', 'image', 'timeout', 'retired'] as const)(
+  'keeps the selected progress message until release after a %s', async mode => {
+    vi.useFakeTimers();
+    let finish!: (value: SavedCvPair) => void;
+    let request!: AbortSignal;
+    const view = mount((_file, signal) => new Promise(resolve => {
+      request = signal; finish = resolve;
+    }), makeFile(croppedPhoto));
+    const selected = document.getSelection()!;
+    try {
+      view.activate(view.trigger);
+      if (mode === 'image') {
+        finish(makePair('synthetic-preview'));
+        await settle();
+      }
+      const progress = view.notice.textContent;
+      selected.selectAllChildren(view.notice);
+      if (mode === 'timeout') await vi.advanceTimersByTimeAsync(16_000);
+      else if (mode === 'image') view.panel.querySelector('img')!.dispatchEvent(new Event('load'));
+      else finish(makePair('synthetic-preview'));
+      await settle();
+      expect(selected.toString()).toBe(progress);
+      expect(view.notice.textContent).toBe(progress);
+      expect(view.trigger.hasAttribute('aria-disabled')).toBe(false);
+      expect(request.aborted).toBe(true);
+      expect(view.panel.querySelector('img, [data-saved-cv-pair]')).toBeNull();
+      if (mode === 'retired') view.clear();
+      selected.removeAllRanges();
+      document.dispatchEvent(new Event('selectionchange'));
+      await settle();
+      if (mode === 'retired') expect(view.notice.textContent).not.toMatch(/again/i);
+      else expect(view.notice.textContent).toMatch(/again/i);
+      expect(document.activeElement).toBe(view.trigger);
+    } finally {
+      selected.removeAllRanges();
+      view.clear();
+    }
+  });
+
 it('removes pending image pixels and ignores a retired image load', async () => {
   const view = mount(async () => makePair('synthetic-preview'), makeFile(croppedPhoto));
   view.activate(view.trigger);

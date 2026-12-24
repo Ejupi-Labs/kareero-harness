@@ -73,7 +73,10 @@ describe('the passive pair of exact saved CV versions', () => {
   it('refuses another digest, publication, applicant selection, and reordered or reattributed source words', async () => {
     for (const change of [
       (row: MaterialReview) => { row.operation.reviewDigest = '9'.repeat(64); },
-      (row: MaterialReview) => { row.draft.eligibility.observationRevision = { ...row.draft.eligibility.observationRevision, sourceUrl: 'https://example.test/another' }; },
+      (row: MaterialReview) => {
+        const publication = { ...row.draft.eligibility.observationRevision, sourceUrl: 'https://example.test/another' };
+        row.draft.eligibility.observationRevision = publication;
+      },
       (row: MaterialReview) => { row.draft.request.selection.revision = '9'.repeat(64); },
       (row: MaterialReview) => { row.draft.paragraphs.reverse(); },
       (row: MaterialReview) => { row.draft.paragraphs[1].provenance = row.draft.paragraphs.at(-1)!.provenance; },
