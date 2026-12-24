@@ -217,14 +217,14 @@ impl Entries {
         assert_ne!(editor, &stale_note["editor"]);
         assert_eq!(write_note(editor, "   ")["status"], "invalid");
         let saved = write_note(editor, PERSONAL_EXPERIENCE);
-        assert_eq!(saved["status"], "ready");
+        assert_eq!(saved["status"], "recorded");
         assert_ne!(editor, &saved["editor"]);
-        assert_eq!(saved["text"], PERSONAL_EXPERIENCE);
+        assert!(saved.get("text").is_none());
         assert_eq!(
             write_note(&stale_note["editor"], "lost draft")["status"],
             "conflict"
         );
-        assert_ne!(write_note(editor, "second submission")["status"], "ready");
+        assert!(write_note(editor, "second submission").is_null());
         let check_note = |editor: &Value| {
             request(
                 PRIVATE_COMMAND,
@@ -233,7 +233,15 @@ impl Entries {
                 }),
             )
         };
-        assert_eq!(check_note(editor)["text"], PERSONAL_EXPERIENCE);
+        let recovered = check_note(editor);
+        assert_eq!(recovered["text"], PERSONAL_EXPERIENCE);
+        assert_eq!(recovered["editor"], saved["editor"]);
+        assert_eq!(check_note(editor), recovered);
+        let same_words = write_note(&recovered["editor"], PERSONAL_EXPERIENCE);
+        assert_eq!(same_words["status"], "recorded");
+        assert_ne!(same_words["editor"], recovered["editor"]);
+        assert!(same_words.get("text").is_none());
+        assert!(check_note(editor).is_null());
         unchanged();
         let review = |evidence: Uuid| {
             visit(json!({"action":"review-exclusion","entry":entry,"evidence":evidence}))
@@ -425,7 +433,8 @@ impl Entries {
             "entry":fresh, "action":"save", "editor":current["editor"], "location":"history",
             "text":"I spoke with the team again.",
         }));
-        assert_eq!(edited["status"], "ready");
+        assert_eq!(edited["status"], "recorded");
+        assert!(edited.get("text").is_none());
         assert_eq!(
             from_history(&broader["note"])["text"],
             "I spoke with the team again."
@@ -440,8 +449,8 @@ impl Entries {
         let removed = private(json!({
             "entry":fresh, "action":"remove", "editor":edited["editor"], "location":"history",
         }));
-        assert_eq!(removed["status"], "ready");
-        assert!(removed["text"].is_null());
+        assert_eq!(removed["status"], "recorded");
+        assert!(removed.get("text").is_none());
         let recovered = private(json!({
             "entry":fresh, "action":"check", "editor":edited["editor"], "location":"history",
         }));
