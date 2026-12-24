@@ -1,5 +1,5 @@
-//! Exact version-one company data definitions. This reader admits no other
-//! schema and does not initialize or repair these objects.
+//! The exact version-one schema for both the exclusive first transaction
+//! and subsequent verification. Opening an existing shelf never creates it.
 use private_sqlite::{PreparedRows, PrivateStoreUnavailable};
 
 const FOLLOWED_COMPANY_STORE: &str = "CREATE TABLE followed_company_store (
@@ -85,6 +85,39 @@ const TABLES: [(&str, &str); 5] = [
         FOLLOWED_COMPANY_FOLLOW_OUTCOMES,
     ),
 ];
+
+/// The exclusive owner calls this inside its first prepared transaction only.
+/// Any prior object is a refusal, including an independently valid empty shelf.
+pub(super) fn initialize(
+    rows: &PreparedRows<'_>,
+    ready: &super::ReadyShelf,
+) -> Result<(), PrivateStoreUnavailable> {
+    let count: u32 = rows.query_row("SELECT count(*) FROM sqlite_schema", [], |row| row.get(0))?;
+    if count != 0
+        || ready.namespace.is_nil()
+        || ready.applicant.is_nil()
+        || ready.enrollment.is_nil()
+    {
+        return Err(PrivateStoreUnavailable);
+    }
+    for (_, definition) in TABLES {
+        rows.execute(definition, [])?;
+    }
+    rows.execute(FOLLOWED_COMPANY_ONE_ORIGINAL_SAVE, [])?;
+    let inserted = rows.execute(
+        "INSERT INTO followed_company_store (slot,signature,version,scope,applicant,enrollment)
+         VALUES (1,'kareero-followed-companies',1,?1,?2,?3)",
+        rusqlite::params![
+            ready.scope.as_slice(),
+            ready.applicant.as_bytes().as_slice(),
+            ready.enrollment.as_bytes().as_slice()
+        ],
+    )?;
+    if inserted != 1 {
+        return Err(PrivateStoreUnavailable);
+    }
+    Ok(())
+}
 
 pub(super) fn require(rows: &PreparedRows<'_>) -> Result<(), PrivateStoreUnavailable> {
     let count: u32 = rows.query_row(

@@ -387,11 +387,7 @@ fn require_outcomes(
     Ok(())
 }
 
-pub(super) fn read(
-    rows: &PreparedRows<'_>,
-    ready: &ReadyShelf,
-    goal: Uuid,
-) -> Result<Vec<CompanyLabel>> {
+pub(super) fn qualify_store(rows: &PreparedRows<'_>, ready: &ReadyShelf) -> Result<()> {
     schema::require(rows)?;
     let owner_count: u32 =
         rows.query_row("SELECT count(*) FROM followed_company_store", [], |row| {
@@ -419,6 +415,15 @@ pub(super) fn read(
             return Err(PrivateStoreUnavailable);
         }
     }
+    Ok(())
+}
+
+pub(super) fn read(
+    rows: &PreparedRows<'_>,
+    ready: &ReadyShelf,
+    goal: Uuid,
+) -> Result<Vec<CompanyLabel>> {
+    super::qualify_company_store(rows, ready)?;
     // A surviving committed outcome also claims an association in this goal.
     // Check that direction before any empty or partial projection can succeed.
     // The global outcome bound above also bounds this current-goal scan.

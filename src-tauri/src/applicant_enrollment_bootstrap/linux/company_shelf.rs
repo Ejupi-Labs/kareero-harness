@@ -1,5 +1,5 @@
-//! Existing-only followed-company shelf under the independently held current
-//! applicant writing root. Only a matched canonical lifecycle may name a pair.
+//! Followed companies under the independently held applicant writing root.
+//! Passive reads and exclusive first use share one versioned data format.
 use super::{
     ObjectWitness, Unconfirmed,
     anchor::{NamespaceContinuity, OriginalContinuity},
@@ -104,14 +104,29 @@ pub(super) fn check_reviewed_observation(
     projection::check_reviewed_observation(value).map_err(|_| Unconfirmed)
 }
 
-const MAIN: &CStr = c"followed-companies.sqlite3";
-const JOURNAL: &CStr = c"followed-companies.sqlite3-journal";
-const WAL: &CStr = c"followed-companies.sqlite3-wal";
-const SHM: &CStr = c"followed-companies.sqlite3-shm";
-const MAX_BYTES: u64 = 64 * 1024 * 1024;
+pub(super) const MAIN: &CStr = c"followed-companies.sqlite3";
+pub(super) const JOURNAL: &CStr = c"followed-companies.sqlite3-journal";
+pub(super) const WAL: &CStr = c"followed-companies.sqlite3-wal";
+pub(super) const SHM: &CStr = c"followed-companies.sqlite3-shm";
+pub(super) const MAX_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_WRITING_ROOT_ENTRIES: usize = 1024;
 
-fn namespace_name(namespace: Uuid) -> Result<CString, Unconfirmed> {
+pub(super) fn initialize_company_store(
+    rows: &private_sqlite::PreparedRows<'_>,
+    ready: &ReadyShelf,
+) -> Result<(), private_sqlite::PrivateStoreUnavailable> {
+    schema::initialize(rows, ready)?;
+    qualify_company_store(rows, ready)
+}
+
+pub(super) fn qualify_company_store(
+    rows: &private_sqlite::PreparedRows<'_>,
+    ready: &ReadyShelf,
+) -> Result<(), private_sqlite::PrivateStoreUnavailable> {
+    projection::qualify_store(rows, ready)
+}
+
+pub(super) fn namespace_name(namespace: Uuid) -> Result<CString, Unconfirmed> {
     if namespace.is_nil() {
         return Err(Unconfirmed);
     }
@@ -122,17 +137,24 @@ fn absent(parent: &File, name: &CStr) -> bool {
     observed_leaf(parent, name).is_ok_and(|found| found.is_none())
 }
 
-fn no_apparent_company_namespace(directory: &File) -> Result<bool, Unconfirmed> {
+pub(super) fn no_apparent_company_namespace(directory: &File) -> Result<bool, Unconfirmed> {
+    no_other_company_namespace(directory, None)
+}
+
+/// This check only excludes other names. The caller must separately prove
+/// absence or the original physical identity of the nominated directory.
+pub(super) fn no_other_company_namespace(
+    directory: &File,
+    allowed: Option<&CStr>,
+) -> Result<bool, Unconfirmed> {
     let mut entries = std::fs::read_dir(descriptor_path(directory))?;
     for _ in 0..MAX_WRITING_ROOT_ENTRIES {
         let Some(entry) = entries.next() else {
             return Ok(true);
         };
-        if entry?
-            .file_name()
-            .as_encoded_bytes()
-            .starts_with(b"followed-companies")
-        {
+        let name = entry?.file_name();
+        let name = name.as_encoded_bytes();
+        if name.starts_with(b"followed-companies") && allowed.map(CStr::to_bytes) != Some(name) {
             return Ok(false);
         }
     }
