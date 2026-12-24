@@ -79,3 +79,36 @@ fn the_only_page_input_is_the_selected_child_and_public_url() {
         .is_err()
     );
 }
+
+#[test]
+fn keep_both_company_owner_checks_through_the_last_published_row() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    struct Owner(AtomicBool);
+    impl ApplicantContinuity for Owner {
+        fn current(&self) -> bool {
+            self.0.load(Ordering::SeqCst)
+        }
+    }
+    for drop_first in [true, false] {
+        let first = Arc::new(Owner(AtomicBool::new(true)));
+        let last = Arc::new(Owner(AtomicBool::new(true)));
+        let original: Continuity = Some(first.clone());
+        let current: Continuity = Some(last.clone());
+        let lost = if drop_first { first } else { last };
+        assert_eq!(
+            publish_current_company(&original, &current, || Ok(2)).unwrap(),
+            2
+        );
+        assert!(
+            publish_current_company(&original, &current, || {
+                lost.0.store(false, Ordering::SeqCst);
+                Ok(2)
+            })
+            .is_err()
+        );
+        assert!(
+            publish_current_company::<()>(&original, &current, || panic!("stale owner was used"))
+                .is_err()
+        );
+    }
+}
