@@ -146,14 +146,19 @@ impl NoteVisit<'_> {
     /// A closed decision can identify the original company for private history.
     /// Its old evidence grants neither reinstatement nor a new public action.
     fn historical_employer(&self, key: NoteRowKey) -> Result<Uuid, Unavailable> {
-        let account = store::selected_account(self.owner, self.entry, self.live)
-            .map_err(|_| Unavailable)?;
-        let row = self.views.0.try_borrow().map_err(|_| Unavailable)?
+        let account =
+            store::selected_account(self.owner, self.entry, self.live).map_err(|_| Unavailable)?;
+        let row = self
+            .views
+            .0
+            .try_borrow()
+            .map_err(|_| Unavailable)?
             .note_row(account, key, Instant::now())?;
         let original = row.decision.original_request();
         let facts = prepared::inspect_original(original, account).map_err(|_| Unavailable)?;
-        let CheckOutcome::Recorded { receipt, employer, .. } =
-            store::check(self.owner, self.entry, self.live, original).map_err(|_| Unavailable)?
+        let CheckOutcome::Recorded {
+            receipt, employer, ..
+        } = store::check(self.owner, self.entry, self.live, original).map_err(|_| Unavailable)?
         else {
             return Err(Unavailable);
         };
@@ -183,10 +188,13 @@ impl NoteVisit<'_> {
             return Err(Unavailable);
         }
         let result = match target {
-            Target::Company(review) => self.selected.as_ref().ok_or(Unavailable)?.verify(
-                review,
-                |current| run(review.evidence().company, &|| live() && current()),
-            )?,
+            Target::Company(review) => self
+                .selected
+                .as_ref()
+                .ok_or(Unavailable)?
+                .verify(review, |current| {
+                    run(review.evidence().company, &|| live() && current())
+                })?,
             Target::History(key) => run(self.historical_employer(*key)?, &live)?,
         };
         live().then_some(result).ok_or(Unavailable)
@@ -202,9 +210,13 @@ impl NoteVisit<'_> {
             editors.pop_front();
         }
         editors.push_back(Editor {
-            target, expires,
+            target,
+            expires,
             editing: Editing {
-                key, revision: current.revision, populated: current.text.is_some(), previous: None,
+                key,
+                revision: current.revision,
+                populated: current.text.is_some(),
+                previous: None,
             },
         });
         Ok(ready(key, current))
@@ -222,30 +234,45 @@ impl NoteVisit<'_> {
         let location = action.location();
         let key = match action {
             NoteAction::OpenCompany { .. } => {
-                return self.open(editors, Target::Company(Box::new(review.ok_or(Unavailable)?)));
+                return self.open(
+                    editors,
+                    Target::Company(Box::new(review.ok_or(Unavailable)?)),
+                );
             }
-            NoteAction::OpenHistory { note, .. } => return self.open(editors, Target::History(note)),
+            NoteAction::OpenHistory { note, .. } => {
+                return self.open(editors, Target::History(note));
+            }
             NoteAction::Save { editor, .. }
             | NoteAction::Remove { editor, .. }
             | NoteAction::Check { editor, .. } => editor,
         };
         let removing = matches!(action, NoteAction::Remove { .. });
         let checking = matches!(action, NoteAction::Check { .. });
-        let editor = editors.iter_mut().find(|editor| {
-            let state = &editor.editing;
-            editor.target.location() == location && if checking {
-                state.previous.as_ref().is_some_and(|pending| pending.editor == key)
-            } else {
-                state.key == key
-            }
-        }).ok_or(Unavailable)?;
+        let editor = editors
+            .iter_mut()
+            .find(|editor| {
+                let state = &editor.editing;
+                editor.target.location() == location
+                    && if checking {
+                        state
+                            .previous
+                            .as_ref()
+                            .is_some_and(|pending| pending.editor == key)
+                    } else {
+                        state.key == key
+                    }
+            })
+            .ok_or(Unavailable)?;
         let editing = &mut editor.editing;
         self.admitted(&editor.target, editor.expires, |company, live| {
             let change = match action {
                 NoteAction::Check { .. } => {
                     let intended = editing.previous.as_ref().ok_or(Unavailable)?;
-                    let current = notes::read(self.owner, company, live).map_err(|_| Unavailable)?;
-                    if current.revision != Some(intended.intended) || current.text.is_none() != intended.removed {
+                    let current =
+                        notes::read(self.owner, company, live).map_err(|_| Unavailable)?;
+                    if current.revision != Some(intended.intended)
+                        || current.text.is_none() != intended.removed
+                    {
                         return Ok(json!({"status":"conflict"}));
                     }
                     editing.key = Uuid::new_v4();
@@ -267,7 +294,9 @@ impl NoteVisit<'_> {
             // Consume only this editor before entering the writer. A lost
             // response can recover its intended revision with a passive read.
             editing.previous = Some(Pending {
-                editor: key, intended: change.revision(), removed: removing,
+                editor: key,
+                intended: change.revision(),
+                removed: removing,
             });
             editing.key = Uuid::new_v4();
             match notes::commit(self.owner, company, live, &change) {

@@ -333,10 +333,15 @@ impl Entries {
     ) -> Result<Value, Unavailable> {
         let (purpose, handle, access, needs_company) = match &action {
             VisitAction::Decision(value) => (
-                value.purpose(), value.entry(), value.access(), value.on_company(),
+                value.purpose(),
+                value.entry(),
+                value.access(),
+                value.on_company(),
             ),
             VisitAction::Note(value) => (
-                value.purpose(), value.entry(), value.access(),
+                value.purpose(),
+                value.entry(),
+                value.access(),
                 value.purpose() == ApplicantPurpose::SavedEmployerDecision,
             ),
         };
@@ -347,7 +352,8 @@ impl Entries {
             purpose,
             |entry, applicant, goal, held, check, held_check, continuity| {
                 let on_company = Self::is_direct_company_child(entry);
-                let correct_route = if matches!(action, VisitAction::Decision(Action::Check { .. })) {
+                let correct_route = if matches!(action, VisitAction::Decision(Action::Check { .. }))
+                {
                     on_company || matches!(entry.route, Route::Direct)
                 } else if needs_company {
                     on_company
@@ -408,7 +414,8 @@ impl Entries {
                             live: &live,
                             views: &visit.employer_decisions,
                             selected: company,
-                        }.perform(action, review)?,
+                        }
+                        .perform(action, review)?,
                     });
                     live().then_some(()).ok_or(Unavailable)
                 })?;
@@ -438,7 +445,12 @@ pub(crate) fn visit_employer_decisions<R: tauri::Runtime>(
         return Err(Unavailable);
     }
     let issuer = applicant_issuer(&window, action.purpose()).ok_or(Unavailable)?;
-    state.visit_employer(&caller, issuer.as_ref(), VisitAction::Decision(action), review)
+    state.visit_employer(
+        &caller,
+        issuer.as_ref(),
+        VisitAction::Decision(action),
+        review,
+    )
 }
 
 #[cfg(test)]

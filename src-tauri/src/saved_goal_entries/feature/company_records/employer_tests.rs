@@ -193,12 +193,22 @@ impl Entries {
             key
         };
         let first = choose(employer.handle);
-        let open_note = |evidence: Uuid| request(PRIVATE_COMMAND, json!({
-            "entry":entry, "action":"open-company", "evidence":evidence,
-        }));
-        let write_note = |editor: &Value, text: &str| request(PRIVATE_COMMAND, json!({
-            "entry":entry, "action":"save", "location":"company", "editor":editor, "text":text,
-        }));
+        let open_note = |evidence: Uuid| {
+            request(
+                PRIVATE_COMMAND,
+                json!({
+                    "entry":entry, "action":"open-company", "evidence":evidence,
+                }),
+            )
+        };
+        let write_note = |editor: &Value, text: &str| {
+            request(
+                PRIVATE_COMMAND,
+                json!({
+                    "entry":entry, "action":"save", "location":"company", "editor":editor, "text":text,
+                }),
+            )
+        };
         let original_note = open_note(first.evidence);
         assert_eq!(original_note["status"], "ready");
         assert!(original_note["text"].is_null());
@@ -210,11 +220,19 @@ impl Entries {
         assert_eq!(saved["status"], "ready");
         assert_ne!(editor, &saved["editor"]);
         assert_eq!(saved["text"], PERSONAL_EXPERIENCE);
-        assert_eq!(write_note(&stale_note["editor"], "lost draft")["status"], "conflict");
+        assert_eq!(
+            write_note(&stale_note["editor"], "lost draft")["status"],
+            "conflict"
+        );
         assert_ne!(write_note(editor, "second submission")["status"], "ready");
-        let check_note = |editor: &Value| request(PRIVATE_COMMAND, json!({
-            "entry":entry, "action":"check", "editor":editor, "location":"company",
-        }));
+        let check_note = |editor: &Value| {
+            request(
+                PRIVATE_COMMAND,
+                json!({
+                    "entry":entry, "action":"check", "editor":editor, "location":"company",
+                }),
+            )
+        };
         assert_eq!(check_note(editor)["text"], PERSONAL_EXPERIENCE);
         unchanged();
         let review = |evidence: Uuid| {
@@ -394,9 +412,11 @@ impl Entries {
         assert_ne!(closed["note"], broader["note"]);
         assert_ne!(broader["note"], broader["selector"]);
         let private = |input| native_reply(&main, PRIVATE_COMMAND, input);
-        let from_history = |note: &Value| private(json!({
-            "entry":fresh, "action":"open-history", "note":note,
-        }));
+        let from_history = |note: &Value| {
+            private(json!({
+                "entry":fresh, "action":"open-history", "note":note,
+            }))
+        };
         assert!(from_history(&broader["selector"]).is_null());
         let current = from_history(&closed["note"]);
         assert_eq!(current["status"], "ready");
@@ -406,11 +426,17 @@ impl Entries {
             "text":"I spoke with the team again.",
         }));
         assert_eq!(edited["status"], "ready");
-        assert_eq!(from_history(&broader["note"])["text"], "I spoke with the team again.");
-        assert!(private(json!({
-            "entry":fresh, "action":"remove", "editor":edited["editor"], "location":"history",
-            "text":"unrelated",
-        })).is_null());
+        assert_eq!(
+            from_history(&broader["note"])["text"],
+            "I spoke with the team again."
+        );
+        assert!(
+            private(json!({
+                "entry":fresh, "action":"remove", "editor":edited["editor"], "location":"history",
+                "text":"unrelated",
+            }))
+            .is_null()
+        );
         let removed = private(json!({
             "entry":fresh, "action":"remove", "editor":edited["editor"], "location":"history",
         }));
@@ -421,9 +447,12 @@ impl Entries {
         }));
         assert_eq!(recovered["status"], "ready");
         assert!(recovered["text"].is_null());
-        assert_ne!(private(json!({
-            "entry":fresh, "action":"check", "editor":current["editor"], "location":"history",
-        }))["status"], "ready");
+        assert_ne!(
+            private(json!({
+                "entry":fresh, "action":"check", "editor":current["editor"], "location":"history",
+            }))["status"],
+            "ready"
+        );
         assert_eq!(closed["employer"], expected.opening["employer"]);
         assert_eq!(closed["committedAt"], expected.opening["committedAt"]);
         assert_eq!(closed["closedAt"], expected.closure["decision"]["closedAt"]);

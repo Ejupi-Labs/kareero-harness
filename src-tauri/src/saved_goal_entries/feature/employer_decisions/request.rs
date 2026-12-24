@@ -14,7 +14,9 @@ fn parse<T: DeserializeOwned, E: serde::de::Error>(raw: String) -> Result<T, E> 
         .map_err(|_| E::custom("invalid selection"))
 }
 
-pub(super) fn opaque<'de, D: Deserializer<'de>, T: DeserializeOwned>(data: D) -> Result<T, D::Error> {
+pub(super) fn opaque<'de, D: Deserializer<'de>, T: DeserializeOwned>(
+    data: D,
+) -> Result<T, D::Error> {
     parse(String::deserialize(data)?)
 }
 

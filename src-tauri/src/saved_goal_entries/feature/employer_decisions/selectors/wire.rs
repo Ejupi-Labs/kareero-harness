@@ -1,7 +1,7 @@
 //! Controlled renderer projections. Native selector payloads never serialize.
 use super::{
-    DecisionRowKey, EmployerLabel, ExclusionReviewKey, NoteRowKey, OriginalKey, ReinstatementReviewKey, Result,
-    ShelfPageKey, Unavailable,
+    DecisionRowKey, EmployerLabel, ExclusionReviewKey, NoteRowKey, OriginalKey,
+    ReinstatementReviewKey, Result, ShelfPageKey, Unavailable,
 };
 use crate::{
     applicant_enrollment_bootstrap::linux::anchor::exclusion_store::transaction::CheckOutcome,
