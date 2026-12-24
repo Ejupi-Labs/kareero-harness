@@ -75,24 +75,33 @@ def descendants_gone(observed):
     return True
 
 
-def get_text(node):
+def get_text(node, *, writing=False):
     try:
         text = node.queryText()
+    except NotImplementedError:
+        return ""
+    except ACCESS_ERRORS:
+        if writing:
+            raise
+        return ""
+    try:
         return normalize(text.getText(0, min(text.characterCount, 14000)))
     except ACCESS_ERRORS:
+        if writing:
+            raise
         return ""
 
 
-def related_text(node, depth=0):
+def related_text(node, depth=0, *, writing=False):
     if depth > 3:
         return ""
-    values = [node.name or "", get_text(node)]
+    values = [node.name or "", get_text(node, writing=writing)]
     for index in range(min(node.childCount, 16)):
-        values.append(related_text(node.getChildAtIndex(index), depth + 1))
+        values.append(related_text(node.getChildAtIndex(index), depth + 1, writing=writing))
     return normalize(" ".join(values))
 
 
-def relations(node, kind):
+def relations(node, kind, *, writing=False):
     values = []
     try:
         for relation in node.getRelationSet():
@@ -100,9 +109,10 @@ def relations(node, kind):
                 continue
             for index in range(min(relation.getNTargets(), 12)):
                 target = relation.getTarget(index)
-                values.append(related_text(target))
+                values.append(related_text(target, writing=writing))
     except ACCESS_ERRORS:
-        pass
+        if writing:
+            raise
     return normalize(" ".join(values))
 
 
@@ -115,7 +125,8 @@ def _writing_label_text(node, depth=0):
                   (role in ENTRIES and node.getState().contains(pyatspi.STATE_EDITABLE))):
         return ()
     # WebKit may expose the same label as both text and an accessible name.
-    observed = [normalize(value.replace("\ufffc", "")) for value in (node.name or "", get_text(node))]
+    observed = [normalize(value.replace("\ufffc", ""))
+                for value in (node.name or "", get_text(node, writing=True))]
     for index in range(min(node.childCount, 16)):
         observed.extend(_writing_label_text(node.getChildAtIndex(index), depth + 1))
     return tuple(dict.fromkeys(value for value in observed if value))
@@ -128,12 +139,9 @@ def _writing_labels(node):
 
 
 def _writing_value(node):
-    try:
-        text = node.queryText()
-        count = text.characterCount
-        return text.getText(0, count) if 0 <= count <= 14000 else None
-    except ACCESS_ERRORS:
-        return None
+    text = node.queryText()
+    count = text.characterCount
+    return text.getText(0, count) if 0 <= count <= 14000 else None
 
 
 def describe(node, *, writing=False):
@@ -142,7 +150,8 @@ def describe(node, *, writing=False):
     if role == "section" and node.childCount == 0:
         role = "section-text"
     result = {"name": normalize(node.name or ""), "role": role,
-              "text": get_text(node), "states": {name for name in STATES if state.contains(getattr(pyatspi, "STATE_" + name))}}
+              "text": get_text(node, writing=writing),
+              "states": {name for name in STATES if state.contains(getattr(pyatspi, "STATE_" + name))}}
     if writing and (role in BUTTONS + CHECKBOXES
                     or role in ENTRIES and {"EDITABLE", "FOCUSABLE"} & result["states"]
                     or WRITING_FOCUS <= result["states"]):
@@ -155,11 +164,20 @@ def describe(node, *, writing=False):
         try:
             rect = node.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
             result["rect"] = (rect.x, rect.y, rect.width, rect.height)
+        except NotImplementedError:
+            if writing and "control_identity" in result:
+                raise
+            result["rect"] = None
         except ACCESS_ERRORS:
+            if writing:
+                raise
             result["rect"] = None
         try:
-            result["description"] = normalize((node.description or "") + " " + relations(node, pyatspi.RELATION_DESCRIBED_BY))
+            result["description"] = normalize((node.description or "") + " " +
+                                              relations(node, pyatspi.RELATION_DESCRIBED_BY, writing=writing))
         except ACCESS_ERRORS:
+            if writing:
+                raise
             result["description"] = ""
     return result
 
@@ -185,11 +203,24 @@ def accessibility(pid, *, writing=False):
 
     try:
         desktop = pyatspi.Registry.getDesktop(0)
-        for index in range(desktop.childCount):
+        size = desktop.childCount
+        owned = []
+        if writing:
+            require(0 < size <= 1500, "accessibility-unavailable")
+        for index in range(size):
             child = desktop.getChildAtIndex(index)
             if belongs(child.get_process_id(), pid):
-                walk(child, 0)
+                if writing:
+                    owned.append(child)
+                else:
+                    walk(child, 0)
+        if writing:
+            require(len(owned) == 1, "accessibility-unavailable")
+            walk(owned[0], 0)
+            require(desktop.childCount == size and records, "accessibility-unavailable")
     except ACCESS_ERRORS:
+        if writing:
+            raise CheckFailure("accessibility-unavailable") from None
         return []
     return records
 
@@ -235,6 +266,13 @@ def _writing_in_view(node, client):
     return (rect and rect[2] > 0 and rect[3] > 0 and {"VISIBLE", "SHOWING"} <= node["states"]
             and left - 1 <= rect[0] and top - 1 <= rect[1] and rect[0] + rect[2] <= left + width + 1
             and rect[1] + rect[3] <= top + height + 1)
+
+
+def _direction_review(node, rows, client, direction):
+    description = ("Synthetic writing applicant", direction, "Italian", "across goals")
+    visible = visible_text(rows, client)
+    return (all(value in visible for value in ("Review your direction", *description))
+            and all(value in node["description"] for value in description))
 
 
 def group_gone(pid):
@@ -319,6 +357,7 @@ class Window:
         self.viewport = None
         self.descendants = set()
         self.closed = False
+        self._reviewed_direction = None
 
     def identity(self):
         pid = self.process.pid
@@ -515,6 +554,7 @@ class Window:
         raise CheckFailure(refusal)
 
     def review_direction(self, direction):
+        self._reviewed_direction = None
         self._writing_focus("Add a writing preference", BUTTONS, "writing-add")
         self.key("Return")
         field = self._writing_focus("Direction", ENTRIES, "writing-text")
@@ -531,18 +571,19 @@ class Window:
         self._writing_focus("Review direction", BUTTONS, "writing-review")
         self.key("Return")
         button = self._writing_focus("Save direction", BUTTONS, "writing-save-confirmation")
-        description = ("Synthetic writing applicant", direction, "Italian", "across goals")
-
-        def has_review(node, rows, client):
-            visible = visible_text(rows, client)
-            return (all(value in visible for value in ("Review your direction", *description))
-                    and all(value in node["description"] for value in description))
-
         self._writing_readback("Save direction", BUTTONS, button, "writing-save-confirmation",
-                                has_review, pending_reason="review-association")
+                                lambda node, rows, client: _direction_review(node, rows, client, direction),
+                                pending_reason="review-association")
+        self._reviewed_direction = direction, button["control_identity"]
 
     def save_direction(self, direction):
-        self.focus("Save direction")
+        review, self._reviewed_direction = self._reviewed_direction, None
+        require(review is not None and review[0] == direction, "review-association")
+        rows, client = self._writing_snapshot()
+        button = _writing_control(rows, "Save direction", BUTTONS, "review-association")
+        require(button is not None and button["control_identity"] == review[1]
+                and _writing_focused(rows, button) and _writing_in_view(button, client)
+                and _direction_review(button, rows, client, direction), "review-association")
         self.key("Return")
         self.texts("Save direction: original change confirmed.", reason="writing-unavailable")
         return self.read_direction(direction)
