@@ -768,6 +768,7 @@ def firefox_tree(pid, *, chooser_only=False, browser_caption=None, debugger=Fals
             structure.append((path, row["native_path"], owner, role, VISIBLE <= row["states"]))
             if role == "application":
                 row["registration"] = node
+                row["raw_application_name"] = bounded_application_name(raw_name)
             if role in ("frame", "dialog", "file chooser"):
                 row["caption"] = raw_name
         if role in ("frame", "dialog", "document web") and not VISIBLE <= row["states"] and not current_native_window:
@@ -1238,6 +1239,10 @@ def listing_fields(rows, viewport):
 
 def native_identity(row):
     return row.get("path"), row.get("native_path"), row.get("owner")
+
+
+def bounded_application_name(name):
+    return name if type(name) is str and 0 < len(name) <= 256 and name.strip() else None
 
 
 def permission_context(rows, pid):
@@ -1990,7 +1995,7 @@ FRESH_SITE_STATUS = frozenset({"Permission needed to read and change data", "Run
 TEMPORARY_SITE_STATUS = "Can read and change data for this visit"
 
 
-def native_menu_tree(rows, context, pid, reason):
+def native_menu_tree(rows, context, pid, reason, *, selection_reason=None):
     frame = next((row for row in native(rows) if native_identity(row) == context[2]), None)
     require(frame is not None, reason)
     entries = frame.get("native_tree")
@@ -2031,9 +2036,13 @@ def native_menu_tree(rows, context, pid, reason):
                     and (parent is None or parents[ancestor - 1] == (parent["role"], parent["name"])), reason)
     tabs = [row for row in tree_rows if row["role"] == "page tab" and "SELECTED" in row["states"]
             and VISIBLE <= row["states"]]
-    require(len(tabs) == 1 and tabs[0]["owner"] == pid and tabs[0]["name"] == TITLE, reason)
+    require(len(tabs) == 1 and tabs[0]["owner"] == pid and tabs[0]["name"] == TITLE, selection_reason or reason)
     return NativeMenuTree(tuple((path, identity, visible) for path, (identity, visible) in nodes.items()),
                           nodes[tabs[0]["path"]][0])
+
+
+def native_tab_inventory(tree):
+    return frozenset(identity for _, identity, _ in tree.nodes if identity[2] == "page tab")
 
 
 def topology_without(tree, branches):
@@ -2957,6 +2966,7 @@ class FirefoxSession:
         self.permission_request_started = False
         self.preopen_notification = None
         self.preopen_tree = None
+        self.preopen_application_name = None
         self.preopen_popup = None
         self.preopen_toolbar_clicked = False
         self.preopen_addon_clicked = False
@@ -3726,10 +3736,13 @@ class FirefoxSession:
         require(not self.permission_request_started and self.preopen_notification is None, preopen_reason("first", "baseline"))
         first_rows = self.permission_snapshot()
         first = self.preopen_native_surface(first_rows, "first")
+        first_name = self.preopen_name(first_rows, first[0], "first")
         second_rows = self.permission_snapshot()
         second = self.preopen_native_surface(second_rows, "second")
         if first != second:
             raise CheckFailure(preopen_reason("second", preopen_difference(first, second)))
+        second_name = self.preopen_name(second_rows, second[0], "second")
+        require(first_name == second_name, preopen_reason("second", "application-name"))
         # The complete native traversal is independently acquired along with
         # both empty observations. Only a proven tree can authorize toolbar input.
         first_tree = self.preopen_traversal(first_rows, first, "first")
@@ -3737,6 +3750,13 @@ class FirefoxSession:
         require(first_tree == second_tree, preopen_reason("second", "traversal-changed"))
         self.preopen_tree = second_tree
         self.preopen_notification = second
+        self.preopen_application_name = second_name
+
+    def preopen_name(self, rows, context, phase):
+        app = next(row for row in native(rows) if native_identity(row) == context[1])
+        name = bounded_application_name(app.get("raw_application_name"))
+        require(name is not None, preopen_reason(phase, "application-name"))
+        return name
 
     def require_preopen_baseline(self, rows, phase):
         current = self.preopen_native_surface(rows, phase)
@@ -4220,51 +4240,90 @@ class FirefoxSession:
         self.mark("firefox-receipt-confirmed")
         return stamp
 
-    def closing_surface(self, *, after_request=False):
+    def close_generation(self, reason):
+        require(self.load_binding is not None and self.load_principal() == self.load_binding[0], reason)
+        self.owned_generation(reason)
         try:
-            require(self.load_binding is not None and self.load_principal() == self.load_binding[0]
-                    and self.preopen_notification is not None and self.preopen_tree is not None, CLOSE_BROWSER)
+            require(os.getpgid(self.process.pid) == self.process.pid, reason)
+        except OSError:
+            raise CheckFailure(reason) from None
+
+    def closing_surface(self, *, after_request=False):
+        phase = "after" if after_request else "before"
+
+        def refusal(detail):
+            return f"firefox-close-{phase}-{detail}"
+
+        generation = refusal("generation")
+        window = refusal("window-focus")
+        acquisition = refusal("tree-acquisition")
+        viewport_reason = refusal("viewport")
+        try:
+            self.close_generation(generation)
             target = int(self.window, 16)
-            before = self.owned_windows(CLOSE_BROWSER)
+            before = self.owned_windows(window)
             if after_request and not before:
                 raise FirefoxTreeIncomplete()
             require(len(before) == 1 and before[0][0] == self.window
-                    and self.x_focus(CLOSE_BROWSER) == (target, target), CLOSE_BROWSER)
-            rows = self.snapshot()
-            chrome = native(rows)
-            if after_request and not any(row["role"] == "frame" and VISIBLE <= row["states"] for row in chrome):
+                    and self.x_focus(window) == (target, target), window)
+            try:
+                rows = self.snapshot()
+            except FirefoxTreeIncomplete:
+                raise
+            except CheckFailure as failed:
+                reason = window if failed.reason == "firefox-window-identity" else acquisition
+                raise CheckFailure(reason) from None
+            if after_request and not rows:
                 raise FirefoxTreeIncomplete()
-            viewport = self.window_viewport(self.window, CLOSE_BROWSER)
-            require(self.owned_windows(CLOSE_BROWSER) == before
-                    and self.x_focus(CLOSE_BROWSER) == (target, target), CLOSE_BROWSER)
-            context = permission_context(rows, self.process.pid)
-            require(context is not None, CLOSE_BROWSER)
-            original = self.preopen_notification[0]
-            # Other applications can leave AT-SPI after the Harness visits.
-            # Bind native object identities without pinning their Desktop indices.
-            require(context[0] == original[0] and context[1][1:] == original[1][1:]
-                    and context[2][1:] == original[2][1:] and context[3] == original[3] == before[0][4],
-                    CLOSE_BROWSER)
-            app = next(row for row in chrome if native_identity(row) == context[1])
-            frame = next(row for row in chrome if native_identity(row) == context[2])
-            require(app["name"] == "Firefox" and
-                    quit_contains({"rect": viewport, "states": VISIBLE}, frame), CLOSE_BROWSER)
-            frame["client_rect"] = viewport
-            if after_request and "native_tree" not in frame:
-                raise FirefoxTreeIncomplete()
-            tree = native_menu_tree(rows, context, self.process.pid, CLOSE_BROWSER)
-            require(tree.selected == self.preopen_tree.selected, CLOSE_BROWSER)
-            return rows, frame, tree
+            viewport = self.window_viewport(self.window, viewport_reason)
+            self.close_generation(generation)
+            require(self.owned_windows(window) == before and self.x_focus(window) == (target, target), window)
         except FirefoxTreeIncomplete:
             if after_request:
                 raise
-            raise CheckFailure(CLOSE_BROWSER) from None
-        except CheckFailure:
-            # During direct exit the original X window can vanish between
-            # reads, before the original process has reported its status.
-            if after_request and self.process.poll() is None and not self.owned_windows(CLOSE_BROWSER):
-                raise FirefoxTreeIncomplete() from None
-            raise CheckFailure(CLOSE_BROWSER) from None
+            raise CheckFailure(acquisition) from None
+        except CheckFailure as failed:
+            # A vanished owned window can be the start of direct exit. A live
+            # competing window, lost focus, or changed generation supplies no proof.
+            if after_request:
+                if self.process.poll() is not None:
+                    raise FirefoxTreeIncomplete() from None
+                if failed.reason in (window, viewport_reason) and not self.owned_windows(generation):
+                    raise FirefoxTreeIncomplete() from None
+            raise
+
+        require(rows and self.preopen_tree is not None, acquisition)
+        chrome = native(rows)
+        applications = [row for row in chrome if row["role"] == "application"]
+        registration = refusal("application-registration")
+        # Native identities exclude only the positions within the AT-SPI desktop.
+        require(len(applications) == 1 and self.preopen_notification is not None, registration)
+        original = self.preopen_notification[0]
+        app = applications[0]
+        require(app.get("registration") == original[0]
+                and native_identity(app)[1:] == original[1][1:], registration)
+        frames = [row for row in chrome if row["role"] == "frame" and VISIBLE <= row["states"]]
+        frame_reason = refusal("frame-caption")
+        if after_request and not frames:
+            raise FirefoxTreeIncomplete()
+        require(len(frames) == 1, frame_reason)
+        frame = frames[0]
+        require(picker_descendant(frame, app) and native_identity(frame)[1:] == original[2][1:]
+                and frame.get("caption") == original[3] == before[0][4], frame_reason)
+        name = bounded_application_name(app.get("raw_application_name"))
+        require(name is not None and name == self.preopen_application_name, refusal("application-name"))
+        require(quit_contains({"rect": viewport, "states": VISIBLE}, frame), viewport_reason)
+        frame["client_rect"] = viewport
+        if after_request and "native_tree" not in frame:
+            raise FirefoxTreeIncomplete()
+        require("native_tree" in frame, acquisition)
+        context = (app["registration"], native_identity(app), native_identity(frame), frame["caption"])
+        selected = refusal("tab-selection")
+        tree = native_menu_tree(rows, context, self.process.pid, refusal("native-topology"),
+                                selection_reason=selected)
+        require(tree.selected == self.preopen_tree.selected, selected)
+        require(native_tab_inventory(tree) == native_tab_inventory(self.preopen_tree), refusal("tab-inventory"))
+        return rows, frame, tree
 
     def close_panel(self, surface):
         rows, frame, tree = surface
@@ -4306,11 +4365,12 @@ class FirefoxSession:
         except CheckFailure:
             raise CheckFailure(CLOSE_INPUT) from None
 
-    def finish_close(self, deadline):
+    def finish_close(self, deadline, *, incomplete_tree=False):
         try:
             status = self.process.wait(timeout=max(0, deadline - time.monotonic()))
         except subprocess.TimeoutExpired:
-            raise CheckFailure(CLOSE_DEADLINE) from None
+            reason = "firefox-close-after-tree-acquisition" if incomplete_tree else CLOSE_DEADLINE
+            raise CheckFailure(reason) from None
         require(status == 0, CLOSE_EXIT)
         self.require_retired()
         self.closed = True
@@ -4320,11 +4380,11 @@ class FirefoxSession:
         require(not self.closed and not self.close_started and self.send_started and self.process is not None
                 and self.observations == list(FIREFOX_STEPS[:-1]), CLOSE_BROWSER)
         self.close_started = True
+        self.close_generation("firefox-close-before-generation")
         try:
-            require(self.load_binding is not None and self.load_principal() == self.load_binding[0], CLOSE_BROWSER)
             self.activate()
         except CheckFailure:
-            raise CheckFailure(CLOSE_BROWSER) from None
+            raise CheckFailure("firefox-close-before-reactivation") from None
         panel = self.close_panel(self.closing_surface())
         if panel is not None:
             self.close_key("Escape")
@@ -4353,11 +4413,8 @@ class FirefoxSession:
             except FirefoxTreeIncomplete:
                 # The browser may already have taken the direct exit route.
                 # Lost accessibility evidence can only lead to a process wait.
-                break
-            except CheckFailure as failed:
-                if failed.reason != CLOSE_BROWSER or self.process.poll() is None:
-                    raise
-                break
+                self.finish_close(deadline, incomplete_tree=True)
+                return
             time.sleep(0.12)
         self.finish_close(deadline)
 

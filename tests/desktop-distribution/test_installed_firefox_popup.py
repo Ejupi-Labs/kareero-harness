@@ -65,8 +65,11 @@ def row(name, role="paragraph", *, text="", description="", ancestors=POPUP, vis
         states.add("SHOWING")
     if focused:
         states.update(("FOCUSED", "FOCUSABLE"))
-    return {"name": name, "role": role, "text": text, "description": description,
-            "states": states, "rect": rect, "ancestors": ancestors}
+    result = {"name": name, "role": role, "text": text, "description": description,
+              "states": states, "rect": rect, "ancestors": ancestors}
+    if role == "application":
+        result["raw_application_name"] = name
+    return result
 
 
 def preview(stamp=STAMP):
@@ -1661,6 +1664,32 @@ class FirefoxPopupControls(unittest.TestCase):
         session = self.empty_notification_session(context)
         with self.failure("firefox-permission-preopen-first-context"):
             session.capture_empty_notification_baseline()
+
+    def test_preopen_binds_an_exact_bounded_application_name_from_each_acquisition(self):
+        for first_name, second_name, refusal in (
+                ("Firefox Test Edition", "Firefox Test Edition", None),
+                ("Firefox Test Edition", "Firefox  Test Edition", "second"),
+                (None, "Firefox Test Edition", "first"),
+                ("Firefox Test Edition", "", "second"),
+                ("Firefox Test Edition", "  ", "second"),
+                ("Firefox Test Edition", "x" * 257, "second")):
+            with self.subTest(refusal=refusal):
+                first = self.delegated_notification(False)
+                second = self.delegated_notification(False)
+                for rows, value in ((first, first_name), (second, second_name)):
+                    if value is None:
+                        rows[0].pop("raw_application_name")
+                    else:
+                        rows[0]["raw_application_name"] = value
+                session = self.empty_notification_session(second)
+                session.permission_snapshot.side_effect = [first, second]
+                if refusal is None:
+                    session.capture_empty_notification_baseline()
+                    self.assertEqual(session.preopen_application_name, second_name)
+                else:
+                    with self.failure("firefox-permission-preopen-" + refusal + "-application-name"):
+                        session.capture_empty_notification_baseline()
+                    self.assertIsNone(session.preopen_application_name)
 
     def test_preopen_later_native_refusal_does_not_repeat_the_toolbar_or_select_the_addon(self):
         initial = self.extension_menu_surface("before")
@@ -5274,6 +5303,7 @@ class FirefoxPopupControls(unittest.TestCase):
         session.window = MAIN
         session.load_binding = (session.load_principal(),)
         session.activate = Mock()
+        session.close_generation = Mock()
         session.key = Mock()
         session.close_panel = Mock(return_value=None)
         session.require_retired = Mock()
@@ -5331,37 +5361,136 @@ class FirefoxPopupControls(unittest.TestCase):
             session.close()
         session.key.assert_called_once_with("Escape", "firefox-close-input")
 
-    def test_close_accepts_rebased_registration_position_only_for_the_original_selected_tab(self):
+    def closing_actor(self):
         session = self.closing_session()
         session.closing_surface = types.MethodType(firefox.FirefoxSession.closing_surface, session)
         session.owned_windows = Mock(return_value=[MAIN_ROW])
         session.x_focus = Mock(return_value=(int(MAIN, 16), int(MAIN, 16)))
         session.window_viewport = Mock(return_value=VIEW)
 
-        def rows_at(index, native_tab):
+        def rows_at(index):
             app, frame = native_permission()[:2]
-            app["path"] = (index,)
+            app.update(path=(index,), raw_application_name="Firefox Test Edition")
             frame.update(path=(index, 0), rect=VIEW)
             parents = (*frame["ancestors"], ("frame", frame["name"]))
             tab = dict(row(firefox.TITLE, "page tab", ancestors=parents),
-                       path=(index, 0, 0), native_path=native_tab, owner=PID)
+                       path=(index, 0, 0), native_path="/fixture-tab", owner=PID)
             tab["states"].add("SELECTED")
-            rows = [app, frame, tab]
-            frame["native_tree"] = tuple((item["path"], item["native_path"], PID, item["role"], True)
-                                         for item in rows[1:])
-            return rows
+            frame["native_tree"] = (
+                (frame["path"], frame["native_path"], PID, "frame", True),
+                (tab["path"], tab["native_path"], PID, "page tab", True),
+                ((index, 0, 1), "/hidden-tab", PID, "page tab", False),
+            )
+            return [app, frame, tab]
 
-        original = rows_at(1, "/fixture-tab")
+        original = rows_at(1)
         context = firefox.permission_context(original, PID)
         session.preopen_notification = (context, None)
+        session.preopen_application_name = original[0]["raw_application_name"]
         session.preopen_tree = firefox.native_menu_tree(original, context, PID, "test-setup")
-        original_rebased = rows_at(0, "/fixture-tab")
-        replacement = rows_at(0, "/other-tab")
-        session.snapshot = Mock(side_effect=[original_rebased, replacement])
+        return session, rows_at
+
+    def test_close_accepts_rebased_desktop_indices_for_the_original_native_actor(self):
+        session, rows_at = self.closing_actor()
+        session.snapshot = Mock(return_value=rows_at(0))
         self.assertEqual(session.closing_surface()[2].selected, session.preopen_tree.selected)
-        with self.failure("firefox-close-browser"):
-            session.closing_surface()
+
+    def test_close_actor_refusals_identify_each_phase_and_never_repeat_input(self):
+        for after_request in (False, True):
+            phase = "after" if after_request else "before"
+            for change in ("application-name", "application-registration", "frame-caption",
+                           "viewport", "native-topology", "tab-inventory", "tab-selection"):
+                with self.subTest(phase=phase, change=change):
+                    session, rows_at = self.closing_actor()
+                    app, frame, tab = rows = rows_at(0)
+                    if change == "application-name":
+                        app["raw_application_name"] += " "
+                    elif change == "application-registration":
+                        app["registration"] = "replacement"
+                    elif change == "frame-caption":
+                        frame["caption"] += " "
+                    elif change == "viewport":
+                        frame["rect"] = (10, 10, 20, 20)
+                    elif change == "native-topology":
+                        frame["native_tree"] = frame["native_tree"][1:]
+                    elif change == "tab-inventory":
+                        frame["native_tree"] += (((0, 0, 2), "/extra-tab", PID, "page tab", False),)
+                    else:
+                        tab["states"].remove("SELECTED")
+                    session.snapshot = Mock(side_effect=[rows_at(0), rows] if after_request else [rows])
+                    with self.failure(f"firefox-close-{phase}-{change}"):
+                        session.close()
+                    with self.failure("firefox-close-browser"):
+                        session.close()
+                    if after_request:
+                        session.key.assert_called_once_with("ctrl+q", "firefox-close-input")
+                    else:
+                        session.key.assert_not_called()
+                    session.process.wait.assert_not_called()
+
+    def test_close_reactivation_generation_and_focus_fail_before_input(self):
+        session = self.closing_session()
+        session.activate.side_effect = CheckFailure("firefox-window-identity")
+        with self.failure("firefox-close-before-reactivation"):
+            session.close()
         session.key.assert_not_called()
+
+        session = self.closing_session()
+        session.close_generation = types.MethodType(firefox.FirefoxSession.close_generation, session)
+        session.owned_generation = Mock()
+        with patch.object(firefox.os, "getpgid", return_value=PID + 1):
+            with self.failure("firefox-close-before-generation"):
+                session.close()
+        session.activate.assert_not_called()
+        session.key.assert_not_called()
+
+        session, _ = self.closing_actor()
+        session.x_focus.return_value = (int(MAIN, 16), 0)
+        with self.failure("firefox-close-before-window-focus"):
+            session.close()
+        session.key.assert_not_called()
+
+    def test_incomplete_close_acquisition_only_waits_after_the_request(self):
+        for after_request in (False, True):
+            with self.subTest(after_request=after_request):
+                session, rows_at = self.closing_actor()
+                samples = [rows_at(0)] if after_request else []
+                session.snapshot = Mock(side_effect=[*samples, firefox.FirefoxTreeIncomplete()])
+                session.process.wait.side_effect = firefox.subprocess.TimeoutExpired("Firefox", 20)
+                phase = "after" if after_request else "before"
+                with self.failure(f"firefox-close-{phase}-tree-acquisition"):
+                    session.close()
+                if after_request:
+                    session.key.assert_called_once_with("ctrl+q", "firefox-close-input")
+                    session.process.wait.assert_called_once()
+                else:
+                    session.key.assert_not_called()
+                    session.process.wait.assert_not_called()
+                session.require_retired.assert_not_called()
+
+    def test_close_refuses_a_stable_prompt_rechecked_after_the_deadline(self):
+        session = self.closing_session()
+        with patch.object(firefox.time, "monotonic", side_effect=[0, 19, 20]):
+            with self.failure("firefox-close-deadline"):
+                session.close()
+        session.key.assert_called_once_with("ctrl+q", "firefox-close-input")
+        session.process.wait.assert_not_called()
+
+    def test_close_refuses_replaced_hidden_or_selected_tab_identities(self):
+        for entry in (1, 2):
+            session, rows_at = self.closing_actor()
+            _, frame, tab = rows = rows_at(0)
+            entries = list(frame["native_tree"])
+            path, address, owner, role, visible = entries[entry]
+            entries[entry] = (path, address + "-replacement", owner, role, visible)
+            frame["native_tree"] = tuple(entries)
+            if entry == 1:
+                tab["native_path"] = entries[entry][1]
+            session.snapshot = Mock(return_value=rows)
+            reason = "tab-selection" if entry == 1 else "tab-inventory"
+            with self.failure("firefox-close-before-" + reason):
+                session.close()
+            session.key.assert_not_called()
 
     def test_close_decorated_frame_binds_client_and_refuses_visible_permission(self):
         session = self.closing_session()
@@ -5386,11 +5515,12 @@ class FirefoxPopupControls(unittest.TestCase):
                                      for item in rows[1:])
         context = firefox.permission_context(rows, PID)
         session.preopen_notification = (context, None)
+        session.preopen_application_name = app["raw_application_name"]
         session.preopen_tree = firefox.native_menu_tree(rows, context, PID, "test-setup")
         session.snapshot = Mock(return_value=rows)
         self.assertIsNone(session.close_panel(session.closing_surface()))
         session.window_viewport.return_value = (10, 0, 400, 600)
-        with self.failure("firefox-close-browser"):
+        with self.failure("firefox-close-before-viewport"):
             session.closing_surface()
         session.window_viewport.return_value = VIEW
         permission = native_permission()[2:]

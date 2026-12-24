@@ -313,11 +313,21 @@ FIREFOX_PREOPEN = frozenset(
        for phase in FIREFOX_PREOPEN_PHASES[1:] for detail in FIREFOX_PREOPEN_CHANGES}
     | {"firefox-permission-preopen-menu-" + detail for detail in FIREFOX_MENU_DETAILS}
     | {"firefox-permission-preopen-popup-status"}
+    | {f"firefox-permission-preopen-{phase}-application-name" for phase in ("first", "second")}
     | {"firefox-permission-preopen-popup-" + detail for detail in FIREFOX_POPUP_GEOMETRY_DETAILS}
 )
+FIREFOX_CLOSE_ACTOR_DETAILS = (
+    "generation", "window-focus", "tree-acquisition", "application-registration", "frame-caption",
+    "application-name", "viewport", "native-topology", "tab-inventory", "tab-selection",
+)
+FIREFOX_CLOSE_ACTOR_REFUSALS = frozenset({
+    "firefox-close-before-reactivation",
+    *(f"firefox-close-{phase}-{detail}" for phase in ("before", "after") for detail in FIREFOX_CLOSE_ACTOR_DETAILS),
+})
+
 FIREFOX_FAILURES = {
     *FIREFOX_PENDING_OFFER, *FIREFOX_PAIRED_OFFER_DISPUTES, *FIREFOX_PERMISSION_MENU_REFUSALS,
-    *FIREFOX_PREOPEN, *FIREFOX_RETURN_MENU,
+    *FIREFOX_PREOPEN, *FIREFOX_RETURN_MENU, *FIREFOX_CLOSE_ACTOR_REFUSALS,
     *FIREFOX_FIXTURE_NATIVE,
     "firefox-start", "firefox-window-identity", "firefox-accessibility", "firefox-addon-load",
     "firefox-file-picker", "firefox-file-picker-dialog", "firefox-file-picker-owner",
@@ -666,6 +676,9 @@ def checked_result(data, pins, status, *, documents=False, attachments=False, fi
             return None
         if (isinstance(data['reason'], str) and data['reason'] in FIREFOX_FIXTURE_NATIVE
                 and (not steps or steps[-1] != 'firefox-paired-addon-loaded')):
+            return None
+        if (isinstance(data['reason'], str) and data['reason'] in FIREFOX_CLOSE_ACTOR_REFUSALS
+                and steps[-1:] != ['original-records-unchanged']):
             return None
         track = data['permissionReturn']
         if 'firefox-local-delivery-allowed' in steps:

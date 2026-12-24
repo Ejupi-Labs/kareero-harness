@@ -69,6 +69,18 @@ class FirefoxReceiptTests(unittest.TestCase):
         self.result['reason'] = 'unbounded reason'
         self.assertIsNone(self.verify(self.result))
 
+    def test_close_actor_refusals_are_admitted_only_at_the_final_checkpoint(self):
+        end = self.result['observations'].index('original-records-unchanged') + 1
+        stopped = dict(self.result, outcome='FAIL', recordsSha256=None)
+        for reason in check.FIREFOX_CLOSE_ACTOR_REFUSALS:
+            with self.subTest(reason=reason):
+                current = dict(stopped, reason=reason, observations=self.result['observations'][:end])
+                self.assertEqual(self.verify(current), current)
+                self.assertFalse(check.accepted(current))
+                self.assertIsNone(self.verify(dict(current, reason=reason + " private value")))
+                for wrong in (end - 1, end + 1):
+                    self.assertIsNone(self.verify(dict(current, observations=self.result['observations'][:wrong])))
+
     def test_permission_return_is_bounded_and_only_follows_the_observed_grant(self):
         self.assertEqual(self.verify({**self.result, 'permissionReturn': 'fresh-read'}),
                          {**self.result, 'permissionReturn': 'fresh-read'})
