@@ -13,7 +13,8 @@ const report = (reportId: string, reportedChannel: ApplicantReport['reportedChan
   ({ reportId, origin: 'applicant_reported', revision: 1, savedAt, changedAt: savedAt, withdrawn: false, reportedChannel, applicationDate });
 const earlier = report(id(10), 'email', '2024-02-29');
 const later = report(id(11), 'employer_website', null);
-const original = (row: ApplicantReport, number: number) => ({ ...row, requestId: id(number), saveNumber: number,
+const original = (row: ApplicantReport, number: number) => ({ reportedChannel: row.reportedChannel,
+  applicationDate: row.applicationDate, requestId: id(number), saveNumber: number,
   state: 'committed_original', receipt: { kind: 'committed_original', posting, requestId: id(number), report: row } });
 const earlierOriginal = original(earlier, 3), laterOriginal = original(later, 5);
 const note = 'One line\n<script>literal</script>';
@@ -25,7 +26,7 @@ const responseCommands = {
 function setup() {
   const host = document.body.appendChild(document.createElement('main'));
   let current = later, child = id(90), committed: ReportResponseEntry[] = [];
-  let lost = true, offerId = 50;
+  let lost = true, stale = false, offerId = 50;
   let freeze: ((response: unknown) => void) | undefined, delay = false;
   const back = vi.fn();
   const call = vi.fn(async (command: string, args?: Record<string, unknown>): Promise<unknown> => {
@@ -48,6 +49,11 @@ function setup() {
       return page;
     }
     if (command === responseCommands.save) {
+      if (stale) {
+        stale = false;
+        current = { ...later, revision: 2, reportedChannel: 'other', changedAt: '2026-03-02T10:00:00Z' };
+        return { kind: 'stale' };
+      }
       const { request } = input;
       expect(identity.reportId).toBe(later.reportId);
       expect(request.expectedSequence).toBe(committed.length);
@@ -78,7 +84,7 @@ function setup() {
   const calls = (command: string) => call.mock.calls.filter(([name]) => name === command);
   return { host, card, open, calls, back, close: () => screen?.dispose(),
     withdraw() { current = { ...later, revision: 2, withdrawn: true, changedAt: '2026-03-04T10:00:00Z' }; },
-    delay() { delay = true; }, delivery() { return freeze; } };
+    stale() { stale = true; lost = false; }, delay() { delay = true; }, delivery() { return freeze; } };
 }
 function control(scope: HTMLElement, label: string) {
   return [...scope.querySelectorAll('button')].find(button => button.textContent === label && !button.hidden);
@@ -147,6 +153,34 @@ describe('personal response history in Direct', () => {
     click(await active(f.card, 'Back to report'));
     expect(f.card().textContent).not.toContain(note);
     expect(f.calls(responseCommands.save)).toHaveLength(2);
+    f.close();
+  });
+
+  it('holds a repeated Enter and preserves the draft through an explicitly refreshed stale refusal', async () => {
+    const f = setup(); f.open(); f.stale();
+    const trigger = await active(f.card, 'Record a response');
+    trigger.focus();
+    trigger.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter', code: 'Enter' }));
+    trigger.click();
+    const fields = enter(f.card(), 'interview', '', note);
+    const save = await active(f.card, 'Save response');
+    save.focus();
+    expect(save.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true,
+      key: 'Enter', code: 'Enter', repeat: true }))).toBe(false);
+    expect(f.calls(responseCommands.save)).toHaveLength(0);
+    save.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: 'Enter', code: 'Enter' }));
+    click(save);
+    expect(await active(f.card, 'Read latest report')).toBeDefined();
+    expect(control(f.card(), 'Check this response')).toBeUndefined();
+    expect(fields.text).toHaveProperty('value', note);
+    expect(f.calls(responseCommands.offer)).toHaveLength(1);
+    click(await active(f.card, 'Read latest report'));
+    await active(f.card, 'Save response');
+    expect(fields.text).toHaveProperty('value', note);
+    expect(f.calls(responseCommands.save)).toHaveLength(1);
+    click(await active(f.card, 'Save response'));
+    await active(f.card, 'Back to report');
+    expect(f.calls(responseCommands.save)[1][1]).toMatchObject({ input: { request: { expectedRevision: 2, note } } });
     f.close();
   });
 
