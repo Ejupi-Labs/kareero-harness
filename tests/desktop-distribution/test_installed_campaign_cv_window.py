@@ -113,6 +113,15 @@ class KeyboardEvidence(unittest.TestCase):
                             pid=42, child_count=1))
         return workspace.campaign_window_rows(rows, 42)
 
+    def native_goal_landmark(self, *, focused=False):
+        rows = self.tauri_posting()
+        nodes = cv.index_nodes(rows)
+        nodes['workspace'].update(role='landmark', native_role='landmark')
+        nodes['goal-header'].update(role='header', native_role='header')
+        if focused:
+            nodes['prepare']['states'].add('FOCUSED')
+        return rows
+
     def text_projection(self, shortlist, projection):
         rows = self.embedded_posting(shortlist)
         index = cv.index_nodes(rows)
@@ -513,11 +522,89 @@ class KeyboardEvidence(unittest.TestCase):
         command.assert_called_once()
         self.assertEqual([call.args for call in journey.key.call_args_list], [('Tab',), ('Return',)])
 
+    def test_shortlist_reads_and_activates_from_the_original_document_landmark(self):
+        initial = self.native_goal_landmark()
+        focused = self.native_goal_landmark(focused=True)
+        action, context = initial[-1]['name'], initial[-1]['description']
+        self.assertEqual(cv.publication_control(initial, action, context, shortlist=True), [initial[-1]])
+        self.assertEqual(cv.publication_control(focused, action, context, shortlist=True), [focused[-1]])
+
+        journey = cv.Journey(Mock(), Mock())
+        view = (0, 0, 100, 100)
+        journey.snapshot = Mock(side_effect=[(rows, view) for rows in (initial, initial, focused, focused)])
+        journey.owned_keyboard = Mock()
+        journey.key = Mock()
+        with patch.object(cv.time, 'sleep'):
+            cv.activate_publication(journey, action, context, shortlist=True)
+        self.assertEqual([call.args for call in journey.key.call_args_list], [('Tab',), ('Return',)])
+
+    def test_shortlist_landmark_requires_exact_document_and_region_edges(self):
+        for key, fields in (
+                ('workspace', {'name': cv.GOAL}),
+                ('workspace', {'native_role': 'section'}),
+                ('workspace', {'actual_parent': 'section'}),
+                ('workspace', {'pid': 42}),
+                ('section', {'actual_parent': 'document'}),
+                ('section', {'pid': 42})):
+            with self.subTest(key=key, fields=fields):
+                rows = self.native_goal_landmark()
+                cv.index_nodes(rows)[key].update(fields)
+                with self.assertRaisesRegex(cv.WindowFailure, '^campaign-shortlist-goal-workspace$'):
+                    cv.publication_control(rows, rows[-1]['name'], rows[-1]['description'], shortlist=True)
+        for parent, key in (('document', 'workspace'), ('workspace', 'section')):
+            with self.subTest(parent=parent, key=key):
+                rows = self.native_goal_landmark()
+                child = cv.index_nodes(rows)[key]
+                rows.insert(rows.index(child), dict(row('wrapper', parent, 'section'), pid=84))
+                child.update(parent='wrapper', actual_parent='wrapper')
+                with self.assertRaisesRegex(cv.WindowFailure, '^campaign-shortlist-goal-workspace$'):
+                    cv.publication_control(rows, rows[-1]['name'], rows[-1]['description'], shortlist=True)
+
+    def test_shortlist_landmark_requires_its_own_leading_exact_goal_heading(self):
+        for changed, reason in (('different goal', 'selected-goal'), ('borrowed', 'goal-heading-branch'),
+                                ('displaced', 'goal-heading-branch')):
+            with self.subTest(changed=changed):
+                rows = self.native_goal_landmark()
+                nodes = cv.index_nodes(rows)
+                header = nodes['goal-header']
+                if changed == 'different goal':
+                    nodes['goal-title']['name'] = 'Another goal'
+                elif changed == 'borrowed':
+                    header.update(parent='document', actual_parent='document')
+                else:
+                    rows.remove(header)
+                    rows.insert(rows.index(nodes['section']) + 1, header)
+                    header['position'], nodes['section']['position'] = 1, 0
+                with self.assertRaisesRegex(cv.WindowFailure, '^campaign-shortlist-' + reason + '$'):
+                    cv.publication_control(rows, rows[-1]['name'], rows[-1]['description'], shortlist=True)
+
+    def test_shortlist_refuses_a_substituted_document_or_goal_landmark_after_focus(self):
+        for key in ('document', 'workspace'):
+            with self.subTest(key=key):
+                initial = self.native_goal_landmark()
+                focused = self.native_goal_landmark(focused=True)
+                replacement = self.native_goal_landmark(focused=True)
+                replacement_id = 'replacement-' + key
+                cv.index_nodes(replacement)[key]['id'] = replacement_id
+                for child in replacement:
+                    if child['parent'] == key:
+                        child.update(parent=replacement_id, actual_parent=replacement_id)
+                journey = cv.Journey(Mock(), Mock())
+                view = (0, 0, 100, 100)
+                journey.snapshot = Mock(side_effect=[(rows, view) for rows in
+                    (initial, initial, focused, replacement)])
+                journey.owned_keyboard = Mock()
+                journey.key = Mock()
+                action, context = initial[-1]['name'], initial[-1]['description']
+                with patch.object(cv.time, 'sleep'), self.assertRaisesRegex(cv.WindowFailure, '^campaign-shortlist-activation$'):
+                    cv.activate_publication(journey, action, context, shortlist=True)
+                self.assertEqual([call.args for call in journey.key.call_args_list], [('Tab',)])
+
     def test_shortlist_proves_each_named_structure_and_the_separate_saved_goal(self):
         for changed, reason in (
                 ('row', 'row-owner'), ('title', 'row-title'), ('list', 'ranked-list'),
                 ('region', 'region'), ('borrowed-heading', 'region'), ('goal', 'selected-goal'),
-                ('borrowed-goal', 'selected-goal'), ('action-ancestry', 'content-ancestry')):
+                ('borrowed-goal', 'goal-heading-branch'), ('action-ancestry', 'content-ancestry')):
             with self.subTest(changed=changed):
                 rows = self.shortlist_rows()
                 nodes = cv.index_nodes(rows)
