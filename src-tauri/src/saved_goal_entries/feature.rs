@@ -83,6 +83,18 @@ pub(crate) trait HeldApplicantSelection {
     ) -> Result<(), Unavailable> {
         Err(Unavailable)
     }
+    /// A company draft is local to the already active Follow. A generic
+    /// selection or another writing purpose cannot lend this owner.
+    #[cfg(target_os = "linux")]
+    fn with_open_application_owner(
+        &self,
+        _access: crate::applicant_enrollment_bootstrap::linux::anchor::WritingAccess,
+        _visit: &mut dyn FnMut(
+            &crate::applicant_enrollment_bootstrap::linux::anchor::HeldWritingOwner<'_>,
+        ) -> Result<(), Unavailable>,
+    ) -> Result<(), Unavailable> {
+        Err(Unavailable)
+    }
     /// Lend the same original writing directory only for passive discovery.
     #[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
     fn with_discovery_owner(
@@ -166,6 +178,8 @@ pub(crate) enum ApplicantPurpose {
     CompanyFollowCheck,
     PriorApplicationHistory,
     #[cfg(target_os = "linux")]
+    OpenApplication,
+    #[cfg(target_os = "linux")]
     SavedEmployerDecision,
     #[cfg(target_os = "linux")]
     EmployerDecisionHistory,
@@ -205,6 +219,7 @@ pub(crate) trait ApplicantAuthority: Send + Sync {
                 ApplicantPurpose::CompanyShelf
                     | ApplicantPurpose::CompanyReview
                     | ApplicantPurpose::CompanyFollowCheck
+                    | ApplicantPurpose::OpenApplication
                     | ApplicantPurpose::SavedEmployerDecision
                     | ApplicantPurpose::EmployerDecisionHistory
             )

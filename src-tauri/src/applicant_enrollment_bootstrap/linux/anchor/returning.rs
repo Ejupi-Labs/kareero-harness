@@ -237,6 +237,7 @@ impl crate::saved_goal_entries::ApplicantAuthority for FirstApplicantAuthority {
                 | ApplicantPurpose::CompanyShelf
                 | ApplicantPurpose::CompanyReview
                 | ApplicantPurpose::CompanyFollowCheck
+                | ApplicantPurpose::OpenApplication
                 | ApplicantPurpose::SavedEmployerDecision
                 | ApplicantPurpose::EmployerDecisionHistory
                 | ApplicantPurpose::OpeningFacts
@@ -305,6 +306,7 @@ impl crate::saved_goal_entries::ApplicantAuthority for FirstApplicantAuthority {
             ApplicantPurpose::CompanyShelf => allocation::DirectoryAccess::CompanyShelf,
             ApplicantPurpose::CompanyReview => allocation::DirectoryAccess::CompanyReview,
             ApplicantPurpose::CompanyFollowCheck => allocation::DirectoryAccess::CompanyFollowCheck,
+            ApplicantPurpose::OpenApplication => allocation::DirectoryAccess::OpenApplication,
             ApplicantPurpose::SavedEmployerDecision => {
                 allocation::DirectoryAccess::SavedEmployerDecision
             }
@@ -321,7 +323,7 @@ impl crate::saved_goal_entries::ApplicantAuthority for FirstApplicantAuthority {
             }
             _ => return self.with_hold(profile, goal, visit),
         };
-        let mode = if access.exclusion() {
+        let mode = if access.exclusive_company() {
             libc::LOCK_EX
         } else {
             libc::LOCK_SH
