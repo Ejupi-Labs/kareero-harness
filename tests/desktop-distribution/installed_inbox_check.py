@@ -160,7 +160,9 @@ FIREFOX_PREOPEN_CHANGES = (
 )
 FIREFOX_MENU_DETAILS = (
     "heading", "title-missing", "title-conflict", "title-duplicate", "title-unsupported",
-    "title-hidden", "title-misplaced", "choice", "owner", "disabled", "geometry", "ancestry",
+    "title-hidden", "title-misplaced", "title-heading-unproved", "title-heading-state",
+    "title-leaf-role", "title-leaf-state", "title-leaf-children", "choice", "owner",
+    "disabled", "geometry", "ancestry",
     "status", "reacquired",
 )
 FIREFOX_RETURN_MENU = frozenset("firefox-permission-return-menu-" + detail for detail in (

@@ -548,6 +548,7 @@ def firefox_tree(pid, *, chooser_only=False, browser_caption=None, debugger=Fals
     if chooser_only or debugger:
         return chooser_tree(pid, browser_caption, debugger=debugger)
     records, structure = [], []
+    native_title_nodes = {}
     structure_complete = True
     visited = 0
 
@@ -624,11 +625,13 @@ def firefox_tree(pid, *, chooser_only=False, browser_caption=None, debugger=Fals
             records.append(row)
         elif (notification_branch or current_native_window or
               native_branch and (role == "application" or
-                                 role in ("heading", "label", "section", "static", "text") and name == MENU_TITLE)):
+                                 role in MENU_TITLE_TAG_ROLES and name == MENU_TITLE)):
             # Keep the application registration and hidden native notification identities and states. They
             # cannot establish current visibility or a permission answer.
             row.update(rect=None, text="", description="")
             records.append(row)
+        if native_branch and role in MENU_TITLE_TAG_ROLES and "text" in row:
+            native_title_nodes[path] = (node, row)
         parents = (*ancestors, (role, name))
         lineage = (*lineage, (node, row, raw_name))
         subtree = children(node)
@@ -676,6 +679,7 @@ def firefox_tree(pid, *, chooser_only=False, browser_caption=None, debugger=Fals
     except ACCESS_ERRORS:
         raise FirefoxTreeIncomplete() from None
     if structure_complete:
+        observe_menu_title_tags(native_title_nodes)
         for frame in (row for row in records if row["role"] == "frame" and row.get("native_path")):
             path = frame["path"]
             frame["native_tree"] = tuple(item for item in structure if item[0][:len(path)] == path)
@@ -1282,6 +1286,7 @@ NativeMenuTree = namedtuple("NativeMenuTree", "nodes selected")
 NativeMenuChoice = namedtuple("NativeMenuChoice", "tree branch title action status")
 MENU_TITLE = "Extensions"
 MENU_TITLE_LEAF_ROLES = {"label", "static", "text"}
+MENU_TITLE_TAG_ROLES = MENU_TITLE_LEAF_ROLES | {"heading", "panel", "section", "grouping", "filler"}
 MENU_INTERACTIVE_STATES = {"ACTIVE", "FOCUSED", "FOCUSABLE", "EDITABLE"}
 MENU_BRANCH_ROLES = {"panel", "menu", "popup menu", "section", "grouping", "filler"}
 MENU_STRUCTURAL_ROLES = {"panel", "section", "grouping", "filler", "tool bar", "scroll pane", "viewport"}
@@ -1365,7 +1370,7 @@ def presented_branch(before, after, paths, pid, reason, *, roles=MENU_BRANCH_ROL
 
 def menu_row_proof(row):
     return (native_identity(row), row["ancestors"], row["role"], row["name"], row["text"],
-            row["description"], frozenset(row["states"]), row["rect"])
+            row["description"], frozenset(row["states"]), row["rect"], row.get("menu_title_tag"))
 
 
 def primary_extension_action(row):
@@ -1467,49 +1472,93 @@ def caption_values(row):
     return {text for text in (row["name"], row["text"]) if text.replace("\ufffc", "").strip()}
 
 
+def observe_menu_title_tags(nodes):
+    # Firefox chrome's localized h1 can be exposed through a generic AT-SPI
+    # role. Read only the element tag on paths to an exact native caption.
+    # No other attribute or attribute value leaves this probe.
+    paths = {path[:depth] for path, (_, row) in nodes.items() if MENU_TITLE in caption_values(row)
+             for depth in range(1, len(path) + 1)}
+    for path in sorted(paths & nodes.keys()):
+        node, row = nodes[path]
+        try:
+            attributes = node.getAttributes()
+        except ACCESS_ERRORS:
+            continue
+        if isinstance(attributes, dict):
+            tags = [attributes.get("tag")]
+        elif isinstance(attributes, (list, tuple)):
+            tags = [item[4:] for item in attributes if isinstance(item, str) and item.startswith("tag:")]
+        else:
+            continue
+        if len(tags) == 1 and tags[0] in ("h1", "span"):
+            row["menu_title_tag"] = tags[0]
+
+
+def native_menu_heading(row):
+    return row["role"] == "heading" or row["role"] in MENU_TITLE_TAG_ROLES and row.get("menu_title_tag") == "h1"
+
+
 def extension_menu_title(chrome, tree, root, viewport, pid, reason):
     inside = [row for row in chrome if picker_descendant(row, root)]
-    headings = [row for row in inside if row["role"] == "heading" and VISIBLE <= row["states"]]
-    require(len(headings) <= 1, reason("title-duplicate"))
-    hidden = [row for row in inside if row["role"] == "heading" and not VISIBLE <= row["states"]
-              and MENU_TITLE in caption_values(row)]
-    require(not hidden, reason("title-hidden"))
+    headings = [row for row in inside if native_menu_heading(row)]
+    visible = [row for row in headings if VISIBLE <= row["states"]]
+    require(len(visible) <= 1, reason("title-duplicate"))
+    require(not any(not VISIBLE <= row["states"] and MENU_TITLE in caption_values(row) for row in headings),
+            reason("title-hidden"))
 
-    # One native heading owns the caption. A detached fragment cannot stand
-    # in for it, even when it contains the same title as the toolbar button.
-    heading = headings[0] if headings else None
+    # An exact caption outside a proved native heading remains insufficient.
+    heading = visible[0] if visible else None
     captions = [row for row in inside if row is not heading and MENU_TITLE in caption_values(row)]
-    require(not captions or heading is not None, reason("title-unsupported"))
+    require(not captions or heading is not None, reason("title-heading-unproved"))
     require(all(picker_descendant(row, heading) for row in captions), reason("title-misplaced"))
     if heading is None:
         return None
     require(heading.get("owner") == pid, reason("owner"))
-    require(not MENU_INTERACTIVE_STATES & heading["states"], reason("title-unsupported"))
+    require(not MENU_INTERACTIVE_STATES & heading["states"], reason("title-heading-state"))
     require(menu_geometry(heading, viewport), reason("title-misplaced"))
     words = caption_values(heading)
     require(not words or words == {MENU_TITLE}, reason("title-conflict"))
 
-    # The localized span can appear as a distinct text leaf. Keep that leaf's
-    # identity even when the parent reports the same caption in its own text.
-    children = [row for row in inside if picker_descendant(row, heading) and caption_values(row)]
-    require(not any(row["role"] not in MENU_TITLE_LEAF_ROLES for row in children), reason("title-unsupported"))
-    require(len(children) <= 1, reason("title-duplicate"))
-    if not children:
-        return (menu_row_proof(heading),) if words else None
-    leaf = children[0]
-    require(VISIBLE <= leaf["states"], reason("title-hidden"))
-    require(caption_values(leaf) == {MENU_TITLE}, reason("title-conflict"))
-    require(leaf.get("owner") == pid, reason("owner"))
-    require(not MENU_INTERACTIVE_STATES & leaf["states"] and not any(
-        len(path) > len(leaf["path"]) and path[:len(leaf["path"])] == leaf["path"]
-        for path, _, _ in tree.nodes), reason("title-unsupported"))
-    require(menu_geometry(leaf, heading["rect"]) and menu_geometry(leaf, viewport), reason("title-misplaced"))
-    for depth in range(len(heading["path"]) + 1, len(leaf["path"])):
-        path = leaf["path"][:depth]
-        parent = next((row for row in inside if row["path"] == path), None)
-        require(parent is not None and visible_menu_structure(parent, parent["role"], parent["owner"], pid),
-                reason("title-misplaced"))
-    return menu_row_proof(heading), menu_row_proof(leaf)
+    # The stock panel has an h1 and one localization span. A positively
+    # tagged native span may carry the same caption as its terminal text
+    # leaf. Keep both identities, rather than treating two rows as two titles.
+    content = [row for row in inside if picker_descendant(row, heading)]
+    spans = [row for row in content if row.get("menu_title_tag") == "span"]
+    require(len(spans) <= 1, reason("title-duplicate"))
+    span = spans[0] if spans else None
+    leaves = [row for row in content if row is not span and caption_values(row)]
+    require(all(row["role"] in MENU_TITLE_LEAF_ROLES for row in leaves), reason("title-leaf-role"))
+    require(len(leaves) <= 1, reason("title-duplicate"))
+
+    # A tag changes only the semantic role check. It cannot supply any
+    # caption, visibility, geometry, ancestry or noninteraction evidence.
+    pieces = [heading]
+    if span is not None:
+        require(span["role"] in MENU_TITLE_TAG_ROLES and not native_menu_heading(span), reason("title-leaf-role"))
+        require(all(picker_descendant(row, span) for row in leaves), reason("title-misplaced"))
+        pieces.append(span)
+    pieces.extend(leaves)
+    for piece in pieces[1:]:
+        require(VISIBLE <= piece["states"], reason("title-hidden"))
+        require(piece.get("owner") == pid, reason("owner"))
+        require(not MENU_INTERACTIVE_STATES & piece["states"], reason("title-leaf-state"))
+        text = caption_values(piece)
+        require(not text or text == {MENU_TITLE}, reason("title-conflict"))
+        parent = span if piece in leaves and span is not None else heading
+        require(menu_geometry(piece, viewport) and menu_geometry(piece, parent["rect"]), reason("title-misplaced"))
+        for depth in range(len(parent["path"]) + 1, len(piece["path"])):
+            path = piece["path"][:depth]
+            wrapper = next((row for row in inside if row["path"] == path), None)
+            require(wrapper is not None and visible_menu_structure(wrapper, wrapper["role"], wrapper["owner"], pid),
+                    reason("title-misplaced"))
+
+    if leaves or span is not None:
+        terminal = pieces[-1]["path"]
+        require(not any(len(path) > len(terminal) and path[:len(terminal)] == terminal for path, _, _ in tree.nodes),
+                reason("title-leaf-children"))
+    if not any(caption_values(piece) for piece in pieces):
+        return None
+    return tuple(menu_row_proof(piece) for piece in pieces)
 
 
 class NativeMenuAssembly:
@@ -1570,8 +1619,8 @@ class NativeMenuAssembly:
                  if VISIBLE <= row["states"]} == {identity for identity, _, visible in nodes if visible}, topology_reason)
         for row in branch_rows:
             identity = native_identity(row)[1:]
-            for field in ("name", "text", "description"):
-                word = row[field]
+            for field in ("name", "text", "description", "menu_title_tag"):
+                word = row.get(field, "")
                 key = (identity, field)
                 if key in self.words:
                     require(self.words[key] == word, reason("reacquired"))
@@ -1638,10 +1687,10 @@ def prove_menu_popup(tree, chrome, menu, root, viewport, pid, reason):
     # The old controls must cease showing by identity. Refuse replacement
     # menu controls too, including a heading whose only caption is a text leaf.
     visible = [row for row in chrome if VISIBLE <= row["states"]]
-    headings = [row for row in visible if row["role"] == "heading"]
+    headings = [row for row in visible if native_menu_heading(row)]
     require(menu_controls_departed(tree, menu) and not any(
         primary_extension_action(row) or MENU_TITLE in caption_values(row) and
-        (row["role"] in ("heading", "label", "section") or
+        (native_menu_heading(row) or row["role"] in ("label", "section") or
          row["role"] in MENU_TITLE_LEAF_ROLES and any(picker_descendant(row, heading) for heading in headings))
         for row in visible), reason("action"))
     transition_reason = reason("traversal-changed")
