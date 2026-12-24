@@ -123,8 +123,9 @@ FIREFOX_EMPTY_PRESENTATION_REASONS = frozenset("firefox-permission-before-" + de
 FIREFOX_OFFER_DISPUTES = frozenset("firefox-permission-offer-" + detail for detail in (
     "context", "window", "fragments", "notifications", "root", "ownership", "subtree",
     "permissions", "duplicates", "wording-conflict", "overlap",
-    "paired-inventory", "paired-count", "paired-baseline", "paired-topology", "paired-question",
-    "paired-departure",
+))
+FIREFOX_PAIRED_OFFER_DISPUTES = frozenset("firefox-permission-offer-paired-" + detail for detail in (
+    "inventory", "count", "baseline", "topology", "question", "departure",
 ))
 FIREFOX_PENDING_OFFER = frozenset({
     *FIREFOX_OFFER_DISPUTES,
@@ -185,7 +186,8 @@ FIREFOX_PREOPEN = frozenset(
     | {"firefox-permission-preopen-popup-status"}
 )
 FIREFOX_FAILURES = {
-    *FIREFOX_PENDING_OFFER, *FIREFOX_PREOPEN, *FIREFOX_RETURN_MENU, *FIREFOX_FIXTURE_NATIVE,
+    *FIREFOX_PENDING_OFFER, *FIREFOX_PAIRED_OFFER_DISPUTES, *FIREFOX_PREOPEN, *FIREFOX_RETURN_MENU,
+    *FIREFOX_FIXTURE_NATIVE,
     "firefox-start", "firefox-window-identity", "firefox-accessibility", "firefox-addon-load",
     "firefox-file-picker", "firefox-file-picker-dialog", "firefox-file-picker-owner",
     "firefox-file-picker-presentation-owner", "firefox-file-picker-dialog-owner",
@@ -509,6 +511,10 @@ def checked_result(data, pins, status, *, documents=False, attachments=False, fi
     if firefox_assets is not None:
         if (isinstance(data['reason'], str) and data['reason'] in FIREFOX_PENDING_OFFER
                 and (not steps or steps[-1] != 'firefox-listing-reviewed')):
+            return None
+        if (isinstance(data['reason'], str) and data['reason'] in FIREFOX_PAIRED_OFFER_DISPUTES
+                and (not steps or steps[-1] not in ('firefox-listing-reviewed', 'firefox-native-grant-observed',
+                                                   'firefox-local-delivery-allowed'))):
             return None
         if (isinstance(data['reason'], str) and data['reason'] in FIREFOX_PREOPEN
                 and (not steps or steps[-1] != 'firefox-fixture-opened')):

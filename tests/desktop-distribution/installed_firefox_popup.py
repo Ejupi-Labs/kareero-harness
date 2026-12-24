@@ -15,7 +15,8 @@ from installed_desktop_window import (
     ACCESS_ERRORS, BUTTONS, belongs, descendants_gone, force_group, get_text,
     group_gone, in_view, input_command, normalize, owned_descendants, process_start, relations,
 )
-from installed_inbox_check import (CheckFailure, FIREFOX_EMPTY_NATIVE_REASONS, FIREFOX_OFFER_DISPUTES, FIREFOX_PENDING_OFFER,
+from installed_inbox_check import (CheckFailure, FIREFOX_EMPTY_NATIVE_REASONS, FIREFOX_OFFER_DISPUTES,
+                                   FIREFOX_PAIRED_OFFER_DISPUTES, FIREFOX_PENDING_OFFER,
                                    FIREFOX_PREOPEN, FIREFOX_PREOPEN_NATIVE_DETAILS, FIREFOX_RETURN_MENU, FIREFOX_STEPS, require)
 
 
@@ -2724,7 +2725,7 @@ class FirefoxSession:
             self.preopen_focus(reason)
             if second == current:
                 return "absent", None
-            return (second[0], None) if second[0] in FIREFOX_OFFER_DISPUTES else (reason, None)
+            return (second[0], None) if second[0] in FIREFOX_PAIRED_OFFER_DISPUTES else (reason, None)
         if (current[0] != PERMISSION_PROMPT_UNSETTLED or not self.permission_request_started
                 or not self.permission_click_started or not self.permission_click_completed
                 or self.empty_notification is None or prior is None or self.permission_context != prior.context):
@@ -3015,7 +3016,7 @@ class FirefoxSession:
                 reason = "firefox-permission-offer-unconfirmed"
                 consecutive = True
             else:
-                require(state not in FIREFOX_OFFER_DISPUTES and
+                require(state not in FIREFOX_OFFER_DISPUTES and state not in FIREFOX_PAIRED_OFFER_DISPUTES and
                         state not in (PERMISSION_OFFER_AMBIGUOUS, PERMISSION_OFFER_CHANGED), state)
                 consecutive = False
                 reason = state if state != "absent" else "firefox-permission-prompt"
@@ -3028,7 +3029,7 @@ class FirefoxSession:
         def reprove():
             current = self.observe_permission()
             detail = current[0]
-            if offer.pair is not None and detail in FIREFOX_OFFER_DISPUTES:
+            if offer.pair is not None and detail in FIREFOX_PAIRED_OFFER_DISPUTES:
                 raise CheckFailure(detail)
             require(current == ("live", offer), reason)
 
