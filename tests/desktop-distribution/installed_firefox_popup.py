@@ -2535,9 +2535,10 @@ POPUP_EVENT_ERRORS = (*ACCESS_ERRORS, AttributeError, ImportError, TypeError)
 
 
 def popup_event_loop():
-    from gi.repository import Atspi, GLib
+    from gi.repository import Atspi, GLib, GObject
 
-    return GLib.MainContext.default(), GLib.timeout_source_new, Atspi.EventListener.new
+    return (GLib.MainContext.default(), GLib.timeout_source_new, Atspi.EventListener.new,
+            Atspi.Accessible, GObject.Value)
 
 
 class PopupPresentation:
@@ -2559,7 +2560,8 @@ class PopupPresentation:
         completed = False
         try:
             try:
-                self.context, self.timeout, create_listener = popup_event_loop()
+                (self.context, self.timeout, create_listener,
+                 self.accessible_type, self.value_type) = popup_event_loop()
                 listener = create_listener(self.observe, None)
                 require(listener is not None, reason)
                 # The pyatspi compatibility wrapper discards the admission result.
@@ -2573,6 +2575,7 @@ class PopupPresentation:
         finally:
             self.armed = False
             self.registration = self.context = self.timeout = self.document = None
+            self.accessible_type = self.value_type = None
             retired = True
             for kind in attempted:
                 try:
@@ -2596,18 +2599,27 @@ class PopupPresentation:
             if kind in ("object:state-changed:showing", "object:state-changed:visible") and event.detail1 != 1:
                 return
             source = event.source
-            node = event.any_data if kind == "object:children-changed:add" else source
-            if node is None:
+            added = kind == "object:children-changed:add"
+            node = event.any_data if added else source
+            if added and isinstance(node, self.value_type):
+                node = node.get_value()
+            if not isinstance(node, self.accessible_type):
+                if not added:
+                    self.failure = "acquisition"
                 return
-            if (source.getApplication() != self.registration
-                    or node is not source and node.getApplication() != self.registration):
-                self.failure = "registration-changed"
+            # The application subscription also sees other chrome and documents.
+            # Qualify the exact candidate before comparing either endpoint's owner.
+            if node.get_role_name() != "document web" or node.get_name() != POPUP:
                 return
-            if node.getRoleName() != "document web" or node.name != POPUP:
+            if not isinstance(source, self.accessible_type) or source.get_application() != self.registration:
+                self.failure = "context"
+                return
+            if node is not source and node.get_application() != self.registration:
+                self.failure = "object-changed"
                 return
             address, owner = node.path, node.get_process_id()
             if type(owner) is not int or owner != self.pid:
-                self.failure = "registration-changed"
+                self.failure = "object-changed"
             elif (not isinstance(address, str) or not address.startswith("/")
                   or self.document is not None and self.document != (address, owner)):
                 self.failure = "popup"
