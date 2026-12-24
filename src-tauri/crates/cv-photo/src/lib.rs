@@ -332,7 +332,39 @@ pub fn verify_embedded_png(
     rgb_sha256: [u8; 32],
 ) -> Result<(), PhotoError> {
     let _capture = CAPTURE.lock().map_err(|_| PhotoError::Budget)?;
-    png_image::verify(png, dimensions, rgb_sha256)
+    png_image::verify(png, dimensions, rgb_sha256).map(|_| ())
+}
+
+/// Produce a new, bounded preview from the verified embedded image itself.
+/// Its pixels already represent the saved framing, including any crop.
+pub fn preview_embedded_png(
+    png: &[u8],
+    dimensions: Dimensions,
+    rgb_sha256: [u8; 32],
+) -> Result<Vec<u8>, PhotoError> {
+    let _capture = CAPTURE.lock().map_err(|_| PhotoError::Budget)?;
+    let rgb = png_image::verify(png, dimensions, rgb_sha256)?;
+    let output = dimensions.bounded(MAX_PREVIEW_SIDE);
+    let pixels = if output == dimensions {
+        rgb
+    } else {
+        resize(
+            &rgb,
+            dimensions,
+            Rect {
+                x: 0,
+                y: 0,
+                width: dimensions.width,
+                height: dimensions.height,
+            },
+            output,
+        )?
+    };
+    let preview = png_image::encode(output, &pixels)?;
+    if preview.len() > MIB {
+        return Err(PhotoError::Encode);
+    }
+    Ok(preview)
 }
 
 fn digest(bytes: &[u8]) -> [u8; 32] {

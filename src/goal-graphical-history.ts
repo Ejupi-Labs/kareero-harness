@@ -104,9 +104,11 @@ export function graphicalHistoryDetail(doc: Document, review: GraphicalReview) {
   actions.append(check, edit);
   const notice = text('p', '');
   notice.setAttribute('role', 'status');
+  const reviewed = doc.createElement('div');
   const order = doc.createElement('ol');
   for (const row of review.paragraphs) order.append(text('li', row.text));
+  reviewed.append(text('h3', 'Reading order'), order);
   panel.append(proof, actions, text('p', 'Return checks the latest saved CV locally. This earlier review stays in History.'),
-    notice, text('h3', 'Reading order'), order);
-  return { panel, title, status, edit, check, notice };
+    notice, reviewed);
+  return { panel, title, status, edit, check, notice, reviewed, actions };
 }

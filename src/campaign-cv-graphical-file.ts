@@ -3,7 +3,7 @@ import { denseArray, fields, matches, validBinding, validLayoutPreview, validPar
 import { validSaved, type SavedDocument } from './career-documents';
 import { isGoalId } from './local-goals';
 import type { MaterialOperation, Paragraph } from './campaign-reviewed-material';
-import { validPhotoDecision, type PhotoDecision } from './native-cv-photo';
+import { validPhotoDecision, validSavedPhotoPreview, type PhotoDecision } from './native-cv-photo';
 import type { CvPhotoService } from './campaign-cv-photo-editor';
 
 type Composition = Pick<CvLayoutPreview, 'binding' | 'root' | 'revision' | 'layout'>;
@@ -13,7 +13,10 @@ type FrozenReview = Pick<CvLayoutPreview, 'paragraphs' | 'byteLength' | 'content
 export type GraphicalReview = FrozenReview & (
   { state: 'reviewed' | 'save_pending'; document: null; origin: null } |
   { state: 'saved'; document: SavedDocument; origin: FileOrigin });
+export type SavedGraphicalReview = Extract<GraphicalReview, { state: 'saved' }>;
+export type SavedFileContents = { paragraphs: string[]; previewPng: string | null };
 export type GraphicalFileService = {
+  readContents(goalId: string, review: SavedGraphicalReview): Promise<Result<SavedFileContents>>;
   review(view: DraftView, preview: CvLayoutPreview, requestId: string, photo?: PhotoDecision): Promise<Result<GraphicalReview>>;
   photo?(preview: CvLayoutPreview, editorId: string): CvPhotoService;
   save(review: GraphicalReview): Promise<Result<GraphicalReview>>;
@@ -149,6 +152,26 @@ export function createGraphicalFileService(call: FileCall, photoService?: NonNul
         const value = structuredClone(result.value);
         if (value.state === 'reviewed') presented = structuredClone(value);
         return { ok: true, value };
+      } catch { return unavailable; }
+    },
+    async readContents(goalId, review) {
+      const ticket = generation;
+      try {
+        if (!isGoalId(goalId) || !validGraphicalReview(review, goalId) || review.state !== 'saved') return invalidRequest;
+        const expected = structuredClone(review);
+        const { operation, contentDigest, byteLength, document } = expected;
+        const result = await call({ kind: 'read_saved_file', goalId, operation: structuredClone(operation),
+          fileVersionId: document.fileVersionId, contentDigest, byteLength });
+        if (ticket !== generation || !matches(review, expected)) return unavailable;
+        if (!result.ok) return result;
+        const file = result.value;
+        if (!fields(file, ['goalId', 'operation', 'fileVersionId', 'contentDigest', 'byteLength', 'paragraphs', 'previewPng']) ||
+            file.goalId !== goalId || !matches(file.operation, operation) || file.fileVersionId !== document.fileVersionId ||
+            file.contentDigest !== contentDigest || file.byteLength !== byteLength ||
+            !denseArray(file.paragraphs) || file.paragraphs.length !== expected.paragraphs.length ||
+            !file.paragraphs.every((line, index): line is string => line === expected.paragraphs[index].text) ||
+            !validSavedPhotoPreview(file.previewPng, expected.photo)) return unavailable;
+        return { ok: true, value: { paragraphs: [...file.paragraphs], previewPng: file.previewPng } };
       } catch { return unavailable; }
     },
     async save(review) {

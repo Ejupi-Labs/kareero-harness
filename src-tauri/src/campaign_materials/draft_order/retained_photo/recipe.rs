@@ -262,12 +262,12 @@ impl Evidence {
             png,
         })
     }
-    pub(crate) fn verify(
+    fn verify_recipe(
         &self,
         choice: Option<Photo>,
         draft: &Draft,
         bytes: &[u8],
-    ) -> Result<(), Error> {
+    ) -> Result<Dimensions, Error> {
         let expected = Self::with_hashes(
             self.original,
             draft,
@@ -278,15 +278,32 @@ impl Evidence {
         if *self != expected || choice != Some(self.original.photo) {
             return Err(Error::StoreUnavailable);
         }
-        cv_photo::verify_embedded_png(
-            bytes,
-            Dimensions {
-                width: self.embedded[0],
-                height: self.embedded[1],
-            },
-            self.flattened,
-        )
-        .map_err(|_| Error::StoreUnavailable)
+        Ok(Dimensions {
+            width: self.embedded[0],
+            height: self.embedded[1],
+        })
+    }
+
+    pub(crate) fn verify(
+        &self,
+        choice: Option<Photo>,
+        draft: &Draft,
+        bytes: &[u8],
+    ) -> Result<(), Error> {
+        let dimensions = self.verify_recipe(choice, draft, bytes)?;
+        cv_photo::verify_embedded_png(bytes, dimensions, self.flattened)
+            .map_err(|_| Error::StoreUnavailable)
+    }
+
+    pub(crate) fn saved_preview(
+        &self,
+        choice: Option<Photo>,
+        draft: &Draft,
+        bytes: &[u8],
+    ) -> Result<Vec<u8>, Error> {
+        let dimensions = self.verify_recipe(choice, draft, bytes)?;
+        cv_photo::preview_embedded_png(bytes, dimensions, self.flattened)
+            .map_err(|_| Error::StoreUnavailable)
     }
 }
 

@@ -604,7 +604,7 @@ pub(crate) async fn campaign_graphical_cv_file<R: Runtime>(
     app: AppHandle<R>,
     state: State<'_, Arc<Reviews>>,
     request: tauri::ipc::Request<'_>,
-) -> Result<Option<graphical_file::GraphicalReview>, Error> {
+) -> Result<Option<graphical_file::Response>, Error> {
     let value = saved_cv_reference_input(request.body()).ok_or(Error::InvalidRequest)?;
     let input = graphical_file::Input::parse(value)?;
     let path = root(&app)?;

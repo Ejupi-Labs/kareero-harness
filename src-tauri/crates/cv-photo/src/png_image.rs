@@ -446,7 +446,7 @@ pub(crate) fn verify(
     png: &[u8],
     dimensions: Dimensions,
     rgb_sha256: [u8; 32],
-) -> Result<(), PhotoError> {
+) -> Result<Vec<u8>, PhotoError> {
     if png.len() > MAX_PNG_BYTES {
         return Err(PhotoError::Verification);
     }
@@ -458,5 +458,5 @@ pub(crate) fn verify(
     if digest(&rgb) != rgb_sha256 {
         return Err(PhotoError::Verification);
     }
-    Ok(())
+    Ok(rgb)
 }

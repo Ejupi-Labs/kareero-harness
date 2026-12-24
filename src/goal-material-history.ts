@@ -3,11 +3,14 @@ import { letterRecoveryPanel } from './campaign-letter-recovery-panel';
 import { invoke } from '@tauri-apps/api/core';
 import { agreesWithLetterFile, appendMaterialText, confirmsMaterialFile, letterFileHold, materialFileIdentity, recordedLetterFile, sameMaterialReview, validHistoricalMaterial, type LetterHistoryAnchor, type MaterialReview, type UnavailableSectionReview } from './campaign-reviewed-material';
 import { isGoalId, type Invoke } from './local-goals';
-import { createNativeCvDraftService, readDocumentHistoryPage, readMaterialHistoryPage, readOriginalLetterHistory } from './native-campaign-reviewed-material';
+import { createNativeCvDraftService, type DocumentHistoryItem, readDocumentHistoryPage, readMaterialHistoryPage, readOriginalLetterHistory } from './native-campaign-reviewed-material';
 import type { GraphicalReview } from './campaign-cv-graphical-file';
 import type { GraphicalFileReference } from './campaign-cv-graphical-action';
 import type { CvDraftWorkspace } from './campaign-cv-draft';
 import { graphicalHistoryDetail, graphicalRowKey, historyPosition, isGraphicalItem, paintGraphicalChoice, sameGraphicalVersion, type GraphicalItem } from './goal-graphical-history';
+import { createSavedCvPairs } from './saved-cv-pair';
+import { attachSavedCvPair } from './saved-cv-pair-view';
+import { attachSavedFileReader } from './saved-graphical-contents';
 import { resumeGraphicalDraft } from './graphical-cv-history-editor';
 import './goal-graphical-history.css';
 import { bindingForReview, sameValue, validOrderCheck, validOrderPage, type DraftBinding, type HistoryAnchor, type OrderSave } from './campaign-cv-draft';
@@ -34,7 +37,10 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
   const list = doc.createElement('ul'), detail = doc.createElement('section');
   const rows = new Map<string, MaterialReview>();
   const graphRows = new Map<string, GraphicalItem>();
-  let openedGraphical: { review: GraphicalReview; view: ReturnType<typeof graphicalHistoryDetail>; held: boolean } | undefined;
+  let deferredItems: readonly DocumentHistoryItem[] = [];
+  let openedGraphical: { review: GraphicalReview; view: ReturnType<typeof graphicalHistoryDetail>; held: boolean;
+    fileReader?: ReturnType<typeof attachSavedFileReader>;
+    comparison?: ReturnType<typeof attachSavedCvPair> } | undefined;
   let editor: { target: HTMLElement; dispose(): void } | undefined;
   const receipts = new SavedCvReceipts(goalId, call);
   const heldFiles = new Set<string>();
@@ -44,6 +50,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
   // A refresh replaces the visible pages. Keep the first section identity even when its row moves off the page.
   const sectionIdentities = new Map<string, UnavailableSectionReview>();
   const drafts = createNativeCvDraftService(call);
+  const pairs = drafts.graphicalFile && createSavedCvPairs(call, goalId, receipts, drafts.graphicalFile.readContents);
   const letter = initialLetter && structuredClone(initialLetter);
   const knownLetterFiles = new Map<string, LetterHistoryAnchor>();
   if (letter?.file || letter?.recordedFile) knownLetterFiles.set(letter.original.operationId, letter);
@@ -218,8 +225,23 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
     }
   }
 
+  function dismissFileReaders() {
+    openedGraphical?.fileReader?.dismiss();
+    openedGraphical?.comparison?.clear();
+  }
+
+  function updateComparison() {
+    const current = openedGraphical;
+    if (!current?.comparison || !pairs) return;
+    const { operation, composition } = current.review;
+    const blocked = current.held || [operation, composition.root, composition.revision]
+      .some(reference => pairs.held(reference.operationId));
+    current.comparison.availability(blocked, more.hasAttribute('aria-disabled'));
+  }
+
   function claimRecoveryIntent() {
     cvDetail?.receipt?.close();
+    dismissFileReaders();
     pendingSectionRead = undefined;
     retainedStatusSelection?.abort();
     reviewRead++;
@@ -436,6 +458,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
   function holdFile(id: string) {
     receipts.hold(id);
     if (!receipts.last(id)) return;
+    pairs?.hold(id);
     heldFiles.add(id);
     const control = rowControl(id), row = unavailable.get(id) ?? rows.get(id);
     if (control && row) paintChoice(control, row);
@@ -443,7 +466,12 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
   }
 
   function checkOriginal(id: string, value?: MaterialReview | null) {
+    if (value) {
+      if (value.membershipRoot) pairs?.observe(value.membershipRoot);
+      pairs?.observe(value);
+    }
     if (receipts.checkOriginal(id, value)) return true;
+    pairs?.hold(id);
     if (cvDetail?.id === id) cvDetail.receipt?.action.setAttribute('aria-disabled', 'true');
     return false;
   }
@@ -479,14 +507,24 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
   const matchesSection = (review: MaterialReview, identity: UnavailableSectionReview | undefined) => !identity ||
     (reviewBinding(review) === reviewBinding(identity) && sameValue(review.draft.sectionMembership?.root, identity.root));
 
+  function checkGraphicalIdentity(observed: DocumentHistoryItem) {
+    if (!openedGraphical || openedGraphical.held || historyPosition(observed) !== openedGraphical.review.operation.operationId) return;
+    if (!('graphical' in observed) || !sameGraphicalVersion(openedGraphical.review, observed.graphical)) {
+      graphicalRefusal(openedGraphical.review.operation.operationId);
+    }
+  }
+
   async function loadPage(before: string | null) {
     cvDetail?.receipt?.close();
+    dismissFileReaders();
     const current = ++catalogRead;
+    deferredItems = [];
     retainedPageSelection?.abort();
     pendingRefresh = before === null ? current : undefined;
     if (before === null && pendingSectionRead === reviewRead) claimRecoveryIntent();
     const position = readingPosition();
     more.setAttribute('aria-disabled', 'true');
+    updateComparison();
     catalogMessage.textContent = 'Reading document reviews…';
     const result = await readDocumentHistoryPage(call, goalId, before);
     if (!currentHost() || current !== catalogRead) return;
@@ -494,6 +532,9 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
     if (result.outcome === 'available') {
       for (const item of result.value.items) {
         const id = historyPosition(item);
+        if ('graphical' in item) pairs?.observeGraphical(item.graphical);
+        else if (!('review' in item)) pairs?.hold(id);
+        checkGraphicalIdentity(item);
         if (!checkOriginal(id, 'review' in item ? item.review : null)) refused.push(id);
       }
     } else if (!before) {
@@ -503,11 +544,15 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
     }
     const selection = textInteraction.waitForRelease(catalogMessage);
     if (selection) {
+      // Both readers may be released by the same selectionchange. The receipt
+      // must see the observed identities even before the list can be painted.
+      if (result.outcome === 'available') deferredItems = result.value.items;
       if (!refused.length) retainedPageSelection = selection.controller;
       await finishInteraction(selection, refused, () => current === catalogRead);
       if (!currentHost() || current !== catalogRead) return;
     }
     pendingRefresh = undefined;
+    deferredItems = [];
     more.removeAttribute('aria-disabled');
     if (result.outcome === 'available') {
       const { items, nextBefore } = result.value;
@@ -525,14 +570,11 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
         let retained: HTMLLIElement | undefined;
         if (before === null) { rows.clear(); unavailable.clear(); heldFiles.clear(); graphRows.clear(); }
         for (const observed of items) {
+          // A receipt can finish opening while the page waits for a text selection.
+          checkGraphicalIdentity(observed);
           if (isGraphicalItem(observed)) {
             const id = historyPosition(observed);
             graphRows.set(id, observed);
-            if (openedGraphical?.review.operation.operationId === id && (!('graphical' in observed) ||
-                !sameGraphicalVersion(openedGraphical.review, observed.graphical))) {
-              openedGraphical.held = true;
-              graphicalRefusal(id);
-            }
             if (reader && focusedReview === graphicalRowKey(observed) && reader.parentElement instanceof HTMLLIElement) {
               retained = reader.parentElement;
               paintGraphicalChoice(reader, observed);
@@ -555,7 +597,10 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
           if ('review' in item) {
             rows.set(id, item.review);
             reconcileLetterChoice(item.review);
-            if (!letterChoices.has(id) && !receipts.observe(item.review)) heldFiles.add(id);
+            if (!letterChoices.has(id) && !receipts.observe(item.review)) {
+              heldFiles.add(id);
+              pairs?.hold(id);
+            }
             else {
               if (fileRefusal?.id === id && fileRefusal.message === reviewMessage.textContent && receipts.last(id)) {
                 fileRefusal = undefined;
@@ -569,7 +614,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
                 displayed.review = item.review;
               }
             }
-          } else { unavailable.set(id, item.unavailable); receipts.hold(id); }
+          } else { unavailable.set(id, item.unavailable); receipts.hold(id); pairs?.hold(id); }
           if (reader && focusedReview === reviewChoice(row).binding && reader.parentElement instanceof HTMLLIElement) {
             retained = reader.parentElement;
             paintChoice(reader, row);
@@ -587,6 +632,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
           for (const element of [...list.children]) if (element !== retained) element.remove();
           retained.before(...elements.slice(0, position)); retained.after(...elements.slice(position + 1));
         } else list.replaceChildren(...elements);
+        updateComparison();
         if (cvDetail) showFile(cvDetail.id);
         const moreHadFocus = focused === more;
         cursor = nextBefore;
@@ -611,6 +657,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
       for (const id of rows.keys()) holdFile(id);
       if (cvDetail && !rows.has(cvDetail.id)) holdFile(cvDetail.id);
     }
+    updateComparison();
     catalogMessage.textContent = before ? 'Older document reviews are unavailable. Try More reviews again.'
       : 'Document review history is unavailable. You can refresh to try again.';
     if (cvDetail && !selection && position.unchanged()) revealSavedCvControl(refresh);
@@ -620,6 +667,8 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
     reviewMessage.textContent = 'Could not verify this graphical CV. Refresh History or check the original review again.';
     if (openedGraphical?.review.operation.operationId === id) {
       openedGraphical.held = true;
+      updateComparison();
+      openedGraphical.fileReader?.hold();
       openedGraphical.view.notice.textContent = 'Current confirmation unavailable. The earlier review is shown below.';
       openedGraphical.view.edit.setAttribute('aria-disabled', 'true');
     }
@@ -706,12 +755,17 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
       await drafts.graphicalFile?.check(goalId, id, reviewDigest);
     if (!current()) return;
     const next = answer?.ok ? answer.value : null;
-    const listed = graphRows.get(id);
+    const agreesWithHistory = (file: GraphicalReview) => {
+      const waiting = deferredItems.find(item => historyPosition(item) === id);
+      if (waiting && (!('graphical' in waiting) || !sameGraphicalVersion(waiting.graphical, file))) return false;
+      const listed = graphRows.get(id);
+      return (!listed || ('graphical' in listed && sameGraphicalVersion(listed.graphical, file))) &&
+        !rows.has(id) && !unavailable.has(id) && !sectionIdentities.has(id) && !knownLetterFiles.has(id);
+    };
     if (!next || next.operation.operationId !== id ||
         (reviewDigest !== null && next.operation.reviewDigest !== reviewDigest) ||
         (known && !sameGraphicalVersion(known, next)) || (prior && !sameGraphicalVersion(prior, next)) ||
-        (listed && (!('graphical' in listed) || !sameGraphicalVersion(listed.graphical, next))) ||
-        rows.has(id) || unavailable.has(id) || sectionIdentities.has(id) || knownLetterFiles.has(id)) {
+        !agreesWithHistory(next)) {
       graphicalRefusal(id);
       return;
     }
@@ -720,6 +774,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
       retainedStatusSelection = release.controller;
       await release.released;
       if (!current()) return;
+      if (!agreesWithHistory(next)) { graphicalRefusal(id); return; }
     }
     const callerStillOwns = position.unchanged() && owner === trigger && activeElement() === trigger;
     const selection = doc.getSelection();
@@ -739,6 +794,23 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
     displayedReview = ticket;
     cvDetail = undefined; displayed = null;
     openedGraphical = { review: next, view, held: false };
+    if (next.state === 'saved' && drafts.graphicalFile && pairs) {
+      pairs.observeGraphical(next);
+      function startFileRead() {
+        const present = () => currentHost() && !editor && detail.contains(view.panel) &&
+          openedGraphical?.view === view && !openedGraphical.held;
+        if (!present() || view.edit.hasAttribute('aria-disabled')) return;
+        claimRecoveryIntent();
+        const generation = reviewRead, position = readingPosition();
+        return {
+          current: () => generation === reviewRead && present(),
+          canReveal: () => position.unchanged() && !doc.hidden,
+        };
+      }
+      openedGraphical.comparison = attachSavedCvPair(view, next, pairs.read, startFileRead);
+      openedGraphical.fileReader = attachSavedFileReader(view, next, drafts.graphicalFile.readContents, startFileRead);
+      updateComparison();
+    }
     detail.replaceChildren(view.panel);
     view.check.onclick = () => {
       if (currentHost() && detail.contains(view.panel)) void openGraphical({
@@ -762,6 +834,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
         trigger, lookup, exactGraphical.graphical);
     }
     cvDetail?.receipt?.close();
+    dismissFileReaders();
     retainedStatusSelection?.abort();
     if (letterAnnouncement.textContent) writeStatus(letterAnnouncement, '');
     const current = ++reviewRead;
@@ -788,6 +861,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
       retainedPageSelection?.abort();
       pendingRefresh = undefined;
       more.removeAttribute('aria-disabled');
+      updateComparison();
       reportCatalogSize();
     }
     const stillCurrent = () => currentHost() && current === reviewRead &&
@@ -825,6 +899,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
       }
     }
     const refused = !checkOriginal(id, found);
+    updateComparison();
     const laterText = laterTextInteraction() || selectedStatus(statusMessage);
     const letterRead = !!exact;
     const release = (checkingCv || (!letterRead && laterText)) && textInteraction.waitForRelease(statusMessage);
@@ -1083,6 +1158,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
   else if (initialGraphical?.goalId === goalId) void openGraphical({ ...initialGraphical }, heading);
   return { dispose() {
     disposed = true;
+    dismissFileReaders();
     editor?.dispose(); editor?.target.remove(); editor = undefined;
     retainedPageSelection?.abort(); retainedStatusSelection?.abort();
     for (const pending of progress.values()) pending.waiting?.abort();
