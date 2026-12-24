@@ -1754,10 +1754,14 @@ it('retires the departing exact action immediately and ignores its late answer o
   await vi.waitFor(() => expectCompanyIdentity(companyButton('Check official source'), hotelCompany, 'Check official source'));
   await vi.waitFor(() => expect(call).toHaveBeenCalledWith('retire_company_evidence',
     sourceInput(railCompany, beforeOfficialCheck.evidence)));
+  const recovery = root.querySelector<HTMLButtonElement>('[data-company-action="read-saved"]')!;
+  expect(recovery.hidden).toBe(true);
   settlement.resolve({ status: 'changed' });
-  await Promise.resolve();
-  await Promise.resolve();
-  expect(root.textContent).not.toContain('View saved result');
+  await new Promise<void>(resolve => setTimeout(resolve, 0));
+  expect(root.querySelector('[data-company-action="read-saved"]')).toBe(recovery);
+  expect(recovery.hidden).toBe(true);
+  expect(root.querySelector('[data-company-source-note]')?.textContent).toBe('');
+  expectCompanyIdentity(companyButton('Check official source'), hotelCompany, 'Check official source');
   expect(root.textContent).not.toContain('Official source changed for Alder Works');
   expect(call.mock.calls.filter(([name]) => name === 'read_followed_company')).toHaveLength(2);
   expect(call.mock.calls.filter(([name]) => name === 'retire_company_evidence')).toEqual([
