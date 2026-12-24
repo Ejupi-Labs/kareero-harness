@@ -1876,6 +1876,11 @@ it.each(contexts.flatMap(source => (['waiting', 'selected text', 'lost reply'] a
     await click(submit);
     stillInPlace();
     const waiting = button(host, 'Check this file save')!;
+    const progress = document.getElementById(waiting.getAttribute('aria-describedby')!)!;
+    let checkAtFocusTransfer: boolean | undefined;
+    files.addEventListener('focusin', event => {
+      if ((event.target as HTMLElement).dataset.cvFocus === 'file-saved') checkAtFocusTransfer = waiting.isConnected;
+    });
     expect(document.activeElement).toBe(waiting);
     expect(waiting.getAttribute('aria-disabled')).toBe('true');
     expect(move.getAttribute('aria-disabled')).toBe('true');
@@ -1895,6 +1900,8 @@ it.each(contexts.flatMap(source => (['waiting', 'selected text', 'lost reply'] a
     stillInPlace();
     if (journey === 'lost reply') {
       expect(document.activeElement).toBe(waiting);
+      expect(document.getElementById(waiting.getAttribute('aria-describedby')!)).toBe(progress);
+      expect(progress.textContent).toContain('unconfirmed');
       expect(waiting.hasAttribute('aria-disabled')).toBe(false);
       expect(move.getAttribute('aria-disabled')).toBe('true');
       expect(button(host, 'Save this document')).toBeUndefined();
@@ -1905,6 +1912,10 @@ it.each(contexts.flatMap(source => (['waiting', 'selected text', 'lost reply'] a
       expect(calls('check_campaign_cv_draft_export')).toEqual([['check_campaign_cv_draft_export', input]]);
     }
     stillInPlace();
+    expect(files.contains(progress)).toBe(true);
+    expect(progress.textContent).toBe('CV file saved on this device.');
+    expect(files.textContent?.split('CV file saved on this device.')).toHaveLength(2);
+    expect(waiting.isConnected).toBe(false);
     const info = files.querySelector<HTMLElement>('[data-cv-focus="file-saved"]')!;
     expect(info.textContent).toContain(receipt.document.filename);
     expect(info.textContent).toContain(receipt.document.fileVersionId);
@@ -1917,8 +1928,16 @@ it.each(contexts.flatMap(source => (['waiting', 'selected text', 'lost reply'] a
       expect([selection.anchorOffset, selection.focusOffset]).toEqual([5, 1]);
       expect(scroll.scrollTop).toBe(73);
       selection.removeAllRanges();
-    } else expect(document.activeElement).toBe(info);
+    } else {
+      expect(document.activeElement).toBe(info);
+      expect(checkAtFocusTransfer).toBe(true);
+    }
     const inspection = button(host, inspect)!;
+    const group = inspection.parentElement!;
+    expect(group.getAttribute('role')).toBe('group');
+    expect(group.getAttribute('aria-label')).toBe(`Saved Word file · ${receipt.document.filename} · Version ${receipt.document.fileVersionId}`);
+    expect(group.hasAttribute('tabindex')).toBe(false);
+    expect(group).not.toBe(info);
     expect(inspection.closest('.campaign-cv-file')).toBe(files);
     expect(info.compareDocumentPosition(inspection) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     await click(inspection);
@@ -1927,9 +1946,78 @@ it.each(contexts.flatMap(source => (['waiting', 'selected text', 'lost reply'] a
     expect(inspection.textContent).toBe('Back');
     await click(inspection);
     expect(inspection.textContent).toBe(inspect);
+    expect(inspection.parentElement).toBe(group);
     expect(info.textContent).toContain(receipt.document.fileVersionId);
     stillInPlace();
     expect(calls('save_campaign_cv_draft_export')).toHaveLength(1);
+  });
+
+it.each(contexts.flatMap(source => (['confirmed', 'crossed version', 'later reader'] as const)
+  .map(journey => ({ source, journey }))))(
+  'keeps one named $source Word check through pending and $journey', async ({ source, journey }) => {
+    const { view, root, row, receipt, reply } = fileExample(source, 'order');
+    const peer = fixture(source).omitted.document!;
+    expect(peer.filename).toBe(receipt.document.filename);
+    expect(peer.fileVersionId).not.toBe(receipt.document.fileVersionId);
+    const pending = delayed();
+    const comparison = vi.fn(async () => matchingText(row, reply.binding));
+    const { host, call } = await editor(source, view, root, receipt, 'save', () => pending.response, comparison);
+    const file = host.querySelector<HTMLElement>('.campaign-cv-file')!;
+    const metadata = file.querySelector('[data-cv-focus="file-saved"]')!;
+    const inspection = button(host, inspect)!;
+    const group = inspection.parentElement!;
+    const label = `Saved Word file · ${receipt.document.filename} · Version ${receipt.document.fileVersionId}`;
+    const sameGroup = () => {
+      expect(file.contains(group)).toBe(true);
+      expect([...file.querySelectorAll('[role="group"]')].filter(item => item.getAttribute('aria-label') === label)).toEqual([group]);
+      expect(inspection.parentElement).toBe(group);
+      expect(group.contains(metadata)).toBe(false);
+      expect(group.getAttribute('aria-label')).not.toContain(peer.fileVersionId);
+    };
+    sameGroup();
+    await click(inspection);
+    sameGroup();
+    expect(document.activeElement).toBe(inspection);
+    expect(group.textContent).toContain('Checking the saved file');
+    expect(button(group, 'Compare saved text')).toBeUndefined();
+    const later = button(host, 'Check saved CV wording')!;
+    if (journey === 'later reader') {
+      later.focus();
+      document.getSelection()!.setBaseAndExtent(later.firstChild!, 7, later.firstChild!, 1);
+    }
+    pending.deliver(journey === 'crossed version' ? {
+      ...reply, binding: { ...reply.binding, fileVersionId: peer.fileVersionId },
+    } : reply);
+    await flush();
+    sameGroup();
+    if (journey === 'crossed version') {
+      expect(group.textContent).toContain('Unconfirmed');
+      expect(button(group, 'Compare saved text')).toBeUndefined();
+      expect(comparison).not.toHaveBeenCalled();
+    } else {
+      expect(group.textContent).toContain('File confirmed');
+      const compare = button(group, 'Compare saved text')!;
+      if (journey === 'later reader') {
+        expect(document.activeElement).toBe(later);
+        expect(document.getSelection()!.anchorNode).toBe(later.firstChild);
+        expect([document.getSelection()!.anchorOffset, document.getSelection()!.focusOffset]).toEqual([7, 1]);
+        document.getSelection()!.removeAllRanges();
+      }
+      await click(compare);
+      sameGroup();
+      expect(group.textContent).toContain('Text matches');
+      await click(compare);
+      expect(document.activeElement).toBe(compare);
+      expect(comparison).toHaveBeenCalledTimes(1);
+    }
+    await click(inspection);
+    sameGroup();
+    expect(document.activeElement).toBe(inspection);
+    expect(button(group, inspect)).toBe(inspection);
+    expect(call.mock.calls.filter(([name]) => name === command)).toEqual([
+      [command, { input: { kind: 'draft_receipt', goalId, receipt } }],
+    ]);
+    expect(call.mock.calls.filter(([name]) => name === 'save_campaign_cv_draft_export')).toHaveLength(1);
   });
 
 it.each(contexts)('keeps the %s reader geometry while holding drag through Word Save', async source => {
