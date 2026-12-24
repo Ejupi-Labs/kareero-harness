@@ -211,6 +211,7 @@ function wireConfirmation(
     confirm: (scope: ExclusionScope) => Promise<ExclusionOutcome>;
     check: () => Promise<ExclusionOutcome>;
     onConfirm?: () => void;
+    onUnretainedExclusionRefusal?: () => void;
     backLabel: string;
   },
 ) {
@@ -242,6 +243,11 @@ function wireConfirmation(
     // Keep an already focused Check in place even if its answer is final.
     if (uncertain) check.hidden = false;
     disable(check, !uncertain);
+    if (!checking && options.kind === 'exclusion' && outcome.status === 'refused') {
+      options.onUnretainedExclusionRefusal?.();
+      publish('<p>The exclusion was refused. Return to the saved company and open Exclude employer again to check which scopes apply now.</p>');
+      return;
+    }
     publish(outcomeMarkup(outcome, options.owner));
   }
 
@@ -336,6 +342,7 @@ export function mountSavedEmployerExclusion({ opener, panel, source, evidence, p
         confirm: scope => port.confirmExclusion(result.review, scope, view.signal),
         check: () => port.checkOriginal(result.original, view.signal),
         onConfirm: () => { checkedOut = true; },
+        onUnretainedExclusionRefusal: () => { checkedOut = false; },
         backLabel,
       });
       scopes.addEventListener('change', updateScope, { signal: view.signal });
