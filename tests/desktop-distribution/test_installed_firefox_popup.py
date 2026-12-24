@@ -5363,6 +5363,54 @@ class FirefoxPopupControls(unittest.TestCase):
             session.closing_surface()
         session.key.assert_not_called()
 
+    def test_close_decorated_frame_binds_client_and_refuses_visible_permission(self):
+        session = self.closing_session()
+        session.closing_surface = types.MethodType(firefox.FirefoxSession.closing_surface, session)
+        session.close_panel = types.MethodType(firefox.FirefoxSession.close_panel, session)
+        session.owned_windows = Mock(return_value=[MAIN_ROW])
+        session.x_focus = Mock(return_value=(int(MAIN, 16), int(MAIN, 16)))
+        session.window_viewport = Mock(return_value=VIEW)
+        app, frame = native_permission()[:2]
+        frame["rect"] = (-5, -24, 410, 629)
+        parents = (*frame["ancestors"], ("frame", frame["name"]))
+        tab = dict(row(firefox.TITLE, "page tab", ancestors=parents),
+                   path=(0, 0, 0), native_path="/fixture-tab", owner=PID)
+        tab["states"].add("SELECTED")
+        page = [dict(row(firefox.TITLE, "heading", ancestors=(*parents, ("document web", firefox.TITLE))),
+                     path=(0, 0, 0, 0), native_path="/heading", owner=PID),
+                *[dict(row("", text=text, ancestors=(*parents, ("document web", firefox.TITLE))),
+                       path=(0, 0, 0, index), native_path=f"/paragraph/{index}", owner=PID)
+                  for index, text in enumerate((firefox.EMPLOYER, firefox.EXCERPT), 1)]]
+        rows = [app, frame, tab, *page]
+        frame["native_tree"] = tuple((item["path"], item["native_path"], PID, item["role"], True)
+                                     for item in rows[1:])
+        context = firefox.permission_context(rows, PID)
+        session.preopen_notification = (context, None)
+        session.preopen_tree = firefox.native_menu_tree(rows, context, PID, "test-setup")
+        session.snapshot = Mock(return_value=rows)
+        self.assertIsNone(session.close_panel(session.closing_surface()))
+        session.window_viewport.return_value = (10, 0, 400, 600)
+        with self.failure("firefox-close-browser"):
+            session.closing_surface()
+        session.window_viewport.return_value = VIEW
+        permission = native_permission()[2:]
+        session.snapshot.return_value = [*rows, *permission]
+        frame["native_tree"] += tuple((item["path"], item["native_path"], PID, item["role"], True)
+                                      for item in permission)
+        with self.failure("firefox-close-panel"):
+            session.close_panel(session.closing_surface())
+        session.key.assert_not_called()
+
+    def test_quit_question_must_fit_the_client_inside_a_decorated_frame(self):
+        rows, frame, _, _ = self.quit_rows()
+        frame["rect"] = (-5, -24, 410, 629)
+        frame["client_rect"] = VIEW
+        tree = self.quit_tree(rows, frame)
+        self.assertIsNotNone(firefox.quit_prompt(rows, frame, tree, PID))
+        rows[2]["rect"] = (-4, 10, 380, 480)
+        with self.failure("firefox-close-question"):
+            firefox.quit_prompt(rows, frame, tree, PID)
+
     def test_close_refuses_competing_browser_before_any_input(self):
         session = self.closing_session()
         session.closing_surface.side_effect = CheckFailure("firefox-close-browser")

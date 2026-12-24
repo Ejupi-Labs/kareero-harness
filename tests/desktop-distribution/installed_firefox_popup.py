@@ -2896,7 +2896,8 @@ def quit_prompt(rows, frame, tree, pid):
     outer = [row for row in dialogs if row["name"] == ""]
     require(len(outer) == 1, CLOSE_QUESTION)
     outer = outer[0]
-    require(quit_direct(outer, frame) and quit_contains(outer, frame), CLOSE_QUESTION)
+    require(quit_direct(outer, frame) and quit_contains(outer, frame)
+            and quit_contains(outer, {"rect": frame.get("client_rect", frame["rect"])}), CLOSE_QUESTION)
     branch = [row for row in chrome if picker_descendant(row, outer)]
     owned = [(path, identity, visible) for path, identity, visible in tree.nodes
              if path[:len(outer["path"])] == outer["path"]]
@@ -2936,8 +2937,9 @@ def quit_prompt(rows, frame, tree, pid):
                 and quit_contains(body, panel) and all(quit_direct(row, panel) for row in controls), CLOSE_QUESTION)
     focused = [row for row in rows if "FOCUSED" in row["states"]]
     require(focused == [controls[-1]] and "FOCUSABLE" in controls[-1]["states"], CLOSE_CHOICES)
-    return tuple((native_identity(row), row["role"], row["name"], row["text"], row["rect"],
-                  frozenset(row["states"])) for row in (outer, *branch))
+    return (frame.get("client_rect", frame["rect"]),
+            tuple((native_identity(row), row["role"], row["name"], row["text"], row["rect"],
+                   frozenset(row["states"])) for row in (outer, *branch)))
 
 
 class FirefoxSession:
@@ -4245,7 +4247,9 @@ class FirefoxSession:
                     CLOSE_BROWSER)
             app = next(row for row in chrome if native_identity(row) == context[1])
             frame = next(row for row in chrome if native_identity(row) == context[2])
-            require(app["name"] == "Firefox" and frame["rect"] == viewport, CLOSE_BROWSER)
+            require(app["name"] == "Firefox" and
+                    quit_contains({"rect": viewport, "states": VISIBLE}, frame), CLOSE_BROWSER)
+            frame["client_rect"] = viewport
             if after_request and "native_tree" not in frame:
                 raise FirefoxTreeIncomplete()
             tree = native_menu_tree(rows, context, self.process.pid, CLOSE_BROWSER)
