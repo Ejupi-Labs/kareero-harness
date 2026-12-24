@@ -438,8 +438,10 @@ function priorHistoryFixture(goalId = bakeryId) {
     }
     if (command === 'offer_prior_application_report' && child && input.entry === child && active !== undefined) return offer(child, active);
     if (command === 'read_prior_application_posting' && child && input.entry === child && active !== undefined) return postingRead(active);
-    if (command === 'return_from_prior_application_history' && input.entry === child) {
-      active = undefined; child = undefined; parent = savedId(++generation); return parent;
+    if ((command === 'return_from_prior_application_history' || command === 'return_from_personal_application_history')
+        && input.entry === child) {
+      active = undefined; child = undefined; parent = savedId(++generation);
+      return command === 'return_from_personal_application_history' ? { entry: parent, summary: null } : parent;
     }
     if (command === 'leave_saved_goal_entry') return;
     throw new Error('Unavailable');
@@ -1165,7 +1167,9 @@ function personalHistory() {
       if (command === 'read_prior_campaign_email') return email(index);
       if (command === 'save_prior_application_report') return writes(index, input.entry, input.request);
       if (command === 'check_prior_application_report') return check(index, input.request);
-      if (command === 'return_from_prior_application_history') rows.delete(input.entry);
+      if (command === 'return_from_prior_application_history' || command === 'return_from_personal_application_history') {
+        rows.delete(input.entry);
+      }
     }
     return ordinary(command, args);
   });
@@ -1230,7 +1234,9 @@ function personalChanges() {
       if (command === 'save_prior_application_report_change') return save(input.request);
       if (command === 'check_prior_application_report_change') return check(input.request);
     }
-    if (command === 'return_from_prior_application_history') children.delete(input.entry);
+    if (command === 'return_from_prior_application_history' || command === 'return_from_personal_application_history') {
+      children.delete(input.entry);
+    }
     return ordinary(command, args);
   });
   const card = () => f.host.querySelector<HTMLElement>('#application-history-report-' + identity.reportId)!;

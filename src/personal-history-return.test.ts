@@ -45,7 +45,7 @@ function native(reply: Promise<unknown>, mode: 'personal' | 'combined' | 'unavai
         && input.row?.campaignId === campaignId && input.row.assessmentId === assessmentId) return child;
     if (name === 'read_prior_application_posting' && input.entry === child) return reference;
     if (name === 'read_prior_application_history' && input.entry === child && mode === 'combined') {
-      return { posting: reference, reports: [], attempts: [] };
+      return { posting: reference, reports: [], attempts: [], continuation: null };
     }
     if (name === 'read_personal_application_reports' && input.entry === child && mode === 'personal') {
       return { kind: 'available', posting: reference, originals: [], reports: [] };
@@ -71,7 +71,8 @@ async function mounted(reply: Promise<unknown>, mode?: 'combined' | 'unavailable
   dispose = mountApp(host, { adapter, readCampaignShortlist: read, retainedInvoke: call, entrance: false, campaignEmailHistory: false }).dispose;
   const find = (selector: string) => host.querySelector<HTMLButtonElement>(selector);
   const history = (row = base) => find(`[aria-label^="Application history"][aria-label$="${row.sourceUrl}"]`);
-  const back = () => [...host.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === 'Back');
+  const back = () => [...host.querySelectorAll<HTMLButtonElement>('button')]
+    .find(button => button.textContent === 'Back to Campaign shortlist');
   const summary = () => host.querySelector<HTMLElement>('.personal-history-summary');
   const openGoal = async () => {
     await vi.waitFor(() => expect(find('[data-action="open-recent"]')).toBeTruthy());
@@ -96,7 +97,7 @@ it('shows only the returned namesake with the exact current public occurrence an
   await vi.waitFor(() => expect(view.call).toHaveBeenCalledWith(command, { input: { entry: child } }));
   pending.resolve({ entry: restored, summary: full });
   expect(view.summary()).toBeNull();
-  fresh.resolve(shortlist);
+  fresh.resolve({ ...shortlist, eligible: [namesake, { ...base, organization: undefined }] });
   await vi.waitFor(() => expect(view.summary()).toBeTruthy());
   const action = view.history()!;
   expect(view.summary()?.nextElementSibling).toBe(action);
@@ -133,7 +134,6 @@ it.each([
   { name: 'duplicate occurrence', eligible: [namesake, base, base] },
   { name: 'superseded occurrence', eligible: [namesake, { ...base, assessmentId: id(8) }] },
   { name: 'substituted reference', eligible: [namesake, { ...base, organization: 'Another organization' }] },
-  { name: 'missing explicit organization', eligible: [namesake, { ...base, organization: undefined }] },
 ])('suppresses a valid response after a $name', async ({ eligible }) => {
   const view = await mounted(Promise.resolve({ entry: restored, summary: full }), undefined,
     Promise.resolve({ ...shortlist, eligible }));
@@ -158,9 +158,7 @@ it.each([
   view.back()!.click();
   await vi.waitFor(() => expect(view.history()).toBeTruthy());
   expect(view.summary()).toBeNull();
-  if (summary.posting.sourceUrl !== namesake.sourceUrl) {
-    expect(view.call).toHaveBeenCalledWith('leave_saved_goal_entry', { input: { entry: restored } });
-  }
+  expect(view.call).toHaveBeenCalledWith('leave_saved_goal_entry', { input: { entry: restored } });
 });
 
 it.each(['combined', 'unavailable'] as const)('uses the ordinary UUID return for %s History', async mode => {
@@ -189,6 +187,20 @@ it('abandons History without ever requesting a summary', async () => {
   view.today().click();
   await vi.waitFor(() => expect(view.call).toHaveBeenCalledWith('leave_saved_goal_entry', { input: { entry: child } }));
   expect(view.call.mock.calls.some(([name]) => name === command || name === ordinary)).toBe(false);
+});
+
+it('keeps focus and selected text where the reader moved while the private response was pending', async () => {
+  const pending = deferred<unknown>();
+  const view = await mounted(pending.promise);
+  view.back()!.click();
+  await vi.waitFor(() => expect(view.call).toHaveBeenCalledWith(command, { input: { entry: child } }));
+  const elsewhere = view.today();
+  elsewhere.focus();
+  document.getSelection()!.selectAllChildren(elsewhere);
+  pending.resolve({ entry: restored, summary: full });
+  await vi.waitFor(() => expect(view.summary()).toBeTruthy());
+  expect(document.activeElement).toBe(elsewhere);
+  expect(document.getSelection()?.toString()).toBe('Today');
 });
 
 it('retires an object issued after transfer timeout while suppressing the private reply', async () => {
