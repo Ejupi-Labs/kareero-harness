@@ -51,12 +51,26 @@ fn introduction_and_selected_version_are_literal_and_closed() {
     assert!(!changed.valid());
 }
 
+#[test]
+fn earlier_revision_cursor_is_exclusive_and_cannot_cross_the_head() {
+    let first = page_revisions(7, None).unwrap().collect::<Vec<_>>();
+    assert_eq!(first, [7, 6, 5, 4, 3]);
+    let next = page_revisions(7, first.last().copied())
+        .unwrap()
+        .collect::<Vec<_>>();
+    assert_eq!(next, [2, 1]);
+    assert!(page_revisions(0, None).unwrap().next().is_none());
+    assert!(page_revisions(7, Some(0)).is_err());
+    assert!(page_revisions(7, Some(8)).is_err());
+}
+
 struct Pair {
     temp: tempfile::TempDir,
     root: File,
     shelf: File,
     main: File,
     journal: File,
+    read_journal: File,
 }
 
 impl Pair {
@@ -88,7 +102,15 @@ impl Pair {
                 .open(dir.join("draft.sqlite3"))
                 .unwrap(),
             journal,
+            read_journal: File::open(dir.join("draft.sqlite3-journal")).unwrap(),
             temp,
+        }
+    }
+
+    fn passive(&self) -> PreparedPair<'_> {
+        PreparedPair {
+            journal: self.read_journal.as_fd(),
+            ..self.prepared()
         }
     }
 
@@ -143,7 +165,7 @@ fn exact_optional_table_and_keys_do_not_accept_a_similar_definition() {
             }),
             PreparedPairResult::CommittedCandidate(())
         ));
-        read_prepared_pair(fixture.prepared(), &fixture, |rows| {
+        read_prepared_pair(fixture.passive(), &fixture, |rows| {
             assert!(qualify_extension(rows)?);
             assert!(schema::require(rows).is_ok() == supported);
             Ok(())
@@ -258,7 +280,7 @@ fn a_prior_request_keeps_its_exact_version_when_the_scoped_head_advances() {
     ) else {
         panic!("the scoped fixture did not commit")
     };
-    read_prepared_pair(fixture.prepared(), &fixture, |rows| {
+    read_prepared_pair(fixture.passive(), &fixture, |rows| {
         let head = association_head(rows, goal, &linked)?;
         assert_eq!(head, 2);
         assert_ne!(head, original.expected_head);

@@ -523,13 +523,8 @@ pub(crate) fn history(
 ) -> Result<Page> {
     let linked = follow::current_row(rows, ready, goal, saved)?;
     let head = association_head(rows, goal, &linked)?;
-    let start = match before {
-        Some(before) if (1..=head).contains(&before) => before - 1,
-        Some(_) => return Err(PrivateStoreUnavailable),
-        None => head,
-    };
     let mut drafts = Vec::new();
-    for revision in (1..=start).rev().take(PAGE_SIZE as usize) {
+    for revision in page_revisions(head, before)? {
         let stored = rows.query_row(
             &format!(
                 "SELECT {COLUMNS} FROM followed_company_open_applications
@@ -550,6 +545,15 @@ pub(crate) fn history(
         .filter(|draft| draft.revision > 1)
         .map(|draft| draft.revision);
     Ok(Page { drafts, before })
+}
+
+fn page_revisions(head: u32, before: Option<u32>) -> Result<impl Iterator<Item = u32>> {
+    let start = match before {
+        Some(before) if (1..=head).contains(&before) => before - 1,
+        Some(_) => return Err(PrivateStoreUnavailable),
+        None => head,
+    };
+    Ok((1..=start).rev().take(PAGE_SIZE as usize))
 }
 
 #[cfg(test)]
