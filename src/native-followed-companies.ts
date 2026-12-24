@@ -225,11 +225,11 @@ export function createFollowedCompaniesNative(
       return result?.more !== after ? result : null;
     },
     checkSaved: (company: string) => check('check_saved_company_follow', { company }),
-    async checkOfficialSource(company: string, evidence: string): Promise<CompanySourceCheck> {
+    async checkOfficialSource(company: string, evidence: string, admits: () => boolean): Promise<CompanySourceCheck> {
       if (!officialCompanyChecks) return { status: 'unconfirmed' };
       try {
-        return await request('check_company_official_source', { company, evidence }, sourceCheckOutcome, officialCheckDeadlineMs)
-          ?? { status: 'unconfirmed' };
+        return await request('check_company_official_source', { company, evidence }, sourceCheckOutcome,
+          officialCheckDeadlineMs, undefined, admits) ?? { status: 'unconfirmed' };
       } catch {
         return { status: 'unconfirmed' };
       }
