@@ -1,3 +1,6 @@
+#[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
+pub(super) mod protected_application;
+
 use super::{
     delivery::ExpiringAccountVerification,
     gmail_mandate::SCHEMA as MANDATE_SCHEMA,
