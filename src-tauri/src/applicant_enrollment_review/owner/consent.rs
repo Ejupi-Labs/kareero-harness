@@ -10,6 +10,7 @@ use crate::applicant_enrollment_bootstrap::linux::{
     anchor::{
         PassiveRegistryConsent, PreparedRegistryContent, SettledNamedEnrollment, WritingAccess,
         enroll_named_registry, exclusion_store, read_named_receipt, report_store,
+        report_store::experience_store,
         with_protected_writing,
         writing_store::{self, WritingStoreRequest, WritingStoreState},
     },
@@ -108,6 +109,14 @@ impl FreshWritingSetup {
     /// The report-specific first-use witness is independent of writing preferences.
     /// A recovered or test-derived writing setup is not a fresh report enrollment.
     pub(crate) fn current_for_reports(&self) -> bool {
+        match &self.custody {
+            WritingSetupCustody::Live(live) => live.current_for(false),
+            #[cfg(test)]
+            WritingSetupCustody::Fixture => false,
+        }
+    }
+
+    pub(crate) fn current_for_private_experiences(&self) -> bool {
         match &self.custody {
             WritingSetupCustody::Live(live) => live.current_for(false),
             #[cfg(test)]
@@ -729,6 +738,7 @@ impl ApplicantSetupReviews {
         before_initialization();
         let _ = report_store::issue_unused(config, location, &setup);
         let _ = exclusion_store::issue_unused(config, location, &setup);
+        let _ = experience_store::issue_unused(config, location, &setup);
         let prepared = Self::prepare_empty_writing_store(config, location, setup).is_ok();
         (result, Some(prepared))
     }
@@ -813,6 +823,7 @@ impl ApplicantSetupReviews {
             // until the person confirms the first action in that domain.
             let _ = report_store::issue_unused(config, location, &setup);
             let _ = exclusion_store::issue_unused(config, location, &setup);
+            let _ = experience_store::issue_unused(config, location, &setup);
         }
         result
     }

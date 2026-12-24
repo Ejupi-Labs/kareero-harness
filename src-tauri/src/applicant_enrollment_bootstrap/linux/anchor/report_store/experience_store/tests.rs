@@ -1,8 +1,9 @@
-use super::{experience_store::*, *};
-use crate::applicant_enrollment_commands::NamedEnrollmentResult,
+use super::*;
+use crate::{
+    applicant_enrollment_commands::NamedEnrollmentResult,
     applicant_enrollment_review::{
-    ApplicantSetupReviews, ReviewAction, ReviewStatus,
-    local_letter_test_owner,
+        ApplicantSetupReviews, ReviewAction, ReviewStatus, local_letter_test_owner,
+    },
 };
 use std::os::unix::fs::OpenOptionsExt;
 
@@ -33,9 +34,15 @@ impl Fixture {
         .unwrap();
         let display_name = "Synthetic applicant".into();
         let action = if with_writing {
-            ReviewAction::ReviewNamedNewForWriting { request, display_name }
+            ReviewAction::ReviewNamedNewForWriting {
+                request,
+                display_name,
+            }
         } else {
-            ReviewAction::ReviewNamedNew { request, display_name }
+            ReviewAction::ReviewNamedNew {
+                request,
+                display_name,
+            }
         };
         let ReviewStatus::NamedProposal { presentation } =
             reviews.review_for_window(action, Some(&profile), Some(&config))
@@ -43,16 +50,28 @@ impl Fixture {
             panic!("expected original applicant review");
         };
         let result = if with_writing {
-            reviews.confirm_named_with_writing(&config, &profile, presentation.review_id).0
+            reviews
+                .confirm_named_with_writing(&config, &profile, presentation.review_id)
+                .0
         } else {
             reviews.confirm_named(&config, &profile, presentation.review_id)
         };
-        assert!(matches!(result, NamedEnrollmentResult::Confirmed { restart_verified: true, .. }));
+        assert!(matches!(
+            result,
+            NamedEnrollmentResult::Confirmed {
+                restart_verified: true,
+                ..
+            }
+        ));
         let writing = with_protected_writing(&config, &profile, WritingAccess::Read, |owner| {
             Ok(owner.workspace_location.join(&owner.writing_name))
         })
         .unwrap();
-        Some(Self { profile, config, writing })
+        Some(Self {
+            profile,
+            config,
+            writing,
+        })
     }
 
     fn account(&self, leaf: &str) -> PathBuf {
@@ -91,9 +110,15 @@ fn private_experience_first_save_and_editor_revisions_are_independent() {
     assert!(Change::save(None, "🦀".repeat(1025)).is_err());
 
     let retired = Change::save(None, "Retired editor".into()).unwrap();
-    assert!(with_protected_writing(&fixture.config, &fixture.profile, WritingAccess::Write, |owner| {
-        commit(owner, company, &|| false, &retired)
-    }).is_err());
+    assert!(
+        with_protected_writing(
+            &fixture.config,
+            &fixture.profile,
+            WritingAccess::Write,
+            |owner| { commit(owner, company, &|| false, &retired) }
+        )
+        .is_err()
+    );
     assert_eq!(std::fs::read(fixture.account(OWNER)).unwrap(), owner);
     assert!(!fixture.account(SPENT).exists());
     assert!(!fixture.writing.join(MAIN).exists());
@@ -101,27 +126,50 @@ fn private_experience_first_save_and_editor_revisions_are_independent() {
 
     let first = Change::save(None, "Synthetic note\n\t🦀".into()).unwrap();
     let stale = Change::save(None, "Synthetic note\n\t🦀".into()).unwrap();
-    assert!(matches!(fixture.commit(company, &first), Ok(CommitOutcome::Recorded(_))));
+    assert!(matches!(
+        fixture.commit(company, &first),
+        Ok(CommitOutcome::Recorded(_))
+    ));
     assert!(fixture.account(SPENT).exists());
     assert!(fixture.writing.join(MAIN).is_file() && fixture.writing.join(JOURNAL).is_file());
     let reread = fixture.read(company).unwrap();
     assert!(first.confirms(&reread));
     assert!(!stale.confirms(&reread));
-    assert!(matches!(fixture.commit(company, &stale), Ok(CommitOutcome::Conflict)));
+    assert!(matches!(
+        fixture.commit(company, &stale),
+        Ok(CommitOutcome::Conflict)
+    ));
     assert_eq!(fixture.read(namesake).unwrap().revision, None);
 
     let edit = Change::save(reread.revision, "Synthetic edit".into()).unwrap();
-    assert!(matches!(fixture.commit(company, &edit), Ok(CommitOutcome::Recorded(_))));
+    assert!(matches!(
+        fixture.commit(company, &edit),
+        Ok(CommitOutcome::Recorded(_))
+    ));
     let removal = Change::remove(edit.revision());
-    assert!(matches!(fixture.commit(company, &removal), Ok(CommitOutcome::Recorded(_))));
+    assert!(matches!(
+        fixture.commit(company, &removal),
+        Ok(CommitOutcome::Recorded(_))
+    ));
     let removed = fixture.read(company).unwrap();
     assert_eq!(removed.text, None);
     assert!(removal.confirms(&removed));
     assert!(!edit.confirms(&removed));
-    assert!(matches!(fixture.commit(company, &edit), Ok(CommitOutcome::Conflict)));
-    assert_eq!(std::fs::read(fixture.account("employer-exclusions.owner")).unwrap(), exclusion);
-    assert_eq!(std::fs::read(fixture.account("prior-application-reports.owner")).unwrap(), report);
-    println!("KAREERO_PRIVATE_EXPERIENCE_CHECK private_experience_first_save_and_editor_revisions_are_independent");
+    assert!(matches!(
+        fixture.commit(company, &edit),
+        Ok(CommitOutcome::Conflict)
+    ));
+    assert_eq!(
+        std::fs::read(fixture.account("employer-exclusions.owner")).unwrap(),
+        exclusion
+    );
+    assert_eq!(
+        std::fs::read(fixture.account("prior-application-reports.owner")).unwrap(),
+        report
+    );
+    println!(
+        "KAREERO_PRIVATE_EXPERIENCE_CHECK private_experience_first_save_and_editor_revisions_are_independent"
+    );
 }
 
 #[test]
@@ -132,14 +180,22 @@ fn private_experience_missing_or_substituted_witness_never_provisions() {
     let company = Uuid::new_v4();
     assert_eq!(fixture.read(company).unwrap().revision, None);
     let save = Change::save(None, "Synthetic note".into()).unwrap();
-    assert!(matches!(fixture.commit(company, &save), Ok(CommitOutcome::Recorded(_))));
+    assert!(matches!(
+        fixture.commit(company, &save),
+        Ok(CommitOutcome::Recorded(_))
+    ));
 
     let journal = fixture.writing.join(JOURNAL);
     let original = journal.with_extension("before");
     std::fs::rename(&journal, &original).unwrap();
     assert!(fixture.read(company).is_err());
     assert!(fixture.commit(company, &save).is_err());
-    let copy = std::fs::OpenOptions::new().create_new(true).write(true).mode(0o600).open(&journal).unwrap();
+    let copy = std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&journal)
+        .unwrap();
     std::io::copy(&mut std::fs::File::open(original).unwrap(), &mut &copy).unwrap();
     drop(copy);
     assert!(fixture.read(company).is_err());
@@ -149,5 +205,7 @@ fn private_experience_missing_or_substituted_witness_never_provisions() {
     assert!(fixture.read(company).is_err());
     assert!(fixture.commit(company, &save).is_err());
     assert!(!fixture.account(OWNER).exists());
-    println!("KAREERO_PRIVATE_EXPERIENCE_CHECK private_experience_missing_or_substituted_witness_never_provisions");
+    println!(
+        "KAREERO_PRIVATE_EXPERIENCE_CHECK private_experience_missing_or_substituted_witness_never_provisions"
+    );
 }
