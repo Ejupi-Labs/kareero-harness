@@ -762,10 +762,10 @@ class AssessmentChecks(unittest.TestCase):
         self.assertIn('sudo -n rm -rf --one-file-system -- "$stage"', step)
         default = 'python3 -ISB "$driver" select)"'
         opted_in = 'python3 -ISB "$driver" select protected-employer-discovery)"'
-        self.assertIn('--workspace --locked --no-run --message-format=json', step)
+        self.assertIn('--workspace --locked --no-run --message-format=json-render-diagnostics |', step)
         self.assertIn('--locked --lib', step)
         self.assertEqual(step.count('cargo test --manifest-path'), 2)
-        self.assertEqual(step.count('--features protected-employer-discovery --no-run --message-format=json'), 1)
+        self.assertEqual(step.count('--features protected-employer-discovery --no-run --message-format=json-render-diagnostics |'), 1)
         self.assertNotIn('--features verified-employer-openings', step)
         self.assertLess(step.index(default), step.index(opted_in))
         self.assertIn('test "$binary" != "$discovery_binary"', step)
