@@ -8,7 +8,7 @@ import type { SavedGoalFeatureEntry } from './retained-search-entry';
 type ReportPort = ReturnType<typeof personalApplicationReports>;
 type Committed = Extract<PersonalOriginal, { state: 'committed_original' }>;
 type Form = {
-  node: HTMLFormElement; channel: HTMLSelectElement; date: HTMLInputElement; save: HTMLButtonElement; check: HTMLButtonElement;
+  node: HTMLFormElement; actions: HTMLElement; channel: HTMLSelectElement; date: HTMLInputElement; save: HTMLButtonElement; check: HTMLButtonElement;
   offer: string | null; request?: ReportRequest; completed: boolean;
 };
 
@@ -66,6 +66,7 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
   let view = initial;
   let form: Form | null = null;
   let busy = false;
+  let unlisted: OriginalReportReceipt | null = null;
   let permitted = initial.newReport === 'offered';
   const used = new Set(initial.originals.map(original => original.requestId));
   const entries = new Map<string, { node: HTMLElement; current: HTMLElement; report: ApplicantReport }>();
@@ -152,9 +153,14 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
   function requestOf(original: PersonalOriginal): ReportRequest {
     return Object.freeze({ requestId: original.requestId, reportedChannel: original.reportedChannel!, applicationDate: original.applicationDate! });
   }
+  const unavailableAction = make('p', 'Recording a prior application is unavailable.');
   const record = button('Record a prior application', () => { void openForm(); });
   record.className = 'button button-primary';
   function renderAction() {
+    for (const [id, card] of pending) {
+      if (busy || unlisted?.requestId === id) card.check.setAttribute('aria-disabled', 'true');
+      else card.check.removeAttribute('aria-disabled');
+    }
     const allowed = permitted && !busy && (!form || form.completed);
     if (allowed) {
       record.removeAttribute('aria-disabled'); record.disabled = false;
@@ -163,12 +169,15 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
       if (doc.activeElement === record) record.setAttribute('aria-disabled', 'true');
       else record.remove();
     }
+    if (!allowed && !busy && !form && !unlisted && pending.size === 0 && view.originals.length < 20) {
+      if (!unavailableAction.isConnected) recordSlot.append(unavailableAction);
+    } else unavailableAction.remove();
   }
   record.addEventListener('blur', () => { if (!permitted || busy || (form && !form.completed)) record.remove(); });
 
   function renderCounts() {
-    const committed = view.originals.filter(original => original.state === 'committed_original').length;
-    const unconfirmed = view.originals.filter(original => original.state === 'unconfirmed').length +
+    const committed = view.originals.filter(original => original.state === 'committed_original').length + (unlisted ? 1 : 0);
+    const unconfirmed = view.originals.filter(original => original.state === 'unconfirmed' && original.requestId !== unlisted?.requestId).length +
       (form?.request && !form.completed && !view.originals.some(original => original.requestId === form?.request?.requestId) ? 1 : 0);
     const absent = view.originals.filter(original => original.state === 'proved_absent').length;
     counts.textContent = !committed && !unconfirmed && !absent ? 'No reported applications for this posting.'
@@ -203,7 +212,12 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
     }
     const wanted = new Set(outstanding.map(original => original.requestId));
     for (const original of outstanding) {
-      if (pending.has(original.requestId)) continue;
+      const existing = pending.get(original.requestId);
+      if (existing) {
+        if (outstanding.length > 1) existing.check.setAttribute('aria-label', `Check this report · Save ${original.saveNumber}`);
+        else existing.check.removeAttribute('aria-label');
+        continue;
+      }
       const node = make('section', '', 'personal-history-outstanding');
       const request = requestOf(original);
       const notice = make('p', original.state === 'proved_absent' ? 'The original report was not saved. A retry is unavailable.' : 'Couldn’t confirm this save. Check this report.');
@@ -227,18 +241,36 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
   renderHistory(); renderAction();
 
   async function refresh(receipt?: OriginalReportReceipt) {
-    let next = await native(child => port.read(child));
-    while (live() && await waitOutside([list, pendingSlot, provisional])) {
+    const affected = [list, pendingSlot, provisional];
+    let next: PersonalReports | null;
+    for (;;) {
       if (!live()) return false;
-      next = await native(child => port.read(child));
+      let reading = selectionIn(affected);
+      const observe = () => { if (selectionIn(affected)) reading = true; };
+      doc.addEventListener('selectionchange', observe, { signal });
+      try {
+        next = await native(child => port.read(child));
+        observe();
+        if (!live()) return false;
+        if (await waitOutside(affected)) reading = true;
+      } finally { doc.removeEventListener('selectionchange', observe); }
+      if (!reading) break;
+      // Even if selection was released while the native reply was arriving,
+      // the next publication must come from a fresh read of this same child.
     }
     if (!live() || !next || !reconcilesPersonalReports(view, next, receipt)) return false;
     view = next;
+    if (receipt) unlisted = null;
     for (const original of next.originals) used.add(original.requestId);
     permitted = next.newReport === 'offered';
     renderHistory();
     if (receipt) provisional.replaceChildren();
     return true;
+  }
+  function revealFormCheck(form: Form) {
+    form.check.hidden = false;
+    if (!form.check.isConnected) form.actions.append(form.check);
+    form.check.removeAttribute('aria-disabled');
   }
 
   async function openForm() {
@@ -257,10 +289,10 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
     save.type = 'submit'; save.setAttribute('aria-disabled', 'true');
     const check = button('Check this report', () => { if (next.request) void submit(next.request, check, false); });
     check.hidden = true;
-    const actions = make('div', '', 'actions form-actions'); actions.append(save, check);
+    const actions = make('div', '', 'actions form-actions'); actions.append(save);
     node.append(make('h2', 'Record a prior application'), channelLabel, dateLabel, actions);
     node.setAttribute('aria-busy', 'true');
-    const next: Form = { node, channel, date, save, check, offer: null, completed: false };
+    const next: Form = { node, actions, channel, date, save, check, offer: null, completed: false };
     form = next; busy = true;
     const active = doc.activeElement;
     formSlot.append(node);
@@ -313,7 +345,7 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
     if (!live()) { visit.stop(); return; }
     if (reply?.kind !== 'committed_original') {
       visit.stop(); busy = false; permitted = false;
-      if (heldForm) { heldForm.node.removeAttribute('aria-busy'); heldForm.check.hidden = false; heldForm.check.removeAttribute('aria-disabled'); }
+      if (heldForm) { heldForm.node.removeAttribute('aria-busy'); revealFormCheck(heldForm); }
       else control.removeAttribute('aria-disabled');
       const message = reply?.kind === 'proved_absent' ? 'The original report was not saved. A retry is unavailable.' :
         saving ? 'Couldn’t confirm this save. Check this report.' : 'Check complete. The original report is still unconfirmed.';
@@ -327,13 +359,15 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
     if (!live()) { visit.stop(); return; }
     if (deferred && !await currentPosting()) {
       visit.stop(); busy = false;
-      if (heldForm) { heldForm.node.removeAttribute('aria-busy'); heldForm.check.hidden = false; heldForm.check.removeAttribute('aria-disabled'); }
+      if (heldForm) { heldForm.node.removeAttribute('aria-busy'); revealFormCheck(heldForm); }
       else control.removeAttribute('aria-disabled');
-      announce('Couldn’t confirm this save. Check this report.'); return;
+      announce('Couldn’t confirm this save. Check this report.'); renderAction(); return;
     }
     if (!live()) { visit.stop(); return; }
     const focusResult = owns(); visit.stop();
     if (heldForm) { heldForm.completed = true; heldForm.node.removeAttribute('aria-busy'); }
+    unlisted = reply;
+    if (!selectionIn([counts])) renderCounts();
     resultTitle.textContent = 'Application report saved'; resultTitle.hidden = false;
     provisional.replaceChildren(); currentFields(provisional, reply.report); provisional.append(originalDetails(reply));
     if (focusResult) { announce(''); focusWorkspaceControl(resultTitle, result); if (heldForm) heldForm.node.remove(); }
@@ -344,6 +378,8 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
     busy = false;
     if (!refreshed) {
       permitted = false;
+      if (!selectionIn([counts])) renderCounts();
+      else void waitOutside([counts]).then(() => { if (live()) renderCounts(); });
       announce('The report is saved, but the history could not be refreshed. Return to the shortlist and reopen this posting.');
     }
     renderAction();

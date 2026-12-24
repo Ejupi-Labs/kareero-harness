@@ -1426,6 +1426,7 @@ it('keeps an earlier selected report and reads again before presenting the later
   const old = f.host.querySelector('.personal-history-entry h3')!;
   const selection = document.getSelection()!;
   const range = document.createRange(); range.selectNodeContents(old); selection.removeAllRanges(); selection.addRange(range);
+  document.dispatchEvent(new Event('selectionchange'));
   const selected = selection.toString();
   const count = f.read.mock.calls.length;
   release(); await Promise.resolve(); await Promise.resolve();
