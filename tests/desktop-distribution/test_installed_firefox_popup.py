@@ -5193,6 +5193,198 @@ class FirefoxPopupControls(unittest.TestCase):
             session.send_once()
         session.key.assert_called_once_with("Return", "firefox-unconfirmed-send")
 
+    def quit_rows(self, nested=False):
+        question = ("Quit Firefox or close current tab?" if nested
+                    else "Close window and quit Firefox?")
+        rows = []
+
+        def add(role, name, parent=None, **options):
+            parents = (*parent["ancestors"], (parent["role"], parent["name"])) if parent else ()
+            siblings = sum(item["ancestors"] == parents for item in rows)
+            path = (*parent["path"], siblings) if parent else (0,)
+            item = dict(row(name, role, ancestors=parents, **options),
+                        path=path, native_path="/" + "/".join(map(str, path)), owner=PID)
+            rows.append(item)
+            return item
+
+        app = add("application", "Firefox", rect=VIEW)
+        frame = add("frame", MAIN_ROW[4], app, rect=VIEW)
+        outer = add("dialog", "", frame, rect=(10, 10, 380, 480))
+        internal = add("internal frame", "", outer, rect=(20, 20, 360, 460))
+        panel = add("dialog" if nested else "panel", question, internal, rect=internal["rect"])
+        parent = panel
+        if nested:
+            parent = add("section", "", panel, rect=(30, 30, 340, 140))
+            parent = add("section", "", parent, rect=(40, 40, 320, 120))
+        message = add("section", "", parent, text=question, rect=(50, 50, 300, 70))
+        labels = ["Cancel", "Close current tab", "Quit Firefox"] if nested else ["Cancel", "Quit Firefox"]
+        buttons = [add("button", label, panel, focused=label == "Quit Firefox",
+                       rect=(40, 200 + index * 40, 200, 30)) for index, label in enumerate(labels)]
+        return rows, frame, message, buttons
+
+    def quit_tree(self, rows, frame):
+        prefix = frame["path"]
+        nodes = tuple((item["path"], (item["native_path"], item["owner"], item["role"]),
+                       {"VISIBLE", "SHOWING"} <= item["states"])
+                      for item in rows if item["path"][:len(prefix)] == prefix)
+        return firefox.NativeMenuTree(nodes, ("retained-tab", PID, "page tab"))
+
+    def test_close_reads_both_exact_owned_native_questions(self):
+        for nested in (False, True):
+            with self.subTest(nested=nested):
+                rows, frame, _, buttons = self.quit_rows(nested)
+                tree = self.quit_tree(rows, frame)
+                first = firefox.quit_prompt(rows, frame, tree, PID)
+                self.assertIsNotNone(first)
+                buttons[-1]["native_path"] += "-replacement"
+                self.assertNotEqual(first, firefox.quit_prompt(rows, frame, self.quit_tree(rows, frame), PID))
+
+    def test_close_refuses_wrong_question_and_inexact_choices(self):
+        for change, reason in (
+                ("question", "firefox-close-question"), ("foreign", "firefox-close-question"),
+                ("order", "firefox-close-choices"), ("hidden", "firefox-close-choices"),
+                ("disabled", "firefox-close-choices"), ("focus", "firefox-close-choices")):
+            with self.subTest(change=change):
+                rows, frame, message, buttons = self.quit_rows(nested=True)
+                if change == "question":
+                    message["text"] = "Discard this fixture?"
+                elif change == "foreign":
+                    message["owner"] = PID + 1
+                elif change == "order":
+                    buttons[0]["name"], buttons[1]["name"] = buttons[1]["name"], buttons[0]["name"]
+                elif change == "hidden":
+                    buttons[1]["states"].remove("SHOWING")
+                    tree = self.quit_tree(rows, frame)
+                    rows.remove(buttons[1])
+                elif change == "disabled":
+                    buttons[1]["states"].remove("ENABLED")
+                else:
+                    buttons[0]["states"].add("FOCUSED")
+                tree = tree if change == "hidden" else self.quit_tree(rows, frame)
+                with self.failure(reason):
+                    firefox.quit_prompt(rows, frame, tree, PID)
+
+    def closing_session(self):
+        session = firefox.FirefoxSession(Path("firefox"), Path("listing.xpi"))
+        session.send_started = True
+        session.observations = list(firefox.FIREFOX_STEPS[:-1])
+        session.process = Mock(pid=PID)
+        session.process.poll.return_value = None
+        session.process.wait.return_value = 0
+        session.window = MAIN
+        session.load_binding = (session.load_principal(),)
+        session.activate = Mock()
+        session.key = Mock()
+        session.close_panel = Mock(return_value=None)
+        session.require_retired = Mock()
+        rows, frame, _, _ = self.quit_rows()
+        session.closing_surface = Mock(return_value=(rows, frame, self.quit_tree(rows, frame)))
+        return session
+
+    def test_close_direct_exit_and_tree_loss_never_answer_a_question(self):
+        for disappearing in (False, True):
+            with self.subTest(disappearing=disappearing):
+                session = self.closing_session()
+                if disappearing:
+                    session.closing_surface.side_effect = [(None, None, None), firefox.FirefoxTreeIncomplete()]
+                else:
+                    session.process.poll.return_value = 0
+                session.close()
+                session.key.assert_called_once_with("ctrl+q", "firefox-close-input")
+                session.require_retired.assert_called_once_with()
+                self.assertEqual(session.observations, list(firefox.FIREFOX_STEPS))
+                with self.failure("firefox-close-browser"):
+                    session.close()
+                session.key.assert_called_once()
+
+    def test_close_only_answers_one_stable_prompt_after_the_panel_is_gone(self):
+        for nested in (False, True):
+            with self.subTest(nested=nested):
+                session = self.closing_session()
+                rows, frame, _, _ = self.quit_rows(nested)
+                session.closing_surface.return_value = (rows, frame, self.quit_tree(rows, frame))
+                session.close_panel.side_effect = ["known panel", None, None]
+                session.close()
+                self.assertEqual(session.key.call_args_list, [
+                    call("Escape", "firefox-close-input"), call("ctrl+q", "firefox-close-input"),
+                    call("Return", "firefox-close-input")])
+                self.assertEqual(session.closing_surface.call_count, 5)
+                session.process.wait.assert_called_once()
+
+    def test_close_refuses_replaced_prompt_then_never_retries_input(self):
+        session = self.closing_session()
+        original = session.closing_surface.return_value
+        rows, frame, _, buttons = self.quit_rows()
+        buttons[-1]["native_path"] += "-replacement"
+        session.closing_surface.side_effect = [original, original, (rows, frame, self.quit_tree(rows, frame))]
+        with self.failure("firefox-close-question"):
+            session.close()
+        with self.failure("firefox-close-browser"):
+            session.close()
+        session.key.assert_called_once_with("ctrl+q", "firefox-close-input")
+        session.require_retired.assert_not_called()
+
+    def test_close_rechecks_panel_absence_before_requesting_exit(self):
+        session = self.closing_session()
+        session.close_panel.side_effect = ["known panel", None, "reappeared"]
+        with self.failure("firefox-close-panel"):
+            session.close()
+        session.key.assert_called_once_with("Escape", "firefox-close-input")
+
+    def test_close_accepts_rebased_registration_position_only_for_the_original_selected_tab(self):
+        session = self.closing_session()
+        session.closing_surface = types.MethodType(firefox.FirefoxSession.closing_surface, session)
+        session.owned_windows = Mock(return_value=[MAIN_ROW])
+        session.x_focus = Mock(return_value=(int(MAIN, 16), int(MAIN, 16)))
+        session.window_viewport = Mock(return_value=VIEW)
+
+        def rows_at(index, native_tab):
+            app, frame = native_permission()[:2]
+            app["path"] = (index,)
+            frame.update(path=(index, 0), rect=VIEW)
+            parents = (*frame["ancestors"], ("frame", frame["name"]))
+            tab = dict(row(firefox.TITLE, "page tab", ancestors=parents),
+                       path=(index, 0, 0), native_path=native_tab, owner=PID)
+            tab["states"].add("SELECTED")
+            rows = [app, frame, tab]
+            frame["native_tree"] = tuple((item["path"], item["native_path"], PID, item["role"], True)
+                                         for item in rows[1:])
+            return rows
+
+        original = rows_at(1, "/fixture-tab")
+        context = firefox.permission_context(original, PID)
+        session.preopen_notification = (context, None)
+        session.preopen_tree = firefox.native_menu_tree(original, context, PID, "test-setup")
+        original_rebased = rows_at(0, "/fixture-tab")
+        replacement = rows_at(0, "/other-tab")
+        session.snapshot = Mock(side_effect=[original_rebased, replacement])
+        self.assertEqual(session.closing_surface()[2].selected, session.preopen_tree.selected)
+        with self.failure("firefox-close-browser"):
+            session.closing_surface()
+        session.key.assert_not_called()
+
+    def test_close_refuses_competing_browser_before_any_input(self):
+        session = self.closing_session()
+        session.closing_surface.side_effect = CheckFailure("firefox-close-browser")
+        with self.failure("firefox-close-browser"):
+            session.close()
+        session.key.assert_not_called()
+
+    def test_close_refuses_nonzero_and_stuck_processes(self):
+        for exit_result, reason in ((1, "firefox-close-exit"),
+                (firefox.subprocess.TimeoutExpired("Firefox", 20), "firefox-close-deadline")):
+            with self.subTest(reason=reason):
+                session = self.closing_session()
+                session.process.wait.side_effect = [exit_result]
+                with self.failure(reason):
+                    session.close()
+                session.require_retired.assert_not_called()
+                self.assertNotIn("firefox-closed", session.observations)
+
+    def test_close_refusals_are_fixed_receipt_codes(self):
+        self.assertLessEqual({"firefox-close-" + code for code in (
+            "browser", "panel", "question", "choices", "input", "deadline", "exit")}, FIREFOX_FAILURES)
+
     def test_incomplete_retirement_is_a_failure(self):
         session = firefox.FirefoxSession(Path("firefox"), Path("listing.xpi"))
         session.process = Mock(pid=999)
