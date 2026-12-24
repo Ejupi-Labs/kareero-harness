@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 import types
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 
 TITLE = "Technicienne de laboratoire – Genève"
@@ -13,10 +13,10 @@ GOAL = "Laboratory research"
 OTHER_GOAL = "Field studies"
 FIRST = types.SimpleNamespace(title=TITLE, posting_id="46c6285e-c15b-4bdb-b7eb-9cf1f990bd9d",
     receipt_id="123e4567-e89b-42d3-a456-426614174001", operation_id="123e4567-e89b-42d3-a456-426614174011",
-    digest="a" * 64, url="https://jobs.lever.co/linden-lab/46c6285e-c15b-4bdb-b7eb-9cf1f990bd9d")
+    digest="a" * 64, observed_at="2026-04-20T08:30:45.123Z", url="https://jobs.lever.co/linden-lab/46c6285e-c15b-4bdb-b7eb-9cf1f990bd9d")
 SECOND = types.SimpleNamespace(title=TITLE, posting_id="69e4dbac-c7b2-48c0-a225-52e09cbaf655",
     receipt_id="123e4567-e89b-42d3-a456-426614174002", operation_id="123e4567-e89b-42d3-a456-426614174012",
-    digest="b" * 64, url="https://jobs.lever.co/linden-lab/69e4dbac-c7b2-48c0-a225-52e09cbaf655")
+    digest="b" * 64, observed_at="2026-04-20T08:30:45.123Z", url="https://jobs.lever.co/linden-lab/69e4dbac-c7b2-48c0-a225-52e09cbaf655")
 ENABLED = {"VISIBLE", "SHOWING", "ENABLED", "SENSITIVE"}
 
 
@@ -67,6 +67,44 @@ window = load_window()
 
 
 class ReceiptIdentity(unittest.TestCase):
+    def test_saved_search_can_stop_after_the_original_link_or_its_exact_check(self):
+        for recovered in (False, True):
+            with self.subTest(recovered=recovered):
+                driver, receiver = Mock(), Mock()
+                receiver.admit.return_value = SECOND
+                picker = record("Saved goal", role="combo box", selected={GOAL})
+                driver.focus.side_effect = [picker, record("Link to selected goal", description="Destination · " + GOAL)]
+                linked = [record("Back " + window.LINKED, states=ENABLED | {"FOCUSED"}), record(window.LINKED, role="paragraph")]
+                pending = [record("Check assignment " + window.UNCERTAIN)]
+                driver.wait.side_effect = [[picker], pending if recovered else linked, *([linked] if recovered else [])]
+                driver.snapshot.return_value = [picker, record("Link to selected goal", description="Destination · " + GOAL)]
+                self.assertIs(window.deliver_and_link(driver, receiver, SECOND, FIRST,
+                                  choose_earlier=True, stop_at_confirmation=True), SECOND)
+                self.assertEqual(receiver.check.call_args_list, [call(SECOND, "MATCHING_CURRENT"), call(SECOND, "EMPTY")])
+                self.assertEqual(driver.key.call_args_list, [call("End", "inbox-link"), call("Return", "inbox-link")])
+                self.assertEqual(len(driver.click.call_args_list), 3 if recovered else 2)
+                driver.return_focus.assert_not_called()
+
+    def test_linked_focus_rejects_duplicate_wrong_or_clipped_focused_controls(self):
+        name = "Prepare or reopen CV and letter"
+        target = record(name, states=ENABLED | {"FOCUSED", "FOCUSABLE"})
+        clipped = dict(target, states=target["states"] - {"SHOWING"})
+        unfocused = dict(target, states=target["states"] - {"FOCUSED"})
+        wrong = dict(target, name="Assess for this goal")
+        for tree, expected in (([target], True), ([clipped], False), ([unfocused], False),
+                               ([wrong], False), ([target, unfocused], False), ([target, wrong], False)):
+            driver = Mock()
+            def wait(predicate, reason, **_):
+                require(predicate(tree), reason)
+                return tree
+            driver.wait.side_effect = wait
+            if expected:
+                window.linked_focus(driver, name, "linked-prepare-focus")
+            else:
+                with self.assertRaises(CheckFailure):
+                    window.linked_focus(driver, name, "linked-prepare-focus")
+            driver.key.assert_not_called()
+
     def test_direct_assessment_requires_both_posting_and_receipt(self):
         def name(posting, receipt):
             return f"Assess for this goal for {TITLE}, from your browser, Lever public posting · {posting} · Apr 20, 2026, 8:30 AM UTC · Reference {receipt}"
