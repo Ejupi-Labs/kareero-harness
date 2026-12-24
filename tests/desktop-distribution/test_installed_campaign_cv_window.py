@@ -2194,7 +2194,7 @@ class LiveInspect(unittest.TestCase):
                 fixture.journey.mark.assert_not_called()
 
     def test_wrong_version_wrong_owner_refusal_pending_duplicate_or_crossed_controls_stop(self):
-        for fault in ('wrong version', 'wrong owner', 'refusal', 'pending', 'duplicate', 'crossed'):
+        for fault in ('wrong version', 'wrong owner', 'refusal', 'pending', 'duplicate', 'late duplicate', 'crossed'):
             with self.subTest(fault=fault):
                 fixture = self.saved()
 
@@ -2211,11 +2211,17 @@ class LiveInspect(unittest.TestCase):
                         _, compare, _ = self.confirmed(fixture, version=other, compare_parent=parent)
                         if fault == 'wrong owner':
                             compare.pid = 86
-                        elif fault == 'duplicate':
-                            ArrivalNode('push button', compare.name, fixture.panel, states=cv.AVAILABLE)
+                        elif fault in ('duplicate', 'late duplicate'):
+                            duplicate = ArrivalNode('push button', compare.name, fixture.panel, states=cv.AVAILABLE)
+                            if fault == 'duplicate':
+                                fixture.panel.children.remove(duplicate)
+                                fixture.panel.children.insert(fixture.panel.children.index(compare), duplicate)
 
+                # The arrival scan ends at the next heading. The first complete
+                # file read must reject duplicates beyond the details heading.
+                refusal = {'duplicate': 'arrival-conflict$', 'late duplicate': 'read$'}.get(fault, 'arrival-')
                 fixture.journey.key.side_effect = key
-                with self.clock(), self.assertRaisesRegex(cv.WindowFailure, '^campaign-draft-original-inspect-arrival-'):
+                with self.clock(), self.assertRaisesRegex(cv.WindowFailure, '^campaign-draft-original-inspect-' + refusal):
                     self.run_live(fixture)
                 fixture.journey.key.assert_called_once_with('Return')
                 fixture.journey.activate.assert_not_called()
