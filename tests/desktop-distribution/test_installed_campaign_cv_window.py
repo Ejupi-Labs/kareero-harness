@@ -570,6 +570,11 @@ class KeyboardEvidence(unittest.TestCase):
             with self.assertRaises(cv.WindowFailure):
                 cv.draft_comparison_groups(broken, file, inputs)
 
+    def test_draft_result_structure_can_be_read_while_its_close_is_below_or_above_view(self):
+        rows, file, inputs = self.draft_comparison_rows()
+        rows[2] = dict(rows[2], states=rows[2]['states'] - {'SHOWING'})
+        self.assertTrue(cv.draft_comparison_groups(rows, file, inputs))
+
     def test_return_requires_same_visible_comparison_control_without_keyboard_navigation(self):
         rows, file, _ = self.draft_comparison_rows()
         label = cv.action_label('Compare with current draft', file.document.version)
@@ -602,6 +607,22 @@ class KeyboardEvidence(unittest.TestCase):
         self.assertTrue(actor.wait.called)
         self.assertGreaterEqual(actor.scan.call_count, 2)
         actor.key.assert_not_called()
+
+    def test_after_the_focused_compare_return_approved_text_closes_in_forward_order(self):
+        _, file, inputs = self.draft_comparison_rows()
+        file.document.operation = 'original-review'
+        file.document.digest = 'a' * 64
+        actor, workspace = Mock(), Mock()
+        workspace.snapshot.return_value = 'same native originals'
+        with patch.object(cv, 'open_goal'), patch.object(cv, 'inspect_and_compare') as approved, \
+                patch.object(cv, 'compare_current_draft') as compared, patch.object(cv, 'check_record'):
+            cv.cold_history(actor, workspace, file, inputs)
+        approved.assert_called_once_with(actor, file, inputs, 'cold', keep_open=True)
+        compared.assert_called_once_with(actor, workspace, file, inputs)
+        matching = [call for call in actor.activate.call_args_list
+                    if call.args[0] == cv.action_label('Back to file check', file.document.version)]
+        self.assertEqual(len(matching), 1)
+        self.assertFalse(matching[0].kwargs.get('reverse', False))
 
     def test_document_language_is_entered_before_reviewing_the_real_facts(self):
         class JourneyRecorder:
