@@ -1,7 +1,7 @@
 //! Present-only coverage and the exact policy cut for a deliberate saved employer review.
 use super::*;
 
-#[derive(Clone)]
+#[derive(Clone, Eq, PartialEq)]
 pub(crate) struct ReviewCoverage {
     account: Account,
     employer: IdentityEvidence,
@@ -9,6 +9,13 @@ pub(crate) struct ReviewCoverage {
 }
 
 impl ReviewCoverage {
+    /// A review never outlives a decision change, even if a later
+    /// reinstatement currently permits a fresh application.
+    pub(crate) fn clear_for_draft(&self) -> bool {
+        let coverage = self.active();
+        !coverage.this_goal && !coverage.all_goals
+    }
+
     pub(crate) fn active(&self) -> RemainingCoverage {
         self.history.active
     }
@@ -21,7 +28,7 @@ impl ReviewCoverage {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Eq, PartialEq)]
 struct ApplicableCut {
     floor: Revision,
     revision: Revision,
