@@ -936,15 +936,79 @@ class AssessmentChecks(unittest.TestCase):
                 visits.append((binary, case))
 
             with patch.object(driver, "prove_case", side_effect=observe), \
+                    patch.object(driver, "prove_protected_unit") as units, \
                     patch.object(driver, "prove_report_return") as report, patch("builtins.print"):
                 driver.prove_all_cases(home, default_binary)
                 driver.prove_opening_cases(home, proof_binary)
+            self.assertEqual([call.args for call in units.call_args_list],
+                             [(home, proof_binary, selector) for selector in driver.PROTECTED_UNITS])
             self.assertEqual([case for binary, case in visits if binary == default_binary],
                              [case for case in CASES if case not in
                               (*driver.REPORT_RETURN, *driver.OPENING_CASES, focused, enrolled, *campaign_markers)])
             self.assertEqual([case for binary, case in visits if binary == proof_binary],
                              [*driver.OPENING_CASES, focused, enrolled, *campaign_markers])
             report.assert_called_once_with(home, default_binary)
+
+    def test_protected_controls_require_the_exact_test_before_admitting_an_applicant(self):
+        expected = (
+            "goal_agent::store::protected_application::tests::original_history_and_the_controlled_profile_never_adopt_one_another",
+            "goal_agent::store::protected_application::tests::a_replaced_file_or_a_version_number_with_incomplete_tables_cannot_claim",
+            "goal_agent::store::protected_application::tests::the_final_original_file_check_and_commit_share_the_writer",
+            "goal_agent::delivery::protected_application::local_transport::tests::counts_the_guarded_transfer_and_verified_arrival_separately",
+            "goal_agent::delivery::protected_application::local_transport::tests::dropped_transfer_proves_no_local_arrival_but_an_open_channel_does_not",
+            "goal_agent::delivery::protected_application::local_transport::tests::mismatched_claim_or_transport_data_never_produces_a_sender",
+            "goal_agent::delivery::protected_application::local_transport::tests::receiver_checks_transferred_bytes_even_after_sender_preparation",
+            "goal_agent::delivery::protected_application::local_transport::tests::an_arrival_can_be_dropped_or_consumed_only_for_its_original_attempt",
+            "campaign::verify::public_openings::reviewed_application_tests::the_application_requires_its_exact_assessed_publication_even_among_current_ties",
+            "campaign::verify::public_openings::reviewed_application_tests::campaign_and_company_age_must_each_pass_at_the_final_second",
+            "campaign::verify::public_openings::reviewed_application_tests::the_final_cut_refuses_an_expired_campaign_even_when_both_observations_and_ties_are_fresh",
+        )
+        self.assertEqual(driver.PROTECTED_UNITS, expected)
+        self.assertTrue(set(expected).isdisjoint(CASES.values()))
+        selector = expected[0]
+        listing = selector + ": test\n\n1 test, 0 benchmarks\n"
+        passed = ("\nrunning 1 test\ntest " + selector + " ... ok\n\n"
+                  "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 19 filtered out; finished in 0.02s\n\n")
+        with tempfile.TemporaryDirectory() as name:
+            home = Path(name)
+            binary = home.parent / "assessment-tests-protected-employer-discovery"
+            def prove(answers, requested=selector):
+                with patch.object(driver, "employer_visit", side_effect=answers) as visit:
+                    driver.prove_protected_unit(home, binary, requested)
+                return visit.call_args_list
+
+            calls = prove([listing, passed])
+            self.assertEqual([call.args[0] for call in calls], [
+                [str(binary), "--list", "--exact", selector],
+                [str(binary), selector, "--exact", "--test-threads=1"],
+            ])
+            for call in calls:
+                self.assertEqual(call.args[1].parent, home)
+                self.assertFalse(call.args[1].exists())
+                self.assertEqual(call.args[2]["HOME"], str(home))
+                self.assertEqual(call.args[3], 120)
+            for wrong in ("", selector.split("::")[-1], CASES[driver.CAMPAIGN_CASES[0]]):
+                with self.assertRaises(CheckFailed):
+                    prove([], wrong)
+            for bad in (listing.replace(selector, expected[1]), listing + listing, "", selector + ": benchmark"):
+                with self.assertRaises(CheckFailed):
+                    prove([bad])
+            for bad in (passed.replace(selector, expected[1]), passed.replace("... ok", "... ignored"),
+                        passed.replace("1 passed", "0 passed"), passed.replace("0 ignored", "1 ignored"),
+                        passed.replace("running 1 test", "running 2 tests"), passed * 2, "",
+                        passed + CHECKS[driver.CAMPAIGN_CASES[0]]):
+                with self.assertRaises(CheckFailed):
+                    prove([listing, bad])
+            with self.assertRaises(driver.UnretiredVisit):
+                prove([listing, driver.UnretiredVisit()])
+            with self.assertRaises(subprocess.TimeoutExpired):
+                prove([listing, subprocess.TimeoutExpired("private", 120)])
+            self.assertEqual(list(home.iterdir()), [])
+            with patch.object(driver, "prove_protected_unit", side_effect=CheckFailed), \
+                    patch.object(driver, "prove_case") as enrolled, patch("builtins.print"):
+                with self.assertRaises(CheckFailed):
+                    driver.prove_opening_cases(home, binary)
+                enrolled.assert_not_called()
 
     def test_application_check_observes_each_isolated_owner_and_all_four_processes(self):
         owner = "applicant_enrollment_review::owner::consent::tests::settlement::personal_reports::"
