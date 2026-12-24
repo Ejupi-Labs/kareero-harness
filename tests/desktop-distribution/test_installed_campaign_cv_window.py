@@ -1478,7 +1478,8 @@ class OriginalDraftArrival(unittest.TestCase):
 
     def activate(self, fixture, stage='review'):
         start = fixture.activation.name
-        with patch.object(cv, 'native_arrival_api', return_value=fixture.api), +                patch.object(cv, 'belongs', side_effect=lambda pid, owner: owner == 42 and pid in (42, 84)):
+        with (patch.object(cv, 'native_arrival_api', return_value=fixture.api),
+              patch.object(cv, 'belongs', side_effect=lambda pid, owner: owner == 42 and pid in (42, 84))):
             return fixture.journey.activate(start, retain=False, verified=True, arrival=stage)
 
     def test_immediate_review_and_deferred_saved_section_each_require_one_return(self):
@@ -1537,7 +1538,9 @@ class OriginalDraftArrival(unittest.TestCase):
 
                 fixture.journey.key.side_effect = key
                 tick = [0]
-                with patch.object(cv.time, 'monotonic', side_effect=lambda: tick[0]), +                        patch.object(cv.time, 'sleep', side_effect=lambda amount: tick.__setitem__(0, tick[0] + amount)), +                        self.assertRaisesRegex(cv.WindowFailure, f'^campaign-draft-original-review-arrival-{detail}$'):
+                with (patch.object(cv.time, 'monotonic', side_effect=lambda: tick[0]),
+                      patch.object(cv.time, 'sleep', side_effect=lambda amount: tick.__setitem__(0, tick[0] + amount)),
+                      self.assertRaisesRegex(cv.WindowFailure, f'^campaign-draft-original-review-arrival-{detail}$')):
                     self.activate(fixture)
                 fixture.journey.key.assert_called_once_with('Return')
                 self.assertGreater(fixture.listener.deregister.call_count, 0)
