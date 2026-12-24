@@ -1,5 +1,7 @@
 # Acceptance Matrix — Followed companies
 
+For the [first Follow and cold return](contracts/follow-the-first-company-from-a-saved-goal.md) retain separate evidence on the original release, after the registry extension, after pair creation and after the first actual cold read. A placeholder unavailable screen, a seeded test database or a simulated review alone cannot satisfy the ordinary Follow journey.
+
 Use the [fixture and sequence](quickstart.md). Independent evidence binds to the exact approved code candidate, package and exercised platform. A renderer simulation can support behavior review. Native proof and the ordinary installed outcome have separate evidence.
 
 | Case | Contract exercised | Required observation and negative effect | Evidence surface |

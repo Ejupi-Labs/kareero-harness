@@ -1,5 +1,7 @@
 # Verification Guide — Followed companies
 
+Run the [first Follow and cold return](contracts/follow-the-first-company-from-a-saved-goal.md) on a previously confirmed original enrollment, then a newly confirmed applicant. In both runs first record a personal application and a writing preference. After Follow, restart without transport and verify all three records against the same original goal and account. Use only controlled fixtures for the official lookup.
+
 ## Synthetic fixture
 
 Use a disposable ordinary app workspace. Give the one synthetic applicant two saved goals, **Rail systems** and **Service operations**. Prepare a separate foreign applicant workspace with similarly labeled goals and no access to the first workspace's company records. This is a separate-workspace refusal control. Multi-applicant enrollment and switching are assessed under [the dependency](https://github.com/Ejupi-Labs/kareero-harness/issues/59).

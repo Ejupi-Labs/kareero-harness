@@ -1,5 +1,7 @@
 # Implementation Plan — Follow a company before it has an open vacancy
 
+Integrate the reviewed existing-only reader with the active personal report and writing owners before the [first Follow and cold return](contracts/follow-the-first-company-from-a-saved-goal.md). Preserve the enrollment prefix and original receipts through the exact additive registry variant. Source retrieval is independently testable with controlled pages. No user-visible positive store outcome precedes the complete native write and fresh verification.
+
 **Branch** `approved-followed-companies` · **Date** 2026-12-12 · **Spec** [Feature specification](spec.md)
 
 ## Summary

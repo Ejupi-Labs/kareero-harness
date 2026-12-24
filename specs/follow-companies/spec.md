@@ -1,5 +1,7 @@
 # Feature Specification — Follow a company before it has an open vacancy
 
+The [first Follow and cold return](contracts/follow-the-first-company-from-a-saved-goal.md) connects the original Direct entry, applicant ownership, official review, saved reason and passive reopening for both earlier and newly confirmed Linux applicants.
+
 **Feature branch** `approved-followed-companies` · **Created** 2026-12-12 · **Status** Approved
 
 A person can keep track of a promising employer for a specific job-search goal before a suitable vacancy exists. They can come back to the exact company, remember their reason and see what the company published about unsolicited applications. [Feature issue](https://github.com/Ejupi-Labs/kareero-harness/issues/66)

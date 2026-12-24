@@ -49,6 +49,8 @@ Each task names the implemented or verified behavior. The exact written package 
 
 ## Dependencies and execution order
 
+Use the [first Follow and cold return](contracts/follow-the-first-company-from-a-saved-goal.md) for the current applicant integration. Keep the existing Direct reader, the first-use writer, and the official-source connector separately testable. Integrate their exact native results before exposing Follow or a positive empty state. Recheck earlier personal writing, applications and return to the same saved goal after migration.
+
 T001 precedes native work. T002 precedes T003A and any feature access. T003A precedes the independent approval and work on T003B. T003B and T004 precede T005; T005 precedes T006. T007 depends on the native foundation and exact Follow write. T008 depends on T006 and T007. T009 extends the reviewed source and readback boundaries. T010 depends on T008 and T009. T011 follows the complete source and renderer integration, and T012 follows the controlled verification and package preparation. The first ordinary Linux qualification requires independently settled first-applicant and goal proof. Existing v2 and new first bindings use the same independently approved lifecycle migration, and lack of feature metadata never authorizes fresh storage. Multi-applicant enrollment requires [the separate dependency](https://github.com/Ejupi-Labs/kareero-harness/issues/59).
 
 ## Implementation strategy
