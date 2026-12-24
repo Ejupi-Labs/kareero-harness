@@ -179,6 +179,46 @@ fn attributes_the_channel_to_the_company_section_instead_of_a_namesake_or_neighb
 }
 
 #[test]
+fn attributes_the_rail_company_link_in_the_adjacent_instruction_sentence() {
+    const RAIL_PAGE: &str = "https://alder-rail.example/careers";
+    let organization = json!({
+        "@context":"https://schema.org", "@type":"Organization",
+        "name":"Alder Works", "url":RAIL_PAGE, "identifier":"alder-rail",
+        "department":{"@type":"Organization","name":"Rail Systems"}
+    });
+    let checked = checked_url(RAIL_PAGE).unwrap();
+    let heading = "<h1>Alder Works</h1><h2>Rail Systems</h2>";
+    let input = html(
+        &organization,
+        heading,
+        "<p>We welcome unsolicited rail applications. Follow the directions at the <a href='/unsolicited-applications'>Rail Applications page</a>.</p>",
+    );
+    let found = parse_page(input.as_bytes(), RAIL_PAGE, &checked, 1).unwrap();
+    let channel = found.channel.unwrap();
+    assert_eq!(
+        channel.destination,
+        "https://alder-rail.example/unsolicited-applications"
+    );
+    assert_eq!(channel.scope, "Rail Systems");
+    assert_eq!(
+        channel.excerpt,
+        "We welcome unsolicited rail applications. Follow the directions at the Rail Applications page."
+    );
+
+    let split = html(
+        &organization,
+        heading,
+        "<p>We welcome unsolicited rail applications.</p><p>For general enquiries, contact <a href='mailto:hello@alder-rail.example'>hello@alder-rail.example</a>.</p>",
+    );
+    assert!(
+        parse_page(split.as_bytes(), RAIL_PAGE, &checked, 1)
+            .unwrap()
+            .channel
+            .is_none()
+    );
+}
+
+#[test]
 fn retains_the_exact_affirmative_unsolicited_passage_and_destination() {
     for (markup, destination, scope, excerpt) in [
         (
