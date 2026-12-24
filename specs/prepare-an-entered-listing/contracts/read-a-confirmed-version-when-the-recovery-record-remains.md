@@ -1,0 +1,14 @@
+# Read a confirmed version when the recovery record remains
+
+This refines [recover an entered job's original document save](recover-document-save.md#after-an-interruption). In either entry point an applicant must be able to read a confirmed CV and letter and deliberately export that exact pair when clearing only the matching recovery record fails. A local cleanup error cannot decide whether a native save succeeded.
+
+## When a save is confirmed
+
+- Keep the existing native validation for Save, explicit Check, retry and a committed result returned by Close. A live manual visit must match the goal, entered listing, operation, digest and saved response, with the original pending operation still owned. An application, a title, an address or a version number alone never identifies the operation.
+- Clear only the same matching record. When clearing succeeds, preserve the normal saved view. On failure, read again. If the identical valid record is still present, show the version, original CV and letter and exact export action. Explain the confirmed save, the cleanup problem and how to check again. Keep the warning visible through export success and failure. The person can go back or use **Check this save**. No second save, revision, review for sending, Agent handoff or Close is available here.
+- A new Check must use the exact pending operation and cannot create a version. Require a matching confirmed result before clearing that same record and returning to normal. If the operation is now absent, mismatched or uncertain after prior confirmation, do not claim the earlier confirmation was undone. Withhold retry and closure. Allow another passive check or return. A later fresh view starts through ordinary recovery. Keep existing guards against stale views, newer input and delayed focus.
+- If the record is missing, has changed, is invalid or cannot be read, withhold this extra route. Keep the existing unresolved result and offer a deliberate reread and return. Never replace or clear an intervening operation. Never export automatically. A visible confirmed copy cannot authorize another effect on a different operation. Keep the existing Browser and provider paths unchanged.
+
+## Acceptance
+
+Test the mounted Direct and Agent entry points. Simulate removal throwing and removal leaving the original record in place after an exact native Save and after a cold Check. Include a committed Close winner, later successful cleanup, changed, lost or unreadable records, late replies after navigation, contradictory or failed Check after confirmation, and a failed export. Verify keyboard return and the retained announcement. Assert the exact operation exported only on request, no document data in the recovery slot, no second save, no write on Check beyond matching local cleanup, no new review and no external effect. Preserve the regular route with an existing fact, the first-fact return, Browser attachments and saved-search export checks.
