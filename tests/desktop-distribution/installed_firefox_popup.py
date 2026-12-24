@@ -1515,8 +1515,9 @@ def extension_menu_title(chrome, tree, root, viewport, pid, reason):
 class NativeMenuAssembly:
     """Retain the one new branch and each observed witness while it assembles."""
 
-    def __init__(self, toolbar_tree):
+    def __init__(self, toolbar_tree, toolbar):
         self.toolbar_tree = toolbar_tree
+        self.toolbar = native_identity(toolbar)[1:], toolbar["role"], toolbar["name"], toolbar["rect"]
         self.branch = None
         self.nodes = ()
         self.words = {}
@@ -1526,8 +1527,16 @@ class NativeMenuAssembly:
 
     def observe(self, tree, chrome, pid, reason):
         topology_reason = reason("traversal-changed")
+        identity, role, name, bounds = self.toolbar
+        toolbar = next((row for row in chrome if native_identity(row)[1:] == identity), None)
+        # Native pointer activation may change focus and hover presentation.
+        # The click still belongs to the same visible, operable toolbar button.
+        require(toolbar is not None and (toolbar["role"], toolbar["name"], toolbar["rect"]) == (role, name, bounds)
+                and VISIBLE | ENABLED <= toolbar["states"], reason("reacquired"))
         if tree == self.toolbar_tree:
             require(self.branch is None, topology_reason)
+            require(not any(primary_extension_action(row) and VISIBLE <= row["states"] for row in chrome),
+                    reason("choice"))
             return None
         old = {identity: visible for _, identity, visible in self.toolbar_tree.nodes}
         if self.branch is None:
@@ -1541,7 +1550,8 @@ class NativeMenuAssembly:
             require(len(paths) == 1 and same_transition(self.toolbar_tree, tree, {self.branch}), topology_reason)
             branch_path = paths[0]
         root = next((row for row in chrome if row["path"] == branch_path), None)
-        require(root is not None and self.branch[1] == pid, reason("owner"))
+        require(root is not None and all(identity[1] == pid for path, identity, _ in tree.nodes
+                                         if branch_path[:len(path)] == path), reason("owner"))
         paths = {path: identity for path, identity, _ in tree.nodes}
         nodes = tuple((identity, paths[path[:-1]], visible) for path, identity, visible in tree.nodes
                       if path[:len(branch_path)] == branch_path)
@@ -1619,6 +1629,7 @@ def retained_menu_choice(chrome, tree, menu, viewport, pid, reason, *, returning
 
 def menu_controls_departed(tree, menu):
     controls = {proof[0][1:] for proof in (*menu.title, menu.action)}
+    controls.update(proof[0][1:] for _, proof in menu.status if isinstance(proof, tuple))
     return not any(visible and identity[:2] in controls for _, identity, visible in tree.nodes)
 
 
@@ -2276,7 +2287,7 @@ class FirefoxSession:
             # No input has been issued. Observe the reappearance in the grant loop.
             return False
         toolbar_action, toolbar_tree, notice = target
-        assembly = NativeMenuAssembly(toolbar_tree)
+        assembly = NativeMenuAssembly(toolbar_tree, toolbar_action)
         self.preopen_focus(return_menu_reason("context"))
         require(time.monotonic() < permission_deadline, PERMISSION_POPUP_ABSENT)
         self.click(toolbar_action, "firefox-toolbar")
@@ -2522,7 +2533,7 @@ class FirefoxSession:
         self.preopen_toolbar_clicked = True
         self.click(target, "firefox-toolbar")
         deadline = time.monotonic() + 15
-        assembly = NativeMenuAssembly(toolbar_tree)
+        assembly = NativeMenuAssembly(toolbar_tree, target)
 
         def reason(detail):
             return preopen_reason("menu", detail)
