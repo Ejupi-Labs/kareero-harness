@@ -1,0 +1,9 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "campaign-word-copy-linux",
+  "description": "Save and check exact saved Campaign Word copies through the main window's native folder chooser.",
+  "local": true,
+  "windows": ["main"],
+  "platforms": ["linux"],
+  "permissions": ["allow-campaign-word-copy"]
+}
