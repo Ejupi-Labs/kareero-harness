@@ -5582,6 +5582,7 @@ class FirefoxPopupControls(unittest.TestCase):
         session.close_generation = Mock()
         session.key = Mock()
         session.close_panel = Mock(return_value=None)
+        session.close_grace = Mock(return_value=None)
         session.require_retired = Mock()
         rows, frame, _, _ = self.quit_rows()
         session.closing_surface = Mock(return_value=(rows, frame, self.quit_tree(rows, frame)))
@@ -5602,6 +5603,37 @@ class FirefoxPopupControls(unittest.TestCase):
                 with self.failure("firefox-close-browser"):
                     session.close()
                 session.key.assert_called_once()
+
+    def test_close_process_grace_precedes_any_post_request_accessibility(self):
+        for exits in (True, False):
+            with self.subTest(exits=exits):
+                session = self.closing_session()
+                session.close_grace = types.MethodType(firefox.FirefoxSession.close_grace, session)
+                calls = Mock()
+                calls.attach_mock(session.key, "key")
+                calls.attach_mock(session.closing_surface, "surface")
+                calls.attach_mock(session.process.wait, "wait")
+                if not exits:
+                    session.process.wait.side_effect = [firefox.subprocess.TimeoutExpired("Firefox", 2), 0]
+                with patch.object(firefox.time, "monotonic", return_value=100):
+                    session.close()
+                self.assertEqual(calls.mock_calls[:3], [
+                    call.surface(), call.key("ctrl+q", "firefox-close-input"), call.wait(timeout=2)])
+                if exits:
+                    self.assertEqual(len(calls.mock_calls), 3)
+                else:
+                    self.assertEqual(calls.mock_calls[3:], [
+                        call.surface(after_request=True, allow_unselected=True),
+                        call.surface(after_request=True), call.key("Return", "firefox-close-input"),
+                        call.wait(timeout=20)])
+                session.require_retired.assert_called_once_with()
+
+    def test_close_process_grace_never_extends_the_exit_deadline(self):
+        session = self.closing_session()
+        session.close_grace = types.MethodType(firefox.FirefoxSession.close_grace, session)
+        with patch.object(firefox.time, "monotonic", return_value=119):
+            self.assertEqual(session.close_grace(120), 0)
+        session.process.wait.assert_called_once_with(timeout=1)
 
     def test_close_only_answers_one_stable_prompt_after_the_panel_is_gone(self):
         for nested in (False, True):
@@ -5666,6 +5698,114 @@ class FirefoxPopupControls(unittest.TestCase):
         session.preopen_tree = firefox.native_menu_tree(original, context, PID, "test-setup")
         return session, rows_at
 
+    def without_selected_fixture(self, rows, *, remove=False):
+        _, frame, tab = rows
+        tab["states"].remove("SELECTED")
+        if remove:
+            root, _, hidden = frame["native_tree"]
+            frame["native_tree"] = (root, (tab["path"], *hidden[1:]))
+            rows.remove(tab)
+        return rows
+
+    def test_close_never_requests_exit_without_a_selected_fixture(self):
+        session, rows_at = self.closing_actor()
+        session.snapshot = Mock(return_value=self.without_selected_fixture(rows_at(0)))
+        with self.failure("firefox-close-before-tab-selection"):
+            session.close()
+        session.key.assert_not_called()
+        session.process.wait.assert_not_called()
+
+    def test_close_waits_after_unambiguous_loss_without_another_query_or_key(self):
+        for remove in (False, True):
+            for outcome, reason in ((0, None), (1, "firefox-close-exit"),
+                                    (firefox.subprocess.TimeoutExpired("Firefox", 20),
+                                     "firefox-close-after-tab-selection"),
+                                    (0, "firefox-retirement")):
+                with self.subTest(remove=remove, reason=reason):
+                    session, rows_at = self.closing_actor()
+                    lost = self.without_selected_fixture(rows_at(0), remove=remove)
+                    session.snapshot = Mock(side_effect=[rows_at(0), lost])
+                    session.process.wait.side_effect = [outcome]
+                    if reason == "firefox-retirement":
+                        session.require_retired.side_effect = CheckFailure(reason)
+                    if reason is None:
+                        session.close()
+                    else:
+                        with self.failure(reason):
+                            session.close()
+                    self.assertEqual(session.snapshot.call_count, 2)
+                    session.key.assert_called_once_with("ctrl+q", "firefox-close-input")
+                    session.process.wait.assert_called_once()
+                    self.assertEqual("firefox-closed" in session.observations, reason is None)
+
+    def test_close_lost_selection_never_accepts_replacement_or_other_native_input(self):
+        for change, reason in (("substitute", "tab-inventory"), ("extra-hidden", "tab-inventory"),
+                               ("other-selected", "tab-selection"), ("hidden-selected", "tab-selection"),
+                               ("hidden-original", "tab-selection"), ("title", "tab-selection"),
+                               ("dialog", "question"), ("pending", "question")):
+            with self.subTest(change=change):
+                session, rows_at = self.closing_actor()
+                rows = self.without_selected_fixture(rows_at(0))
+                _, frame, tab = rows
+                root, original, hidden = frame["native_tree"]
+                parents = tab["ancestors"]
+                if change == "substitute":
+                    frame["native_tree"] = (root, original, (hidden[0], "/replacement", *hidden[2:]))
+                elif change == "extra-hidden":
+                    frame["native_tree"] += (((0, 0, 2), "/extra", PID, "page tab", False),)
+                elif change in ("other-selected", "hidden-selected"):
+                    visible = change == "other-selected"
+                    other = dict(row("Another tab", "page tab", ancestors=parents, visible=visible),
+                                 path=hidden[0], native_path=hidden[1], owner=PID)
+                    other["states"].add("SELECTED")
+                    rows.append(other)
+                    frame["native_tree"] = (root, original, (*hidden[:-1], visible))
+                elif change == "title":
+                    tab["name"] += " replaced"
+                elif change == "hidden-original":
+                    tab["states"].difference_update({"VISIBLE", "SHOWING"})
+                    frame["native_tree"] = (root, (*original[:-1], False), hidden)
+                elif change == "dialog":
+                    frame["native_tree"] += (((0, 0, 2), "/new-dialog", PID, "dialog", False),)
+                else:
+                    pending = dict(row("", "notification", ancestors=parents),
+                                   path=(0, 0, 2), native_path="/pending", owner=PID)
+                    pending["permission_marks"] = frozenset({"notification"})
+                    rows.append(pending)
+                    frame["native_tree"] += ((pending["path"], "/pending", PID, "notification", True),)
+                session.snapshot = Mock(side_effect=[rows_at(0), rows])
+                prefix = "firefox-close-" if reason == "question" else "firefox-close-after-"
+                with self.failure(prefix + reason):
+                    session.close()
+                session.key.assert_called_once_with("ctrl+q", "firefox-close-input")
+                session.process.wait.assert_not_called()
+
+    def test_close_focused_question_requires_the_original_selection_on_both_reads(self):
+        for at_first_read in (False, True):
+            with self.subTest(at_first_read=at_first_read):
+                session, rows_at = self.closing_actor()
+                rows, question_frame, _, _ = self.quit_rows()
+                prompt = rows[2:]
+                for item in prompt:
+                    item["path"] = (*item["path"][:2], 2, *item["path"][3:])
+                prompt_nodes = self.quit_tree(rows, question_frame).nodes[1:]
+
+                def question(selected):
+                    rows = rows_at(0)
+                    if not selected:
+                        self.without_selected_fixture(rows)
+                    rows[1]["native_tree"] += tuple((path, *identity, visible)
+                                                     for path, identity, visible in prompt_nodes)
+                    return rows + prompt
+
+                samples = [question(False)] if at_first_read else [question(True), question(False)]
+                session.snapshot = Mock(side_effect=[rows_at(0), *samples])
+                with self.failure("firefox-close-after-tab-selection"):
+                    session.close()
+                self.assertEqual(session.snapshot.call_count, 1 + len(samples))
+                session.key.assert_called_once_with("ctrl+q", "firefox-close-input")
+                session.process.wait.assert_not_called()
+
     def test_close_accepts_rebased_desktop_indices_for_the_original_native_actor(self):
         session, rows_at = self.closing_actor()
         session.snapshot = Mock(return_value=rows_at(0))
@@ -5692,7 +5832,7 @@ class FirefoxPopupControls(unittest.TestCase):
                     elif change == "tab-inventory":
                         frame["native_tree"] += (((0, 0, 2), "/extra-tab", PID, "page tab", False),)
                     else:
-                        tab["states"].remove("SELECTED")
+                        tab["name"] += " replacement"
                     session.snapshot = Mock(side_effect=[rows_at(0), rows] if after_request else [rows])
                     with self.failure(f"firefox-close-{phase}-{change}"):
                         session.close()
@@ -5725,6 +5865,17 @@ class FirefoxPopupControls(unittest.TestCase):
         with self.failure("firefox-close-before-window-focus"):
             session.close()
         session.key.assert_not_called()
+
+    def test_close_never_converts_observed_foreground_loss_into_a_clean_quit(self):
+        session, rows_at = self.closing_actor()
+        session.snapshot = Mock(return_value=rows_at(0))
+        foreground = session.x_focus.return_value
+        session.x_focus.side_effect = [foreground, foreground, (foreground[0], 0)]
+        session.process.poll.side_effect = [None, 0]
+        with self.failure("firefox-close-after-window-focus"):
+            session.close()
+        session.key.assert_called_once_with("ctrl+q", "firefox-close-input")
+        session.process.wait.assert_not_called()
 
     def test_incomplete_close_acquisition_only_waits_after_the_request(self):
         for after_request in (False, True):
