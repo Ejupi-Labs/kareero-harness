@@ -194,6 +194,11 @@ struct Account {
 
 impl Account {
     fn open(role: &str) -> Self {
+        Self::require_role(role);
+        Self::open_registered()
+    }
+
+    fn require_role(role: &str) {
         let short_module = MODULE.split_once("::").expect("fixture module path").1;
         let selector = format!("{short_module}::{role}");
         let args: Vec<_> = std::env::args_os().skip(1).collect();
@@ -201,6 +206,9 @@ impl Account {
             exact_role(args.iter().map(|value| value.as_os_str()), &selector),
             "exact installed actor invocation required"
         );
+    }
+
+    fn open_registered() -> Self {
         let uid = unsafe { libc::geteuid() };
         let gid = unsafe { libc::getegid() };
         assert!(uid != 0 && uid == unsafe { libc::getuid() } && gid == unsafe { libc::getgid() });
@@ -686,16 +694,24 @@ fn count(path: &Path, statement: &str) -> u32 {
     db.query_row(statement, [], |row| row.get(0)).unwrap()
 }
 
+fn preparation_observed(stage: &str) {
+    println!("KAREERO_COMPANY_PREPARATION {stage}");
+}
+
 #[test]
 #[ignore = "requires the closed, registered installed company-draft account"]
 fn seed_installed_open_application_companies() {
-    let account = Account::open(SEED);
+    Account::require_role(SEED);
     assert!(
         io::stdin().read(&mut [0]).unwrap() == 0,
         "seed accepts no input"
     );
+    preparation_observed("invocation");
+    let account = Account::open_registered();
+    preparation_observed("account");
     let enrolled = account.receipts();
     let stores = Stores::open(&account);
+    preparation_observed("owner");
     let before = GoalStore::new(&account.profile)
         .list_saved_goals(None)
         .unwrap();
@@ -730,8 +746,10 @@ fn seed_installed_open_application_companies() {
             .join("employer-exclusions.requests")
             .exists()
     );
+    preparation_observed("unused");
 
     let goal = goal(&account.profile);
+    preparation_observed("goal");
     let proof = PROOF.replace(r#""qualifier":null"#, r#""qualifier":"/works"#);
     let mut first = input(&stores.frame, goal);
     first.observation.source_proof = proof.clone();
@@ -742,23 +760,29 @@ fn seed_installed_open_application_companies() {
     peer.observation.final_url = PEER_PAGE.into();
     peer.observation.source_body_digest = [73; 32];
     peer.observation.channel = None;
-    let follows = [first, peer].map(|input| {
-        submit_follow(&account.config, &account.profile, &input.freeze().unwrap())
-            .expect("save the real scoped Follow in the original shelf")
+    let follows = [(first, "original-follow"), (peer, "peer-follow")].map(|(input, stage)| {
+        let saved = submit_follow(&account.config, &account.profile, &input.freeze().unwrap())
+            .expect("save the real scoped Follow in the original shelf");
+        assert!(saved.outcome == FollowOutcome::Saved);
+        preparation_observed(stage);
+        saved
     });
     let library = DocumentStore::new(&account.profile);
     let documents = PDFS.map(|bytes| imported_cv(&library, bytes));
+    preparation_observed("documents");
     let shelf = stores.shelf(&account);
     let fixed = inventory(&account, &stores);
     verify_documents(&account, &documents);
     let issuer = FirstApplicantAuthority::new(account.config.clone());
     let visible = Entries::read_installed_company_drafts(&account.profile, &issuer, goal, follows);
     assert_companies(&visible);
+    preparation_observed("originals");
     assert!(
         visible
             .iter()
             .all(|row| row["note"].is_null() && row["drafts"] == json!([]))
     );
+    preparation_observed("empty-histories");
     assert!(inventory(&account, &stores) == fixed && enrolled == account.receipts());
     account.closed();
     let evidence = Evidence {
@@ -770,6 +794,7 @@ fn seed_installed_open_application_companies() {
     };
     let encoded = serde_json::to_string(&evidence).unwrap();
     assert!(decode(encoded.as_bytes()).is_some());
+    preparation_observed("handoff");
     println!("KAREERO_COMPANY_FIXTURE {encoded}");
 }
 

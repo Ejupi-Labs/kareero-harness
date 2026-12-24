@@ -20,10 +20,18 @@ SEED = "seed_installed_open_application_companies"
 READ = "verify_installed_open_application_drafts"
 PREFIX = "KAREERO_COMPANY_FIXTURE "
 CONFIRMED = "KAREERO_COMPANY_DRAFTS_CONFIRMED"
+PREPARATION = "KAREERO_COMPANY_PREPARATION "
+SEED_STAGES = (
+    "invocation", "account", "owner", "unused", "goal", "original-follow", "peer-follow",
+    "documents", "originals", "empty-histories", "handoff",
+)
+SEED_GRAMMAR = "fixture-seed-result"
+SEED_EXIT = "fixture-seed-exit"
 CV_DIGESTS = tuple(sha(b"%PDF-1.7\nSynthetic CV for " + purpose + b"\n%%EOF\n")
                    for purpose in (b"shipment tracking", b"warehouse coordination"))
 ACTOR_REASONS = {"fixture-identity", "fixture-seed", "fixture-input", "fixture-verify",
-                 "fixture-timeout", "originals-changed"}
+                 "fixture-timeout", "originals-changed", SEED_GRAMMAR, SEED_EXIT,
+                 *("fixture-seed-" + stage for stage in (*SEED_STAGES, "test"))}
 
 
 def handoff(raw, owner):
@@ -54,23 +62,58 @@ def handoff(raw, owner):
         raise CheckFailure("fixture-input") from None
 
 
-def result(raw, role):
-    """Require one exact successful libtest role. Never print diagnostic output."""
-    reason = "fixture-seed" if role == SEED else "fixture-verify"
-    require(role in (SEED, READ) and 0 < len(raw) <= 32768, reason)
+def seed_result(raw, returncode):
+    """Report only a known preparation boundary from the exact selected role."""
+    require(0 < len(raw) <= 32768, SEED_GRAMMAR)
+    try:
+        transcript = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise CheckFailure(SEED_GRAMMAR) from None
+    selector = re.escape(MODULE + SEED)
+    for passed, status, section, counts in (
+        (True, "ok", "successes", "1 passed; 0 failed"),
+        (False, "FAILED", "failures", "0 passed; 1 failed"),
+    ):
+        report = re.fullmatch(
+            rf"\n*running 1 test\ntest {selector} \.\.\. {status}\n+{section}:\n+"
+            rf"---- {selector} stdout ----\n(?P<body>[\s\S]*?)\n+{section}:\n    {selector}\n+"
+            rf"test result: {status}\. {counts}; 0 ignored; 0 measured; "
+            r"[0-9]+ filtered out; finished in [0-9]+\.[0-9]+s\n*",
+            transcript,
+        )
+        if report:
+            break
+    require(report is not None, SEED_GRAMMAR)
+    lines = report["body"].split("\n")
+    expected = [PREPARATION + stage for stage in SEED_STAGES]
+    if passed:
+        require(lines[:-1] == expected and lines[-1].startswith(PREFIX), SEED_GRAMMAR)
+        require(returncode == 0, SEED_EXIT)
+        return lines[-1][len(PREFIX):].encode()
+
+    markers = [line for line in lines if "KAREERO_" in line]
+    # The assertion diagnostic starts on a new paragraph after the observations.
+    require(markers == expected[:len(markers)] and lines[:len(markers) + 1] == [*markers, ""], SEED_GRAMMAR)
+    require(not any(line.startswith(("test ", "---- ")) or line in
+                    ("running 1 test", "failures:", "successes:") for line in lines), SEED_GRAMMAR)
+    require(returncode != 0, SEED_EXIT)
+    next_stage = (*SEED_STAGES, "test")[len(markers)]
+    raise CheckFailure("fixture-seed-" + next_stage)
+
+
+def result(raw, role, returncode=0):
+    """Keep the original complete cold verifier separate from preparation."""
+    if role == SEED:
+        return seed_result(raw, returncode)
+    reason = "fixture-verify"
+    require(role == READ and returncode == 0 and 0 < len(raw) <= 32768, reason)
     lines = raw.decode("utf-8", errors="replace").splitlines()
     tests = [line for line in lines if line.startswith("test ")]
     require(len(tests) == 2 and tests[0] == f"test {MODULE}{role} ... ok"
             and re.fullmatch(r"test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; "
                              r"[0-9]+ filtered out; finished in [0-9]+\.[0-9]+s", tests[1])
             and lines.count("running 1 test") == 1, reason)
-    markers = [line for line in lines if line.startswith("KAREERO_")]
-    require(len(markers) == 1, reason)
-    if role == READ:
-        require(markers[0] == CONFIRMED, reason)
-        return None
-    require(markers[0].startswith(PREFIX), reason)
-    return markers[0][len(PREFIX):].encode()
+    require([line for line in lines if line.startswith("KAREERO_")] == [CONFIRMED], reason)
 
 
 def actor(home, pins, role, original=b""):
@@ -93,11 +136,15 @@ def actor(home, pins, role, original=b""):
                     "XDG_RUNTIME_DIR", "PATH", "LANG")}
     try:
         with tempfile.TemporaryFile() as output:
-            completed = subprocess.run(command, input=original, cwd=home, env=environment,
-                                       stdout=output, stderr=subprocess.DEVNULL, timeout=180, check=False)
-            require(completed.returncode == 0, "fixture-seed" if role == SEED else "fixture-verify")
+            try:
+                completed = subprocess.run(command, input=original, cwd=home, env=environment,
+                                           stdout=output, stderr=subprocess.DEVNULL, timeout=180, check=False)
+            except OSError:
+                if role == SEED:
+                    raise CheckFailure("fixture-seed-invocation") from None
+                raise
             output.seek(0)
-            return result(output.read(32769), role)
+            return result(output.read(32769), role, completed.returncode)
     except subprocess.TimeoutExpired:
         raise CheckFailure("fixture-timeout") from None
 
