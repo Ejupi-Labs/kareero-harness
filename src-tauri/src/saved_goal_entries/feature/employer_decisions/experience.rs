@@ -311,8 +311,26 @@ impl NoteVisit<'_> {
     }
 }
 
-/// Only the controlled integration host registers this private local path.
-#[cfg_attr(test, tauri::command)]
+/// Ordinary Direct can use only the verified company currently in view.
+/// No historical selector or mutation reaches an issuer through this command.
+#[tauri::command]
+pub(crate) fn visit_company_note<R: tauri::Runtime>(
+    window: WebviewWindow<R>,
+    state: State<'_, Arc<Entries>>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<Value, Unavailable> {
+    let caller = Caller::from_window(&window)?;
+    let action: NoteAction =
+        company_shelf::company_envelope(window.label(), request.body()).map_err(|_| Unavailable)?;
+    if action.location() != Location::Company {
+        return Err(Unavailable);
+    }
+    visit_note(window, state, caller, action)
+}
+
+/// Only the controlled integration host registers both company and history actions.
+#[cfg(test)]
+#[tauri::command]
 pub(crate) fn visit_private_experience<R: tauri::Runtime>(
     window: WebviewWindow<R>,
     state: State<'_, Arc<Entries>>,
@@ -321,6 +339,15 @@ pub(crate) fn visit_private_experience<R: tauri::Runtime>(
     let caller = Caller::from_window(&window)?;
     let action: NoteAction =
         company_shelf::company_envelope(window.label(), request.body()).map_err(|_| Unavailable)?;
+    visit_note(window, state, caller, action)
+}
+
+fn visit_note<R: tauri::Runtime>(
+    window: WebviewWindow<R>,
+    state: State<'_, Arc<Entries>>,
+    caller: Caller,
+    action: NoteAction,
+) -> Result<Value, Unavailable> {
     let review = match &action {
         NoteAction::OpenCompany { entry, evidence } => {
             Some(state.selected_employer(&window, *entry, *evidence)?)
