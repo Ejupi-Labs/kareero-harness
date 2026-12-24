@@ -164,7 +164,9 @@ class InstalledInboxReceiptTests(unittest.TestCase):
         at = passive.index('saved-search-word-pair-matched') + 1
         self.assertEqual(steps, (*passive[:at], 'reviewed-word-save-activated', 'reviewed-word-folder-confirmed',
                                  *passive[at:-1], 'reviewed-word-files-verified', 'scope-retired'))
-        self.assertEqual(failures - earlier_failures, {'reviewed-word-save', 'reviewed-word-folder'})
+        before_write = {'reviewed-word-origin', 'reviewed-word-digest-focus', 'reviewed-word-save-focus',
+                        'reviewed-word-window', 'reviewed-word-tab', 'reviewed-word-save'}
+        self.assertEqual(failures - earlier_failures, before_write | {'reviewed-word-folder'})
         viewport = {'width': 960, 'height': 700}
         route.update(outcome='PASS', reason='complete', observations=list(steps),
                      viewports=[viewport] * 4, recordsSha256='b' * 64)
@@ -178,7 +180,8 @@ class InstalledInboxReceiptTests(unittest.TestCase):
         for index in (at, at + 1, len(steps) - 2):
             for bad in (steps[:index] + steps[index+1:], steps[:index+1] + steps[index:]):
                 self.assertIsNone(check.checked_result({**route, 'observations': list(bad)}, self.pins, 0, **options))
-        for reason, offset in (('reviewed-word-save', at), ('reviewed-word-folder', at + 1)):
+        for reason in sorted(before_write | {'reviewed-word-folder'}):
+            offset = at + 1 if reason == 'reviewed-word-folder' else at
             for position in (offset - 1, offset, offset + 1):
                 stopped = {**route, 'reason': reason, 'observations': list(steps[:position]), 'outcome': 'FAIL'}
                 result = check.checked_result(stopped, self.pins, 0, **options)
