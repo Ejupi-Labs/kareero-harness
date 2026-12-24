@@ -427,8 +427,14 @@ def chooser_tree(pid, browser_caption, *, debugger=False):
     if debugger:
         require(len(browser_roots) == 1, PICKER_ROOTS)
     background = browser_roots[0] if browser_roots else None
-    for node, row in roots:
-        walk(node, row, row is background, False)
+    # Complete the separately owned browser branch before reading the transient.
+    for node, row in sorted(roots, key=lambda root: root[1] is not background):
+        try:
+            walk(node, row, row is background, False)
+        except PickerIncomplete as incomplete:
+            known = {item["path"] for item in records}
+            incomplete.rows = [*records, *(item for _, item in roots if item["path"] not in known)]
+            raise
     return records
 
 
@@ -3515,11 +3521,43 @@ class FirefoxSession:
             self.presentation_title = title
         return title
 
+    def partial_picker_conflicts(self, rows, identity):
+        if not rows:
+            return
+        if self.load_binding is not None:
+            apps = [row for row in rows if row["role"] == "application"]
+            if apps:
+                require(len(apps) == 1 and apps[0].get("registration") == self.load_binding[1][0]
+                        and apps[0].get("owner") == self.process.pid, PICKER_REGISTRY)
+        windows = sorted((row for row in rows if row["role"] in ("dialog", "file chooser")),
+                         key=lambda row: row["path"])
+        if identity is not None:
+            chain, title = identity[:2]
+            expected = {entry[1]: entry for entry in chain}
+            require(len(windows) <= len(chain), PICKER_SHAPE)
+            for row in windows:
+                require(row.get("native_path") in expected and row.get("owner") == self.process.pid
+                        and picker_chain(row, None)[0] == expected[row["native_path"]], PICKER_SHAPE)
+                caption = row.get("caption", row["name"])
+                if row["native_path"] == chain[0][1] and caption:
+                    require(caption == title if bound_identity(identity) else approved_caption(caption) == title,
+                            CAPTION_OUTER_CONFLICT)
+                elif caption in FILE_TITLES:
+                    require(caption == title, CAPTION_INNER)
+            branch = next((row for row in windows if row["native_path"] == chain[0][1]), None)
+            if branch:
+                require(not any(descends(row, branch) and (row["role"] == "document web"
+                            or row.get("owner") not in (None, self.process.pid)) for row in rows), PICKER_SHAPE)
+                focused = [row for row in rows if "FOCUSED" in row["states"]]
+                require(len(focused) <= 1 and all(descends(row, branch) or row is branch for row in focused),
+                        PICKER_FOCUS)
+        elif len(windows) > 1:
+            outer = windows[0]
+            require(len(windows) == 2 and picker_descendant(windows[1], outer), PICKER_SHAPE)
+
     def observe_picker(self, target, identity=None, until=None):
-        deadline = time.monotonic() + 15
-        if until is not None:
-            deadline = min(deadline, until)
-        while True:
+        deadline = time.monotonic() + 15 if until is None else until
+        while time.monotonic() < deadline:
             before = self.picker_owner(target)
             before_title = self.observe_presentation_title(before[1])
             viewport = self.window_viewport(target, PICKER_OWNER)
@@ -3528,10 +3566,10 @@ class FirefoxSession:
                 rows = firefox_tree(self.process.pid, chooser_only=True, browser_caption=before[2])
             except PickerIncomplete as incomplete:
                 failure = incomplete
-            finally:
-                after = self.picker_owner(target)
-                require(before[2] == after[2], PICKER_OWNER)
-                after_title = self.observe_presentation_title(after[1])
+                self.partial_picker_conflicts(getattr(incomplete, "rows", ()), identity)
+            after = self.picker_owner(target)
+            require(before[2] == after[2], PICKER_OWNER)
+            after_title = self.observe_presentation_title(after[1])
             if identity is not None:
                 require(all(not title or title == identity[1] for title in (before_title, after_title)), CAPTION_CHANGED)
             if failure is None:
@@ -3546,18 +3584,20 @@ class FirefoxSession:
                     require(not (bound_identity(picker_identity(chooser)) and self.first_active_untitled), CAPTION_MISSING)
                     if dialog_browser(chooser[0], chooser[3]):
                         require(before_title is not None and after_title is not None, CAPTION_MISSING)
+                require(time.monotonic() < deadline, PICKER_INCOMPLETE)
                 return chooser, viewport
             # No partial records can authorize an input. Reobserve under the
             # same transient ownership and keep any previously pinned shape.
             if time.monotonic() >= deadline:
                 raise failure
             time.sleep(0.12)
+        raise PickerIncomplete(PICKER_INCOMPLETE)
 
-    def wait_for_location(self, target, identity, expected=None, *, location_pin=None):
-        deadline = time.monotonic() + 15
+    def wait_for_location(self, target, identity, expected=None, *, location_pin=None, until=None):
+        deadline = time.monotonic() + 15 if until is None else until
         reason = PICKER_LOCATION if expected is None else PICKER_READBACK
         while time.monotonic() < deadline:
-            chooser, viewport = self.observe_picker(target, identity)
+            chooser, viewport = self.observe_picker(target, identity, until=deadline)
             location = picker_location(chooser, viewport)
             if location is not None and location_pin is not None:
                 require(location_identity(location) == location_pin, reason)
@@ -3569,7 +3609,7 @@ class FirefoxSession:
     def wait_for_dismissal(self, target, identity):
         deadline = time.monotonic() + 15
         main, xid = int(self.window, 16), int(target, 16)
-        absent = retired = False
+        absent = retired = incomplete_content = False
 
         def read(*argv, reason=PICKER_DISMISSAL):
             return self.dismissal_command(deadline, target, *argv, reason=reason)
@@ -3601,6 +3641,7 @@ class FirefoxSession:
                     captions = self.dismissal_picker_properties(target, candidate[4], identity, retired, read)
                     if (active, focused) == (xid, xid):
                         observed_picker = self.observe_dismissing_picker(target, identity, browser[4], captions, read)
+                        incomplete_content = not observed_picker
             except PickerWindowRetired:
                 retired = True
             except PickerReadFailed as failed:
@@ -3621,12 +3662,12 @@ class FirefoxSession:
                         return
                 # Zero and PointerRoot carry no keyboard ownership. Neither
                 # they nor lost AT-SPI content can stand in for retirement.
-                require((active not in (0, 1) and focused not in (0, 1) and observed_picker)
+                require((active not in (0, 1) and focused not in (0, 1))
                         or absent or retired, PICKER_DISMISSAL)
             if retired and not absent:
                 inventory()
             time.sleep(0.1)
-        raise CheckFailure(PICKER_DISMISSAL)
+        raise CheckFailure("firefox-file-picker-dismissal-incomplete" if incomplete_content else PICKER_DISMISSAL)
 
     def dismissal_command(self, deadline, target, *argv, reason=PICKER_DISMISSAL):
         remaining = deadline - time.monotonic()
@@ -3693,7 +3734,17 @@ class FirefoxSession:
 
     def observe_dismissing_picker(self, target, identity, browser_caption, captions, read):
         viewport = self.window_viewport(target, PICKER_DISMISSAL, read=read)
-        rows = firefox_tree(self.process.pid, chooser_only=True, browser_caption=browser_caption)
+        try:
+            rows = firefox_tree(self.process.pid, chooser_only=True, browser_caption=browser_caption)
+        except PickerIncomplete as incomplete:
+            rows = getattr(incomplete, "rows", ())
+            if incomplete.reason != PICKER_INCOMPLETE:
+                raise
+            if not rows:
+                raise CheckFailure("firefox-file-picker-dismissal-incomplete") from None
+            self.partial_picker_conflicts(rows, identity)
+            self.current_load_binding(rows, browser_caption)
+            return False
         self.current_load_binding(rows, browser_caption)
         if not any(row["role"] in ("dialog", "file chooser") for row in native(rows)):
             return False
@@ -3719,7 +3770,7 @@ class FirefoxSession:
             deadline = time.monotonic() + 15
             identity = None
             while time.monotonic() < deadline:
-                chooser, viewport = self.observe_picker(target, identity)
+                chooser, viewport = self.observe_picker(target, identity, until=deadline)
                 if chooser:
                     if identity is None:
                         identity = picker_identity(chooser)
@@ -3732,34 +3783,39 @@ class FirefoxSession:
                 raise CheckFailure(PICKER_FOCUS if identity is not None else PICKER_ACCESSIBLE)
             if bound_identity(identity):
                 bound_initial_focus(chooser, viewport)
+            require(time.monotonic() < deadline, PICKER_INCOMPLETE)
             stage = "location"
             input_command("xdotool", "key", "--clearmodifiers", "ctrl+l", reason=PICKER_LOCATION)
 
-            self.wait_for_location(target, identity)
-            chooser, viewport = self.observe_picker(target, identity)
+            deadline = time.monotonic() + 15
+            self.wait_for_location(target, identity, until=deadline)
+            chooser, viewport = self.observe_picker(target, identity, until=deadline)
             require_picker(chooser, identity)
             require(chooser[2] is not None, PICKER_FOCUS)
             location = picker_location(chooser, viewport)
             require(location is not None, PICKER_LOCATION)
             location_pin = location_identity(location) if bound_identity(identity) else None
             require(location_pin is None or location_pin[1], PICKER_LOCATION)
+            require(time.monotonic() < deadline, PICKER_INCOMPLETE)
             input_command("xdotool", "type", "--clearmodifiers", "--delay", "6", "--", str(self.xpi), reason=PICKER_LOCATION)
 
             stage = "readback"
-            if location_pin is not None:
-                self.wait_for_location(target, identity, str(self.xpi), location_pin=location_pin)
-            else:
-                self.wait_for_location(target, identity, str(self.xpi))
-            chooser, viewport = self.observe_picker(target, identity)
+            deadline = time.monotonic() + 15
+            self.wait_for_location(target, identity, str(self.xpi), location_pin=location_pin, until=deadline)
+            chooser, viewport = self.observe_picker(target, identity, until=deadline)
             require_picker(chooser, identity)
             require(chooser[2] is not None, PICKER_FOCUS)
             location = picker_location(chooser, viewport)
             require(location is not None and location.get("raw_text") == str(self.xpi)
                     and (location_pin is None or location_identity(location) == location_pin), PICKER_READBACK)
+            require(time.monotonic() < deadline, PICKER_INCOMPLETE)
             input_command("xdotool", "key", "--clearmodifiers", "Return", reason=PICKER_READBACK)
             stage = "dismissal"
             self.wait_for_dismissal(target, identity)
         except CheckFailure as failed:
+            if failed.reason == PICKER_INCOMPLETE:
+                phase = "opening" if stage in ("presentation", "dialog") else stage
+                raise CheckFailure("firefox-file-picker-" + phase + "-incomplete") from None
             if failed.reason == PICKER_OWNER:
                 raise CheckFailure("firefox-file-picker-" + stage + "-owner") from None
             raise

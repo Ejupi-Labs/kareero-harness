@@ -337,6 +337,10 @@ FIREFOX_CLOSE_ACTOR_REFUSALS = frozenset({
     *(f"firefox-close-{phase}-{detail}" for phase in ("before", "after") for detail in FIREFOX_CLOSE_ACTOR_DETAILS),
 })
 
+FIREFOX_PICKER_INCOMPLETE = frozenset(
+    f"firefox-file-picker-{phase}-incomplete" for phase in ("opening", "location", "readback", "dismissal")
+)
+
 FIREFOX_FAILURES = {
     *FIREFOX_PENDING_OFFER, *FIREFOX_PAIRED_OFFER_DISPUTES, *FIREFOX_PERMISSION_MENU_REFUSALS,
     *FIREFOX_PERMISSION_CHOICE_REFUSALS, FIREFOX_PERMISSION_CHOICE_TIMEOUT, *FIREFOX_PERMISSION_REQUEST_REFUSALS,
@@ -348,6 +352,7 @@ FIREFOX_FAILURES = {
     "firefox-file-picker-location-owner", "firefox-file-picker-readback-owner",
     "firefox-file-picker-dismissal-owner",
     "firefox-file-picker-accessible", "firefox-file-picker-shape", "firefox-file-picker-focus",
+    *FIREFOX_PICKER_INCOMPLETE,
     "firefox-file-picker-registry", "firefox-file-picker-roots", "firefox-file-picker-incomplete",
     "firefox-file-picker-caption",
     "firefox-file-picker-caption-x-property", "firefox-file-picker-caption-x-conflict",
@@ -728,6 +733,9 @@ def checked_result(data, pins, status, *, documents=False, attachments=False, fi
             return None
         if (isinstance(data['reason'], str) and data['reason'] in FIREFOX_RETURN_MENU
                 and (not steps or steps[-1] != 'firefox-native-grant-observed')):
+            return None
+        if (isinstance(data['reason'], str) and data['reason'] in FIREFOX_PICKER_INCOMPLETE
+                and steps[-1:] != ['firefox-opened']):
             return None
         if (isinstance(data['reason'], str) and data['reason'] in FIREFOX_FIXTURE_NATIVE
                 and (not steps or steps[-1] != 'firefox-paired-addon-loaded')):

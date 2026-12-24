@@ -60,6 +60,20 @@ class InstalledInboxReceiptTests(unittest.TestCase):
                 receipt['observations'].pop()
                 self.assertIsNone(check.checked_result(receipt, self.pins, 0, **options))
 
+    def test_incomplete_picker_reasons_are_only_allowed_before_addon_confirmation(self):
+        from test_installed_firefox_assets import expected_pins
+
+        options = dict(firefox_assets=expected_pins())
+        stop = check.FIREFOX_VISIT.index('firefox-opened') + 1
+        self.assertEqual(len(check.FIREFOX_PICKER_INCOMPLETE), 4)
+        for reason in check.FIREFOX_PICKER_INCOMPLETE:
+            receipt = check.new_receipt(self.pins, **options)
+            receipt.update(reason=reason, viewports=[{'width': 960, 'height': 700}] * 2)
+            for size in (stop - 1, stop, stop + 1):
+                receipt['observations'] = list(check.FIREFOX_VISIT[:size])
+                self.assertEqual(check.checked_result(receipt, self.pins, 0, **options),
+                                 receipt if size == stop else None)
+
     def test_paired_wording_diagnostic_is_closed_and_only_describes_a_pregrant_refusal(self):
         from test_installed_firefox_assets import expected_pins
 

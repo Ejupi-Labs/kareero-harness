@@ -620,6 +620,46 @@ class FirefoxPopupControls(unittest.TestCase):
                     firefox.FirefoxSession.dismissal_command(session, 15, PICKER, "xprop", "-id", PICKER)
                 self.assertIs(type(raised.exception), failure)
 
+    def test_return_passively_waits_when_accessible_content_is_gone_but_xid_remains(self):
+        session, pinned, _ = self.dismissal_session()
+        session.observe_dismissing_picker = Mock(return_value=False)
+        target, main = str(int(PICKER, 16)), str(int(MAIN, 16))
+        present = [MAIN_ROW, [*PICKER_ROW[:4], OTHER_TITLE]]
+        gone = [MAIN_ROW]
+        session.dismissal_command.side_effect = [
+            target, target, PICKER_PROPERTIES.replace(FILE_TITLE, OTHER_TITLE), str(PID),
+            main, main, main, main,
+        ]
+        with patch.object(firefox, "window_rows", side_effect=[present, present, gone, gone]), \
+                patch.object(firefox.time, "sleep"), patch.object(firefox, "input_command") as input_call:
+            session.wait_for_dismissal(PICKER, pinned)
+        self.assertEqual(session.dismissed_picker, (PICKER, pinned))
+        input_call.assert_not_called()
+
+    def test_dismissal_incomplete_root_or_competing_native_window_remains_terminal(self):
+        session, pinned, rows = self.dismissal_session()
+        repeated = next(item for item in rows if item["role"] in ("dialog", "file chooser"))
+        conflict = dict(repeated, native_path="/synthetic/foreign")
+        viewport = Mock(return_value=VIEW)
+        session.window_viewport = viewport
+        for reason, observed in (("firefox-file-picker-roots", rows),
+                                 ("firefox-file-picker-incomplete", [*rows, conflict])):
+            failure = firefox.PickerIncomplete(reason)
+            failure.rows = observed
+            with self.subTest(reason=reason), patch.object(firefox, "firefox_tree", side_effect=failure):
+                with self.assertRaises(CheckFailure):
+                    session.observe_dismissing_picker(PICKER, pinned, MAIN_ROW[4], (OTHER_TITLE,), Mock())
+
+    def test_incomplete_chooser_with_bound_registration_can_only_continue_observing(self):
+        session, pinned, rows = self.dismissal_session()
+        session.window_viewport = Mock(return_value=VIEW)
+        partial = firefox.PickerIncomplete("firefox-file-picker-incomplete")
+        partial.rows = [row for row in rows if row["role"] not in ("entry", "text")]
+        with patch.object(firefox, "firefox_tree", side_effect=partial), \
+                patch.object(firefox, "input_command") as native_input:
+            self.assertFalse(session.observe_dismissing_picker(PICKER, pinned, MAIN_ROW[4], (OTHER_TITLE,), Mock()))
+        native_input.assert_not_called()
+
     def test_return_never_inherits_a_partial_accessible_read_after_disappearance(self):
         session, pinned, _ = self.dismissal_session()
         target = str(int(PICKER, 16))
@@ -627,7 +667,7 @@ class FirefoxPopupControls(unittest.TestCase):
         present = [MAIN_ROW, [*PICKER_ROW[:4], OTHER_TITLE]]
         failure = firefox.PickerIncomplete("firefox-file-picker-incomplete")
         with patch.object(firefox, "window_rows", side_effect=[present, [MAIN_ROW]]) as inventory, \
-                patch.object(firefox, "firefox_tree", side_effect=failure), self.failure(failure.reason):
+                patch.object(firefox, "firefox_tree", side_effect=failure), self.failure("firefox-file-picker-dismissal-incomplete"):
             session.wait_for_dismissal(PICKER, pinned)
         self.assertEqual(inventory.call_count, 1)
 
@@ -1003,12 +1043,23 @@ class FirefoxPopupControls(unittest.TestCase):
         session.wait_for_location = Mock()
         session.wait_for_dismissal = Mock()
         complete = picker_rows(FILE_TITLE)
-        for observations, issued in (([complete], ["key"]), ([complete, complete], ["key", "type"])):
+        for observations, issued, phase in (
+                ([], [], "opening"), ([complete], ["key"], "location"),
+                ([complete, complete], ["key", "type"], "readback")):
             incomplete = firefox.PickerIncomplete("firefox-file-picker-incomplete")
-            with self.subTest(issued=issued), patch.object(firefox, "firefox_tree", side_effect=[*observations, incomplete]), \
-                 patch.object(firefox.time, "monotonic", side_effect=[0, 0, *([0] * len(observations)), 0, 30]), \
+            clock = [0]
+
+            def read(*args, **kwargs):
+                if pending:
+                    return pending.pop(0)
+                clock[0] = 15
+                raise incomplete
+
+            pending = list(observations)
+            with self.subTest(phase=phase), patch.object(firefox, "firefox_tree", side_effect=read), \
+                 patch.object(firefox.time, "monotonic", side_effect=lambda: clock[0]), \
                  patch.object(firefox.time, "sleep"), patch.object(firefox, "input_command") as input_call:
-                with self.failure("firefox-file-picker-incomplete"):
+                with self.failure(f"firefox-file-picker-{phase}-incomplete"):
                     session.load_file()
                 self.assertEqual([call.args[1] for call in input_call.call_args_list], issued)
 
@@ -1314,9 +1365,9 @@ class FirefoxPopupControls(unittest.TestCase):
         session = firefox.FirefoxSession(Path("firefox"), Path("/verified/listing.xpi"))
         session.wait_for_picker = Mock(return_value=PICKER)
         events = []
-        session.observe_picker = Mock(side_effect=lambda *args: events.append("observe") or
+        session.observe_picker = Mock(side_effect=lambda *args, **kwargs: events.append("observe") or
             (firefox.accessible_picker(picker_rows(), (FILE_TITLE,), VIEW), VIEW))
-        session.wait_for_location = Mock(side_effect=lambda *args: events.append("wait-location"))
+        session.wait_for_location = Mock(side_effect=lambda *args, **kwargs: events.append("wait-location"))
         session.wait_for_dismissal = Mock(side_effect=lambda *args: events.append("dismiss"))
         with patch.object(firefox, "input_command", side_effect=lambda *args, **kwargs: events.append(args[1])):
             session.load_file()
