@@ -75,6 +75,17 @@ LETTER_OWNER_ENTRY = (
     "LOCAL_LETTER_MATERIAL_OWNER_FIXTURE_ENTERED",
 )
 LETTER_CUSTODY_ENTRY = "LOCAL_LETTER_WRITING_CUSTODY_FIXTURE_ENTERED"
+COMPANY_OWNER = PARENT + "company_shelf::"
+COMPANY_SHELF = ("company-existing", "company-settled", "company-reader")
+CASES["company-existing"] = (COMPANY_OWNER +
+                             "existing_writing_and_report_effects_keep_their_original_owner_after_company_extension")
+CASES["company-settled"] = (COMPANY_OWNER +
+                            "previously_settled_applicant_has_direct_company_navigation_without_a_company_write")
+CASES["company-reader"] = (COMPANY_OWNER +
+                           "projection::original_company_reader_requires_reconciled_lifecycle_and_current_goal")
+CHECKS["company-existing"] = "KAREERO_COMPANY_SHELF_CHECK existing originals=2 revisions=3"
+CHECKS["company-settled"] = "KAREERO_COMPANY_SHELF_CHECK settled passive=1"
+CHECKS["company-reader"] = "KAREERO_COMPANY_SHELF_CHECK reader scoped=1"
 REPORT_OWNER = PARENT + "personal_reports::"
 REPORT_STORAGE = (
     "fresh_confirmation_proves_unused_report_storage_without_initializing_it",
@@ -109,7 +120,8 @@ REPORT_STEPS = {
 }
 REPORT_PROGRESS = "KAREERO_REPORT_PROGRESS"
 CHECK_SIGNALS = ("KAREERO_ACCOUNT_CHECK", "KAREERO_WRITING_CHECK", "KAREERO_LOCAL_LETTER_CHECK",
-                 "KAREERO_REPORT_STORAGE_CHECK", "KAREERO_PERSONAL_APPLICATION_CHECK")
+                 "KAREERO_REPORT_STORAGE_CHECK", "KAREERO_PERSONAL_APPLICATION_CHECK",
+                 "KAREERO_COMPANY_SHELF_CHECK")
 REPORT_EVIDENCE = "ordinary-report-receipts.json"
 WRITING_EVIDENCE = "writing-direction-restart-evidence.json"
 OLDER_ITEM = b"synthetic existing saved item"
@@ -227,17 +239,28 @@ def check_output(case, output):
         check_local_letter_entry(case, lines, results[0])
     else:
         require(signals == [CHECKS[case]])
-    if case in REPORT_RETURN or case in REPORT_STORAGE:
+    if case in REPORT_RETURN or case in REPORT_STORAGE or case in COMPANY_SHELF:
         header = f"---- {CASES[case]} stdout ----"
         require(lines.count(header) == 1
                 and lines.index(f"test {CASES[case]} ... ok") < lines.index(header)
                 < lines.index(CHECKS[case]) < lines.index(results[0]))
-        if case in REPORT_RETURN:
+        if case in REPORT_RETURN or case in COMPANY_SHELF:
             require([line for line in lines if line.startswith("---- ") and line.endswith(" ----")] == [header])
             require([line for line in lines if line.startswith("test ") and not line.startswith("test result:")]
                     == [f"test {CASES[case]} ... ok"])
+        if case in REPORT_RETURN:
             check_report_progress(case, lines, lines.index(header), lines.index(CHECKS[case]), complete=True)
-    if case not in REPORT_RETURN:
+        if case == "company-existing":
+            # Enrollment and process handoffs do not run inside the four ordinary
+            # application helpers when called within one existing company case.
+            expected = [f"{REPORT_PROGRESS} {name.removeprefix('report-')} {step}"
+                        for name in REPORT_RETURN for step in REPORT_STEPS[name]
+                        if step not in ("enrollment", "unused_witness", "handoff", "complete")]
+            observed = [(index, line) for index, line in enumerate(lines) if REPORT_PROGRESS in line]
+            require([line for _, line in observed] == expected)
+            start, end = lines.index(header), lines.index(CHECKS[case])
+            require(all(start < index < end for index, _ in observed))
+    if case not in REPORT_RETURN and case != "company-existing":
         require(not any(REPORT_PROGRESS in line for line in lines))
     if case in COMMANDS or case in SETUP or case in COEXISTENCE:
         require(lines.count("WRITING_CURRENT_PERSON_FIXTURE_ENTERED") == 1)
