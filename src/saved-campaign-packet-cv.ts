@@ -126,6 +126,15 @@ export function mountSavedPacketCvReader(options: ReaderOptions) {
   panel.append(references, back, status, actions, progress, comparison, text); slot.append(panel);
   opener.setAttribute('aria-expanded', 'true');
 
+  function selecting(node: HTMLElement) {
+    const selection = doc.getSelection();
+    if (!selection || selection.isCollapsed) return false;
+    for (let index = 0; index < selection.rangeCount; index++) {
+      if (selection.getRangeAt(index).intersectsNode(node)) return true;
+    }
+    return false;
+  }
+
   let interrupted: { feedback: HTMLElement; previous: string; cue: string } | undefined;
   function releaseProgress() {
     const held = interrupted;
@@ -134,12 +143,7 @@ export function mountSavedPacketCvReader(options: ReaderOptions) {
       interrupted = undefined;
       return;
     }
-    const selection = doc.getSelection();
-    if (selection && !selection.isCollapsed) {
-      for (let index = 0; index < selection.rangeCount; index++) {
-        if (selection.getRangeAt(index).intersectsNode(held.feedback)) return;
-      }
-    }
+    if (selecting(held.feedback)) return;
     interrupted = undefined;
     held.feedback.textContent = held.cue;
   }
@@ -278,7 +282,7 @@ export function mountSavedPacketCvReader(options: ReaderOptions) {
     retry?.remove(); retry = undefined;
   }
   function startInspection(action: HTMLButtonElement) {
-    if (!current() || pending || !inspect || !original || action !== inspectionAction) return;
+    if (!current() || pending || !inspect || !original || action !== inspectionAction || selecting(panel)) return;
     const confirmed = original;
     const unconfirmed = () => { inspectionStatus.textContent = 'Unconfirmed. The inspection record for this Word file could not be verified.'; };
     const request = begin(action, 'Checking the inspection record…', unconfirmed);
