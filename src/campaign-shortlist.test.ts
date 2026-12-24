@@ -1249,25 +1249,39 @@ const campaignEmailReference = savedId(799);
 const uncertainEmail = (posting: PostingReference, reference = campaignEmailReference) => ({
   status: 'uncertain', posting, reference, preview: posting.title, receipt: null,
 });
+const acceptedEmail = (posting: PostingReference, reference = campaignEmailReference) => ({
+  status: 'accepted', posting, reference, preview: posting.title,
+});
+const mailOutcomes = [
+  { outcome: 'uncertainty', response: uncertainEmail, title: 'Delivery uncertain', detail: 'No confirmed delivery receipt' },
+  { outcome: 'acceptance', response: acceptedEmail, title: 'Accepted by the mail service',
+    detail: 'The mail service accepted this email for sending. This does not confirm that the employer received or read it.' },
+];
 const campaignEmailPanel = (host: HTMLElement) => host.querySelector<HTMLElement>('.personal-history-email')!;
 
-it('Campaign email in personal History shows the original uncertainty beside the separate personal receipt', async () => {
+it.each(mailOutcomes)('Campaign email in personal History shows the original $outcome beside the separate personal receipt', async mail => {
   const f = personalChanges();
-  f.email.mockImplementation(async index => index === 0 ? uncertainEmail(f.reference(index))
+  f.email.mockImplementation(async index => index === 0 ? mail.response(f.reference(index))
     : { status: 'proved_empty', posting: f.reference(index) });
   const app = await f.mountDefaultTransport(true);
   const control = f.historyAction(0);
   expect(control.tagName).toBe('BUTTON');
   control.focus(); expect(document.activeElement).toBe(control);
   await f.open(0);
-  await vi.waitFor(() => expect(campaignEmailPanel(f.host)?.textContent).toContain('Delivery uncertain'));
+  await vi.waitFor(() => expect(campaignEmailPanel(f.host)?.textContent).toContain(mail.title));
   const panel = campaignEmailPanel(f.host), title = panel.querySelector('h2')!;
   expect(title.textContent).toBe('Campaign email');
   expect(panel.getAttribute('aria-labelledby')).toBe(title.id);
   expect(panel.querySelectorAll('[role="status"]')).toHaveLength(1);
   expect(panel.textContent).toContain(campaignEmailReference);
   expect(panel.textContent).toContain(f.reference(0).title);
-  expect(panel.textContent).toContain('No confirmed delivery receipt');
+  const status = panel.querySelector('[role="status"]')!;
+  expect(status.getAttribute('aria-atomic')).toBe('true');
+  expect(status.textContent).toContain(mail.detail);
+  expect(status.textContent).toContain('Attempt reference' + campaignEmailReference);
+  expect(status.textContent).toContain('Reviewed vacancy' + f.reference(0).title);
+  expect(status.textContent).not.toContain('Other application channels');
+  for (const other of mailOutcomes) if (other !== mail) expect(panel.textContent).not.toContain(other.title);
   expect(panel.textContent).toContain('Other application channels are unavailable in this view.');
   expect(panel.querySelector('button, a, input, form')).toBeNull();
   const entry = f.call.mock.results[f.call.mock.calls.findIndex(([name]) => name === 'enter_prior_application_history')].value;
@@ -1288,6 +1302,8 @@ it('Campaign email in personal History shows the original uncertainty beside the
   await vi.waitFor(() => expect(f.card().textContent).toContain('Report withdrawn'));
   expect(campaignEmailPanel(f.host)).toBe(panel);
   expect(panel.textContent).toContain(campaignEmailReference);
+  expect(status.textContent).toContain(mail.title);
+  expect(status.textContent).toContain(mail.detail);
   expect(f.email).toHaveBeenCalledExactlyOnceWith(0);
   f.control('Back to Campaign shortlist').click();
   await vi.waitFor(() => expect(f.historyAction(1)).toBeTruthy());
@@ -1352,6 +1368,8 @@ it('Campaign email in personal History stays off without host support and leaves
 
 it.each([
   { name: 'unsupported result', change: { status: 'submitted' } },
+  { name: 'accepted with an uncertain receipt', change: { status: 'accepted' } },
+  { name: 'accepted with a private reference', change: { status: 'accepted', providerRef: 'Synthetic reference' } },
   { name: 'missing receipt', change: { receipt: undefined } },
   { name: 'plausible receipt', change: { receipt: 'Synthetic delivery receipt' } },
   { name: 'extra private field', change: { recipient: 'synthetic@example.test' } },
@@ -1422,13 +1440,13 @@ it('Campaign email in personal History times out independently from a later exac
   } finally { vi.useRealTimers(); app.dispose(); }
 });
 
-it('Campaign email in personal History rereads after a result selection without moving focus or changing an unsaved report', async () => {
+it.each(mailOutcomes)('Campaign email in personal History rereads $outcome after a result selection without moving focus or changing an unsaved report', async mail => {
   const f = personalHistory();
   let release!: () => void;
   f.email.mockImplementationOnce(async index => {
     await new Promise<void>(resolve => { release = resolve; });
     return uncertainEmail(f.reference(index));
-  }).mockImplementation(async index => uncertainEmail(f.reference(index), savedId(800)));
+  }).mockImplementation(async index => mail.response(f.reference(index), savedId(800)));
   const app = await f.mountDefaultTransport(true);
   await f.open(0); await f.openOfferedForm();
   await vi.waitFor(() => expect(release).toBeTypeOf('function'));
@@ -1448,6 +1466,7 @@ it('Campaign email in personal History rereads after a result selection without 
   expect(f.host.textContent).not.toContain(campaignEmailReference);
   selection.removeAllRanges(); document.dispatchEvent(new Event('selectionchange'));
   await vi.waitFor(() => expect(campaignEmailPanel(f.host)?.textContent).toContain(savedId(800)));
+  expect(campaignEmailPanel(f.host).textContent).toContain(mail.title);
   expect(f.email.mock.calls).toEqual([[0], [0]]);
   expect(document.activeElement).toBe(input);
   expect(input.value).toBe('2024-02-29');
@@ -1541,13 +1560,13 @@ it.each(['authorized immediately', 'entry denied', 'goal unavailable'] as const)
   },
 );
 
-it('Campaign email in personal History ignores a late namesake result after Back', async () => {
+it.each(mailOutcomes)('Campaign email in personal History ignores a late namesake result after Back for $outcome', async mail => {
   const f = personalHistory();
   let release!: () => void;
   f.email.mockImplementation(async index => {
     if (index === 1) return { status: 'proved_empty', posting: f.reference(index) };
     await new Promise<void>(resolve => { release = resolve; });
-    return uncertainEmail(f.reference(index));
+    return mail.response(f.reference(index));
   });
   const app = await f.mountDefaultTransport(true);
   await f.open(0);
@@ -1559,6 +1578,7 @@ it('Campaign email in personal History ignores a late namesake result after Back
   const back = f.control('Back to Campaign shortlist'); back.focus();
   release(); await new Promise<void>(resolve => setTimeout(resolve, 0));
   expect(document.activeElement).toBe(back);
+  expect(campaignEmailPanel(f.host).textContent).not.toContain(mail.title);
   expect(f.host.textContent).not.toContain(campaignEmailReference);
   expect(f.email.mock.calls).toEqual([[0], [1]]);
   app.dispose();
