@@ -1153,7 +1153,10 @@ it('holds real application and first-fact answers through attempted Search and w
   await press(button(first.root, 'Back to application'));
   assertFirstCapturedAnswers(first);
 
-  await press(button(first.panel(), 'Add a career fact'));
+  const resumeFact = button(first.panel(), 'Resume career fact');
+  expect(document.activeElement).toBe(resumeFact);
+  expect(peer.requestsBy('confirm_profile_fact')).toEqual([]);
+  await press(resumeFact);
   expect(field(first.root, 'What did you do?').value).toBe(project.contribution);
   setText(first.root, 'Source reference', project.source);
   await press(button(first.root, 'Review fact'));
