@@ -115,6 +115,7 @@ SOURCE_PROCESS_CASES = (
     "first_source_check_can_commit_before_a_later_check",
 )
 SELECTED_EMPLOYER = "only_the_selected_company_can_be_excluded_and_restored_under_the_original_goal"
+COLD_EMPLOYER = "KAREERO_EMPLOYER_STORE_CHECK cold=1 originals=3 active=1 closed=1"
 SOURCE_CHECKS = {
     SELECTED_EMPLOYER: "KAREERO_EMPLOYER_STORE_CHECK selected=1 withdrawn=1 restored=1 remaining=1",
     "existing_source_check_keeps_the_original_follow_and_retains_changed_evidence":
@@ -372,6 +373,8 @@ def check_output(case, output):
         require(signals == [*FOLLOW_RETRY, CHECKS[case]])
     elif case == NAMED_PAGE:
         require(signals == [WEBSITE_HANDOFF, CHECKS[case]])
+    elif case == SELECTED_EMPLOYER:
+        require(signals == [CHECKS[case], COLD_EMPLOYER])
     else:
         require(signals == [CHECKS[case]])
     if case in REPORT_RETURN or case in REPORT_STORAGE or case in EMPLOYER_STORAGE or case in COMPANY_CASES:
@@ -384,6 +387,8 @@ def check_output(case, output):
                     < lines.index(FOLLOW_RETRY[1]) < lines.index(CHECKS[case]))
         if case == NAMED_PAGE:
             require(lines.index(header) < lines.index(WEBSITE_HANDOFF) < lines.index(CHECKS[case]))
+        if case == SELECTED_EMPLOYER:
+            require(lines.index(CHECKS[case]) < lines.index(COLD_EMPLOYER) < lines.index(results[0]))
         if case in REPORT_RETURN or case in EMPLOYER_STORAGE or case in COMPANY_CASES:
             require([line for line in lines if line.startswith("---- ") and line.endswith(" ----")] == [header])
             require([line for line in lines if line.startswith("test ") and not line.startswith("test result:")]
@@ -741,6 +746,8 @@ def prove_all_cases(home, binary):
             if case == NAMED_PAGE:
                 print(WEBSITE_HANDOFF, flush=True)
             print(CHECKS[case], flush=True)
+            if case == SELECTED_EMPLOYER:
+                print(COLD_EMPLOYER, flush=True)
     print("Checking personal application restart", flush=True)
     prove_report_return(home, binary)
     for case in REPORT_RETURN:
