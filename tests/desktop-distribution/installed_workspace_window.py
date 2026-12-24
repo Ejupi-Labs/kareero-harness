@@ -45,7 +45,9 @@ POST_DRAFT_TREE_REASONS = frozenset('campaign-draft-tree-' + item for item in (
     'relations', 'selection', 'child-count', 'recheck-structure', 'recheck-focus',
     'recheck-state', 'recheck-content', 'recheck-relations', 'recheck-selection', 'root-change',
     'embedding-recheck', 'projection', 'ancestry', 'document',
-))
+)) | frozenset(f'campaign-draft-tree-attributes-{stage}-{field}'
+               for stage in ('draft', 'review', 'save')
+               for field in ('count', 'role', 'name', 'text', 'description', 'state'))
 REASONS = frozenset({'account-paths', 'session-start', 'window-start', 'window-identity', 'dialog-window',
     'dialog-question', 'dialog-label', 'dialog-path', 'dialog-choices', 'dialog-focus', 'dialog-clipped',
     'dialog-changed', 'choice-focus', 'choice-input', 'pre-activation', 'supervisor', 'today-window',
@@ -420,6 +422,12 @@ def accessible_rows(owner, *, today=False, interactive=False, interactive_diagno
 
     def diagnostic(stage):
         return 'campaign-draft-tree-' + stage if interactive_diagnostics else default_reason
+    def attribute(field):
+        stage = 'draft' if interactive_diagnostics is True else interactive_diagnostics
+        if stage in ('draft', 'review', 'save'):
+            return diagnostic(f'attributes-{stage}-{field}')
+        return diagnostic('attributes')
+
     records, seen = [], set()
 
     def read_text(node):
@@ -497,17 +505,26 @@ def accessible_rows(owner, *, today=False, interactive=False, interactive_diagno
             require(bridge is not None, reason)
             reason = diagnostic('embedding')
             bridge.observe(node, parent, actual_parent, position)
-        reason = diagnostic('attributes')
+        reason = attribute('count')
         child_count = node.childCount
         require(0 <= child_count <= MAX_NODES, reason)
+        reason = attribute('role')
         role = node.getRoleName()
-        name, text, description = node.name or '', read_text(node), node.description or ''
-        require(all(isinstance(value, str) and len(value) <= MAX_TEXT for value in (name, text, description)), reason)
+        reason = attribute('name')
+        name = node.name or ''
+        require(isinstance(name, str) and len(name) <= MAX_TEXT, reason)
+        reason = attribute('text')
+        text = read_text(node)
+        require(isinstance(text, str) and len(text) <= MAX_TEXT, reason)
+        reason = attribute('description')
+        description = node.description or ''
+        require(isinstance(description, str) and len(description) <= MAX_TEXT, reason)
         try:
             rect = node.queryComponent().getExtents(at.DESKTOP_COORDS)
             bounds = (rect.x, rect.y, rect.width, rect.height)
         except errors:
             bounds = None
+        reason = attribute('state')
         row = dict(id=node, parent=parent, actual_parent=actual_parent, position=position, pid=pid,
                    role=reading_role(role, child_count), native_role=role, child_count=child_count,
                    name=name, text=text, description=description, states=states(node), rect=bounds)
@@ -647,7 +664,8 @@ class Window:
     def snapshot(self, *, today=False, interactive=False, interactive_diagnostics=False):
         self.active()
         if interactive_diagnostics:
-            rows = accessible_rows(self.process.pid, today=today, interactive=interactive, interactive_diagnostics=True)
+            rows = accessible_rows(self.process.pid, today=today, interactive=interactive,
+                                   interactive_diagnostics=interactive_diagnostics)
         else:
             rows = (accessible_rows(self.process.pid, today=today, interactive=True) if interactive
                     else accessible_rows(self.process.pid, today=today))
