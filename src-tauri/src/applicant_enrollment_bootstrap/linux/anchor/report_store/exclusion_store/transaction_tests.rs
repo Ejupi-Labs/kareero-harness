@@ -1,4 +1,4 @@
-use super::*;
+use super::{transaction::*, *};
 use crate::{
     applicant_enrollment_review::local_letter_test_owner,
     employer_exclusion::native_decisions::{
@@ -66,14 +66,16 @@ fn deliberate_employer_transaction_reopens_the_original_and_closes_only_its_deci
     assert!(!requests.exists());
     let retained = RefCell::new(Vec::new());
     let original = opening.as_bytes();
+    let review = |bytes: &[u8]| bytes == original;
+    let retain = |bytes: &[u8]| {
+        *retained.borrow_mut() = bytes.to_vec();
+        true
+    };
     let deliberate = || DeliberateDecision {
         request: &opening,
         employer: employer(),
-        review: &|bytes| bytes == original,
-        retain: &|bytes| {
-            retained.replace(bytes.to_vec());
-            true
-        },
+        review: &review,
+        retain: &retain,
     };
     with_protected_writing(
         &fixture.config,

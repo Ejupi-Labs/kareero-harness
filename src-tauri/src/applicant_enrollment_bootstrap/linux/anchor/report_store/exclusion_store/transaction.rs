@@ -1,0 +1,368 @@
+//! Synchronous original account admission and passive release for employer decisions.
+use super::{
+    requests::{OriginalRequest, Recovery, validate_confirmation},
+    *,
+};
+use crate::employer_exclusion::native_decisions::{
+    Account, DecisionRow, FrozenRequest, Intent, Receipt, ShelfCursor, StoreAvailability,
+    prepared::{self, HeldAccount, LedgerHead, LedgerHistory, RequestFacts},
+};
+use private_sqlite::{
+    PreparedPairResult, PreparedRows, PrivateStoreUnavailable, read_prepared_pair,
+};
+use time::OffsetDateTime;
+
+mod submission;
+
+#[derive(Clone, Copy)]
+pub(crate) struct Entry {
+    pub goal: Uuid,
+    pub entry: Uuid,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct EmployerLabel {
+    pub company_name: String,
+    pub domain: String,
+}
+
+impl From<&OriginalRequest> for EmployerLabel {
+    fn from(original: &OriginalRequest) -> Self {
+        Self {
+            company_name: original.company_name.clone(),
+            domain: original.domain.clone(),
+        }
+    }
+}
+
+pub(crate) struct DecisionWithEmployer {
+    pub decision: DecisionRow,
+    pub employer: EmployerLabel,
+}
+
+pub(crate) struct DecisionShelf {
+    pub rows: Vec<DecisionWithEmployer>,
+    pub next: Option<ShelfCursor>,
+}
+
+pub(crate) struct OriginalSummary {
+    pub request: Vec<u8>,
+    pub employer: EmployerLabel,
+    pub facts: RequestFacts,
+    pub pending: bool,
+    pub rolled_back: bool,
+}
+
+pub(crate) struct OriginalPage {
+    pub originals: Vec<OriginalSummary>,
+    pub next: Option<usize>,
+}
+
+pub(crate) struct DeliberateDecision<'a> {
+    pub request: &'a FrozenRequest,
+    pub employer: EmployerLabel,
+    /// Compare the exact still-held Review. This callback grants no file custody.
+    pub review: &'a dyn Fn(&[u8]) -> bool,
+    /// Bind Check to these exact bytes before any effect. The independent
+    /// request file provides durability even if this caller loses its reply.
+    pub retain: &'a dyn Fn(&[u8]) -> bool,
+}
+
+pub(crate) enum CheckOutcome {
+    Recorded {
+        receipt: Receipt,
+        employer: EmployerLabel,
+    },
+    NoEffect,
+    Unconfirmed,
+}
+
+struct Authority<'a> {
+    account: Account,
+    custody: &'a Custody<'a>,
+    requests: Option<&'a Requests<'a>>,
+    review: Option<&'a dyn Fn(&[u8]) -> bool>,
+}
+
+impl HeldAccount for Authority<'_> {
+    fn current(&self) -> Option<Account> {
+        (self.custody.current() && self.requests.is_none_or(Requests::current))
+            .then_some(self.account)
+    }
+
+    fn holds_intent(&self, intent: Intent, bytes: &[u8]) -> bool {
+        self.current().is_some()
+            && match intent {
+                Intent::LiveReview => self.review.is_some_and(|review| review(bytes)),
+                Intent::RetainedOriginal => self.requests.is_some_and(|requests| {
+                    requests
+                        .find(self.account, bytes)
+                        .is_ok_and(|found| found.is_some())
+                }),
+            }
+            && self.current().is_some()
+    }
+}
+
+fn account(
+    owner: &HeldWritingOwner<'_>,
+    custody: &Custody<'_>,
+    entry: Entry,
+    availability: StoreAvailability,
+) -> Result<Account, Unconfirmed> {
+    if entry.goal.is_nil() || entry.entry.is_nil() || !owner.current() || !custody.current() {
+        return Err(Unconfirmed);
+    }
+    let identity = custody.identity();
+    Ok(Account {
+        applicant: owner.receipt.applicant_id,
+        workspace: identity.workspace,
+        lineage: identity.lineage,
+        enrollment: owner.receipt.enrollment_generation,
+        selection: owner.receipt.selection_generation,
+        entry: entry.entry,
+        goal: entry.goal,
+        availability,
+    })
+}
+
+fn read_verified<T>(
+    pair: &Pair<'_>,
+    custody: &Custody<'_>,
+    requests: &Requests<'_>,
+    account: Account,
+    project: impl FnOnce(
+        &PreparedRows<'_>,
+        &Authority<'_>,
+        LedgerHistory,
+        Recovery,
+    ) -> Result<T, Unconfirmed>,
+) -> Result<T, Unconfirmed> {
+    let result = read_prepared_pair(pair.read(), custody, |rows| {
+        let mut held = Authority {
+            account,
+            custody,
+            requests: Some(requests),
+            review: None,
+        };
+        let history = match prepared::history(rows, &held) {
+            Ok(history) => history,
+            Err(_) if requests.settled_head() == LedgerHead::empty() => {
+                // A first provision can close or lose its first operation.
+                // Qualify either exact state under the very same passive snapshot.
+                held.account.availability = StoreAvailability::Fresh;
+                prepared::history(rows, &held).map_err(|_| PrivateStoreUnavailable)?
+            }
+            Err(_) => return Err(PrivateStoreUnavailable),
+        };
+        let recovery = requests
+            .qualify(&history)
+            .map_err(|_| PrivateStoreUnavailable)?;
+        let projection =
+            project(rows, &held, history, recovery).map_err(|_| PrivateStoreUnavailable)?;
+        held.current()
+            .map(|_| projection)
+            .ok_or(PrivateStoreUnavailable)
+    })
+    .map_err(|_| Unconfirmed)?;
+    (requests.current() && custody.current())
+        .then_some(result)
+        .ok_or(Unconfirmed)
+}
+
+fn passive<T>(
+    owner: &HeldWritingOwner<'_>,
+    entry: Entry,
+    live: &dyn Fn() -> bool,
+    visit: impl FnOnce(
+        Option<(&Pair<'_>, &Requests<'_>)>,
+        &Custody<'_>,
+        Account,
+    ) -> Result<T, Unconfirmed>,
+) -> Result<T, Unconfirmed> {
+    with_existing(owner, live, |pair, custody| {
+        if let Some(pair) = pair {
+            let account = account(owner, custody, entry, StoreAvailability::Established)?;
+            let requests = custody.open_requests()?;
+            visit(Some((&pair, &requests)), custody, account)
+        } else {
+            let account = account(owner, custody, entry, StoreAvailability::Fresh)?;
+            visit(None, custody, account)
+        }
+    })
+}
+
+/// The callback may freeze an exact reviewed action while the current account
+/// is held. It must use evidence already held by the caller and must not reopen
+/// a pager or reacquire the account. A frozen request carries no live Review.
+pub(crate) fn with_account<T>(
+    owner: &HeldWritingOwner<'_>,
+    entry: Entry,
+    live: &dyn Fn() -> bool,
+    visit: impl FnOnce(&dyn HeldAccount) -> Result<T, Unconfirmed>,
+) -> Result<T, Unconfirmed> {
+    passive(owner, entry, live, |source, custody, account| {
+        if let Some((pair, requests)) = source {
+            read_verified(pair, custody, requests, account, |_, held, _, recovery| {
+                if recovery == Recovery::Pending {
+                    return Err(Unconfirmed);
+                }
+                visit(held)
+            })
+        } else {
+            let held = Authority {
+                account,
+                custody,
+                requests: None,
+                review: None,
+            };
+            visit(&held)
+        }
+    })
+}
+
+pub(crate) fn shelf(
+    owner: &HeldWritingOwner<'_>,
+    entry: Entry,
+    live: &dyn Fn() -> bool,
+    cursor: Option<&ShelfCursor>,
+) -> Result<DecisionShelf, Unconfirmed> {
+    passive(owner, entry, live, |source, custody, account| {
+        let Some((pair, requests)) = source else {
+            return if cursor.is_none() {
+                Ok(DecisionShelf {
+                    rows: Vec::new(),
+                    next: None,
+                })
+            } else {
+                Err(Unconfirmed)
+            };
+        };
+        read_verified(
+            pair,
+            custody,
+            requests,
+            account,
+            |rows, held, _, recovery| {
+                if recovery == Recovery::Pending {
+                    return Err(Unconfirmed);
+                }
+                let page = prepared::shelf(rows, held, cursor).map_err(|_| Unconfirmed)?;
+                let qualified = page
+                    .rows
+                    .into_iter()
+                    .map(|decision| {
+                        let original = requests
+                            .find(held.account, decision.original_request())?
+                            .ok_or(Unconfirmed)?;
+                        Ok(DecisionWithEmployer {
+                            decision,
+                            employer: original.into(),
+                        })
+                    })
+                    .collect::<Result<Vec<_>, Unconfirmed>>()?;
+                Ok(DecisionShelf {
+                    rows: qualified,
+                    next: page.next,
+                })
+            },
+        )
+    })
+}
+
+pub(crate) fn originals(
+    owner: &HeldWritingOwner<'_>,
+    entry: Entry,
+    live: &dyn Fn() -> bool,
+    before: Option<usize>,
+) -> Result<OriginalPage, Unconfirmed> {
+    passive(owner, entry, live, |source, custody, account| {
+        let Some((pair, requests)) = source else {
+            return if before.is_none() {
+                Ok(OriginalPage {
+                    originals: Vec::new(),
+                    next: None,
+                })
+            } else {
+                Err(Unconfirmed)
+            };
+        };
+        read_verified(pair, custody, requests, account, |_, held, _, recovery| {
+            let page = requests.applicable(held.account, before)?;
+            let pending = if recovery == Recovery::Pending {
+                requests.pending()
+            } else {
+                None
+            };
+            let originals = page
+                .originals
+                .into_iter()
+                .map(|original| {
+                    Ok(OriginalSummary {
+                        request: original.bytes().to_vec(),
+                        employer: original.into(),
+                        facts: original.facts(held.account)?,
+                        pending: pending == Some(original),
+                        rolled_back: original.rolled_back(),
+                    })
+                })
+                .collect::<Result<Vec<_>, Unconfirmed>>()?;
+            Ok(OriginalPage {
+                originals,
+                next: page.next,
+            })
+        })
+    })
+}
+
+/// Check discloses only this exact, applicable retained original. It uses no
+/// live-review proof and never changes the independent witness or SQLite pair.
+pub(crate) fn check(
+    owner: &HeldWritingOwner<'_>,
+    entry: Entry,
+    live: &dyn Fn() -> bool,
+    bytes: &[u8],
+) -> Result<CheckOutcome, Unconfirmed> {
+    passive(owner, entry, live, |source, custody, account| {
+        let Some((pair, requests)) = source else {
+            return Ok(CheckOutcome::Unconfirmed);
+        };
+        read_verified(pair, custody, requests, account, |rows, held, _, _| {
+            project_check(rows, held, requests, bytes)
+        })
+    })
+}
+
+fn project_check(
+    rows: &PreparedRows<'_>,
+    held: &Authority<'_>,
+    requests: &Requests<'_>,
+    bytes: &[u8],
+) -> Result<CheckOutcome, Unconfirmed> {
+    let Some(original) = requests.find(held.account, bytes)? else {
+        return Ok(CheckOutcome::Unconfirmed);
+    };
+    let receipt =
+        prepared::check_original(rows, held, original.bytes()).map_err(|_| Unconfirmed)?;
+    match receipt {
+        Some(receipt) if !original.rolled_back() => Ok(CheckOutcome::Recorded {
+            receipt,
+            employer: original.into(),
+        }),
+        None if original.rolled_back() => Ok(CheckOutcome::NoEffect),
+        None => Ok(CheckOutcome::Unconfirmed),
+        Some(_) => Err(Unconfirmed),
+    }
+}
+
+/// Carry one deliberate confirmation through the original account's only
+/// prepared writer. Both supplied callbacks run synchronously under that owner.
+pub(crate) fn submit(
+    owner: &HeldWritingOwner<'_>,
+    entry: Entry,
+    live: &dyn Fn() -> bool,
+    decision: DeliberateDecision<'_>,
+    clock: impl FnOnce() -> OffsetDateTime,
+) -> Result<CheckOutcome, Unconfirmed> {
+    submission::run(owner, entry, live, decision, clock)
+}

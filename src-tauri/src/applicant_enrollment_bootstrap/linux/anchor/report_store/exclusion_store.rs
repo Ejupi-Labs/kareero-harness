@@ -3,6 +3,7 @@
 use super::*;
 
 mod requests;
+pub(crate) mod transaction;
 pub(crate) use requests::Requests;
 
 pub(crate) fn issue_unused(
