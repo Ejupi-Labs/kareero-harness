@@ -284,6 +284,27 @@ it('presents an unavailable shelf as unavailable and suppresses a late displaced
   expect(root.textContent).not.toContain('No saved exclusions');
 });
 
+it('shows a recovered exclusion without presenting its recorded state as current during uncertainty', async () => {
+  const port = shelfPort();
+  port.readShelf.mockResolvedValue({
+    status: 'unresolved', owner, next: null,
+    originals: [{ kind: 'exclusion', employer, scope: 'this-goal', selector: exclusion.original }],
+  });
+  port.checkOriginal.mockResolvedValue({
+    status: 'excluded', decision: activeGoal, applicableCoverage: ['this-goal'],
+  });
+  dispose = mountExcludedEmployers(root, port, () => current).dispose;
+  button('Excluded employers').click();
+  await vi.waitFor(() => expect(button('Check this exclusion')).toBeTruthy());
+  button('Check this exclusion').click();
+  await vi.waitFor(() => expect(root.textContent).toContain('Exclusion saved.'));
+  expect(root.textContent).toContain('Active exclusions could not be confirmed.');
+  expect(Array.from(root.querySelectorAll('dd'), element => element.textContent)).not.toContain('Active');
+  expect(root.textContent).not.toContain('Applicable exclusions at readback');
+  expect(port.checkOriginal.mock.calls).toEqual([[exclusion.original, expect.any(AbortSignal)]]);
+  expect(port.reviewReinstatement).not.toHaveBeenCalled();
+});
+
 it('keeps unresolved originals and earlier pages checkable after return without claiming an empty policy', async () => {
   const port = shelfPort();
   const after = selector<'shelf-page'>('earlier-originals');
