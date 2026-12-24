@@ -296,9 +296,8 @@ fn equal_panta_files_rejoin_only_the_exact_claim_and_historical_adoption() {
 #[test]
 fn equal_restored_bytes_keep_the_prior_packet_and_cannot_reuse_its_approval() {
     use crate::campaign_document_packet::{
-        self as packet,
+        self as packet, Member, Role,
         saved_cv::{CompareLookup, Lookup},
-        Member, Role,
     };
     tauri::async_runtime::block_on(async {
         for approve_before_edit in [true, false] {
@@ -388,9 +387,11 @@ fn equal_restored_bytes_keep_the_prior_packet_and_cannot_reuse_its_approval() {
             assert_ne!(reviewed.operation, selected_packet.operation);
             assert_eq!(reviewed.members(), restored_members.as_slice());
             assert_eq!(json!(reviewed)["binding"]["localPreparation"], "edited_cv");
-            assert!(json!(selected_packet)["binding"]
-                .get("localPreparation")
-                .is_none());
+            assert!(
+                json!(selected_packet)["binding"]
+                    .get("localPreparation")
+                    .is_none()
+            );
 
             let reopened = packet::Reviews::default();
             assert!(reopened.save(root, &reviewed.operation).is_err());
@@ -416,9 +417,11 @@ fn equal_restored_bytes_keep_the_prior_packet_and_cannot_reuse_its_approval() {
                 })
             };
             let read = |reference: &serde_json::Value| {
-                json!(Lookup::parse("main", &json!({"input":reference}))
-                    .unwrap()
-                    .read(root))
+                json!(
+                    Lookup::parse("main", &json!({"input":reference}))
+                        .unwrap()
+                        .read(root)
+                )
             };
             let restored_reference = reference(&restored);
             let restored_read = read(&restored_reference);
@@ -438,9 +441,11 @@ fn equal_restored_bytes_keep_the_prior_packet_and_cannot_reuse_its_approval() {
             assert_eq!(ordinary_read["state"], "confirmed");
             assert_eq!(ordinary_read["review"]["operation"], json!(cv.operation));
             assert_eq!(ordinary_read["review"]["document"], json!(earlier));
-            assert!(ordinary_read["review"]["draft"]
-                .get("packetSections")
-                .is_none());
+            assert!(
+                ordinary_read["review"]["draft"]
+                    .get("packetSections")
+                    .is_none()
+            );
 
             let compare = |document: &serde_json::Value| {
                 let request = json!({"input": {
