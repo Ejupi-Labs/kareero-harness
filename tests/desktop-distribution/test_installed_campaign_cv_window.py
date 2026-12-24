@@ -495,6 +495,48 @@ class KeyboardEvidence(unittest.TestCase):
              self.assertRaisesRegex(cv.WindowFailure, '^campaign-tree$'):
             workspace.Window.ready_ordinary(app, empty_today=True)
 
+    def replacement_today_document(self):
+        rows = self.empty_today_rows()
+        for item in rows:
+            for key in ('id', 'parent', 'actual_parent'):
+                if item[key] == 'document':
+                    item[key] = 'replacement-document'
+        return rows
+
+    def test_initial_create_refuses_replaced_document_at_every_acquisition_after_readiness(self):
+        for acquisition in range(3):
+            with self.subTest(acquisition=acquisition):
+                settled = self.empty_today_rows()
+                replacement = self.replacement_today_document()
+                app = self.fresh_start([settled] + [settled] * acquisition + [replacement] * (3 - acquisition))
+                with patch.object(workspace.time, 'monotonic', side_effect=[0, 0]):
+                    workspace.Window.ready_ordinary(app, empty_today=True)
+                app.active = Mock()
+                journey = cv.Journey(app, Mock())
+                with patch.object(cv, 'command', return_value='42') as command, \
+                     self.assertRaisesRegex(cv.WindowFailure, '^campaign-tree$'):
+                    journey.activate('Create a goal')
+                command.assert_not_called()
+
+    def test_create_releases_the_starting_document_only_after_return_and_later_sessions_have_no_pin(self):
+        settled, replacement = self.empty_today_rows(), self.replacement_today_document()
+        app = self.fresh_start([settled] * 4 + [replacement])
+        with patch.object(workspace.time, 'monotonic', side_effect=[0, 0]):
+            workspace.Window.ready_ordinary(app, empty_today=True)
+        app.active = Mock()
+        journey = cv.Journey(app, Mock())
+        with patch.object(cv, 'command', return_value='42') as command:
+            journey.activate('Create a goal')
+            self.assertEqual([entry.args[:2] for entry in command.call_args_list],
+                             [('xdotool', 'getwindowfocus'), ('xdotool', 'key')])
+            self.assertEqual(command.call_args.args[-1], 'Return')
+        self.assertEqual(journey.snapshot()[0], replacement)
+
+        later = self.fresh_start([settled, replacement])
+        with patch.object(workspace.time, 'monotonic', side_effect=[0, 0]):
+            workspace.Window.ready_ordinary(later)
+        self.assertEqual(cv.Journey(later, Mock()).snapshot()[0], replacement)
+
     def test_x_keyboard_ownership_remains_required_before_each_input(self):
         app = SimpleNamespace(window='0x002a', active=Mock())
         journey = cv.Journey(app, Mock())
