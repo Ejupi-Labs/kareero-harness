@@ -794,6 +794,43 @@ fn actual_follow_reuses_only_exact_identity_and_keeps_each_original_receipt() {
     );
     assert!(read_second.is_ok());
 
+    // A second confirmation may have exactly the first reason and source.
+    // The independently recorded first operation still decides which won.
+    let mut same = input(&initial, first_goal);
+    same.reason = original.reason().to_owned();
+    let same = same.freeze().unwrap();
+    let same_result = submit_follow(&config, &location, &same).unwrap();
+    assert_eq!(same_result.outcome, FollowOutcome::AlreadyFollowed);
+    let exchange_winner = |demote: Uuid, promote: Uuid| {
+        edit_controlled_company_pair(&pair, |rows| {
+            assert_eq!(rows.execute("UPDATE followed_company_follow_outcomes SET outcome='already_followed' WHERE request=?1 AND outcome='saved'",[demote.as_bytes().as_slice()])?,1);
+            assert_eq!(rows.execute("UPDATE followed_company_follow_outcomes SET outcome='saved' WHERE request=?1 AND outcome='already_followed'",[promote.as_bytes().as_slice()])?,1);
+            Ok(())
+        })
+    };
+    exchange_winner(original_request, same.request());
+    let inspected = Cell::new(false);
+    let recovery = write_company_follow(
+        &config,
+        &location,
+        &original,
+        &|_, _| true,
+        |_, _, _| panic!("receipt inspection cannot save again"),
+        |rows, ready| {
+            inspected.set(true);
+            assert!(follow::cold(rows, ready, first_goal, original_request).is_err());
+            assert!(follow::cold(rows, ready, first_goal, same.request()).is_err());
+            assert!(follow::confirm(rows, ready, &same).is_err());
+            assert!(follow::cold_current_goal(rows, ready, first_goal, None).is_err());
+            assert!(follow::saved_companies(rows, ready, first_goal).is_err());
+            follow::confirm(rows, ready, &original)
+        },
+    );
+    assert!(recovery.is_err() && inspected.get());
+    exchange_winner(same.request(), original_request);
+    assert!(submit_follow(&config, &location, &original).unwrap() == saved);
+    assert!(submit_follow(&config, &location, &same).unwrap() == same_result);
+
     edit_controlled_company_pair(&pair, |rows| {
         rows.execute(
             "UPDATE followed_company_follows SET reason='Altered private reason' WHERE id=?1",
@@ -841,6 +878,33 @@ fn actual_follow_reuses_only_exact_identity_and_keeps_each_original_receipt() {
         )
         .is_err()
     );
+    // A Ready shelf can be empty, but an independently settled first
+    // request cannot rebuild its own missing winning association.
+    edit_controlled_company_pair(&pair, |rows| {
+        rows.execute("DELETE FROM followed_company_follow_outcomes", [])?;
+        rows.execute("DELETE FROM followed_company_observations", [])?;
+        rows.execute("DELETE FROM followed_company_follows", [])?;
+        rows.execute("DELETE FROM followed_company_identities", [])?;
+        Ok(())
+    });
+    let missing_winner = Cell::new(false);
+    let tried = write_company_follow(
+        &config,
+        &location,
+        &original,
+        &|_, _| true,
+        |rows, ready, fresh| {
+            assert!(!fresh);
+            assert!(follow::saved_companies(rows, ready, first_goal)?.is_empty());
+            missing_winner.set(true);
+            let refused = follow::save(rows, ready, &original, false);
+            assert!(refused.is_err());
+            assert!(follow::saved_companies(rows, ready, first_goal)?.is_empty());
+            refused
+        },
+        |_, _| Ok(()),
+    );
+    assert!(tried.is_err() && missing_winner.get());
     println!(
         "\nKAREERO_COMPANY_WRITE_CHECK actual_follow_reuses_only_exact_identity_and_keeps_each_original_receipt"
     );
