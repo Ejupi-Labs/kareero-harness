@@ -746,7 +746,7 @@ describe.each(['Campaign', 'Panta'])('%s packet document identity', entry => {
       await open(); chooseVersion(first);
       const role = selector(first), box = checkbox(first), other = checkbox(second);
       const reverse = mode !== 'forward', target = reverse ? role : box, from = reverse ? other : button('back');
-      const identity = box.labels?.[0] ?? document.getElementById(box.getAttribute('aria-labelledby')!)!;
+      const identity = box.labels![0]!;
       const visible = mode === 'already visible';
       const page = document.documentElement, view = window.innerHeight;
       const rect = (top: number, height: number) => () => new DOMRect(80, top + 400 - page.scrollTop, 390, height);

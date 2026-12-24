@@ -505,7 +505,7 @@ describe('reading the packet during a Panta document entry check', () => {
       if (action === 'focus') { control('back').focus(); start.focus(); }
       if (action === 'copy' || action === 'wheel') start.dispatchEvent(new Event(action, { bubbles: true }));
       if (action === 'selection') {
-        const text = host.querySelector('.packet-file p')!.firstChild!;
+        const text = host.querySelector('.packet-file-choice label')!.firstChild!;
         document.getSelection()!.setBaseAndExtent(text, 6, text, 0);
         document.dispatchEvent(new Event('selectionchange'));
       }
@@ -557,7 +557,7 @@ describe('reading the packet during a Panta document entry check', () => {
   describe.each(['accepted', 'refused', 'error'])('%s response', outcome => {
     it.each([...waiting, ...interrupted])('respects %s without changing another visit', async mode => {
       const { control, calls, check, announce, host, pending, mount, exactChoice } = await visit();
-      const start = control(entry), line = host.querySelector('.packet-file p')!, text = line.firstChild!;
+      const start = control(entry), line = host.querySelector('.packet-file-choice label')!, text = line.firstChild!;
       const selection = document.getSelection()!;
       const point = (node: Element, action: string, pointerId = 1) => node.dispatchEvent(new PointerEvent(
         action, { button: 0, pointerId, isPrimary: true, bubbles: true },

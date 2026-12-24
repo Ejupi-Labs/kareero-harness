@@ -441,9 +441,9 @@ textarea[data-material-focus="excerpt"] { margin-block-start: .4rem; }
 .campaign-document-packet .packet-file-choice input {
   width: max(24px, 1.25rem); height: max(24px, 1.25rem); margin: 0; padding: 0;
 }
-.campaign-document-packet .packet-file-choice p { line-height: 1.4; }
 .campaign-document-packet .packet-file-choice span { display: block; color: var(--muted); }
 .campaign-document-packet .packet-file label { display: block; margin-block: .7rem; }
+.campaign-document-packet .packet-file-choice label { margin: 0; line-height: 1.4; overflow-wrap: anywhere; }
 .campaign-document-packet .packet-file select { display: block; color-scheme: light dark; }
 .campaign-document-packet .packet-held p + p { margin-top: .5rem; }
 .campaign-document-packet .packet-record ul { margin-block: .5rem; padding-inline-start: 1.4rem; }

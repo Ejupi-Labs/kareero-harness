@@ -390,11 +390,30 @@ export function createCampaignPacket(options: Options) {
       if (conflict && selected) continue;
       const row = doc.createElement('div'); row.className = 'packet-file';
       const choice = doc.createElement('div'); choice.className = 'packet-file-choice';
-      const name = doc.createElement('p'); name.id = prefix + 'file-' + id;
+      const name = doc.createElement('label'); name.id = prefix + 'file-' + id;
       const version = doc.createElement('span'); version.textContent = 'Version ' + id;
       name.append(`${d.filename} · ${d.format.toUpperCase()} `, version);
       const check = doc.createElement('input'); check.type = 'checkbox'; check.dataset.packetFocus = 'doc-' + id;
-      check.setAttribute('aria-labelledby', name.id);
+      name.htmlFor = check.id = prefix + 'choice-' + id;
+      const readingLabel = () => {
+        const selection = doc.getSelection();
+        return !!selection && !selection.isCollapsed && Array.from({ length: selection.rangeCount },
+          (_, index) => selection.getRangeAt(index)).some(range => range.intersectsNode(name));
+      };
+      let selectedOnRelease = false;
+      name.onpointerdown = () => { selectedOnRelease = false; };
+      name.onpointerup = () => { selectedOnRelease = readingLabel(); };
+      name.onpointercancel = () => { selectedOnRelease = false; };
+      name.onclick = event => {
+        const selectedByPointer = event.detail > 0 && selectedOnRelease;
+        selectedOnRelease = false;
+        if (!live(check) || check.disabled || !editable() || selectedByPointer || readingLabel()) {
+          event.preventDefault();
+          return;
+        }
+        check.focus({ preventScroll: true });
+        if (!live(check)) event.preventDefault();
+      };
       check.checked = !!selected; check.disabled = !editable() || !docsAvailable || conflict;
       check.onchange = () => {
         if (!live(check) || check.disabled || !editable()) return;
