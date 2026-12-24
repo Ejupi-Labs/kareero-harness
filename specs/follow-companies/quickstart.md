@@ -145,6 +145,12 @@ Clear the selection. Check that exactly one answer remains in its usual place an
 3. Move focus away deliberately and confirm the old outline disappears. Check a fresh Back activation returns once to the right goal. Repeat by keyboard, arriving at Back with Tab and returning with Enter. Keep the existing later selection, scrolling and window departure comparisons. Do not repair a clipped inactive view by moving the reader.
 4. Check the system Highlight rule with forced colors active. Record simulated style checks separately from an actual system palette. A calculated rectangle or stylesheet declaration alone cannot establish visible paint.
 
+## Open the page shown in the saved observation
+
+1. Save two namesakes with distinct pages across two goals. Reopen the original goal after restarting. Compare the selected Page and Final page in a compact window and at double text size. Verify the company, full address and date remain readable.
+2. With a disposable browser receiver, activate **Open source website** once by keyboard and once by mouse. Compare both exact addresses to Page. Count two calls. Verify no contact by the connector, no change to the saved data, and no open from a passive return, held key, stale selection or replaced observation.
+3. Exercise delayed success, browser failure, missing answer, Check and Back during the visit. Check focus, selected text, reading position and announcements. Reread locally after uncertainty and require another deliberate action. Repeat with an unavailable Check and a publisher mismatch according to [Open the saved official website](contracts/open-the-saved-official-website.md).
+
 ## Recheck the official page on the selected Direct detail
 
 Use [Check the saved official source](contracts/check-the-saved-official-source.md). Prepare two namesakes and save one in a second goal with another reason. Check one official page once with the keyboard. Present identical content with a new fetch time, then a confirmed change removing the invitation, a verified different publisher and a failure. Review the dated original instructions and status offline after restart. Compare receipts and the unselected associations. Require one page operation per explicit action and none on return or local Check.

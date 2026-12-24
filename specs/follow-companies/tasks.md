@@ -84,6 +84,11 @@ Qualify the ownership and storage gates first. Complete deliberate review and Fo
 
 - [ ] T002.7 Reproduce the absent pointer focus outline on the retained Back button. Review the [focus rule](contracts/company-shelf-reader.md#show-focus-on-the-current-back-button), add a failing scoped style check, implement the outline and [verify all four painted edges](quickstart.md#see-where-mouse-focus-remains) with both input methods. Keep the existing passive release, selection, blur and ordinary activation comparisons. Covers FR-001 and SC-005.
 
+## Open the page shown in the saved observation
+
+- [ ] T008.2 [US2] Write failing tests and implement [Open the saved official website](contracts/open-the-saved-official-website.md) on the live Direct detail selection. Prove the exact authorized browser handoff and every no-handoff case, including a later Check, displacement, namesakes, withdrawal and changed evidence. Keep the handler ungranted during initial verification.
+- [ ] T008.3 [US2] Exercise and implement the single Open action in the mounted company detail with independent Check and retirement. Test pending and retained views, recovery, accessible naming and focus. Qualify the narrow local Linux permission and the controlled installed receiver before acceptance.
+
 ## Recheck the official page on the selected Direct detail
 
 - [ ] T009.1 Independently review [Check the saved official source](contracts/check-the-saved-official-source.md). Test and implement the existing-only Ready writer and evidence comparison in the original company shelf and anchor. Verify meaningful changes, retained evidence, scope, physical denial witnesses and competing native processes before granting the command.

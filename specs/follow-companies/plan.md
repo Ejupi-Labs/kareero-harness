@@ -109,6 +109,10 @@ For [exact recovery](contracts/retry-the-original-follow-after-a-local-check.md)
 
 Keep the existing Direct command split in `company_records/commands.rs`. Decode the new answer only for the live local Check. Mount Retry in the same form after native and wire controls. Preserve the stock account, receipt, accessibility and installed gates.
 
+## Open the page shown in the saved observation
+
+Follow [Open the saved official website](contracts/open-the-saved-official-website.md). Reuse the current detail selection and local Ready read in the existing Linux Direct child. Resolve the saved page natively and use the vacancy opener's browser handoff. Keep the claim mutually exclusive with Check for this selection. No work on the page requires an external fetch by Kareero. Separate the two narrow permissions and provide retirement whenever a detail can authorize either action. Release each only after the relevant command, concurrency, mounted and independent checks. Use an isolated default browser receiver in installed verification.
+
 ## Recheck the official page on the selected Direct detail
 
 [Check the saved official source](contracts/check-the-saved-official-source.md) is the next Direct increment. Reuse original Ready custody, reviewed publisher proof and the bounded connector. Implement and qualify the existing-only writer separately from the child-local detail authorization and appearance. Verify late writers and equal dispositions in isolated processes before relying on physical denial witnesses. Keep the existing schema, stock foreground entry and passive actions. Do not grant the new source action before independent review.
