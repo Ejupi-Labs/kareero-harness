@@ -110,7 +110,12 @@ fn collision_and_links_leave_both_original_objects_untouched() {
     let folder = f.folder();
     assert_eq!(folder.save(f.packet, CV, None, || true), Outcome::Exists);
     assert_eq!(folder.check(f.packet, CV, None), Outcome::Unconfirmed);
-    assert!(fs::symlink_metadata(f.output()).unwrap().is_symlink());
+    assert!(
+        fs::symlink_metadata(f.output())
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
     fs::remove_file(f.output()).unwrap();
     fs::create_dir(f.output()).unwrap();
     symlink(&sentinel, f.output().join("CV variant.docx")).unwrap();
