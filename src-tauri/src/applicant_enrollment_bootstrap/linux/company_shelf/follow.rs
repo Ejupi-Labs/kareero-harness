@@ -472,11 +472,13 @@ fn identity_for_proof(
     }
 }
 
+type WinningAssociation = (Uuid, Uuid);
+
 fn association_for(
     rows: &PreparedRows<'_>,
     follow: &ConfirmedFollow,
     label: &CompanyLabel,
-) -> Result<(Option<Uuid>, Option<(Uuid, Uuid)>)> {
+) -> Result<(Option<Uuid>, Option<WinningAssociation>)> {
     let observation = follow.observation();
     let established = identity_for_proof(rows, &observation.source_proof, label)?;
     let winning_association = if let Some(company) = established {

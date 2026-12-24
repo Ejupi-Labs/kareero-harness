@@ -232,10 +232,11 @@ impl OriginalCompanyWriter<'_> {
             })
             .map_err(|_| Unconfirmed)?;
             if blocked {
-                if let Some((_, refused_before_effect)) = retry {
-                    if pair.current() && owner_current() {
-                        refused_before_effect.set(true);
-                    }
+                if let Some((_, refused_before_effect)) = retry
+                    && pair.current()
+                    && owner_current()
+                {
+                    refused_before_effect.set(true);
                 }
                 return Err(Unconfirmed);
             }
