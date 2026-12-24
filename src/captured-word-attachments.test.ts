@@ -2,13 +2,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mountApplicationPacket } from './application-packet';
 import * as packets from './local-packets';
-import type { PacketApi, PacketContext, Saved } from './local-packets';
-import type { AssessmentScope } from './local-assessments';
+import type { CapturedAttachments as AttachmentReview, PacketContext, Saved } from './local-packets';
 import type { CapturedPacketEntry } from './captured-packet';
 import { browserAssessmentId } from './browser-listings';
 import { browserVacancy, facts, goal, listing, namesake, scope, secondGoalVersion, selectedPosting, version1, version2 } from './captured-application.test-fixture';
 
-type AttachmentReview = { packet: Saved; attachments: { name: string; bytes: number; sha256: string }[] };
 type Caller = (command: string, args: Record<string, unknown>) => Promise<unknown>;
 type AttachmentReader = (value: Saved, call?: Caller) => Promise<AttachmentReview>;
 const command = 'get_captured_packet_attachments';
@@ -42,10 +40,6 @@ function reader(): AttachmentReader {
   expect(read, 'The passive local attachment reader').toBeTypeOf('function');
   return read!;
 }
-type MountWithAttachments = (host: HTMLElement, scope: AssessmentScope, back: () => void, api?: PacketApi,
-  use?: (packet: Saved) => void, entry?: CapturedPacketEntry, continuation?: (review: AttachmentReview, stillHere?: () => boolean) => void,
-  resume?: Saved) => ReturnType<typeof mountApplicationPacket>;
-const mountWithAttachments = mountApplicationPacket as MountWithAttachments;
 
 function anotherCapture(value: AttachmentReview) {
   const observation = { ...structuredClone(namesake), payload: structuredClone(listing.payload) };
@@ -146,8 +140,9 @@ function fixture(origin: 'goal' | 'agent', withContinuation = true) {
   let visit: ReturnType<typeof mountApplicationPacket>;
   function dispose() { visit.dispose(); lives.delete(dispose); }
   function mount(resume?: Saved) {
-    visit = mountWithAttachments(host, scope, () => { back(); dispose(); }, packets.packetAdapter(calls),
-      origin === 'agent' ? use : undefined, entry, withContinuation ? continuation : undefined, resume);
+    const review = resume && { packet: resume, attachments: structuredClone(valid.attachments) };
+    visit = mountApplicationPacket(host, scope, () => { back(); dispose(); }, packets.packetAdapter(calls),
+      origin === 'agent' ? use : undefined, entry, withContinuation ? continuation : undefined, review);
     lives.add(dispose);
   }
   function button(label: string | RegExp) {
@@ -300,7 +295,7 @@ describe('Review Word attachments from the saved Browser version', () => {
     });
     const host = document.body.appendChild(document.createElement('main'));
     const use = vi.fn(), continueTo = vi.fn();
-    const mounted = mountWithAttachments(host, pantaScope, vi.fn(), packets.packetAdapter(native), use, undefined, continueTo);
+    const mounted = mountApplicationPacket(host, pantaScope, vi.fn(), packets.packetAdapter(native), use, undefined, continueTo);
     lives.add(mounted.dispose); await settle();
     const versionButton = [...host.querySelectorAll('button')].find(item => item.textContent?.startsWith('Open version 2'))!;
     expect(versionButton).toBeDefined(); versionButton.focus(); versionButton.click(); await settle();
