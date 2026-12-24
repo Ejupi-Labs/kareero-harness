@@ -140,8 +140,8 @@ class AssessmentChecks(unittest.TestCase):
         self.assertEqual(len(COMMANDS), 13)
         self.assertEqual(len(SETUP), 4)
         self.assertEqual(len(COEXISTENCE), 2)
-        self.assertEqual(len(CASES), 56)
-        self.assertEqual(len(set(CASES.values())), 56)
+        self.assertEqual(len(CASES), 58)
+        self.assertEqual(len(set(CASES.values())), 58)
         self.assertEqual(set(CHECKS), set(CASES))
         for case in (*SETUP, *COEXISTENCE, *COMMANDS, "writing-return"):
             lines = [] if case == "writing-return" else ["WRITING_CURRENT_PERSON_FIXTURE_ENTERED"]
@@ -452,6 +452,24 @@ class AssessmentChecks(unittest.TestCase):
                         "PrivateNetwork=yes", "NoNewPrivileges=yes", "ProtectSystem=strict", "ProtectHome=yes"):
             self.assertIn("--property=" + setting + " ", step)
         self.assertIn("trap cleanup EXIT", step)
+
+    def test_require_the_original_employer_store_and_its_own_two_fresh_visits(self):
+        names = (
+            "the_unused_employer_owner_survives_review_without_creating_a_policy",
+            "the_employer_store_is_separate_and_rejects_replaced_request_history_or_journal",
+        )
+        self.assertEqual(driver.EMPLOYER_STORAGE, names)
+        for case in names:
+            self.assertEqual(CASES[case], driver.PARENT + "protected_exclusions::" + case)
+            marker = "KAREERO_EMPLOYER_STORE_CHECK " + case
+            self.assertEqual(CHECKS[case], marker)
+            observed = self.result(case)
+            check_output(case, observed)
+            for changed in (observed.replace(marker, ""), observed.replace(marker, CHECKS[names[0 if case == names[1] else 1]]),
+                            observed.replace(" stdout ----", " other ----"), observed + marker,
+                            observed + "\ntest unrelated ... ok\n", observed.replace("0 ignored", "1 ignored")):
+                with self.assertRaises(CheckFailed):
+                    check_output(case, changed)
 
     def test_application_check_observes_each_isolated_owner_and_all_four_processes(self):
         owner = "applicant_enrollment_review::owner::consent::tests::settlement::personal_reports::"
