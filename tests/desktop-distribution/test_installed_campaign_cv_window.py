@@ -77,6 +77,124 @@ class KeyboardEvidence(unittest.TestCase):
             item['pid'] = 42 if item['id'] in ('application', 'frame', 'host') else 84
         return workspace.campaign_window_rows(rows, 42)
 
+    def text_projection(self, shortlist, projection):
+        rows = self.embedded_posting(shortlist)
+        caption, choice = rows[-2:]
+        expected = choice['description']
+        if projection == 'direct':
+            caption.update(role='static', native_role='static')
+        elif projection in ('paragraph-child', 'related-child'):
+            caption['text'] = ''
+            child = dict(row('caption-text', caption['id'], 'text', text=expected), pid=caption['pid'])
+            rows.insert(-1, child)
+            if projection == 'related-child':
+                choice['description_ids'] = ('caption-text',)
+        return rows, expected
+
+    def test_native_caption_projection_and_layout_whitespace_in_both_views(self):
+        for shortlist in (True, False):
+            for projection in ('existing', 'direct', 'paragraph-child', 'related-child'):
+                with self.subTest(shortlist=shortlist, projection=projection):
+                    rows, expected = self.text_projection(shortlist, projection)
+                    choice = rows[-1]
+                    rendered = ' \t' + expected.replace(' · ', ' \n  ·\t ') + '\r\n'
+                    choice['description'] = rendered
+                    for member in rows:
+                        if member['id'] in ('caption', 'caption-text') and member['text']:
+                            member['text'] = rendered
+                    self.assertEqual(cv.publication_control(rows, choice['name'], expected, shortlist=shortlist), [choice])
+
+    def test_related_leaf_refuses_conflicting_split_duplicate_detached_or_hidden_caption(self):
+        for shortlist in (True, False):
+            prefix = 'campaign-shortlist-' if shortlist else 'campaign-picker-'
+            for problem, stage in (('wrapper conflict', 'caption-projection'), ('extra projection', 'caption-projection'),
+                                    ('detached', 'relation'), ('hidden leaf', 'caption-projection'),
+                                    ('editable leaf', 'caption-projection'), ('missing relation', 'relation'),
+                                    ('split token', 'caption-projection'), ('nonordinary whitespace', 'caption-projection'),
+                                    ('wrong description', 'description'), ('same-title sibling', 'relation'),
+                                    ('changed path', 'enclosing-view')):
+                with self.subTest(shortlist=shortlist, problem=problem):
+                    rows, expected = self.text_projection(shortlist, 'related-child')
+                    caption, leaf, choice = rows[-3:]
+                    if problem == 'wrapper conflict':
+                        caption['text'] = 'Another posting'
+                    elif problem == 'extra projection':
+                        rows.insert(-1, dict(leaf, id='extra-text', position=1))
+                    elif problem == 'detached':
+                        leaf.update(parent='section', actual_parent='section')
+                    elif problem == 'hidden leaf':
+                        leaf['states'].discard('VISIBLE')
+                    elif problem == 'editable leaf':
+                        leaf['states'].add('EDITABLE')
+                    elif problem == 'missing relation':
+                        choice['description_ids'] = ()
+                    elif problem == 'split token':
+                        leaf['text'] = expected.replace('https://', 'https: //') if shortlist else expected.replace('42', '4 2')
+                    elif problem == 'nonordinary whitespace':
+                        leaf['text'] = expected.replace(' · ', '\u00a0· ')
+                    elif problem == 'wrong description':
+                        choice['description'] = expected + ' elsewhere'
+                    elif problem == 'same-title sibling':
+                        other = row('other', 'list', 'list item', position=1)
+                        foreign = dict(leaf, id='foreign-caption', parent='other', actual_parent='other')
+                        rows.extend((other, row('other-title', 'other', 'heading', cv.ROLE), foreign))
+                        choice['description_ids'] = ('foreign-caption',)
+                    elif problem == 'changed path':
+                        leaf['actual_parent'] = 'another-parent'
+                    with self.assertRaisesRegex(cv.WindowFailure, '^' + prefix + stage + '$'):
+                        cv.publication_control(rows, choice['name'], expected, shortlist=shortlist)
+
+    def test_activation_pins_relation_target_and_exact_leaf_after_the_initial_projection(self):
+        for shortlist in (True, False):
+            prefix = 'campaign-shortlist-' if shortlist else 'campaign-picker-'
+            for problem in ('changed relation target', 'replacement leaf', 'changed leaf position', 'changed leaf owner'):
+                with self.subTest(shortlist=shortlist, problem=problem):
+                    first, expected = self.text_projection(shortlist, 'related-child')
+                    later, _ = self.text_projection(shortlist, 'related-child')
+                    leaf, choice = later[-2:]
+                    if problem == 'changed relation target':
+                        choice['description_ids'] = ('caption',)
+                    elif problem == 'replacement leaf':
+                        leaf['id'] = 'replacement-text'
+                        choice['description_ids'] = ('replacement-text',)
+                    elif problem == 'changed leaf position':
+                        leaf['position'] = 1
+                    else:
+                        leaf['pid'] = 85
+                    journey = cv.Journey(Mock(), Mock())
+                    view = (0, 0, 100, 100)
+                    journey.snapshot = Mock(side_effect=[(first, view), (later, view)])
+                    journey.owned_keyboard = Mock()
+                    journey.key = Mock()
+                    with self.assertRaisesRegex(cv.WindowFailure, '^' + prefix + 'activation$'):
+                        cv.activate_publication(journey, first[-1]['name'], expected, shortlist=shortlist)
+                    journey.key.assert_not_called()
+
+    def test_failed_publication_wait_keeps_the_fixed_predicate_reason(self):
+        for shortlist in (True, False):
+            prefix = 'campaign-shortlist-' if shortlist else 'campaign-picker-'
+            for issue in ('choice', 'description', 'relation', 'caption-projection', 'enclosing-view'):
+                with self.subTest(shortlist=shortlist, issue=issue):
+                    rows, context = self.text_projection(shortlist, 'related-child')
+                    action = rows[-1]['name']
+                    if issue == 'choice':
+                        rows.pop()
+                    elif issue == 'description':
+                        rows[-1]['description'] = 'Wrong listing'
+                    elif issue == 'relation':
+                        rows[-1]['description_ids'] = ()
+                    elif issue == 'caption-projection':
+                        rows[-2]['text'] += ' changed'
+                    else:
+                        next(member for member in rows if member['id'] == 'section')['states'].clear()
+                    journey = cv.Journey(Mock(), Mock())
+                    journey.snapshot = Mock(return_value=(rows, (0, 0, 100, 100)))
+                    journey.key = Mock()
+                    with patch.object(cv.time, 'monotonic', side_effect=[0, 1, 16]), \
+                         patch.object(cv.time, 'sleep'), self.assertRaisesRegex(cv.WindowFailure, '^' + prefix + issue + '$'):
+                        cv.activate_publication(journey, action, context, shortlist=shortlist)
+                    journey.key.assert_not_called()
+
     def test_exact_posting_inside_the_verified_native_document(self):
         for shortlist in (True, False):
             with self.subTest(shortlist=shortlist):
@@ -98,7 +216,9 @@ class KeyboardEvidence(unittest.TestCase):
                 ('pane', {'actual_parent': 'forward'}), ('pane', {'actual_parent': 'heading'}),
                 ('pane', {'actual_parent': None}), ('pane', {'pid': 42}),
                 ('pane', {'name': 'Editor'}), ('caption', {'states': {'SHOWING'}})):
-            for shortlist, reason in ((True, 'campaign-shortlist-identity'), (False, 'campaign-picker-identity')):
+            for shortlist in (True, False):
+                prefix = 'campaign-shortlist-' if shortlist else 'campaign-picker-'
+                reason = prefix + ('caption-projection' if key == 'caption' else 'enclosing-view')
                 with self.subTest(key=key, changed=changed, shortlist=shortlist):
                     rows = self.embedded_posting(shortlist)
                     cv.index_nodes(rows)[key].update(changed)
@@ -113,7 +233,7 @@ class KeyboardEvidence(unittest.TestCase):
                 rows.insert(-1, extra)
                 if parent == 'document':
                     cv.index_nodes(rows)['section'].update(parent='extra', actual_parent='extra')
-                with self.assertRaisesRegex(cv.WindowFailure, '^campaign-shortlist-identity$'):
+                with self.assertRaisesRegex(cv.WindowFailure, '^campaign-shortlist-enclosing-view$'):
                     cv.publication_control(rows, rows[-1]['name'], rows[-1]['description'], shortlist=True)
 
     def test_shortlist_rechecks_the_document_process_and_embedded_return_before_keyboard_input(self):
@@ -147,13 +267,13 @@ class KeyboardEvidence(unittest.TestCase):
 
     def test_shortlist_requires_the_caption_related_to_the_same_action(self):
         context = 'Goal · Employer unknown · https://example.test/one'
-        for change in (lambda rows: rows[-1].update(description_ids=()),
-                       lambda rows: rows[-1].update(description='different'),
-                       lambda rows: rows[-2].update(parent='section', actual_parent='section')):
+        for change, reason in ((lambda rows: rows[-1].update(description_ids=()), 'relation'),
+                               (lambda rows: rows[-1].update(description='different'), 'description'),
+                               (lambda rows: rows[-2].update(parent='section', actual_parent='section'), 'relation')):
             with self.subTest(change=change):
                 rows = self.shortlist_rows()
                 change(rows)
-                with self.assertRaisesRegex(cv.WindowFailure, '^campaign-shortlist-identity$'):
+                with self.assertRaisesRegex(cv.WindowFailure, '^campaign-shortlist-' + reason + '$'):
                     cv.publication_control(rows, 'Prepare application', context, shortlist=True)
 
     def test_shortlist_can_identify_a_visible_but_offscreen_row_before_reading(self):
@@ -190,7 +310,7 @@ class KeyboardEvidence(unittest.TestCase):
                 item['parent'] = item['actual_parent'] = 'duplicate-item'
         duplicate[-1]['description_ids'] = ('duplicate-caption',)
         rows += duplicate
-        with self.assertRaisesRegex(cv.WindowFailure, '^campaign-shortlist-identity$'):
+        with self.assertRaisesRegex(cv.WindowFailure, '^campaign-shortlist-choice$'):
             cv.publication_control(rows, 'Prepare application', 'Goal · Employer unknown · https://example.test/one', shortlist=True)
 
     def test_shortlist_refuses_title_or_caption_in_nested_list_item(self):
@@ -202,7 +322,7 @@ class KeyboardEvidence(unittest.TestCase):
                 target = next(item for item in rows if item['id'] == key)
                 target['parent'] = target['actual_parent'] = 'nested'
                 rows.insert(-1, nested)
-                with self.assertRaisesRegex(cv.WindowFailure, '^campaign-shortlist-identity$'):
+                with self.assertRaisesRegex(cv.WindowFailure, '^campaign-shortlist-' + ('enclosing-view' if key == 'title' else 'relation') + '$'):
                     cv.publication_control(rows, 'Prepare application', context, shortlist=True)
 
     def test_shortlist_refuses_return_when_owner_stops_showing(self):
@@ -246,16 +366,16 @@ class KeyboardEvidence(unittest.TestCase):
         action = 'Review documents for this vacancy'
         tree = self.publication_rows()
         self.assertEqual(cv.publication_control(tree, action, context), [tree[-1]])
-        for change in (lambda rows: rows.pop(-2),
-                       lambda rows: rows[-2].update(text='A different vacancy'),
-                       lambda rows: rows[-1].update(description_ids=()),
-                       lambda rows: rows[-2]['states'].add('EDITABLE'),
-                       lambda rows: rows[-1].update(description='A different vacancy')):
+        for change, reason in ((lambda rows: rows.pop(-2), 'relation'),
+                               (lambda rows: rows[-2].update(text='A different vacancy'), 'caption-projection'),
+                               (lambda rows: rows[-1].update(description_ids=()), 'relation'),
+                               (lambda rows: rows[-2]['states'].add('EDITABLE'), 'caption-projection'),
+                               (lambda rows: rows[-1].update(description='A different vacancy'), 'description')):
             with self.subTest(change=change):
                 rows = self.publication_rows()
                 rows[-3]['name'] = context
                 change(rows)
-                with self.assertRaisesRegex(cv.WindowFailure, '^campaign-picker-identity$'):
+                with self.assertRaisesRegex(cv.WindowFailure, '^campaign-picker-' + reason + '$'):
                     cv.publication_control(rows, action, context)
 
     def test_selected_publication_requires_one_visible_heading_status_and_action_context(self):
@@ -275,7 +395,7 @@ class KeyboardEvidence(unittest.TestCase):
                 else:
                     target = rows[4] if changed == 'separate heading' else rows[5]
                     target.update(parent='document', actual_parent='document')
-                with self.assertRaisesRegex(cv.WindowFailure, '^campaign-picker-identity$'):
+                with self.assertRaisesRegex(cv.WindowFailure, '^campaign-picker-enclosing-view$'):
                     cv.publication_control(rows, action, context)
 
     def test_verified_publication_cannot_move_through_a_retired_action_caption_or_row(self):

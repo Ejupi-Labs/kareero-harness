@@ -48,7 +48,9 @@ class VisitControls(unittest.TestCase):
         pins = SimpleNamespace(fields=lambda: {'syntheticPin': 'a' * 64})
         for reason in ('campaign-readiness', 'campaign-tree', 'campaign-keyboard',
                        'campaign-shortlist-ready', 'campaign-shortlist-identity', 'campaign-shortlist-activation',
-                       'campaign-picker-ready', 'campaign-picker-identity', 'campaign-picker-activation'):
+                       'campaign-picker-ready', 'campaign-picker-identity', 'campaign-picker-activation',
+                       *(f'campaign-{view}-{detail}' for view in ('shortlist', 'picker')
+                         for detail in ('choice', 'description', 'relation', 'caption-projection', 'enclosing-view'))):
             progress = visit.Progress()
             progress.mark('birth-verified')
             progress.reason = reason
