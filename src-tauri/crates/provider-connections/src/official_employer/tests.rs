@@ -78,8 +78,8 @@ fn same_host_and_display_name_do_not_connect_another_company() {
     let (posting, page) = opening(BOARD, RAIL, NAME, TITLE);
     let (namesake, other_page) = opening(BOARD, PORT, NAME, TITLE);
     let found = identify(&rail, &rail_job, &posting, &page).unwrap();
-    assert_eq!(found.company(), &rail);
-    assert_eq!(found.posting().response_sha256, posting.response_sha256);
+    assert_eq!(found.company_body_digest(), &rail.source_body_digest);
+    assert_eq!(found.posting_response_digest(), posting.response_sha256);
     assert!(identify(&port, &port_job, &namesake, &other_page).is_some());
     assert!(identify(&rail, &rail_job, &namesake, &other_page).is_none());
     assert!(identify(&port, &port_job, &posting, &page).is_none());
