@@ -199,6 +199,11 @@ impl Entries {
                                 parent_generation: *parent_generation,
                                 #[cfg(target_os = "linux")]
                                 assessment_directory: None,
+                                #[cfg(all(
+                                    target_os = "linux",
+                                    feature = "protected-employer-discovery"
+                                ))]
+                                discovery_selection: None,
                                 #[cfg(target_os = "linux")]
                                 assessment_facts_allowed: false,
                                 assessment_history_allowed: issuer

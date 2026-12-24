@@ -273,6 +273,20 @@ fn with_policy<T>(
     live: &dyn Fn() -> bool,
     visit: impl FnOnce(Option<&PreparedRows<'_>>, &Authority<'_>) -> Result<T, Unconfirmed>,
 ) -> Result<T, Unconfirmed> {
+    with_policy_history(owner, entry, live, |snapshot, held| {
+        visit(snapshot.map(|(rows, _, _)| rows), held)
+    })
+}
+
+fn with_policy_history<T>(
+    owner: &HeldWritingOwner<'_>,
+    entry: Entry,
+    live: &dyn Fn() -> bool,
+    visit: impl FnOnce(
+        Option<(&PreparedRows<'_>, LedgerHistory, Recovery)>,
+        &Authority<'_>,
+    ) -> Result<T, Unconfirmed>,
+) -> Result<T, Unconfirmed> {
     passive(owner, entry, live, |source, custody, account| {
         if let Some((pair, requests)) = source {
             read_verified(
@@ -280,11 +294,11 @@ fn with_policy<T>(
                 custody,
                 requests,
                 account,
-                |rows, held, _, recovery| {
+                |rows, held, history, recovery| {
                     if recovery == Recovery::Pending {
                         return Err(Unconfirmed);
                     }
-                    visit(Some(rows), held)
+                    visit(Some((rows, history, recovery)), held)
                 },
             )
         } else {
@@ -298,6 +312,9 @@ fn with_policy<T>(
         }
     })
 }
+
+#[cfg(feature = "protected-employer-discovery")]
+pub(crate) mod discovery;
 
 /// Check discloses only this exact, applicable retained original. It uses no
 /// live-review proof and never changes the independent witness or SQLite pair.

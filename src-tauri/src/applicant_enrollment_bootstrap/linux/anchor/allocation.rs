@@ -613,6 +613,8 @@ pub(super) enum DirectoryAccess {
     CompanyFollowCheck,
     SavedEmployerDecision,
     EmployerDecisionHistory,
+    #[cfg(feature = "protected-employer-discovery")]
+    EmployerDiscovery,
 }
 
 impl DirectoryAccess {
@@ -624,6 +626,10 @@ impl DirectoryAccess {
     }
 
     fn reads_company(self) -> bool {
+        #[cfg(feature = "protected-employer-discovery")]
+        if self == Self::EmployerDiscovery {
+            return true;
+        }
         matches!(
             self,
             Self::CompanyShelf
@@ -688,6 +694,10 @@ fn with_verified_first_active<T>(
     // cooperating account, settlement and registry locks through the decision.
     let exclusive = access.exclusion();
     let _settlement_lock = exclusive.then(|| settlement.lock_exclusive()).transpose()?;
+    #[cfg(feature = "protected-employer-discovery")]
+    let _discovery_settlement_lock = (access == DirectoryAccess::EmployerDiscovery)
+        .then(|| settlement.lock_shared())
+        .transpose()?;
     let read = if exclusive {
         PreparedRegistryRead::admit_original(outer, RegistryAccess::ExistingCompany)?
     } else {
@@ -837,6 +847,8 @@ pub(super) fn with_first_active(
         assessment_root: Option<&'a File>,
         report_context: Option<WritingContext<'a>>,
         exclusion_context: Option<WritingContext<'a>>,
+        #[cfg(feature = "protected-employer-discovery")]
+        discovery_context: Option<WritingContext<'a>>,
         company_review: bool,
     }
     impl HeldApplicantSelection for FirstSelection<'_> {
@@ -890,6 +902,19 @@ pub(super) fn with_first_active(
             })
             .map_err(|_| Unavailable)
         }
+        #[cfg(feature = "protected-employer-discovery")]
+        fn with_discovery_owner(
+            &self,
+            visit: &mut crate::saved_goal_entries::DiscoveryOwnerVisit<'_>,
+        ) -> Result<(), Unavailable> {
+            let context = self.discovery_context.ok_or(Unavailable)?;
+            let company = self.first.company_root.as_ref().ok_or(Unavailable)?;
+            let binding = self.first.company_owner.as_ref().ok_or(Unavailable)?;
+            lend_writing_owner(&self.first, context, WritingAccess::Read, |owner| {
+                visit(owner, company, binding).map_err(|_| Unconfirmed)
+            })
+            .map_err(|_| Unavailable)
+        }
     }
     with_verified_first_active(
         outer,
@@ -905,6 +930,9 @@ pub(super) fn with_first_active(
                     .then(|| WritingContext::new(outer, settlement)),
                 exclusion_context: access
                     .exclusion()
+                    .then(|| WritingContext::new(outer, settlement)),
+                #[cfg(feature = "protected-employer-discovery")]
+                discovery_context: (access == DirectoryAccess::EmployerDiscovery)
                     .then(|| WritingContext::new(outer, settlement)),
                 company_review: matches!(
                     access,

@@ -40,6 +40,14 @@ impl OwnerBinding {
             id_hex(self.writing_child),
         )
     }
+
+    #[cfg(feature = "protected-employer-discovery")]
+    pub(crate) fn discovery_binding(&self) -> Result<[u8; 32], Unconfirmed> {
+        binding(
+            b"original employer discovery enrollment v1",
+            self.canonical(),
+        )
+    }
 }
 
 #[derive(Clone, Eq, PartialEq)]

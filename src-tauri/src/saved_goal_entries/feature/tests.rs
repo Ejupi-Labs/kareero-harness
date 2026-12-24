@@ -7,6 +7,9 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+#[cfg(feature = "protected-employer-discovery")]
+mod employer_discovery;
+
 struct Fixture {
     _temp: tempfile::TempDir,
     caller: Caller,

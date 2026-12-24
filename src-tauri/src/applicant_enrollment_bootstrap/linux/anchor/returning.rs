@@ -218,6 +218,10 @@ impl FirstApplicantAuthority {
 impl crate::saved_goal_entries::ApplicantAuthority for FirstApplicantAuthority {
     fn permits(&self, purpose: crate::saved_goal_entries::ApplicantPurpose) -> bool {
         use crate::saved_goal_entries::{ApplicantPurpose, SavedGoalFeature};
+        #[cfg(feature = "protected-employer-discovery")]
+        if purpose == ApplicantPurpose::EmployerDiscovery {
+            return true;
+        }
         matches!(
             purpose,
             ApplicantPurpose::Capture
@@ -298,6 +302,8 @@ impl crate::saved_goal_entries::ApplicantAuthority for FirstApplicantAuthority {
             ApplicantPurpose::EmployerDecisionHistory => {
                 allocation::DirectoryAccess::EmployerDecisionHistory
             }
+            #[cfg(feature = "protected-employer-discovery")]
+            ApplicantPurpose::EmployerDiscovery => allocation::DirectoryAccess::EmployerDiscovery,
             _ => return self.with_hold(profile, goal, visit),
         };
         let mode = if access.exclusion() {

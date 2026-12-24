@@ -99,7 +99,12 @@ impl IdentityProof {
     }
 }
 
+#[cfg(test)]
 fn exclusion_cue(proof: &str) -> Result<String> {
+    qualifying_cue(proof)?.ok_or(PrivateStoreUnavailable)
+}
+
+fn qualifying_cue(proof: &str) -> Result<Option<String>> {
     let proof = IdentityProof::parse(proof)?;
     let authority =
         url::Url::parse(&proof.source_authority).map_err(|_| PrivateStoreUnavailable)?;
@@ -127,13 +132,11 @@ fn exclusion_cue(proof: &str) -> Result<String> {
         // separately attributed, exact organization path when it is the cue
         // actually recorded in the verified company label.
         if authority.path() == "/" || proof.qualifier.as_deref() != Some(authority.path()) {
-            return Err(PrivateStoreUnavailable);
+            return Ok(None);
         }
         format!("{}{}", proof.official_domain, authority.path())
     };
-    label_text(&cue, 256)
-        .then_some(cue)
-        .ok_or(PrivateStoreUnavailable)
+    Ok(label_text(&cue, 256).then_some(cue))
 }
 
 pub(super) fn unique_exclusion_cue(
@@ -142,19 +145,34 @@ pub(super) fn unique_exclusion_cue(
     current: &ReviewedObservation,
     label: &CompanyLabel,
 ) -> Result<String> {
+    qualifying_exclusion_cue(rows, company, current, label)?.ok_or(PrivateStoreUnavailable)
+}
+
+pub(super) fn qualifying_exclusion_cue(
+    rows: &PreparedRows<'_>,
+    company: Uuid,
+    current: &ReviewedObservation,
+    label: &CompanyLabel,
+) -> Result<Option<String>> {
     if reviewed_company_label(current)? != *label {
         return Err(PrivateStoreUnavailable);
     }
-    let cue = exclusion_cue(&current.source_proof)?;
+    let Some(cue) = qualifying_cue(&current.source_proof)? else {
+        return Ok(None);
+    };
     let count: u32 = rows.query_row(
         "SELECT count(*) FROM followed_company_identities WHERE name=?1 AND official_domain=?2",
         rusqlite::params![label.name, label.official_domain],
         |row| row.get(0),
     )?;
-    if !(1..=ACTIVE_GOAL_LIMIT).contains(&count) {
+    if count == 0 {
         return Err(PrivateStoreUnavailable);
     }
+    if count > ACTIVE_GOAL_LIMIT {
+        return Ok(None);
+    }
     let mut matched = false;
+    let mut ambiguous = false;
     for offset in 0..count {
         let (id, proof): (Vec<u8>, String) = rows.query_row(
             "SELECT id,identity_proof FROM followed_company_identities
@@ -172,11 +190,14 @@ pub(super) fn unique_exclusion_cue(
                 return Err(PrivateStoreUnavailable);
             }
             matched = true;
-        } else if exclusion_cue(&proof)? == cue {
-            return Err(PrivateStoreUnavailable);
+        } else if qualifying_cue(&proof)?.is_none_or(|peer| peer == cue) {
+            ambiguous = true;
         }
     }
-    matched.then_some(cue).ok_or(PrivateStoreUnavailable)
+    if !matched {
+        return Err(PrivateStoreUnavailable);
+    }
+    Ok((!ambiguous).then_some(cue))
 }
 
 pub(super) fn check_reviewed_observation(value: &ReviewedObservation) -> Result<()> {
