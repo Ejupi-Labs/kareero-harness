@@ -289,6 +289,9 @@ fn explicit_follow_provisions_one_original_and_a_later_owner_read_recovers_it() 
     blocked();
     assert_eq!(fs::read(&journal).unwrap(), fs::read(&held).unwrap());
     assert_eq!(original_bytes(&config), ready);
+    println!(
+        "\nKAREERO_COMPANY_WRITE_CHECK explicit_follow_provisions_one_original_and_a_later_owner_read_recovers_it"
+    );
 }
 
 #[test]
@@ -369,6 +372,9 @@ fn rolled_back_first_follow_leaves_an_unconfirmed_original_and_never_replays() {
     assert_eq!(
         (fs::read(&main).unwrap(), fs::read(&journal).unwrap()),
         originals
+    );
+    println!(
+        "\nKAREERO_COMPANY_WRITE_CHECK rolled_back_first_follow_leaves_an_unconfirmed_original_and_never_replays"
     );
 }
 
@@ -460,4 +466,123 @@ fn settled_unused_company_namespace_recovers_one_exact_follow_after_reply_loss()
         .is_err()
     );
     assert_eq!(original_bytes(&config), ready);
+    println!(
+        "\nKAREERO_COMPANY_WRITE_CHECK settled_unused_company_namespace_recovers_one_exact_follow_after_reply_loss"
+    );
 }
+
+fn withdraw_at_frame(expected: usize) -> bool {
+    let Some((location, config)) = isolated_application_paths() else {
+        return false;
+    };
+    confirm_with_original_writing(&location, &config);
+    let initial = start_frame(&config, &location);
+    let goal = goal(&location);
+    let follow = input(&initial, goal).freeze().unwrap();
+    let before = original_bytes(&config);
+    let cut = Cell::new(false);
+    let current = |owner: &ApplicantSelection, id| {
+        assert_eq!(owner.applicant_id, follow.owner().applicant);
+        assert_eq!(id, goal);
+        let stage = frames(&original_bytes(&config).1, &before.1).len();
+        if stage == expected {
+            cut.set(true);
+        }
+        !cut.get()
+    };
+    assert!(
+        write_company_follow(
+            &config,
+            &location,
+            &follow,
+            &current,
+            |_, _, _| panic!("withdrawn owner reached the company transaction"),
+            |_, _| -> Result<(), _> { panic!("withdrawn owner reached company confirmation") },
+        )
+        .is_err()
+    );
+    assert!(cut.get());
+    let interrupted = original_bytes(&config);
+    assert_eq!(before.0, interrupted.0);
+    let chain = frames(&interrupted.1, &before.1);
+    assert_eq!(chain.len(), expected);
+    let path = pair_location(&config, &location, &initial, &chain);
+    assert_eq!(path.is_dir(), expected >= 4);
+    assert_eq!(
+        path.join("followed-companies.sqlite3").is_file(),
+        expected >= 5
+    );
+    assert!(!path.join("followed-companies.sqlite3-journal").exists());
+    let registry = reserved_child(&config, &location).join("applicant-registry.sqlite3");
+    let connection =
+        rusqlite::Connection::open_with_flags(registry, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+    if expected == 1 {
+        let count: u32 = connection
+            .query_row(
+                "SELECT count(*) FROM sqlite_schema WHERE name='applicant_followed_companies'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 0);
+    } else {
+        let (phase, objects): (String, bool) = connection.query_row(
+            "SELECT phase,(directory IS NULL AND main IS NULL AND journal IS NULL AND store_scope IS NULL) FROM applicant_followed_companies",
+            [], |row| Ok((row.get(0)?, row.get(1)?)),
+        ).unwrap();
+        assert!(objects);
+        assert_eq!(
+            phase,
+            if expected >= 4 {
+                "provisioning"
+            } else {
+                "never_used"
+            }
+        );
+    }
+    connection.close().unwrap();
+    let attested = if expected == 2 {
+        "empty"
+    } else {
+        "unavailable"
+    };
+    let native = FirstApplicantAuthority::new(config.clone());
+    crate::saved_goal_entries::assert_company_shelf_wire(
+        &location,
+        &native,
+        goal,
+        json!({"status":attested}),
+        false,
+    );
+    assert!(
+        write_company_follow(
+            &config,
+            &location,
+            &follow,
+            &|_, _| true,
+            |_, _, _| panic!("withdrawn intent reached the store on a subsequent call"),
+            |_, _| Ok(()),
+        )
+        .is_err()
+    );
+    assert_eq!(original_bytes(&config), interrupted);
+    true
+}
+
+macro_rules! withdrawal_after_frame {
+    ($name:ident, $frame:literal) => {
+        #[test]
+        fn $name() {
+            if withdraw_at_frame($frame) {
+                println!(concat!("\nKAREERO_COMPANY_WRITE_CHECK ", stringify!($name)));
+            }
+        }
+    };
+}
+
+withdrawal_after_frame!(withdraw_after_company_migration_start, 1);
+withdrawal_after_frame!(withdraw_after_company_migration_settlement, 2);
+withdrawal_after_frame!(withdraw_after_company_provisioning_start, 3);
+withdrawal_after_frame!(withdraw_after_company_directory_creation, 4);
+withdrawal_after_frame!(withdraw_after_company_main_creation, 5);
