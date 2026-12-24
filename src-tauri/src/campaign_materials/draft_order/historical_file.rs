@@ -280,6 +280,39 @@ fn claimed_draft(
     }))
 }
 
+#[derive(Eq, PartialEq)]
+pub(in crate::campaign_materials) struct PacketClaim {
+    input: ExportInput,
+    ancestry: Ancestry,
+}
+
+/// Reuse the full original Materials lineage without reopening Campaign or
+/// profile facts. Local preparation may already hold those owners.
+pub(in crate::campaign_materials) fn verify_packet_claim(
+    root: &Path,
+    operation: &Operation,
+    stored: &Stored,
+) -> Result<PacketClaim, Error> {
+    let goal_id = Uuid::parse_str(&stored.draft.request.selection.goal_id)
+        .map_err(|_| Error::ReviewUnavailable)?;
+    let anchor = HistoryAnchor {
+        goal_id,
+        review: operation.clone(),
+    };
+    read(root, |db| {
+        let draft = draft_for_history(db, &anchor)?.ok_or(Error::ReviewUnavailable)?;
+        let claim = claimed_draft(db, &draft, operation)?.ok_or(Error::ReviewUnavailable)?;
+        if claim.material != *stored {
+            return Err(Error::ReviewUnavailable);
+        }
+        Ok(PacketClaim {
+            input: claim.input,
+            ancestry: claim.ancestry,
+        })
+    })?
+    .ok_or(Error::ReviewUnavailable)
+}
+
 #[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
 #[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn claimed_in_snapshot(
