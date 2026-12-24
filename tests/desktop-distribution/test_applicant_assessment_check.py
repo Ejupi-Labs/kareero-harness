@@ -283,6 +283,9 @@ class AssessmentChecks(unittest.TestCase):
             failure = self.failed_report(case, [marker, "", panic, "an exact employer restart child failed"])
             evidence = ((role, "failed"), (source, 217))
             self.assertEqual(driver.company_failure_evidence(case, failure), evidence)
+            for other in ("EMPLOYER_RESTART_ORIGINALS private", "EMPLOYER_RESTART_READ_COMPLETE", "successes:"):
+                conflicting = failure.replace(marker, other + "\n" + marker)
+                self.assertEqual(driver.company_failure_evidence(case, conflicting), (None, None))
             for bad in (failure.replace("an exact employer restart child failed", "unrelated"),
                         failure.replace(marker, marker + "\n" + marker),
                         failure.replace(marker, marker + " /private"),
