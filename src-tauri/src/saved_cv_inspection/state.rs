@@ -2558,7 +2558,7 @@ mod tests {
             },
             phase: ReservationPhase::Unpublished,
         };
-        let check = |entry| store.check_unpublished_first(&saved, entry, lock);
+        let check = |entry: &ReservedAdmission| store.check_unpublished_first(&saved, entry, lock);
         assert!(check(&original).is_ok());
         assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
 
