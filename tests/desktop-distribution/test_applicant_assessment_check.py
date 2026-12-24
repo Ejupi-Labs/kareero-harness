@@ -23,6 +23,11 @@ REPORT_STEPS = {
                       "second_offer", "second_save", "retained_pair", "namesake", "unrelated", "handoff"),
     "report-reader": ("handoff", "applicant", "history", "retained_pair", "first_check", "second_check",
                       "namesake", "unrelated", "complete"),
+    "report-editor": ("handoff", "applicant", "history", "originals", "correction_offer",
+                      "correction_save", "correction_check", "withdrawal_offer", "withdrawal_check",
+                      "earlier_correction", "namesake", "unrelated", "complete"),
+    "report-verifier": ("handoff", "applicant", "history", "chain", "correction_check", "withdrawal_check",
+                        "originals", "namesake", "unrelated", "complete"),
 }
 
 
@@ -154,7 +159,7 @@ class AssessmentChecks(unittest.TestCase):
                 with self.assertRaises(CheckFailed):
                     check_output(case, success + "\n" + signal)
 
-    def test_application_check_observes_each_isolated_owner_and_both_processes(self):
+    def test_application_check_observes_each_isolated_owner_and_all_four_processes(self):
         owner = "applicant_enrollment_review::owner::consent::tests::settlement::personal_reports::"
         storage = (
             "fresh_confirmation_proves_unused_report_storage_without_initializing_it",
@@ -165,13 +170,17 @@ class AssessmentChecks(unittest.TestCase):
             "lost_original_posting_during_first_use_holds_before_any_report_file_can_be_created",
         )
         self.assertEqual(driver.REPORT_STORAGE, storage)
-        self.assertEqual(driver.REPORT_RETURN, ("report-writer", "report-reader"))
+        self.assertEqual(driver.REPORT_RETURN, ("report-writer", "report-reader", "report-editor", "report-verifier"))
         for case in (*storage, *driver.REPORT_RETURN):
             name = {"report-writer": "save_reports_from_the_actual_selected_goal",
-                    "report-reader": "read_reports_from_the_actual_selected_goal_in_a_new_process"}.get(case, case)
+                    "report-reader": "read_reports_from_the_actual_selected_goal_in_a_new_process",
+                    "report-editor": "change_one_report_on_the_actual_selected_goal",
+                    "report-verifier": "read_the_original_and_its_changes_in_a_new_process"}.get(case, case)
             self.assertEqual(CASES[case], owner + name)
             signal = ("KAREERO_REPORT_STORAGE_CHECK " + case if case in storage else
                       "KAREERO_PERSONAL_APPLICATION_CHECK " + case.split("-")[1] + " originals=2 namesakes=1")
+            if case in ("report-editor", "report-verifier"):
+                signal = signal.replace("originals=2", "originals=2 revisions=3")
             self.assertEqual(CHECKS[case], signal)
             output = self.result(case)
             check_output(case, output)
@@ -219,7 +228,7 @@ class AssessmentChecks(unittest.TestCase):
                 self.assertIsNone(driver.report_failure_step(case, None))
 
     def test_report_return_emits_only_a_fixed_failure_stage_and_never_credits_a_partial_visit(self):
-        writer, reader = driver.REPORT_RETURN
+        writer, reader, editor, verifier = driver.REPORT_RETURN
         for fault, expected, count in (
             ("writer_failed", "Personal application restart writer last step unused_witness", 1),
             ("reader_failed", "Personal application restart reader last step applicant", 2),
@@ -227,7 +236,13 @@ class AssessmentChecks(unittest.TestCase):
             ("launch", "Personal application restart writer launch failed", 1),
             ("bad_handoff", "Personal application restart writer handoff failed", 1),
             ("changed_handoff", "Personal application restart reader handoff failed", 2),
-            ("cleanup", "Personal application restart cleanup failed", 2),
+            ("editor_failed", "Personal application restart editor last step applicant", 3),
+            ("verifier_failed", "Personal application restart verifier last step applicant", 4),
+            ("correction_changed_handoff", "Personal application restart editor handoff failed", 3),
+            ("verification_changed_handoff", "Personal application restart verifier handoff failed", 4),
+            ("crossed_revision", "Personal application restart verifier observation failed", 4),
+            ("repeated_editor", "Personal application restart verifier observation failed", 4),
+            ("cleanup", "Personal application restart cleanup failed", 4),
         ):
             with self.subTest(fault=fault), tempfile.TemporaryDirectory() as home:
                 root_home = Path(home)
@@ -243,12 +258,24 @@ class AssessmentChecks(unittest.TestCase):
                         raise OSError("private /account/path")
                     if (fault == "writer_failed" and case == writer or
                             fault == "reader_failed" and case == reader or
+                            fault == "editor_failed" and case == editor or
+                            fault == "verifier_failed" and case == verifier or
                             fault == "crossed_progress" and case == writer):
                         markers = progress(case)[:2]
                         if fault == "crossed_progress":
                             markers.append(progress(reader)[0])
                         raise subprocess.CalledProcessError(101, ["/private/binary"], output=self.failed_report(case, markers))
-                    if case == writer and fault != "bad_handoff" or case == reader and fault == "changed_handoff":
+                    if fault == "repeated_editor" and case == verifier:
+                        return self.result(editor)
+                    if fault == "crossed_revision" and case == verifier:
+                        return self.result(verifier).replace("verifier correction_check", "verifier withdrawal_check")
+                    if fault == "correction_changed_handoff" and case == editor:
+                        body = path.read_bytes()
+                        path.unlink()
+                        path.write_bytes(body)
+                        path.chmod(0o600)
+                    if (case == writer and fault != "bad_handoff" or case == reader and fault == "changed_handoff"
+                            or case == verifier and fault == "verification_changed_handoff"):
                         path.write_text(json.dumps(self.reports()))
                         path.chmod(0o600)
                     return self.result(case)
@@ -347,7 +374,7 @@ class AssessmentChecks(unittest.TestCase):
                 with patch.object(driver, "invoke", side_effect=invoke):
                     if fault == "none":
                         driver.prove_report_return(Path(home), Path("tests"))
-                        self.assertEqual(len(visits), 2)
+                        self.assertEqual(len(visits), 4)
                     else:
                         with self.assertRaises(CheckFailed):
                             driver.prove_report_return(Path(home), Path("tests"))
