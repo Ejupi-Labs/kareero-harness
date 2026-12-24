@@ -4,7 +4,7 @@ use crate::applicant_enrollment_bootstrap::linux::company_shelf::{
     EvidenceWatch, follow::SourceEvidence,
 };
 use crate::applicant_enrollment_bootstrap::linux::{
-    anchor::with_original_company_writer,
+    anchor::with_original_source_writer,
     company_shelf::follow::{CompanyCheckStatus, SourceCheckCut, SourceCheckResponse},
 };
 use provider_connections::company_source::{self, CompanyObservation, ReadError};
@@ -34,12 +34,17 @@ impl<T> SourceSelection<T> {
         key
     }
 
-    pub(super) fn finish(&mut self, key: EvidenceKey, value: T) -> Result<(), Unavailable> {
+    pub(super) fn finish<R>(
+        &mut self,
+        key: EvidenceKey,
+        value: T,
+        publish: impl FnOnce() -> R,
+    ) -> Result<R, Unavailable> {
         if !matches!(self, Self::Reading(active) if *active == key) {
             return Err(Unavailable);
         }
         *self = Self::Ready(key, value);
-        Ok(())
+        Ok(publish())
     }
 
     pub(super) fn claim(&mut self, key: EvidenceKey) -> Result<T, Unavailable> {
@@ -261,7 +266,7 @@ impl Entries {
         let detail = &pending.detail;
         let caller = &pending.caller;
         let goal = pending.goal();
-        with_original_company_writer(config, &caller.profile, |writer| {
+        with_original_source_writer(config, &caller.profile, |writer| {
             self.with_locked_entry(caller, key.entry, |entry| {
                 let selected = writer.selection();
                 if !Self::is_direct_company_child(entry)

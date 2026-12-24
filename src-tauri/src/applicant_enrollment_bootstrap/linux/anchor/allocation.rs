@@ -15,9 +15,9 @@ use private_sqlite::{PreparedPairCustody, PreparedPairResult, PreparedPairUse};
 use std::os::unix::fs::OpenOptionsExt;
 
 mod company_writer;
-pub(crate) use company_writer::with_original_company_writer;
 #[cfg(test)]
 pub(crate) use company_writer::write_company_follow;
+pub(crate) use company_writer::{with_original_company_writer, with_original_source_writer};
 
 const REGISTRY_SIDECARS: &[&CStr] = &[
     c"applicant-registry.sqlite3-wal",
@@ -1169,6 +1169,14 @@ pub(super) fn read_initialized_registry(outer: &HeldControl<'_>) -> Result<bool,
         .map_err(|_| Unconfirmed)
 }
 
+/// Source checks need exclusive custody, but may never extend the registry.
+#[derive(Clone, Copy)]
+enum RegistryAccess {
+    Passive,
+    ExistingCompany,
+    FollowCompany,
+}
+
 struct PreparedRegistryRead<'a> {
     allocated: AllocatedWorkspace<'a>,
     control_log: File,
@@ -1190,10 +1198,14 @@ struct WritableRegistry {
 
 impl<'a> PreparedRegistryRead<'a> {
     fn admit(outer: &'a HeldControl<'a>) -> Result<Self, Unconfirmed> {
-        Self::admit_original(outer, false)
+        Self::admit_original(outer, RegistryAccess::Passive)
     }
 
-    fn admit_original(outer: &'a HeldControl<'a>, writable: bool) -> Result<Self, Unconfirmed> {
+    fn admit_original(
+        outer: &'a HeldControl<'a>,
+        access: RegistryAccess,
+    ) -> Result<Self, Unconfirmed> {
+        let writable = matches!(access, RegistryAccess::FollowCompany);
         if outer.original.version != 2 || !outer.still_current() {
             return Err(Unconfirmed);
         }
@@ -1202,10 +1214,9 @@ impl<'a> PreparedRegistryRead<'a> {
             .read(true)
             .append(writable)
             .open(descriptor_path(&outer.control))?;
-        let lock = if writable {
-            libc::LOCK_EX
-        } else {
-            libc::LOCK_SH
+        let lock = match access {
+            RegistryAccess::Passive => libc::LOCK_SH,
+            RegistryAccess::ExistingCompany | RegistryAccess::FollowCompany => libc::LOCK_EX,
         };
         if unsafe { libc::flock(control_log.as_raw_fd(), lock | libc::LOCK_NB) } != 0
             || ObjectWitness::original(&control_log, false)? != outer.original.origin.control

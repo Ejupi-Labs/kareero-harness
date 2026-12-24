@@ -29,13 +29,33 @@ pub(crate) fn with_original_company_writer<T>(
     profile: &Path,
     visit: impl FnOnce(OriginalCompanyWriter<'_>) -> Result<T, Unconfirmed>,
 ) -> Result<T, Unconfirmed> {
+    with_company_owner(config, profile, RegistryAccess::FollowCompany, visit)
+}
+
+/// A source check only changes an existing company association. Opening
+/// the account log or registry journal for writing would itself invalidate
+/// the pending owner's read witnesses even when no content was changed.
+pub(crate) fn with_original_source_writer<T>(
+    config: &Path,
+    profile: &Path,
+    visit: impl FnOnce(OriginalCompanyWriter<'_>) -> Result<T, Unconfirmed>,
+) -> Result<T, Unconfirmed> {
+    with_company_owner(config, profile, RegistryAccess::ExistingCompany, visit)
+}
+
+fn with_company_owner<T>(
+    config: &Path,
+    profile: &Path,
+    access: RegistryAccess,
+    visit: impl FnOnce(OriginalCompanyWriter<'_>) -> Result<T, Unconfirmed>,
+) -> Result<T, Unconfirmed> {
     returning::with_account_control(
         config,
         profile,
         libc::LOCK_EX,
         |origin, settlement, _, _| {
             let _settlement_lock = settlement.lock_exclusive()?;
-            let registry = PreparedRegistryRead::admit_original(origin, true)?;
+            let registry = PreparedRegistryRead::admit_original(origin, access)?;
             // Keep this descriptor open until the guarded callback and its pagers close.
             let _registry_lock = lock_original(&registry.main)?;
             let evidence = settlement.evidence();
@@ -103,7 +123,11 @@ impl OriginalCompanyWriter<'_> {
         } = self;
         let evidence = settlement.evidence();
         let current = || current_goal(&selection, follow.goal());
-        if &owner != follow.owner() || follow.goal().is_nil() || !current() {
+        if registry.writable.is_none()
+            || &owner != follow.owner()
+            || follow.goal().is_nil()
+            || !current()
+        {
             return Err(Unconfirmed);
         }
         let guard = WritingDirectory::hold(&registry, evidence, owner.writing_child, &current)?;
@@ -254,7 +278,7 @@ impl OriginalCompanyWriter<'_> {
             owner,
         } = self;
         let current = || current_goal(&selection, goal);
-        if goal.is_nil() || saved != expected.saved() || !current() {
+        if registry.writable.is_some() || goal.is_nil() || saved != expected.saved() || !current() {
             return Err(Unconfirmed);
         }
         let guard = WritingDirectory::hold(

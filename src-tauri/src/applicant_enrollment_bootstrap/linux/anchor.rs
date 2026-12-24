@@ -17,10 +17,10 @@ mod returning;
 pub(super) mod settlement;
 pub(crate) mod writing_store;
 use crate::applicant_enrollment_commands::EnrollmentReceipt;
-pub(crate) use allocation::with_original_company_writer;
 #[cfg(test)]
 pub(crate) use allocation::write_company_follow;
 pub(crate) use allocation::{HeldWritingOwner, PendingWritingOwner, WritingAccess};
+pub(crate) use allocation::{with_original_company_writer, with_original_source_writer};
 use continuity::AbsentReadNames;
 pub(crate) use continuity::OriginalContinuity;
 pub(crate) use continuity::PreparedRegistryContent;

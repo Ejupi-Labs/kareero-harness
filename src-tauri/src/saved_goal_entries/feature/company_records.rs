@@ -313,37 +313,40 @@ impl Entries {
             entry,
             CompanyRead::Detail(&saved),
             |visit, answer, witness| {
-                let row = visit.records.selected(entry, company)?;
-                if row.saved != saved {
-                    return Err(Unavailable);
-                }
+                let records = &mut visit.records;
+                let row = records
+                    .handles
+                    .get_mut(&company)
+                    .filter(|row| row.child == entry && row.saved == saved)
+                    .ok_or(Unavailable)?;
                 let CompanyAnswer::Detail(detail) = answer else {
                     return Err(Unavailable);
                 };
                 use follow::CompanyCheckStatus as Status;
-                let response = CompanyEvidence {
-                    company: row.summary(company),
-                    evidence,
-                    reason: detail.reason,
-                    original: preview(saved.label(), &detail.original),
-                    current: preview(saved.label(), &detail.current),
-                    check_status: match detail.check_status {
-                        Status::Confirmed => "confirmed",
-                        Status::Unchanged => "unchanged",
-                        Status::Changed => "changed",
-                        Status::Unavailable => "unavailable",
-                        Status::WrongPublisher => "wrong_publisher",
-                    },
-                    earlier: row.earlier(detail.history),
-                };
-                visit.records.source.finish(
+                // Check the read generation under this same visit lock before
+                // advancing a cursor, even for two reads of the same company.
+                records.source.finish(
                     key,
                     Box::new(SourceDetail {
                         expected: detail.expected,
                         witness,
                     }),
-                )?;
-                Ok(response)
+                    || CompanyEvidence {
+                        company: row.summary(company),
+                        evidence,
+                        reason: detail.reason,
+                        original: preview(saved.label(), &detail.original),
+                        current: preview(saved.label(), &detail.current),
+                        check_status: match detail.check_status {
+                            Status::Confirmed => "confirmed",
+                            Status::Unchanged => "unchanged",
+                            Status::Changed => "changed",
+                            Status::Unavailable => "unavailable",
+                            Status::WrongPublisher => "wrong_publisher",
+                        },
+                        earlier: row.earlier(detail.history),
+                    },
+                )
             },
         )
     }
