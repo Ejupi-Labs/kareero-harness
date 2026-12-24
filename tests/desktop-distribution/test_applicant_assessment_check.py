@@ -824,7 +824,7 @@ class AssessmentChecks(unittest.TestCase):
         step = after.split("\n      - ", 1)[0]
         self.assertIn("timeout-minutes: 48\n", step)
         self.assertEqual(step.count("RuntimeMaxSec="), 1)
-        for setting in ("RuntimeMaxSec=1200s", "TimeoutStopSec=10s", "KillMode=control-group",
+        for setting in ("RuntimeMaxSec=1320s", "TimeoutStopSec=10s", "KillMode=control-group",
                         "PrivateNetwork=yes", "NoNewPrivileges=yes", "ProtectSystem=strict", "ProtectHome=yes"):
             self.assertIn("--property=" + setting + " ", step)
         self.assertEqual(step.split("        run: |\n", 1)[1].splitlines()[0].strip(), "set -euo pipefail")
@@ -849,7 +849,7 @@ class AssessmentChecks(unittest.TestCase):
         settings = step.split("readonly -a proof_service=(\n", 1)[1].split(")", 1)[0]
         self.assertEqual(settings.replace(chr(92), "").split(), [
             "--quiet", "--wait", "--pipe", "--collect", '--uid="$account"', '--gid="$account"',
-            '--working-directory="$stage/home"', "--property=RuntimeMaxSec=1200s", "--property=TimeoutStopSec=10s",
+            '--working-directory="$stage/home"', "--property=RuntimeMaxSec=1320s", "--property=TimeoutStopSec=10s",
             "--property=KillMode=control-group", "--property=PrivateNetwork=yes", "--property=NoNewPrivileges=yes",
             "--property=ProtectSystem=strict", "--property=ProtectHome=yes", '--property=ReadWritePaths="$stage/home"',
             "/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "LANG=C.UTF-8", 'HOME="$stage/home"',
