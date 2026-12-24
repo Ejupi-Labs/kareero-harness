@@ -9,7 +9,8 @@ use crate::applicant_enrollment_bootstrap::linux::{
     Cut, Unconfirmed,
     anchor::{
         PassiveRegistryConsent, PreparedRegistryContent, SettledNamedEnrollment, WritingAccess,
-        enroll_named_registry, read_named_receipt, report_store, with_protected_writing,
+        enroll_named_registry, exclusion_store, read_named_receipt, report_store,
+        with_protected_writing,
         writing_store::{self, WritingStoreRequest, WritingStoreState},
     },
 };
@@ -94,6 +95,16 @@ impl FreshWritingSetup {
             WritingSetupCustody::Fixture => true,
         }
     }
+    /// Only the live original setup can issue an unused employer owner.
+    /// No later recovery or writing-preference change can grant first use.
+    pub(crate) fn current_for_employer_decisions(&self) -> bool {
+        match &self.custody {
+            WritingSetupCustody::Live(live) => live.current_for(false),
+            #[cfg(test)]
+            WritingSetupCustody::Fixture => false,
+        }
+    }
+
     /// The report-specific first-use witness is independent of writing preferences.
     /// A recovered or test-derived writing setup is not a fresh report enrollment.
     pub(crate) fn current_for_reports(&self) -> bool {
@@ -717,6 +728,7 @@ impl ApplicantSetupReviews {
         };
         before_initialization();
         let _ = report_store::issue_unused(config, location, &setup);
+        let _ = exclusion_store::issue_unused(config, location, &setup);
         let prepared = Self::prepare_empty_writing_store(config, location, setup).is_ok();
         (result, Some(prepared))
     }
@@ -797,9 +809,10 @@ impl ApplicantSetupReviews {
         let (result, setup) =
             self.confirm_named_with_fresh_proof(config, location, review_id, false, observe);
         if let Some(setup) = setup {
-            // Provision only the independent unused witness. The report pair
-            // remains absent until a deliberate first report Save.
+            // Issue independent unused witnesses. Neither creates a database
+            // until the person confirms the first action in that domain.
             let _ = report_store::issue_unused(config, location, &setup);
+            let _ = exclusion_store::issue_unused(config, location, &setup);
         }
         result
     }
