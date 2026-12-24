@@ -1,0 +1,285 @@
+//! An accepted Campaign message and personal report remain independently attributable.
+use super::super::report_changes::{offer_change, review_changes, save_change};
+use super::*;
+use crate::{
+    applicant_enrollment_bootstrap::linux::anchor::FirstApplicantAuthority,
+    prior_application_history::{ReportChangeRequest, ReportRequest},
+};
+use serde::de::DeserializeOwned;
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use std::os::unix::fs::MetadataExt;
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct AcceptedCampaignMailEvidence {
+    goal: Uuid,
+    campaign: Uuid,
+    assessment: Uuid,
+    namesake_assessment: Uuid,
+    attempt: Uuid,
+    report_id: Uuid,
+    report_request: Uuid,
+    withdrawal_request: Uuid,
+    state_digest: String,
+}
+
+struct MailVisit {
+    entries: Entries,
+    caller: Caller,
+    authority: FirstApplicantAuthority,
+    child: Uuid,
+}
+
+fn decode<T: DeserializeOwned>(value: Value) -> T {
+    serde_json::from_value(value).unwrap_or_else(|_| panic!("malformed registered history fixture"))
+}
+
+impl MailVisit {
+    fn open(profile: &Path, config: &Path, goal: Uuid, row: ShortlistRow) -> Self {
+        let (entries, caller, authority, child) =
+            open_report_entry(profile, config, goal, row, |_| {});
+        Self {
+            entries,
+            caller,
+            authority,
+            child,
+        }
+    }
+
+    fn personal(
+        &self,
+        child: Uuid,
+        operation: impl FnOnce(
+            &HeldSavedGoal<'_>,
+            &OwnedPosting,
+            &OriginalPosting,
+            &dyn HeldApplicantSelection,
+        ) -> Result<String, Unavailable>,
+    ) -> Value {
+        let body = self
+            .entries
+            .with_original_history_authority(&self.caller, child, &self.authority, operation)
+            .expect("held personal report");
+        serde_json::from_str(&body).unwrap_or_else(|_| panic!("malformed personal projection"))
+    }
+
+    fn mail(&self) -> Result<String, Unavailable> {
+        self.entries
+            .read_original_campaign_email(&self.caller, self.child, &self.authority)
+    }
+
+    fn assert_accepted(&self, posting: &Value, attempt: Uuid) {
+        let body = self.mail().expect("reopen the exact accepted original");
+        let body: Value =
+            serde_json::from_str(&body).unwrap_or_else(|_| panic!("malformed mail projection"));
+        assert!(posting["title"] == "Synthetic bakery posting");
+        assert!(
+            body == json!({"status":"accepted","posting":posting,"reference":attempt,
+                           "preview":"Synthetic bakery posting"}),
+            "accepted Campaign projection must have the exact public fields"
+        );
+    }
+
+    fn assert_namesake(&self, namesake: ShortlistRow, original: &Value) {
+        let direct = self
+            .entries
+            .return_to_saved_goal(&self.caller, self.child, &self.authority)
+            .unwrap();
+        let other = self
+            .entries
+            .open_application_history(&self.caller, direct, namesake, &self.authority)
+            .unwrap();
+        let projection = self.personal(other, read_personal_report);
+        assert_empty_namesake(original, &projection);
+        assert!(
+            self.mail().is_err(),
+            "retired History child retained authority"
+        );
+        assert_campaign_email(
+            &self.entries,
+            &self.caller,
+            &self.authority,
+            other,
+            &projection["posting"],
+            None,
+        );
+    }
+}
+
+pub(super) fn native_state(profile: &Path, config: &Path) -> String {
+    fn collect(current: &Path, key: &str, state: &mut BTreeMap<String, (u64, u64, u32, String)>) {
+        let info = fs::symlink_metadata(current).expect("native evidence metadata");
+        let body = if info.is_dir() {
+            for entry in fs::read_dir(current).expect("native evidence tree") {
+                let entry = entry.expect("native evidence entry");
+                let name = entry.file_name();
+                let name = name.to_str().expect("synthetic native entry name");
+                collect(&entry.path(), &format!("{key}/{name}"), state);
+            }
+            String::new()
+        } else {
+            assert!(
+                info.is_file(),
+                "fixture contains an unexpected native object"
+            );
+            format!(
+                "{:x}",
+                Sha256::digest(fs::read(current).expect("native evidence bytes"))
+            )
+        };
+        assert!(
+            state
+                .insert(key.into(), (info.dev(), info.ino(), info.mode(), body))
+                .is_none()
+        );
+    }
+    let mut state = BTreeMap::new();
+    collect(profile, "profile", &mut state);
+    collect(config, "config", &mut state);
+    format!("{:x}", Sha256::digest(serde_json::to_vec(&state).unwrap()))
+}
+
+pub(crate) fn write_accepted_campaign_mail(
+    profile: &Path,
+    config: &Path,
+) -> AcceptedCampaignMailEvidence {
+    let (goal, [original, namesake], attempt) =
+        crate::campaign::save_accepted_report_email_occurrences(profile);
+    assert!(
+        original.campaign_id == namesake.campaign_id
+            && original.assessment_id != namesake.assessment_id
+    );
+    let visit = MailVisit::open(profile, config, goal, original);
+    let empty = visit.personal(visit.child, read_personal_report);
+    assert!(empty["kind"] == "available" && empty["reports"] == json!([]));
+    let posting = &empty["posting"];
+    visit.assert_accepted(posting, attempt);
+    let unchanged_by_reporting = unrelated_report_state(profile, config);
+
+    let offer = visit.personal(visit.child, offer_personal_report);
+    let request: ReportRequest = decode(json!({
+        "requestId":offer["requestId"],"reportedChannel":"employer_website","applicationDate":"2024-02-29"
+    }));
+    let report = visit.personal(visit.child, |held, posting, original, selected| {
+        save_personal_report(held, posting, original, selected, &request)
+    });
+    assert!(report["kind"] == "committed_original" && report["posting"] == *posting);
+    let identity =
+        json!({"reportId":report["report"]["reportId"],"originalRequestId":report["requestId"]});
+    let offer_input: ChangeOfferInput = decode(json!({
+        "entry":visit.child,"identity":identity,"expectedRevision":1,"action":"withdraw"
+    }));
+    let offer = visit.personal(visit.child, |held, posting, original, selected| {
+        offer_change(held, posting, original, selected, &offer_input)
+    });
+    let withdrawal: ReportChangeRequest = decode(json!({
+        "reportId":identity["reportId"],"originalRequestId":identity["originalRequestId"],
+        "requestId":offer["requestId"],"expectedRevision":1,"action":"withdraw"
+    }));
+    let withdrawn = visit.personal(visit.child, |held, posting, original, selected| {
+        save_change(held, posting, original, selected, &withdrawal)
+    });
+    assert!(
+        withdrawn["kind"] == "committed_change"
+            && withdrawn["posting"] == *posting
+            && withdrawn["report"]["withdrawn"] == true
+            && withdrawn["report"]["revision"] == 2
+    );
+    assert!(
+        unrelated_report_state(profile, config) == unchanged_by_reporting,
+        "personal withdrawal changed other native records"
+    );
+    let state_digest = native_state(profile, config);
+    visit.assert_accepted(posting, attempt);
+    visit.assert_namesake(namesake, posting);
+    assert!(native_state(profile, config) == state_digest);
+    AcceptedCampaignMailEvidence {
+        goal,
+        campaign: original.campaign_id,
+        assessment: original.assessment_id,
+        namesake_assessment: namesake.assessment_id,
+        attempt,
+        report_id: uuid(&identity["reportId"]),
+        report_request: uuid(&identity["originalRequestId"]),
+        withdrawal_request: uuid(&withdrawn["requestId"]),
+        state_digest,
+    }
+}
+
+pub(crate) fn read_accepted_campaign_mail(
+    profile: &Path,
+    config: &Path,
+    evidence: &AcceptedCampaignMailEvidence,
+) {
+    let ids = [
+        evidence.goal,
+        evidence.campaign,
+        evidence.assessment,
+        evidence.namesake_assessment,
+        evidence.attempt,
+        evidence.report_id,
+        evidence.report_request,
+        evidence.withdrawal_request,
+    ];
+    assert!(
+        ids.iter().all(|id| !id.is_nil())
+            && ids.iter().collect::<std::collections::BTreeSet<_>>().len() == ids.len()
+    );
+    assert!(
+        native_state(profile, config) == evidence.state_digest,
+        "original records changed before cold read"
+    );
+    let visit = MailVisit::open(
+        profile,
+        config,
+        evidence.goal,
+        ShortlistRow {
+            campaign_id: evidence.campaign,
+            assessment_id: evidence.assessment,
+        },
+    );
+    let projection = visit.personal(visit.child, read_personal_report);
+    let posting = &projection["posting"];
+    let input: ReadChangesInput = decode(json!({
+        "entry":visit.child,"identity":{"reportId":evidence.report_id,"originalRequestId":evidence.report_request},
+        "afterRevision":null
+    }));
+    let check_withdrawal = || {
+        let chain = visit.personal(visit.child, |held, posting, original, selected| {
+            review_changes(held, posting, original, selected, &input)
+        });
+        let Some([first, last]) = chain["entries"].as_array().map(Vec::as_slice) else {
+            panic!("retained original and withdrawn personal report");
+        };
+        assert!(
+            chain["posting"] == *posting
+                && chain["changeAllowed"] == false
+                && first["requestId"] == json!(evidence.report_request)
+                && first["action"] == "recorded"
+                && first["report"]["reportedChannel"] == "employer_website"
+                && last["requestId"] == json!(evidence.withdrawal_request)
+                && last["report"]["reportId"] == json!(evidence.report_id)
+                && last["action"] == "withdrawn"
+                && last["report"]["withdrawn"] == true
+                && chain["current"] == last["report"]
+        );
+    };
+    check_withdrawal();
+    crate::campaign_document_packet::while_enrolled_packet_is_busy(profile, || {
+        assert!(visit.mail().is_err());
+        check_withdrawal();
+    });
+    visit.assert_accepted(posting, evidence.attempt);
+    visit.assert_namesake(
+        ShortlistRow {
+            campaign_id: evidence.campaign,
+            assessment_id: evidence.namesake_assessment,
+        },
+        posting,
+    );
+    assert!(
+        native_state(profile, config) == evidence.state_digest,
+        "original records changed in cold read"
+    );
+}

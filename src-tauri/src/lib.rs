@@ -389,6 +389,11 @@ pub fn run() {
                     r#"
                     if ((window.location.protocol === "tauri:" && window.location.host === "localhost")
                         || ({development} && window.location.origin === "http://127.0.0.1:1420")) {{
+                        Object.defineProperty(window, "__KAREERO_CAMPAIGN_EMAIL_HISTORY__", {{
+                            value: 1,
+                            writable: false,
+                            configurable: false
+                        }});
                         Object.defineProperty(window, "__KAREERO_WRITING_PREFERENCES__", {{
                             value: 1,
                             writable: false,
@@ -542,8 +547,20 @@ pub fn run() {
             saved_goal_entries::enter_prior_application_history,
             saved_goal_entries::read_prior_application_posting,
             saved_goal_entries::read_prior_application_history,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::read_prior_campaign_email,
             saved_goal_entries::read_previous_application_report_saves,
             saved_goal_entries::offer_prior_application_report,
+            saved_goal_entries::read_personal_application_reports,
+            saved_goal_entries::save_prior_application_report,
+            saved_goal_entries::check_prior_application_report,
+            saved_goal_entries::prepare_prior_application_report_retry,
+            saved_goal_entries::retry_prior_application_report,
+            saved_goal_entries::read_prior_application_report_changes,
+            saved_goal_entries::offer_prior_application_report_change,
+            saved_goal_entries::save_prior_application_report_change,
+            saved_goal_entries::check_prior_application_report_change,
+            saved_goal_entries::return_from_personal_application_history,
             saved_goal_entries::return_from_prior_application_history,
             saved_goal_entries::enter_followed_companies,
             saved_goal_entries::return_from_followed_companies,

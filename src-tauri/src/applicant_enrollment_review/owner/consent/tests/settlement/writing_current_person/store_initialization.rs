@@ -445,7 +445,7 @@ fn assert_other_authorities(config: &Path, location: &Path, selected: ApplicantS
             })
             .is_err()
     );
-    assert!(!issuer.permits(ApplicantPurpose::PriorApplicationHistory));
+    assert!(issuer.permits(ApplicantPurpose::PriorApplicationHistory));
     assert!(!issuer.permits(ApplicantPurpose::AssessmentHistory));
 }
 

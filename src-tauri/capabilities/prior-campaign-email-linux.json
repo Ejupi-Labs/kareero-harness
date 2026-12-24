@@ -1,0 +1,9 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "prior-campaign-email-linux",
+  "description": "Read the original Campaign email for the active posting under the current applicant.",
+  "local": true,
+  "windows": ["main"],
+  "platforms": ["linux"],
+  "permissions": ["allow-read-prior-campaign-email"]
+}

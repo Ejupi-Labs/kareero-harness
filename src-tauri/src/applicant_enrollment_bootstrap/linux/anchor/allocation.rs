@@ -580,6 +580,7 @@ pub(super) fn read_returning<T>(
 pub(super) enum DirectoryAccess {
     None,
     PersonalDecision,
+    PersonalReport,
 }
 
 struct VerifiedFirstActive<'a> {
@@ -589,6 +590,7 @@ struct VerifiedFirstActive<'a> {
     workspace_original: &'a ObjectWitness,
     root: &'a File,
     root_original: &'a ObjectWitness,
+    root_name: String,
     receipt: EnrollmentReceipt,
     applicant_label: String,
     current: &'a dyn Fn() -> bool,
@@ -665,6 +667,9 @@ fn with_verified_first_active<T>(
         workspace_original: &read.allocated.origin.workspace,
         root: &root,
         root_original: &evidence.writing_original,
+        root_name: super::super::registry::writing_child_name(evidence.writing_child)?
+            .into_string()
+            .map_err(|_| Unconfirmed)?,
         receipt: result.active,
         applicant_label: result.presentation.display_name,
         current: &current,
@@ -691,6 +696,7 @@ pub(super) fn with_first_active(
     struct FirstSelection<'a> {
         first: VerifiedFirstActive<'a>,
         assessment_root: Option<&'a File>,
+        report_context: Option<WritingContext<'a>>,
     }
     impl HeldApplicantSelection for FirstSelection<'_> {
         fn original_profile(&self) -> &File {
@@ -712,10 +718,23 @@ pub(super) fn with_first_active(
         fn assessment_writing_root(&self) -> Option<&File> {
             self.assessment_root
         }
+        fn with_report_owner(
+            &self,
+            access: WritingAccess,
+            visit: &mut dyn FnMut(&HeldWritingOwner<'_>) -> Result<(), Unavailable>,
+        ) -> Result<(), Unavailable> {
+            let context = self.report_context.ok_or(Unavailable)?;
+            lend_writing_owner(&self.first, context, access, |owner| {
+                visit(owner).map_err(|_| Unconfirmed)
+            })
+            .map_err(|_| Unavailable)
+        }
     }
     with_verified_first_active(outer, settlement, ancestry, control_names, |first| {
         let held = FirstSelection {
             assessment_root: (access == DirectoryAccess::PersonalDecision).then_some(first.root),
+            report_context: (access == DirectoryAccess::PersonalReport)
+                .then(|| WritingContext::new(outer, settlement)),
             first,
         };
         visit(&held).map_err(|_| Unconfirmed)
@@ -758,7 +777,7 @@ impl PendingWritingOwner {
 /// original and the requested directory lock. No goal or saved-goal authority
 /// is needed. A store operation can rejoin this custody at each effect cut.
 pub(crate) struct HeldWritingOwner<'a> {
-    profile: &'a File,
+    pub(super) profile: &'a File,
     pub(crate) directory: &'a File,
     pub(crate) receipt: &'a EnrollmentReceipt,
     pub(super) applicant_label: &'a str,
@@ -767,6 +786,7 @@ pub(crate) struct HeldWritingOwner<'a> {
     pub(super) principal: u32,
     pub(super) workspace: &'a File,
     pub(super) workspace_location: PathBuf,
+    pub(super) writing_name: String,
     pub(super) workspace_original: &'a ObjectWitness,
     pub(super) control_parent: &'a File,
     pub(super) control_original: &'a ObjectWitness,
@@ -810,6 +830,69 @@ impl HeldWritingOwner<'_> {
     }
 }
 
+#[derive(Clone, Copy)]
+struct WritingContext<'a> {
+    principal: u32,
+    control_parent: &'a File,
+    control_original: &'a ObjectWitness,
+    settlement: &'a ObjectWitness,
+}
+
+impl<'a> WritingContext<'a> {
+    fn new(outer: &'a HeldControl<'_>, settlement: &'a settlement::HeldSettlement) -> Self {
+        Self {
+            principal: outer.original.origin.principal,
+            control_parent: outer.path.last(),
+            control_original: &outer.original.origin.control_parent,
+            settlement: settlement.identity(),
+        }
+    }
+}
+
+/// The registry and selected applicant are already held. Lend the separate
+/// nonblocking writing lock without reentering the enrollment/goal route.
+fn lend_writing_owner<T>(
+    first: &VerifiedFirstActive<'_>,
+    context: WritingContext<'_>,
+    access: WritingAccess,
+    visit: impl FnOnce(&HeldWritingOwner<'_>) -> Result<T, Unconfirmed>,
+) -> Result<T, Unconfirmed> {
+    let directory = open_child(first.root, c".", DIRECTORY)?;
+    let mode = match access {
+        WritingAccess::Read => libc::LOCK_SH,
+        WritingAccess::Write => libc::LOCK_EX,
+    };
+    if unsafe { libc::flock(directory.as_raw_fd(), mode | libc::LOCK_NB) } != 0 {
+        return Err(Unconfirmed);
+    }
+    let held = HeldWritingOwner {
+        profile: first.profile,
+        directory: &directory,
+        receipt: &first.receipt,
+        applicant_label: &first.applicant_label,
+        original: first.root_original,
+        access,
+        principal: context.principal,
+        workspace: first.workspace,
+        workspace_location: first.workspace_location.clone(),
+        writing_name: first.root_name.clone(),
+        workspace_original: first.workspace_original,
+        control_parent: context.control_parent,
+        control_original: context.control_original,
+        settlement: context.settlement,
+        current: first.current,
+        continuity: first.continuity.clone(),
+    };
+    if !held.current() {
+        return Err(Unconfirmed);
+    }
+    let outcome = visit(&held);
+    if !held.current() {
+        return Err(Unconfirmed);
+    }
+    outcome
+}
+
 pub(super) fn with_protected_writing<T>(
     outer: &HeldControl<'_>,
     settlement: &settlement::HeldSettlement,
@@ -819,41 +902,12 @@ pub(super) fn with_protected_writing<T>(
     visit: impl FnOnce(&HeldWritingOwner<'_>) -> Result<T, Unconfirmed>,
 ) -> Result<T, Unconfirmed> {
     with_verified_first_active(outer, settlement, ancestry, control_names, |first| {
-        // Open a separate description, so the writing lock is independent of
-        // the enrollment owner's held root and shared with other directory users.
-        let directory = open_child(first.root, c".", DIRECTORY)?;
-        let mode = match access {
-            WritingAccess::Read => libc::LOCK_SH,
-            WritingAccess::Write => libc::LOCK_EX,
-        };
-        if unsafe { libc::flock(directory.as_raw_fd(), mode | libc::LOCK_NB) } != 0 {
-            return Err(Unconfirmed);
-        }
-        let held = HeldWritingOwner {
-            profile: first.profile,
-            directory: &directory,
-            receipt: &first.receipt,
-            applicant_label: &first.applicant_label,
-            original: first.root_original,
+        lend_writing_owner(
+            &first,
+            WritingContext::new(outer, settlement),
             access,
-            principal: outer.original.origin.principal,
-            workspace: first.workspace,
-            workspace_location: first.workspace_location,
-            workspace_original: first.workspace_original,
-            control_parent: outer.path.last(),
-            control_original: &outer.original.origin.control_parent,
-            settlement: settlement.identity(),
-            current: first.current,
-            continuity: first.continuity,
-        };
-        if !held.current() {
-            return Err(Unconfirmed);
-        }
-        let outcome = visit(&held);
-        if !held.current() {
-            return Err(Unconfirmed);
-        }
-        outcome
+            visit,
+        )
     })
 }
 

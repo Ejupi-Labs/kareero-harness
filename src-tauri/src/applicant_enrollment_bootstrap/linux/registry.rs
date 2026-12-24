@@ -605,7 +605,7 @@ impl<C: PreparedPairCustody> PreparedPairCustody for WritingRootCustody<'_, C> {
 #[cfg(test)]
 mod tests;
 
-fn writing_child_name(child: Uuid) -> Result<CString, Unconfirmed> {
+pub(super) fn writing_child_name(child: Uuid) -> Result<CString, Unconfirmed> {
     if child.is_nil() {
         return Err(Unconfirmed);
     }

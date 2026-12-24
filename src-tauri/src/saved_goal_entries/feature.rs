@@ -24,6 +24,17 @@ pub(crate) trait HeldApplicantSelection {
     fn assessment_writing_root(&self) -> Option<&File> {
         None
     }
+    /// Lend the independently held writing owner for exactly the History purpose.
+    #[cfg(target_os = "linux")]
+    fn with_report_owner(
+        &self,
+        _access: crate::applicant_enrollment_bootstrap::linux::anchor::WritingAccess,
+        _visit: &mut dyn FnMut(
+            &crate::applicant_enrollment_bootstrap::linux::anchor::HeldWritingOwner<'_>,
+        ) -> Result<(), Unavailable>,
+    ) -> Result<(), Unavailable> {
+        Err(Unavailable)
+    }
 }
 
 /// A pending response may retain a deny-only witness, but never a selection
@@ -280,6 +291,35 @@ impl Entries {
             Continuity,
         ) -> Result<(T, Option<(Uuid, Route)>), Unavailable>,
     ) -> Result<T, Unavailable> {
+        self.with_applicant_route_checks(
+            caller,
+            handle,
+            issuer,
+            purpose,
+            |entry, applicant, goal, selected, full, _, continuity| {
+                action(entry, applicant, goal, selected, full, continuity)
+            },
+        )
+    }
+
+    /// Retain the full original route check and expose its non-reentrant
+    /// physical witness only for callers that need another held pager.
+    pub(super) fn with_applicant_route_checks<T>(
+        &self,
+        caller: &Caller,
+        handle: Uuid,
+        issuer: &dyn ApplicantAuthority,
+        purpose: ApplicantPurpose,
+        action: impl FnOnce(
+            &Entry,
+            ApplicantSelection,
+            &Goal,
+            &dyn HeldApplicantSelection,
+            &dyn Fn() -> Result<(), Unavailable>,
+            &dyn Fn() -> Result<(), Unavailable>,
+            Continuity,
+        ) -> Result<(T, Option<(Uuid, Route)>), Unavailable>,
+    ) -> Result<T, Unavailable> {
         let original = self.get(caller, handle)?;
         let selected = original.applicant.ok_or(Unavailable)?;
         if !issuer.permits(purpose) {
@@ -326,26 +366,40 @@ impl Entries {
                 }
                 let action_invoked = Cell::new(false);
                 let action_succeeded = Cell::new(false);
-                let outcome = original
-                    .goal
-                    .read_with_file_check(current, |goal, check_file| {
-                        if goal != original.opened {
-                            return Err(Unavailable);
-                        }
-                        let recheck = || {
-                            if !current() {
+                let outcome =
+                    original
+                        .goal
+                        .read_with_held_witness(current, |goal, check_file, held_file| {
+                            if goal != original.opened {
                                 return Err(Unavailable);
                             }
-                            check_file().inspect_err(|_| lost.set(true))
-                        };
-                        recheck()?;
-                        action_invoked.set(true);
-                        let result =
-                            action(entry, selected, &goal, held, &recheck, continuity.clone());
-                        action_succeeded.set(result.is_ok());
-                        recheck()?;
-                        result
-                    });
+                            let recheck = || {
+                                if !current() {
+                                    return Err(Unavailable);
+                                }
+                                check_file().inspect_err(|_| lost.set(true))
+                            };
+                            let recheck_held = || {
+                                if !current() {
+                                    return Err(Unavailable);
+                                }
+                                held_file().inspect_err(|_| lost.set(true))
+                            };
+                            recheck()?;
+                            action_invoked.set(true);
+                            let result = action(
+                                entry,
+                                selected,
+                                &goal,
+                                held,
+                                &recheck,
+                                &recheck_held,
+                                continuity.clone(),
+                            );
+                            action_succeeded.set(result.is_ok());
+                            recheck()?;
+                            result
+                        });
                 if outcome.is_err() && (!action_invoked.get() || action_succeeded.get()) {
                     lost.set(true);
                 }

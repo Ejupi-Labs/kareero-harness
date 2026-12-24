@@ -14,7 +14,7 @@ use std::{
 };
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(target_os = "linux")]
 pub(crate) mod original_history;
 
 const APPLICATION_ID: i64 = 0x4b565343;

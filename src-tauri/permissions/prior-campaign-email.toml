@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-read-prior-campaign-email"
+description = "Read the Campaign email attempt for the current saved posting in Application history."
+commands.allow = ["read_prior_campaign_email"]

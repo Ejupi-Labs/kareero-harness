@@ -503,7 +503,7 @@ pub(super) struct SubmissionIdentity {
 }
 
 impl SubmissionIdentity {
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(target_os = "linux")]
     pub(super) fn for_original_source(
         source: &crate::vacancy_assessment::EvidenceSource,
     ) -> Result<Self> {
@@ -519,9 +519,29 @@ impl SubmissionIdentity {
         goal: &str,
         attempt: &str,
     ) -> Result<bool> {
+        self.matches_mail(db, goal, attempt, false)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn matches_settled_mail(
+        &self,
+        db: &Connection,
+        goal: &str,
+        attempt: &str,
+    ) -> Result<bool> {
+        Ok(self.url.is_some() && self.matches_mail(db, goal, attempt, true)?)
+    }
+
+    fn matches_mail(
+        &self,
+        db: &Connection,
+        goal: &str,
+        attempt: &str,
+        settled: bool,
+    ) -> Result<bool> {
         Ok(db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM submission_sources WHERE attempt=?1 AND goal=?2 AND channel='mail' AND settled=0 AND posting_key=?3 AND url_key IS ?4)",
-            params![attempt, goal, self.posting, self.url],
+            "SELECT EXISTS(SELECT 1 FROM submission_sources WHERE attempt=?1 AND goal=?2 AND channel='mail' AND settled=?5 AND posting_key=?3 AND url_key IS ?4)",
+            params![attempt, goal, self.posting, self.url, settled],
             |row| row.get(0),
         )?)
     }
@@ -695,6 +715,106 @@ mod tests {
             advertised_type: None,
             browser_observation: None,
             official_source: None,
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_settled_mail_reservation_matches_only_its_exact_original() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE submission_sources (posting_key TEXT, url_key TEXT, attempt TEXT, goal TEXT, channel TEXT, settled INTEGER)").unwrap();
+        let original = SubmissionIdentity {
+            posting: "original-posting".into(),
+            url: Some("original-url".into()),
+        };
+        assert!(
+            !original
+                .matches_settled_mail(&db, "goal", "attempt")
+                .unwrap()
+        );
+        for (posting, url, attempt, goal, channel, settled, wanted) in [
+            (
+                "original-posting",
+                "original-url",
+                "attempt",
+                "goal",
+                "mail",
+                0,
+                false,
+            ),
+            (
+                "original-posting",
+                "original-url",
+                "attempt",
+                "goal",
+                "mail",
+                1,
+                true,
+            ),
+            (
+                "other-posting",
+                "original-url",
+                "attempt",
+                "goal",
+                "mail",
+                1,
+                false,
+            ),
+            (
+                "original-posting",
+                "other-url",
+                "attempt",
+                "goal",
+                "mail",
+                1,
+                false,
+            ),
+            (
+                "original-posting",
+                "original-url",
+                "other-attempt",
+                "goal",
+                "mail",
+                1,
+                false,
+            ),
+            (
+                "original-posting",
+                "original-url",
+                "attempt",
+                "other-goal",
+                "mail",
+                1,
+                false,
+            ),
+            (
+                "original-posting",
+                "original-url",
+                "attempt",
+                "goal",
+                "portal",
+                1,
+                false,
+            ),
+        ] {
+            db.execute("DELETE FROM submission_sources", []).unwrap();
+            db.execute(
+                "INSERT INTO submission_sources VALUES (?1,?2,?3,?4,?5,?6)",
+                params![posting, url, attempt, goal, channel, settled],
+            )
+            .unwrap();
+            assert_eq!(
+                original
+                    .matches_settled_mail(&db, "goal", "attempt")
+                    .unwrap(),
+                wanted
+            );
+            assert_eq!(
+                original
+                    .matches_pending_mail(&db, "goal", "attempt")
+                    .unwrap(),
+                settled == 0
+            );
         }
     }
 

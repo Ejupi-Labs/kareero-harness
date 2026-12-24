@@ -11,6 +11,11 @@ use std::sync::Arc;
 use tauri::{State, WebviewWindow};
 use uuid::Uuid;
 
+mod report_changes;
+pub(crate) use report_changes::*;
+mod report_recovery;
+pub(crate) use report_recovery::*;
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct HistoryEntryInput {
@@ -20,6 +25,32 @@ pub(crate) struct HistoryEntryInput {
 
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use tests::compare_history_before_and_after_reassessment;
+
+#[cfg(target_os = "linux")]
+use super::HeldApplicantSelection;
+#[cfg(target_os = "linux")]
+use crate::{
+    applicant_enrollment_bootstrap::linux::{
+        Unconfirmed,
+        anchor::{HeldWritingOwner, WritingAccess, report_store},
+    },
+    prior_application_history::{
+        OriginalReportForm, PersonalReportReturnSummary, ReportAdmission, ReportRequest,
+        ReportResult, ReportSettlementLease, initialize_original, read_admitted_original,
+        read_personal_report_return, read_personal_reports,
+    },
+};
+
+#[derive(Serialize)]
+pub(crate) struct PersonalHistoryReturn {
+    pub(crate) entry: Uuid,
+    #[cfg(target_os = "linux")]
+    pub(crate) summary: Option<PersonalReportReturnSummary>,
+    #[cfg(not(target_os = "linux"))]
+    pub(crate) summary: Option<()>,
+}
+
+type HistoryRouteResult<T> = Result<(T, Option<(Uuid, Route)>), Unavailable>;
 
 impl Entries {
     fn open_application_history(
@@ -77,6 +108,46 @@ impl Entries {
         )
     }
 
+    pub(crate) fn return_personal_application_history(
+        &self,
+        caller: &Caller,
+        child: Uuid,
+        issuer: &dyn ApplicantAuthority,
+    ) -> Result<PersonalHistoryReturn, Unavailable> {
+        #[cfg(target_os = "linux")]
+        {
+            self.with_original_history_route(
+                caller,
+                child,
+                issuer,
+                read_personal_summary_for_return,
+                |summary| {
+                    let direct = Uuid::new_v4();
+                    if direct == child {
+                        return Err(Unavailable);
+                    }
+                    // A private read can fail while the original goal and
+                    // applicant still authorize an ordinary return.
+                    Ok((
+                        PersonalHistoryReturn {
+                            entry: direct,
+                            summary: summary.ok(),
+                        },
+                        Some((direct, Route::Direct)),
+                    ))
+                },
+            )
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            self.return_to_saved_goal(caller, child, issuer)
+                .map(|entry| PersonalHistoryReturn {
+                    entry,
+                    summary: None,
+                })
+        }
+    }
+
     pub(crate) fn with_application_history<T>(
         &self,
         caller: &Caller,
@@ -100,12 +171,73 @@ impl Entries {
             &OriginalPosting,
         ) -> Result<T, Unavailable>,
     ) -> Result<T, Unavailable> {
-        self.with_applicant_route(
+        self.with_original_history_authority(caller, child, issuer, |held, posting, original, _| {
+            use_original(held, posting, original)
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn read_original_campaign_email(
+        &self,
+        caller: &Caller,
+        child: Uuid,
+        issuer: &dyn ApplicantAuthority,
+    ) -> Result<String, Unavailable> {
+        self.with_original_history_authority(caller, child, issuer, |held, posting, _, selected| {
+            with_report_owner(selected, WritingAccess::Read, |owner| {
+                report_store::with_existing_scoped(
+                    owner,
+                    &|| held.check_current().is_ok(),
+                    |pair, custody| {
+                        crate::prior_application_history::read_campaign_email_page(
+                            pair.as_ref().map(report_store::ReportPair::read),
+                            custody,
+                            held,
+                            posting,
+                        )
+                        .map_err(|_| Unconfirmed)
+                    },
+                )
+            })
+        })
+    }
+
+    fn with_original_history_authority<T>(
+        &self,
+        caller: &Caller,
+        child: Uuid,
+        issuer: &dyn ApplicantAuthority,
+        use_original: impl FnOnce(
+            &HeldSavedGoal<'_>,
+            &OwnedPosting,
+            &OriginalPosting,
+            &dyn super::HeldApplicantSelection,
+        ) -> Result<T, Unavailable>,
+    ) -> Result<T, Unavailable> {
+        self.with_original_history_route(caller, child, issuer, use_original, |value| {
+            value.map(|value| (value, None))
+        })
+    }
+
+    fn with_original_history_route<T, U>(
+        &self,
+        caller: &Caller,
+        child: Uuid,
+        issuer: &dyn ApplicantAuthority,
+        use_original: impl FnOnce(
+            &HeldSavedGoal<'_>,
+            &OwnedPosting,
+            &OriginalPosting,
+            &dyn super::HeldApplicantSelection,
+        ) -> Result<T, Unavailable>,
+        complete: impl FnOnce(Result<T, Unavailable>) -> HistoryRouteResult<U>,
+    ) -> Result<U, Unavailable> {
+        self.with_applicant_route_checks(
             caller,
             child,
             issuer,
             ApplicantPurpose::PriorApplicationHistory,
-            |entry, applicant, goal, selection, check, continuity| {
+            |entry, applicant, goal, selection, check, held_goal, continuity| {
                 let profile = selection.original_profile();
                 let Route::PriorApplicationHistory {
                     original,
@@ -119,13 +251,18 @@ impl Entries {
                     profile,
                     entry.goal.id,
                     check,
-                    |posting, recheck| {
+                    held_goal,
+                    |posting, _full_recheck, recheck| {
                         use_original(
                             &HeldSavedGoal {
                                 window_instance: entry.window_instance,
                                 child_generation: child,
                                 profile: &caller.profile,
                                 original_profile: profile,
+                                // The original goal and Campaign still hold their actual
+                                // read transactions. Their full connection checks bracket
+                                // this callback; nested report pager cuts use only the
+                                // borrowed physical/selection witness.
                                 recheck,
                                 goal,
                                 applicant,
@@ -142,10 +279,11 @@ impl Entries {
                             },
                             posting,
                             original,
+                            selection,
                         )
                     },
-                )?;
-                Ok((value, None))
+                );
+                complete(value)
             },
         )
     }
@@ -201,6 +339,7 @@ pub(crate) fn read_prior_application_posting(
     )
 }
 
+#[cfg(target_os = "linux")]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ReportFormOffer {
@@ -208,32 +347,381 @@ pub(crate) struct ReportFormOffer {
     posting: PostingReference,
 }
 
-#[tauri::command]
-pub(crate) fn offer_prior_application_report(
-    window: WebviewWindow,
-    state: State<'_, Arc<Entries>>,
-    input: EntryInput,
-) -> Result<ReportFormOffer, Unavailable> {
-    #[cfg(target_os = "linux")]
-    {
-        let issuer = applicant_issuer(&window, ApplicantPurpose::PriorApplicationHistory)
-            .ok_or(Unavailable)?;
-        state.with_original_application_history(
-            &Caller::from_window(&window)?,
-            handle(input)?,
-            issuer.as_ref(),
-            |held, posting, original| {
-                let request_id = original.form.offer(held, posting)?;
-                Ok(ReportFormOffer {
+#[cfg(target_os = "linux")]
+fn with_report_owner<T>(
+    selected: &dyn HeldApplicantSelection,
+    access: WritingAccess,
+    visit: impl FnOnce(&HeldWritingOwner<'_>) -> Result<T, Unconfirmed>,
+) -> Result<T, Unavailable> {
+    let mut visit = Some(visit);
+    let mut output = None;
+    selected.with_report_owner(access, &mut |owner| {
+        output = Some(visit.take().ok_or(Unavailable)?(owner).map_err(|_| Unavailable)?);
+        Ok(())
+    })?;
+    output.ok_or(Unavailable)
+}
+
+#[cfg(target_os = "linux")]
+fn serialized(value: impl Serialize) -> Result<String, Unconfirmed> {
+    serde_json::to_string(&value).map_err(|_| Unconfirmed)
+}
+
+#[cfg(target_os = "linux")]
+fn offer_personal_report(
+    held: &HeldSavedGoal<'_>,
+    posting: &OwnedPosting,
+    original: &OriginalPosting,
+    selected: &dyn HeldApplicantSelection,
+) -> Result<String, Unavailable> {
+    with_report_owner(selected, WritingAccess::Read, |owner| {
+        report_store::with_existing_scoped(
+            owner,
+            &|| held.check_current().is_ok(),
+            |pair, custody| {
+                let projection = read_personal_reports(
+                    pair.as_ref().map(report_store::ReportPair::read),
+                    custody,
+                    held,
+                    posting,
+                )
+                .map_err(|_| Unconfirmed)?;
+                if !original
+                    .changes
+                    .settled(
+                        pair.as_ref().map(report_store::ReportPair::read),
+                        custody,
+                        held,
+                        posting,
+                    )
+                    .map_err(|_| Unconfirmed)?
+                {
+                    return Err(Unconfirmed);
+                }
+                let request_id = original
+                    .form
+                    .offer_fresh(held, posting, &projection)
+                    .map_err(|_| Unconfirmed)?;
+                serialized(ReportFormOffer {
                     request_id,
                     posting: posting.reference(held.goal),
                 })
             },
         )
+    })
+}
+
+#[tauri::command]
+pub(crate) fn offer_prior_application_report(
+    window: WebviewWindow,
+    state: State<'_, Arc<Entries>>,
+    input: EntryInput,
+) -> Result<tauri::ipc::Response, Unavailable> {
+    #[cfg(target_os = "linux")]
+    {
+        let issuer = applicant_issuer(&window, ApplicantPurpose::PriorApplicationHistory)
+            .ok_or(Unavailable)?;
+        state
+            .with_original_history_authority(
+                &Caller::from_window(&window)?,
+                handle(input)?,
+                issuer.as_ref(),
+                offer_personal_report,
+            )
+            .map(tauri::ipc::Response::new)
     }
     #[cfg(not(target_os = "linux"))]
     {
         let _ = (window, state, input);
+        Err(Unavailable)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn read_personal_report(
+    held: &HeldSavedGoal<'_>,
+    posting: &OwnedPosting,
+    original: &OriginalPosting,
+    selected: &dyn HeldApplicantSelection,
+) -> Result<String, Unavailable> {
+    with_report_owner(selected, WritingAccess::Read, |owner| {
+        report_store::with_existing_scoped(
+            owner,
+            &|| held.check_current().is_ok(),
+            |pair, custody| {
+                let mut projection = read_personal_reports(
+                    pair.as_ref().map(report_store::ReportPair::read),
+                    custody,
+                    held,
+                    posting,
+                )
+                .map_err(|_| Unconfirmed)?;
+                original
+                    .form
+                    .limit_offer_to_current(held, posting, &mut projection)
+                    .map_err(|_| Unconfirmed)?;
+                if !original
+                    .changes
+                    .settled(
+                        pair.as_ref().map(report_store::ReportPair::read),
+                        custody,
+                        held,
+                        posting,
+                    )
+                    .map_err(|_| Unconfirmed)?
+                {
+                    projection.withhold_new_report();
+                }
+                serialized(projection)
+            },
+        )
+    })
+}
+
+/// Borrow the original personal history selection for this read alone.
+/// The combined History command keeps its independent all-channel checks.
+#[cfg(target_os = "linux")]
+#[tauri::command]
+pub(crate) fn read_prior_campaign_email(
+    window: WebviewWindow,
+    state: State<'_, Arc<Entries>>,
+    input: EntryInput,
+) -> Result<tauri::ipc::Response, Unavailable> {
+    let issuer =
+        applicant_issuer(&window, ApplicantPurpose::PriorApplicationHistory).ok_or(Unavailable)?;
+    state
+        .read_original_campaign_email(
+            &Caller::from_window(&window)?,
+            handle(input)?,
+            issuer.as_ref(),
+        )
+        .map(tauri::ipc::Response::new)
+}
+
+/// The ordinary personal section is available independently from the existing
+/// all-attempt reader. No empty result is inferred from that reader's failure.
+#[tauri::command]
+pub(crate) fn read_personal_application_reports(
+    window: WebviewWindow,
+    state: State<'_, Arc<Entries>>,
+    input: EntryInput,
+) -> Result<tauri::ipc::Response, Unavailable> {
+    #[cfg(target_os = "linux")]
+    {
+        let issuer = applicant_issuer(&window, ApplicantPurpose::PriorApplicationHistory)
+            .ok_or(Unavailable)?;
+        state
+            .with_original_history_authority(
+                &Caller::from_window(&window)?,
+                handle(input)?,
+                issuer.as_ref(),
+                read_personal_report,
+            )
+            .map(tauri::ipc::Response::new)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (window, state, input);
+        Err(Unavailable)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct PersonalReportInput {
+    entry: Uuid,
+    #[cfg(target_os = "linux")]
+    request: ReportRequest,
+    #[cfg(not(target_os = "linux"))]
+    request: serde_json::Value,
+}
+
+#[cfg(target_os = "linux")]
+fn check_personal_report(
+    held: &HeldSavedGoal<'_>,
+    posting: &OwnedPosting,
+    selected: &dyn HeldApplicantSelection,
+    request: &ReportRequest,
+) -> Result<String, Unavailable> {
+    request.validate_for(held, posting)?;
+    with_report_owner(selected, WritingAccess::Read, |owner| {
+        report_store::with_existing_scoped(
+            owner,
+            &|| held.check_current().is_ok(),
+            |pair, custody| {
+                let result = match pair {
+                    Some(pair) => {
+                        read_admitted_original(pair.read(), custody, held, posting, request)
+                    }
+                    None => ReportResult::Unconfirmed,
+                };
+                serialized(result)
+            },
+        )
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn save_to_pair(
+    pair: report_store::ReportPair<'_>,
+    custody: &report_store::ReportCustody<'_>,
+    held: &HeldSavedGoal<'_>,
+    posting: &OwnedPosting,
+    form: &OriginalReportForm,
+    request: &ReportRequest,
+) -> Result<String, Unconfirmed> {
+    if !read_personal_reports(Some(pair.read()), custody, held, posting)
+        .map_err(|_| Unconfirmed)?
+        .new_report_offered()
+    {
+        return serialized(ReportResult::Unavailable);
+    }
+    let admission = form
+        .claim(held, posting, custody, &pair.read(), request)
+        .map_err(|_| Unconfirmed)?;
+    let current = |_| held.check_current().is_ok();
+    let settlement =
+        ReportSettlementLease::hold(held, posting, &current).map_err(|_| Unconfirmed)?;
+    let result = match admission {
+        ReportAdmission::First(admitted) => {
+            admitted.record(custody, &settlement, pair.write()?, pair.read())
+        }
+        ReportAdmission::ReadOriginal => {
+            read_admitted_original(pair.read(), custody, held, posting, request)
+        }
+    };
+    serialized(result)
+}
+
+#[cfg(target_os = "linux")]
+fn save_personal_report(
+    held: &HeldSavedGoal<'_>,
+    posting: &OwnedPosting,
+    original: &OriginalPosting,
+    selected: &dyn HeldApplicantSelection,
+    request: &ReportRequest,
+) -> Result<String, Unavailable> {
+    // Navigation holds the entry throughout this visit. A previous original
+    // offer must not become a new write while a change remains unconfirmed.
+    // Do this before consuming the offer. An exact older receipt may still
+    // be checked. The initial recording needs no additional owner visit.
+    if original.changes.has_prepared_change()? {
+        let settled = with_report_owner(selected, WritingAccess::Read, |owner| {
+            report_store::with_existing_scoped(
+                owner,
+                &|| held.check_current().is_ok(),
+                |pair, custody| {
+                    original
+                        .changes
+                        .settled(
+                            pair.as_ref().map(report_store::ReportPair::read),
+                            custody,
+                            held,
+                            posting,
+                        )
+                        .map_err(|_| Unconfirmed)
+                },
+            )
+        })?;
+        if !settled {
+            return check_personal_report(held, posting, selected, request);
+        }
+    }
+    // Freeze the deliberate request at the original child before obtaining
+    // any first-use authority. Another matching invocation can only Check.
+    if !original.form.validate_save(held, posting, request)? {
+        return check_personal_report(held, posting, selected, request);
+    }
+    with_report_owner(selected, WritingAccess::Write, |owner| {
+        let existing = report_store::with_existing_scoped(
+            owner,
+            &|| held.check_current().is_ok(),
+            |pair, custody| {
+                if let Some(pair) = pair {
+                    return save_to_pair(pair, custody, held, posting, &original.form, request)
+                        .map(Some);
+                }
+                // Even the first-use path must establish current affirmative
+                // empty storage and report admission before consuming the witness.
+                let empty =
+                    read_personal_reports(None, custody, held, posting).map_err(|_| Unconfirmed)?;
+                if !empty.new_report_offered() {
+                    return Err(Unconfirmed);
+                }
+                Ok(None)
+            },
+        )?;
+        if let Some(response) = existing {
+            return Ok(response);
+        }
+        report_store::prepare_first_then(
+            owner,
+            &|| held.check_current().is_ok(),
+            |pair, custody| {
+                if !matches!(
+                    initialize_original(pair.write()?, custody, held, posting),
+                    private_sqlite::PreparedPairResult::CommittedCandidate(())
+                ) {
+                    return serialized(ReportResult::Unconfirmed);
+                }
+                save_to_pair(pair, custody, held, posting, &original.form, request)
+            },
+        )
+    })
+}
+
+#[tauri::command]
+pub(crate) fn save_prior_application_report(
+    window: WebviewWindow,
+    state: State<'_, Arc<Entries>>,
+    input: PersonalReportInput,
+) -> Result<tauri::ipc::Response, Unavailable> {
+    #[cfg(target_os = "linux")]
+    {
+        let issuer = applicant_issuer(&window, ApplicantPurpose::PriorApplicationHistory)
+            .ok_or(Unavailable)?;
+        state
+            .with_original_history_authority(
+                &Caller::from_window(&window)?,
+                input.entry,
+                issuer.as_ref(),
+                |held, posting, original, selected| {
+                    save_personal_report(held, posting, original, selected, &input.request)
+                },
+            )
+            .map(tauri::ipc::Response::new)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (window, state, input.entry, input.request);
+        Err(Unavailable)
+    }
+}
+
+#[tauri::command]
+pub(crate) fn check_prior_application_report(
+    window: WebviewWindow,
+    state: State<'_, Arc<Entries>>,
+    input: PersonalReportInput,
+) -> Result<tauri::ipc::Response, Unavailable> {
+    #[cfg(target_os = "linux")]
+    {
+        let issuer = applicant_issuer(&window, ApplicantPurpose::PriorApplicationHistory)
+            .ok_or(Unavailable)?;
+        state
+            .with_original_history_authority(
+                &Caller::from_window(&window)?,
+                input.entry,
+                issuer.as_ref(),
+                |held, posting, _, selected| {
+                    check_personal_report(held, posting, selected, &input.request)
+                },
+            )
+            .map(tauri::ipc::Response::new)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (window, state, input.entry, input.request);
         Err(Unavailable)
     }
 }
@@ -325,6 +813,44 @@ pub(crate) fn read_previous_application_report_saves(
         let _ = (window, state, input);
         Err(Unavailable)
     }
+}
+
+#[cfg(target_os = "linux")]
+fn read_personal_summary_for_return(
+    held: &HeldSavedGoal<'_>,
+    posting: &OwnedPosting,
+    original: &OriginalPosting,
+    selected: &dyn HeldApplicantSelection,
+) -> Result<PersonalReportReturnSummary, Unavailable> {
+    with_report_owner(selected, WritingAccess::Read, |owner| {
+        report_store::with_existing_scoped(
+            owner,
+            &|| held.check_current().is_ok(),
+            |pair, custody| {
+                read_personal_report_return(
+                    pair.as_ref().map(report_store::ReportPair::read),
+                    custody,
+                    held,
+                    posting,
+                    &original.form,
+                    &original.changes,
+                )
+                .map_err(|_| Unconfirmed)
+            },
+        )
+    })
+}
+
+#[tauri::command]
+pub(crate) fn return_from_personal_application_history(
+    window: WebviewWindow,
+    state: State<'_, Arc<Entries>>,
+    input: EntryInput,
+) -> Result<PersonalHistoryReturn, Unavailable> {
+    let caller = Caller::from_window(&window)?;
+    let issuer =
+        applicant_issuer(&window, ApplicantPurpose::PriorApplicationHistory).ok_or(Unavailable)?;
+    state.return_personal_application_history(&caller, handle(input)?, issuer.as_ref())
 }
 
 #[tauri::command]

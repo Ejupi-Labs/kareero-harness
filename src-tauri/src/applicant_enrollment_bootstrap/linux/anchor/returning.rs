@@ -212,6 +212,7 @@ impl crate::saved_goal_entries::ApplicantAuthority for FirstApplicantAuthority {
                 | ApplicantPurpose::OpeningReview
                 | ApplicantPurpose::OpeningCommit
                 | ApplicantPurpose::OpeningHistory
+                | ApplicantPurpose::PriorApplicationHistory
         )
     }
 
@@ -264,6 +265,9 @@ impl crate::saved_goal_entries::ApplicantAuthority for FirstApplicantAuthority {
         let access = match purpose {
             ApplicantPurpose::OpeningHistory | ApplicantPurpose::OpeningCommit => {
                 allocation::DirectoryAccess::PersonalDecision
+            }
+            ApplicantPurpose::PriorApplicationHistory => {
+                allocation::DirectoryAccess::PersonalReport
             }
             _ => return self.with_hold(profile, goal, visit),
         };

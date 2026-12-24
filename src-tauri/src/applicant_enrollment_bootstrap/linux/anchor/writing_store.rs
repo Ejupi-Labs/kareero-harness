@@ -234,7 +234,7 @@ fn record_line(record: &OwnerRecord) -> Result<Vec<u8>, Unconfirmed> {
     Ok(line)
 }
 
-fn read_record(file: &File) -> Result<Vec<u8>, Unconfirmed> {
+pub(super) fn read_record(file: &File) -> Result<Vec<u8>, Unconfirmed> {
     let size = file.metadata()?.len();
     if size == 0 || size > MAX_RECORD_BYTES {
         return Err(Unconfirmed);
@@ -273,16 +273,16 @@ fn parse_complete(
     Ok(complete)
 }
 
-fn matches(file: &File, directory: bool, expected: &ObjectWitness) -> bool {
+pub(super) fn matches(file: &File, directory: bool, expected: &ObjectWitness) -> bool {
     ObjectWitness::original(file, directory).ok().as_ref() == Some(expected)
 }
 
-fn named(parent: &File, name: &CStr, directory: bool, expected: &ObjectWitness) -> bool {
+pub(super) fn named(parent: &File, name: &CStr, directory: bool, expected: &ObjectWitness) -> bool {
     let flags = libc::O_PATH | if directory { libc::O_DIRECTORY } else { 0 };
     open_child(parent, name, flags).is_ok_and(|file| matches(&file, directory, expected))
 }
 
-fn absent(parent: &File, name: &CStr) -> bool {
+pub(super) fn absent(parent: &File, name: &CStr) -> bool {
     matches!(
         open_child(parent, name, libc::O_PATH),
         Err(error) if error.kind() == io::ErrorKind::NotFound
@@ -880,7 +880,7 @@ fn commit(
     ready.pending(query, result, &contents)
 }
 
-fn create_empty(parent: &File, name: &CStr) -> Result<File, Unconfirmed> {
+pub(super) fn create_empty(parent: &File, name: &CStr) -> Result<File, Unconfirmed> {
     let file = open_child(parent, name, NEW_FILE)?;
     let original = ObjectWitness::original(&file, false)?;
     if file.metadata()?.len() != 0 || !named(parent, name, false, &original) {
@@ -889,7 +889,7 @@ fn create_empty(parent: &File, name: &CStr) -> Result<File, Unconfirmed> {
     Ok(file)
 }
 
-fn append_owner(
+pub(super) fn append_owner(
     file: &File,
     parent: &File,
     previous: &[u8],

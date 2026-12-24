@@ -113,7 +113,6 @@ const TABLES: [(&str, &str); 4] = [
     ("report_operations", OPERATIONS),
 ];
 
-#[cfg(test)]
 pub(super) fn initialize(
     rows: &PreparedRows<'_>,
     applicant: Uuid,
@@ -219,7 +218,6 @@ pub(super) fn has_admissions(rows: &PreparedRows<'_>) -> Result<bool, PrivateSto
 }
 
 /// Called only in the first durable admission transaction after recognizing the original format.
-#[cfg(test)]
 pub(super) fn enable_admissions(rows: &PreparedRows<'_>) -> Result<(), PrivateStoreUnavailable> {
     if !has_admissions(rows)? {
         rows.execute(ADMISSIONS, [])?;
@@ -244,7 +242,6 @@ pub(super) fn has_invocation_fences(
     )?)
 }
 
-#[cfg(test)]
 pub(super) fn enable_invocation_fences(
     rows: &PreparedRows<'_>,
 ) -> Result<(), PrivateStoreUnavailable> {
@@ -252,6 +249,31 @@ pub(super) fn enable_invocation_fences(
         rows.execute(INVOCATION_FENCES, [])?;
     }
     Ok(())
+}
+
+/// Keep the entire recognized unindexed operation ledger readable. A full
+/// ledger is still valid, but no transaction may append a further operation.
+pub(super) fn operation_append_available(
+    rows: &PreparedRows<'_>,
+) -> Result<bool, PrivateStoreUnavailable> {
+    let indexed: bool = rows.query_row(
+        "SELECT sql=?1 FROM sqlite_schema WHERE type='table' AND name='report_operations'",
+        [SCOPED_OPERATIONS],
+        |row| row.get(0),
+    )?;
+    if indexed {
+        return Ok(true);
+    }
+    const LEGACY_OPERATION_LIMIT: i64 = 256;
+    let inspected: i64 = rows.query_row(
+        "SELECT count(*) FROM (SELECT request FROM report_operations LIMIT ?1)",
+        [LEGACY_OPERATION_LIMIT + 1],
+        |row| row.get(0),
+    )?;
+    if inspected > LEGACY_OPERATION_LIMIT {
+        return Err(PrivateStoreUnavailable);
+    }
+    Ok(inspected < LEGACY_OPERATION_LIMIT)
 }
 
 /// Older exact layouts predate the posting index. Limit the whole operation
@@ -262,22 +284,7 @@ pub(super) fn bounded_recorded_population(
     occurrence: &[u8; 32],
     maximum: usize,
 ) -> Result<usize, PrivateStoreUnavailable> {
-    let indexed: bool = rows.query_row(
-        "SELECT sql=?1 FROM sqlite_schema WHERE type='table' AND name='report_operations'",
-        [SCOPED_OPERATIONS],
-        |row| row.get(0),
-    )?;
-    if !indexed {
-        const LEGACY_OPERATION_LIMIT: i64 = 256;
-        let inspected: i64 = rows.query_row(
-            "SELECT count(*) FROM (SELECT request FROM report_operations LIMIT ?1)",
-            [LEGACY_OPERATION_LIMIT + 1],
-            |row| row.get(0),
-        )?;
-        if inspected > LEGACY_OPERATION_LIMIT {
-            return Err(PrivateStoreUnavailable);
-        }
-    }
+    operation_append_available(rows)?;
     let limit = i64::try_from(maximum + 1).map_err(|_| PrivateStoreUnavailable)?;
     let count: i64 = rows.query_row(
         "SELECT count(*) FROM (SELECT request FROM report_operations
@@ -289,4 +296,41 @@ pub(super) fn bounded_recorded_population(
         return Err(PrivateStoreUnavailable);
     }
     usize::try_from(count).map_err(|_| PrivateStoreUnavailable)
+}
+
+/// This check runs under the same exclusive transaction as admission. Keep
+/// earlier unresolved requests reachable and reserve no more than the maximum.
+pub(super) fn new_recording_available(
+    rows: &PreparedRows<'_>,
+    goal: Uuid,
+    occurrence: &[u8; 32],
+    maximum: usize,
+) -> Result<bool, PrivateStoreUnavailable> {
+    let count = bounded_recorded_population(rows, goal, occurrence, maximum)?;
+    if count == maximum || !operation_append_available(rows)? {
+        return Ok(false);
+    }
+    let outstanding: bool = rows.query_row(
+        "SELECT EXISTS(SELECT 1 FROM report_operations
+         WHERE goal=?1 AND occurrence=?2 AND action='recorded' AND outcome<>'committed_original')",
+        params![goal.as_bytes(), occurrence],
+        |row| row.get(0),
+    )?;
+    Ok(!outstanding)
+}
+
+#[cfg(test)]
+pub(super) fn initialize_unindexed_fixture(
+    rows: &PreparedRows<'_>,
+    applicant: Uuid,
+    scope: &[u8; 32],
+) -> Result<(), PrivateStoreUnavailable> {
+    for (_, definition) in TABLES {
+        rows.execute(definition, [])?;
+    }
+    rows.execute(
+        "INSERT INTO report_store VALUES(1, 'kareero-applicant-reported-history', 1, ?1, ?2)",
+        params![applicant.as_bytes(), scope],
+    )?;
+    validate(rows, applicant, scope)
 }

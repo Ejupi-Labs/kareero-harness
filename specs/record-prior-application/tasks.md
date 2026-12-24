@@ -62,3 +62,12 @@ Obtain independent review of the [planned files](plan.md#saved-official-vacancy-
 - [ ] T006d [US1] Record failing controls for an independently selected posting, both saved states, missing or crossed evidence and loss during the actual page read. Keep the earlier supplied selection as a separate baseline.
 - [ ] T006e [US1] Reuse the official projection. Add the fixed existing-only vacancy reader, derive the choice in the held child and keep its verification live through the original response and successful close.
 - [ ] T006f [US1] Run the [offline comparison](quickstart.md#resolve-the-saved-official-vacancy), shared-reader regressions and independent fresh read. Preserve the previous report behavior in a separate joined check. Record the exact source, fixture, engine and measured limits for independent review.
+
+## Campaign email beside personal reports
+
+- [ ] T006g [US1] Review [AC-003c](acceptance-matrix.md) independently. Record failing native and mounted cases for the [ordinary channel result](contracts/read-the-original-campaign-email.md) before implementation. Keep the controlled packet comparisons and prior report controls separately runnable.
+- [ ] T006h [US1] Implement the borrowed native projection and independently implement the personal view against the agreed response. Compare the real Linux owner and fresh reader, exact serializer and mounted decisions before granting the command.
+- [ ] T006i [US1] Qualify registration and [ordinary cold return](quickstart.md#return-to-campaign-email) on the same candidate. Retain independent effect and usability evidence. Keep T014, T015 and full History qualification separate.
+- [ ] T006j [US1] Cover a real two-file acceptance in isolated mail, a fresh reader, malformed and crossed receipts, unavailable originals and the checked four-field result. Preserve all uncertain fixtures. [Accepted Campaign email](contracts/read-the-accepted-campaign-email.md)
+- [ ] T006k [US1] Rejoin exact pending or settled reservations in the native borrowed read and render acceptance separately from the personal report. Preserve the earlier uncertainty and guard late responses.
+- [ ] T006l [US1] Verify [the accepted result](quickstart.md#return-to-an-accepted-campaign-email) using separate processes and mounted compact keyboard and pointer checks. Review the exact integrated result independently before promotion.
