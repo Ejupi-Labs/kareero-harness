@@ -14,6 +14,7 @@ afterEach(() => {
   Reflect.deleteProperty(window, '__KAREERO_CAMPAIGN_WORD_COPY__');
   Reflect.deleteProperty(window, '__KAREERO_CV_INSPECTION_RECORDS__');
   document.body.replaceChildren();
+  vi.useRealTimers();
 });
 function enable() {
   Object.defineProperty(window, '__KAREERO_CAMPAIGN_WORD_COPY__', { configurable: true, value: true });
@@ -207,6 +208,81 @@ it.each(['Back', 'focus away and back', 'new reader visit'] as const)(
     document.activeElement?.dispatchEvent(new KeyboardEvent('keyup', options));
     await new Promise(resolve => setTimeout(resolve, 0));
     expect(wordCopy.mock.calls.map(([command]) => command)).toEqual([review]);
+  });
+
+it.each(['save', 'check'] as const)('recovers from a lost %s result without timing out the native chooser', async action => {
+  enable();
+  const data = savedPacketCvFixture(), reference = data.confirmed.reference;
+  let chooseFolder!: (result: unknown) => void, finishFirst!: (result: unknown) => void, first = true;
+  const wordCopy = vi.fn<Invoke>(async (command, args) => {
+    const input = args?.input as Record<string, unknown>;
+    if (command === review) return { state: 'ready', reference, letterIndex: 1 };
+    if (command === choose && first) return new Promise(resolve => { chooseFolder = resolve; });
+    if (command === choose) return { state: 'chosen', ...input, ticket };
+    if (first) { first = false; return new Promise(resolve => { finishFirst = resolve; }); }
+    return { state: 'matches', reference, letterIndex: null, action: 'check' };
+  });
+  const f = mountSavedPacketFixture(disposals, { data, wordCopy });
+  await f.open();
+  await f.press(offer);
+  const control = await vi.waitFor(() => {
+    const current = f.button(action === 'save' ? save : check);
+    expect(current?.getAttribute('aria-disabled')).toBe('false');
+    return current!;
+  });
+  vi.useFakeTimers();
+  control.focus();
+  control.click();
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(wordCopy.mock.calls.map(([command]) => command)).toEqual([review, choose]);
+  expect(f.button(check)?.getAttribute('aria-disabled')).toBe('true');
+  chooseFolder({ state: 'chosen', reference, letterIndex: null, action, ticket });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(wordCopy.mock.calls.map(([command]) => command)).toEqual([review, choose, finish]);
+  expect(f.button(check)?.getAttribute('aria-disabled')).toBe('true');
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(f.root.textContent).toContain(action === 'save' ? 'could not confirm whether the files were saved' : 'could not confirm the saved copy');
+  expect(f.button(check)?.getAttribute('aria-disabled')).toBe('false');
+  const letter = f.root.querySelector<HTMLInputElement>('[data-packet-word-copy] input')!;
+  letter.click();
+  expect(f.root.textContent).toContain('CV only');
+  expect(f.root.textContent).toContain('Choose Check saved copy');
+  letter.click();
+  f.button(check)!.focus();
+  f.button(check)!.click();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.root.textContent).toContain('expected files match');
+  finishFirst({ state: action === 'save' ? 'saved' : 'different', reference, letterIndex: null, action });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.root.textContent).toContain('expected files match');
+  expect(wordCopy.mock.calls.map(([command]) => command)).toEqual([review, choose, finish, choose, finish]);
+});
+
+it.each([['save', false], ['save', true], ['check', false], ['check', true]] as const)(
+  'clears an exact %s result when cover letter inclusion changes from %s', async (action, initialLetter) => {
+    enable();
+    const data = savedPacketCvFixture(), reference = data.confirmed.reference;
+    const wordCopy = vi.fn<Invoke>(async (command, args) => {
+      const input = args?.input as Record<string, unknown>;
+      if (command === review) return { state: 'ready', reference, letterIndex: 1 };
+      if (command === choose) return { state: 'chosen', ...input, ticket };
+      return { state: action === 'save' ? 'saved' : 'matches', reference, letterIndex: input.letterIndex, action };
+    });
+    const f = mountSavedPacketFixture(disposals, { data, wordCopy });
+    await f.open();
+    await f.press(offer);
+    const letter = await vi.waitFor(() => {
+      const control = f.root.querySelector<HTMLInputElement>('[data-packet-word-copy] input');
+      expect(control).toBeTruthy();
+      return control!;
+    });
+    if (initialLetter) letter.click();
+    await f.press(action === 'save' ? save : check);
+    const result = action === 'save' ? 'Word copy saved' : 'expected files match';
+    await vi.waitFor(() => expect(f.root.textContent).toContain(result));
+    letter.click();
+    expect(f.root.textContent).not.toContain(result);
+    expect(wordCopy.mock.calls.map(([command]) => command)).toEqual([review, choose, finish]);
   });
 
 it('rejects non-v4 tickets, compromised echoes, invalid letter indexes, and leaked native metadata', async () => {
