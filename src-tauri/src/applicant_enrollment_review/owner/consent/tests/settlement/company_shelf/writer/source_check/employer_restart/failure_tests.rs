@@ -10,12 +10,21 @@ const SOURCE: &str = concat!(
     "src/applicant_enrollment_review/owner/consent/tests/",
     "settlement/company_shelf/writer/source_check.rs"
 );
-const RESULT: &str = "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 826 filtered +                      out; finished in 0.02s";
+const RESULT: &str = concat!(
+    "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; ",
+    "826 filtered out; finished in 0.02s"
+);
 
 fn failed(role: RestartChild, body: &str) -> String {
     let selector = role.selector();
     format!(
-        "\nrunning 1 test\ntest {selector} ... FAILED\n\nfailures:\n\n---- {selector} stdout ----\n+         \n{body}\n\nfailures:\n    {selector}\n\n{RESULT}\n\n"
+        concat!(
+            "\nrunning 1 test\ntest {selector} ... FAILED\n\nfailures:\n",
+            "\n---- {selector} stdout ----\n\n{body}\n\nfailures:\n    {selector}\n\n{result}\n\n"
+        ),
+        selector = selector,
+        body = body,
+        result = RESULT,
     )
 }
 
@@ -85,7 +94,10 @@ fn malformed_or_competing_child_envelopes_keep_the_failure_unknown() {
         exact.replace("... FAILED", "... ok"),
         exact.replace(&header, ""),
         exact.replace(&header, &format!("{header}\n{header}")),
-        exact.replace(&header, &body).replacen(&body, &header, 1),
+        exact
+            .replace(&header, "replacement heading")
+            .replace(&body, &header)
+            .replace("replacement heading", &body),
         exact.replace("    ", "  "),
         exact.replace("1 failed", "11 failed"),
         exact.replace("out; finished", "out; invalid"),
@@ -98,10 +110,16 @@ fn malformed_or_competing_child_envelopes_keep_the_failure_unknown() {
             role,
             &format!("{body}\nthread 'other' panicked at {CHOICE}:3:2:"),
         ),
-        failed(role, &format!("KAREERO_EMPLOYER_STORE_CHECK cold=1\n{body}")),
+        failed(
+            role,
+            &format!("KAREERO_EMPLOYER_STORE_CHECK cold=1\n{body}"),
+        ),
         failed(role, &format!("{body}\nEMPLOYER_RESTART_ORIGINALS private")),
         failed(role, &format!("{body}\nEMPLOYER_RESTART_READ_COMPLETE")),
-        failed(role, &format!("EMPLOYER_CHILD_FAILURE writer employer-choice 217\n{body}")),
+        failed(
+            role,
+            &format!("EMPLOYER_CHILD_FAILURE writer employer-choice 217\n{body}"),
+        ),
     ] {
         assert!(child_failure(&captured(&changed, 101 << 8), role).is_none());
     }
