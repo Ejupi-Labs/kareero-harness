@@ -70,6 +70,7 @@ struct Pair {
     shelf: File,
     main: File,
     journal: File,
+    read_journal: File,
 }
 
 impl Pair {
@@ -101,7 +102,15 @@ impl Pair {
                 .open(dir.join("draft.sqlite3"))
                 .unwrap(),
             journal,
+            read_journal: File::open(dir.join("draft.sqlite3-journal")).unwrap(),
             temp,
+        }
+    }
+
+    fn passive(&self) -> PreparedPair<'_> {
+        PreparedPair {
+            journal: self.read_journal.as_fd(),
+            ..self.prepared()
         }
     }
 
@@ -156,7 +165,7 @@ fn exact_optional_table_and_keys_do_not_accept_a_similar_definition() {
             }),
             PreparedPairResult::CommittedCandidate(())
         ));
-        read_prepared_pair(fixture.prepared(), &fixture, |rows| {
+        read_prepared_pair(fixture.passive(), &fixture, |rows| {
             assert!(qualify_extension(rows)?);
             assert!(schema::require(rows).is_ok() == supported);
             Ok(())
@@ -271,7 +280,7 @@ fn a_prior_request_keeps_its_exact_version_when_the_scoped_head_advances() {
     ) else {
         panic!("the scoped fixture did not commit")
     };
-    read_prepared_pair(fixture.prepared(), &fixture, |rows| {
+    read_prepared_pair(fixture.passive(), &fixture, |rows| {
         let head = association_head(rows, goal, &linked)?;
         assert_eq!(head, 2);
         assert_ne!(head, original.expected_head);
