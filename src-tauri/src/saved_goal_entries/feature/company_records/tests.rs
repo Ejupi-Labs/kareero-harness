@@ -17,6 +17,8 @@ fn the_only_page_input_is_the_selected_child_and_public_url() {
     assert!(decode::<Lookup>("main", &InvokeBody::Raw(vec![])).is_err());
 
     for bad in [
+        json!([{"entry":entry,"url":url}]),
+        json!({"input":[entry,url]}),
         json!({"entry":entry,"url":url}),
         json!({"input":{"entry":entry,"url":url},"reason":"private"}),
         json!({"input":{"entry":entry,"url":url,"goal":"same name"}}),
@@ -36,6 +38,13 @@ fn the_only_page_input_is_the_selected_child_and_public_url() {
         &exact(json!({"entry":entry,"review":review,"reason":name})),
     )
     .unwrap();
+    for payload in [
+        json!([{"entry":entry,"review":review,"reason":name}]),
+        json!({"input":[entry,review,name]}),
+        json!([[entry, review, name]]),
+    ] {
+        assert!(decode::<Confirm>("main", &InvokeBody::Json(payload)).is_err());
+    }
     assert_eq!(submit.reason, name);
     assert_eq!(submit.review.to_string(), review);
     assert_eq!(submit.entry.to_string(), entry);
@@ -54,6 +63,9 @@ fn the_only_page_input_is_the_selected_child_and_public_url() {
     assert!(decode::<Selected>("main", &check).is_err());
     let saved = exact(json!({"entry":entry,"company":company}));
     assert!(decode::<Selected>("main", &saved).is_ok());
+    assert!(decode::<Selected>("main", &exact(json!([entry, company]))).is_err());
+    assert!(decode::<HistoryPage>("main", &exact(json!([entry, company, after]))).is_err());
+    assert!(decode::<ReviewHandle>("main", &exact(json!([entry, review]))).is_err());
     assert!(decode::<ReviewHandle>("main", &saved).is_err());
     assert!(decode::<HistoryPage>("main", &saved).is_err());
     let more = exact(json!({"entry":entry,"company":company,"after":after}));

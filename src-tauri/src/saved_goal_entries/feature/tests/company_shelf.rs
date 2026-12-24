@@ -12,6 +12,9 @@ fn company_shelf_requires_exact_main_caller_and_envelope() {
         Ok(child)
     );
     for payload in [
+        json!([{"entry":child}]),
+        json!({"input":[child]}),
+        json!([[child]]),
         json!({"entry": child.to_string()}),
         json!({"input": {"entry": child.to_string(), "goal": child.to_string()}}),
         json!({"input": {"entry": child.to_string()}, "purpose": "read"}),
