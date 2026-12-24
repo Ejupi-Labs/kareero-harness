@@ -30,11 +30,13 @@ DRAFT_ENTRY_REASONS = frozenset('campaign-draft-' + stage for stage in (
 ARRIVAL_DETAILS = ('binding', 'registration', 'section', 'presentation', 'signal', 'owner', 'document',
                    'conflict', 'timeout', 'teardown', 'refused',
                    'no-signal-timeout', 'progress-timeout', 'presentation-timeout', 'read-timeout', 'position-timeout')
+SAVE_STRUCTURE_DETAILS = ('editor', 'file-section', 'heading', 'children', 'recheck')
 ORIGINAL_SAVE_REASONS = frozenset('campaign-draft-original-' + stage for stage in (
     'heading', 'opportunity', 'revision', 'facts', 'order', 'position',
     'review-control', 'review-focus', 'review-arrival', 'save-control', 'save-focus',
     'file-heading', 'file-name', 'file-version', 'file-length', 'file-inspect', 'file-evidence',
     *(f'{phase}-arrival-{detail}' for phase in ('review', 'save') for detail in ARRIVAL_DETAILS),
+    *(f'save-arrival-{detail}' for detail in SAVE_STRUCTURE_DETAILS),
 ))
 LIVE_INSPECT_REASONS = frozenset('campaign-draft-original-inspect-' + stage for stage in (
     'control', 'focus', 'read', 'position', *(f'arrival-{detail}' for detail in ARRIVAL_DETAILS),
@@ -273,6 +275,8 @@ def control_binding(tree, control):
 ARRIVAL_EVENTS = ('object:children-changed:add', 'object:state-changed:focused', 'object:state-changed:showing')
 MAX_ARRIVAL_EVENTS = 192
 MAX_PRESENTED_NODES = 224
+SAVE_QUIET = .12
+SAVE_COALESCING_LIMIT = .40
 PRESENTED_BRANCHES = WORKSPACE_ROLES | {'list', 'list item', 'landmark', 'region', 'article', 'form'}
 PRESENTED_TEXT = VALUES | {'section', 'status', 'status bar'}
 PRESENTED_ROLES = PRESENTED_TEXT | PRESENTED_BRANCHES | set(BUTTON_ROLES)
@@ -362,6 +366,27 @@ def native_arrival_api():
     return Atspi, GLib.MainContext.default(), at, GObject.Value
 
 
+class SaveArrivalSchedule:
+    # Each burst shares a small budget within the original arrival deadline.
+    def __init__(self):
+        self.remaining = SAVE_COALESCING_LIMIT
+        self.started = None
+        self.ready_at = None
+
+    def delay(self, now, changed):
+        if changed and self.remaining > 0:
+            if self.started is None:
+                self.started = now
+            self.ready_at = min(now + SAVE_QUIET, self.started + self.remaining)
+        if self.started is None:
+            return 0
+        if now < self.ready_at:
+            return self.ready_at - now
+        self.remaining = max(0, self.remaining - (self.ready_at - self.started))
+        self.started = None
+        return 0
+
+
 class DraftArrival:
     def __init__(self, journey, tree, chosen, stage):
         require(stage in ('review', 'save', 'inspect'), 'campaign-input')
@@ -401,6 +426,7 @@ class DraftArrival:
         self.armed = False
         self.overflow = False
         self.presentation_timeout = 'no-signal-timeout'
+        self.save_notified = set()
 
     def need(self, condition, detail):
         require(condition, arrival_reason(self.stage, detail))
@@ -424,9 +450,10 @@ class DraftArrival:
             row = parent
         return tuple(reversed(path))
 
-    def native_count(self, node):
+    def native_count(self, node, detail='signal'):
         count = node.childCount
-        self.need(type(count) is int and 0 <= count <= MAX_NODES, 'signal')
+        self.need(type(count) is int and 0 <= count <= MAX_NODES,
+                  detail if detail in SAVE_STRUCTURE_DETAILS else 'signal')
         return count
 
     def native_child(self, parent, position, count, detail='document'):
@@ -436,61 +463,94 @@ class DraftArrival:
         self.need(isinstance(node, self.atspi.Accessible), detail)
         node.clear_cache()
         self.need(node.get_parent() == parent and node.get_index_in_parent() == position
-                  and self.native_count(parent) == count, detail)
+                  and self.native_count(parent, detail) == count, detail)
         self.worker_owns(node)
         return node
 
-    def at_slot(self, parent, slot, before, *, final=False, replace=False):
-        detail = 'binding' if before else 'section'
+    def structure_detail(self, before, detail, confirming=False):
+        if before:
+            return 'binding'
+        if self.stage != 'save':
+            return 'section'
+        return 'recheck' if confirming else detail
+
+    @contextmanager
+    def structure_read(self, detail):
+        try:
+            yield
+        except WindowFailure:
+            raise
+        except Exception:
+            if detail not in SAVE_STRUCTURE_DETAILS:
+                raise
+            raise campaign_failure(arrival_reason(self.stage, detail)) from None
+
+    def at_slot(self, parent, slot, before, detail, *, final=False, replace=False):
         position, expected_count, role, original = slot
-        count = self.native_count(parent)
+        count = self.native_count(parent, detail)
         self.need(not before or count == expected_count, detail)
         node = self.native_child(parent, count - 1 if final else position, count, detail)
         self.need(node.getRoleName() == role and (node == original or replace and not before), detail)
         return node
 
-    def heading_matches(self, node, title):
-        return (self.has_states(self.presented_state(node), ('VISIBLE',))
+    def heading_matches(self, node, title, detail='signal'):
+        return (self.has_states(self.presented_state(node, detail), ('VISIBLE',))
                 and (node.name or self.presented_text(node)) == title)
 
-    def at_heading(self, parent, slot, title, before):
-        node = self.at_slot(parent, slot, before, replace=self.stage != 'inspect')
-        self.need(self.heading_matches(node, title), 'binding' if before else 'section')
+    def at_heading(self, parent, slot, title, before, detail):
+        node = self.at_slot(parent, slot, before, detail, replace=self.stage != 'inspect')
+        self.need(self.heading_matches(node, title, detail), detail)
         return node
 
-    def current_file(self, *, before=False):
+    def current_editor(self, before=False, confirming=False):
         editor = self.document
         replace = self.stage != 'inspect'
-        for offset, slot in enumerate(self.editor_path, start=1):
-            editor = self.at_slot(editor, slot, before, replace=replace and offset == len(self.editor_path))
-        self.at_heading(editor, self.editor_title, 'Campaign CV draft', before)
-        file = editor
-        if self.file_slot is not None:
+        editor_detail = self.structure_detail(before, 'editor', confirming)
+        with self.structure_read(editor_detail):
+            for offset, slot in enumerate(self.editor_path, start=1):
+                editor = self.at_slot(editor, slot, before, editor_detail,
+                                      replace=replace and offset == len(self.editor_path))
+        return editor
+
+    def current_file_owner(self, editor, before=False, confirming=False):
+        if self.file_slot is None:
+            return editor
+        replace = self.stage != 'inspect'
+        detail = self.structure_detail(before, 'file-section', confirming)
+        with self.structure_read(detail):
             position, count, _, _ = self.file_slot
-            # Announcements may change sibling positions before an originally
-            # final file section. The section must still occupy that last slot.
-            file = self.at_slot(editor, self.file_slot, before, final=replace and position == count - 1, replace=replace)
-            self.need(controls_in_file_branch(file.getRoleName(), file.name or '') is True,
-                      'binding' if before else 'section')
-        if self.file_slot is not None or before or not replace:
-            title = self.at_heading(file, self.file_title, 'CV file', before)
-        else:
-            # With no exposed file wrapper, only headings following the bound
-            # editor heading in this same owner can delimit the file region.
-            count = self.native_count(file)
-            start = self.editor_title[0] + 1
-            self.need(count - start <= MAX_PRESENTED_NODES, 'section')
-            found = []
-            for position in range(start, count):
-                child = self.native_child(file, position, count, 'section')
-                role = child.getRoleName()
-                self.need(role not in DOCUMENT_ROLES, 'section')
-                if role == 'heading':
-                    self.need(not self.heading_matches(child, 'Campaign CV draft'), 'section')
-                    if self.heading_matches(child, 'CV file'):
-                        found.append(child)
-            self.need(len(found) == 1, 'section')
-            title = found[0]
+            # Announcements can change sibling positions before the final file section.
+            file = self.at_slot(editor, self.file_slot, before, detail,
+                                final=replace and position == count - 1, replace=replace)
+            self.need(controls_in_file_branch(file.getRoleName(), file.name or '') is True, detail)
+        return file
+
+    def current_file(self, *, before=False, confirming=False):
+        editor = self.current_editor(before, confirming)
+        heading_detail = self.structure_detail(before, 'heading', confirming)
+        with self.structure_read(heading_detail):
+            self.at_heading(editor, self.editor_title, 'Campaign CV draft', before, heading_detail)
+        file = self.current_file_owner(editor, before, confirming)
+        with self.structure_read(heading_detail):
+            if self.file_slot is not None or before or self.stage == 'inspect':
+                title = self.at_heading(file, self.file_title, 'CV file', before, heading_detail)
+            else:
+                # With no exposed file wrapper, only headings following the bound
+                # editor heading in this same owner can delimit the file region.
+                count = self.native_count(file, heading_detail)
+                start = self.editor_title[0] + 1
+                self.need(count - start <= MAX_PRESENTED_NODES, heading_detail)
+                found = []
+                for position in range(start, count):
+                    child = self.native_child(file, position, count, heading_detail)
+                    role = child.getRoleName()
+                    self.need(role not in DOCUMENT_ROLES, heading_detail)
+                    if role == 'heading':
+                        self.need(not self.heading_matches(child, 'Campaign CV draft', heading_detail), heading_detail)
+                        if self.heading_matches(child, 'CV file', heading_detail):
+                            found.append(child)
+                self.need(len(found) == 1, heading_detail)
+                title = found[0]
         return editor, file, title
 
     def current_registration(self):
@@ -562,7 +622,7 @@ class DraftArrival:
             _, file, title = self.current_file(before=True)
             action = file
             for slot in self.action_path:
-                action = self.at_slot(action, slot, True)
+                action = self.at_slot(action, slot, True, 'binding')
             self.earlier = self.inspect_file(file, title, before=True)
             expected = self.relative_path(self.action_path, self.file_title[0])
             self.need(node in self.earlier and self.earlier[node][0] == expected, 'binding')
@@ -608,9 +668,10 @@ class DraftArrival:
         self.need(node.get_process_id() == self.pid, 'owner')
         self.need(self.registered_application(node) == self.application, 'registration')
 
-    def presented_state(self, node):
+    def presented_state(self, node, detail='signal'):
         state = node.getState()
-        self.need(state is not None and not state.contains(self.at.STATE_DEFUNCT), 'signal')
+        self.need(state is not None and not state.contains(self.at.STATE_DEFUNCT),
+                  detail if detail in SAVE_STRUCTURE_DETAILS else 'signal')
         return state
 
     def has_states(self, state, flags):
@@ -648,15 +709,24 @@ class DraftArrival:
 
     def event_target(self, source, child, kind):
         self.need(isinstance(source, self.atspi.Accessible), 'signal')
+        if self.stage == 'save':
+            source.clear_cache()
         if not self.inside_document(source):
+            self.need(self.stage != 'save' or source not in self.save_notified, 'document')
             return
         self.worker_owns(source)
+        if self.stage == 'save':
+            self.presented_state(source)
+            self.save_notified.add(source)
         if kind == ARRIVAL_EVENTS[0]:
             self.need(isinstance(child, self.atspi.Accessible), 'document')
             child.clear_cache()
             self.need(self.native_child(source, child.get_index_in_parent(), self.native_count(source)) == child,
                       'document')
             self.need(child.getRoleName() not in DOCUMENT_ROLES, 'document')
+            if self.stage == 'save':
+                self.presented_state(child)
+                self.save_notified.add(child)
             return child
         if source != self.document:
             return source
@@ -671,8 +741,133 @@ class DraftArrival:
             text = target.name or (self.presented_text(target) if self.native_count(target) == 0 else None)
             self.need(text not in ARRIVAL_REFUSALS[self.stage], 'refused')
 
+    def flat_file_notification(self, editor, wrappers, target):
+        # The file heading can be an editor sibling of the anonymous feedback
+        # wrapper. Follow the notification's own path and locate only its
+        # preceding heading, without inspecting any sibling's descendants.
+        branches = [controls_in_file_branch(node.getRoleName(), node.name or '') for node in wrappers]
+        if None in branches or target.getRoleName() in BUTTON_ROLES and not all(branches):
+            return False
+        start = self.editor_title[0] + 1
+        position = (wrappers[0] if wrappers else target).get_index_in_parent()
+        count = self.native_count(editor)
+        self.need(0 <= position < count and position - start <= MAX_PRESENTED_NODES, 'document')
+        for sibling in range(position - 1, start - 1, -1):
+            node = self.native_child(editor, sibling, count, 'document')
+            role = node.getRoleName()
+            if role in DOCUMENT_ROLES:
+                return False
+            if role == 'heading':
+                if not self.heading_matches(node, 'CV file'):
+                    return False
+                break
+        else:
+            return False
+        parent = editor
+        for node in (*wrappers, target):
+            self.need(self.native_child(parent, node.get_index_in_parent(), self.native_count(parent)) == node,
+                      'document')
+            parent = node
+        return True
+
+    def save_notification(self, target):
+        # A retained status can change in place. Read it while the notification
+        # and its path through the original editor are still live.
+        if target is None:
+            return False
+        role = target.getRoleName()
+        if role not in PRESENTED_TEXT and not match_file_presentation('save', role, target.name or '', None, False):
+            return False
+        path = []
+        node = target.get_parent()
+        while node != self.document:
+            self.need(node is not None and len(path) < 55 and node not in path, 'document')
+            path.append(node)
+            node = node.get_parent()
+        path.reverse()
+        depth = len(self.editor_path)
+        if len(path) < depth:
+            return False
+        for offset, (node, slot) in enumerate(zip(path, self.editor_path)):
+            position, _, expected_role, original = slot
+            if (node.get_index_in_parent() != position or node.getRoleName() != expected_role
+                    or offset + 1 != depth and node != original):
+                return False
+            self.worker_owns(node)
+        editor = path[depth - 1] if depth else self.document
+        parents = path[depth:]
+        if self.file_slot is None:
+            in_file = self.flat_file_notification(editor, parents, target)
+        else:
+            in_file = False
+            if parents:
+                position, count, section_role, _ = self.file_slot
+                section = parents[0]
+                expected = self.native_count(editor) - 1 if position == count - 1 else position
+                in_file = section.get_index_in_parent() == expected and section.getRoleName() == section_role
+                if in_file:
+                    parent = editor
+                    for child in (*parents, target):
+                        position = child.get_index_in_parent()
+                        self.need(self.native_child(parent, position, self.native_count(parent)) == child, 'document')
+                        parent = child
+        if not in_file and parents:
+            return False
+        state = self.presented_state(target)
+        if not in_file:
+            if role in PRESENTED_TEXT and self.has_states(state, ('VISIBLE', 'SHOWING')):
+                text = target.name or (self.presented_text(target) if self.native_count(target) == 0 else None)
+                self.need(text not in ARRIVAL_REFUSALS['save'], 'refused')
+            return False
+        branches = [controls_in_file_branch(node.getRoleName(), node.name or '') for node in parents]
+        if None in branches or role in BUTTON_ROLES and not all(branches):
+            return False
+        match = self.presentation(target, role, state, before=False)
+        return match is not None and all(
+            previous.get(target, (None, None))[1] != match for previous in (self.prior, self.earlier))
+
+    def save_still_pending(self):
+        # Inspect only the bound file region's present controls and status.
+        # The editor heading and complete structural read are still required.
+        file = self.current_file_owner(self.current_editor())
+        position = self.file_title[0]
+        with self.structure_read('heading'):
+            if self.file_slot is None:
+                count = self.native_count(file, 'heading')
+                first = self.editor_title[0] + 1
+                self.need(count - first <= MAX_PRESENTED_NODES, 'heading')
+                for position in range(first, count):
+                    node = self.native_child(file, position, count, 'heading')
+                    role = node.getRoleName()
+                    self.need(role not in DOCUMENT_ROLES, 'heading')
+                    if role == 'heading' and node.name == 'CV file':
+                        break
+                else:
+                    return False
+        with self.structure_read('children'):
+            pending = False
+            for node, role, _, controls in self.file_children(file, position + 1, {file}, 'children'):
+                if role == 'heading':
+                    self.need(node.name != 'CV file', 'children')
+                    break
+                if role not in PRESENTED_ROLES or not controls and role in BUTTON_ROLES:
+                    continue
+                state = self.presented_state(node, 'children')
+                if not self.has_states(state, ('VISIBLE', 'SHOWING')):
+                    continue
+                if self.presentation(node, role, state, before=False):
+                    return False
+                if role in BUTTON_ROLES:
+                    pending |= node.name == 'Check this file save'
+                elif role in PRESENTED_TEXT:
+                    text = node.name or (self.presented_text(node) if self.native_count(node) == 0 else None)
+                    pending |= text == ARRIVAL_PROGRESS['save']
+            if pending and self.presentation_timeout == 'no-signal-timeout':
+                self.presentation_timeout = 'progress-timeout'
+            return pending
+
     def file_children(self, parent, start, visited, detail, path=(), controls=True):
-        count = self.native_count(parent)
+        count = self.native_count(parent, detail)
         for position in range(start, count):
             node = self.native_child(parent, position, count, detail)
             self.need(node not in visited and len(visited) < MAX_PRESENTED_NODES and len(path) < 14, 'signal')
@@ -685,18 +880,22 @@ class DraftArrival:
             if branch_controls is not None:
                 yield from self.file_children(node, 0, visited, detail, next_path, controls and branch_controls)
 
-    def inspect_file(self, file, title, *, before=False):
-        detail = 'binding' if before else 'section'
+    def inspect_file(self, file, title, *, before=False, confirming=False):
+        detail = self.structure_detail(before, 'children', confirming)
+        with self.structure_read(detail):
+            return self.read_file_presentations(file, title, before, detail)
+
+    def read_file_presentations(self, file, title, before, detail):
         title_position = title.get_index_in_parent()
-        self.need(self.native_child(file, title_position, self.native_count(file), detail) == title
-                  and title.getRoleName() == 'heading' and self.heading_matches(title, 'CV file'), detail)
+        self.need(self.native_child(file, title_position, self.native_count(file, detail), detail) == title
+                  and title.getRoleName() == 'heading' and self.heading_matches(title, 'CV file', detail), detail)
         matches = {}
         baseline = {}
         for node, role, path, controls in self.file_children(file, title_position + 1, {file, title}, detail):
             if role == 'heading':
-                self.need(not self.heading_matches(node, 'CV file'), detail)
+                self.need(not self.heading_matches(node, 'CV file', detail), detail)
                 break
-            state = self.presented_state(node)
+            state = self.presented_state(node, detail)
             match = None
             if role in PRESENTED_ROLES and (controls or role not in BUTTON_ROLES):
                 match = self.presentation(node, role, state, before=before)
@@ -721,17 +920,36 @@ class DraftArrival:
 
     def wait(self):
         processed = 0
+        save = self.stage == 'save'
+        schedule = SaveArrivalSchedule() if save else None
+        if schedule is not None:
+            schedule.delay(time.monotonic(), True)
         try:
             while True:
                 self.dispatch(self.presentation_timeout)
                 self.need(not self.overflow, 'signal')
                 notified = []
+                saved_notification = False
+                if save:
+                    self.journey.app.active()
+                    self.current_registration()
                 while self.queue:
                     processed += 1
                     self.need(processed <= MAX_ARRIVAL_EVENTS, 'signal')
                     kind, source, child = self.queue.popleft()
-                    notified.append(self.event_target(source, child, kind))
+                    target = self.event_target(source, child, kind)
+                    if save:
+                        saved_notification |= self.save_notification(target)
+                    notified.append(target)
                 self.need(not self.overflow, 'signal')
+                if schedule is not None and not saved_notification:
+                    delay = schedule.delay(time.monotonic(), any(target is not None for target in notified))
+                    if delay > 0:
+                        time.sleep(min(.04, delay, max(0, self.deadline - time.monotonic())))
+                        continue
+                    if self.save_still_pending():
+                        time.sleep(min(.04, max(0, self.deadline - time.monotonic())))
+                        continue
                 if self.stage == 'inspect':
                     self.journey.app.active()
                 self.current_registration()
@@ -742,9 +960,11 @@ class DraftArrival:
                 if any(fresh for _, _, fresh in matches.values()):
                     self.journey.app.active()
                     self.current_registration()
-                    self.need(self.current_file() == (editor, file, title), 'section')
+                    section = self.current_file(confirming=True) if save else self.current_file()
+                    self.need(section == (editor, file, title), 'recheck' if save else 'section')
                     self.budget('read-timeout')
-                    self.need(self.inspect_file(file, title) == matches, 'presentation')
+                    confirmed = self.inspect_file(file, title, confirming=True) if save else self.inspect_file(file, title)
+                    self.need(confirmed == matches, 'presentation')
                     self.budget('read-timeout')
                     return matches
                 time.sleep(min(.04, max(0, self.deadline - time.monotonic())))
