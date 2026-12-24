@@ -135,7 +135,7 @@ export function mountSavedPacketCvReader(options: ReaderOptions) {
   const back = button('Back to packet', 'back', options.onBack);
   panel.append(heading, identity);
   if (inspect) panel.append(inspection);
-  panel.append(references, back, status, actions, sourceStatus, sourceSlot, progress, comparison, text); slot.append(panel);
+  panel.append(references, back, status, actions, progress, sourceStatus, sourceSlot, comparison, text); slot.append(panel);
   opener.setAttribute('aria-expanded', 'true');
 
   function selecting(node: HTMLElement) {
@@ -340,7 +340,7 @@ export function mountSavedPacketCvReader(options: ReaderOptions) {
     const remembered = selection && selecting(panel) && selection.anchorNode && selection.focusNode &&
       panel.contains(selection.anchorNode) && panel.contains(selection.focusNode)
       ? [selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset] as const : null;
-    const retainsSelection = remembered ? () => selection?.anchorNode === remembered[0] &&
+    const retainsSelection = remembered && selection ? () => selection.anchorNode === remembered[0] &&
       selection.anchorOffset === remembered[1] && selection.focusNode === remembered[2] &&
       selection.focusOffset === remembered[3] : undefined;
     const unavailableSources = () => { sourceStatus.textContent = 'Could not read the saved CV sources. Choose Review sources to try again.'; };
