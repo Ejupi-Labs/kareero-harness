@@ -362,7 +362,7 @@ impl<'a> Store<'a> {
         .map(Option::flatten)
     }
 
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(target_os = "linux")]
     pub(super) fn with_complete_mail_population<T>(
         &self,
         goal: &str,
@@ -608,7 +608,7 @@ pub(super) fn load(conn: &Connection, goal: &str) -> Result<Session> {
     Ok(session)
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(target_os = "linux")]
 fn complete_mail_population(
     conn: &Connection,
     goal: &str,

@@ -515,6 +515,17 @@ fn the_bundled_window_receives_only_the_person_route_and_passive_retained_search
 }
 
 #[test]
+fn staged_campaign_email_read_has_no_registration_or_effective_access() {
+    let command = "read_prior_campaign_email";
+    assert!(!registered_main_commands().contains(command));
+    let mut context: tauri::Context<tauri::test::MockRuntime> = tauri::generate_context!();
+    let authority = context.runtime_authority_mut();
+    for (window, webview) in [("main", "main"), ("other", "other"), ("other", "main")] {
+        assert!(authority.resolve_access(command, window, webview, &Origin::Local).is_none());
+    }
+}
+
+#[test]
 fn personal_report_commands_have_one_distinct_local_main_permission() {
     let (capabilities, manifests) = compiled_acl();
     let permission = "allow-prior-application-reports";

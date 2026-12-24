@@ -65,6 +65,7 @@ pub(crate) fn with_saved_campaign_mail(
 /// The caller retains the original child and supplies its independently
 /// selected vacancy, posting index and evidence revision. A packet never
 /// establishes that selection. Invoke only from with_original_campaign_mail.
+#[cfg(test)]
 pub(crate) fn with_original_campaign_packet(
     held: &HeldSavedGoal<'_>,
     posting: &OwnedPosting,

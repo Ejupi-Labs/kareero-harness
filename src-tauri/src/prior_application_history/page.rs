@@ -134,6 +134,94 @@ struct ApplicationHistoryPage {
     attempts: Vec<OriginalAttemptSummary>,
 }
 
+/// Keep both independent originals live while reading the report snapshot
+/// and staging the requested wire projection.
+fn stage_history_projection(
+    pair: Option<PreparedPair<'_>>,
+    custody: &dyn ReportWritingNamespace,
+    held: &HeldSavedGoal<'_>,
+    posting: &OwnedPosting,
+    after: Option<Uuid>,
+    current: &dyn Fn() -> Result<(), Unavailable>,
+    serialize: impl FnOnce(ReportPage) -> Result<String, Unavailable>,
+) -> Result<String, Unavailable> {
+    current()?;
+    let rows = read_existing(pair, custody, held, posting, after)?;
+    current()?;
+    let body = serialize(rows)?;
+    current()?;
+    Ok(body)
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+enum CampaignEmailPage {
+    Uncertain {
+        posting: PostingReference,
+        reference: String,
+        preview: String,
+        receipt: Option<()>,
+    },
+    ProvedEmpty { posting: PostingReference },
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn original_campaign_email_body(
+    posting: PostingReference,
+    original: crate::goal_agent::campaign_history::OriginalCampaignMail,
+) -> Result<String, Unavailable> {
+    use crate::goal_agent::campaign_history::OriginalCampaignMail;
+    let page = match original {
+        OriginalCampaignMail::Uncertain { reference, preview } => {
+            crate::goals::validate_id(&reference).map_err(|_| Unavailable)?;
+            if preview != posting.title
+                || preview.trim().is_empty()
+                || preview.chars().count() > 400
+                || preview.chars().any(char::is_control)
+            {
+                return Err(Unavailable);
+            }
+            CampaignEmailPage::Uncertain { posting, reference, preview, receipt: None }
+        }
+        OriginalCampaignMail::ProvedEmpty => CampaignEmailPage::ProvedEmpty { posting },
+    };
+    serde_json::to_string(&page).map_err(|_| Unavailable)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn read_campaign_email_page(
+    pair: Option<PreparedPair<'_>>,
+    custody: &dyn ReportWritingNamespace,
+    held: &HeldSavedGoal<'_>,
+    posting: &OwnedPosting,
+) -> Result<String, Unavailable> {
+    let scope = HistoryEntryScope::current(held, posting)?;
+    check_owner(held, custody)?;
+    let mut staged = None;
+    crate::campaign_document_packet::original_history::with_saved_campaign_mail(
+        held,
+        posting,
+        |mail, mail_current| {
+            let current = || {
+                mail_current()?;
+                check_owner(held, custody)?;
+                if HistoryEntryScope::current(held, posting)? != scope {
+                    return Err(Unavailable);
+                }
+                Ok(())
+            };
+            staged = Some(stage_history_projection(
+                pair, custody, held, posting, None, &current,
+                |rows| original_campaign_email_body(rows.posting, mail),
+            )?);
+            Ok(())
+        },
+    )?;
+    check_owner(held, custody)?;
+    staged.ok_or(Unavailable)
+}
+
 /// Prepare the actual IPC JSON body before releasing either original source.
 /// A later failure from either enclosing owner suppresses the complete reply.
 pub(crate) fn read_application_history_page(
@@ -175,27 +263,28 @@ pub(crate) fn read_application_history_page(
                     if original != observed.scope {
                         return Err(Unavailable);
                     }
-                    current()?;
-                    let rows = read_existing(pair, custody, held, posting, boundary)?;
-                    current()?;
-                    let continuation = match rows.continuation {
-                        Some(row) => {
-                            Some(pages.issue(row, original, physical.ok_or(Unavailable)?)?)
-                        }
-                        None => None,
-                    };
-                    let selected = match observed.rows {
-                        OriginalAttemptRows::Matched(rows) => rows,
-                        OriginalAttemptRows::ProvedEmpty => Vec::new(),
-                    };
-                    let body = serde_json::to_string(&ApplicationHistoryPage {
-                        posting: rows.posting,
-                        reports: rows.reports,
-                        continuation,
-                        attempts: selected,
-                    })
-                    .map_err(|_| Unavailable)?;
-                    current()?;
+                    let body = stage_history_projection(
+                        pair, custody, held, posting, boundary, &current,
+                        |rows| {
+                            let continuation = match rows.continuation {
+                                Some(row) => {
+                                    Some(pages.issue(row, original, physical.ok_or(Unavailable)?)?)
+                                }
+                                None => None,
+                            };
+                            let selected = match observed.rows {
+                                OriginalAttemptRows::Matched(rows) => rows,
+                                OriginalAttemptRows::ProvedEmpty => Vec::new(),
+                            };
+                            serde_json::to_string(&ApplicationHistoryPage {
+                                posting: rows.posting,
+                                reports: rows.reports,
+                                continuation,
+                                attempts: selected,
+                            })
+                            .map_err(|_| Unavailable)
+                        },
+                    )?;
                     published = Some(body);
                     Ok(())
                 }),
