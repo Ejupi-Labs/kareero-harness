@@ -574,3 +574,60 @@ pub(super) fn read_scope(
     super::follow::verify_duplicate_decisions(rows, ready, goal)?;
     Ok(companies)
 }
+
+#[cfg(test)]
+mod employer_cue_tests {
+    use super::*;
+    use provider_connections::company_source::{CompanyIdentityProof, CompanyObservation};
+
+    fn observed(identifier: Option<&str>, authority: &str, qualifier: Option<&str>) -> ReviewedObservation {
+        ReviewedObservation::from_source(CompanyObservation {
+            source_url: "https://alder.example/teams/rail/office".into(),
+            final_url: "https://alder.example/teams/rail/office".into(),
+            publisher: "Alder Works".into(),
+            observed_at: 1_700_000_000,
+            publisher_date: None,
+            excerpt: "Public company evidence.".into(),
+            source_body_digest: [17; 32],
+            source_proof: CompanyIdentityProof {
+                version: 1,
+                name: "Alder Works".into(),
+                official_domain: "alder.example".into(),
+                qualifier: qualifier.map(str::to_owned),
+                publisher: "Alder Works".into(),
+                source_authority: authority.into(),
+                jurisdiction: Some("Synthetic jurisdiction".into()),
+                organization_identifier: identifier.map(str::to_owned),
+                corroboration: "Independently attributed company evidence.".into(),
+            },
+            channel: None,
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn exact_registrations_distinguish_same_name_and_domain_without_using_private_reason() {
+        let registration = |id| {
+            let page = observed(Some(id), "https://alder.example/", Some(id));
+            exclusion_cue(&page.source_proof).unwrap()
+        };
+        let rail = registration("Trade register: Synthetic 47");
+        let maritime = registration("Trade register: Synthetic 91");
+        assert_ne!(rail, maritime);
+        assert!(rail.contains("Trade register: Synthetic 47"));
+        assert!(maritime.contains("Trade register: Synthetic 91"));
+        assert!(rail.len() <= 256 && maritime.len() <= 256);
+    }
+
+    #[test]
+    fn a_root_hostname_or_url_fragment_is_not_a_positive_organization_cue() {
+        for identifier in [None, Some("https://alder.example/#organization")] {
+            let page = observed(identifier, "https://alder.example/", identifier);
+            assert!(exclusion_cue(&page.source_proof).is_err());
+        }
+        let page = observed(None, "https://alder.example/teams/rail", Some("/teams/rail"));
+        assert_eq!(exclusion_cue(&page.source_proof).unwrap(), "alder.example/teams/rail");
+        let page = observed(None, "https://alder.example/teams/rail", Some("/teams/maritime"));
+        assert!(exclusion_cue(&page.source_proof).is_err());
+    }
+}

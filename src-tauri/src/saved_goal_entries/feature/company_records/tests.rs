@@ -247,7 +247,7 @@ impl Entries {
         addresses: (&str, &str, &str),
         reviewed: (&str, &ReviewedObservation),
         registration: &str,
-        assert_saved_unchanged: impl FnOnce(),
+        assert_saved_unchanged: impl Fn(),
     ) {
         let (url, final_url, unsafe_address) = addresses;
         let (reason, original_page) = reviewed;
@@ -339,7 +339,23 @@ impl Entries {
         };
         let open = |key| entries.open_official_page_with(&main, key, sink).unwrap();
         let (stale, _) = read();
+        let excluded = entries
+            .review_saved_employer(&main, entry, company, stale.evidence)
+            .unwrap();
+        let projection = excluded.evidence();
+        assert_eq!(projection.goal, goal);
+        assert_eq!(projection.observed_at, original_page.observed_at);
+        assert_eq!(projection.name, "Alder Works");
+        assert!(projection.cue.contains(registration));
+        assert_ne!(projection.company, company, "never project the UI handle as native identity");
+        assert_ne!(projection.association, projection.observation);
+        assert_saved_unchanged();
         let (live_open, _) = read();
+        assert!(entries.review_saved_employer(&main, entry, company, stale.evidence).is_err());
+        assert!(entries.review_saved_employer(&main, entry, namesake, live_open.evidence).is_err());
+        let again = entries.review_saved_employer(&main, entry, company, live_open.evidence).unwrap();
+        assert!(again.evidence() == projection);
+
         assert!(handed_off.borrow().is_empty());
         for key in [
             stale,
@@ -463,6 +479,7 @@ impl Entries {
         // Losing a reply authorizes only the independent local detail.
         let (last, status) = read();
         assert_eq!(status, "unavailable");
+        assert!(entries.review_saved_employer(&main, entry, company, last.evidence).is_err());
         assert_eq!(open(last), WebsiteDecision::HANDED_OFF);
         assert_eq!(handed_off.borrow().as_slice(), [url, url, url]);
         assert_eq!(calls.get(), 2);
@@ -526,6 +543,7 @@ impl Entries {
         assert_eq!(reply, json!({"status":"wrong_publisher"}));
         let (mismatch, status) = read();
         assert_eq!(status, "wrong_publisher");
+        assert!(entries.review_saved_employer(&main, entry, company, mismatch.evidence).is_err());
         assert_eq!(open(mismatch), WebsiteDecision::STALE);
         assert_eq!(handed_off.borrow().as_slice(), [url, url, url]);
         assert_eq!(calls.get(), 2);
