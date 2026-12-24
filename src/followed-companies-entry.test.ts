@@ -2887,6 +2887,7 @@ it('keeps draft history available without a current channel and drops a late res
   await vi.waitFor(() => expect(companyButton('Saved drafts')).toBeTruthy());
   expect(companyButton('Prepare an open application').getAttribute('aria-disabled')).toBe('true');
   clickCompany('Saved drafts');
+  await vi.waitFor(() => expect(visit).toHaveBeenCalledTimes(1));
   action('back-from-followed-companies').click();
   response.resolve({ status: 'history', drafts: [{ revision: 1, savedAt: 1_700_000_101, introduction: 'private late reply',
     document: provided(31), source }], more: null });
