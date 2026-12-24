@@ -63,7 +63,8 @@ import { createNativeCareerDocuments } from './native-career-documents';
 import { createGoalAdapter, newGoalId, validateDraft, validateGoalField, type Field, type Goal, type GoalAdapter, type GoalSummary, type Invoke } from './local-goals';
 
 type DetailOrigin = 'recent' | 'confirmed' | 'saved' | 'earlier';
-type Detail = { entry?: RetainedSearchEntry; kind: 'detail'; expandedSources?: string[]; returnFocus?: string; id: string; origin: DetailOrigin; state: 'loading' | 'ready' | 'unavailable' | 'missing'; goal?: Goal };
+type Detail = { entry?: RetainedSearchEntry; kind: 'detail'; expandedSources?: string[]; returnFocus?: string; id: string; origin: DetailOrigin;
+  state: 'loading' | 'ready' | 'unavailable' | 'missing'; goal?: Goal; restoreHistoryAccess?: boolean };
 type ListingRoute = { kind: 'inbox'; from: Detail | null } | { kind: 'listings'; from: Detail | null };
 type AgentRoute = { entry?: RetainedSearchEntry; kind: 'agent'; from: Detail; goal: Goal; view: AgentView; historyReturnPress?: ListingEnterPress };
 type AgentTool = { kind: 'verified-openings' } | { kind: 'verified-opening-history' } | { kind: 'panta' } | { kind: 'browser-inbox' } | { kind: 'online-discovery' }
@@ -316,7 +317,13 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   function detailMarkup(view: Detail): string {
     const back = button('Back to Today', 'back-detail', { secondary: true, focus: 'back-detail' });
     if (view.state === 'loading') return `<section class="detail"><h1 tabindex="-1" data-focus="detail-heading">Opening goal</h1><p class="supporting">Loading saved goal…</p>${back}</section>`;
-    if (view.state !== 'ready' || !view.goal) return `<section class="detail"><h1 tabindex="-1" data-focus="detail-heading">Goal unavailable</h1><div class="feedback"><p>${view.state === 'missing' ? 'This goal could not be found. Your saved work has not been changed.' : 'Can’t open this goal right now. Your saved work has not been changed.'}</p>${button('Try opening again', 'retry-detail', { focus: 'retry-detail' })}</div>${back}</section>`;
+    if (view.state !== 'ready' || !view.goal) {
+      const historyUnavailable = view.restoreHistoryAccess && view.state !== 'missing';
+      const heading = historyUnavailable ? 'Application history unavailable' : 'Goal unavailable';
+      const reason = view.state === 'missing' ? 'This goal could not be found.'
+        : historyUnavailable ? 'Can’t restore application history for this goal right now.' : 'Can’t open this goal right now.';
+      return `<section class="detail"><h1 tabindex="-1" data-focus="detail-heading">${heading}</h1><div class="feedback"><p>${reason} Your saved work has not been changed.</p>${button('Try opening again', 'retry-detail', { focus: 'retry-detail' })}</div>${back}</section>`;
+    }
     const { title, aim, createdAt } = view.goal;
     return `<section class="goal-workspace">
       <header class="goal-heading" data-focus-context>
@@ -427,7 +434,13 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       const page = route;
       priorHistory ??= mountPriorApplicationHistory(content, page.posting.reference, page.child, (restorePosting?: boolean) => {
         if (route !== page) return;
-        page.from.entry = page.child?.returnToParent();
+        const entry = page.child?.returnToParent();
+        if (page.child && !entry) {
+          // A withdrawn child cannot return its parent. Reopen through the saved goal.
+          void openGoal(page.from.id, page.from.origin, 'campaign-shortlist-heading', page.from.expandedSources, true);
+          return;
+        }
+        page.from.entry = entry;
         route = page.from;
         render('campaign-shortlist-heading', restorePosting === true ? { historyReturn: page.posting } : {});
       }, options.priorApplicationReports, options.retainedInvoke, options.previousReportSaves, options.campaignEmailHistory);
@@ -1013,7 +1026,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     route = from;
     if (from.kind === 'agent') from.view.returnFocus = focus === 'verified-openings' || focus === 'verified-opening-history' ? focus : 'connections';
     if (from.kind === 'detail' && (from.state === 'loading' || from.entry || focus === 'verified-openings' || focus === 'verified-opening-history')) {
-      void openGoal(from.id, from.origin, focus ?? 'nav-settings', from.expandedSources);
+      void openGoal(from.id, from.origin, focus ?? 'nav-settings', from.expandedSources, from.restoreHistoryAccess);
       return;
     }
     if (from.kind === 'editor' && draft?.saved) render('open-saved', { top: 0 });
@@ -1131,14 +1144,15 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     render(draft.conflict ? 'back-editor' : draft.uncertain ? 'save' : 'title', { top: 0 });
   }
 
-  async function openGoal(id: string, origin: DetailOrigin, returnFocus?: string, expandedSources?: string[]) {
+  async function openGoal(id: string, origin: DetailOrigin, returnFocus?: string, expandedSources?: string[], restoreHistoryAccess = false) {
     epoch++;
     const owner = epoch;
     refreshAfterToday = false;
     if (route.kind === 'today') todayPosition = doc.scrollingElement?.scrollTop ?? 0;
     if (route.kind === 'editor' || route.kind === 'goal-draft') todayPosition = 0;
-    const native = options.retainedInvoke || !options.adapter ? openPersonGoal(id, options.retainedInvoke) : undefined;
-    route = { kind: 'detail', id, origin, state: 'loading', entry: native?.entry };
+    const native = restoreHistoryAccess || options.retainedInvoke || !options.adapter
+      ? openPersonGoal(id, options.retainedInvoke, restoreHistoryAccess) : undefined;
+    route = { kind: 'detail', id, origin, state: 'loading', entry: native?.entry, expandedSources, restoreHistoryAccess };
     render('detail-heading', { top: 0 });
     const stillReadingHere = reading.capture();
     const openingFocus = focusVersion;
@@ -1150,7 +1164,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     const opened = result.ok && result.value.id === id;
     if (result.ok && opened) route = { kind: 'detail', id, origin, state: 'ready', goal: result.value, expandedSources, entry: native?.entry };
     else route = {
-      kind: 'detail', id, origin, returnFocus, expandedSources,
+      kind: 'detail', id, origin, returnFocus, expandedSources, restoreHistoryAccess,
       state: !result.ok && result.code === 'goal_not_found' ? 'missing' : 'unavailable',
     };
     const active = doc.activeElement as HTMLElement | null;
@@ -1161,7 +1175,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       preserve: !stillReadingHere(),
       fallback: returnedFocus ? 'detail-heading' : undefined,
     });
-    if (!opened) announce(!result.ok && result.code === 'goal_not_found' ? 'This goal could not be found.' : 'Can’t open this goal right now.');
+    if (!opened) announce(!result.ok && result.code === 'goal_not_found' ? 'This goal could not be found.'
+      : restoreHistoryAccess ? 'Can’t restore application history for this goal right now.' : 'Can’t open this goal right now.');
   }
 
   async function saveDraft() {
@@ -1379,7 +1394,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         break;
       }
       case 'retry-detail':
-        if (route.kind === 'detail') void openGoal(route.id, route.origin, route.returnFocus, route.expandedSources);
+        if (route.kind === 'detail') void openGoal(route.id, route.origin, route.returnFocus, route.expandedSources, route.restoreHistoryAccess);
         break;
       case 'ask-discard': if (draft && !draft.saving) { draft.discardPrompt = true; render('keep-draft'); } break;
       case 'keep-draft': if (draft) { draft.discardPrompt = false; render('ask-discard'); } break;

@@ -196,13 +196,14 @@ export class RetainedSearchEntry {
   }
 }
 
-export function openPersonGoal(id: string, call: Invoke = invoke) {
+export function openPersonGoal(id: string, call: Invoke = invoke, requireEntry = false) {
   const opening = call('open_saved_goal_entry', { input: { id } }).then(raw => {
     if (typeof raw !== 'object' || raw === null) throw new Error('Unrecognized saved goal');
     const result = raw as { goal?: Goal; entry?: unknown };
     if (!isGoal(result.goal) || result.goal.id !== id || !(result.entry === null || isGoalId(result.entry))) {
       throw new Error('Unrecognized saved goal');
     }
+    if (requireEntry && result.entry === null) throw new Error('Saved goal entry unavailable');
     return { goal: result.goal, entry: result.entry };
   });
   const entry = new RetainedSearchEntry(call, id, opening.then(opened => opened.entry, () => null));
