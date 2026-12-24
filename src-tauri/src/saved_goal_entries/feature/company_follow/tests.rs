@@ -242,7 +242,9 @@ fn actual_current_company_entry_binds_the_original_goal_and_discards_late_eviden
     let original = goal("Original goal");
     let replacement = goal("Replacement goal");
     let original_path = scratch.path().join("original-writing");
-    std::fs::create_dir(&original_path).unwrap();
+    std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+        .create(&original_path)
+        .unwrap();
     let directory = File::open(&original_path).unwrap();
     let authority = TestOwner {
         profile: File::open(&profile).unwrap(),
@@ -305,4 +307,137 @@ fn actual_current_company_entry_binds_the_original_goal_and_discards_late_eviden
             .finish_company_lookup_for(&caller, newer, &authority, next, observation())
             .is_err()
     );
+}
+
+/// Reuse the stock company authority, database, pager and original entry with
+/// one controlled source reply per deliberate lookup.
+pub(crate) fn assert_direct_company_follow(
+    config: &Path,
+    profile: &Path,
+    issuer: &dyn ApplicantAuthority,
+    goal: Uuid,
+    other_goal: Uuid,
+) {
+    use std::{cell::Cell, future::ready};
+    let entries = Entries::default();
+    let caller = Caller {
+        window: "main".into(),
+        profile: profile.to_owned(),
+    };
+    let enter = |goal| {
+        let handle = entries.begin_open().unwrap();
+        entries
+            .accept_goal_with_applicant(&caller, handle, goal, Some(issuer))
+            .unwrap();
+        entries
+            .change_feature(
+                &caller,
+                handle,
+                SavedGoalFeature::FollowedCompanies,
+                false,
+                issuer,
+            )
+            .unwrap()
+    };
+    let transports = Cell::new(0);
+    let review = |child| {
+        let pending = entries
+            .begin_company_lookup_for(&caller, child, issuer, URL.into())
+            .unwrap();
+        let reply =
+            tauri::async_runtime::block_on(entries.observe_company_source(&pending, async {
+                transports.set(transports.get() + 1);
+                ready(Ok(observation())).await
+            }))
+            .unwrap();
+        entries
+            .finish_company_lookup_for(&caller, child, issuer, pending, reply)
+            .unwrap()
+    };
+    let first_child = enter(goal);
+    let first_review = review(first_child);
+    assert!(first_review.first_use);
+    let token = first_review.review;
+    // Keep the accepted inner result out of the caller's response. Check
+    // must independently read the exact receipt without replaying the write.
+    let lost = entries
+        .commit_company_follow_for(config, &caller, first_child, token, REASON)
+        .unwrap()
+        .unwrap();
+    assert!(
+        entries
+            .begin_company_lookup_for(&caller, first_child, issuer, URL.into())
+            .is_err()
+    );
+    let saved = entries
+        .check_company_follow_for(&caller, first_child, issuer, token)
+        .unwrap();
+    assert!(same_receipt(&saved, &lost));
+    assert_eq!(saved.goal, goal);
+    assert!(matches!(saved.outcome, follow::FollowOutcome::Saved));
+    assert!(!saved.request.is_nil());
+    assert!(
+        entries
+            .submit_company_follow_for(
+                config,
+                &caller,
+                first_child,
+                issuer,
+                token,
+                REASON.trim().into()
+            )
+            .is_err()
+    );
+    let repeated = entries
+        .submit_company_follow_for(config, &caller, first_child, issuer, token, REASON.into())
+        .unwrap();
+    assert!(same_receipt(&saved, &repeated));
+    assert_eq!(transports.get(), 1);
+    let duplicate_token = review(first_child).review;
+    let duplicate = entries
+        .submit_company_follow_for(
+            config,
+            &caller,
+            first_child,
+            issuer,
+            duplicate_token,
+            "A distinct private reason".into(),
+        )
+        .unwrap();
+    assert!(matches!(
+        duplicate.outcome,
+        follow::FollowOutcome::AlreadyFollowed
+    ));
+    assert_eq!(duplicate.association, saved.association);
+    assert_eq!(duplicate.observation, saved.observation);
+    assert_ne!(duplicate.request, saved.request);
+    let other_child = enter(other_goal);
+    assert!(
+        entries
+            .check_company_follow_for(&caller, first_child, issuer, token)
+            .is_err()
+    );
+    assert!(
+        entries
+            .check_company_follow_for(&caller, other_child, issuer, token)
+            .is_err()
+    );
+    let other_token = review(other_child).review;
+    let other = entries
+        .submit_company_follow_for(
+            config,
+            &caller,
+            other_child,
+            issuer,
+            other_token,
+            "A reason for the other goal".into(),
+        )
+        .unwrap();
+    assert!(matches!(other.outcome, follow::FollowOutcome::Saved));
+    assert_eq!(other.goal, other_goal);
+    assert_eq!(saved.company, other.company);
+    assert_ne!(saved.association, other.association);
+    assert_ne!(saved.observation, other.observation);
+    assert_ne!(saved.request, other.request);
+    assert_eq!(transports.get(), 3);
 }
