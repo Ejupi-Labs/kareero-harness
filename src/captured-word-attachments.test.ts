@@ -575,6 +575,30 @@ describe('Save the two reviewed Word files locally', () => {
     },
   );
 
+  it('holds the original version export in place while a reviewed write finishes after Back', async () => {
+    const f = await opened();
+    let done!: (value: unknown) => void;
+    f.exported(() => new Promise(resolve => { done = resolve; }));
+    await f.press(saveBoth);
+    await f.press(backLabel);
+    const previous = 'Export Word documents';
+    const original = f.button(previous)!;
+    expect(f.available(previous)).toBe(false);
+    original.focus();
+    original.click();
+    await settle();
+    expect(f.inputs('export_application_packet')).toHaveLength(0);
+    expect(f.inputs(exportCommand)).toHaveLength(1);
+    done({ ...request.input, attachments: valid.attachments, folder });
+    await settle();
+    expect(f.button(previous)).toBe(original);
+    expect(document.activeElement).toBe(original);
+    expect(f.host.textContent).not.toContain(folder);
+    expect(f.available(previous)).toBe(true);
+    await f.press(previous);
+    expect(f.inputs('export_application_packet')).toHaveLength(1);
+  });
+
   it('never restores a completed write into a deliberately reopened review', async () => {
     const f = await opened();
     let done!: (value: unknown) => void;

@@ -1236,11 +1236,25 @@ export function mountApplicationPacket(
     const reviseButton = button('Revise this version', () => revise(value.reviewed.draft), captured && !!context);
     if (captured) panel.append(reviseButton);
     if (review && returnedVersion !== value) panel.append(review);
-    panel.append(button('Export Word documents', () => {
+    const exportVersion = button('Export Word documents', () => {
+      if (attachmentEffect) return;
       void action('export', () => api.export(scope, value.operation.operationId), paths => {
         announce('Files saved on this device. CV: ' + paths.cv + ' · Cover letter: ' + paths.letter);
       });
-    }, !captured));
+    }, !captured);
+    panel.append(exportVersion);
+    if (attachmentEffect) {
+      // Back ends that review, but cannot undo an accepted native write.
+      // Keep this separate action and any later keyboard focus in place.
+      exportVersion.setAttribute('aria-disabled', 'true');
+      refreshAttachmentActions = () => {
+        if (!attachmentEffect && host.contains(exportVersion)) exportVersion.removeAttribute('aria-disabled');
+      };
+      closeAttachmentActions = () => {
+        closeAttachmentActions = undefined;
+        refreshAttachmentActions = undefined;
+      };
+    }
     if (current) panel.append(useInSession
       ? button('Use this version in agent session', () => {
           if (isPacketOperation(value.operation, scope)) useInSession(value);
