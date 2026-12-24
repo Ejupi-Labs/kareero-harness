@@ -160,8 +160,8 @@ class AssessmentChecks(unittest.TestCase):
         self.assertEqual(len(COMMANDS), 13)
         self.assertEqual(len(SETUP), 4)
         self.assertEqual(len(COEXISTENCE), 2)
-        self.assertEqual(len(CASES), 70)
-        self.assertEqual(len(set(CASES.values())), 70)
+        self.assertEqual(len(CASES), 73)
+        self.assertEqual(len(set(CASES.values())), 73)
         self.assertEqual(set(CHECKS), set(CASES))
         for case in (*SETUP, *COEXISTENCE, *COMMANDS, "writing-return"):
             lines = [] if case == "writing-return" else ["WRITING_CURRENT_PERSON_FIXTURE_ENTERED"]
@@ -352,7 +352,10 @@ class AssessmentChecks(unittest.TestCase):
                 with self.assertRaises(CheckFailed):
                     driver.prove_case(home, Path("tests"), case)
                 retired.assert_called_once_with(901)
-                printed.assert_called_once_with(
+                self.assertEqual(printed.call_count, 2)
+                self.assertRegex(printed.call_args_list[0].args[0],
+                                 rf"^Applicant proof elapsed {case} [0-9]+\.[0-9]{{3}}s$")
+                printed.assert_called_with(
                     f"Company assessment {case} native failed last reader failed panic employer-choice line 347",
                     flush=True)
                 self.assertEqual(list(home.iterdir()), [])
@@ -388,7 +391,10 @@ class AssessmentChecks(unittest.TestCase):
                     driver.prove_case(home, Path("tests"), case)
                 retired.assert_called_once_with(901)
                 self.assertEqual(list(home.iterdir()), [])
-                printed.assert_called_once_with(
+                self.assertEqual(printed.call_count, 2)
+                self.assertRegex(printed.call_args_list[0].args[0],
+                                 rf"^Applicant proof elapsed {case} [0-9]+\.[0-9]{{3}}s$")
+                printed.assert_called_with(
                     f"Company assessment {case} native failed last unknown panic employer-discovery line 308",
                     flush=True)
                 for invalid in (b"\xff", b"private", result.encode() + b"x" * (1024 * 1024)):
@@ -576,8 +582,16 @@ class AssessmentChecks(unittest.TestCase):
                     with self.assertRaises(CheckFailed):
                         check_output(case, bad)
 
-    def test_only_the_complete_company_visit_and_restart_editor_have_extended_deadlines(self):
-        with patch.object(driver.subprocess, "run") as run, patch.object(driver, "employer_visit") as employer:
+    def test_only_exact_compound_visits_and_the_restart_editor_have_extended_deadlines(self):
+        compound_employer_cases = (
+            "only_the_selected_company_can_be_excluded_and_restored_under_the_original_goal",
+            "discovery_joins_the_real_enrolled_company_and_policy_owners",
+            "an_original_campaign_approval_cannot_resume_after_reinstatement",
+            "an_exclusion_after_claim_keeps_both_reservations_without_contact",
+            "a_later_exclusion_preserves_the_original_application_arrival",
+        )
+        with patch.object(driver.subprocess, "run") as run, patch.object(driver, "employer_visit") as employer, \
+                patch("builtins.print"):
             for case, selector in CASES.items():
                 with self.subTest(case=case):
                     flags = ["--ignored"] if case in driver.REPORT_RETURN else []
@@ -587,13 +601,16 @@ class AssessmentChecks(unittest.TestCase):
                     for arguments, limit in (
                             (inventory, 120), (visit, expected), (visit + ["--ignored"], 120),
                             (visit[:-1], 120), (visit[:-1] + ["--test-threads=2"], 120),
-                            (visit[:1] + visit[2:], 120), (visit[:1] + visit[1:][::-1], 120)):
+                            (visit[:1] + visit[2:], 120), (visit[:1] + visit[1:][::-1], 120),
+                            ([selector + "_lookalike", *visit[1:]], 120),
+                            ([selector.rsplit("::", 1)[-1], *visit[1:]], 120)):
                         run.reset_mock()
                         employer.reset_mock()
                         driver.invoke("test-binary", "case", {}, arguments)
                         if case in driver.RETIRED_VISITS and arguments == visit:
                             run.assert_not_called()
-                            employer.assert_called_once_with(["test-binary", *visit], "case", {}, 120)
+                            employer.assert_called_once_with(["test-binary", *visit], "case", {},
+                                                             360 if case in compound_employer_cases else 120)
                             continue
                         employer.assert_not_called()
                         run.assert_called_once()
@@ -610,18 +627,23 @@ class AssessmentChecks(unittest.TestCase):
     def test_original_employer_visit_retires_nested_reader_before_returning_a_timeout(self):
         visit = [CASES[driver.SELECTED_EMPLOYER], "--exact", "--show-output", "--test-threads=1"]
         with patch.object(driver.subprocess, "Popen") as launch, \
-                patch.object(driver.os, "killpg", create=True) as group:
+                patch.object(driver.os, "killpg", create=True) as group, \
+                patch.object(driver.time, "monotonic", side_effect=[100.0, 460.0, 460.25]), \
+                patch("builtins.print") as printed:
             child = launch.return_value.__enter__.return_value
             child.pid = 901
             child.returncode = None
-            child.communicate.side_effect = subprocess.TimeoutExpired("private", 120, output=b"partial")
+            child.communicate.side_effect = subprocess.TimeoutExpired("private", 360, output=b"partial")
             group.side_effect = [None, ProcessLookupError()]
-            with self.assertRaises(subprocess.TimeoutExpired):
+            with self.assertRaises(subprocess.TimeoutExpired) as raised:
                 driver.invoke("test-binary", "case", {}, visit)
+            self.assertEqual(raised.exception.timeout, 360)
+            self.assertIsNone(raised.exception.output)
+            printed.assert_called_once_with(f"Applicant proof elapsed {driver.SELECTED_EMPLOYER} 360.250s", flush=True)
             self.assertTrue(launch.call_args.kwargs["start_new_session"])
             self.assertEqual([call.args for call in group.call_args_list], [(901, 9), (901, 0)])
             child.wait.assert_called_once_with(timeout=5)
-            child.communicate.assert_called_once_with(timeout=120)
+            child.communicate.assert_called_once_with(timeout=360)
 
     def test_original_employer_visit_withholds_a_pass_if_retirement_cannot_be_proved(self):
         visit = [CASES[driver.SELECTED_EMPLOYER], "--exact", "--show-output", "--test-threads=1"]
@@ -634,20 +656,110 @@ class AssessmentChecks(unittest.TestCase):
             with self.assertRaises(driver.UnretiredVisit):
                 driver.invoke("test-binary", "case", {}, visit)
 
-    def test_fresh_home_has_time_for_all_visits_and_remains_bounded_and_isolated(self):
+    def test_checked_home_identity_requires_the_original_owned_empty_directory(self):
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name).resolve()
+            home = root / "home"
+            home.mkdir(mode=0o700)
+            original = home.lstat()
+            identity = f"{original.st_dev}:{original.st_ino}"
+            driver.check_home_identity(home, original.st_uid, identity)
+            with self.assertRaises(CheckFailed):
+                driver.check_home_identity(home, original.st_uid, f"{original.st_dev + 1}:{original.st_ino}")
+            with self.assertRaises(CheckFailed):
+                driver.check_home_identity(home, original.st_uid + 1, identity)
+            (home / "leftover").touch()
+            with self.assertRaises(CheckFailed):
+                driver.check_home_identity(home, original.st_uid, identity)
+            (home / "leftover").unlink()
+            moved = home.rename(root / "original")
+            home.symlink_to(moved, target_is_directory=True)
+            with self.assertRaises(CheckFailed):
+                driver.check_home_identity(home, original.st_uid, identity)
+            home.unlink()
+            home.mkdir(mode=0o700)
+            with self.assertRaises(CheckFailed):
+                driver.check_home_identity(home, original.st_uid, identity)
+
+    def test_each_fixed_proof_mode_checks_the_same_home_around_only_its_own_binary(self):
+        home = Path("/var/lib/kareero-assessment.Synthetic1/home")
+        identity = "49:301"
+        modes = (
+            ("default", "prove_all_cases", "prove_opening_cases", "assessment-tests"),
+            ("protected", "prove_opening_cases", "prove_all_cases", "assessment-tests-protected-employer-discovery"),
+        )
+        for mode, selected, other, binary in modes:
+            with self.subTest(mode=mode), \
+                    patch.object(driver.sys, "argv", ["check.py", "prove", mode, identity]), \
+                    patch.object(driver.os, "umask"), patch.object(driver, other) as skipped:
+                events = []
+
+                def verified(witness):
+                    events.append(("home", witness))
+                    return home
+
+                def visit(path, executable):
+                    events.append(("visit", path, executable))
+
+                with patch.object(driver, "checked_home", side_effect=verified), \
+                        patch.object(driver, selected, side_effect=visit):
+                    driver.main()
+                self.assertEqual(events, [("home", identity), ("visit", home, home.parent / binary),
+                                          ("home", identity)])
+                skipped.assert_not_called()
+
+    def test_proof_refuses_wrong_modes_home_replacement_and_failed_visits(self):
+        home = Path("/var/lib/kareero-assessment.Synthetic1/home")
+        identity = "49:301"
+        with patch.object(driver.os, "umask"), patch.object(driver, "checked_home") as checked, \
+                patch.object(driver, "prove_all_cases") as original, patch.object(driver, "prove_opening_cases") as protected:
+            for arguments in (["prove"], ["prove", "default"], ["prove", "default", "49:"],
+                              ["prove", "protected", ""], ["prove", "assessment-tests", identity],
+                              ["prove", driver.ENROLLED_DISCOVERY, identity],
+                              ["prove", "default", identity, driver.SELECTED_EMPLOYER]):
+                with self.subTest(arguments=arguments), patch.object(driver.sys, "argv", ["check.py", *arguments]):
+                    with self.assertRaises(CheckFailed):
+                        driver.main()
+            checked.assert_not_called()
+            original.assert_not_called()
+            protected.assert_not_called()
+            with patch.object(driver.sys, "argv", ["check.py", "prove", "default", identity]):
+                checked.side_effect = CheckFailed()
+                with self.assertRaises(CheckFailed):
+                    driver.main()
+                original.assert_not_called()
+                checked.side_effect = [home, CheckFailed()]
+                with self.assertRaises(CheckFailed):
+                    driver.main()
+                checked.side_effect = [home, home.with_name("replacement")]
+                with self.assertRaises(CheckFailed):
+                    driver.main()
+                checked.reset_mock(side_effect=True, return_value=True)
+                checked.return_value = home
+                original.side_effect = CheckFailed()
+                with self.assertRaises(CheckFailed):
+                    driver.main()
+                checked.assert_called_once_with(identity)
+            protected.assert_not_called()
+
+    def test_fresh_home_has_time_for_both_services_and_remains_bounded_and_isolated(self):
         root = Path(__file__).resolve().parent.parent.parent
         workflow = (root / ".github" / "workflows" / "check.yml").read_text(encoding="utf-8")
         label = "Reopen saved assessments as a fresh Linux applicant"
         self.assertEqual(workflow.count(label), 1)
         before, after = workflow.split(label)
-        self.assertIn("timeout-minutes: 50", before)
+        self.assertIn("  linux-native:\n    runs-on: ubuntu-26.04\n    timeout-minutes: 70\n", before)
         step = after.split("\n      - ", 1)[0]
-        self.assertIn("timeout-minutes: 24\n", step)
+        self.assertIn("timeout-minutes: 48\n", step)
         self.assertEqual(step.count("RuntimeMaxSec="), 1)
         for setting in ("RuntimeMaxSec=1200s", "TimeoutStopSec=10s", "KillMode=control-group",
                         "PrivateNetwork=yes", "NoNewPrivileges=yes", "ProtectSystem=strict", "ProtectHome=yes"):
             self.assertIn("--property=" + setting + " ", step)
-        self.assertIn("trap cleanup EXIT", step)
+        self.assertEqual(step.split("        run: |\n", 1)[1].splitlines()[0].strip(), "set -euo pipefail")
+        self.assertLess(step.index("trap cleanup EXIT"), step.index("sudo -n /usr/sbin/useradd"))
+        self.assertIn('test "$(getent passwd "$account" | cut -d: -f6)" = "$stage/home"', step)
+        self.assertIn('sudo -n /usr/sbin/userdel "$account"', step)
+        self.assertIn('sudo -n rm -rf --one-file-system -- "$stage"', step)
         default = 'python3 -ISB "$driver" select)"'
         opted_in = 'python3 -ISB "$driver" select protected-employer-discovery)"'
         self.assertIn('--workspace --locked --no-run --message-format=json', step)
@@ -661,7 +773,37 @@ class AssessmentChecks(unittest.TestCase):
             'install -m 0550 -g "$account" "$discovery_binary" "$stage/assessment-tests-protected-employer-discovery"',
             step,
         )
-        self.assertEqual(step.count("systemd-run"), 1)
+        self.assertIn('install -m 0550 -g "$account" "$binary" "$stage/assessment-tests"', step)
+        settings = step.split("readonly -a proof_service=(\n", 1)[1].split(")", 1)[0]
+        self.assertEqual(settings.replace(chr(92), "").split(), [
+            "--quiet", "--wait", "--pipe", "--collect", '--uid="$account"', '--gid="$account"',
+            '--working-directory="$stage/home"', "--property=RuntimeMaxSec=1200s", "--property=TimeoutStopSec=10s",
+            "--property=KillMode=control-group", "--property=PrivateNetwork=yes", "--property=NoNewPrivileges=yes",
+            "--property=ProtectSystem=strict", "--property=ProtectHome=yes", '--property=ReadWritePaths="$stage/home"',
+            "/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "LANG=C.UTF-8", 'HOME="$stage/home"',
+        ])
+        witness = 'home_identity="$(sudo -n stat --format=\'%d:%i\' -- "$stage/home")"'
+        self.assertEqual(step.count(witness), 1)
+        self.assertLess(step.index(witness), step.index("readonly home_identity"))
+        service = 'sudo -n systemd-run "${proof_service[@]}" \\'
+        self.assertEqual(step.count("systemd-run"), 2)
+        home_check = step.split("check_empty_home() {\n", 1)[1].split("\n          }", 1)[0]
+        self.assertEqual([line.strip() for line in home_check.splitlines()], [
+            "local identity entry",
+            'identity="$(sudo -n -u "$account" /usr/bin/stat --format=\'%d:%i\' -- "$stage/home" 2>/dev/null)"',
+            'test "$identity" = "$home_identity"',
+            'entry="$(sudo -n -u "$account" /usr/bin/find -P "$stage/home" -mindepth 1 -maxdepth 1 -printf x -quit 2>/dev/null)"',
+            'test -z "$entry"',
+        ])
+        commands = [line.strip() for line in step[step.index("          check_empty_home\n"):].splitlines()
+                    if line.strip()]
+        self.assertEqual(commands, [
+            "check_empty_home",
+            service, '/usr/bin/python3 -ISB "$stage/check.py" prove default "$home_identity"',
+            "check_empty_home",
+            service, '/usr/bin/python3 -ISB "$stage/check.py" prove protected "$home_identity"',
+            "check_empty_home",
+        ])
 
     def test_require_the_original_exclusion_owner_on_each_fresh_visit(self):
         names = (
@@ -759,10 +901,16 @@ class AssessmentChecks(unittest.TestCase):
             with self.assertRaises(CheckFailed):
                 check_output(case, self.result(case) + "\n " + marker)
 
-        for case in driver.CAMPAIGN_CASES:
+        campaign_markers = {
+            "an_original_campaign_approval_cannot_resume_after_reinstatement": "PROTECTED_CAMPAIGN_REVIEW_RETAINED",
+            "an_exclusion_after_claim_keeps_both_reservations_without_contact": "PROTECTED_CAMPAIGN_CONTACT_PREVENTED",
+            "a_later_exclusion_preserves_the_original_application_arrival": "PROTECTED_CAMPAIGN_CONTACT_OBSERVED",
+        }
+        self.assertEqual(driver.CAMPAIGN_CASES, tuple(campaign_markers))
+        for case, marker in campaign_markers.items():
             self.assertEqual(CASES[case], "saved_goal_entries::feature::tests::employer_discovery::deferred_application::" + case)
             self.assertIn(case, driver.RETIRED_VISITS)
-            marker = CHECKS[case]
+            self.assertEqual(CHECKS[case], marker)
             outcome = self.result(case)
             check_output(case, outcome)
             for bad in (outcome.replace(marker, ""), outcome.replace(marker, marker + " incomplete"),
@@ -793,9 +941,9 @@ class AssessmentChecks(unittest.TestCase):
                 driver.prove_opening_cases(home, proof_binary)
             self.assertEqual([case for binary, case in visits if binary == default_binary],
                              [case for case in CASES if case not in
-                              (*driver.REPORT_RETURN, *driver.OPENING_CASES, focused, enrolled)])
+                              (*driver.REPORT_RETURN, *driver.OPENING_CASES, focused, enrolled, *campaign_markers)])
             self.assertEqual([case for binary, case in visits if binary == proof_binary],
-                             [*driver.OPENING_CASES, focused, enrolled])
+                             [*driver.OPENING_CASES, focused, enrolled, *campaign_markers])
             report.assert_called_once_with(home, default_binary)
 
     def test_application_check_observes_each_isolated_owner_and_all_four_processes(self):

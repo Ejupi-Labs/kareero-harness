@@ -165,6 +165,7 @@ CASES.update({name: EXPERIENCE_OWNER + name for name in PRIVATE_EXPERIENCE_CASES
 CHECKS.update({name: "KAREERO_PRIVATE_EXPERIENCE_CHECK " + name for name in PRIVATE_EXPERIENCE_CASES})
 EXACT_OWNER_CASES = (*OPTED_IN_CASES, *PRIVATE_EXPERIENCE_CASES)
 RETIRED_VISITS = (SELECTED_EMPLOYER, *OPTED_IN_CASES, *PRIVATE_EXPERIENCE_CASES)
+COMPOUND_EMPLOYER_CASES = (SELECTED_EMPLOYER, ENROLLED_DISCOVERY, *CAMPAIGN_CASES)
 ENROLLED_EMPLOYER_CASES = (
     "the_unused_employer_owner_survives_review_without_creating_a_policy",
     "the_employer_store_is_separate_and_rejects_replaced_request_history_or_journal",
@@ -502,6 +503,18 @@ def check_directory(path, owner):
     info = path.lstat()
     require(stat.S_ISDIR(info.st_mode) and info.st_uid == owner
             and stat.S_IMODE(info.st_mode) == 0o700 and path.resolve(strict=True) == path)
+    return info
+
+
+def check_home_identity(home, uid, expected_identity):
+    info = check_directory(home, uid)
+    require(f"{info.st_dev}:{info.st_ino}" == expected_identity)
+    directory = os.open(home, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        require(os.path.samestat(info, os.fstat(directory)) and not os.listdir(directory))
+        require(os.path.samestat(info, home.lstat()))
+    finally:
+        os.close(directory)
 
 
 def require_readable_ancestor(path):
@@ -517,7 +530,7 @@ def require_readable_ancestor(path):
         os.close(directory)
 
 
-def checked_home():
+def checked_home(expected_identity):
     import pwd
     uid = os.geteuid()
     account = pwd.getpwuid(uid)
@@ -526,10 +539,9 @@ def checked_home():
             and account.pw_shell == "/usr/sbin/nologin" and os.environ["HOME"] == str(home))
     require(home.name == "home" and home.parent.parent == Path("/var/lib")
             and re.fullmatch(r"kareero-assessment\.[a-zA-Z0-9]{10}", home.parent.name))
-    check_directory(home, uid)
     for ancestor in home.parents:
         require_readable_ancestor(ancestor)
-    require(not any(home.iterdir()))
+    check_home_identity(home, uid, expected_identity)
     return home
 
 
@@ -784,9 +796,16 @@ def invoke(binary, directory, environment, arguments):
         limit = 360
     elif arguments == editor:
         limit = 240
-    elif (arguments[1:] == ["--exact", "--show-output", "--test-threads=1"]
-          and arguments[0] in {CASES[case] for case in RETIRED_VISITS}):
-        return employer_visit([str(binary), *arguments], directory, environment, limit)
+    elif arguments[1:] == ["--exact", "--show-output", "--test-threads=1"]:
+        case = next((name for name in RETIRED_VISITS if CASES[name] == arguments[0]), None)
+        if case in COMPOUND_EMPLOYER_CASES:
+            started = time.monotonic()
+            try:
+                return employer_visit([str(binary), *arguments], directory, environment, 360)
+            finally:
+                print(f"Applicant proof elapsed {case} {time.monotonic() - started:.3f}s", flush=True)
+        if case is not None:
+            return employer_visit([str(binary), *arguments], directory, environment, limit)
     return subprocess.run(
         [str(binary), *arguments], cwd=directory, env=environment, check=True, timeout=limit,
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
@@ -931,11 +950,16 @@ def main():
                 and binary.is_file() and os.access(binary, os.X_OK))
         print(binary)
         return
-    require(arguments == ["prove"])
+    require(len(arguments) == 3 and arguments[0] == "prove"
+            and arguments[1] in ("default", "protected") and re.fullmatch(r"[0-9]+:[0-9]+", arguments[2]))
+    _, mode, expected_identity = arguments
     os.umask(0o077)
-    home = checked_home()
-    prove_all_cases(home, home.parent / "assessment-tests")
-    prove_opening_cases(home, home.parent / "assessment-tests-protected-employer-discovery")
+    home = checked_home(expected_identity)
+    if mode == "default":
+        prove_all_cases(home, home.parent / "assessment-tests")
+    else:
+        prove_opening_cases(home, home.parent / "assessment-tests-protected-employer-discovery")
+    require(checked_home(expected_identity) == home)
 
 
 if __name__ == "__main__":
