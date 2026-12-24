@@ -412,7 +412,7 @@ fn only_the_current_detail_can_update_the_original_official_page() {
     // The durable projection accepts this attributed legacy page, but the
     // narrower public-page policy must refuse its unsupported query field.
     let unsafe_address = "https://other-alder.example/works?token=synthetic";
-    install_namesake(&fixture, unsafe_address);
+    install_namesake(&fixture, unsafe_address, PROOF);
     let issuer = FirstApplicantAuthority::new(fixture.config.clone());
     let (_, prior) = fixture.read(&fixture.original, fixture.receipt);
     let saved = fixture.store();
@@ -434,10 +434,10 @@ fn only_the_current_detail_can_update_the_original_official_page() {
     println!("\nKAREERO_COMPANY_SHELF_CHECK source named=1 withdrawn=1");
 }
 
-fn install_namesake(fixture: &OriginalSourceFixture, unsafe_address: &str) -> FollowReceipt {
+fn install_namesake(fixture: &OriginalSourceFixture, address: &str, proof: &str) -> FollowReceipt {
     let mut namesake = input(&fixture.initial, fixture.original.goal());
-    namesake.observation.source_proof = PROOF.replace("alder.example", "other-alder.example");
-    namesake.observation.source_url = unsafe_address.into();
+    namesake.observation.source_proof = proof.replace("alder.example", "other-alder.example");
+    namesake.observation.source_url = address.into();
     namesake.observation.final_url = "https://other-alder.example/works".into();
     namesake.observation.channel = None;
     let namesake = namesake.freeze().unwrap();

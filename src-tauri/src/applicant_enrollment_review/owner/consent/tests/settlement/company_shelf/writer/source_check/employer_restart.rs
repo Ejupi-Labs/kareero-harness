@@ -329,7 +329,8 @@ fn write_original_employer_choices() {
     let fixture =
         OriginalSourceFixture::install_page(source, source, Some("Trade register: Synthetic 47"))
             .expect("marked isolated employer account");
-    let namesake = install_namesake(&fixture, "https://other-alder.example/works");
+    let distinct = PROOF.replace(r#""qualifier":null"#, r#""qualifier":"/works""#);
+    let namesake = install_namesake(&fixture, "https://other-alder.example/works", &distinct);
     let issuer = FirstApplicantAuthority::new(fixture.config.clone());
     let saved = fixture.store();
     let control = fixture.config.join("applicant-enrollment");

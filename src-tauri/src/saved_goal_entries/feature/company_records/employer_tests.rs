@@ -257,6 +257,13 @@ impl Entries {
         let namesake = choose(namesake_subject.handle);
         assert_ne!(namesake.company, first.company);
         assert!(check_note(editor).is_null());
+        // A real, distinct organization on the second host must be individually reviewable.
+        let other_review = review(namesake.evidence);
+        assert_eq!(other_review["status"], "ready");
+        assert_eq!(
+            other_review["employer"]["officialCue"],
+            "other-alder.example/works"
+        );
         let separate_note = open_note(namesake.evidence);
         assert_eq!(separate_note["status"], "ready");
         assert!(separate_note["text"].is_null());
@@ -353,7 +360,8 @@ impl Entries {
         assert_eq!(closed["decision"]["state"], "closed");
         assert_eq!(closed["applicableCoverage"], json!(["all-goals"]));
         assert_ne!(reinstate()["status"], "reinstated");
-        let final_page = history(enter());
+        let fresh = enter();
+        let final_page = history(fresh);
         assert_eq!(final_page["originals"].as_array().unwrap().len(), 3);
         let rows = final_page["decisions"].as_array().unwrap();
         assert_eq!(rows.len(), 2);
@@ -364,6 +372,61 @@ impl Entries {
         assert!(rows.iter().any(|row| row["state"] == "closed"
             && row["scope"] == "this-goal"
             && row.get("selector").is_none()));
+        // All deliberate edits belong to the writer. The new reader can
+        // only confirm the current note against the immutable original files.
+        {
+            let broader = rows.iter().find(|row| row["state"] == "active").unwrap();
+            let closed = rows.iter().find(|row| row["state"] == "closed").unwrap();
+            let private = |input| native_reply(&main, PRIVATE_COMMAND, input);
+            let from_history = |note: &Value| {
+                private(json!({
+                    "entry":fresh, "action":"open-history", "note":note,
+                }))
+            };
+            assert!(from_history(&broader["selector"]).is_null());
+            let current = from_history(&closed["note"]);
+            assert_eq!(current["status"], "ready");
+            assert_eq!(current["text"], PERSONAL_EXPERIENCE);
+            let edited = private(json!({
+                "entry":fresh, "action":"save", "editor":current["editor"], "location":"history",
+                "text":"I spoke with the team again.",
+            }));
+            assert_eq!(edited["status"], "recorded");
+            assert!(edited.get("text").is_none());
+            assert_eq!(
+                from_history(&broader["note"])["text"],
+                "I spoke with the team again."
+            );
+            assert!(
+            private(json!({
+                "entry":fresh, "action":"remove", "editor":edited["editor"], "location":"history",
+                "text":"unrelated",
+            }))
+            .is_null()
+        );
+            let removed = private(json!({
+                "entry":fresh, "action":"remove", "editor":edited["editor"], "location":"history",
+            }));
+            assert_eq!(removed["status"], "recorded");
+            assert!(removed.get("text").is_none());
+            let recovered = private(json!({
+                "entry":fresh, "action":"check", "editor":edited["editor"], "location":"history",
+            }));
+            assert_eq!(recovered["status"], "ready");
+            assert!(recovered["text"].is_null());
+            assert_ne!(
+                private(json!({
+                    "entry":fresh, "action":"check", "editor":current["editor"], "location":"history",
+                }))["status"],
+                "ready"
+            );
+            let again = private(json!({
+                "entry":fresh, "action":"save", "editor":recovered["editor"], "location":"history",
+                "text":PERSONAL_EXPERIENCE,
+            }));
+            assert_eq!(again["status"], "recorded");
+            assert!(again.get("text").is_none());
+        }
         serde_json::to_value(ColdEvidence {
             goal,
             employer,
@@ -429,39 +492,7 @@ impl Entries {
         let current = from_history(&closed["note"]);
         assert_eq!(current["status"], "ready");
         assert_eq!(current["text"], PERSONAL_EXPERIENCE);
-        let edited = private(json!({
-            "entry":fresh, "action":"save", "editor":current["editor"], "location":"history",
-            "text":"I spoke with the team again.",
-        }));
-        assert_eq!(edited["status"], "recorded");
-        assert!(edited.get("text").is_none());
-        assert_eq!(
-            from_history(&broader["note"])["text"],
-            "I spoke with the team again."
-        );
-        assert!(
-            private(json!({
-                "entry":fresh, "action":"remove", "editor":edited["editor"], "location":"history",
-                "text":"unrelated",
-            }))
-            .is_null()
-        );
-        let removed = private(json!({
-            "entry":fresh, "action":"remove", "editor":edited["editor"], "location":"history",
-        }));
-        assert_eq!(removed["status"], "recorded");
-        assert!(removed.get("text").is_none());
-        let recovered = private(json!({
-            "entry":fresh, "action":"check", "editor":edited["editor"], "location":"history",
-        }));
-        assert_eq!(recovered["status"], "ready");
-        assert!(recovered["text"].is_null());
-        assert_ne!(
-            private(json!({
-                "entry":fresh, "action":"check", "editor":current["editor"], "location":"history",
-            }))["status"],
-            "ready"
-        );
+        assert_eq!(from_history(&broader["note"])["text"], PERSONAL_EXPERIENCE);
         assert_eq!(closed["employer"], expected.opening["employer"]);
         assert_eq!(closed["committedAt"], expected.opening["committedAt"]);
         assert_eq!(closed["closedAt"], expected.closure["decision"]["closedAt"]);
