@@ -251,9 +251,9 @@ fn original_writing_root(inventory: &NativeRecords) -> Option<&str> {
         || !simple_original_id(registry, "applicant-registry-")
         || !simple_original_id(writing, "applicant-writing-")
         || [registry_root, writing_root].iter().any(|key| {
-            !inventory
+            inventory
                 .get(*key)
-                .is_some_and(|entry| entry.2 == (libc::S_IFDIR | 0o700))
+                .is_none_or(|entry| entry.2 != (libc::S_IFDIR | 0o700))
         })
     {
         return None;
