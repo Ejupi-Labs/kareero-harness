@@ -296,6 +296,76 @@ fn deliberate_employer_transaction_reopens_the_original_and_closes_only_its_deci
         },
     )
     .unwrap();
+    // Simulate exit after retaining a later request, before changing the
+    // established pair. Only a passive check of the prior results is safe.
+    let interrupted = entry(goal);
+    let staged = with_protected_writing(
+        &fixture.config,
+        &fixture.root,
+        WritingAccess::Write,
+        |owner| {
+            let frozen = with_account(owner, interrupted, &|| true, |authority| {
+                prepared::freeze_exclusion(
+                    authority,
+                    |account| {
+                        Some(VerifiedEmployerEvidence {
+                            account: *account,
+                            company,
+                            association,
+                            observation: Uuid::new_v4(),
+                            observed_at: OffsetDateTime::UNIX_EPOCH,
+                            cue: "Synthetic Rail Cooperative, Utrecht".into(),
+                        })
+                    },
+                    DecisionScopeChoice::ThisGoal,
+                )
+                .map_err(|_| Unconfirmed)
+            })?;
+            let account = selected_account(owner, interrupted, &|| true)?;
+            with_existing(owner, &|| true, |_, custody| {
+                let mut retained = custody.open_requests()?;
+                retained.stage(
+                    account,
+                    &frozen,
+                    "Synthetic Rail Cooperative",
+                    "rail.example",
+                )?;
+                Ok(frozen.as_bytes().to_vec())
+            })
+        },
+    )
+    .unwrap();
+    let before_check = std::fs::read(&requests).unwrap();
+    with_protected_writing(
+        &fixture.config,
+        &fixture.root,
+        WritingAccess::Read,
+        |owner| {
+            let latest = entry(goal);
+            let page = read_page(owner, latest, &|| true, ShelfPosition::first())?;
+            assert!(page.decisions.is_none());
+            assert_eq!(page.originals.originals.len(), 4);
+            let most_recent = &page.originals.originals[0];
+            assert!(most_recent.pending);
+            assert_eq!(most_recent.request, staged);
+            assert!(page.originals.originals[1..].iter().all(|row| !row.pending));
+            assert!(matches!(
+                check(owner, latest, &|| true, &staged)?,
+                CheckOutcome::Unconfirmed
+            ));
+            let CheckOutcome::Recorded { receipt, .. } = check(owner, latest, &|| true, original)?
+            else {
+                panic!("the pending request displaced a confirmed original")
+            };
+            assert_eq!(receipt.outcome, ReceiptOutcome::Excluded);
+            assert_eq!(receipt.decision.closure_request(), Some(closure.as_bytes()));
+            assert!(with_account(owner, latest, &|| true, |_| Ok(())).is_err());
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(std::fs::read(&requests).unwrap(), before_check);
+
     println!(
         "KAREERO_EMPLOYER_STORE_CHECK deliberate_employer_transaction_reopens_the_original_and_closes_only_its_decision"
     );
