@@ -118,7 +118,9 @@ function validOriginal(value: unknown, reference: SavedPacketCvReference): value
       value.draft.request.kind !== 'cv' || !evidenceFields(value.draft.eligibility, value.draft.source)) return false;
   const binding = reference.packet.binding, member = binding.members[reference.memberIndex];
   const request = value.draft.request, document = value.document;
-  // Another CV in the same local packet can have an ordinary origin.
+  // A second CV in the same local packet can have an ordinary origin.
+  if (binding.localPreparation === 'edited_cv' && !('packetSections' in value.draft) &&
+      !('authoredWording' in value.draft) && binding.members.filter(item => item.role === 'cv').length === 1) return false;
   if ('packetSections' in value.draft) {
     const sections = value.draft.packetSections;
     const overlay = value.draft.authoredWording;
