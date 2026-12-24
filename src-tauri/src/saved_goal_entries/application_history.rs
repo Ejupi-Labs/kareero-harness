@@ -15,6 +15,10 @@ mod report_changes;
 pub(crate) use report_changes::*;
 mod report_recovery;
 pub(crate) use report_recovery::*;
+#[cfg(target_os = "linux")]
+mod report_responses;
+#[cfg(target_os = "linux")]
+pub(crate) use report_responses::*;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

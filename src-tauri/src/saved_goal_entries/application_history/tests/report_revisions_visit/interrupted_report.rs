@@ -269,6 +269,8 @@ pub(crate) fn retry_the_verified_personal_report_after_restart(
     );
     assert!(visit.verify_save(evidence, "committed_original") == request);
     println!("\nKAREERO_REPORT_PROGRESS retrier recovered");
+    reported_responses::record_later_offer(&visit, evidence);
+    println!("\nKAREERO_REPORT_PROGRESS retrier responses");
     visit.finish_return(config, evidence, &request, "retrier");
     assert!(evidence.unrelated == unrelated_report_state(profile, config));
 }
@@ -278,11 +280,15 @@ pub(crate) fn read_the_recovered_personal_report_after_restart(
     config: &Path,
     evidence: &OrdinaryReportEvidence,
 ) {
+    let before = accepted_campaign_mail::native_state(profile, config);
     let visit = ReportVisit::open(profile, config, evidence, "witness");
     let request = visit.verify_save(evidence, "committed_original");
     let receipt = visit.original_check(visit.child, &request).unwrap();
     assert!(visit.recovery(visit.child, &request, 3, None).unwrap() == receipt);
     println!("\nKAREERO_REPORT_PROGRESS witness committed");
+    reported_responses::read_interview_and_offer(&visit, evidence);
+    println!("\nKAREERO_REPORT_PROGRESS witness responses");
     visit.finish_return(config, evidence, &request, "witness");
     assert!(evidence.unrelated == unrelated_report_state(profile, config));
+    assert!(before == accepted_campaign_mail::native_state(profile, config));
 }

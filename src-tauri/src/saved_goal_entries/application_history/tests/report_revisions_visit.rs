@@ -264,6 +264,7 @@ fn verify_namesake(
     visit: &ReportVisit,
     evidence: &OrdinaryReportEvidence,
     changes: [&Value; 2],
+    response: &Value,
     role: &str,
 ) {
     assert_campaign_email(
@@ -294,6 +295,7 @@ fn verify_namesake(
     for request in changes {
         assert!(visit.change(namesake, request, false).unwrap()["kind"] == "unavailable");
     }
+    reported_responses::verify_namesake(visit, evidence, namesake, response);
 }
 
 pub(crate) fn change_ordinary_reports(
@@ -364,7 +366,15 @@ pub(crate) fn change_ordinary_reports(
     println!("\nKAREERO_REPORT_PROGRESS editor withdrawal_check");
     assert!(visit.change(visit.child, &corrected, false).unwrap() == correction_receipt);
     println!("\nKAREERO_REPORT_PROGRESS editor earlier_correction");
-    verify_namesake(&visit, evidence, [&corrected, &withdrawn], "editor");
+    let response = reported_responses::record_interview(&visit, evidence);
+    println!("\nKAREERO_REPORT_PROGRESS editor responses");
+    verify_namesake(
+        &visit,
+        evidence,
+        [&corrected, &withdrawn],
+        &response,
+        "editor",
+    );
     println!("\nKAREERO_REPORT_PROGRESS editor namesake");
     assert!(evidence.unrelated == unrelated_report_state(profile, config));
     println!("\nKAREERO_REPORT_PROGRESS editor unrelated");
@@ -375,6 +385,7 @@ pub(crate) fn verify_ordinary_report_changes(
     config: &Path,
     evidence: &OrdinaryReportEvidence,
 ) {
+    let before = accepted_campaign_mail::native_state(profile, config);
     let visit = ReportVisit::open(profile, config, evidence, "verifier");
     let original = &evidence.receipts[0];
     let id = identity(original);
@@ -403,9 +414,18 @@ pub(crate) fn verify_ordinary_report_changes(
     verify_terminal(&visit, &id);
     verify_originals(&visit, evidence, &entries[2]["report"]);
     println!("\nKAREERO_REPORT_PROGRESS verifier originals");
-    verify_namesake(&visit, evidence, [&corrected, &withdrawn], "verifier");
+    let response = reported_responses::read_interview(&visit, evidence);
+    println!("\nKAREERO_REPORT_PROGRESS verifier responses");
+    verify_namesake(
+        &visit,
+        evidence,
+        [&corrected, &withdrawn],
+        &response,
+        "verifier",
+    );
     println!("\nKAREERO_REPORT_PROGRESS verifier namesake");
     assert!(evidence.unrelated == unrelated_report_state(profile, config));
+    assert!(before == accepted_campaign_mail::native_state(profile, config));
     println!("\nKAREERO_REPORT_PROGRESS verifier unrelated");
 }
 
@@ -415,3 +435,4 @@ pub(crate) use interrupted_report::{
     resolve_the_interrupted_personal_report_after_restart, retain_the_interrupted_personal_report,
     retry_the_verified_personal_report_after_restart,
 };
+mod reported_responses;

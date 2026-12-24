@@ -4,6 +4,7 @@ import { personalApplicationReports, type PersonalReports } from './personal-app
 import { mountPersonalReportHistory } from './personal-report-history-view';
 import type { HistoryReplyHandoff } from './campaign-history-replies';
 import { personalReportChanges } from './personal-report-changes';
+import { personalReportResponses } from './personal-report-responses';
 import { isGoalId, waitForNativeResponse, type Invoke } from './local-goals';
 import type { SavedGoalFeatureEntry } from './retained-search-entry';
 
@@ -387,7 +388,7 @@ export function mountPriorApplicationHistory(
       if (entry) {
         leave.onclick = () => back(true);
         mountPersonalReportHistory(section, title, leave, posting, entry, personal, personalReportChanges(call, posting),
-          page, lifetime.signal, currentPosting, campaignEmailHistory ? {
+          personalReportResponses(call, posting), page, lifetime.signal, currentPosting, campaignEmailHistory ? {
             read: async child => checkedCampaignEmail(await call('read_prior_campaign_email', { input: { entry: child } }), posting),
             readReplies: async (child, reference) => checkedCampaignHistoryReplies(
               await call('read_prior_campaign_replies', { input: { entry: child } }), posting, reference),

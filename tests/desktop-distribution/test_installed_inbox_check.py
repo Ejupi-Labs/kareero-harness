@@ -137,8 +137,11 @@ class InstalledInboxReceiptTests(unittest.TestCase):
         options = dict(saved_search=True)
         route = check.new_receipt(self.pins, **options)
         _, steps, failures = check.contract(False, False, **options)
-        self.assertEqual(route['schema'], 'installed-browser-saved-search-return-v1')
-        prefix = check.FIRST_FACT_HANDBACK_STEPS[:-1]
+        self.assertEqual(route['schema'], 'installed-browser-saved-search-return-v2')
+        original = check.FIRST_FACT_HANDBACK_STEPS[:-1]
+        at = original.index('second-capture-linked') + 1
+        addition = ('linked-prepare-focused', 'linked-original-editor-opened', 'linked-listing-returned')
+        prefix = (*original[:at], *addition, *original[at:])
         self.assertEqual(steps[:len(prefix)], prefix)
         self.assertEqual(steps[len(prefix):], (
             'fourth-window', 'saved-search-goal-reopened', 'saved-search-query-completed',
@@ -155,6 +158,14 @@ class InstalledInboxReceiptTests(unittest.TestCase):
         self.assertIsNone(check.checked_result(route, self.pins, 0, first_fact_attachment_handback=True))
         for views in ([viewport] * 3, [viewport] * 5, [viewport] * 3 + [{'width': 959, 'height': 700}]):
             self.assertIsNone(check.checked_result({**route, 'viewports': views}, self.pins, 0, **options))
+        self.assertIsNone(check.checked_result({**route, 'schema': 'installed-browser-saved-search-return-v1'}, self.pins, 0, **options))
+        for index in range(at, at + len(addition)):
+            for broken in (steps[:index] + steps[index+1:], steps[:index+1] + steps[index:],
+                           steps[:index] + ('manual-navigation',) + steps[index+1:]):
+                self.assertIsNone(check.checked_result({**route, 'observations': list(broken)}, self.pins, 0, **options))
+        crossed = list(steps)
+        crossed[at:at+2] = reversed(crossed[at:at+2])
+        self.assertIsNone(check.checked_result({**route, 'observations': crossed}, self.pins, 0, **options))
         for index in range(len(prefix), len(steps)):
             for broken in (steps[:index] + steps[index+1:], steps[:index+1] + steps[index:]):
                 self.assertIsNone(check.checked_result({**route, 'observations': list(broken)}, self.pins, 0, **options))
@@ -166,7 +177,9 @@ class InstalledInboxReceiptTests(unittest.TestCase):
         def stopped(stage, reason):
             partial = list(steps[:steps.index(stage) + 1])
             item = {**route, 'outcome': 'FAIL', 'reason': reason, 'observations': partial,
-                    'viewports': [viewport] * (4 if 'fourth-window' in partial else 3)}
+                    'viewports': [viewport] * sum(stage in partial for stage in ('first-window', 'second-window', 'third-window', 'fourth-window'))}
+            if 'first-records-verified' not in partial:
+                item['recordsSha256'] = None
             self.assertFalse(check.accepted(item))
             return check.checked_result(item, self.pins, 0, **options)
 
@@ -176,6 +189,13 @@ class InstalledInboxReceiptTests(unittest.TestCase):
             self.assertNotIn(reason, check.contract(False, False, first_fact_attachment_handback=True)[2])
             self.assertIsNone(stopped('original-selection-and-files-verified', reason))
             self.assertIsNone(stopped('saved-search-records-and-files-verified', reason))
+        for reason, stage in (('linked-prepare-focus', 'second-capture-linked'),
+                              ('linked-original-editor', 'linked-prepare-focused'),
+                              ('linked-listing-return', 'linked-original-editor-opened')):
+            self.assertIn(reason, failures)
+            self.assertNotIn(reason, check.contract(False, False, first_fact_attachment_handback=True)[2])
+            self.assertIsNotNone(stopped(stage, reason))
+            self.assertIsNone(stopped('linked-listing-returned', reason))
         self.assertIsNotNone(stopped('saved-search-goal-reopened', 'saved-search-query'))
         self.assertIsNotNone(stopped('saved-search-word-pair-matched', 'saved-search-focus'))
         for reason in check.CLOSE_FAILURES:

@@ -52,6 +52,83 @@ REVIEW_TIME = "2026-04-20T08:31:44.983Z"
 
 
 class CapturedWindowControls(unittest.TestCase):
+    def test_saved_search_opens_the_second_confirmation_before_assessment_and_creates_the_fact_in_agent(self):
+        driver, receiver, mark = Mock(), object(), Mock()
+        with patch.multiple(capture, create_goal=Mock(), confirm_fact=Mock(),
+                deliver_and_link=Mock(side_effect=[FIRST, SECOND]), read_linked_application=Mock(),
+                earlier_goal=Mock(), save_direct_assessment=Mock(return_value=TIME),
+                agent_open=Mock(), select_for_agent=Mock(), expect_unselected_packet=Mock(),
+                prepare_packet=Mock(return_value=REVIEW_TIME)):
+            stages = Mock()
+            for name in ("read_linked_application", "save_direct_assessment", "agent_open", "select_for_agent", "prepare_packet"):
+                stages.attach_mock(getattr(capture, name), name)
+            self.assertEqual(capture.prepare(driver, receiver, mark, saved_search=True),
+                             (FIRST, SECOND, TIME, REVIEW_TIME))
+            self.assertEqual(capture.deliver_and_link.call_args_list, [
+                call(driver, receiver, FIRST, choose_earlier=True),
+                call(driver, receiver, SECOND, FIRST, choose_earlier=True, stop_at_confirmation=True)])
+            self.assertEqual(stages.mock_calls, [
+                call.read_linked_application(driver, FIRST, SECOND, mark),
+                call.save_direct_assessment(driver, FIRST, SECOND), call.agent_open(driver),
+                call.select_for_agent(driver, FIRST, SECOND), call.prepare_packet(driver, FIRST, SECOND, mark, first_fact=True)])
+            capture.earlier_goal.assert_not_called()
+            capture.confirm_fact.assert_not_called()
+
+    def test_linked_application_needs_one_shift_tab_and_one_return_before_the_original_empty_editor(self):
+        driver, mark = Mock(), Mock()
+        with patch.multiple(capture, linked_focus=Mock(), packet_identity=Mock(), empty_application=Mock(),
+                            linked_editor_ready=Mock(return_value=True)):
+            capture.read_linked_application(driver, FIRST, SECOND, mark)
+            self.assertEqual(driver.key.call_args_list, [call("Shift+Tab", "linked-prepare-focus"),
+                                                         call("Return", "linked-original-editor")])
+            capture.packet_identity.assert_called_once_with(driver, SECOND, FIRST, "Application packet", reason="linked-original-editor")
+            capture.empty_application.assert_called_once_with(driver, capture.require, check_answers=True,
+                                                              reason="linked-original-editor")
+            driver.click.assert_called_once_with("Back to listing", "linked-listing-return")
+            self.assertEqual(mark.call_args_list, [call("linked-prepare-focused"), call("linked-original-editor-opened"),
+                                                  call("linked-listing-returned")])
+            self.assertEqual(capture.linked_focus.call_args_list[:2], [
+                call(driver, "Back Linked to Laboratory research on this device.", "linked-prepare-focus"),
+                call(driver, "Prepare or reopen CV and letter", "linked-prepare-focus")])
+            returned = capture.linked_focus.call_args_list[-1].args[1]
+            self.assertIsNotNone(returned.fullmatch(
+                f"Prepare or reopen CV and letter for {SECOND.title}, from your browser, "
+                f"Lever public posting · {SECOND.posting_id} · Apr 20, 2026, 8:30 AM UTC · Reference {SECOND.receipt_id}"))
+            self.assertIsNone(returned.fullmatch(
+                f"Prepare or reopen CV and letter for {FIRST.title}, from your browser, "
+                f"Lever public posting · {FIRST.posting_id} · Apr 20, 2026, 8:30 AM UTC · Reference {FIRST.receipt_id}"))
+
+    def test_linked_editor_requires_the_exact_goal_and_excludes_the_other_receipt_before_navigation(self):
+        rows = [record("Application packet", role="heading"),
+                record("Laboratory research · Browser", role="paragraph"),
+                record("Add a career fact"), record("Back to listing")]
+        self.assertTrue(capture.linked_editor_ready(rows, FIRST))
+        for changed in ([rows[0], record("Other Laboratory research · Browser", role="paragraph"), *rows[2:]],
+                        [*rows, record(FIRST.receipt_id, role="paragraph")],
+                        [*rows, record("Application packet", role="heading")], rows[:-1]):
+            self.assertFalse(capture.linked_editor_ready(changed, FIRST))
+
+    def test_failed_linked_handoff_does_not_find_a_fallback_path_or_mark_a_return(self):
+        for boundary, completed in (("focus", []), ("original", [call("linked-prepare-focused")]),
+                                    ("return", [call("linked-prepare-focused"), call("linked-original-editor-opened")])):
+            with self.subTest(boundary=boundary):
+                driver, mark = Mock(), Mock()
+                focus = Mock(side_effect={"focus": [None, CheckFailure("focus")],
+                                          "original": [None, None],
+                                          "return": [None, None, CheckFailure("return")]}[boundary])
+                identity = Mock(side_effect=CheckFailure("original") if boundary == "original" else None)
+                with patch.multiple(capture, linked_focus=focus, packet_identity=identity, empty_application=Mock(),
+                                    linked_editor_ready=Mock(return_value=True)):
+                    with self.assertRaises(CheckFailure):
+                        capture.read_linked_application(driver, FIRST, SECOND, mark)
+                self.assertEqual(mark.call_args_list, completed)
+                if boundary in ("focus", "original"):
+                    driver.click.assert_not_called()
+                else:
+                    driver.click.assert_called_once_with("Back to listing", "linked-listing-return")
+                if boundary == "focus":
+                    driver.key.assert_called_once_with("Shift+Tab", "linked-prepare-focus")
+
     def test_direct_packet_action_requires_the_public_posting_and_exact_receipt(self):
         def name(posting, receipt):
             return (f"Prepare or reopen CV and letter for {SECOND.title}, from your browser, "
@@ -290,8 +367,8 @@ class CapturedAttachmentControls(unittest.TestCase):
             self.assertFalse(capture.search_results_ready(invalid, FIRST, SECOND))
 
     def test_listing_read_is_bound_to_the_inspected_reference_despite_the_other_agent_selection(self):
-        first = types.SimpleNamespace(**vars(FIRST), observed_at=TIME)
-        second = types.SimpleNamespace(**vars(SECOND), observed_at=TIME)
+        first = types.SimpleNamespace(**dict(vars(FIRST), observed_at=TIME))
+        second = types.SimpleNamespace(**dict(vars(SECOND), observed_at=TIME))
         rows = [record('Opportunities', role='heading'), record(first.title, role='heading'),
                 record('Reference ' + first.receipt_id, role='paragraph'),
                 record('Saved listing loaded.', role='paragraph'), record('Back to saved results'),
