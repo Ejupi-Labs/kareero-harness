@@ -1,10 +1,8 @@
-import { draftIdentity } from './campaign-cv-draft.test-fixture';
-import { draftFixture } from './campaign-cv-draft.test-fixture';
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
 import { createNativeCampaignPacket } from './native-campaign-document-packet';
 import { createNativeSavedPacketCvService } from './native-saved-campaign-packet-cv';
-import { fixtureId as id } from './campaign-cv-draft.test-fixture';
+import { draftFixture, draftIdentity, fixtureId as id } from './campaign-cv-draft.test-fixture';
 import { savedPacketCvFixture as fixture } from './saved-campaign-packet-cv.test-fixture';
 
 const read = 'read_saved_campaign_packet_cv';

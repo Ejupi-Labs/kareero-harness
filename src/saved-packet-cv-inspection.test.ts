@@ -8,6 +8,7 @@ import { savedPacketCvFixture } from './saved-campaign-packet-cv.test-fixture';
 import type { CampaignShortlist } from './campaign-shortlist';
 import type { Goal, GoalAdapter, Invoke } from './local-goals';
 import type { SavedBinding } from './saved-cv-inspection-contract';
+import { bindInspectionNavigation } from './saved-cv-receipt';
 
 const packetRead = 'read_saved_campaign_packet_cv';
 const receiptRead = 'read_saved_campaign_cv_binding';
@@ -136,6 +137,7 @@ describe('checking a saved packet CV inspection record', () => {
       expect(f.commands()).toHaveLength(1);
       expect(f.commands()[0][0]).toBe(packetRead);
       await f.press('Compare saved text');
+      await visible(f.root, 'Text matches');
       const originalText = f.root.querySelector('[data-saved-cv-paragraph]');
       expect(originalText).toBeTruthy();
       const check = await f.press(label);
@@ -171,6 +173,7 @@ describe('checking a saved packet CV inspection record', () => {
       else f.checks.mockResolvedValue({ state: 'setup_available', binding: { ...f.binding, fileVersionId: id(987) } });
       await f.open();
       await f.press('Compare saved text');
+      await visible(f.root, 'Text matches');
       const text = f.root.querySelector('[data-saved-cv-paragraph]');
       await f.press(label);
       await visible(f.root, 'Unconfirmed');
@@ -184,6 +187,7 @@ describe('checking a saved packet CV inspection record', () => {
     const f = fixture();
     await f.open();
     await f.press('Compare saved text');
+    await visible(f.root, 'Text matches');
     f.reads.mockResolvedValueOnce(f.confirmed).mockImplementationOnce(async () => {
       const changed = structuredClone(f.confirmed);
       if (change === 'equal bytes') changed.review.document.fileVersionId = id(987);
@@ -196,6 +200,70 @@ describe('checking a saved packet CV inspection record', () => {
     expect(f.button('Compare saved text')).toBeUndefined();
     expect(f.button('Compare with current draft')).toBeUndefined();
     expect(f.root.textContent).not.toContain('Setup available');
+    f.prohibitWrites();
+  });
+
+  it.each(['before', 'after'] as const)('reports Unconfirmed when retained navigation is lost %s the native Check', async stage => {
+    const f = fixture();
+    let retained = stage === 'after';
+    disposals.push(bindInspectionNavigation(window, async () => retained));
+    f.checks.mockImplementationOnce(async () => {
+      retained = false;
+      return { state: 'setup_available', binding: f.binding };
+    });
+    await f.open();
+    await f.press(label);
+    await visible(f.root, 'Unconfirmed');
+    expect(f.reads).toHaveBeenCalledTimes(3);
+    expect(f.checks).toHaveBeenCalledTimes(stage === 'after' ? 1 : 0);
+    expect(f.root.textContent).not.toContain('Setup available');
+    expect(f.button('Compare saved text')).toBeTruthy();
+    f.prohibitWrites();
+  });
+
+  it('keeps focus and selected Word text in place during deliberate and late inspection attempts', async () => {
+    const f = fixture();
+    await f.open();
+    await f.press('Compare saved text');
+    await visible(f.root, 'Text matches');
+    const words = f.root.querySelector('[data-saved-cv-paragraph]')!;
+    const selectWords = () => {
+      const selection = document.getSelection()!;
+      selection.removeAllRanges();
+      const range = document.createRange();
+      range.selectNodeContents(words);
+      selection.addRange(range);
+      document.dispatchEvent(new Event('selectionchange'));
+      return selection;
+    };
+    const position = document.activeElement;
+    const selection = selectWords();
+    f.button(label)!.click();
+    expect(document.activeElement).toBe(position);
+    expect(selection.toString()).toBe(words.textContent);
+    expect(f.reads).toHaveBeenCalledTimes(1);
+    expect(f.checks).not.toHaveBeenCalled();
+    selection.removeAllRanges();
+    document.dispatchEvent(new Event('selectionchange'));
+
+    let reply!: (result: unknown) => void;
+    f.checks.mockImplementationOnce(() => new Promise(resolve => { reply = resolve; }));
+    const check = await f.press(label);
+    await vi.waitFor(() => expect(reply).toBeTypeOf('function'));
+    for (const code of ['Enter', 'NumpadEnter', 'Space']) {
+      const event = { code, key: code === 'Space' ? ' ' : 'Enter', bubbles: true, cancelable: true };
+      check.dispatchEvent(new KeyboardEvent('keydown', event));
+      check.click();
+      check.dispatchEvent(new KeyboardEvent('keyup', event));
+    }
+    const selected = selectWords();
+    reply({ state: 'setup_available', binding: f.binding });
+    await tick();
+    expect(f.checks).toHaveBeenCalledTimes(1);
+    expect(f.root.textContent).not.toContain('Setup available.');
+    expect(selected.toString()).toBe(words.textContent);
+    expect(f.root.querySelector('[data-saved-cv-paragraph]')).toBe(words);
+    expect(document.activeElement).toBe(check);
     f.prohibitWrites();
   });
 
