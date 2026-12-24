@@ -126,6 +126,65 @@ impl MailVisit {
             None,
         );
     }
+
+    fn assert_agent_handoff(&self, evidence: &AcceptedCampaignMailEvidence, expected: &Value) {
+        let direct = self
+            .entries
+            .return_to_saved_goal(&self.caller, self.child, &self.authority)
+            .unwrap();
+        let (agent, snapshot) = self
+            .entries
+            .open_person_agent(&self.caller, direct, Some(&self.authority), |root, goal| {
+                crate::goal_agent::original_person_session(root, &goal.to_string())
+                    .map_err(|_| Unavailable)
+            })
+            .unwrap();
+        let agent = Uuid::parse_str(&agent).unwrap();
+        let snapshot = crate::goal_agent::present_person_session(
+            snapshot,
+            &self.caller.profile,
+            &crate::goal_agent::LiveOperations::default(),
+        );
+        assert!(self.entries.get(&self.caller, direct).is_err());
+        assert!(
+            matches!(self.entries.get(&self.caller, agent).unwrap().route,
+            Route::Agent { session } if session == agent)
+        );
+        assert!(snapshot.goal_id == evidence.goal.to_string());
+        let state = serde_json::to_value(snapshot).unwrap();
+        let attempt = json!(evidence.attempt);
+        let accepted: Vec<_> = state["applications"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["receipt"]["attemptId"] == attempt)
+            .collect();
+        let [application] = accepted.as_slice() else {
+            panic!("expected exactly the original accepted attempt");
+        };
+        let packet = &application["review"]["campaignMail"]["packet"];
+        assert!(
+            application["status"] == "sent"
+                && packet["campaignId"] == json!(evidence.campaign)
+                && packet["assessmentId"] == json!(evidence.assessment),
+            "Agent did not carry the original accepted Campaign application"
+        );
+        let reports: Vec<_> = state["reportedReplies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .rev()
+            .filter(|row| row["attemptId"] == attempt && row["applicationId"] == application["id"])
+            .map(|row| {
+                json!({"revision":row["revision"],"response":row["response"],"receivedOn":row["receivedOn"],
+                       "note":row["note"],"recordedAt":row["recordedAt"]})
+            })
+            .collect();
+        assert!(
+            json!(reports) == *expected,
+            "Agent did not carry the original accepted application's replies"
+        );
+    }
 }
 
 pub(super) fn native_state(profile: &Path, config: &Path) -> String {
@@ -313,7 +372,7 @@ pub(crate) fn read_accepted_campaign_mail(
         &evidence.goal.to_string(),
         evidence.attempt,
     );
-    visit.assert_replies(posting, evidence.attempt, expected);
+    visit.assert_replies(posting, evidence.attempt, expected.clone());
     visit.assert_namesake(
         ShortlistRow {
             campaign_id: evidence.campaign,
@@ -321,6 +380,16 @@ pub(crate) fn read_accepted_campaign_mail(
         },
         posting,
     );
+    MailVisit::open(
+        profile,
+        config,
+        evidence.goal,
+        ShortlistRow {
+            campaign_id: evidence.campaign,
+            assessment_id: evidence.assessment,
+        },
+    )
+    .assert_agent_handoff(evidence, &expected);
     assert!(
         native_state(profile, config) == evidence.state_digest,
         "original records changed in cold read"
