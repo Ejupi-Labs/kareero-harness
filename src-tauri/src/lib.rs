@@ -389,6 +389,16 @@ pub fn run() {
                     r#"
                     if ((window.location.protocol === "tauri:" && window.location.host === "localhost")
                         || ({development} && window.location.origin === "http://127.0.0.1:1420")) {{
+                        Object.defineProperty(window, "__KAREERO_COMPANY_SOURCE_CHECK__", {{
+                            value: 1,
+                            writable: false,
+                            configurable: false
+                        }});
+                        Object.defineProperty(window, "__KAREERO_COMPANY_WEBSITE__", {{
+                            value: 1,
+                            writable: false,
+                            configurable: false
+                        }});
                         Object.defineProperty(window, "__KAREERO_CAMPAIGN_EMAIL_HISTORY__", {{
                             value: 1,
                             writable: false,

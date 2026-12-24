@@ -131,7 +131,13 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   const hostWindow = doc.defaultView as (Window & {
     __KAREERO_WRITING_PREFERENCES__?: unknown;
     __KAREERO_CAMPAIGN_EMAIL_HISTORY__?: unknown;
+    __KAREERO_COMPANY_SOURCE_CHECK__?: unknown;
+    __KAREERO_COMPANY_WEBSITE__?: unknown;
   }) | null;
+  const officialCompanyChecks = options.officialCompanyChecks ??
+    (hostWindow?.__KAREERO_COMPANY_SOURCE_CHECK__ === 1 && isTauri());
+  const officialCompanyWebsites = options.officialCompanyWebsites ??
+    (hostWindow?.__KAREERO_COMPANY_WEBSITE__ === 1 && isTauri());
   const campaignEmailHistory = options.campaignEmailHistory ??
     (hostWindow?.__KAREERO_CAMPAIGN_EMAIL_HISTORY__ === 1 && isTauri());
   // The host marker advertises the command. Applicant authority is verified by native reads.
@@ -875,7 +881,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         if (restoreBack && !doc.hidden) {
           content.querySelector<HTMLButtonElement>('[data-action="back-from-followed-companies"]')?.focus();
         }
-      }, options.officialCompanyChecks, options.officialCompanyWebsites);
+      }, officialCompanyChecks, officialCompanyWebsites);
       void native.readShelf().then(result => {
         if (!currentCompanyVisit()) return;
         if (!result) { showStatus(heldStatus); return; }
