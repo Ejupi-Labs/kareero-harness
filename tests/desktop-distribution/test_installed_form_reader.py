@@ -104,7 +104,7 @@ def read_cached_fields(*fields, include_targets=True):
     return read_cached_roots(root)
 
 
-def read_cached_roots(*roots):
+def read_cached_roots(*roots, reviewed_client=None):
     desktop = SimpleNamespace(childCount=len(roots), getChildAtIndex=lambda index: roots[index], clear_cache=lambda: None)
     for root in roots:
         root.parent = desktop
@@ -115,9 +115,9 @@ def read_cached_roots(*roots):
             patch.object(reader, 'original_process') as original, \
             patch.object(reader, 'owned', return_value=True), \
             patch.object(reader, 'proc_identity', return_value=(1000, 1, 'generation')):
-        result = reader.read_form(42, 'generation')
+        result = reader.read_form(42, 'generation', reviewed_client=reviewed_client)
         original.assert_has_calls([call(42, 'generation'), call(42, 'generation')])
-    return reader.decode_rows(json.dumps(result).encode())
+    return reader.decode_rows(json.dumps(result).encode(), reviewed=reviewed_client is not None)
 
 
 class EmbeddedNode(CachedNode):
@@ -151,6 +151,90 @@ def embedded_view():
     root = EmbeddedNode('application', 42, children=[frame])
     return SimpleNamespace(root=root, host=host, forward=forward, returned=returned, pane=pane,
                            document=document, field=field)
+
+
+def reviewed_view():
+    client = (10, 12, 120, 20)
+    button = EmbeddedNode('push button', 84, name='Save both Word files',
+                          states=choice()['states'])
+    document = EmbeddedNode('document web', 84, children=[button], states={'VISIBLE', 'SHOWING'})
+    frame = EmbeddedNode('frame', 42, name='Kareero', children=[document], states={'VISIBLE', 'SHOWING'})
+    root = EmbeddedNode('application', 42, children=[frame])
+    for index, node in enumerate((root, frame, document, button)):
+        node.path = f'/org/a11y/atspi/accessible/{index}'
+        node.app = SimpleNamespace(bus_name=f':1.{node.pid}')
+    return SimpleNamespace(root=root, frame=frame, document=document, button=button, client=client)
+
+
+class ReviewedWordReaderTests(unittest.TestCase):
+    def test_complete_native_rows_are_stable_across_fresh_observations(self):
+        view = reviewed_view()
+        first = read_cached_roots(view.root, reviewed_client=view.client)
+        second = read_cached_roots(reviewed_view().root, reviewed_client=view.client)
+        self.assertEqual(first, second)
+        self.assertEqual([item['role'] for item in first],
+                         ['application', 'frame', 'document web', 'push button'])
+        self.assertEqual(len({item['native'] for item in first}), 4)
+        self.assertEqual(first[-1]['rect'], list(view.client))
+        self.assertEqual(first[-1]['name'], 'Save both Word files')
+
+    def test_missing_focus_geometry_ownership_or_accessibility_fails_closed(self):
+        for fault in ('duplicate root', 'wrong window', 'second document', 'missing focus', 'foreign focus',
+                      'missing geometry', 'broken text', 'missing native id', 'duplicate native id',
+                      'changed focus', 'changed geometry', 'changed registration', 'defunct'):
+            with self.subTest(fault=fault):
+                view = reviewed_view()
+                roots = [view.root]
+                if fault == 'duplicate root':
+                    roots.append(reviewed_view().root)
+                elif fault == 'wrong window':
+                    view.frame.actual_name = 'An unrelated window'
+                elif fault == 'second document':
+                    second = reviewed_view().document
+                    second.parent = view.frame
+                    second.path += 'extra'
+                    view.frame.children.append(second)
+                elif fault == 'missing focus':
+                    view.button.actual_states.discard('FOCUSED')
+                elif fault == 'foreign focus':
+                    view.frame.actual_states.update({'FOCUSED', 'FOCUSABLE'})
+                    view.button.actual_states.discard('FOCUSED')
+                elif fault == 'missing geometry':
+                    view.button.queryComponent = Mock(side_effect=NotImplementedError)
+                elif fault == 'broken text':
+                    view.button.queryText = Mock(side_effect=RuntimeError('Private native value'))
+                elif fault == 'missing native id':
+                    view.button.path = None
+                elif fault == 'duplicate native id':
+                    view.button.path = view.document.path
+                elif fault == 'changed focus':
+                    states = view.button.getState()
+                    view.button.getState = Mock(side_effect=[
+                        states, SimpleNamespace(contains=lambda state: state != 'FOCUSED' and states.contains(state))])
+                elif fault == 'changed geometry':
+                    view.button.queryComponent = Mock(side_effect=[
+                        view.button.queryComponent(),
+                        SimpleNamespace(getExtents=lambda _: SimpleNamespace(x=11, y=12, width=120, height=20))])
+                elif fault == 'changed registration':
+                    clear = view.button.clear_cache
+
+                    def change_bus():
+                        clear()
+                        if view.button.refreshes == 2:
+                            view.button.app = SimpleNamespace(bus_name=':1.999')
+
+                    view.button.clear_cache = change_bus
+                elif fault == 'defunct':
+                    view.button.actual_states.add('DEFUNCT')
+                with self.assertRaises((ValueError, RuntimeError)):
+                    read_cached_roots(*roots, reviewed_client=view.client)
+
+    def test_reader_refuses_native_fields_in_the_ordinary_reply(self):
+        row = dict(choice(states=['VISIBLE']), native=[84, '42', ':1.84', '/org/a11y/atspi/accessible/4'])
+        raw = json.dumps([row]).encode()
+        with self.assertRaisesRegex(ValueError, 'reader-row'):
+            reader.decode_rows(raw)
+        self.assertEqual(reader.decode_rows(raw, reviewed=True)[0]['native'], tuple(row['native']))
 
 
 class FormReaderTests(unittest.TestCase):
