@@ -48,11 +48,26 @@ impl EmployerDecisions for Current<'_> {
 
 fn settle(root: &Path, goal: Uuid, posting: u32) {
     let page = format!("https://careers.example.org/jobs/hardware-engineer-{posting}");
-    settle_employer_job(root, goal, posting, &page, "Alder Works", "Hardware engineer", NOW);
+    settle_employer_job(
+        root,
+        goal,
+        posting,
+        &page,
+        "Alder Works",
+        "Hardware engineer",
+        NOW,
+    );
 }
 
-pub(crate) fn settle_employer_job(root: &Path, goal: Uuid, posting: u32, page: &str,
-    publisher: &str, title: &str, at: i64) {
+pub(crate) fn settle_employer_job(
+    root: &Path,
+    goal: Uuid,
+    posting: u32,
+    page: &str,
+    publisher: &str,
+    title: &str,
+    at: i64,
+) {
     let selected = tests::unverified_public_attempt(root, goal, "synthetic", posting, at);
     let (receiver, received) = board_job(root, posting, page, publisher, title);
     let reply = tauri::async_runtime::block_on(verify::execute(

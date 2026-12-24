@@ -28,13 +28,13 @@ mod verify;
 pub(crate) use verify::public_openings::assessment::personal::{
     ComputedPersonalOpening, personal_opening_fixture,
 };
+#[cfg(all(test, target_os = "linux", feature = "protected-employer-discovery"))]
+pub(crate) use verify::public_openings::employer_search_tests::settle_employer_job;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use verify::public_openings::entry::{
     ComputedPublicRead, add_public_read_fixture_opening, complete_read, public_read_fixture,
     public_read_fixture_bytes, read_error,
 };
-#[cfg(all(test, target_os = "linux", feature = "protected-employer-discovery"))]
-pub(crate) use verify::public_openings::employer_search_tests::settle_employer_job;
 pub(crate) mod worker;
 
 use crate::vacancy_assessment;
