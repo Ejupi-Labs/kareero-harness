@@ -2881,6 +2881,92 @@ class FirefoxPopupControls(unittest.TestCase):
                 self.assertEqual(session.observe_permission.call_count, 1)
                 send.assert_not_called()
 
+    def wrap_stock_permission_item(self, rows, item, *, address="/list-wrapper"):
+        wrapper = dict(row("", "panel", ancestors=item["ancestors"], rect=item["rect"]),
+                       path=item["path"], owner=PID, native_path=address)
+        item["path"] = (*wrapper["path"], 0)
+        item["ancestors"] = (*wrapper["ancestors"], ("panel", ""))
+        rows.append(wrapper)
+        return wrapper
+
+    def test_lists_refuse_extra_sibling_text_and_unexpected_wrappers_without_input(self):
+        for index in (6, 7):
+            for change in ("sibling-text", "sibling-same-text", "wrapper-text", "wrapper-focus", "mixed-lists"):
+                with self.subTest(index=index, change=change):
+                    rows = self.stock_permission_rows()
+                    item = rows[index]
+                    if change.startswith("sibling"):
+                        text = "Another permission" if change == "sibling-text" else item["text"]
+                        rows.append(dict(row("", "static", text=text, ancestors=item["ancestors"]),
+                                         path=(*item["path"][:-1], 1), owner=PID, native_path="/list-sibling"))
+                    elif change == "mixed-lists":
+                        parent = next(node for node in rows if node["path"] == item["path"][:-1])
+                        parent["permission_marks"] = frozenset({"permissions", "collection"})
+                    else:
+                        wrapper = self.wrap_stock_permission_item(rows, item)
+                        if change == "wrapper-text":
+                            wrapper["text"] = "Another permission"
+                        else:
+                            wrapper["states"].add("FOCUSABLE")
+                    self.extension_structure(rows)
+                    reason = "firefox-permission-offer-permissions"
+                    self.assertEqual(firefox.permission_offer(rows, VIEW, PID, detailed=True), (reason, None))
+                    session = firefox.FirefoxSession(Path("firefox"), Path("listing.xpi"))
+                    session.observe_permission = Mock(return_value=(reason, None))
+                    with self.permission_clock(), self.failure(reason), patch.object(firefox, "input_command") as send:
+                        session.wait_permission_offer(1)
+                    self.assertEqual(session.observe_permission.call_count, 1)
+                    send.assert_not_called()
+
+    def test_other_interactive_rows_cannot_contest_allow_or_its_host(self):
+        for role, name, nested, overlap, expected in (
+                ("toggle button", "Allow", False, True, "duplicates"),
+                ("toggle button", "Allow", False, False, "duplicates"),
+                ("toggle button", "", True, False, "duplicates"),
+                ("link", "Learn more", False, True, "overlap"),
+                ("link", "Learn more", False, False, None),
+        ):
+            with self.subTest(role=role, name=name, nested=nested, overlap=overlap):
+                rows = self.stock_permission_rows()
+                target = rows[9]
+                host = self.native_menu_row(rows, "/wrapper/allow")
+                path, parents = ((*(host["path"]), 1), (*host["ancestors"], ("button", host["name"]))) if nested else (
+                    (0, 0, 1, 7), rows[3]["ancestors"])
+                extra = dict(row(name, role, ancestors=parents,
+                                 rect=target["rect"] if overlap else (20, 330, 100, 25)),
+                             path=path, owner=PID, native_path="/other-pointer-action")
+                extra["states"].add("FOCUSABLE")
+                rows.append(extra)
+                self.extension_structure(rows)
+                state, offer = firefox.permission_offer(rows, VIEW, PID, detailed=True)
+                if expected is None:
+                    self.assertEqual(state, "live")
+                    self.assertEqual(offer.target["native_path"], target["native_path"])
+                    continue
+                reason = "firefox-permission-offer-" + expected
+                self.assertEqual((state, offer), (reason, None))
+                session = firefox.FirefoxSession(Path("firefox"), Path("listing.xpi"))
+                session.observe_permission = Mock(return_value=(state, offer))
+                with self.permission_clock(), self.failure(reason), patch.object(firefox, "input_command") as send:
+                    session.wait_permission_offer(1)
+                send.assert_not_called()
+
+    def test_noninteractive_list_wrapper_is_retained_across_permission_observations(self):
+        before, changed = (self.stock_permission_rows() for _ in range(2))
+        self.wrap_stock_permission_item(before, before[6])
+        self.wrap_stock_permission_item(changed, changed[6], address="/new-wrapper")
+        self.extension_structure(before)
+        self.extension_structure(changed)
+        first = firefox.permission_offer(before, VIEW, PID, detailed=True)
+        second = firefox.permission_offer(changed, VIEW, PID, detailed=True)
+        self.assertEqual((first[0], second[0]), ("live", "live"))
+        session = firefox.FirefoxSession(Path("firefox"), Path("listing.xpi"))
+        session.observe_permission = Mock(side_effect=(first, second))
+        with self.permission_clock(), self.failure(firefox.PERMISSION_OFFER_CHANGED), \
+                patch.object(firefox, "input_command") as send:
+            session.wait_permission_offer(1)
+        send.assert_not_called()
+
     def test_permission_offer_is_one_native_root_and_current_owned_presentation(self):
         for role in ("label", "heading", "list item"):
             with self.subTest(role=role):
