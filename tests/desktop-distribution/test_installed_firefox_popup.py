@@ -2875,6 +2875,52 @@ class FirefoxPopupControls(unittest.TestCase):
                     self.assertEqual(session.observe_permission(baseline), ("absent", None))
                 send.assert_not_called()
 
+    def anonymous_permission_extra(self, rows, parent, path, *, role, name, states=None, rect=(12, 340, 90, 20)):
+        extra = dict(row(name, role, rect=rect, ancestors=(*parent["ancestors"], (parent["role"], parent["name"]))),
+                     owner=PID, native_path=f"/synthetic-extra/{path[-1]}-{len(path)}", path=path,
+                     permission_marks_complete=True, permission_attributes="complete-unmarked")
+        if states is not None:
+            extra["states"] = states
+        rows.append(extra)
+        self.extension_structure(rows)
+        return extra
+
+    def test_each_anonymous_panel_can_retain_one_help_and_one_proved_inner_label(self):
+        for nested in (False, True):
+            with self.subTest(nested=nested):
+                session, _, rows = self.anonymous_paired_stock_permission(nested=nested)
+                panel = next(item for item in rows if item["native_path"] == "/nested-question") if nested else rows[2]
+                allow = next(item for item in rows if item["native_path"] == "/notification/6")
+                help_link = self.anonymous_permission_extra(rows, panel, (*panel["path"], 7),
+                                                           role="link", name="Learn more")
+                label = self.anonymous_permission_extra(rows, allow, (*allow["path"], 0),
+                                                       role="static", name="Allow", rect=allow["rect"])
+                with patch.object(firefox, "input_command") as send:
+                    state, offer = session.observe_permission(rows)
+                    self.assertEqual(state, "live")
+                    self.assertEqual(offer.target, allow)
+                    retained = {item[0] for item in offer.evidence}
+                    self.assertIn(firefox.native_identity(help_link), retained)
+                    self.assertIn(firefox.native_identity(label), retained)
+                send.assert_not_called()
+
+    def test_anonymous_panel_refuses_an_unrelated_or_hidden_extra_action(self):
+        for role, name, states, detail in (
+                ("link", "Unrelated link", None, "extra-link-visible"),
+                ("link", "Learn more", set(), "extra-link-hidden"),
+                ("button", "Other action", set(), "extra-control-hidden"),
+                ("static", "Allow", None, "extra-label-visible"),
+        ):
+            with self.subTest(detail=detail):
+                session, _, rows = self.anonymous_paired_stock_permission(nested=False)
+                panel = rows[2]
+                self.anonymous_permission_extra(rows, panel, (*panel["path"], 7), role=role, name=name, states=states)
+                with patch.object(firefox, "input_command") as send:
+                    state, offer = session.observe_permission(rows)
+                self.assertIsNone(offer)
+                self.assertEqual(state.split(":")[-2], detail)
+                send.assert_not_called()
+
     def test_anonymous_paired_panel_refuses_incomplete_markers_and_hidden_competing_choices(self):
         for issue, diagnostic in (
                 ("attributes", "attributes"), ("list", "wording-witnesses"),
