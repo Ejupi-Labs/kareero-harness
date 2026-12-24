@@ -50,6 +50,7 @@ CLOSE_DEADLINE = "firefox-close-deadline"
 CLOSE_EXIT = "firefox-close-exit"
 CLOSE_SELECTION_LOST = "firefox-close-after-tab-selection"
 CLOSE_TREE_LOST = "firefox-close-after-tree-acquisition"
+CLOSE_PERMISSION = "firefox-close-before-panel-permission-"
 DESTINATION = "To Browser inbox on this device."
 NO_APPLICATION = "No application will be sent."
 UPGRADE_WARNING = "Saving upgrades the inbox. Older Kareero can’t open it."
@@ -2059,6 +2060,38 @@ def empty_chrome_surface(rows):
     return prove_empty_notification(rows, chrome, notifications[0])
 
 
+def close_notification_inventory(rows, tree, reason):
+    notifications = [row for row in native(rows) if row["role"] == "notification"]
+    require(sorted((native_identity(row), VISIBLE <= row["states"]) for row in notifications) ==
+            [((path, address, owner), visible) for path, (address, owner, role), visible in tree.nodes
+             if role == "notification"], reason)
+    return notifications
+
+
+def require_no_retired_permission_branch(tree, prior, empty, reason):
+    retired = {identity[1:] for identity, *_ in prior.evidence}
+    if empty is not None:
+        retired.discard(empty.identity[1:])
+    require(not retired.intersection(identity[:2] for _, identity, _ in tree.nodes), reason)
+
+
+def permission_rows_at(rows, desktop_index):
+    """Rebase only the desktop enumeration index of the verified application."""
+    def path_at(path):
+        return (desktop_index, *path[1:])
+
+    projected = []
+    for row in rows:
+        current = dict(row, path=path_at(row["path"]))
+        if "native_tree" in current:
+            current["native_tree"] = tuple((path_at(path), *proof) for path, *proof in current["native_tree"])
+        if "empty_frame" in current:
+            (path, address, owner), *frame = current["empty_frame"]
+            current["empty_frame"] = ((path_at(path), address, owner), *frame)
+        projected.append(current)
+    return projected
+
+
 def prove_empty_notification(rows, chrome, notice):
     nested = [row for row in rows if picker_descendant(row, notice)]
     if any(row["name"] in PERMISSION_LABELS for row in nested):
@@ -3176,6 +3209,8 @@ class FirefoxSession:
         self.permission_prior = None
         self.permission_click_started = False
         self.permission_click_completed = False
+        self.permission_departing = None
+        self.permission_departure = None
         self.observations = []
         self.presentation_title = None
         self.load_binding = None
@@ -4011,6 +4046,7 @@ class FirefoxSession:
         current = self.current_permission(rows)
         prior = self.permission_prior
         if current[0] == "paired-departed":
+            self.permission_departing = None
             reason = "firefox-permission-offer-paired-departure"
             if not self.permission_click_started or not self.permission_click_completed:
                 return reason, None
@@ -4019,8 +4055,13 @@ class FirefoxSession:
             second = self.current_permission(refreshed)
             self.preopen_focus(reason)
             if second == current:
+                self.remember_permission_departure(rows, refreshed)
                 return "absent", None
             return (second[0], None) if second[0] in FIREFOX_PAIRED_OFFER_DISPUTES else (reason, None)
+        if current[0] == "absent":
+            self.remember_permission_departure(rows)
+        else:
+            self.permission_departing = None
         if (current[0] != PERMISSION_PROMPT_UNSETTLED or not self.permission_request_started
                 or not self.permission_click_started or not self.permission_click_completed
                 or self.empty_notification is None or prior is None or self.permission_context != prior.context):
@@ -4044,7 +4085,48 @@ class FirefoxSession:
             return current
         if empty_chrome_surface(refreshed) != original:
             return current
+        self.remember_permission_departure(rows, refreshed)
         return "absent", None
+
+    def completed_permission_blank(self):
+        return self.preopen_notification[1] if self.preopen_notification is not None else None
+
+    def original_permission_blank(self, rows, tree, notice, reason):
+        original = self.completed_permission_blank()
+        require(original is not None and notice.get("permission_marks_complete") is True
+                and not notice.get("permission_marks") and not permission_interactive(notice), reason)
+        current = prove_empty_notification(rows, native(rows), notice)
+        require(original.identity[1:] == current.identity[1:] and original._replace(identity=current.identity) == current
+                and not any(len(path) > len(notice["path"]) and path[:len(notice["path"])] == notice["path"]
+                            for path, _, _ in tree.nodes), reason)
+        return current
+
+    def remember_permission_departure(self, rows, refreshed=None):
+        prior = self.permission_prior
+        if prior is None or not self.permission_click_started or not self.permission_click_completed:
+            return
+
+        def proof(current):
+            context = permission_context(current, self.process.pid)
+            require(context is not None and context == prior.context, PERMISSION_EVIDENCE)
+            tree = native_menu_tree(current, context, self.process.pid, PERMISSION_EVIDENCE)
+            notices = close_notification_inventory(current, tree, PERMISSION_EVIDENCE)
+            require(len(notices) <= 1 and not any(native_permission_fragments(native(current)))
+                    and not any(row.get("permission_marks") for row in native(current))
+                    and not disputed_permission_window(native(current), context), PERMISSION_EVIDENCE)
+            empty = self.original_permission_blank(current, tree, notices[0], PERMISSION_EVIDENCE) if notices else None
+            require_no_retired_permission_branch(tree, prior, empty, PERMISSION_EVIDENCE)
+            return prior, tree, empty
+
+        try:
+            first = proof(rows)
+            second = proof(refreshed) if refreshed is not None else self.permission_departing
+        except CheckFailure:
+            self.permission_departing = None
+            return
+        if first == second:
+            self.permission_departure = first, second
+        self.permission_departing = first
 
     def native_permission_window(self, rows):
         target = self.active()
@@ -4847,6 +4929,76 @@ class FirefoxSession:
         except CheckFailure:
             raise CheckFailure(reason) from None
 
+    def prequit_permission_clear(self, rows, frame, tree):
+        def refusal(detail):
+            return CLOSE_PERMISSION + detail
+
+        prior = self.permission_prior
+        require(prior is not None and self.permission_request_started and self.permission_click_started
+                and self.permission_click_completed, refusal("departure"))
+        notices = close_notification_inventory(rows, tree, refusal("evidence"))
+        viewport = frame.get("client_rect")
+        require(typed_bounds(viewport, positive=True), refusal("evidence"))
+        # The complete close observation already verified the physical frame,
+        # native registration and selected tab. Only the desktop index may move.
+        index = prior.context[1][0][0]
+        if frame["path"][0] != index:
+            rows = permission_rows_at(rows, index)
+            tree = NativeMenuTree(tuple(((index, *path[1:]), identity, visible)
+                                        for path, identity, visible in tree.nodes), tree.selected)
+            notices = close_notification_inventory(rows, tree, refusal("evidence"))
+        context = permission_context(rows, self.process.pid)
+        require(context == prior.context, refusal("identity"))
+        chrome = native(rows)
+        require(not disputed_permission_window(chrome, context), refusal("competing"))
+        original = self.completed_permission_blank()
+        known = {prior.notification[1:]}
+        if original is not None:
+            known.add(original.identity[1:])
+        if len(notices) == 1 and original is None:
+            require(native_identity(notices[0])[1:] in known, refusal("identity"))
+        require(all(native_identity(notice)[1:] in known for notice in notices), refusal("competing"))
+        if not notices:
+            require(not any(native_permission_fragments(chrome))
+                    and not any(row.get("permission_marks") for row in chrome), refusal("competing"))
+            require_no_retired_permission_branch(tree, prior, None, refusal("departure"))
+            return
+
+        baseline = (original, (self.preopen_tree,)) if original is not None else None
+        if baseline is not None and self.preopen_popup is not None:
+            baseline = original, (*baseline[1], self.preopen_popup[1])
+        if len(notices) == 1 and original is not None and native_identity(notices[0])[1:] == original.identity[1:]:
+            notice = notices[0]
+            nested = any(descends(row, notice) for row in rows)
+            if not nested:
+                try:
+                    empty = self.original_permission_blank(rows, tree, notice, refusal("evidence"))
+                except CheckFailure:
+                    raise CheckFailure(refusal("evidence")) from None
+                require(not any(native_permission_fragments(chrome))
+                        and not any(row.get("permission_marks") for row in chrome), refusal("competing"))
+                require_no_retired_permission_branch(tree, prior, empty, refusal("departure"))
+                if prior.pair is not None:
+                    state, _ = permission_offer(rows, viewport, self.process.pid, prior, baseline=baseline, detailed=True)
+                    require(state == "paired-departed", refusal("departure"))
+                return
+
+        state, _ = permission_offer(rows, viewport, self.process.pid, prior, baseline=baseline, detailed=True)
+        require(state != "live", refusal("live"))
+        require(state != PERMISSION_OFFER_CHANGED, refusal("identity"))
+        require(state not in FIREFOX_OFFER_DISPUTES and state not in FIREFOX_PAIRED_OFFER_DISPUTES,
+                refusal("competing"))
+        require(state == PERMISSION_PROMPT_STALE, refusal("evidence"))
+        require(self.permission_departure is not None and
+                all(proof[0] == prior for proof in self.permission_departure), refusal("departure"))
+        notice = notices[0]
+        expected = {(identity, role, name) for identity, role, name, *_ in prior.evidence}
+        scope = [row for row in chrome if row is notice or descends(row, notice)]
+        require(all(not row["states"] & (PERMISSION_ACTIVE_STATES | PERMISSION_INTERACTIVE_STATES)
+                    and (native_identity(row), row["role"], row["name"]) in expected for row in scope)
+                and {row["path"] for row in scope} ==
+                {path for path, _, _ in tree.nodes if path[:len(notice["path"])] == notice["path"]}, refusal("evidence"))
+
     def close_selection_lost(self, rows, frame, tree):
         self.close_permission_clear(rows, frame, CLOSE_QUESTION)
         surfaces = {"dialog", "file chooser", "alert", "menu", "popup menu", "notification",
@@ -4859,7 +5011,7 @@ class FirefoxSession:
     def close_panel(self, surface):
         rows, frame, tree = surface
         require(self.confirmed_receipt_branch is not None, "firefox-close-before-panel-identity")
-        self.close_permission_clear(rows, frame, "firefox-close-before-panel-permission")
+        self.prequit_permission_clear(rows, frame, tree)
         try:
             root, content = popup(rows)
         except CheckFailure:
