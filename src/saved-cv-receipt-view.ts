@@ -408,6 +408,7 @@ function inspectionRecord(doc: Document, selection: Selection, file: string, own
   function checkMessage(answer: InspectionRecordRead) {
     switch (answer.state) {
       case 'setup_available': return `Setup available · ${file}. Inspection records have not been set up for this workspace. ${pageUnavailable}`;
+      case 'reserved': return `Inspection reserved for this version. No saved pages were confirmed. ${file}`;
       case 'uninspected': return `Uninspected · ${file}. No inspection attempt is recorded for this version. ${pageUnavailable}`;
       case 'unconfirmed': return `Unconfirmed · ${file}. The inspection record for this version could not be confirmed. ${inspectionReasons[answer.reason]} ${pageUnavailable}`;
     }
