@@ -30,6 +30,42 @@ pub(super) fn board_job(
     publisher: &str,
     title: &str,
 ) -> (Receiver, thread::JoinHandle<()>) {
+    board_job_with_content(
+        root,
+        posting,
+        page,
+        publisher,
+        title,
+        "<h2>Requirements</h2><p>Design mechanical parts.</p>",
+    )
+}
+
+#[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
+pub(in crate::campaign) fn board_mail_job(
+    root: &Path,
+    posting: u32,
+    page: &str,
+    publisher: &str,
+    title: &str,
+) -> (Receiver, thread::JoinHandle<()>) {
+    board_job_with_content(
+        root,
+        posting,
+        page,
+        publisher,
+        title,
+        "<p>Weekly hours: 20 hours</p><h2>Requirements</h2><p>None</p><h2>How to apply</h2><p>To apply, send your CV to hiring@example.invalid.</p>",
+    )
+}
+
+fn board_job_with_content(
+    root: &Path,
+    posting: u32,
+    page: &str,
+    publisher: &str,
+    title: &str,
+    content: &'static str,
+) -> (Receiver, thread::JoinHandle<()>) {
     let page = page.to_owned();
     let publisher = publisher.to_owned();
     let title = title.to_owned();
@@ -62,7 +98,7 @@ pub(super) fn board_job(
         drop(reader);
         let body = json!({
             "id": posting, "title": title, "company_name": publisher,
-            "content": "<h2>Requirements</h2><p>Design mechanical parts.</p>", "absolute_url": page,
+            "content": content, "absolute_url": page,
         })
         .to_string();
         write!(

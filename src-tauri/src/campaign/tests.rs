@@ -1,8 +1,13 @@
 use super::*;
 use provider_connections::discovery_diagnostics as diagnostics;
 use std::cell::Cell;
+#[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
+#[path = "employer_packet_fixture.rs"]
+mod employer_packet_fixture;
 #[path = "network_journey.rs"]
 mod network_journey;
+#[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
+pub(crate) use employer_packet_fixture::review_employer_packets;
 
 fn completed(leads: Vec<Lead>) -> DiscoveryResult {
     DiscoveryResult::Completed {
@@ -72,11 +77,37 @@ pub(crate) fn save_report_email_occurrences(
     [super::prior_application_history::ShortlistRow; 2],
     Uuid,
 ) {
-    use crate::campaign_document_packet::{Member, Reviews, Role};
+    let (goal, rows, selection) = prepare_report_occurrences(root, true);
+    let reviews = crate::campaign_document_packet::Reviews::default();
+    let first = &rows[0];
+    let reviewed = reviews
+        .review(
+            root,
+            first.campaign_id,
+            first.assessment_id,
+            &selection,
+            &report_mail_members(root),
+        )
+        .unwrap();
+    let receipt = reviews.save(root, &reviewed.operation).unwrap();
+    let attempt = crate::goal_agent::tests::retain_campaign_email_claim(
+        root,
+        &goal.to_string(),
+        crate::goal_agent::CampaignMailPacket {
+            campaign_id: first.campaign_id,
+            assessment_id: first.assessment_id,
+            operation: receipt.operation,
+        },
+    );
+    (goal, rows, attempt)
+}
+
+#[cfg(target_os = "linux")]
+fn report_mail_members(root: &Path) -> [crate::campaign_document_packet::Member; 2] {
+    use crate::campaign_document_packet::{Member, Role};
     use crate::career_documents::{DocumentStore, inspect};
     use std::io::Write;
 
-    let (goal, rows, selection) = prepare_report_occurrences(root, true);
     let library = DocumentStore::new(root);
     let import = |name: &str, bytes: Vec<u8>, role| {
         let document = inspect(name, bytes).unwrap();
@@ -114,28 +145,20 @@ pub(crate) fn save_report_email_occurrences(
         writer.finish().unwrap().into_inner(),
         Role::CoverLetter,
     );
-    let reviews = Reviews::default();
-    let first = &rows[0];
-    let reviewed = reviews
-        .review(
-            root,
-            first.campaign_id,
-            first.assessment_id,
-            &selection,
-            &[cv, letter],
-        )
-        .unwrap();
-    let receipt = reviews.save(root, &reviewed.operation).unwrap();
-    let attempt = crate::goal_agent::tests::retain_campaign_email_claim(
-        root,
-        &goal.to_string(),
-        crate::goal_agent::CampaignMailPacket {
-            campaign_id: first.campaign_id,
-            assessment_id: first.assessment_id,
-            operation: receipt.operation,
-        },
-    );
-    (goal, rows, attempt)
+    [cv, letter]
+}
+
+#[cfg(target_os = "linux")]
+fn report_hours_matching() -> MatchingPlan {
+    stored(&json!({
+        "criteria":[{"key":"hours","label":"Weekly hours","mode":"required","rule":{"kind":"offer",
+            "phrases":[{"kind":"capture","prefix":"Weekly hours: ","suffix":""}],"accepted":"20 hours",
+            "values":{"kind":"number","unit":"hours","rangeSeparator":" to "}}}],
+        "selectedFacts":[],"unknownEvidence":"skip","coverage":{
+            "headings":["Requirements"],"obligationMarkers":["must"],
+            "contextSentences":[],"noRequirementsSentences":["None"]
+        }
+    }).to_string()).unwrap()
 }
 
 #[cfg(target_os = "linux")]
@@ -174,15 +197,7 @@ fn prepare_report_occurrences(
             at,
         );
         plan.source_policy = Some(SourcePolicy::OfficialBoardsV1);
-        plan.matching = Some(stored(&json!({
-            "criteria":[{"key":"hours","label":"Weekly hours","mode":"required","rule":{"kind":"offer",
-                "phrases":[{"kind":"capture","prefix":"Weekly hours: ","suffix":""}],"accepted":"20 hours",
-                "values":{"kind":"number","unit":"hours","rangeSeparator":" to "}}}],
-            "selectedFacts":[],"unknownEvidence":"skip","coverage":{
-                "headings":["Requirements"],"obligationMarkers":["must"],
-                "contextSentences":[],"noRequirementsSentences":["None"]
-            }
-        }).to_string()).unwrap());
+        plan.matching = Some(report_hours_matching());
         authorize_plan(root, plan, at);
         let postings = [("42", Uuid::new_v4()), ("43", Uuid::new_v4())];
         let discovery = run_due(
