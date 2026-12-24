@@ -1,6 +1,9 @@
 //! Synthetic adoption through the ordinary campaign and retained Panta commands.
 use super::*;
-use crate::{campaign_document_packet::Scope, vacancy_assessment::Selection};
+use crate::{
+    campaign_document_packet::Scope,
+    vacancy_assessment::{Selection, matching::ObservationVersion},
+};
 
 pub(crate) struct Adoption {
     pub scope: Scope,
@@ -45,6 +48,25 @@ pub(crate) async fn assessment_only_for_title(
 
 pub(crate) async fn current_campaign(root: &Path, goal: Uuid, posting_id: &str) -> Adoption {
     campaign_adoption(root, goal, posting_id, true, WAREHOUSE_TITLE).await
+}
+
+pub(crate) fn read_current_campaign_packet_candidate(
+    root: &Path,
+    adopted: &Adoption,
+    publication: &ObservationVersion,
+) -> Result<Value> {
+    let Scope::Campaign(campaign) = adopted.scope else {
+        return Err(Error::ReviewUnavailable);
+    };
+    let input = stored(
+        &json!({
+            "version":1,"action":"get","goalId":adopted.selection.goal_id,
+            "campaignId":campaign,"assessmentId":adopted.assessment,
+            "draftSource":{"selection":adopted.selection,"publication":publication}
+        })
+        .to_string(),
+    )?;
+    packet_picker::execute(root, input, now())
 }
 
 pub(crate) fn retain_newer_observation(root: &Path, campaign: Uuid, malformed: bool) {

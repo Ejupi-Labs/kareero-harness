@@ -309,6 +309,218 @@ fn original_generic_campaign_packet_reads_both_catalogues_without_draft_claims()
 }
 
 #[test]
+fn saved_two_file_packet_retains_its_wording_while_the_exact_draft_changes() {
+    tauri::async_runtime::block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let goal_id = goal(root);
+        let adopted = draft_order_fixture::current_campaign(root, goal_id, "42").await;
+        let Scope::Campaign(campaign_id) = adopted.scope else {
+            panic!("expected a Campaign posting");
+        };
+        let other = draft_order_fixture::current_campaign(root, goal_id, "43").await;
+        let reviews = Reviews::default();
+        let same_title = reviewed_synthetic_cv(root, &other, &reviews);
+        let other_draft = selected(root, &same_title);
+        let other_scope = &other_draft.binding.scope;
+
+        let choices = vec![
+            fact(root, "Counted warehouse cartons.\nRecorded the total."),
+            fact(root, "Printed dispatch labels."),
+        ];
+        let cv = reviews
+            .review(root, material(&adopted, Kind::Cv, choices.clone()))
+            .unwrap();
+        let letter = reviews
+            .review(root, material(&adopted, Kind::Letter, choices))
+            .unwrap();
+        let cv_file = reviews.save(root, &cv.operation).unwrap();
+        let letter_file = reviews.save(root, &letter.operation).unwrap();
+        let members = [
+            member(&cv_file, packet::Role::Cv),
+            member(&letter_file, packet::Role::CoverLetter),
+        ];
+        let packets = packet::Reviews::default();
+        let reviewed = packets
+            .review(
+                root,
+                campaign_id,
+                adopted.assessment,
+                &adopted.selection,
+                &members,
+            )
+            .unwrap();
+        let packet = packets.save(root, &reviewed.operation).unwrap();
+        assert_eq!(packet.members(), members.as_slice());
+        assert!(packet.belongs_to(goal_id, campaign_id, adopted.assessment));
+        let reference = json!({
+            "packet":packet,"memberIndex":0,
+            "entry":{"goalId":goal_id,"campaignId":campaign_id,"vacancyId":adopted.selection.vacancy_id}
+        });
+        let protected_files = || {
+            let mut originals = files(root);
+            originals.remove(std::ffi::OsStr::new(campaign_materials::FILE));
+            originals
+        };
+        let originals = protected_files();
+        let cv_bytes = original_bytes(root, &cv_file);
+        let letter_bytes = original_bytes(root, &letter_file);
+
+        let before = files(root);
+        let confirmed = identify(root, &reference);
+        assert_eq!(confirmed["state"], "confirmed");
+        assert_eq!(confirmed["reference"], reference);
+        assert_eq!(confirmed["review"]["document"], json!(cv_file));
+        let original: Operation =
+            serde_json::from_value(confirmed["review"]["operation"].clone()).unwrap();
+        assert_eq!(original, cv.operation);
+        let scope = DraftScope::from_material(&cv.draft).unwrap();
+        assert_eq!(scope.context.selection, adopted.selection);
+        assert_eq!(scope.publication.title, other_scope.publication.title);
+        assert_ne!(scope.publication.identity, other_scope.publication.identity);
+        let candidate = || {
+            draft_order_fixture::read_current_campaign_packet_candidate(
+                root,
+                &adopted,
+                &scope.publication,
+            )
+        };
+        let current_publication = candidate().unwrap();
+        assert_eq!(current_publication["status"], "candidate");
+        assert_eq!(
+            current_publication["officialIdentity"],
+            json!(scope.publication.identity)
+        );
+        assert!(
+            draft_order_fixture::read_current_campaign_packet_candidate(
+                root,
+                &adopted,
+                &other_scope.publication
+            )
+            .is_err()
+        );
+        let read_exact = |context: &DraftContext, draft_id, review: &Operation| {
+            read_draft(
+                root,
+                ReadInput {
+                    context: context.clone(),
+                    draft_id,
+                    review: Some(review.clone()),
+                },
+            )
+        };
+        assert!(
+            read_exact(&scope.context, None, &original)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            read_exact(
+                &other_scope.context,
+                Some(other_draft.binding.draft_id),
+                &original
+            )
+            .unwrap()
+            .is_none()
+        );
+        let comparison = compare_input(&reference, &confirmed["review"]);
+        let saved_words = compare(root, &comparison);
+        assert_eq!(saved_words["state"], "matches");
+        let expected_paragraphs: Vec<_> = cv.draft.paragraphs.iter().map(|paragraph| json!({
+            "style": if matches!(paragraph.provenance, Provenance::Opportunity) {"title"} else {"body"},
+            "text":paragraph.text,"source":paragraph.provenance,"equivalent":false
+        })).collect();
+        assert_eq!(saved_words["paragraphs"], json!(expected_paragraphs));
+        assert_eq!(files(root), before);
+
+        let draft = selected(root, &cv);
+        let first = read_exact(&scope.context, None, &original)
+            .unwrap()
+            .unwrap();
+        assert_eq!(first.binding, draft.binding);
+        assert_eq!(first.root, original);
+        assert_eq!(first.head.operation, original);
+        assert_eq!(first.review.draft.paragraphs, cv.draft.paragraphs);
+        let id = first.binding.draft_id;
+
+        let before = files(root);
+        assert!(file_receipt(root, &export(&first)).unwrap().is_none());
+        assert_eq!(compare(root, &comparison), saved_words);
+        assert_eq!(files(root), before);
+        let revised =
+            append_authored_paragraph(root, &first, "Recorded the final warehouse total.");
+        let reversed = revised.head.order.iter().rev().cloned().collect();
+        let reordered = stage(root, request(&revised, reversed)).unwrap();
+        let SaveOutcome::Committed { revision } = settle(root, &reordered).unwrap().outcome else {
+            panic!("the draft reorder was not saved");
+        };
+
+        let before = files(root);
+        assert_eq!(candidate().unwrap(), current_publication);
+        let latest = read_exact(&scope.context, Some(id), &original)
+            .unwrap()
+            .unwrap();
+        assert_eq!(latest.binding, first.binding);
+        assert_eq!(latest.root, original);
+        assert_ne!(latest.head, first.head);
+        assert_eq!(latest.head, revision);
+        assert_eq!(latest.previous.as_ref(), Some(&revised.head));
+        assert_eq!(latest.review.draft.eligibility, cv.draft.eligibility);
+        assert!(file_receipt(root, &export(&latest)).unwrap().is_none());
+        let revised_text: Vec<_> = latest
+            .review
+            .draft
+            .paragraphs
+            .iter()
+            .skip(1)
+            .map(|p| p.text.as_str())
+            .collect();
+        assert_eq!(
+            revised_text,
+            [
+                "Printed dispatch labels.",
+                "Counted warehouse cartons.",
+                "Recorded the final warehouse total."
+            ]
+        );
+        assert_eq!(identify(root, &reference), confirmed);
+        assert_eq!(compare(root, &comparison), saved_words);
+        let finished = read_exact(&scope.context, Some(id), &original)
+            .unwrap()
+            .unwrap();
+        assert_eq!(json!(finished), json!(latest));
+        assert!(
+            read_exact(
+                &scope.context,
+                Some(other_draft.binding.draft_id),
+                &original
+            )
+            .unwrap()
+            .is_none()
+        );
+        assert!(
+            read_exact(&scope.context, Some(id), &same_title.operation)
+                .unwrap()
+                .is_none()
+        );
+        let mut crossed_operation = original.clone();
+        crossed_operation.review_digest = same_title.operation.review_digest.clone();
+        assert!(read_exact(&scope.context, Some(id), &crossed_operation).is_err());
+        let mut crossed_word = comparison;
+        crossed_word["input"]["material"]["document"] = json!(letter_file);
+        assert_unavailable(compare(root, &crossed_word));
+        assert_eq!(
+            packet::check(root, &packet.operation).unwrap(),
+            Some(packet)
+        );
+        assert_eq!(original_bytes(root, &cv_file), cv_bytes);
+        assert_eq!(original_bytes(root, &letter_file), letter_bytes);
+        assert_eq!(files(root), before);
+        assert_eq!(protected_files(), originals);
+    });
+}
+
+#[test]
 fn references_pin_full_packet_scope_member_and_original_material() {
     tauri::async_runtime::block_on(async {
         let directory = tempfile::tempdir().unwrap();
