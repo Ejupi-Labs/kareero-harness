@@ -1709,13 +1709,11 @@ it.each(['lost reply', 'unexpected response'] as const)('offers a local recovery
 
 it('retires the departing exact action immediately and ignores its late answer over a namesake', async () => {
   const settlement = deferred<unknown>();
-  const hotelDetail = {
-    ...beforeOfficialCheck, company: hotelCompany, evidence: id(27),
-    original: { ...source, ...hotelCompany, sourceUrl: 'https://hotel.example/work', finalUrl: 'https://hotel.example/work' },
-    current: { ...source, ...hotelCompany, sourceUrl: 'https://hotel.example/work', finalUrl: 'https://hotel.example/work' },
+  const hotelSource = {
+    ...source, name: hotelCompany.name, officialDomain: hotelCompany.officialDomain, qualifier: hotelCompany.qualifier,
+    sourceUrl: 'https://hotel.example/work', finalUrl: 'https://hotel.example/work',
   };
-  delete (hotelDetail.original as { company?: string }).company;
-  delete (hotelDetail.current as { company?: string }).company;
+  const hotelDetail = { ...beforeOfficialCheck, company: hotelCompany, evidence: id(27), original: hotelSource, current: hotelSource };
   const call = vi.fn<Invoke>(async (command, args) => {
     switch (command) {
       case 'read_followed_companies_shelf': return { status: 'available', companies: [railCompany, hotelCompany] };
@@ -1787,4 +1785,62 @@ it.each([null, 'missing-hyphens', '00000000-0000-0000-0000-000000000000'])('hold
   await vi.waitFor(() => expect(root.textContent).toContain('The saved company evidence is unavailable.'));
   expect(root.textContent).not.toContain('Check official source');
   expect(root.querySelector('[data-company-reason]')).toBeNull();
+});
+
+it('reports an unchanged page at its existing observation date and requires fresh evidence for a later check', async () => {
+  let reads = 0;
+  let checks = 0;
+  const call = vi.fn<Invoke>(async command => {
+    switch (command) {
+      case 'read_followed_companies_shelf': return { status: 'available', companies: [railCompany] };
+      case 'read_followed_company': return ++reads === 1 ? beforeOfficialCheck :
+        { ...beforeOfficialCheck, evidence: id(26), checkStatus: 'unchanged' };
+      case 'check_company_official_source': return ++checks === 1 ? { status: 'unchanged' } : { status: 'unconfirmed' };
+      case 'retire_company_evidence': return null;
+      default: return nativeCompanyRoute(command);
+    }
+  });
+  await openCompanyDetail(call);
+  await vi.waitFor(() => expect(companyButton('Check official source')).toBeTruthy());
+  const first = companyButton('Check official source');
+  first.focus();
+  first.click();
+  await vi.waitFor(() => expect(root.textContent).toContain('Official source unchanged for Alder Works'));
+  const current = root.querySelector('[data-company-current-source]');
+  expect(current?.querySelector('time')?.dateTime).toBe(new Date(source.observedAt * 1000).toISOString());
+  expect(root.querySelector('[data-company-history]')).toBeNull();
+  const next = companyButton('Check official source');
+  expect(next).not.toBe(first);
+  expect(next.getAttribute('aria-disabled')).not.toBe('true');
+  next.click();
+  await vi.waitFor(() => expect(companyButton('Read saved evidence')).toBeTruthy());
+  expect(call.mock.calls.filter(([name]) => name === 'check_company_official_source')).toEqual([
+    ['check_company_official_source', sourceInput(railCompany, beforeOfficialCheck.evidence)],
+    ['check_company_official_source', sourceInput(railCompany, id(26))],
+  ]);
+  expect(reads).toBe(2);
+});
+
+it('treats a contradictory saved reread as unconfirmed and does not replace the previous view', async () => {
+  let reads = 0;
+  const call = vi.fn<Invoke>(async command => {
+    switch (command) {
+      case 'read_followed_companies_shelf': return { status: 'available', companies: [railCompany] };
+      case 'read_followed_company': return ++reads === 1 ? beforeOfficialCheck :
+        { ...afterOfficialCheck, checkStatus: 'wrong_publisher' };
+      case 'check_company_official_source': return { status: 'changed' };
+      case 'retire_company_evidence': return null;
+      default: return nativeCompanyRoute(command);
+    }
+  });
+  await openCompanyDetail(call);
+  await vi.waitFor(() => expect(companyButton('Check official source')).toBeTruthy());
+  const first = companyButton('Check official source');
+  first.focus();
+  first.click();
+  await vi.waitFor(() => expect(companyButton('Read saved evidence')).toBeTruthy());
+  expect(root.textContent).not.toContain('Official source changed for Alder Works');
+  expect(root.querySelector('[data-company-current-source]')?.textContent).toContain(source.excerpt);
+  expect(reads).toBe(2);
+  expect(call.mock.calls.filter(([name]) => name === 'check_company_official_source')).toHaveLength(1);
 });
