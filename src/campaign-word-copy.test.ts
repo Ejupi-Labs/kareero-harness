@@ -129,6 +129,7 @@ it('preserves later focus and does not finish a chooser after a held or supersed
   expect(repeated.defaultPrevented).toBe(true);
   expect(wordCopy.mock.calls.map(([command]) => command)).toEqual([review]);
   saveButton.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true }));
+  await new Promise(resolve => setTimeout(resolve, 0));
   saveButton.click();
   const checkButton = f.button(check)!;
   checkButton.focus();
