@@ -464,6 +464,7 @@ fn install_namesake(fixture: &OriginalSourceFixture, address: &str, proof: &str)
 }
 
 mod employer_restart;
+mod installed_draft;
 
 #[test]
 fn only_the_selected_company_can_be_excluded_and_restored_under_the_original_goal() {

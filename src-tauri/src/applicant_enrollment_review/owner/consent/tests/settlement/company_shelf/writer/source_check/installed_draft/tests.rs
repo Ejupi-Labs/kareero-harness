@@ -1,0 +1,112 @@
+use super::*;
+
+fn evidence() -> Evidence {
+    Evidence {
+        goal: Uuid::new_v4(),
+        applicant: Applicant {
+            applicant_id: Uuid::new_v4(),
+            enrollment_generation: Uuid::new_v4(),
+            selection_generation: Uuid::new_v4(),
+        },
+        companies: std::array::from_fn(|_| Company {
+            request: Uuid::new_v4(),
+            company: Uuid::new_v4(),
+            association: Uuid::new_v4(),
+            observation: Uuid::new_v4(),
+        }),
+        documents: std::array::from_fn(|index| Document {
+            filename: FILENAME.into(),
+            file_version_id: Uuid::new_v4(),
+            content_digest: hex(&Sha256::digest(PDFS[index])),
+        }),
+        original_digest: "a".repeat(64),
+    }
+}
+
+#[test]
+fn installed_draft_fixture_accepts_only_the_designated_home_and_exact_role() {
+    for (path, allowed) in [
+        ("/var/lib/kareero-draft.Abc0123456/home", true),
+        ("/var/lib/kareero-draft.Abc0123456/home/elsewhere", false),
+        ("/var/lib/kareero-draft.Abc012345_/home", false),
+        ("/var/lib/kareero-draft.Abc012345/home", false),
+        ("/var/lib/kareero-cv.Abc0123456/home", false),
+    ] {
+        assert_eq!(fixture_home(Path::new(path)), allowed);
+    }
+    let good = [
+        SEED,
+        "--exact",
+        "--ignored",
+        "--show-output",
+        "--test-threads=1",
+    ];
+    assert!(exact_role(good.iter().map(OsStr::new), SEED));
+    assert!(!exact_role(good.iter().map(OsStr::new), READ));
+    assert!(!exact_role(
+        good.iter().map(OsStr::new).chain([OsStr::new(SEED)]),
+        SEED
+    ));
+    assert!(!exact_role(good[..4].iter().map(OsStr::new), SEED));
+}
+
+#[test]
+fn installed_draft_handoff_rejects_replaced_identity_and_noncanonical_evidence() {
+    let original = evidence();
+    let canonical = serde_json::to_vec(&original).unwrap();
+    assert!(decode(&canonical).is_some());
+    let mut reversed = evidence();
+    reversed.documents.swap(0, 1);
+    assert!(decode(&serde_json::to_vec(&reversed).unwrap()).is_none());
+    let mut same_company = evidence();
+    same_company.companies[1].company = same_company.companies[0].company;
+    assert!(decode(&serde_json::to_vec(&same_company).unwrap()).is_none());
+    let mut padded = canonical;
+    padded.extend_from_slice(b"\n\n");
+    assert!(decode(&padded).is_none());
+    assert!(decode(&vec![b'a'; MAX_INPUT + 1]).is_none());
+}
+
+#[test]
+fn installed_readback_requires_both_original_revisions_and_a_separate_private_note() {
+    let witness = evidence();
+    let source =
+        json!({"officialDomain":"alder.example","channel":{"scope":"Unsolicited applications"}});
+    let history = json!([
+        {"revision":2,"savedAt":20,"document":draft_document(&witness.documents[1]),"source":source,"introduction":INTRODUCTIONS[1]},
+        {"revision":1,"savedAt":10,"document":draft_document(&witness.documents[0]),"source":source,"introduction":INTRODUCTIONS[0]}
+    ]);
+    assert!(drafts_match(&history, &source, &witness.documents));
+    let rows = [
+        json!({"note":NOTE,"source":source,"drafts":history}),
+        json!({"note":null,"drafts":[]}),
+    ];
+    assert!(visit_matches(&rows, &witness.documents));
+    for (index, field, wrong) in [
+        (0, "note", json!(INTRODUCTIONS[0])),
+        (1, "note", json!(NOTE)),
+        (1, "drafts", history.clone()),
+    ] {
+        let mut changed = rows.clone();
+        changed[index][field] = wrong;
+        assert!(!visit_matches(&changed, &witness.documents));
+    }
+    for (field, wrong) in [
+        ("introduction", json!(NOTE)),
+        ("revision", json!(1)),
+        ("document", draft_document(&witness.documents[0])),
+        ("source", json!({})),
+    ] {
+        let mut changed = history.clone();
+        changed[0][field] = wrong;
+        assert!(!drafts_match(&changed, &source, &witness.documents));
+    }
+    for changed in [
+        json!([]),
+        json!([history[0]]),
+        json!([history[1], history[0]]),
+        json!([history[0], history[1], history[1]]),
+    ] {
+        assert!(!drafts_match(&changed, &source, &witness.documents));
+    }
+}
