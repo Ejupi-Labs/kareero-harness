@@ -273,7 +273,7 @@ fn read_the_original_opening_in_a_fresh_process() {
         },
     )
     .unwrap();
-    println!("COLD_COMPANY_OPENING_CONFIRMED");
+    println!("\nCOLD_COMPANY_OPENING_CONFIRMED");
 }
 
 #[test]
