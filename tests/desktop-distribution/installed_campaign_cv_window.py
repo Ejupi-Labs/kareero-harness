@@ -31,7 +31,8 @@ ORIGINAL_SAVE_REASONS = frozenset('campaign-draft-original-' + stage for stage i
     'review-control', 'review-focus', 'review-arrival', 'save-control', 'save-focus',
     'file-heading', 'file-name', 'file-version', 'file-length', 'file-inspect', 'file-evidence',
     *(f'{phase}-arrival-{detail}' for phase in ('review', 'save') for detail in (
-        'registration', 'signal', 'owner', 'document', 'conflict', 'timeout', 'teardown')),
+        'registration', 'signal', 'owner', 'document', 'conflict', 'timeout', 'teardown', 'refused',
+        'no-signal-timeout', 'progress-timeout', 'presentation-timeout', 'read-timeout', 'position-timeout')),
 ))
 POST_DRAFT_REASONS = POST_DRAFT_TREE_REASONS | ORIGINAL_SAVE_REASONS
 ID = r'[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}'
@@ -264,6 +265,19 @@ ARRIVAL_EVENTS = ('object:children-changed:add', 'object:state-changed:focused',
 MAX_ARRIVAL_EVENTS = 192
 MAX_PRESENTED_NODES = 224
 PRESENTED_BRANCHES = WORKSPACE_ROLES | {'list', 'list item', 'landmark', 'region', 'article', 'form'}
+PRESENTED_TEXT = VALUES | {'section', 'status', 'status bar'}
+ARRIVAL_PROGRESS = {'review': 'Reviewing the retained CV file…', 'save': 'Saving the CV file…'}
+ARRIVAL_REFUSALS = {
+    'review': {
+        'This CV file could not be reviewed. Try again.',
+        'The saved CV changed. Refresh the draft to review its current file.',
+        'The saved file could not be verified. Refresh the saved CV draft to review its file.',
+    },
+    'save': {
+        'This file save is unconfirmed. Check this file save for its receipt.',
+        'The saved CV changed before this file could be saved. Refresh the draft to review its current file.',
+    },
+}
 VERSION_PRESENTATION = re.compile('Saved file version (' + ID + ')')
 SAVED_GROUP_PRESENTATION = re.compile(
     re.escape(FILENAME) + r'\s+Saved file version (' + ID + r')\s+Revision 1 · [1-9][0-9]{0,8} bytes')
@@ -278,8 +292,8 @@ def native_arrival_api():
     # pyatspi supplies Accessible aliases. The native listener exposes
     # registration and teardown outcomes that its wrapper does not return.
     import pyatspi as at
-    from gi.repository import Atspi, GLib
-    return Atspi, GLib.MainContext.default(), at
+    from gi.repository import Atspi, GLib, GObject
+    return Atspi, GLib.MainContext.default(), at, GObject.Value
 
 
 class DraftArrival:
@@ -297,12 +311,13 @@ class DraftArrival:
         self.listener = None
         self.armed = False
         self.overflow = False
+        self.presentation_timeout = 'no-signal-timeout'
 
     def need(self, condition, detail):
         require(condition, arrival_reason(self.stage, detail))
 
-    def budget(self):
-        self.need(time.monotonic() < self.deadline, 'timeout')
+    def budget(self, detail):
+        self.need(time.monotonic() < self.deadline, detail)
 
     def current_registration(self):
         self.document.clear_cache()
@@ -319,16 +334,19 @@ class DraftArrival:
             self.overflow = True
             return
         try:
-            kind = ':'.join(str(event.rawType).split(':')[:3])
+            raw_kind = getattr(event, 'rawType', None)
+            kind = ':'.join(str(event.type if raw_kind is None else raw_kind).split(':')[:3])
             if kind in ARRIVAL_EVENTS and (kind == ARRIVAL_EVENTS[0] or event.detail1 == 1):
                 child = event.any_data if kind == ARRIVAL_EVENTS[0] else None
+                if isinstance(child, self.value_type):
+                    child = child.get_value()
                 self.queue.append((kind, event.source, child))
         except Exception:
             self.overflow = True
 
-    def dispatch(self):
+    def dispatch(self, timeout):
         for _ in range(MAX_ARRIVAL_EVENTS):
-            self.budget()
+            self.budget(timeout)
             if not self.context.pending():
                 return
             self.context.iteration(False)
@@ -336,7 +354,7 @@ class DraftArrival:
 
     def start(self):
         try:
-            self.atspi, self.context, self.at = native_arrival_api()
+            self.atspi, self.context, self.at, self.value_type = native_arrival_api()
             self.application = self.document.getApplication()
             self.need(self.application is not None and self.application.getRoleName() == 'application', 'registration')
             self.application_pid = self.application.get_process_id()
@@ -344,12 +362,12 @@ class DraftArrival:
             self.listener = self.atspi.EventListener.new(self.receive, None)
             self.need(self.listener is not None, 'registration')
             for kind in ARRIVAL_EVENTS:
-                self.budget()
+                self.budget('registration')
                 self.registered.append(kind)
                 if not self.listener.register_with_app(kind, None, self.application):
                     self.registered.pop()
                     self.need(False, 'registration')
-            self.dispatch()  # Discard everything from before the physical input.
+            self.dispatch('registration')  # Discard everything from before the physical input.
         except WindowFailure:
             raise
         except Exception:
@@ -368,7 +386,7 @@ class DraftArrival:
             raise
         except Exception:
             raise campaign_failure(reason) from None
-        self.budget()
+        self.budget('registration')
         self.armed = True
 
     def inside_document(self, node):
@@ -387,34 +405,50 @@ class DraftArrival:
         self.need(node.get_process_id() == self.pid, 'owner')
         self.need(node.getApplication() == self.application, 'registration')
 
-    def presentation(self, node, role):
-        if node in self.old:
-            return None
+    def presented_state(self, node):
         state = node.getState()
         self.need(state is not None and not state.contains(self.at.STATE_DEFUNCT), 'signal')
-        if not all(state.contains(getattr(self.at, 'STATE_' + flag)) for flag in ('VISIBLE', 'SHOWING')):
+        return state
+
+    def has_states(self, state, flags):
+        return all(state.contains(getattr(self.at, 'STATE_' + flag)) for flag in flags)
+
+    def presented_text(self, node):
+        try:
+            text = node.queryText()
+        except NotImplementedError:
             return None
+        count = text.characterCount
+        self.need(type(count) is int and 0 <= count <= 4096, 'signal')
+        value = text.getText(0, count) if count else ''
+        self.need(isinstance(value, str) and len(value) <= 4096, 'signal')
+        return value
+
+    def presentation(self, node, role, state):
         name = node.name
         self.need(isinstance(name, str) and len(name) <= 4096, 'signal')
+        text = None
+        if role in PRESENTED_TEXT:
+            text = name or (self.presented_text(node) if node.childCount == 0 else None)
+            self.need(text not in ARRIVAL_REFUSALS[self.stage], 'refused')
+            if text == ARRIVAL_PROGRESS[self.stage] and self.presentation_timeout == 'no-signal-timeout':
+                self.presentation_timeout = 'progress-timeout'
         if self.stage == 'review':
-            return ('save-button', None) if role in BUTTON_ROLES and name == REVIEWED_SAVE else None
+            if role in BUTTON_ROLES and name.startswith('Save this document'):
+                if name == REVIEWED_SAVE and self.has_states(state, AVAILABLE):
+                    return 'save-button', None
+                self.presentation_timeout = 'presentation-timeout'
+            return None
         for kind, roles, pattern in (
                 ('file-group', {'group', 'grouping', 'panel', 'section'}, SAVED_GROUP_PRESENTATION),
                 ('file-version', VALUES | {'section'}, VERSION_PRESENTATION),
                 ('inspect-button', BUTTON_ROLES, INSPECT_PRESENTATION)):
             if role in roles and (match := pattern.fullmatch(name)):
                 return kind, match[1]
-        if not name and role in VALUES | {'section'} and node.childCount == 0:
-            try:
-                text = node.queryText()
-            except NotImplementedError:
-                return None
-            count = text.characterCount
-            self.need(type(count) is int and 0 <= count <= 4096, 'signal')
-            value = text.getText(0, count) if count else ''
-            self.need(isinstance(value, str) and len(value) <= 4096, 'signal')
-            if match := VERSION_PRESENTATION.fullmatch(value):
-                return 'file-version', match[1]
+        if not name and role in VALUES | {'section'} and text and (match := VERSION_PRESENTATION.fullmatch(text)):
+            return 'file-version', match[1]
+        if name.startswith((FILENAME + ' ', 'Saved file version ', 'Inspect exported CV · ')):
+            self.presentation_timeout = 'presentation-timeout'
         return None
 
     def inspect(self, source, child, kind):
@@ -422,8 +456,14 @@ class DraftArrival:
         if not self.inside_document(source):
             return
         self.worker_owns(source)
-        if kind == ARRIVAL_EVENTS[0]:
-            self.need(isinstance(child, self.atspi.Accessible) and child.get_parent() == source, 'document')
+        added = kind == ARRIVAL_EVENTS[0]
+        # A replacement section can be shown as a unit before its action is
+        # focused. An event on a retained section cannot open a traversal.
+        shown = kind == ARRIVAL_EVENTS[2] and source not in self.old
+        if added:
+            self.need(isinstance(child, self.atspi.Accessible), 'document')
+            child.clear_cache()
+            self.need(child.get_parent() == source, 'document')
             pending = [(child, 0)]
         elif source != self.document:
             pending = [(source, 0)]
@@ -431,7 +471,7 @@ class DraftArrival:
             return
         visited = set()
         while pending:
-            self.budget()
+            self.budget(self.presentation_timeout)
             node, depth = pending.pop()
             self.need(node not in visited and len(visited) < MAX_PRESENTED_NODES and depth <= 14, 'signal')
             visited.add(node)
@@ -439,10 +479,15 @@ class DraftArrival:
             node.clear_cache()
             role = node.getRoleName()
             self.need(role not in DOCUMENT_ROLES, 'document')
-            match = self.presentation(node, role)
+            is_new = node not in self.old
+            state = self.presented_state(node) if is_new or shown else None
+            visible = state is not None and self.has_states(state, ('VISIBLE', 'SHOWING'))
+            if shown and not visible:
+                continue
+            match = self.presentation(node, role, state) if is_new and visible else None
             if match:
                 yield node, match
-            elif kind == ARRIVAL_EVENTS[0] and role in PRESENTED_BRANCHES:
+            elif (added or shown) and role in PRESENTED_BRANCHES:
                 count = node.childCount
                 self.need(type(count) is int and 0 <= count <= MAX_PRESENTED_NODES - len(visited) - len(pending), 'signal')
                 for index in reversed(range(count)):
@@ -454,7 +499,7 @@ class DraftArrival:
         processed = 0
         try:
             while True:
-                self.dispatch()
+                self.dispatch(self.presentation_timeout)
                 self.need(not self.overflow, 'signal')
                 matches = {}
                 while self.queue:
@@ -469,7 +514,7 @@ class DraftArrival:
                     self.need(len({value[1] for value in matches.values()}) == 1, 'conflict')
                     self.current_registration()
                     self.journey.app.active()
-                    self.budget()
+                    self.budget('read-timeout')
                     return
                 time.sleep(min(.04, max(0, self.deadline - time.monotonic())))
         except WindowFailure:
@@ -558,10 +603,11 @@ class Journey:
             time.sleep(.12)
         raise campaign_failure(refusal)
 
-    def arrival_snapshot(self, deadline, stage):
-        require(time.monotonic() < deadline, arrival_reason(stage, 'timeout'))
+    def arrival_snapshot(self, deadline, stage, *, positioning=False):
+        reason = arrival_reason(stage, 'position-timeout' if positioning else 'read-timeout')
+        require(time.monotonic() < deadline, reason)
         result = self.snapshot()
-        require(time.monotonic() < deadline, arrival_reason(stage, 'timeout'))
+        require(time.monotonic() < deadline, reason)
         return result
 
     def owned_keyboard(self):
@@ -627,7 +673,7 @@ class Journey:
                     self.key('Return')
                     self.after_draft = arrival
                     observed.wait()
-                observed.budget()
+                observed.budget('teardown')
                 return observed.deadline
         if name == 'Create a goal' and self.starting_document_path is not None:
             self.starting_document_path = None
@@ -704,13 +750,13 @@ class Journey:
         expected = tuple(tuple((row['id'], row['role'], values(row)) for row in group) for group in initial)
         seen = set()
         deadline = arrival if arrival is not None else time.monotonic() + 35
-        deadline_reason = arrival_reason(self.after_draft, 'timeout') if arrival is not None else reason
+        deadline_reason = arrival_reason(self.after_draft, 'position-timeout') if arrival is not None else reason
         for index in range(25):
             require(time.monotonic() < deadline, deadline_reason)
             if first is not None and index == 0:
                 tree, view = first
             elif arrival is not None:
-                tree, view = self.arrival_snapshot(deadline, self.after_draft)
+                tree, view = self.arrival_snapshot(deadline, self.after_draft, positioning=True)
             else:
                 tree, view = self.snapshot()
             actual = groups(tree)
