@@ -10,6 +10,9 @@ use crate::{
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+#[path = "packet_saved_cv_tests/authored.rs"]
+mod authored;
+
 const REPEATED: &str = "Checked the same delivery.";
 const DOCUMENT_NAME: &str = "CV variant.docx";
 const PACKETS: &str = "campaign-document-packets.sqlite3";
