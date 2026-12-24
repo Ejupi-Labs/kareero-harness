@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import type { PreviousReportSaves } from './previous-report-saves';
+import type { ReportRequest } from './prior-application-history-page';
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
 import { afterEach, expect, it, vi } from 'vitest';
 import { mountCampaignShortlist, type CampaignShortlist } from './campaign-shortlist';
@@ -1114,6 +1115,134 @@ const nativeReport = (n: number) => ({
   revision: 1, savedAt: '2026-03-01T12:00:00Z', changedAt: '2026-03-01T12:00:00Z', withdrawn: false,
 });
 const attempt = { reference: 'Original delivery', preview: 'Original preview', outcome: 'Submitted', receipt: 'Receipt A' };
+
+function personalHistory() {
+  const view = priorHistoryFixture();
+  const ordinary = view.call.getMockImplementation()!;
+  const saves: { requestId: string; report: ApplicantReport }[][] = [[], []];
+  const rows = new Map<string, number>();
+  const writes = vi.fn(async (index: number, entry: string, request: ReportRequest) => {
+    if (view.offered.get(entry) !== request.requestId) throw new Error('Unrelated offer');
+    const report: ApplicantReport = { ...nativeReport(saves[index].length + 1), origin: 'applicant_reported',
+      reportedChannel: request.reportedChannel, applicationDate: request.applicationDate };
+    saves[index].push({ requestId: request.requestId, report });
+    return { kind: 'committed_original', requestId: request.requestId, posting: view.reference(index), report };
+  });
+  const result = (index: number) => ({
+    kind: 'available', posting: view.reference(index), reports: saves[index].map(row => row.report),
+    originals: saves[index].map(({ requestId, report }, n) => ({
+      requestId, saveNumber: n + 1, state: 'committed_original', reportedChannel: report.reportedChannel,
+      applicationDate: report.applicationDate, receipt: { kind: 'committed_original', requestId, posting: view.reference(index), report },
+    })),
+    ...(saves[index].length < 20 ? { newReport: 'offered' } : {}),
+  });
+  const read = vi.fn(async (index: number): Promise<unknown> => result(index));
+  const check = vi.fn(async (index: number, request: ReportRequest): Promise<unknown> =>
+    result(index).originals.find(o => o.requestId === request.requestId)?.receipt ?? { kind: 'unconfirmed' });
+  view.call.mockImplementation(async (command, args) => {
+    const input = args?.input as { entry: string; row?: { assessmentId: string }; request: ReportRequest };
+    if (command === 'enter_prior_application_history') {
+      const entry = await ordinary(command, args) as string;
+      rows.set(entry, view.rows.findIndex(row => row.assessmentId === input.row?.assessmentId));
+      return entry;
+    }
+    const index = rows.get(input?.entry);
+    if (index !== undefined && index >= 0) {
+      if (command === 'read_personal_application_reports') return read(index);
+      if (command === 'save_prior_application_report') return writes(index, input.entry, input.request);
+      if (command === 'check_prior_application_report') return check(index, input.request);
+      if (command === 'return_from_prior_application_history') rows.delete(input.entry);
+    }
+    return ordinary(command, args);
+  });
+  return { ...view, writes, check, saves, read, result };
+}
+
+it('records my submission on the selected namesake even when the separate delivery history cannot be read', async () => {
+  const f = personalHistory();
+  const app = await f.mountDefaultTransport();
+  await f.open(1);
+  expect(f.host.textContent).toContain('Applications sent through Kareero are unavailable.');
+  expect(f.host.textContent).toContain(f.reference(1).sourceUrl);
+  expect(f.host.textContent).not.toContain('No confirmed delivery receipt');
+  expect(f.offer).not.toHaveBeenCalled();
+  await f.openOfferedForm();
+  const channel = f.host.querySelector('select')!;
+  expect(document.activeElement).toBe(channel);
+  channel.value = 'email';
+  f.host.querySelector<HTMLInputElement>('input[type=date]')!.value = '2024-02-29';
+  const save = f.control('Save application report');
+  save.focus(); save.click(); save.click();
+  await vi.waitFor(() => expect(document.activeElement?.textContent).toBe('Application report saved'));
+  expect(f.writes).toHaveBeenCalledTimes(1);
+  const [[index, child, request]] = f.writes.mock.calls;
+  expect(index).toBe(1);
+  expect(request).toEqual({ requestId: f.offered.get(child), reportedChannel: 'email', applicationDate: '2024-02-29' });
+  expect(f.call.mock.calls.filter(([name]) => name === 'save_prior_application_report')).toEqual([
+    ['save_prior_application_report', { input: { entry: child, request } }],
+  ]);
+  f.control('Back to Campaign shortlist').click();
+  await vi.waitFor(() => expect(f.historyAction(1)).toBeTruthy());
+  await f.open(0);
+  expect(f.host.textContent).not.toContain('2024-02-29');
+  expect(f.saves[0]).toHaveLength(0);
+  app.dispose();
+  const cold = personalHistory();
+  cold.saves[1].push(...f.saves[1]);
+  const reopened = await cold.mountDefaultTransport();
+  await cold.open(1);
+  expect(cold.host.textContent).toContain('Reported by you');
+  expect(cold.host.textContent).toContain('Application date2024-02-29');
+  expect(cold.host.textContent).toContain('Report saved2026-03-01');
+  expect(cold.writes).not.toHaveBeenCalled();
+  expect(cold.offer).not.toHaveBeenCalled();
+  expect(cold.check).not.toHaveBeenCalled();
+  reopened.dispose();
+});
+
+it('checks the exact original on an uncertain personal Save without starting another operation', async () => {
+  const f = personalHistory();
+  const write = f.writes.getMockImplementation()!;
+  f.writes.mockImplementationOnce(async (...args) => { await write(...args); throw new Error('Lost response'); });
+  const app = await f.mountDefaultTransport();
+  await f.open(0); await f.openOfferedForm();
+  f.control('Save application report').click();
+  await vi.waitFor(() => expect(f.control('Check this report').hidden).toBe(false));
+  expect(f.host.textContent).not.toContain('Application report saved');
+  expect(f.check).not.toHaveBeenCalled();
+  const check = f.control('Check this report');
+  check.focus(); check.click();
+  await vi.waitFor(() => expect(f.host.textContent).toContain('Application report saved'));
+  const [, child, request] = f.writes.mock.calls[0];
+  expect(f.call.mock.calls.filter(([name]) => name === 'check_prior_application_report')).toEqual([
+    ['check_prior_application_report', { input: { entry: child, request } }],
+  ]);
+  expect(f.writes).toHaveBeenCalledTimes(1);
+  expect(f.host.textContent).toContain('Application dateUnknown');
+  app.dispose();
+});
+
+it.each(['wrong posting', 'delivery field', 'changed intent', 'missing original', 'duplicate report', 'false permission'])(
+  'withholds a malformed personal history and a new Save for %s', async fault => {
+    const f = personalHistory();
+    f.saves[0].push({ requestId: savedId(930), report: { ...nativeReport(1), origin: 'applicant_reported', reportedChannel: 'email' } });
+    const data = f.result(0);
+    if (fault === 'wrong posting') data.posting = f.reference(1);
+    if (fault === 'delivery field') Object.assign(data, { attempts: [] });
+    if (fault === 'changed intent') data.originals[0].applicationDate = '2024-02-29';
+    if (fault === 'missing original') data.originals = [];
+    if (fault === 'duplicate report') data.reports.push(data.reports[0]);
+    if (fault === 'false permission') Object.assign(data.originals[0], { state: 'unconfirmed', receipt: null });
+    f.read.mockResolvedValue(data);
+    const app = await f.mountDefaultTransport();
+    f.historyAction(0).click();
+    await vi.waitFor(() => expect(f.host.textContent).toContain('Application history unavailable'));
+    expect(f.read).toHaveBeenCalled();
+    expect(f.host.textContent).not.toContain('2026-03-01T12:00:00Z');
+    expect(f.control('Record a prior application')).toBeUndefined();
+    expect(f.offer).not.toHaveBeenCalled();
+    app.dispose();
+  });
 
 it('pages registered read-only History from both namesakes and returns to the named Campaign heading', async () => {
   const f = priorHistoryFixture();
