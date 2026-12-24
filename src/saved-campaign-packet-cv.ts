@@ -237,26 +237,33 @@ export function mountSavedPacketCvReader(options: ReaderOptions) {
     comparison.replaceChildren();
     progress.textContent = '';
     draftAction?.setAttribute('aria-expanded', 'false');
-    if (returnFocus && draftAction && current()) {
-      draftAction.focus({ preventScroll: true });
-      revealSavedCvControl(draftAction);
+    const returnControl = draftAction ?? retry;
+    if (returnFocus && returnControl && current()) {
+      returnControl.focus({ preventScroll: true });
+      revealSavedCvControl(returnControl);
     }
   }
-  function clearOriginal(keepRetry?: HTMLButtonElement) {
-    closeComparison(); draftAction?.remove(); draftAction = undefined;
+  function retireOriginal(keepRetry?: HTMLButtonElement) {
+    draftAction?.remove(); draftAction = undefined;
     inspectionAction?.remove(); inspectionAction = undefined;
     inspection.hidden = true; inspectionStatus.textContent = '';
     original = undefined; originalDetails.hidden = true; originalDetails.replaceChildren();
     compare?.remove(); compare = undefined;
     if (retry !== keepRetry) { retry?.remove(); retry = undefined; }
+  }
+  function clearOriginal(keepRetry?: HTMLButtonElement) {
+    closeComparison();
+    retireOriginal(keepRetry);
     text.replaceChildren();
+  }
+  function offerReread() {
+    if (retry) return;
+    const action = button('Read saved CV again', 'read', () => startRead(action));
+    retry = action; actions.append(action);
   }
   function unavailable(reason: PacketCvFailure['reason'], comparison = false) {
     clearOriginal(retry);
-    if (!retry) {
-      const action = button('Read saved CV again', 'read', () => startRead(action));
-      retry = action; actions.append(action);
-    }
+    offerReread();
     publish(`${comparison ? 'Could not compare saved text. ' : ''}${cannotRead[reason]} Choose Read saved CV again or Back to packet.`);
   }
   function showOriginal(confirmed: ConfirmedPacketCv) {
@@ -346,9 +353,10 @@ export function mountSavedPacketCvReader(options: ReaderOptions) {
         : 'Could not verify the current draft. Close the comparison and try again.';
       summary.textContent = reason;
       if (result.state === 'file_unconfirmed' || result.state === 'unsupported') {
-        status.textContent = text.childElementCount
-          ? 'The Word text below is from an earlier check. The latest file check did not succeed.'
-          : 'The latest file check did not succeed. Choose Read saved CV to check the original file again.';
+        retireOriginal();
+        offerReread();
+        status.textContent = (text.childElementCount ? 'The Word text below is from an earlier check. ' : '') +
+          'The latest file check did not succeed. Choose Read saved CV again to check the original file.';
       } else if (text.childElementCount) {
         const note = doc.createElement('p'); note.className = 'supporting';
         note.textContent = 'The Word text below is from your earlier check.';
