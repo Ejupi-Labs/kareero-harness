@@ -96,12 +96,12 @@ function fixture(surface: 'Direct' | 'Agent', form: 'initial' | 'recovered', for
     readCampaignShortlist: async id => ({ goalId: id, eligible: [], otherDecisions: [] }),
   });
   stops.push(app.dispose);
-  const button = (label: string, within = root) => {
+  const button = (label: string, within: HTMLElement = root) => {
     const found = [...within.querySelectorAll('button')].find(item => !item.closest('[hidden]') && item.textContent === label);
     if (!found) throw new Error('Missing button ' + label);
     return found;
   };
-  const click = async (label: string, within = root) => {
+  const click = async (label: string, within: HTMLElement = root) => {
     const action = button(label, within);
     action.focus();
     action.click();
@@ -112,6 +112,7 @@ function fixture(surface: 'Direct' | 'Agent', form: 'initial' | 'recovered', for
     if (surface === 'Agent') {
       await click('Open goal');
       await click('Open agent session');
+      await click('Choose a source');
       await click('Open Browser Inbox');
     } else await click('Browser inbox');
     await click('Choose a goal');
@@ -155,7 +156,7 @@ describe('preparing the exact Browser job immediately after assignment', () => {
         expect(packet.textContent).toContain(view.review.reviewed.draft.narrative);
         expect(view.packets.mock.calls.map(([command]) => command)).toEqual(['get_packet_context', 'get_application_packet']);
       } else {
-        expect(packet.textContent).toContain('No saved versions were found for this listing.');
+        expect(packet.textContent).toContain('Name (optional)');
       }
       await view.click('Back to listing', packet);
       expect(document.activeElement?.textContent).toBe(prepare);
@@ -193,6 +194,23 @@ describe('preparing the exact Browser job immediately after assignment', () => {
       expect(view.button('Back').isConnected).toBe(true);
       if (fault !== 'moved focus') expect(view.root.textContent).toMatch(/could not (match|confirm)/i);
     });
+
+  it('does not deliver a pointer pressed on Back to the new preparation action', async () => {
+    const view = fixture('Direct', 'initial', 1, false);
+    await view.link();
+    const back = view.button('Back');
+    const action = view.button(prepare);
+    back.focus();
+    back.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }));
+    action.focus();
+    action.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+    await tick();
+    expect(view.packets).not.toHaveBeenCalled();
+    action.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }));
+    action.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+    await tick();
+    expect(view.packets).toHaveBeenCalledTimes(1);
+  });
 
   it.each(['Enter', ' '] as const)('cannot carry held %j into preparation', async key => {
     const view = fixture('Direct', 'initial', 1, false);
