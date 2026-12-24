@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { personalApplicationReports } from './personal-application-reports';
 import { mountPriorApplicationHistory } from './prior-application-history';
