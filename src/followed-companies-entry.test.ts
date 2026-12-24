@@ -45,14 +45,14 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-async function openSavedGoal(call: Invoke) {
+async function openSavedGoal(call: Invoke, officialCompanyChecks = false) {
   const adapter: GoalAdapter = {
     today: vi.fn().mockResolvedValue({ ok: true, value: goal }),
     get: vi.fn().mockResolvedValue({ ok: true, value: goal }),
     listSavedGoals: vi.fn().mockResolvedValue({ ok: true, value: { goals: [], nextGoalId: null } }),
     create: vi.fn(),
   };
-  dispose = mountApp(root, { adapter, retainedInvoke: call, entrance: false }).dispose;
+  dispose = mountApp(root, { adapter, retainedInvoke: call, entrance: false, officialCompanyChecks }).dispose;
   await vi.waitFor(() => expect(root.querySelector('[data-action="open-recent"]')).toBeTruthy());
   action('open-recent').click();
   await vi.waitFor(() => expect(root.querySelector('[data-action="open-agent"]')).toBeTruthy());
@@ -1580,13 +1580,32 @@ const sourceInput = (company: typeof railCompany, evidence: string) => ({
   input: { entry: id(3), company: company.company, evidence },
 });
 
-async function openCompanyDetail(call: Invoke, company = railCompany) {
-  await openSavedGoal(call);
+async function openCompanyDetail(call: Invoke, company = railCompany, officialCompanyChecks = true) {
+  await openSavedGoal(call, officialCompanyChecks);
   action('open-followed-companies').click();
   const selector = `[data-company-row="${company.company}"]`;
   await vi.waitFor(() => expect(root.querySelector(selector)).toBeTruthy());
   root.querySelector<HTMLButtonElement>(selector)!.click();
 }
+
+it('keeps ordinary saved company details local before the source check is granted', async () => {
+  const call = vi.fn<Invoke>(async command => {
+    switch (command) {
+      case 'read_followed_companies_shelf': return { status: 'available', companies: [railCompany] };
+      case 'read_followed_company': return beforeOfficialCheck;
+      default: return nativeCompanyRoute(command);
+    }
+  });
+  await openCompanyDetail(call, railCompany, false);
+  await vi.waitFor(() => expect(root.querySelector('[data-company-reason]')?.textContent).toBe(beforeOfficialCheck.reason));
+  expect(companyButton('Check saved follow').closest('[hidden]')).toBeNull();
+  const control = companyButton('Check official source');
+  expect(control.closest('[hidden]')).toBeTruthy();
+  control.click();
+  companyButton('Go back to the list').click();
+  expect(call.mock.calls.filter(([name]) =>
+    name === 'check_company_official_source' || name === 'retire_company_evidence')).toEqual([]);
+});
 
 it('checks only the saved official page and shows a withdrawn invitation in dated history', async () => {
   const settlement = deferred<unknown>();
