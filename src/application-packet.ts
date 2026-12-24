@@ -211,10 +211,11 @@ export function mountApplicationPacket(
     return true;
   }
   function statusText() {
-    const confirmed = confirmedPendingCopy &&
-      'Version ' + confirmedPendingCopy.version + ' was saved on this device. Kareero could not clear its recovery record.';
-    const next = confirmedPendingCopy && !unreadable && 'Use Check this save to try clearing it again.';
-    return [confirmed, next, notice, storageWarning].filter(Boolean).join(' ');
+    const confirmed = !unreadable && confirmedPendingCopy
+      ? 'Version ' + confirmedPendingCopy.version + ' was saved on this device. Kareero could not clear its recovery record. ' +
+        'Use Check this save to try clearing it again.'
+      : '';
+    return [confirmed, notice, storageWarning].filter(Boolean).join(' ');
   }
 
   function announce(text: string) {
@@ -956,11 +957,11 @@ export function mountApplicationPacket(
     }
     if (!remember(null)) {
       if (manual) {
-        if (stillCurrent(operation)) {
-          confirmedPendingCopy = value;
-          preview = null;
-          notice = '';
-        }
+        // Keep the receipt even if the record is temporarily unreadable.
+        // Rendering and export still require the live matching record.
+        confirmedPendingCopy ??= value;
+        preview = null;
+        if (stillCurrent(operation)) notice = '';
         draw(true);
       } else announce('Another save needs checking. Return to this listing to check it.');
       return;
