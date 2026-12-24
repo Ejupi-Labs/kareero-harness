@@ -10,13 +10,13 @@ from installed_packet_question import CONTRIBUTION_DETAILS
 import re
 import time
 
-from installed_capture_records import CONTRIBUTION, SOURCE, MOTIVATION, CapturePacketSnapshot
+from installed_capture_records import CONTRIBUTION, SOURCE, MOTIVATION, LATER_SEARCH, CapturePacketSnapshot
 from installed_desktop_window import (
     BUTTONS, DISCLOSURES, ENTRIES, SELECTS, VISIBLE_TEXT_ROLES, controls, in_view, require, text_values,
 )
 from installed_inbox_receipts import A, B, GOAL, OTHER_GOAL, Receipt, Receiver
 from installed_inbox_window import (
-    GROUP, STAMP, agent_open, create_goal, deliver_and_link, earlier_goal, foreign_receipt_visible,
+    GROUP, SEARCH, STAMP, agent_inspect, agent_open, create_goal, deliver_and_link, earlier_goal, foreign_receipt_visible,
     later_goal_empty, reopen_saved_assessment, save_direct_assessment, select_for_agent,
     selected_reference,
 )
@@ -618,3 +618,177 @@ def return_to_saved_pair(window, first, second, original, expected_files, mark):
     require(packet_time(window) == original.packet_time, version)
     require(not foreign_receipt_visible(window.snapshot(), first), version)
     mark("attachment-handback-returned")
+
+
+def saved_search_packet_action(receipt):
+    return f"{PACKET_ACTION} for {receipt.title}, from your browser, reference {receipt.receipt_id}"
+
+
+def search_results_ready(rows, first, second):
+    query = controls(rows, "Search terms for saved vacancies", ENTRIES)
+    if len(query) != 1 or query[0]["text"] != LATER_SEARCH:
+        return False
+    visible = {value for node in rows if "VISIBLE" in node["states"] for value in text_values(node)}
+    if (not {"Results for · " + LATER_SEARCH, "2 saved vacancies matched."} <= visible
+            or {"Previous search results", "Results for · " + SEARCH, "Selected outside these results"} & visible):
+        return False
+    inspections = [node["name"] for node in rows if node["role"] in BUTTONS and "VISIBLE" in node["states"]
+                   and node["name"].startswith(("View browser listing", "View saved listing"))]
+    expected = [agent_inspect(first), agent_inspect(second)]
+    return (len(set(expected)) == 2 and sorted(inspections) == sorted(expected)
+            and all(len(controls(rows, name, BUTTONS)) == 1 for name in expected))
+
+
+def search_listing_scope(rows, chosen, other):
+    # The selected Agent assessment is still rendered below the personal
+    # listing. Compare the listing's evidence inside its own visible section.
+    reason = "saved-search-source"
+    headings = [(index, row_text(node)) for index, node in enumerate(rows)
+                if node["role"] == "heading" and "VISIBLE" in node["states"]]
+    starts = [index for index, title in headings if title == chosen.title]
+    require(len(starts) == 1, reason)
+    ends = [index for index, title in headings if index > starts[0] and title == "Assessment for the selected vacancy"]
+    require(len(ends) == 1, reason)
+    scope = rows[starts[0]:ends[0]]
+    require(len(controls(scope, "Back to saved results", BUTTONS)) == 1
+            and len(controls(scope, saved_search_packet_action(chosen), BUTTONS)) == 1
+            and not foreign_receipt_visible(scope, other), reason)
+    return scope
+
+
+def search_listing_pairs(receipt):
+    return (("Goal", GOAL), ("Employer", "Not captured"), ("Source", "Lever public posting"),
+            ("Original listing", receipt.url), ("Public posting ID", receipt.posting_id),
+            ("Read in the browser", receipt.observed_at))
+
+
+def search_listing_headings(receipt):
+    return (receipt.title, "Reference " + receipt.receipt_id, "Saved listing loaded.", "Listing details",
+            "The job description was not captured.")
+
+
+def search_listing_marks(rows, viewport, chosen, other):
+    scope = search_listing_scope(rows, chosen, other)
+    available = {value for node in scope if node["role"] in VISIBLE_TEXT_ROLES and "VISIBLE" in node["states"]
+                 for value in text_values(node)}
+    require(set(search_listing_headings(chosen)) <= available, "saved-search-source")
+    visible = {value for node in scope if node["role"] in VISIBLE_TEXT_ROLES and in_view(node, viewport)
+               for value in text_values(node)}
+    marks = {("heading", value) for value in search_listing_headings(chosen) if value in visible}
+    for label, value in search_listing_pairs(chosen):
+        pair = session_receipt_pair(scope, label, value)
+        require(pair is not None, "saved-search-source")
+        marks.update((label, kind) for kind, node in zip(("label", "value"), pair) if in_view(node, viewport))
+    return marks
+
+
+def read_search_listing(window, chosen, other):
+    reason = "saved-search-source"
+    window.expect("Back to saved results", reason=reason)
+    window.expect(saved_search_packet_action(chosen), reason=reason)
+    expected = {("heading", value) for value in search_listing_headings(chosen)} | {
+        (label, kind) for label, _ in search_listing_pairs(chosen) for kind in ("label", "value")}
+    seen = set()
+
+    def collect(rows, viewport):
+        seen.update(search_listing_marks(rows, viewport, chosen, other))
+
+    window.scan(collect, lambda: seen == expected, reason)
+
+
+def return_search_result(window, first, second, chosen):
+    window.click("Back to saved results", "saved-search-return")
+    window.wait(lambda rows: search_results_ready(rows, first, second), "saved-search-query")
+    # The return itself must restore the matching reference. No Tab or other
+    # input may manufacture the expected focus after the return.
+    window.focused_in_view(agent_inspect(chosen), BUTTONS, "saved-search-focus")
+    require(search_results_ready(window.snapshot(), first, second), "saved-search-result")
+
+
+def verify_search_selection(window, first, second, original):
+    reason = "saved-search-selection"
+    expected = f"Selected reviewed version {original.packet_version} for {second.title}."
+
+    def matches(rows):
+        visible = {value for node in rows if "VISIBLE" in node["states"] for value in text_values(node)}
+        return (search_results_ready(rows, first, second) and selected_reference(rows, second, first)
+                and {expected, "1 confirmed fact"} <= visible)
+
+    window.wait(matches, reason)
+    window.observe("Assessment for the selected vacancy", "Reference " + second.receipt_id, expected,
+                   "1 confirmed fact", reason=reason)
+    require(matches(window.snapshot()), reason)
+
+
+def review_saved_search(window, first, second, original, expected_files, mark):
+    """Fourth cold launch: deliberately search once and return to the original goal."""
+    validate_attachment_input(second, original, expected_files)
+    require(first.title == second.title and all(getattr(first, field) != getattr(second, field)
+            for field in ("posting_id", "url", "receipt_id", "operation_id", "digest")), "saved-search-result")
+    earlier_goal(window)
+    window.expect("Search saved vacancies", reason="saved-search-query")
+    mark("saved-search-goal-reopened")
+
+    query = "saved-search-query"
+    window.click("Search saved vacancies", query)
+    window.expect("Search terms for saved vacancies", ENTRIES, query)
+    window.type("Search terms for saved vacancies", LATER_SEARCH, query)
+    window.click("Search saved vacancies", query)
+    window.wait(lambda rows: search_results_ready(rows, first, second), query)
+    window.observe("Results for · " + LATER_SEARCH, "2 saved vacancies matched.", reason=query)
+    require(search_results_ready(window.snapshot(), first, second), "saved-search-result")
+    mark("saved-search-query-completed")
+
+    window.click(agent_inspect(first), "saved-search-result")
+    read_search_listing(window, first, second)
+    mark("saved-search-other-result-matched")
+    return_search_result(window, first, second, first)
+    mark("saved-search-other-returned")
+    window.click(agent_inspect(second), "saved-search-result")
+    read_search_listing(window, second, first)
+    mark("saved-search-original-result-matched")
+
+    packet = "saved-search-packet"
+    personal = saved_search_packet_action(second)
+    window.click(personal, packet)
+    window.wait(original_history, packet)
+    packet_identity(window, second, first, "Application packet")
+    window.observe("Saved versions", "Latest · " + original.packet_time, reason=packet)
+    require(original_history(window.snapshot()), packet)
+    window.click("Open saved version 1", packet)
+    window.expect("Review Word attachments", reason=packet)
+    read_packet(window, second, first, SAVED_HEADING, first_fact=True)
+    require(packet_time(window) == original.packet_time, packet)
+    mark("saved-search-original-packet-reopened")
+
+    files = "saved-search-files"
+    window.click("Review Word attachments", files)
+    window.expect("Back to saved version", reason=files)
+    packet_identity(window, second, first, "Review Word attachments")
+    window.observe(SAVED_HEADING, "Saved operation · " + original.packet_operation, reason=files)
+    require(packet_time(window) == original.packet_time, files)
+    read_attachment_pair(window, original, expected_files)
+    mark("saved-search-word-pair-matched")
+
+    window.click("Back to saved version", "saved-search-return")
+    window.expect("Review Word attachments", reason="saved-search-return")
+    window.focused_in_view("Review Word attachments", BUTTONS, "saved-search-focus")
+    packet_identity(window, second, first, SAVED_HEADING)
+    require(packet_time(window) == original.packet_time, packet)
+    mark("saved-search-version-returned")
+
+    window.click("Back to listing", "saved-search-return")
+    window.expect(personal, reason="saved-search-return")
+    window.focused_in_view(personal, BUTTONS, "saved-search-focus")
+    read_search_listing(window, second, first)
+    mark("saved-search-listing-returned")
+    return_search_result(window, first, second, second)
+    mark("saved-search-results-returned")
+    verify_search_selection(window, first, second, original)
+
+    window.click("Back to goal", "saved-search-return")
+    window.expect("Open agent session", reason="saved-search-return")
+    window.focused_in_view("Search saved vacancies", BUTTONS, "saved-search-focus")
+    window.observe(GOAL, "Saved on this device", reason="saved-search-return")
+    mark("saved-search-goal-returned")
+    mark("saved-search-agent-selection-preserved")

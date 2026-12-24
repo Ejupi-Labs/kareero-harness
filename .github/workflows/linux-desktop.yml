@@ -4,6 +4,12 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      saved_search:
+        description: Verify the return from a saved vacancy search
+        type: boolean
+        default: false
+        required: false
 
 permissions:
   contents: read
@@ -189,6 +195,8 @@ jobs:
           test "$CHECK_ENVIRONMENT" = github-hosted
           sudo apt-get install -y --no-install-recommends libgl1-mesa-dri xvfb xauth xdotool wmctrl x11-utils dbus-x11 bubblewrap xdg-dbus-proxy openbox libglib2.0-bin gsettings-desktop-schemas at-spi2-core python3-gi python3-pyatspi
       - name: Verify native package source and assemble default archive
+        env:
+          SAVED_SEARCH: ${{ github.event_name == 'workflow_dispatch' && inputs.saved_search == true }}
         run: |
           set -eu
           umask 077
@@ -210,6 +218,8 @@ jobs:
             entered=0
             bash tests/desktop-distribution/run_installed_packet.sh "$1" "$output/package.json" "$EXPECTED_REVISION" "$tree" first-fact || entered=$?
             case "$entered" in 0|42) ;; *) exit "$entered" ;; esac
-            bash tests/desktop-distribution/run_installed_inbox.sh "$1" "$output/package.json" "$EXPECTED_REVISION" "$tree" first-fact-attachment-handback
+            route=first-fact-attachment-handback
+            if [ "$SAVED_SEARCH" = true ]; then route=saved-search; fi
+            bash tests/desktop-distribution/run_installed_inbox.sh "$1" "$output/package.json" "$EXPECTED_REVISION" "$tree" "$route"
             exit "$entered"
           fi

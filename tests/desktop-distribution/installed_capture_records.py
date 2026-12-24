@@ -22,6 +22,7 @@ CONTRIBUTION = 'I catalogued four sample trays.'
 SOURCE = 'Training register'
 MOTIVATION = 'I want to bring my careful sample handling to this role.'
 RECORD_STORES = ('goals.sqlite3', 'career-profile.sqlite3', 'goal-vacancies.sqlite3', 'application-packets.sqlite3')
+LATER_SEARCH = 'laboratoire'
 
 
 @dataclass(frozen=True, repr=False)
@@ -38,6 +39,14 @@ class CapturePacketSnapshot:
     cv: tuple
     letter: tuple
     agent: tuple | None = None
+
+
+@dataclass(frozen=True, repr=False)
+class SelectedCaptureWitness:
+    requests: tuple
+    state: str
+    agent_file: tuple
+    export_identity: tuple
 
 
 def _profile(root):
@@ -89,13 +98,14 @@ def _packet(root, goal, second, revision, source, fact, *, first_fact=False):
 
 
 def _agent(root, goal, first, second, reopened, selected_packet=None, packet_time=None, *, first_fact=False,
-           fact_time=None):
+           fact_time=None, after_search=False):
+    require(not after_search or (first_fact and selected_packet is not None), 'agent-search-mismatch')
     agent_file = root / 'goal-agent.sqlite3'
     evidence = _read_file(agent_file, MAX_STORE, 'native-state')[1] if first_fact else None
-    count = 3 if selected_packet is not None else 2
+    count = (3 if selected_packet is not None else 2) + int(after_search)
     with cold_db(root, 'goal-agent.sqlite3', optional=not reopened) as db:
         if db is None:
-            return
+            return None, None
         version = header(db, 0x4B474153, (1, 2, 3))
         tables = {name for (name,) in rows(db, "SELECT name FROM sqlite_schema WHERE type='table'")}
         allowed = {'sessions', 'requests', 'delivery_claims'}
@@ -109,7 +119,7 @@ def _agent(root, goal, first, second, reopened, selected_packet=None, packet_tim
         if not reopened:
             empty(db, 'sessions')
             empty(db, 'requests')
-            return
+            return None, None
         sessions = rows(db, 'SELECT goal_id,revision,state FROM sessions', 1)
         requests = rows(db, 'SELECT id,goal_id,digest FROM requests', count)
     require(len(sessions) == 1 and len(requests) == count, 'agent-invocation-cardinality-mismatch')
@@ -122,6 +132,8 @@ def _agent(root, goal, first, second, reopened, selected_packet=None, packet_tim
                ('vacancy_selected', 'Kareero joined a saved vacancy and its source to this goal.'))
     if selected_packet is not None:
         details += (('packet_selected', 'Kareero bound the exact saved packet version.'),)
+    if after_search:
+        details += (('vacancies_searched', 'The search covered saved vacancies for this goal.'),)
     require(len({event['id'] for event in events}) == count, 'agent-event-mismatch')
     for event, (kind, detail) in zip(events, details):
         require(operation_id(event['id']) and event == {'id': event['id'], 'kind': kind, 'detail': detail,
@@ -130,7 +142,7 @@ def _agent(root, goal, first, second, reopened, selected_packet=None, packet_tim
     require(all(instant(before['createdAt']) <= instant(after['createdAt'])
                 for before, after in zip(events, events[1:])), 'agent-event-time-mismatch')
     if selected_packet is not None:
-        require(instant(events[-1]['createdAt']) >= instant(packet_time), 'agent-event-time-mismatch')
+        require(instant(events[2]['createdAt']) >= instant(packet_time), 'agent-event-time-mismatch')
     if first_fact:
         require(instant(events[1]['createdAt']) <= instant(fact_time), 'agent-event-time-mismatch')
     vacancies = state['vacancies']
@@ -150,6 +162,8 @@ def _agent(root, goal, first, second, reopened, selected_packet=None, packet_tim
     if selected_packet is not None:
         actions += ({'kind': 'use_reviewed_packet', 'vacancyId': second.vacancy_id,
                      'packetOperationId': selected_packet['operationId']},)
+    if after_search:
+        actions += ({'kind': 'search_saved_vacancies', 'terms': LATER_SEARCH},)
     matched = {}
     for request, request_goal, digest in requests:
         require(operation_id(request) and request_goal == goal, 'agent-request-record-invalid')
@@ -163,7 +177,10 @@ def _agent(root, goal, first, second, reopened, selected_packet=None, packet_tim
     if first_fact:
         require(evidence == _read_file(agent_file, MAX_STORE, 'native-state')[1], 'store-changed-during-read')
         original_state = {**state, 'revision': 2, 'events': events[:2], 'packet': None}
-        return ((tuple(matched[index] for index in range(2)), encoded(original_state).decode()), evidence)
+        baseline = ((tuple(matched[index] for index in range(2)), encoded(original_state).decode()), evidence)
+        selection = (tuple(matched[index] for index in range(count)), encoded(state).decode(), evidence)
+        return baseline, selection if selected_packet is not None else None
+    return None, None
 
 
 def _effects(root):
@@ -181,7 +198,7 @@ def _record_files(root):
 
 
 def _read(root, first, second, checks, assessment_saved_at, packet_saved_at, reopened, *, selected=False,
-          first_fact=False, original_agent=None):
+          first_fact=False, original_agent=None, after_search=False):
     private_directory(root)
     identities = (first.operation_id, first.exchange_id, first.receipt_id,
                   second.operation_id, second.exchange_id, second.receipt_id)
@@ -209,8 +226,8 @@ def _read(root, first, second, checks, assessment_saved_at, packet_saved_at, reo
     if selected:
         selected_packet = {'vacancyId': second.vacancy_id, 'operationId': packet_operation, 'version': version,
                            'facts': [{'id': fact['id'], 'revision': fact['revision']}], 'draft': None}
-    agent = _agent(root, goal, first, second, reopened, selected_packet, packet_time,
-                   first_fact=first_fact, fact_time=fact['confirmedAt'])
+    agent, selection = _agent(root, goal, first, second, reopened, selected_packet, packet_time,
+                              first_fact=first_fact, fact_time=fact['confirmedAt'], after_search=after_search)
     if first_fact and selected:
         require(original_agent is not None and agent[0] == original_agent[0] and agent[1][:4] == original_agent[1][:4],
                 'agent-selection-or-effect-mismatch')
@@ -221,15 +238,15 @@ def _read(root, first, second, checks, assessment_saved_at, packet_saved_at, reo
     if first_fact:
         bound.append(agent)
     digest = sha(canonical(bound))
-    return CapturePacketSnapshot(goal, other, assessment_operation, assessment_time, second.vacancy_id,
-                                 packet_operation, version, packet_time, digest, cv, letter, agent)
+    return (CapturePacketSnapshot(goal, other, assessment_operation, assessment_time, second.vacancy_id,
+                                  packet_operation, version, packet_time, digest, cv, letter, agent), selection)
 
 
 def snapshot(data, first, second, *, checks=(), assessment_saved_at=None, packet_saved_at=None, first_fact=False):
     """Require one untouched, locally saved version on the second capture before Agent use."""
     try:
         root = Path(data)
-        result = _read(root, first, second, checks, assessment_saved_at, packet_saved_at, first_fact, first_fact=first_fact)
+        result, _ = _read(root, first, second, checks, assessment_saved_at, packet_saved_at, first_fact, first_fact=first_fact)
         require(absent(root / 'application-exports'), 'unexpected-prior-export')
         return result
     except (CheckFailure, OSError, sqlite3.Error, ValueError, TypeError, KeyError, IndexError, AttributeError, OverflowError):
@@ -241,7 +258,7 @@ def confirm_export(data, first, second, original, *, checks=(), assessment_saved
     """Require the original cold state, the deliberate Agent selection and exactly two matching Word files."""
     try:
         root = Path(data)
-        current = _read(root, first, second, checks, assessment_saved_at, packet_saved_at, True, first_fact=first_fact)
+        current, _ = _read(root, first, second, checks, assessment_saved_at, packet_saved_at, True, first_fact=first_fact)
         require(isinstance(original, CapturePacketSnapshot) and current == original, 'capture-record-drift')
         _verify_exports(root, original)
     except (CheckFailure, OSError, sqlite3.Error, ValueError, TypeError, KeyError, IndexError, AttributeError,
@@ -295,12 +312,40 @@ def confirm_selection(data, first, second, original, expected_files, *, checks=(
     """Verify one explicit choice of the saved packet and the unchanged original exports after exit."""
     try:
         root = Path(data)
-        current = _read(root, first, second, checks, assessment_saved_at, packet_saved_at, True, selected=True,
-                        first_fact=first_fact, original_agent=original.agent if first_fact else None)
+        current, selection = _read(root, first, second, checks, assessment_saved_at, packet_saved_at, True, selected=True,
+                                   first_fact=first_fact, original_agent=original.agent if first_fact else None)
         require(isinstance(original, CapturePacketSnapshot) and current == original, 'capture-record-drift')
         actual_files, identity = verified_exports(root, original)
         if export_identity is not None:
             require(identity == export_identity, 'export-state')
+        require(type(expected_files) is tuple and actual_files == expected_files and
+                all(type(file) is tuple and type(file[1]) is int for file in expected_files), 'export-receipts-changed')
+        if first_fact:
+            return SelectedCaptureWitness(*selection, identity)
+    except (CheckFailure, OSError, sqlite3.Error, ValueError, TypeError, KeyError, IndexError, AttributeError,
+            OverflowError, zipfile.BadZipFile, ET.ParseError):
+        raise VerificationError('capture-or-word-pair-unconfirmed') from None
+
+
+def confirm_after_search(data, first, second, original, expected_files, *, checks=(), assessment_saved_at=None,
+                         packet_saved_at=None, export_identity=None, first_fact=True, before_search=None):
+    """The fourth launch may append its one new search to the exact closed third state."""
+    try:
+        require(first_fact is True and isinstance(before_search, SelectedCaptureWitness)
+                and isinstance(original, CapturePacketSnapshot), 'agent-search-mismatch')
+        root = Path(data)
+        current, selection = _read(root, first, second, checks, assessment_saved_at, packet_saved_at, True,
+                                   selected=True, first_fact=True, original_agent=original.agent, after_search=True)
+        require(current == original, 'capture-record-drift')
+        requests, state, agent_file = selection
+        current_state = decode(state)
+        prior_state = {**current_state, 'revision': 3, 'events': current_state['events'][:3]}
+        require(len(before_search.requests) == 3 and before_search.requests == requests[:3]
+                and before_search.state == encoded(prior_state).decode()
+                and before_search.agent_file[:4] == agent_file[:4], 'agent-search-mismatch')
+        actual_files, identity = verified_exports(root, original)
+        require(identity == before_search.export_identity and (export_identity is None or identity == export_identity),
+                'export-state')
         require(type(expected_files) is tuple and actual_files == expected_files and
                 all(type(file) is tuple and type(file[1]) is int for file in expected_files), 'export-receipts-changed')
     except (CheckFailure, OSError, sqlite3.Error, ValueError, TypeError, KeyError, IndexError, AttributeError,
