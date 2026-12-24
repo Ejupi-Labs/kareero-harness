@@ -359,6 +359,18 @@ fn only_the_current_detail_can_update_the_original_official_page() {
     let Some(fixture) = OriginalSourceFixture::install_page(address, final_address) else {
         return;
     };
+    // The durable projection accepts this attributed legacy page, but the
+    // narrower public-page policy must refuse its unsupported query field.
+    let unsafe_address = "https://other-alder.example/works?token=synthetic";
+    let mut namesake = input(&fixture.initial, fixture.original.goal());
+    namesake.observation.source_proof = PROOF.replace("alder.example", "other-alder.example");
+    namesake.observation.source_url = unsafe_address.into();
+    namesake.observation.final_url = "https://other-alder.example/works".into();
+    namesake.observation.channel = None;
+    let namesake = namesake.freeze().unwrap();
+    let namesake_receipt = submit_follow(&fixture.config, &fixture.location, &namesake).unwrap();
+    assert_eq!(namesake_receipt.outcome, FollowOutcome::Saved);
+    assert_ne!(namesake_receipt.company, fixture.receipt.company);
     let issuer = FirstApplicantAuthority::new(fixture.config.clone());
     let saved = fixture.store();
     crate::saved_goal_entries::Entries::verify_official_page(
@@ -366,6 +378,7 @@ fn only_the_current_detail_can_update_the_original_official_page() {
         &issuer,
         fixture.original.goal(),
         (address, final_address),
+        unsafe_address,
         REASON,
         || assert_eq!(fixture.store(), saved),
     );

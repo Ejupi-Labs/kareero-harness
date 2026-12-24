@@ -245,10 +245,12 @@ impl Entries {
         issuer: &dyn ApplicantAuthority,
         goal: Uuid,
         addresses: (&str, &str),
+        unsafe_address: &str,
         reason: &str,
         assert_saved_unchanged: impl FnOnce(),
     ) {
         let (url, final_url) = addresses;
+        use crate::applicant_enrollment_bootstrap::linux::company_shelf::follow::SourceCheckResponse;
         use provider_connections::company_source::ReadError;
         use std::{cell::Cell, future::ready};
         use tauri::{
@@ -299,8 +301,13 @@ impl Entries {
         .deserialize::<serde_json::Value>()
         .unwrap();
         let rows = response["companies"].as_array().unwrap();
-        assert_eq!(rows.len(), 1);
-        let company = Uuid::parse_str(rows[0]["company"].as_str().unwrap()).unwrap();
+        assert_eq!(rows.len(), 2);
+        let company_at = |domain| {
+            let item = rows.iter().find(|row| row["officialDomain"] == domain).unwrap();
+            Uuid::parse_str(item["company"].as_str().unwrap()).unwrap()
+        };
+        let company = company_at("alder.example");
+        let namesake = company_at("other-alder.example");
         let read = || {
             let key = entries
                 .select_company_detail(&caller, Selected { entry, company })
@@ -341,6 +348,17 @@ impl Entries {
         ] {
             assert_eq!(open(key), WebsiteDecision::STALE);
         }
+        let namesake_key = entries
+            .select_company_detail(&caller, Selected { entry, company: namesake })
+            .unwrap();
+        let namesake_detail = entries.read_current_company(&main, namesake_key).unwrap();
+        assert_eq!(namesake_detail.company.company, namesake);
+        assert_eq!(namesake_detail.current.source_url, unsafe_address);
+        assert_eq!(open(EvidenceKey { evidence: live_open.evidence, ..namesake_key }), WebsiteDecision::STALE);
+        assert_eq!(open(EvidenceKey { company, ..namesake_key }), WebsiteDecision::STALE);
+        assert_eq!(open(namesake_key), WebsiteDecision::STALE);
+        assert!(handed_off.borrow().is_empty());
+        let (live_open, _) = read();
         let pending_open = entries.begin_website_open(&caller, live_open).unwrap();
         assert_eq!(open(live_open), WebsiteDecision::STALE);
         assert!(entries.begin_official_check(&main, live_open).is_err());
@@ -377,7 +395,6 @@ impl Entries {
         assert_eq!(handed_off.borrow().as_slice(), [url]);
         assert_eq!(calls.get(), 0);
         assert_saved_unchanged();
-        println!("\nKAREERO_COMPANY_SHELF_CHECK website exact=1 crossed=0 withdrawn=0");
         let (departing, _) = read();
         assert_eq!(
             entries
@@ -425,6 +442,23 @@ impl Entries {
         assert_eq!(open(last), WebsiteDecision::HANDED_OFF);
         assert_eq!(handed_off.borrow().as_slice(), [url, url, url]);
         assert_eq!(calls.get(), 2);
+        // Inject a publisher mismatch at the connector-response boundary.
+        // The real source Check persists the disposition; Open rereads it.
+        let pending = entries.begin_official_check(&main, last).unwrap();
+        let reply = entries.finish_official_check(&main, pending, SourceCheckResponse::WrongPublisher).unwrap();
+        assert_eq!(serde_json::to_value(reply).unwrap(), json!({"status":"wrong_publisher"}));
+        let (mismatch, status) = read();
+        assert_eq!(status, "wrong_publisher");
+        assert_eq!(open(mismatch), WebsiteDecision::STALE);
+        assert_eq!(handed_off.borrow().as_slice(), [url, url, url]);
+        assert_eq!(calls.get(), 2);
+
+        // A separate deliberate Check still works after a withheld Open.
+        let pending = entries.begin_official_check(&main, mismatch).unwrap();
+        let reply = entries.finish_official_check(&main, pending, SourceCheckResponse::Unavailable).unwrap();
+        assert_eq!(serde_json::to_value(reply).unwrap(), json!({"status":"unavailable"}));
+        let (last, _) = read();
+        println!("\nKAREERO_COMPANY_SHELF_CHECK website exact=1 crossed=0 withdrawn=0");
         entries
             .change_feature(
                 &caller,
