@@ -220,3 +220,30 @@ fn enforce_private_reason_length_in_bytes_and_refuse_missing_identifiers() {
         assert!(invalid.freeze().is_err());
     }
 }
+
+#[test]
+fn the_approved_page_must_belong_to_the_original_publisher_and_fit_the_store() {
+    let changes: &[fn(&mut FollowInput)] = &[
+        |v| v.observation.source_url = "https://other.example/torino".into(),
+        |v| v.observation.final_url = "https://other.example/lavoro".into(),
+        |v| v.observation.final_url = "https://user@arco.example/lavoro".into(),
+        |v| v.observation.publisher = "Another company".into(),
+        |v| v.observation.observed_at = -1,
+        |v| v.observation.publisher_date = Some(" ".into()),
+        |v| v.observation.excerpt = "è".repeat(8193),
+        |v| v.observation.source_proof.push(' '),
+        |v| {
+            v.observation.source_proof =
+                SOURCE.replace("https://arco.example", "https://other.example")
+        },
+        |v| v.observation.channel.as_mut().unwrap().destination.clear(),
+        |v| v.observation.channel.as_mut().unwrap().scope = "a".repeat(1025),
+        |v| v.observation.channel.as_mut().unwrap().instructions.clear(),
+        |v| v.observation.channel.as_mut().unwrap().excerpt.clear(),
+    ];
+    for change in changes {
+        let mut proposal = example();
+        change(&mut proposal);
+        assert!(proposal.freeze().is_err());
+    }
+}
