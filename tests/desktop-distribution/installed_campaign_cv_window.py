@@ -430,6 +430,40 @@ def publication_context(tree, owner, choice, caption, *, shortlist=False):
     return evidence, common
 
 
+def visible_caption_path(tree, index, caption, reason):
+    path = [index[key] for key in ancestors(index, caption)]
+    require(all('EDITABLE' not in row['states'] for row in path), reason)
+    if all(row['role'] in STRUCTURAL or 'VISIBLE' in row['states'] for row in path):
+        require(all('VISIBLE' in row['states'] for row in path
+                    if row['role'] in ('document web', 'document frame')), reason)
+        return
+
+    # Only the two native containers of the already verified WebKitBridge
+    # crossing can be invisible outside a visible page. The full path, also
+    # including the pane's returned native parent, stays in the input binding.
+    require(len(path) >= 6, reason)
+    document, pane, forward, host, frame, application = path[-6:]
+    roles = ('document web', 'scroll pane', 'filler', 'filler', 'frame', 'application')
+    require(all(row['role'] == row['native_role'] == role
+                for row, role in zip(path[-6:], roles)), reason)
+    require(all('VISIBLE' in row['states'] for row in path[:-5])
+            and 'SHOWING' in document['states'] and {'VISIBLE', 'SHOWING'} <= frame['states'], reason)
+    owner, content = application.get('pid'), document.get('pid')
+    require(owner and content and owner != content and frame.get('pid') == host.get('pid') == owner
+            and pane.get('pid') == forward.get('pid') == content, reason)
+    require(tree[:2] == [application, frame] and frame['actual_parent'] == application['id']
+            and document['actual_parent'] == pane['id'] and pane['position'] == 0
+            and pane['actual_parent'] is not None and pane['actual_parent'] not in index, reason)
+    for row in (host, forward, pane):
+        require(not values(row) and not row.get('description') and not row.get('label_ids')
+                and not row.get('description_ids') and 'DEFUNCT' not in row['states'], reason)
+    for container, child in ((host, forward), (forward, pane)):
+        require(container['parent'] == container['actual_parent'] and container.get('child_count') == 1
+                and child['position'] == 0 and not container['states'] & {'FOCUSED', 'FOCUSABLE', 'ACTIVE'}
+                and [row['id'] for row in tree if row['parent'] == container['id']] == [child['id']], reason)
+    require(not forward['states'] & {'SENSITIVE', 'ENABLED'}, reason)
+
+
 def publication_caption(tree, choice, context, *, shortlist=False):
     reason = 'campaign-shortlist-identity' if shortlist else 'campaign-picker-identity'
     owner = nearest_item(tree, choice, reason)
@@ -456,9 +490,9 @@ def publication_caption(tree, choice, context, *, shortlist=False):
     leaf = leaf_projection(tree, context, reason, {'paragraph', 'section-text', 'static', 'text'}, within=rows)
     require(leaf['id'] == caption['id'] or caption['id'] in ancestors(index, leaf), reason)
     require(caption['id'] not in ancestors(index, choice) and tree.index(caption) < tree.index(choice), reason)
-    require('VISIBLE' in caption['states'] and (shortlist or 'SHOWING' in caption['states']) and 'EDITABLE' not in caption['states'] and
-            all('VISIBLE' in index[key]['states'] and 'EDITABLE' not in index[key]['states']
-                for key in ancestors(index, caption) if index[key]['role'] not in STRUCTURAL), reason)
+    require('VISIBLE' in caption['states'] and (shortlist or 'SHOWING' in caption['states'])
+            and 'EDITABLE' not in caption['states'], reason)
+    visible_caption_path(tree, index, caption, reason)
     publication_context(tree, owner, choice, caption, shortlist=shortlist)
     return caption
 
@@ -487,7 +521,7 @@ def activate_publication(journey, action, context, *, shortlist=False):
             evidence.append(leaf_projection(tree, ROLE, identity, {'heading'}, within=children(tree, owner)))
         index = index_nodes(tree)
         return common, tuple(tuple((index[key]['id'], index[key]['parent'], index[key]['actual_parent'],
-                                    index[key]['position'], index[key]['role'])
+                                    index[key]['position'], index[key]['role'], index[key].get('pid'))
                                    for key in [node['id'], *ancestors(index, node)]) for node in evidence)
 
     def observe(tree, view):

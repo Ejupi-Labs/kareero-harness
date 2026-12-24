@@ -63,6 +63,77 @@ class KeyboardEvidence(unittest.TestCase):
                 dict(row('prepare', 'item', 'push button', 'Prepare application', position=2, states=states),
                      description=context, description_ids=('caption',))]
 
+    def embedded_posting(self, shortlist=True):
+        rows = self.shortlist_rows() if shortlist else self.publication_rows()
+        rows[1]['name'] = 'Kareero'
+        rows[2].update(parent='pane', actual_parent='pane')
+        rows[2:2] = [
+            dict(row('host', 'frame', 'filler'), states=set(), child_count=1),
+            dict(row('forward', 'host', 'filler'), states=set(), child_count=1),
+            dict(row('pane', 'forward', 'scroll pane'), states={'FOCUSABLE'}, actual_parent='returned', child_count=2),
+            row('bar', 'pane', 'scroll bar', position=1),
+        ]
+        for item in rows:
+            item['pid'] = 42 if item['id'] in ('application', 'frame', 'host') else 84
+        return workspace.campaign_window_rows(rows, 42)
+
+    def test_exact_posting_inside_the_verified_native_document(self):
+        for shortlist in (True, False):
+            with self.subTest(shortlist=shortlist):
+                rows = self.embedded_posting(shortlist)
+                control = rows[-1]
+                self.assertEqual(cv.publication_control(rows, control['name'], control['description'],
+                                                        shortlist=shortlist), [control])
+
+    def test_a_real_document_cannot_lend_its_identity_across_a_broken_path(self):
+        for key, changed in (
+                ('document', {'states': {'SHOWING'}}), ('section', {'states': set()}),
+                ('document', {'states': {'VISIBLE'}}), ('document', {'pid': 85}),
+                ('host', {'name': 'Another view'}), ('host', {'description': 'Edit'}),
+                ('host', {'pid': 84}), ('host', {'states': {'FOCUSABLE'}}),
+                ('forward', {'label_ids': ('heading',)}), ('forward', {'states': {'EDITABLE'}}),
+                ('forward', {'states': {'SENSITIVE'}}), ('forward', {'position': 1}),
+                ('forward', {'actual_parent': 'frame'}), ('forward', {'child_count': 2}),
+                ('forward', {'pid': 85}), ('forward', {'native_role': 'panel'}),
+                ('pane', {'actual_parent': 'forward'}), ('pane', {'actual_parent': 'heading'}),
+                ('pane', {'actual_parent': None}), ('pane', {'pid': 42}),
+                ('pane', {'name': 'Editor'}), ('caption', {'states': {'SHOWING'}})):
+            for shortlist, reason in ((True, 'campaign-shortlist-identity'), (False, 'campaign-picker-identity')):
+                with self.subTest(key=key, changed=changed, shortlist=shortlist):
+                    rows = self.embedded_posting(shortlist)
+                    cv.index_nodes(rows)[key].update(changed)
+                    with self.assertRaisesRegex(cv.WindowFailure, '^' + reason + '$'):
+                        cv.publication_control(rows, rows[-1]['name'], rows[-1]['description'], shortlist=shortlist)
+
+    def test_an_extra_filler_inside_or_beside_the_posting_document_is_not_a_bridge(self):
+        for parent in ('document', 'host'):
+            with self.subTest(parent=parent):
+                rows = self.embedded_posting()
+                extra = dict(row('extra', parent, 'filler', position=1), pid=84, states=set())
+                rows.insert(-1, extra)
+                if parent == 'document':
+                    cv.index_nodes(rows)['section'].update(parent='extra', actual_parent='extra')
+                with self.assertRaisesRegex(cv.WindowFailure, '^campaign-shortlist-identity$'):
+                    cv.publication_control(rows, rows[-1]['name'], rows[-1]['description'], shortlist=True)
+
+    def test_shortlist_rechecks_the_document_process_and_embedded_return_before_keyboard_input(self):
+        for change in ('pid', 'returned'):
+            with self.subTest(change=change):
+                rows, later = self.embedded_posting(), self.embedded_posting()
+                if change == 'pid':
+                    for item in later:
+                        if item['pid'] == 84:
+                            item['pid'] = 85
+                else:
+                    cv.index_nodes(later)['pane']['actual_parent'] = 'replacement'
+                view = (0, 0, 100, 100)
+                journey = cv.Journey(Mock(), Mock())
+                journey.snapshot = Mock(side_effect=[(rows, view), (later, view)])
+                journey.key = Mock()
+                with self.assertRaisesRegex(cv.WindowFailure, '^campaign-shortlist-activation$'):
+                    cv.activate_publication(journey, rows[-1]['name'], rows[-1]['description'], shortlist=True)
+                journey.key.assert_not_called()
+
     def test_shortlist_identifies_exact_related_row_even_when_another_action_exists(self):
         rows = self.shortlist_rows()
         rows += [row('other', 'list', 'list item', position=1),
