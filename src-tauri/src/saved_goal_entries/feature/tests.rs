@@ -144,6 +144,7 @@ fn protected_assessment_purposes_separate_the_passive_read_and_publication() {
         applicant_enrollment_bootstrap::linux::anchor::FirstApplicantAuthority,
         applicant_enrollment_review::local_letter_test_owner,
     };
+    use std::{io::Error, os::fd::AsRawFd};
     let Some(fixture) = local_letter_test_owner::initialized() else {
         return;
     };
@@ -185,9 +186,9 @@ fn protected_assessment_purposes_separate_the_passive_read_and_publication() {
                     reads_decisions
                 );
                 assert!(
-                    held.with_assessment_publication(|_| panic!(
-                        "a passive purpose entered publication"
-                    ))
+                    held.with_assessment_publication(|_| -> Result<(), Unavailable> {
+                        panic!("a passive purpose entered publication")
+                    })
                     .is_err()
                 );
                 Ok(())
@@ -212,13 +213,28 @@ fn protected_assessment_purposes_separate_the_passive_read_and_publication() {
                 |held| {
                     assert!(held.assessment_root().is_ok());
                     assert!(
-                        held.with_employer_decisions(|_| panic!(
-                            "commit entered the shared lender"
-                        ))
+                        held.with_employer_decisions(|_| -> Result<(), Unavailable> {
+                            panic!("commit entered the shared lender")
+                        })
                         .is_err()
                     );
                     held.with_assessment_publication(|publication| {
                         assert!(publication.current());
+                        let competing = File::open(format!(
+                            "/proc/self/fd/{}",
+                            publication.directory().as_raw_fd()
+                        ))
+                        .unwrap();
+                        assert_ne!(
+                            unsafe {
+                                libc::flock(competing.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB)
+                            },
+                            0
+                        );
+                        assert_eq!(
+                            Error::last_os_error().raw_os_error(),
+                            Some(libc::EWOULDBLOCK)
+                        );
                         assert!(publication.matches(
                             held.applicant.applicant_id,
                             held.applicant.enrollment_generation,
