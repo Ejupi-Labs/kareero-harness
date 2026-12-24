@@ -154,8 +154,8 @@ fn leaving_or_replacing_either_namesake_revokes_only_the_current_page_check() {
     let earlier = selected.begin(entry, company);
     assert!(selected.claim(earlier).is_err());
     let current = selected.begin(entry, other);
-    assert!(selected.finish(earlier, 10).is_err());
-    selected.finish(current, 20).unwrap();
+    assert!(selected.finish(earlier, 10, || ()).is_err());
+    selected.finish(current, 20, || ()).unwrap();
     for displaced in [
         earlier,
         EvidenceKey {
@@ -179,14 +179,14 @@ fn leaving_or_replacing_either_namesake_revokes_only_the_current_page_check() {
     let successor = selected.begin(entry, other);
     assert!(!selected.checking(current));
     assert_ne!(successor.evidence, current.evidence);
-    selected.finish(successor, 30).unwrap();
+    selected.finish(successor, 30, || ()).unwrap();
     selected.retire(current);
     assert_eq!(selected.claim(successor).unwrap(), 30);
     selected.retire(successor);
     selected.retire(successor);
     assert!(!selected.checking(successor));
     assert!(selected.claim(successor).is_err());
-    assert!(selected.finish(successor, 40).is_err());
+    assert!(selected.finish(successor, 40, || ()).is_err());
 }
 
 impl Entries {
@@ -310,4 +310,27 @@ impl Entries {
             .unwrap();
         assert!(entries.begin_official_check(&main, last).is_err());
     }
+}
+
+#[test]
+fn an_overtaken_read_cannot_replace_the_newer_history_cursor_on_the_same_company() {
+    use super::official_page::SourceSelection;
+    let entry = Uuid::new_v4();
+    let company = Uuid::new_v4();
+    let mut selected = SourceSelection::default();
+    let early = selected.begin(entry, company);
+    let late = selected.begin(entry, company);
+    let earlier_page = [Uuid::new_v4(); 20];
+    let actual_page = [Uuid::new_v4(); 20];
+    let mut cursor = None;
+    selected
+        .finish(late, 2, || cursor = actual_page.last().copied())
+        .unwrap();
+    assert!(
+        selected
+            .finish(early, 1, || cursor = earlier_page.last().copied())
+            .is_err()
+    );
+    assert_eq!(cursor, actual_page.last().copied());
+    assert_eq!(selected.claim(late).unwrap(), 2);
 }
