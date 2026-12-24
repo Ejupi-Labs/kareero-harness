@@ -140,8 +140,8 @@ class AssessmentChecks(unittest.TestCase):
         self.assertEqual(len(COMMANDS), 13)
         self.assertEqual(len(SETUP), 4)
         self.assertEqual(len(COEXISTENCE), 2)
-        self.assertEqual(len(CASES), 59)
-        self.assertEqual(len(set(CASES.values())), 59)
+        self.assertEqual(len(CASES), 62)
+        self.assertEqual(len(set(CASES.values())), 62)
         self.assertEqual(set(CHECKS), set(CASES))
         for case in (*SETUP, *COEXISTENCE, *COMMANDS, "writing-return"):
             lines = [] if case == "writing-return" else ["WRITING_CURRENT_PERSON_FIXTURE_ENTERED"]
@@ -459,9 +459,17 @@ class AssessmentChecks(unittest.TestCase):
             "the_employer_store_is_separate_and_rejects_replaced_request_history_or_journal",
             "the_exclusion_owner_requires_its_own_selection_and_only_a_review_reads_the_company",
         )
-        self.assertEqual(driver.EMPLOYER_STORAGE, names)
-        for case in names:
-            self.assertEqual(CASES[case], driver.PARENT + "protected_exclusions::" + case)
+        transactions = {
+            "original_account_reopens_the_pending_request_and_anchors_its_exact_successor": "tests",
+            "an_unsettled_original_stays_checkable_across_a_read_and_blocks_a_second_stage": "tests",
+            "deliberate_employer_transaction_reopens_the_original_and_closes_only_its_decision": "transaction_tests",
+        }
+        owner = "applicant_enrollment_bootstrap::linux::anchor::report_store::exclusion_store::"
+        self.assertEqual(driver.EMPLOYER_STORAGE, (*names, *transactions))
+        for case in (*names, *transactions):
+            parent = (owner + transactions[case] + "::" if case in transactions
+                      else driver.PARENT + "protected_exclusions::")
+            self.assertEqual(CASES[case], parent + case)
             marker = "KAREERO_EMPLOYER_STORE_CHECK " + case
             self.assertEqual(CHECKS[case], marker)
             observed = self.result(case)

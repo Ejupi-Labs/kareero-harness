@@ -126,12 +126,21 @@ CASES.update({name: SOURCE_OWNER + ("processes::" if name in SOURCE_PROCESS_CASE
               for name in SOURCE_CHECKS})
 CHECKS.update(SOURCE_CHECKS)
 COMPANY_CASES = (*COMPANY_SHELF, *COMPANY_WRITES, *SOURCE_CHECKS)
-EMPLOYER_STORAGE = (
+ENROLLED_EMPLOYER_CASES = (
     "the_unused_employer_owner_survives_review_without_creating_a_policy",
     "the_employer_store_is_separate_and_rejects_replaced_request_history_or_journal",
     "the_exclusion_owner_requires_its_own_selection_and_only_a_review_reads_the_company",
 )
-CASES.update({name: PARENT + "protected_exclusions::" + name for name in EMPLOYER_STORAGE})
+EMPLOYER_STORE_OWNER = "applicant_enrollment_bootstrap::linux::anchor::report_store::exclusion_store::"
+EMPLOYER_TRANSACTION_CASES = {
+    "original_account_reopens_the_pending_request_and_anchors_its_exact_successor": "tests",
+    "an_unsettled_original_stays_checkable_across_a_read_and_blocks_a_second_stage": "tests",
+    "deliberate_employer_transaction_reopens_the_original_and_closes_only_its_decision": "transaction_tests",
+}
+EMPLOYER_STORAGE = (*ENROLLED_EMPLOYER_CASES, *EMPLOYER_TRANSACTION_CASES)
+CASES.update({name: PARENT + "protected_exclusions::" + name for name in ENROLLED_EMPLOYER_CASES})
+CASES.update({name: EMPLOYER_STORE_OWNER + module + "::" + name
+              for name, module in EMPLOYER_TRANSACTION_CASES.items()})
 CHECKS.update({name: "KAREERO_EMPLOYER_STORE_CHECK " + name for name in EMPLOYER_STORAGE})
 REPORT_OWNER = PARENT + "personal_reports::"
 REPORT_STORAGE = (
