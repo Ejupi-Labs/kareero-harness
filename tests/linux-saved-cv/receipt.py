@@ -145,7 +145,7 @@ def fallback(phase, executable):
     return {
         "schema": SCHEMA, "outcome": "INCOMPLETE", "case": "SETUP",
         "refusal": phase if phase in REFUSALS - {"NONE"} else "REPORT",
-        "executableSha256": executable, **dict.fromkeys(WRITER_FIELDS), **dict.fromkeys(CURRENT_COUNTS, 0),
+        "executableSha256": executable, **dict.fromkeys(WRITER_FIELDS, ""), **dict.fromkeys(CURRENT_COUNTS, 0),
     }
 
 
