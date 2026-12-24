@@ -88,6 +88,9 @@ impl ReportWritingNamespace for FixtureNamespace {
     fn selection(&self) -> ApplicantSelection {
         self.selected
     }
+    fn original_profile(&self) -> &File {
+        &self.workspace
+    }
     fn original_workspace(&self) -> &File {
         &self.workspace
     }
@@ -435,6 +438,12 @@ fn deliberate_reports_preserve_original_requests_dates_and_each_namesake_after_c
                 }
                 let read = namespace.files(false);
                 let write = namespace.files(true);
+                if row == 0 {
+                    assert_eq!(
+                        initialize_original(namespace.pair(&write), &namespace, held, posting),
+                        PreparedPairResult::CommittedCandidate(()),
+                    );
+                }
                 if row == 1 {
                     let unrelated =
                         read_existing(Some(namespace.pair(&read)), &namespace, held, posting, None)
@@ -911,6 +920,10 @@ fn only_the_writer_fences_an_unconfirmed_original_for_one_exact_retry() {
             namespace.create_pair();
             let read = namespace.files(false);
             let write = namespace.files(true);
+            assert_eq!(
+                initialize_original(namespace.pair(&write), &namespace, held, posting),
+                PreparedPairResult::CommittedCandidate(()),
+            );
             let form = &original.form;
             let request = ReportRequest {
                 request_id: form.offer(held, posting).unwrap(),
@@ -1130,8 +1143,11 @@ fn report_retention_refuses_replacement_and_the_twenty_first_original() {
     fs::create_dir(profile.join(directory)).unwrap();
     fs::set_permissions(profile.join(directory), fs::Permissions::from_mode(0o700)).unwrap();
 
-    let requests = with_fixture_report_form(profile, &saved["first"], 0, |held, posting, _, _| {
+    let requests = with_fixture_report_form(profile, &saved["first"], 0, |held, posting, form, _| {
         let namespace = FixtureNamespace::new(profile, directory, held.applicant);
+        let unused = read_personal_reports(None, &namespace, held, posting).unwrap();
+        assert_eq!(json!(unused)["newReport"], "offered");
+        assert!(file_bytes(&profile.join(directory)).is_empty());
         namespace.create_pair();
         let read = namespace.files(false);
         let write = namespace.files(true);
@@ -1140,7 +1156,12 @@ fn report_retention_refuses_replacement_and_the_twenty_first_original() {
             PreparedPairResult::CommittedCandidate(()),
         );
         let lease = ReportSettlementLease::hold(held, posting, &|_| true).unwrap();
-        let claim = || {
+        let read_personal = || {
+            let mut projection = read_personal_reports(Some(namespace.pair(&read)), &namespace, held, posting).unwrap();
+            form.limit_offer_to_current(held, posting, &mut projection).unwrap();
+            projection
+        };
+        let claim_bypassing_offer = || {
             let form = OriginalReportForm::default();
             let request = ReportRequest {
                 request_id: form.offer(held, posting).unwrap(),
@@ -1157,14 +1178,36 @@ fn report_retention_refuses_replacement_and_the_twenty_first_original() {
         };
         let mut requests = Vec::new();
         for number in 1..=20 {
-            let (request, admission) = claim();
+            let projection = read_personal();
+            let request = ReportRequest {
+                request_id: form.offer_fresh(held, posting, &projection).unwrap(),
+                reported_channel: ReportedChannel::Unknown,
+                application_date: None,
+            };
+            assert_eq!(form.offer_fresh(held, posting, &projection).unwrap(), request.request_id);
+            let invalid = ReportRequest { application_date: Some("2029-02-29".into()), ..request.clone() };
+            assert!(form.validate_save(held, posting, &invalid).is_err());
+            assert!(form.validate_save(held, posting, &request).unwrap());
+            assert!(!form.validate_save(held, posting, &request).unwrap());
+            assert!(form.validate_save(held, posting, &ReportRequest { reported_channel: ReportedChannel::Email, ..request.clone() }).is_err());
+            assert!(!read_personal().new_report_offered());
+            let ReportAdmission::First(admission) = form
+                .claim(held, posting, &namespace, &namespace.pair(&read), &request)
+                .unwrap()
+            else {
+                panic!("expected a new native claim")
+            };
             let retained = admission
                 .retain(&namespace, &lease, namespace.pair(&write))
                 .ok()
                 .expect("an admission at or below the bound should be durable");
             if number == 1 {
                 let before_replacement = file_bytes(&profile.join(directory));
-                let (_, replacement) = claim();
+                let pending = read_personal();
+                assert!(!pending.new_report_offered());
+                assert_eq!(json!(pending)["originals"][0]["state"], "unconfirmed");
+                assert!(form.offer_fresh(held, posting, &read_personal()).is_err());
+                let (_, replacement) = claim_bypassing_offer();
                 assert!(matches!(
                     replacement.retain(&namespace, &lease, namespace.pair(&write)),
                     Err(AdmissionFailure::Unavailable)
@@ -1178,7 +1221,9 @@ fn report_retention_refuses_replacement_and_the_twenty_first_original() {
             requests.push(request);
         }
         let before_extra = file_bytes(&profile.join(directory));
-        let (_, extra) = claim();
+        assert!(!read_personal().new_report_offered());
+        assert!(form.offer_fresh(held, posting, &read_personal()).is_err());
+        let (_, extra) = claim_bypassing_offer();
         assert!(matches!(
             extra.retain(&namespace, &lease, namespace.pair(&write)),
             Err(AdmissionFailure::Unavailable)
@@ -1193,6 +1238,13 @@ fn report_retention_refuses_replacement_and_the_twenty_first_original() {
         let previous = read_previous_report_saves(namespace.pair(&read), &namespace, held, posting)
             .expect("all original operations remain reachable at the admission bound");
         let previous = json!(previous);
+        let personal = json!(read_personal_reports(Some(namespace.pair(&read)), &namespace, held, posting).unwrap());
+        assert_eq!(personal["kind"], "available");
+        assert!(personal.get("newReport").is_none());
+        assert_eq!(personal["originals"], previous);
+        let reports = personal["reports"].as_array().unwrap();
+        assert_eq!(reports.len(), 20);
+        assert!(reports.windows(2).all(|pair| pair[0]["reportId"].as_str() < pair[1]["reportId"].as_str()));
         for (index, request) in requests.iter().enumerate() {
             assert_eq!(previous[index]["saveNumber"], index + 1);
             assert_eq!(previous[index]["requestId"], json!(request.request_id));

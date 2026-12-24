@@ -7,7 +7,7 @@ pub(crate) use page::*;
 mod previous_saves;
 mod schema;
 pub(crate) use admission::*;
-pub(crate) use previous_saves::publish_previous_report_saves;
+pub(crate) use previous_saves::{PersonalReportProjection, publish_previous_report_saves, read_personal_reports};
 #[cfg(test)]
 use previous_saves::read_previous_report_saves;
 
@@ -16,11 +16,9 @@ use crate::{
     saved_goal_entries::{ApplicantSelection, HeldSavedGoal},
 };
 use private_sqlite::{
-    PreparedPair, PreparedPairCustody, PreparedPairUse, PreparedRows, PrivateStoreUnavailable,
-    read_prepared_pair,
+    PreparedPair, PreparedPairCustody, PreparedPairResult, PreparedPairUse, PreparedRows,
+    PrivateStoreUnavailable, read_prepared_pair, write_prepared_pair,
 };
-#[cfg(test)]
-use private_sqlite::{PreparedPairResult, write_prepared_pair};
 use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize, Serializer};
 use sha2::{Digest, Sha256};
@@ -112,6 +110,7 @@ impl HistoryEntryScope {
 /// Reading the already-held selection at a pager cut must not reacquire its registry or call SQLite.
 pub(crate) trait ReportWritingNamespace: PreparedPairCustody {
     fn selection(&self) -> ApplicantSelection;
+    fn original_profile(&self) -> &File;
     fn original_workspace(&self) -> &File;
     fn committed_writing_directory(&self) -> &File;
 }
@@ -137,7 +136,7 @@ fn check_owner(
         || held.applicant != namespace.selection()
         || !same_directory(
             held.original_profile.as_fd(),
-            namespace.original_workspace(),
+            namespace.original_profile(),
         )?
     {
         return Err(PrivateStoreUnavailable);
@@ -202,7 +201,6 @@ fn physical_scope(
     Ok(hash.finalize().into())
 }
 
-#[cfg(test)]
 fn empty_original_files(pair: &PreparedPair<'_>) -> Result<bool, PrivateStoreUnavailable> {
     for fd in [pair.main.leaf, pair.journal] {
         let file = File::from(
@@ -218,7 +216,6 @@ fn empty_original_files(pair: &PreparedPair<'_>) -> Result<bool, PrivateStoreUna
 }
 
 /// Format only an independently admitted new, pristine report pair during a deliberate local operation.
-#[cfg(test)]
 pub(crate) fn initialize_original(
     pair: PreparedPair<'_>,
     custody: &impl ReportWritingNamespace,
@@ -259,7 +256,6 @@ pub(crate) enum ReportedChannel {
     Unknown,
 }
 impl ReportedChannel {
-    #[cfg(test)]
     fn stored(self) -> &'static str {
         match self {
             Self::EmployerWebsite => "employer_website",

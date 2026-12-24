@@ -41,7 +41,6 @@ struct StoredAdmission {
 
 enum AdmissionLookup<'a> {
     After(&'a [u8]),
-    #[cfg(test)]
     Exact(&'a Uuid),
 }
 
@@ -52,7 +51,6 @@ pub(super) struct OwnedOriginalReport {
     pub(super) outcome: String,
 }
 
-#[cfg(test)]
 pub(super) fn find_owned_original(
     rows: &PreparedRows<'_>,
     selection: &ReportSelection,
@@ -76,7 +74,6 @@ impl StoredAdmission {
         // The range and exact lookup use the same validated scope and row shape.
         let (comparison, request) = match lookup {
             AdmissionLookup::After(after) => (">", after),
-            #[cfg(test)]
             AdmissionLookup::Exact(id) => ("=", id.as_bytes().as_slice()),
         };
         let sql = format!(
@@ -221,37 +218,142 @@ pub(crate) fn read_previous_report_saves(
     check_owner(held, custody)?;
     let originals = read_prepared_pair(pair, &PassiveCustody(custody), |rows| {
         schema::validate_layout(rows, selection.applicant, &physical)?;
-        if !schema::has_admissions(rows)? {
-            return Err(PrivateStoreUnavailable);
-        }
-        let operations = schema::bounded_recorded_population(
-            rows,
-            selection.goal,
-            &selection.occurrence,
-            MAX_PREVIOUS_SAVES,
-        )?;
-        let mut previous = Vec::new();
-        let mut after = Vec::new();
-        while let Some(admission) =
-            StoredAdmission::read(rows, &selection, AdmissionLookup::After(&after))?
-        {
-            if previous.len() == MAX_PREVIOUS_SAVES {
-                return Err(PrivateStoreUnavailable);
-            }
-            let original = admission.recover(rows, &selection, held, posting)?;
-            after.clear();
-            after.extend_from_slice(original.request_id.as_bytes());
-            previous.push(original);
-        }
-        // Every returned admission joined its own unique, same-scope recorded
-        // operation. Equal counts in this snapshot also prove the reverse.
-        if previous.is_empty() || previous.len() != operations {
+        let previous = previous_for(rows, &selection, held, posting)?;
+        if previous.is_empty() {
             return Err(PrivateStoreUnavailable);
         }
         Ok(previous)
     })?;
     check_owner(held, custody)?;
     Ok(originals)
+}
+
+/// Recover every original for the exact posting in one settled read snapshot.
+fn previous_for(
+    rows: &PreparedRows<'_>,
+    selection: &ReportSelection,
+    held: &HeldSavedGoal<'_>,
+    posting: &OwnedPosting,
+) -> Result<Vec<PreviousReportSave>, PrivateStoreUnavailable> {
+    let operations = schema::bounded_recorded_population(
+        rows, selection.goal, &selection.occurrence, MAX_PREVIOUS_SAVES,
+    )?;
+    if !schema::has_admissions(rows)? {
+        return if operations == 0 { Ok(Vec::new()) } else { Err(PrivateStoreUnavailable) };
+    }
+    let mut previous = Vec::new();
+    let mut after = Vec::new();
+    while let Some(admission) = StoredAdmission::read(rows, selection, AdmissionLookup::After(&after))? {
+        if previous.len() == MAX_PREVIOUS_SAVES {
+            return Err(PrivateStoreUnavailable);
+        }
+        let original = admission.recover(rows, selection, held, posting)?;
+        after.clear();
+        after.extend_from_slice(original.request_id.as_bytes());
+        previous.push(original);
+    }
+    // Every returned admission joined its own unique, same-scope recorded
+    // operation. Equal counts in this snapshot also prove the reverse.
+    if previous.len() != operations {
+        return Err(PrivateStoreUnavailable);
+    }
+    previous.sort_by_key(|original| original.save_number);
+    Ok(previous)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum PersonalHistoryKind {
+    Available,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum NewReport {
+    Offered,
+}
+
+/// The ordinary personal section is independent of the attempt sources. Its
+/// report rows and original receipts came from the same authorized snapshot.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PersonalReportProjection {
+    #[serde(skip)]
+    pub(super) scope: HistoryEntryScope,
+    kind: PersonalHistoryKind,
+    posting: PostingReference,
+    reports: Vec<ReportSummary>,
+    originals: Vec<PreviousReportSave>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    new_report: Option<NewReport>,
+}
+
+impl PersonalReportProjection {
+    pub(crate) fn new_report_offered(&self) -> bool {
+        self.new_report.is_some()
+    }
+
+    pub(super) fn withhold_new_report(&mut self) {
+        self.new_report = None;
+    }
+
+    pub(super) fn committed_request(&self, request: &ReportRequest) -> bool {
+        self.originals.iter().any(|original| {
+            original.request_id == request.request_id
+                && original.reported_channel == request.reported_channel
+                && original.application_date == request.application_date
+                && matches!(original.state, PreviousSaveState::CommittedOriginal)
+        })
+    }
+}
+
+pub(crate) fn read_personal_reports(
+    pair: Option<PreparedPair<'_>>,
+    custody: &dyn ReportWritingNamespace,
+    held: &HeldSavedGoal<'_>,
+    posting: &OwnedPosting,
+) -> Result<PersonalReportProjection, PrivateStoreUnavailable> {
+    let scope = HistoryEntryScope::current(held, posting)?;
+    let selection = &scope.selection;
+    check_owner(held, custody)?;
+    let (reports, originals, offered) = if let Some(pair) = pair {
+        let physical = physical_scope(&pair, custody)?;
+        read_prepared_pair(pair, &PassiveCustody(custody), |rows| {
+            schema::validate(rows, selection.applicant, &physical)?;
+            let originals = previous_for(rows, selection, held, posting)?;
+            let (reports, continuation) = page_for(rows, selection, None)?;
+            // Every personal report must join one original retained receipt, and
+            // every committed original must have its current report in this page.
+            let committed: Vec<_> = originals.iter().filter_map(|original| match &original.receipt {
+                Some(ReportResult::CommittedOriginal { report, .. }) => Some(report.report_id),
+                _ => None,
+            }).collect();
+            if continuation.is_some() || reports.len() != committed.len()
+                || reports.iter().any(|report| !committed.contains(&report.report_id))
+            {
+                return Err(PrivateStoreUnavailable);
+            }
+            let offered = originals.len() < MAX_PREVIOUS_SAVES
+                && originals.iter().all(|original| matches!(original.state, PreviousSaveState::CommittedOriginal));
+            Ok((reports, originals, offered))
+        })?
+    } else {
+        // A provider may supply None only under its independent unused witness.
+        // File-name absence is an additional check, never original proof.
+        confirm_absent(custody)?;
+        check_owner(held, custody)?;
+        confirm_absent(custody)?;
+        (Vec::new(), Vec::new(), true)
+    };
+    check_owner(held, custody)?;
+    Ok(PersonalReportProjection {
+        scope,
+        kind: PersonalHistoryKind::Available,
+        posting: posting.reference(held.goal),
+        reports,
+        originals,
+        new_report: offered.then_some(NewReport::Offered),
+    })
 }
 
 /// Keep the provider's original pair and the current child joined until the
