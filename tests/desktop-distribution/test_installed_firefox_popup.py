@@ -50,6 +50,8 @@ PICKER = "0x01000002"
 PID = 900
 MAIN_ROW = [MAIN, "0", str(PID), "local", "Debugging — Mozilla Firefox"]
 PICKER_ROW = [PICKER, "0", str(PID), "local", ""]
+COMPANION_ROW = ["0x01000010", "0", "901", "local", "Kareero"]
+FOREIGN_PICKER_ROW = ["0x01000011", "0", "902", "local", "Open File"]
 PICKER_PROPERTIES = ("_NET_WM_PID(CARDINAL) = 900\n"
                      "_NET_WM_WINDOW_TYPE(ATOM) = _NET_WM_WINDOW_TYPE_DIALOG\n"
                      "WM_TRANSIENT_FOR(WINDOW): window id # 0x1000001\n"
@@ -283,15 +285,17 @@ class FirefoxPopupControls(unittest.TestCase):
     def failure(self, reason):
         return self.assertRaisesRegex(CheckFailure, "^" + reason + "$")
 
-    def bound_session(self, registration):
+    def bound_session(self, registration, background=()):
         session = firefox.FirefoxSession(Path("/verified/firefox"), Path("/verified/listing.xpi"))
         session.process, session.window, session.generation = Mock(pid=PID), MAIN, "generation"
         session.debugger_snapshot = Mock(return_value=(debugging_rows(registration), VIEW, MAIN_ROW[4]))
-        session.click = Mock()
-        session.activate_load()
+        session.owned_generation = Mock()
+        session.x_focus = Mock(return_value=(int(MAIN, 16), int(MAIN, 16)))
+        session.click = Mock(side_effect=lambda *args, before_input: before_input())
+        with patch.object(firefox, "window_rows", return_value=[MAIN_ROW, *background]):
+            session.activate_load()
         session.click.assert_called_once()
         session.window_viewport = Mock(return_value=VIEW)
-        session.owned_generation = Mock()
         session.wait_for_dismissal = Mock()
         session.picker_owner = Mock(return_value=(PICKER, (OTHER_TITLE,) * 4, MAIN_ROW[4]))
         return session
@@ -320,6 +324,25 @@ class FirefoxPopupControls(unittest.TestCase):
                 with self.failure("firefox-addon-load"):
                     session.activate_load()
                 session.click.assert_not_called()
+
+    def test_temporary_load_requires_a_complete_owned_background_inventory_before_input(self):
+        for background in ([COMPANION_ROW, [*COMPANION_ROW[:2], "902", *COMPANION_ROW[3:]]],
+                           [[*COMPANION_ROW[:2], "0", *COMPANION_ROW[3:]]], [PICKER_ROW]):
+            session = firefox.FirefoxSession(Path("/verified/firefox"), Path("/verified/listing.xpi"))
+            session.process, session.window, session.generation = Mock(pid=PID), MAIN, "generation"
+            session.debugger_snapshot = Mock(return_value=(debugging_rows(object()), VIEW, MAIN_ROW[4]))
+            session.owned_generation = Mock()
+            physical_input = Mock()
+
+            def click(*args, before_input):
+                before_input()
+                physical_input()
+
+            session.click = click
+            with self.subTest(background=background), patch.object(firefox, "window_rows", return_value=[MAIN_ROW, *background]), \
+                    self.failure("firefox-addon-load"):
+                session.activate_load()
+            physical_input.assert_not_called()
 
     def test_bound_native_nested_unrecognized_title_uses_real_focus_transition_and_exact_path(self):
         registration = object()
@@ -464,9 +487,9 @@ class FirefoxPopupControls(unittest.TestCase):
             self.assertEqual(inventory.call_count, 1)
             self.assertEqual(session.dismissal_command.call_count, 3)
 
-    def dismissal_session(self):
+    def dismissal_session(self, background=()):
         registration = object()
-        session = self.bound_session(registration)
+        session = self.bound_session(registration, background)
         session.wait_for_dismissal = types.MethodType(firefox.FirefoxSession.wait_for_dismissal, session)
         session.dismissal_command = Mock()
         rows = bound_picker(registration, location=True)
@@ -504,6 +527,32 @@ class FirefoxPopupControls(unittest.TestCase):
                 session.wait_for_dismissal(PICKER, pinned)
             self.assertEqual(session.dismissal_command.call_count, commands)
             self.assertIsNone(session.dismissed_picker)
+
+    def test_new_and_replaced_background_clients_cannot_be_learned_during_dismissal(self):
+        known = [MAIN_ROW, COMPANION_ROW]
+        main = str(int(MAIN, 16))
+        for client in (FOREIGN_PICKER_ROW, [*COMPANION_ROW[:2], "902", *COMPANION_ROW[3:]]):
+            session, pinned, _ = self.dismissal_session([COMPANION_ROW])
+            foreign = [MAIN_ROW, client] if client[0] == COMPANION_ROW[0] else [*known, client]
+            session.dismissal_command.side_effect = [main] * 4
+            with self.subTest(client=client), patch.object(firefox, "window_rows", side_effect=[known, foreign, known]) as inventory, \
+                    self.failure("firefox-file-picker-dismissal"):
+                session.wait_for_dismissal(PICKER, pinned)
+            self.assertEqual(inventory.call_count, 2)
+            self.assertIsNone(session.dismissed_picker)
+
+    def test_dismissal_and_loaded_check_keep_only_the_preexisting_companion(self):
+        session, pinned, _ = self.dismissal_session([COMPANION_ROW])
+        main = str(int(MAIN, 16))
+        known = [MAIN_ROW, COMPANION_ROW]
+        session.dismissal_command.side_effect = [main] * 4
+        with patch.object(firefox, "window_rows", return_value=known):
+            session.wait_for_dismissal(PICKER, pinned)
+            session.require_dismissed_picker()
+        self.assertEqual(session.dismissed_picker, (PICKER, pinned))
+        with patch.object(firefox, "window_rows", return_value=[*known, FOREIGN_PICKER_ROW]), \
+                self.failure("firefox-file-picker-dismissal"):
+            session.require_dismissed_picker()
 
     def test_return_does_not_repeat_an_unknown_healthy_window_failure_or_exceed_the_deadline(self):
         present = [MAIN_ROW, [*PICKER_ROW[:4], OTHER_TITLE]]
@@ -1100,7 +1149,7 @@ class FirefoxPopupControls(unittest.TestCase):
              self.failure('firefox-file-picker-caption-changed'):
             session.observe_picker(PICKER)
         pinned = firefox.picker_identity(firefox.accessible_picker(picker_rows(FILE_TITLE), (FILE_TITLE,), VIEW))
-        session.owned_generation = Mock()
+        session, _, _ = self.dismissal_session()
         with patch.object(firefox, "window_rows", return_value=[MAIN_ROW, [*PICKER_ROW[:4], 'Open File']]), \
                 self.failure('firefox-file-picker-caption-changed'):
             session.wait_for_dismissal(PICKER, pinned)

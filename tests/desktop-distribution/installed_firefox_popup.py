@@ -176,6 +176,14 @@ def window_rows(reason="firefox-window-identity", *, read=None):
     return rows
 
 
+def window_inventory(reason, *, read=None):
+    rows = window_rows(reason, read=read)
+    by_window = {int(row[0], 16): row for row in rows}
+    require(len(by_window) == len(rows)
+            and all(xid > 0 and int(row[2]) > 0 for xid, row in by_window.items()), reason)
+    return by_window
+
+
 def picker_window_row(rows, main):
     mains = [row for row in rows if row[0] == main and row[4].endswith("Mozilla Firefox")]
     require(len(mains) == 1 and len(rows) <= 2, PICKER_OWNER)
@@ -3150,6 +3158,7 @@ class FirefoxSession:
         self.observations = []
         self.presentation_title = None
         self.load_binding = None
+        self.load_background = None
         self.dismissed_picker = None
         self.waiting_for_picker = False
         self.listed_candidate = None
@@ -3369,14 +3378,26 @@ class FirefoxSession:
 
     def activate_load(self):
         reason = "firefox-addon-load"
-        require(self.load_binding is None, reason)
+        require(self.load_binding is None and self.load_background is None, reason)
         rows, viewport, browser_caption = self.debugger_snapshot()
         context, page = debugger_page(rows, viewport, browser_caption, 0)
         require([row.get("owner") for row in rows if row["role"] == "application"] == [self.process.pid], reason)
         button = control(page, "Load Temporary Add-on…", BUTTONS, viewport, reason)
         require(button is not None, reason)
         principal = self.load_principal()
-        self.click(button, reason)
+
+        def pin_background():
+            main, owner = int(self.window, 16), str(self.process.pid)
+            self.owned_generation(reason)
+            clients = window_inventory(reason)
+            browser = clients.get(main)
+            require(browser is not None and browser[2] == owner and browser[4] == browser_caption
+                    and all(xid == main or row[2] != owner for xid, row in clients.items()), reason)
+            require(self.x_focus(reason) == (main, main), reason)
+            self.owned_generation(reason)
+            self.load_background = frozenset((xid, int(row[2])) for xid, row in clients.items() if xid != main)
+
+        self.click(button, reason, before_input=pin_background)
         self.load_binding = (principal, context, browser_caption)
 
     def current_load_binding(self, rows, browser_caption):
@@ -3620,15 +3641,16 @@ class FirefoxSession:
 
     def dismissal_inventory(self, target, identity, read=None):
         self.owned_generation(PICKER_DISMISSAL)
-        rows = window_rows(PICKER_DISMISSAL, read=read)
-        by_window = {int(row[0], 16): row for row in rows}
-        require(len(by_window) == len(rows), PICKER_DISMISSAL)
-        browser = by_window.get(int(self.window, 16))
-        candidate = by_window.get(int(target, 16))
+        require(self.load_background is not None, PICKER_DISMISSAL)
+        by_window = window_inventory(PICKER_DISMISSAL, read=read)
+        main, picker = int(self.window, 16), int(target, 16)
+        browser = by_window.get(main)
+        candidate = by_window.get(picker)
         owner = str(self.process.pid)
         require(browser is not None and browser[2] == owner and browser[4].endswith("Mozilla Firefox")
                 and (self.load_binding is None or browser[4] == self.load_binding[2]), PICKER_DISMISSAL)
-        require(all(row[2] != owner or row is browser or row is candidate for row in rows), PICKER_DISMISSAL)
+        background = frozenset((xid, int(row[2])) for xid, row in by_window.items() if xid not in (main, picker))
+        require(background == self.load_background, PICKER_DISMISSAL)
         if candidate is not None:
             require(candidate[2] == owner, PICKER_DISMISSAL)
             title = candidate[4]
