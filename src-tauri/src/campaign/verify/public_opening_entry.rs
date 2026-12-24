@@ -407,7 +407,7 @@ pub(super) enum AssessmentAccess<'a> {
 
 // The last source observation and the company page can expire at different
 // times. Keep no positive answer if custody checks crossed a clock boundary.
-fn confirm_qualified_second(
+pub(super) fn confirm_qualified_second(
     qualified: &std::cell::Cell<i64>,
     clock: impl Fn() -> i64,
     recheck: impl FnOnce(i64) -> std::result::Result<(), Unavailable>,

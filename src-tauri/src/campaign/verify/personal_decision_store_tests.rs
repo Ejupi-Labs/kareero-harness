@@ -422,6 +422,59 @@ fn personal_decision_requires_a_live_source_after_the_last_scope_scan() {
 }
 
 #[test]
+fn an_expiring_company_or_board_observation_cannot_publish_the_staged_receipt() {
+    use super::super::super::{entry::confirm_qualified_second, positive_age};
+    for (company, board) in [(0, 60), (60, 0)] {
+        let (temp, locked) = writing_root();
+        let original = File::open(temp.path()).unwrap();
+        assert_eq!(
+            unsafe { libc::flock(locked.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+            0
+        );
+        let operation = Uuid::new_v4();
+        let now = Cell::new(86_398);
+        let qualified = Cell::new(now.get());
+        let writer = with_test_lock(&original, &locked, scope(), || {
+            confirm_qualified_second(
+                &qualified,
+                || now.get(),
+                |at| {
+                    assert!(positive_age(at, company) && positive_age(at, board));
+                    // The other source would still be usable after the last
+                    // physical custody check. Both must cover publication.
+                    now.set(86_400);
+                    Ok(())
+                },
+            )
+            .map_err(|_| Error::StaleEvidence)
+        });
+        let result = writer.publish_with_sync(
+            operation,
+            payload(operation, "reviewed"),
+            now.get(),
+            &|value, id, at| {
+                assert_eq!(at, 86_398);
+                assert_eq!(value.operation, id);
+                Ok(())
+            },
+            same,
+            |file| {
+                file.sync_all()?;
+                now.set(86_399);
+                Ok(())
+            },
+        );
+        assert_eq!(now.get(), 86_400);
+        assert_ne!(
+            positive_age(now.get(), company),
+            positive_age(now.get(), board)
+        );
+        assert_eq!(result.unwrap_err(), Error::StaleEvidence);
+        assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
+    }
+}
+
+#[test]
 fn borrowed_personal_decision_keeps_the_original_lock_for_read_and_publication() {
     let (temp, locked) = writing_root();
     let (_unrelated_directory, unrelated) = writing_root();
