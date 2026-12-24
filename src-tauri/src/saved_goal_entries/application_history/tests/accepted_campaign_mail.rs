@@ -235,7 +235,8 @@ pub(super) fn native_state(profile: &Path, config: &Path) -> String {
 
 fn simple_original_id(name: &str, prefix: &str) -> bool {
     name.strip_prefix(prefix).is_some_and(|id| {
-        Uuid::parse_str(id).is_ok_and(|parsed| !parsed.is_nil() && parsed.simple().to_string() == id)
+        Uuid::parse_str(id)
+            .is_ok_and(|parsed| !parsed.is_nil() && parsed.simple().to_string() == id)
     })
 }
 
@@ -258,7 +259,9 @@ fn original_writing_root(inventory: &NativeRecords) -> Option<&str> {
         return None;
     }
     let main = inventory.get(&format!("{writing_root}/prior-application-reports.sqlite3"))?;
-    let journal = inventory.get(&format!("{writing_root}/prior-application-reports.sqlite3-journal"))?;
+    let journal = inventory.get(&format!(
+        "{writing_root}/prior-application-reports.sqlite3-journal"
+    ))?;
     (main.2 == (libc::S_IFREG | 0o600)
         && journal.2 == (libc::S_IFREG | 0o600)
         && (main.0, main.1) != (journal.0, journal.1))
@@ -306,7 +309,9 @@ fn first_follow_inventory(
             key.strip_prefix(expected_root.as_str())
                 .is_some_and(|leaf| leaf.starts_with("followed-companies"))
         })
-        || before.iter().any(|(key, value)| after.get(key) != Some(value))
+        || before
+            .iter()
+            .any(|(key, value)| after.get(key) != Some(value))
     {
         return false;
     }
@@ -359,11 +364,14 @@ fn check_follow_root(
                 || root.location != location
                 || (metadata.dev(), metadata.ino(), metadata.mode())
                     != (original.0, original.1, original.2)
-                || ObjectWitness::original(root.directory, true).ok().as_ref() != Some(root.original)
+                || ObjectWitness::original(root.directory, true).ok().as_ref()
+                    != Some(root.original)
                 || !matches!(
                     (&root.attestation, followed),
-                    (ShelfAttestation::Unextended | ShelfAttestation::NeverUsed { .. }, false)
-                        | (ShelfAttestation::Ready(_), true)
+                    (
+                        ShelfAttestation::Unextended | ShelfAttestation::NeverUsed { .. },
+                        false
+                    ) | (ShelfAttestation::Ready(_), true)
                 )
                 || !root.review_continuity.current()
             {
@@ -462,14 +470,26 @@ pub(crate) fn write_accepted_campaign_mail(
             .expect("the original report pair identifies one enrolled writing root")
             .to_owned();
         check_follow_root(
-            &authority, profile, goal, applicant, &before, &writing_root, false,
+            &authority,
+            profile,
+            goal,
+            applicant,
+            &before,
+            &writing_root,
+            false,
         );
         let application = application_records(before, &writing_root);
         let receipt =
             Entries::follow_company_for_interview_history(profile, config, &authority, goal);
         let followed = records(profile, config);
         check_follow_root(
-            &authority, profile, goal, applicant, &followed, &writing_root, true,
+            &authority,
+            profile,
+            goal,
+            applicant,
+            &followed,
+            &writing_root,
+            true,
         );
         let application_with_company = application_records(followed, &writing_root);
         assert!(
@@ -509,7 +529,8 @@ pub(crate) fn write_accepted_campaign_mail(
         );
         Entries::verify_returned_employer(profile, &authority, goal);
         assert!(
-            application_records(records(profile, config), &writing_root) == application_with_company
+            application_records(records(profile, config), &writing_root)
+                == application_with_company
         );
     }
     let state_digest = native_state(profile, config);
