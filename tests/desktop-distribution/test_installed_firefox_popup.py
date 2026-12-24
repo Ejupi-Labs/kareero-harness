@@ -1774,6 +1774,137 @@ class FirefoxPopupControls(unittest.TestCase):
                             session.open_popup(permission_deadline=16)
                         self.assertEqual(session.click.call_count, 1)
 
+    def nested_menu_title(self, rows, *, caption="", address="/title-text", role="static"):
+        heading = self.native_menu_row(rows, "/extensions-heading")
+        heading.update(name=caption, text="￼")
+        leaf = dict(row("Extensions", role, rect=(12, 12, 85, 18),
+                        ancestors=(*heading["ancestors"], ("heading", caption))),
+                    path=(*heading["path"], 0), native_path=address, owner=PID)
+        rows.append(leaf)
+        self.extension_structure(rows)
+        return leaf
+
+    def test_native_title_leaf_is_bound_through_one_assembled_menu_on_both_routes(self):
+        for returning in (False, True):
+            with self.subTest(returning=returning):
+                before = self.extension_menu_surface("before")
+                status = "Can read and change data for this visit" if returning else "Run for this visit only"
+                pending = self.structured_extension_menu(status)
+                heading = self.native_menu_row(pending, "/extensions-heading")
+                heading.update(name="", text="￼")
+                self.extension_structure(pending)
+                menu = self.structured_extension_menu(status)
+                self.nested_menu_title(menu)
+                popup = self.extension_menu_surface("popup")
+                if returning:
+                    session = self.returning_menu_session(before, pending, menu)
+                    session.permission_snapshot.side_effect = iter((before, pending, menu, menu))
+                else:
+                    session = self.extension_menu_session(before, before, pending, menu, menu, popup)
+                with self.permission_clock():
+                    self.assertTrue(session.open_popup(permission_deadline=16 if returning else None))
+                self.assertEqual([call.args[0]["native_path"] for call in session.click.call_args_list],
+                                 ["/extensions", "/extension-action"])
+                self.assertEqual(session.permission_snapshot.call_count, 4 if returning else 7)
+
+    def test_agreeing_heading_and_leaf_form_one_title_but_contradictions_stop_before_click(self):
+        for problem, detail in (
+                ("none", None), ("parent", "title-conflict"), ("leaf", "title-conflict"),
+                ("duplicate", "title-duplicate"), ("hidden", "title-hidden"),
+                ("role", "title-unsupported"), ("geometry", "title-misplaced"),
+                ("misordered", "title-misplaced"), ("missing", "title-missing")):
+            with self.subTest(problem=problem):
+                before = self.extension_menu_surface("before")
+                menu = self.structured_extension_menu()
+                heading = self.native_menu_row(menu, "/extensions-heading")
+                leaf = self.nested_menu_title(menu, caption="Extensions")
+                if problem == "parent":
+                    heading.update(text="Different title")
+                elif problem == "leaf":
+                    leaf.update(text="Different title")
+                elif problem == "duplicate":
+                    menu.append(dict(leaf, path=(*heading["path"], 1), native_path="/other-title-text"))
+                elif problem == "hidden":
+                    heading["states"].discard("SHOWING")
+                elif problem == "role":
+                    leaf["role"] = "paragraph"
+                elif problem == "geometry":
+                    leaf["rect"] = (12, 40, 85, 18)
+                elif problem == "misordered":
+                    for item in menu:
+                        if item["path"][:4] == heading["path"][:3] + (0,):
+                            item["path"] = (*item["path"][:3], 1, *item["path"][4:])
+                        elif item["path"][:4] == heading["path"][:3] + (1,):
+                            item["path"] = (*item["path"][:3], 0, *item["path"][4:])
+                elif problem == "missing":
+                    menu.remove(leaf)
+                    heading.update(name="", text="￼")
+                self.extension_structure(menu)
+                popup = self.extension_menu_surface("popup")
+                session = self.extension_menu_session(before, before, menu, menu,
+                                                      menu if problem == "missing" else popup)
+                with self.permission_clock():
+                    if detail is None:
+                        self.assertTrue(session.open_popup())
+                    else:
+                        with self.failure("firefox-permission-preopen-menu-" + detail):
+                            session.open_popup()
+                self.assertEqual(session.click.call_count, 2 if detail is None else 1)
+
+    def test_assembly_cannot_restore_a_lost_branch_witness_or_ignore_a_permission_change(self):
+        for change in ("lost-node", "replacement", "departed", "partial", "permission", "focus"):
+            with self.subTest(change=change):
+                before = self.extension_menu_surface("before")
+                pending = self.structured_extension_menu()
+                self.native_menu_row(pending, "/extensions-heading").update(name="")
+                self.extension_structure(pending)
+                changed = self.structured_extension_menu()
+                self.nested_menu_title(changed)
+                if change == "lost-node":
+                    changed.remove(self.native_menu_row(changed, "/other-status"))
+                elif change == "replacement":
+                    self.native_menu_row(changed, "/extensions-menu")["native_path"] = "/replacement-menu"
+                elif change == "departed":
+                    changed = self.extension_menu_surface("before")
+                elif change == "permission":
+                    changed.append(dict(row("Allow", "button", ancestors=changed[6]["ancestors"]),
+                                        path=(0, 0, 4), owner=PID, native_path="/unrequested-permission"))
+                self.extension_structure(changed)
+                if change == "partial":
+                    del changed[1]["native_tree"]
+                menu = self.structured_extension_menu()
+                self.nested_menu_title(menu)
+                session = self.extension_menu_session(before, before, pending, changed, menu)
+                if change == "focus":
+                    focus = session.x_focus.return_value
+                    session.x_focus.side_effect = (focus, focus, (17, 17), focus)
+                with self.permission_clock(), self.assertRaises(CheckFailure):
+                    session.open_popup()
+                self.assertEqual(session.permission_snapshot.call_count, 5)
+                self.assertEqual(session.click.call_count, 1)
+                self.assertFalse(session.permission_request_started)
+
+    def test_nested_title_identity_is_reacquired_and_retires_when_popup_replaces_menu(self):
+        for phase in ("reacquire", "still-open", "departed"):
+            with self.subTest(phase=phase):
+                before = self.extension_menu_surface("before")
+                menu = self.structured_extension_menu()
+                self.nested_menu_title(menu)
+                changed = self.structured_extension_menu()
+                self.nested_menu_title(changed, address="/replacement-title")
+                if phase == "departed":
+                    changed = self.extension_menu_surface("popup")
+                    prior = self.native_menu_row(menu, "/title-text")
+                    changed.append(dict(prior, name="Renamed", path=(0, 0, 2, 1),
+                                        ancestors=changed[7]["ancestors"]))
+                    self.extension_structure(changed)
+                samples = [before, menu, changed] if phase == "reacquire" else [before, menu, menu, changed]
+                session = self.extension_menu_session(before, *samples)
+                with self.permission_clock(), self.assertRaises(CheckFailure):
+                    session.open_popup()
+                self.assertEqual(session.click.call_count, 1 if phase == "reacquire" else 2)
+                self.assertIsNone(session.preopen_popup)
+
     @staticmethod
     def extension_structure(rows):
         frame = next(item for item in rows if item["role"] == "frame")
