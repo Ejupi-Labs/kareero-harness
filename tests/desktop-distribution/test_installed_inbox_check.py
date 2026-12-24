@@ -84,6 +84,35 @@ class InstalledInboxReceiptTests(unittest.TestCase):
         self.assertIsNone(checked(outcome='PASS'))
         self.assertIsNone(checked(permissionReturn='retained'))
 
+    def test_paired_menu_refusals_are_fixed_and_stay_at_the_preinput_stages(self):
+        from test_installed_firefox_assets import expected_pins
+
+        options = dict(firefox_assets=expected_pins())
+        stop = check.FIREFOX_VISIT.index('firefox-listing-reviewed') + 1
+        receipt = check.new_receipt(self.pins, **options)
+        receipt['viewports'] = [{'width': 960, 'height': 700}] * 2
+        prefix = 'firefox-permission-offer-paired-menu-'
+
+        def result(reason, end):
+            return dict(receipt, reason=prefix + reason, observations=list(check.FIREFOX_VISIT[:end]))
+
+        for reason in ('attributes', 'tag', 'class', 'ownership', 'role', 'name', 'placement', 'duplicate', 'changed',
+                       'visible', 'showing', 'state', 'description', 'interface', 'children', 'text', 'action'):
+            with self.subTest(reason=reason):
+                for end in (stop, stop + 1):
+                    refusal = result(reason, end)
+                    checked = check.checked_result(refusal, self.pins, 0, **options)
+                    self.assertEqual(checked, refusal)
+                    self.assertFalse(check.accepted(checked))
+                for end in (stop - 1, stop + 2):
+                    self.assertIsNone(check.checked_result(result(reason, end), self.pins, 0, **options))
+        invalid = result('description:synthetic native value', stop)
+        self.assertIsNone(check.checked_result(invalid, self.pins, 0, **options))
+        self.assertIsNone(check.checked_result(dict(result('action', stop), outcome='PASS'),
+                                               self.pins, 0, **options))
+        unrelated = dict(check.new_receipt(self.pins), reason=prefix + 'action')
+        self.assertIsNone(check.checked_result(unrelated, self.pins, 0))
+
     def test_require_the_installed_receiver_and_desktop_and_both_complete_visits(self):
         self.assertIn('receiverSha256', self.pins)
         self.assertEqual(check.checked_result(self.passed, self.pins, 0), self.passed)

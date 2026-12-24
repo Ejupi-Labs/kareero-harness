@@ -127,6 +127,11 @@ FIREFOX_OFFER_DISPUTES = frozenset("firefox-permission-offer-" + detail for deta
 FIREFOX_PAIRED_OFFER_DISPUTES = frozenset("firefox-permission-offer-paired-" + detail for detail in (
     "inventory", "count", "baseline", "topology", "question", "departure",
 ))
+FIREFOX_PERMISSION_MENU_PREFIX = "firefox-permission-offer-paired-menu-"
+FIREFOX_PERMISSION_MENU_REFUSALS = frozenset(FIREFOX_PERMISSION_MENU_PREFIX + detail for detail in (
+    "attributes", "tag", "class", "ownership", "role", "name", "placement", "duplicate", "changed",
+    "visible", "showing", "state", "description", "interface", "children", "text", "action",
+))
 FIREFOX_PAIRED_DIAGNOSTIC = "firefox-permission-offer-paired-diagnostic"
 FIREFOX_QUESTION_ATTRIBUTES = frozenset({
     "unreadable", "malformed", "duplicate", "complete-unmarked", "complete-marked",
@@ -296,7 +301,8 @@ FIREFOX_PREOPEN = frozenset(
     | {"firefox-permission-preopen-popup-status"}
 )
 FIREFOX_FAILURES = {
-    *FIREFOX_PENDING_OFFER, *FIREFOX_PAIRED_OFFER_DISPUTES, *FIREFOX_PREOPEN, *FIREFOX_RETURN_MENU,
+    *FIREFOX_PENDING_OFFER, *FIREFOX_PAIRED_OFFER_DISPUTES, *FIREFOX_PERMISSION_MENU_REFUSALS,
+    *FIREFOX_PREOPEN, *FIREFOX_RETURN_MENU,
     *FIREFOX_FIXTURE_NATIVE,
     "firefox-start", "firefox-window-identity", "firefox-accessibility", "firefox-addon-load",
     "firefox-file-picker", "firefox-file-picker-dialog", "firefox-file-picker-owner",
@@ -625,6 +631,9 @@ def checked_result(data, pins, status, *, documents=False, attachments=False, fi
         if (isinstance(data['reason'], str) and data['reason'] in FIREFOX_PAIRED_OFFER_DISPUTES
                 and (not steps or steps[-1] not in ('firefox-listing-reviewed', 'firefox-native-grant-observed',
                                                    'firefox-local-delivery-allowed'))):
+            return None
+        if (isinstance(data['reason'], str) and data['reason'] in FIREFOX_PERMISSION_MENU_REFUSALS
+                and steps[-1:] not in (['firefox-listing-reviewed'], ['firefox-native-grant-observed'])):
             return None
         if (isinstance(data['reason'], str) and data['reason'] in FIREFOX_PREOPEN
                 and (not steps or steps[-1] != 'firefox-fixture-opened')):

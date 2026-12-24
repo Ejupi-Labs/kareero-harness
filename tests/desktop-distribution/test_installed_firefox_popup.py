@@ -3126,7 +3126,7 @@ class FirefoxPopupControls(unittest.TestCase):
         session.permission_snapshot.return_value = baseline
         self.assertEqual(session.observe_permission(baseline), ("absent", None))
 
-    def test_both_anonymous_shapes_are_proved_from_the_installed_native_reader(self):
+    def materialized_permission_question(self, fixture):
         attributes = {
             "notification": "id:addon-webext-permissions-notification",
             "permissions": "id:addon-webext-perm-list-required",
@@ -3134,6 +3134,47 @@ class FirefoxPopupControls(unittest.TestCase):
             "caption": "class:popup-notification-description",
             "list-item": "tag:li",
         }
+
+        def build(row):
+            descendants = [build(child) for child in sorted(fixture, key=lambda item: item["path"])
+                           if child["path"][:-1] == row["path"]]
+            native = native_node(row["role"], row["name"], row["states"], descendants)
+            native.description = row["description"]
+            x, y, width, height = row["rect"]
+            native.queryComponent.return_value.getExtents.return_value = types.SimpleNamespace(
+                x=x, y=y, width=width, height=height)
+            native.queryText.return_value.characterCount = len(row["text"])
+            native.queryText.return_value.getText.return_value = row["text"]
+            marks = row.get("permission_marks", ())
+            values = [attributes[mark] for mark in marks if mark in attributes]
+            if "button-host" in marks:
+                side = "primary" if "allow" in marks else "secondary"
+                values += ["tag:moz-button", f"class:popup-notification-{side}-button"]
+            if "inner-button" in marks:
+                values += ["tag:button", "id:main-button"]
+            native.getAttributes.return_value = values
+            return native
+
+        return build(fixture[2])
+
+    @contextmanager
+    def materialized_permission_session(self, question):
+        empty = native_node("notification", "", {"VISIBLE", "SHOWING"})
+        empty.get_interfaces.return_value = ["Accessible", "Component"]
+        before = self.permission_desktop(empty)
+        during = self.permission_desktop(empty, question)
+        with self.acquired_permissions(before, before, during, held_desktop=before):
+            session = self.empty_notification_session(None)
+            session.x_focus = Mock(return_value=(int(MAIN, 16), int(MAIN, 16)))
+            session.permission_snapshot.side_effect = lambda: firefox.firefox_tree(PID)
+            session.capture_empty_notification_baseline()
+            context, notice = session.preopen_notification
+            session.permission_context = context
+            session.empty_notification = (notice, None)
+            session.permission_request_started = True
+            yield session
+
+    def test_both_anonymous_shapes_are_proved_from_the_installed_native_reader(self):
         for nested, blocked in ((True, False), (False, False), (False, True)):
             with self.subTest(nested=nested, blocked=blocked):
                 _, _, fixture = self.anonymous_paired_stock_permission(nested=nested)
@@ -3155,41 +3196,9 @@ class FirefoxPopupControls(unittest.TestCase):
                                                             role="static", name="")
                     extra["description"] = "Synthetic native description"
 
-                def build(row):
-                    descendants = [build(child) for child in sorted(fixture, key=lambda item: item["path"])
-                                   if child["path"][:-1] == row["path"]]
-                    native = native_node(row["role"], row["name"], row["states"], descendants)
-                    native.description = row["description"]
-                    x, y, width, height = row["rect"]
-                    native.queryComponent.return_value.getExtents.return_value = types.SimpleNamespace(
-                        x=x, y=y, width=width, height=height)
-                    native.queryText.return_value.characterCount = len(row["text"])
-                    native.queryText.return_value.getText.return_value = row["text"]
-                    marks = row.get("permission_marks", ())
-                    values = [attributes[mark] for mark in marks if mark in attributes]
-                    if "button-host" in marks:
-                        side = "primary" if "allow" in marks else "secondary"
-                        values += ["tag:moz-button", f"class:popup-notification-{side}-button"]
-                    if "inner-button" in marks:
-                        values += ["tag:button", "id:main-button"]
-                    native.getAttributes.return_value = values
-                    return native
-
-                question = build(root)
-                empty = native_node("notification", "", {"VISIBLE", "SHOWING"})
-                empty.get_interfaces.return_value = ["Accessible", "Component"]
-                before = self.permission_desktop(empty)
-                during = self.permission_desktop(empty, question)
-                with self.acquired_permissions(before, before, during, held_desktop=before):
-                    session = self.empty_notification_session(None)
-                    session.permission_snapshot.side_effect = lambda: firefox.firefox_tree(PID)
-                    session.capture_empty_notification_baseline()
-                    context, notice = session.preopen_notification
-                    session.permission_context = context
-                    session.empty_notification = (notice, None)
-                    session.permission_request_started = True
-                    with patch.object(firefox, "input_command") as send:
-                        state, offer = session.observe_permission()
+                question = self.materialized_permission_question(fixture)
+                with self.materialized_permission_session(question) as session, +                        patch.object(firefox, "input_command") as send:
+                    state, offer = session.observe_permission()
                 send.assert_not_called()
                 if blocked:
                     self.assertIsNone(offer)
@@ -3200,6 +3209,159 @@ class FirefoxPopupControls(unittest.TestCase):
                     self.assertEqual(state, "live")
                     self.assertEqual(offer.target["permission_marks"], {"inner-button"})
                     self.assertEqual(offer.target["name"], "Allow")
+
+    @staticmethod
+    def permission_menu_node(*children, role="menu", states=()):
+        menu = native_node(role, "More actions", set(states), children)
+        menu.getAttributes.return_value = ["tag:menupopup", "class:popup-notification-more-actions-popup"]
+        menu.get_interfaces.return_value = ["Accessible", "Component", "Action", "Text"]
+        menu.queryAction.return_value.nActions = 0
+        return menu
+
+    def permission_question_with_menu(self, *menus, nested=False, before_buttons=False, outside=False):
+        _, _, rows = self.anonymous_paired_stock_permission(nested=nested)
+        question = self.materialized_permission_question(rows)
+        parent = question.getChildAtIndex(0) if nested and not outside else question
+        children = [parent.getChildAtIndex(index) for index in range(parent.childCount)]
+        if before_buttons:
+            children[0:0] = menus
+        else:
+            children.extend(menus)
+        parent.childCount = len(children)
+        parent.getChildAtIndex.side_effect = children.__getitem__
+        return question
+
+    def test_only_the_inner_allow_is_clicked_with_an_empty_native_menu_present(self):
+        for role, nested in (("menu", False), ("popup menu", True)):
+            with self.subTest(role=role):
+                menu = self.permission_menu_node(role=role)
+                question = self.permission_question_with_menu(menu, nested=nested)
+                with self.materialized_permission_session(question) as session, self.permission_clock():
+                    state, offer = session.observe_permission()
+                    self.assertEqual(state, "live")
+                    self.assertEqual(offer.target["permission_marks"], {"inner-button"})
+                    self.assertIn(menu.path, {identity[1] for identity, *_ in offer.evidence})
+                    session.permission_prior = offer
+                    x, y, width, height = offer.target["rect"]
+                    center = str(x + width // 2), str(y + height // 2)
+                    with patch.object(firefox, "input_command", side_effect=[
+                            "", f"X={center[0]}\nY={center[1]}\n", ""]) as send:
+                        session.click_permission_offer(offer, 10)
+                    self.assertEqual([call.args for call in send.call_args_list],
+                                     [("xdotool", "mousemove", *center),
+                                      ("xdotool", "getmouselocation", "--shell"), ("xdotool", "click", "1")])
+                    self.assertTrue(session.permission_click_completed)
+                self.assertGreaterEqual(menu.get_interfaces.call_count, 3)
+                menu.queryText.return_value.getText.assert_called_with(0, 0)
+                menu.queryAction.return_value.doAction.assert_not_called()
+                menu.queryAction.return_value.getName.assert_not_called()
+
+    def test_paired_native_menu_failures_refuse_without_input(self):
+        private = "Synthetic native menu value"
+        for issue, reason in (
+                ("role", "role"), ("name", "name"), ("attributes", "attributes"),
+                ("duplicate-attribute", "attributes"), ("contradictory-attribute", "attributes"),
+                ("wrong-tag", "tag"), ("wrong-class", "class"), ("visible", "visible"), ("showing", "showing"),
+                ("active", "state"), ("focused", "state"), ("focusable", "state"),
+                ("editable", "state"), ("selected", "state"), ("changing-state", "state"),
+                ("owner", "ownership"), ("child", "children"), ("description", "description"),
+                ("missing-description", "description"), ("text", "text"), ("text-read", "text"),
+                ("text-inconsistent", "text"), ("hyperlink", "text"), ("action", "action"), ("action-read", "action"),
+                ("selection", "interface"), ("value", "interface"), ("editable-interface", "interface"),
+                ("unreadable-interfaces", "interface"), ("duplicate-interfaces", "interface"),
+                ("before-buttons", "placement"), ("outside-panel", "placement"), ("second-menu", "duplicate")):
+            with self.subTest(issue=issue):
+                states = {issue.upper()} if issue in {
+                    "visible", "showing", "active", "focused", "focusable", "editable", "selected",
+                } else set()
+                children = (native_node("menu item", private, set()),) if issue == "child" else ()
+                menu = self.permission_menu_node(*children, role="label" if issue == "role" else "menu",
+                                                 states=states)
+                attributes = menu.getAttributes.return_value
+                interfaces = menu.get_interfaces.return_value
+                if issue == "name":
+                    menu.name = private
+                elif issue == "attributes":
+                    menu.getAttributes.side_effect = RuntimeError(private)
+                elif issue == "duplicate-attribute":
+                    attributes.extend(("tag:menupopup", "tag:other"))
+                elif issue == "contradictory-attribute":
+                    attributes.append("id:main-button")
+                elif issue == "wrong-tag":
+                    attributes[0] = "tag:other"
+                elif issue == "wrong-class":
+                    attributes[1] += " lookalike"
+                elif issue == "changing-state":
+                    changed = Mock()
+                    changed.contains.side_effect = {"SHOWING"}.__contains__
+                    menu.getState.side_effect = [menu.getState.return_value, changed]
+                elif issue == "owner":
+                    menu.get_process_id.return_value = PID + 1
+                elif issue in ("description", "missing-description"):
+                    menu.description = private if issue == "description" else None
+                elif issue == "text":
+                    menu.queryText.return_value.characterCount = len(private)
+                elif issue == "text-read":
+                    menu.queryText.side_effect = RuntimeError(private)
+                elif issue == "text-inconsistent":
+                    menu.queryText.return_value.getText.return_value = private
+                elif issue == "hyperlink":
+                    interfaces.append("Hypertext")
+                    menu.queryHypertext.return_value.getNLinks.return_value = 1
+                elif issue == "action":
+                    menu.queryAction.return_value.nActions = 1
+                    menu.queryAction.return_value.getName.return_value = "clickAncestor"
+                elif issue == "action-read":
+                    menu.queryAction.side_effect = RuntimeError(private)
+                elif issue in ("selection", "value", "editable-interface", "duplicate-interfaces"):
+                    interfaces.append({"selection": "Selection", "value": "Value",
+                                       "editable-interface": "EditableText", "duplicate-interfaces": "Accessible"}[issue])
+                elif issue == "unreadable-interfaces":
+                    menu.get_interfaces.side_effect = RuntimeError(private)
+                menus = (menu, self.permission_menu_node()) if issue == "second-menu" else (menu,)
+                question = self.permission_question_with_menu(
+                    *menus, nested=issue == "outside-panel", outside=issue == "outside-panel",
+                    before_buttons=issue == "before-buttons")
+                with self.materialized_permission_session(question) as session, \
+                        patch.object(firefox, "PermissionOffer") as offer, patch.object(firefox, "input_command") as send:
+                    self.assertEqual(session.observe_permission(),
+                                     ("firefox-permission-offer-paired-menu-" + reason, None))
+                offer.assert_not_called()
+                send.assert_not_called()
+                menu.queryAction.return_value.doAction.assert_not_called()
+
+    def test_the_final_reread_refuses_a_replaced_or_changed_empty_native_menu(self):
+        for change, expected in (("replacement", "changed"), ("absence", "changed"),
+                                 ("moved", "placement"), ("action", "action"),
+                                 ("interfaces", "changed")):
+            with self.subTest(change=change):
+                menu = self.permission_menu_node()
+                question = self.permission_question_with_menu(menu)
+                with self.materialized_permission_session(question) as session, self.permission_clock():
+                    state, offer = session.observe_permission()
+                    self.assertEqual(state, "live")
+                    session.permission_prior = offer
+
+                    def move(*_args, **_kwargs):
+                        if change == "replacement":
+                            menu.path = "/synthetic/replaced-menu"
+                        elif change == "absence":
+                            question.childCount -= 1
+                        elif change == "moved":
+                            children = [question.getChildAtIndex(index) for index in range(question.childCount - 1)]
+                            question.getChildAtIndex.side_effect = [menu, *children].__getitem__
+                        elif change == "action":
+                            menu.queryAction.return_value.nActions = 1
+                        else:
+                            menu.get_interfaces.return_value.remove("Action")
+                        return ""
+
+                    with patch.object(firefox, "input_command", side_effect=move) as send, \
+                            self.failure("firefox-permission-offer-paired-menu-" + expected):
+                        session.click_permission_offer(offer, 10)
+                    self.assertEqual([call.args[:2] for call in send.call_args_list], [("xdotool", "mousemove")])
+                    self.assertFalse(session.permission_click_started)
+                menu.queryAction.return_value.doAction.assert_not_called()
 
     def test_native_stock_reader_keeps_descendant_markers_under_anonymous_notification(self):
         states = {"VISIBLE", "SHOWING"}
