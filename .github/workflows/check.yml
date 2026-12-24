@@ -43,6 +43,8 @@ jobs:
           sudo chown "$(id -u):$(id -g)" "$fixture_root"
           export KAREERO_TEST_OWNER_DIRECTORY="$fixture_root"
           cargo test --manifest-path src-tauri/Cargo.toml --workspace --locked
+          # The private store has its own lockfile outside the desktop workspace.
+          cargo test --manifest-path src-tauri/crates/private-sqlite/Cargo.toml --locked --lib
       - name: Reopen saved assessments as a fresh Linux applicant
         timeout-minutes: 12
         env:
