@@ -31,6 +31,7 @@ function setup() {
   const back = vi.fn();
   const call = vi.fn(async (command: string, args?: Record<string, unknown>): Promise<unknown> => {
     if (command === 'read_prior_application_posting') return posting;
+    if (command === 'read_prior_application_history') throw Error('Combined History unavailable');
     if (command === 'read_personal_application_reports') return { kind: 'available', posting,
       reports: [earlier, current], originals: [earlierOriginal, laterOriginal], newReport: 'offered' };
     const input = args?.input as { child: string; identity: { reportId: string; originalRequestId: string };
@@ -189,9 +190,13 @@ describe('personal response history in Direct', () => {
     click(await active(f.card, 'Record a response'));
     enter(f.card(), 'interview', '', note);
     click(await active(f.card, 'Save response'));
-    click(await active(f.card, 'Check this response'));
+    const check = await active(f.card, 'Check this response');
+    f.withdraw();
+    click(check);
     await active(f.card, 'Back to report');
-    f.close(); f.withdraw(); f.open(id(91));
+    await vi.waitFor(() => expect(f.card().textContent).toContain('Report withdrawn'));
+    expect(f.calls(responseCommands.check)[0][1]).toEqual(f.calls(responseCommands.save)[0][1]);
+    f.close(); f.open(id(91));
     const open = await active(f.card, 'View responses');
     expect(control(f.card(), 'Record a response')).toBeUndefined();
     expect(f.card().textContent).toContain('Report withdrawn');
