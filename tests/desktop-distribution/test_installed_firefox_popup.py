@@ -5701,10 +5701,14 @@ class FirefoxPopupControls(unittest.TestCase):
     def without_selected_fixture(self, rows, *, remove=False):
         _, frame, tab = rows
         tab["states"].remove("SELECTED")
+        root, _, hidden = frame["native_tree"]
+        hidden_tab = dict(row("Another tab", "page tab", ancestors=tab["ancestors"], visible=False),
+                          path=hidden[0], native_path=hidden[1], owner=PID)
         if remove:
-            root, _, hidden = frame["native_tree"]
-            frame["native_tree"] = (root, (tab["path"], *hidden[1:]))
+            hidden_tab["path"] = tab["path"]
+            frame["native_tree"] = (root, (hidden_tab["path"], *hidden[1:]))
             rows.remove(tab)
+        rows.append(hidden_tab)
         return rows
 
     def test_close_never_requests_exit_without_a_selected_fixture(self):
@@ -5741,12 +5745,13 @@ class FirefoxPopupControls(unittest.TestCase):
     def test_close_lost_selection_never_accepts_replacement_or_other_native_input(self):
         for change, reason in (("substitute", "tab-inventory"), ("extra-hidden", "tab-inventory"),
                                ("other-selected", "tab-selection"), ("hidden-selected", "tab-selection"),
-                               ("hidden-original", "tab-selection"), ("title", "tab-selection"),
+                               ("unread-hidden", "tab-selection"), ("hidden-original", "tab-selection"),
+                               ("title", "tab-selection"),
                                ("dialog", "question"), ("pending", "question")):
             with self.subTest(change=change):
                 session, rows_at = self.closing_actor()
                 rows = self.without_selected_fixture(rows_at(0))
-                _, frame, tab = rows
+                _, frame, tab, other = rows
                 root, original, hidden = frame["native_tree"]
                 parents = tab["ancestors"]
                 if change == "substitute":
@@ -5755,11 +5760,12 @@ class FirefoxPopupControls(unittest.TestCase):
                     frame["native_tree"] += (((0, 0, 2), "/extra", PID, "page tab", False),)
                 elif change in ("other-selected", "hidden-selected"):
                     visible = change == "other-selected"
-                    other = dict(row("Another tab", "page tab", ancestors=parents, visible=visible),
-                                 path=hidden[0], native_path=hidden[1], owner=PID)
                     other["states"].add("SELECTED")
-                    rows.append(other)
+                    if visible:
+                        other["states"].add("SHOWING")
                     frame["native_tree"] = (root, original, (*hidden[:-1], visible))
+                elif change == "unread-hidden":
+                    rows.remove(other)
                 elif change == "title":
                     tab["name"] += " replaced"
                 elif change == "hidden-original":
