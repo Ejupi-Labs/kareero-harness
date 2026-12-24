@@ -1,10 +1,14 @@
 import { isGoalId, type Invoke } from './local-goals';
 import { type PreviousReportSaves, type OriginalReportReceipt, recognizedOriginal } from './previous-report-saves';
-import { samePosting, validReport, type PostingReference, type ApplicantReport, type ReportRequest } from './prior-application-history-page';
+import { calendarDate, channelLabels, samePosting, validReport, type PostingReference, type ApplicantReport, type ReportRequest } from './prior-application-history-page';
 
 type Returned = Extract<Awaited<ReturnType<PreviousReportSaves['read']>>, { kind: 'available' }>;
 export type PersonalReports = Returned & { reports: ApplicantReport[] };
 export type PersonalOriginal = PersonalReports['originals'][number];
+export type ReportResult = OriginalReportReceipt | { kind: 'unconfirmed' | 'unavailable' | 'proved_absent' };
+export type ReportRetryOffer = Readonly<{
+  kind: 'retry_offered'; posting: PostingReference; request: ReportRequest; saveNumber: number; consentId: string;
+}>;
 
 function fields(value: unknown, keys: string[]) {
   return !!value && typeof value === 'object' && !Array.isArray(value) &&
@@ -13,6 +17,18 @@ function fields(value: unknown, keys: string[]) {
 
 function refersTo(value: unknown, posting: PostingReference) {
   return fields(value, ['goalTitle', 'title', 'organization', 'sourceUrl']) && samePosting(value, posting);
+}
+
+export function sameReportRequest(left: Partial<ReportRequest>, right: ReportRequest) {
+  return left.requestId === right.requestId && left.reportedChannel === right.reportedChannel &&
+    left.applicationDate === right.applicationDate;
+}
+
+function validRequest(raw: unknown): raw is ReportRequest {
+  const request = raw as ReportRequest;
+  return fields(raw, ['requestId', 'reportedChannel', 'applicationDate']) && isGoalId(request.requestId) &&
+    typeof request.reportedChannel === 'string' && Object.hasOwn(channelLabels, request.reportedChannel) &&
+    (request.applicationDate === null || typeof request.applicationDate === 'string' && calendarDate(request.applicationDate));
 }
 
 function summary(report: ApplicantReport) {
@@ -90,7 +106,8 @@ export function reconcilesPersonalReports(previous: PersonalReports, next: Perso
       matching.applicationDate !== original.applicationDate) return false;
     if (original.state === 'committed_original' && (matching.state !== 'committed_original' ||
       !sameOriginalReceipt(original.receipt, matching.receipt))) return false;
-    if (original.state === 'proved_absent' && matching.state !== 'proved_absent') return false;
+    if (original.state === 'proved_absent' && matching.state !== 'proved_absent' &&
+      (matching.state !== 'committed_original' || !receipt || !sameOriginalReceipt(matching.receipt, receipt))) return false;
   }
   for (const report of previous.reports) {
     const matching = current.get(report.reportId);
@@ -107,17 +124,39 @@ export function personalApplicationReports(call: Invoke, posting: PostingReferen
     return personalView(await call('read_personal_application_reports', { input: { entry } }), posting);
   }
 
-  async function observe(command: 'save_prior_application_report' | 'check_prior_application_report',
-    entry: string, request: ReportRequest) {
-    const raw = await call(command, { input: { entry, request } });
+  function result(raw: unknown, request: ReportRequest): ReportResult {
     if (firstReceipt(raw as OriginalReportReceipt, posting, request)) return structuredClone(raw as OriginalReportReceipt);
     if (fields(raw, ['kind'])) {
       const kind = (raw as { kind: unknown }).kind;
-      if (kind === 'proved_absent') return { kind } as const;
-      if (kind === 'unconfirmed') return { kind } as const;
+      if (kind === 'proved_absent' || kind === 'unconfirmed') return { kind };
     }
-    return { kind: 'unavailable' } as const;
+    return { kind: 'unavailable' };
   }
+
+  async function observe(command: 'save_prior_application_report' | 'check_prior_application_report',
+    entry: string, request: ReportRequest) {
+    return result(await call(command, { input: { entry, request } }), request);
+  }
+
+  function retryTarget(entry: string, request: ReportRequest, saveNumber: number) {
+    return isGoalId(entry) && validRequest(request) && Number.isSafeInteger(saveNumber) && saveNumber > 0;
+  }
+
+  async function prepare(entry: string, request: ReportRequest, saveNumber: number): Promise<ReportResult | ReportRetryOffer> {
+    if (!retryTarget(entry, request, saveNumber)) return { kind: 'unavailable' };
+    const raw = await call('prepare_prior_application_report_retry', { input: { entry, request, saveNumber } });
+    const offer = raw as ReportRetryOffer;
+    if (fields(offer, ['kind', 'posting', 'request', 'saveNumber', 'consentId']) && offer.kind === 'retry_offered' &&
+      refersTo(offer.posting, posting) && validRequest(offer.request) && sameReportRequest(offer.request, request) &&
+      offer.saveNumber === saveNumber && isGoalId(offer.consentId)) return structuredClone(offer);
+    return result(raw, request);
+  }
+
+  async function retry(entry: string, request: ReportRequest, saveNumber: number, consentId: string): Promise<ReportResult> {
+    if (!retryTarget(entry, request, saveNumber) || !isGoalId(consentId)) return { kind: 'unavailable' };
+    return result(await call('retry_prior_application_report', { input: { entry, request, saveNumber, consentId } }), request);
+  }
+
   async function offer(entry: string) {
     const raw = await call('offer_prior_application_report', { input: { entry } });
     const candidate = raw as { requestId: string; posting: PostingReference };
@@ -125,7 +164,7 @@ export function personalApplicationReports(call: Invoke, posting: PostingReferen
       ? candidate.requestId : null;
   }
   return {
-    read, offer,
+    read, offer, prepare, retry,
     save: (entry: string, request: ReportRequest) => observe('save_prior_application_report', entry, request),
     check: (entry: string, request: ReportRequest) => observe('check_prior_application_report', entry, request),
   };
