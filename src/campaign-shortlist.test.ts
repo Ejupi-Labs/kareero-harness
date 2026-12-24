@@ -1351,6 +1351,41 @@ it.each([
   app.dispose();
 });
 
+it('Campaign email in personal History times out independently from a later exact report Check', async () => {
+  const f = personalHistory();
+  let release!: () => void;
+  f.email.mockImplementationOnce(async index => {
+    await new Promise<void>(resolve => { release = resolve; });
+    return uncertainEmail(f.reference(index));
+  });
+  const save = f.writes.getMockImplementation()!;
+  f.writes.mockImplementationOnce(async (...args) => { await save(...args); throw new Error('Lost personal Save reply'); });
+  const app = await f.mountDefaultTransport(true);
+  vi.useFakeTimers();
+  try {
+    f.historyAction(0).click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.email).toHaveBeenCalledExactlyOnceWith(0);
+    await vi.advanceTimersByTimeAsync(10_001);
+    expect(campaignEmailPanel(f.host).textContent).toContain('Campaign email history unavailable');
+    f.control('Record a prior application').click();
+    await vi.advanceTimersByTimeAsync(0);
+    f.control('Save application report').click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.host.textContent).toContain('Couldn’t confirm this save. Check this report.');
+    const check = f.control('Check this report');
+    check.focus(); check.click();
+    await vi.advanceTimersByTimeAsync(0);
+    const [index, , request] = f.writes.mock.calls[0];
+    expect(f.check).toHaveBeenCalledExactlyOnceWith(index, request);
+    expect(f.host.textContent).toContain('Application report saved');
+    release(); await vi.advanceTimersByTimeAsync(0);
+    expect(campaignEmailPanel(f.host).textContent).toContain('Campaign email history unavailable');
+    expect(f.host.textContent).not.toContain(campaignEmailReference);
+    expect(f.email).toHaveBeenCalledExactlyOnceWith(0);
+  } finally { vi.useRealTimers(); app.dispose(); }
+});
+
 it('Campaign email in personal History rereads after a result selection without moving focus or changing an unsaved report', async () => {
   const f = personalHistory();
   let release!: () => void;
