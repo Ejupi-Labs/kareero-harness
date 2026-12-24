@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Goal, GoalAdapter, Invoke } from './local-goals';
 import { mountApp } from './main';
+import { readFileSync } from 'node:fs';
 
 const id = (number: number) => `123e4567-e89b-42d3-a456-${String(number).padStart(12, '0')}`;
 const goal: Goal = { id: id(1), title: 'Rail systems', aim: null, createdAt: '2026-10-05T09:00:00.000Z' };
@@ -15,6 +16,7 @@ let root: HTMLElement;
 let dispose: (() => void) | undefined;
 
 beforeEach(() => {
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true);
   root = document.createElement('div');
   document.body.append(root);
 });
@@ -23,6 +25,8 @@ afterEach(() => {
   dispose?.();
   dispose = undefined;
   root.remove();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 function action(name: string) {
@@ -58,9 +62,11 @@ it('opens and returns to a fresh Direct parent without a second saved-goal open'
   const child = deferred<string>();
   const call = vi.fn<Invoke>(async (command, args) => {
     if (command === 'open_saved_goal_entry') return { goal, entry: id(2) };
+    if (command === 'list_retained_panta_collections') return [];
     if (command === 'enter_followed_companies') {
       return (args?.input as { entry: string }).entry === id(2) ? child.promise : id(5);
     }
+    if (command === 'read_followed_companies_shelf') return { status: 'unavailable' };
     if (command === 'return_from_followed_companies') return id(4);
     if (command === 'leave_saved_goal_entry') return null;
     throw new Error(`Unexpected navigation command: ${command}`);
@@ -68,7 +74,7 @@ it('opens and returns to a fresh Direct parent without a second saved-goal open'
 
   await openSavedGoal(call);
   action('open-followed-companies').click();
-  expect(document.activeElement?.textContent).toBe('Followed companies');
+  expect(document.activeElement?.id).not.toBe('followed-companies-heading');
   expect(root.querySelector('main')?.textContent).toContain(goal.title);
   expect(status()).toBe('Opening followed companies…');
 
@@ -85,15 +91,19 @@ it('opens and returns to a fresh Direct parent without a second saved-goal open'
   await vi.waitFor(() => expect(status()).toBe('Saved company records are unavailable.'));
   expect(call.mock.calls).toEqual([
     ['open_saved_goal_entry', { input: { id: goal.id } }],
+    ['list_retained_panta_collections', entryInput(id(2))],
     ['enter_followed_companies', entryInput(id(2))],
+    ['read_followed_companies_shelf', entryInput(id(3))],
     ['return_from_followed_companies', entryInput(id(3))],
     ['enter_followed_companies', entryInput(id(4))],
+    ['read_followed_companies_shelf', entryInput(id(5))],
   ]);
 });
 
 it('holds ordinary access after native denial and preserves its prior parent for another deliberate entry', async () => {
   const call = vi.fn<Invoke>(async command => {
     if (command === 'open_saved_goal_entry') return { goal, entry: id(2) };
+    if (command === 'list_retained_panta_collections') return [];
     if (command === 'enter_followed_companies') throw new Error('Unavailable');
     if (command === 'leave_saved_goal_entry') return null;
     throw new Error(`Unexpected navigation command: ${command}`);
@@ -110,6 +120,7 @@ it('holds ordinary access after native denial and preserves its prior parent for
   await vi.waitFor(() => expect(status()).toBe('Followed companies are unavailable for this goal.'));
   expect(call.mock.calls).toEqual([
     ['open_saved_goal_entry', { input: { id: goal.id } }],
+    ['list_retained_panta_collections', entryInput(id(2))],
     ['enter_followed_companies', entryInput(id(2))],
     ['enter_followed_companies', entryInput(id(2))],
   ]);
@@ -138,6 +149,7 @@ it('retires a late abandoned child while a newer Direct child stays usable', asy
       return (args?.input as { entry: string }).entry === id(2) ? abandoned.promise : id(5);
     }
     if (command === 'leave_saved_goal_entry') return null;
+    if (command === 'read_followed_companies_shelf') return { status: 'unavailable' };
     if (command === 'return_from_followed_companies') return id(6);
     throw new Error(`Unexpected navigation command: ${command}`);
   });
@@ -170,6 +182,7 @@ it('offers the company entry only after the person returns from Agent to a fresh
     if (command === 'enter_person_agent') return { entry: id(3), session: agent };
     if (command === 'leave_saved_goal_entry') return null;
     if (command === 'enter_followed_companies') return id(5);
+    if (command === 'read_followed_companies_shelf') return { status: 'unavailable' };
     throw new Error(`Unexpected navigation command: ${command}`);
   });
 
@@ -219,6 +232,7 @@ it('withdraws the company child on Settings and returns to a freshly opened save
   const call = vi.fn<Invoke>(async command => {
     if (command === 'open_saved_goal_entry') return { goal, entry: ++goalOpens === 1 ? id(2) : id(4) };
     if (command === 'enter_followed_companies') return id(3);
+    if (command === 'read_followed_companies_shelf') return { status: 'unavailable' };
     if (command === 'leave_saved_goal_entry') return null;
     throw new Error(`Unexpected navigation command: ${command}`);
   });
@@ -233,4 +247,1115 @@ it('withdraws the company child on Settings and returns to a freshly opened save
   expect(status()).toBeUndefined();
   expect(call.mock.calls.filter(([command]) => command === 'open_saved_goal_entry')).toHaveLength(2);
   expect(call.mock.calls.some(([command]) => command === 'return_from_followed_companies')).toBe(false);
+});
+
+
+it('runs a real passive shelf request and discards a late response after Back', async () => {
+  const pending = deferred<unknown>();
+  const call = vi.fn<Invoke>(async command => {
+    if (command === 'open_saved_goal_entry') return { goal, entry: id(2) };
+    if (command === 'enter_followed_companies') return id(3);
+    if (command === 'read_followed_companies_shelf') return pending.promise;
+    if (command === 'return_from_followed_companies') return id(4);
+    if (command === 'leave_saved_goal_entry') return null;
+    throw new Error(`Unexpected navigation command: ${command}`);
+  });
+  await openSavedGoal(call);
+  action('open-followed-companies').click();
+  await vi.waitFor(() => expect(call).toHaveBeenCalledWith('read_followed_companies_shelf', entryInput(id(3))));
+  expect(status()).toBe('Opening followed companies…');
+  action('back-from-followed-companies').click();
+  const later = action('open-agent');
+  later.focus();
+  pending.resolve({ status: 'unavailable' });
+  await vi.waitFor(() => expect(call).toHaveBeenCalledWith('return_from_followed_companies', entryInput(id(3))));
+  expect(status()).toBeUndefined();
+  expect(document.activeElement).toBe(later);
+  expect(call.mock.calls.filter(([name]) => name === 'read_followed_companies_shelf')).toHaveLength(1);
+});
+
+it('arrives once with the exact current goal and settled answer in the heading description', async () => {
+  const call = vi.fn<Invoke>(async command => {
+    if (command === 'open_saved_goal_entry') return { goal, entry: id(2) };
+    if (command === 'enter_followed_companies') return id(3);
+    if (command === 'read_followed_companies_shelf') return { status: 'unavailable' };
+    if (command === 'leave_saved_goal_entry') return null;
+    throw new Error(`Unexpected navigation command: ${command}`);
+  });
+  await openSavedGoal(call);
+  const arrivals: string[] = [];
+  root.addEventListener('focusin', event => {
+    const heading = event.target as HTMLElement;
+    if (heading.id !== 'followed-companies-heading') return;
+    const description = (heading.getAttribute('aria-describedby') ?? '').split(/\s+/)
+      .map(identifier => document.getElementById(identifier)?.textContent).filter(Boolean).join(' ');
+    arrivals.push(description);
+  });
+  action('open-followed-companies').focus();
+  action('open-followed-companies').click();
+  await vi.waitFor(() => expect(status()).toBe('Saved company records are unavailable.'));
+  expect(arrivals).toEqual(['Rail systems Saved company records are unavailable.']);
+  expect(document.activeElement?.id).toBe('followed-companies-heading');
+  const result = root.querySelector('#followed-companies-answer')!;
+  expect(result.getAttribute('role')).not.toBe('status');
+  expect(result.getAttribute('aria-live')).not.toBe('polite');
+  expect(call.mock.calls.filter(([name]) => name === 'read_followed_companies_shelf')).toHaveLength(1);
+});
+
+it('prepares the settled result while Return is held and focuses once on release', async () => {
+  const call = vi.fn<Invoke>(async command => {
+    if (command === 'open_saved_goal_entry') return { goal, entry: id(2) };
+    if (command === 'enter_followed_companies') return id(3);
+    if (command === 'read_followed_companies_shelf') return { status: 'unavailable' };
+    if (command === 'leave_saved_goal_entry') return null;
+    throw new Error(`Unexpected navigation command: ${command}`);
+  });
+  await openSavedGoal(call);
+  const focus = vi.fn();
+  root.addEventListener('focusin', focus);
+  const opener = action('open-followed-companies');
+  opener.focus();
+  focus.mockClear();
+  opener.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }));
+  opener.click();
+  await vi.waitFor(() => expect(status()).toBe('Saved company records are unavailable.'));
+  expect(focus).not.toHaveBeenCalled();
+  const repeat = new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', repeat: true, bubbles: true, cancelable: true });
+  document.body.dispatchEvent(repeat);
+  expect(repeat.defaultPrevented).toBe(true);
+  document.body.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }));
+  await vi.waitFor(() => expect(document.activeElement?.id).toBe('followed-companies-heading'));
+  expect(focus).toHaveBeenCalledTimes(1);
+  expect(document.activeElement?.getAttribute('aria-describedby')).toBe('followed-companies-goal followed-companies-status');
+  expect(call.mock.calls.filter(([name]) => name === 'read_followed_companies_shelf')).toHaveLength(1);
+});
+
+it.each(['Tab to Back', 'selection', 'wheel', 'blur', 'hidden'] as const)('leaves a later %s in place while the ordinary answer settles', async movement => {
+  const response = deferred<unknown>();
+  const call = vi.fn<Invoke>(async command => {
+    if (command === 'open_saved_goal_entry') return { goal, entry: id(2) };
+    if (command === 'enter_followed_companies') return id(3);
+    if (command === 'read_followed_companies_shelf') return response.promise;
+    if (command === 'leave_saved_goal_entry') return null;
+    throw new Error(`Unexpected navigation command: ${command}`);
+  });
+  await openSavedGoal(call);
+  action('open-followed-companies').focus();
+  action('open-followed-companies').click();
+  await vi.waitFor(() => expect(call).toHaveBeenCalledWith('read_followed_companies_shelf', entryInput(id(3))));
+  const heading = root.querySelector('#followed-companies-heading');
+  const back = action('back-from-followed-companies');
+  const selectedGoal = root.querySelector('#followed-companies-goal')!;
+  expect(status()).toBe('Opening followed companies…');
+  expect(back.disabled).toBe(false);
+  const originalFocus = document.activeElement;
+  let restoreHidden: (() => void) | undefined;
+  if (movement === 'Tab to Back') {
+    const tab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+    document.body.dispatchEvent(tab);
+    expect(tab.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(back);
+  } else if (movement === 'selection') {
+    document.getSelection()!.selectAllChildren(selectedGoal);
+    document.dispatchEvent(new Event('selectionchange'));
+  } else if (movement === 'wheel') window.dispatchEvent(new WheelEvent('wheel'));
+  else if (movement === 'blur') window.dispatchEvent(new Event('blur'));
+  else {
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    restoreHidden = () => hidden.mockRestore();
+    document.dispatchEvent(new Event('visibilitychange'));
+  }
+  try {
+    response.resolve({ status: 'ready', rows: [{ title: 'Unapproved synthetic company' }] });
+    await vi.waitFor(() => expect(status()).toBe('Followed companies are unavailable for this goal.'));
+    expect(document.activeElement).toBe(movement === 'Tab to Back' ? back : originalFocus);
+    expect(heading?.getAttribute('aria-describedby')).toBeNull();
+    expect(root.querySelector('#followed-companies-answer')?.getAttribute('role')).toBe('status');
+    expect(root.querySelector('#followed-companies-answer')?.getAttribute('aria-live')).toBe('polite');
+    expect(root.querySelector('main')?.textContent).not.toContain('Unapproved synthetic company');
+    if (movement === 'selection') expect(document.getSelection()?.toString()).toBe(goal.title);
+    expect(call.mock.calls.filter(([name]) => name === 'read_followed_companies_shelf')).toHaveLength(1);
+  } finally { restoreHidden?.(); document.getSelection()?.removeAllRanges(); }
+});
+
+it.each(['inactive', 'blur repeat', 'alternate repeat', 'uninterrupted repeat', 'malformed', 'pending selection', 'spanning selection'] as const)('protects the company answer from %s', async mode => {
+  const response = deferred<unknown>();
+  const call = vi.fn<Invoke>(async command => {
+    if (command === 'open_saved_goal_entry') return { goal, entry: id(2) };
+    if (command === 'enter_followed_companies') return id(3);
+    if (command === 'read_followed_companies_shelf') return response.promise;
+    if (command === 'return_from_followed_companies') return id(4);
+    if (command === 'leave_saved_goal_entry') return null;
+    throw new Error(`Unexpected navigation command: ${command}`);
+  });
+  await openSavedGoal(call);
+  const opener = action('open-followed-companies');
+  opener.focus();
+  const active = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  const key = (target: EventTarget, name: string, code: string, repeat = false, type = 'keydown') =>
+    target.dispatchEvent(new KeyboardEvent(type, { key: name, code, repeat, bubbles: true, cancelable: true }));
+  try {
+    if (mode.includes('repeat')) key(opener, 'Enter', 'Enter');
+    opener.click();
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith('read_followed_companies_shelf', entryInput(id(3))));
+    if (mode === 'inactive') active.mockReturnValue(false);
+    let previousSelection: string | undefined;
+    if (mode.includes('selection')) {
+      const selection = document.getSelection()!;
+      if (mode === 'pending selection') selection.selectAllChildren(root.querySelector('#followed-companies-status')!);
+      else selection.setBaseAndExtent(root.querySelector('#followed-companies-goal')!.firstChild!, 0,
+        action('back-from-followed-companies').firstChild!, 'Back to goal'.length);
+      previousSelection = selection.toString();
+      document.dispatchEvent(new Event('selectionchange'));
+    }
+    if (mode.includes('repeat')) {
+      key(document.body, 'Tab', 'Tab');
+      const back = action('back-from-followed-companies');
+      expect(document.activeElement).toBe(back);
+      if (mode === 'blur repeat') {
+        active.mockReturnValue(false);
+        window.dispatchEvent(new Event('blur'));
+        active.mockReturnValue(true);
+        window.dispatchEvent(new Event('focus'));
+      }
+      expect(key(back, 'Enter', mode === 'alternate repeat' ? 'NumpadEnter' : 'Enter', true)).toBe(false);
+      key(back, 'Enter', mode === 'alternate repeat' ? 'NumpadEnter' : 'Enter', false, 'keyup');
+      key(back, 'Enter', 'Enter', false, 'keyup');
+      expect(key(back, 'Enter', 'Enter')).toBe(true);
+    }
+    response.resolve(mode === 'malformed' ? { status: 'unavailable', companies: [{ name: 'Unexpected company' }] } : { status: 'unavailable' });
+    await vi.waitFor(() => expect(status()).not.toContain('Opening'));
+    if (mode === 'inactive') expect(document.activeElement?.id).not.toBe('followed-companies-heading');
+    if (mode.includes('selection')) {
+      expect(document.getSelection()?.toString()).toBe(previousSelection);
+      const previous = root.querySelector('.followed-companies-previous-status');
+      expect(previous?.getAttribute('aria-hidden')).toBe('true');
+      expect(status()).toBe('Saved company records are unavailable.');
+      const current = root.querySelector('#followed-companies-status');
+      const live = root.querySelector('.followed-companies [aria-live="polite"]') ?? root.querySelector('[aria-live="polite"]#followed-companies-status');
+      expect(live?.textContent).toContain('Saved company records are unavailable.');
+      document.getSelection()?.removeAllRanges();
+      document.dispatchEvent(new Event('selectionchange'));
+      expect(previous?.isConnected).toBe(false);
+      expect(root.querySelector('#followed-companies-status')).toBe(current);
+      expect(current?.parentElement?.id).toBe('followed-companies-answer');
+      expect(status()).toBe('Saved company records are unavailable.');
+    }
+    if (mode === 'malformed') expect(status()).toBe('Followed companies are unavailable for this goal.');
+    expect(call.mock.calls.filter(([name]) => name === 'read_followed_companies_shelf')).toHaveLength(1);
+  } finally { active.mockRestore(); document.getSelection()?.removeAllRanges(); }
+});
+
+it.each(['immediate', 'delayed'] as const)('keeps the original focused opener connected until the %s heading transfer', async timing => {
+  const response = deferred<unknown>();
+  const call = vi.fn<Invoke>(async command => {
+    if (command === 'open_saved_goal_entry') return { goal, entry: id(2) };
+    if (command === 'enter_followed_companies') return id(3);
+    if (command === 'read_followed_companies_shelf') return timing === 'delayed' ? response.promise : { status: 'unavailable' };
+    if (command === 'return_from_followed_companies') return id(4);
+    if (command === 'leave_saved_goal_entry') return null;
+    throw new Error(`Unexpected navigation command: ${command}`);
+  });
+  await openSavedGoal(call);
+  const opener = action('open-followed-companies');
+  const ancestry = [opener.parentElement!, opener.parentElement!.parentElement!];
+  opener.focus();
+  const transfers: Array<{ connected: boolean; active: Element | null; ancestry: boolean; heading: HTMLElement }> = [];
+  const focus = HTMLElement.prototype.focus;
+  const watch = vi.spyOn(HTMLElement.prototype, 'focus').mockImplementation(function (this: HTMLElement, options) {
+    if (this.id === 'followed-companies-heading') transfers.push({ connected: opener.isConnected, active: document.activeElement,
+      ancestry: ancestry.every(node => node.isConnected && node.contains(opener)), heading: this });
+    focus.call(this, options);
+  });
+  try {
+    opener.click();
+    const heading = root.querySelector('#followed-companies-heading');
+    const back = action('back-from-followed-companies');
+    expect(opener.isConnected).toBe(true);
+    expect(document.activeElement).toBe(opener);
+    expect(opener.getAttribute('aria-disabled')).toBe('true');
+    expect(opener.tabIndex).toBe(-1);
+    expect(opener.hasAttribute('data-action')).toBe(false);
+    expect(opener.hasAttribute('data-focus')).toBe(false);
+    expect(root.querySelector('[data-action="verified-openings"]')).toBeNull();
+    expect(Array.from(root.querySelectorAll('button'), button => button.textContent)).toEqual(['Today', 'Settings', 'Followed companies', 'Back to goal']);
+    opener.click();
+    if (timing === 'delayed') response.resolve({ status: 'unavailable' });
+    await vi.waitFor(() => expect(document.activeElement).toBe(heading));
+    expect(transfers).toEqual([{ connected: true, active: opener, ancestry: true, heading }]);
+    expect(opener.isConnected).toBe(false);
+    expect(ancestry.every(node => !node.isConnected)).toBe(true);
+    expect(action('back-from-followed-companies')).toBe(back);
+    expect(Array.from(root.querySelectorAll('button'), button => button.textContent)).toEqual(['Today', 'Settings', 'Back to goal']);
+    expect(call.mock.calls.filter(([name]) => name === 'read_followed_companies_shelf')).toHaveLength(1);
+    back.click();
+    expect(document.activeElement).toBe(action('open-followed-companies'));
+    expect(document.activeElement).not.toBe(opener);
+  } finally { watch.mockRestore(); }
+});
+
+it.each(['release', 'Tab', 'reverse Tab', 'selected departure', 'blur without departure', 'pointer without focus'] as const)('handles the transient company control during %s', async mode => {
+  const response = deferred<unknown>();
+  const call = vi.fn<Invoke>(async command => {
+    if (command === 'open_saved_goal_entry') return { goal, entry: id(2) };
+    if (command === 'enter_followed_companies') return id(3);
+    if (command === 'read_followed_companies_shelf') return response.promise;
+    if (command === 'return_from_followed_companies') return id(4);
+    if (command === 'leave_saved_goal_entry') return null;
+    throw new Error(`Unexpected navigation command: ${command}`);
+  });
+  await openSavedGoal(call);
+  const opener = action('open-followed-companies');
+  if (mode !== 'pointer without focus') opener.focus();
+  const key = (name: string, type = 'keydown') => opener.dispatchEvent(new KeyboardEvent(type, { key: name, code: name, bubbles: true, cancelable: true }));
+  if (mode === 'release') key('Enter');
+  opener.click();
+  await vi.waitFor(() => expect(call).toHaveBeenCalledWith('read_followed_companies_shelf', entryInput(id(3))));
+  const heading = root.querySelector('#followed-companies-heading');
+  const back = action('back-from-followed-companies');
+  expect(opener.isConnected).toBe(mode !== 'pointer without focus');
+  if (mode === 'Tab') {
+    expect(key('Tab')).toBe(false);
+    expect(document.activeElement).toBe(back);
+    expect(opener.isConnected).toBe(false);
+  }
+  if (mode === 'reverse Tab') {
+    expect(opener.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }))).toBe(true);
+    action('settings').focus();
+    expect(opener.isConnected).toBe(false);
+    expect(document.activeElement).toBe(action('settings'));
+  }
+  let restoreFocusObservation: (() => void) | undefined;
+  if (mode === 'selected departure') {
+    const selection = document.getSelection()!;
+    const text = opener.firstChild!;
+    selection.setBaseAndExtent(text, 0, text, 'Followed companies'.length);
+    expect(selection.toString()).toBe('Followed companies');
+    document.dispatchEvent(new Event('selectionchange'));
+    // Model a focus event whose platform keeps the existing selection.
+    // jsdom's native button focus changes the selected text itself.
+    const active = vi.spyOn(document, 'activeElement', 'get').mockReturnValue(back);
+    restoreFocusObservation = () => active.mockRestore();
+    back.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+    expect(opener.isConnected).toBe(true);
+    expect(selection.toString()).toBe('Followed companies');
+  }
+  if (mode === 'blur without departure') {
+    window.dispatchEvent(new Event('blur'));
+    expect(opener.isConnected).toBe(true);
+    expect(document.activeElement).toBe(opener);
+  }
+  response.resolve({ status: 'unavailable' });
+  await vi.waitFor(() => expect(status()).toBe('Saved company records are unavailable.'));
+  if (mode === 'release') {
+    expect(document.activeElement).toBe(opener);
+    expect(opener.isConnected).toBe(true);
+    key('Enter', 'keyup');
+    await vi.waitFor(() => expect(document.activeElement).toBe(heading));
+    expect(opener.isConnected).toBe(false);
+  } else if (mode === 'blur without departure') {
+    expect(document.activeElement).toBe(opener);
+    expect(opener.isConnected).toBe(true);
+    opener.blur(); await Promise.resolve();
+    expect(opener.isConnected).toBe(false);
+  } else if (mode === 'selected departure') {
+    expect(document.getSelection()?.toString()).toBe('Followed companies');
+    expect(opener.isConnected).toBe(true);
+    document.getSelection()?.removeAllRanges();
+    document.dispatchEvent(new Event('selectionchange'));
+    expect(opener.isConnected).toBe(false);
+    expect(document.activeElement).toBe(back);
+    restoreFocusObservation?.();
+  }
+  expect(action('back-from-followed-companies')).toBe(back);
+  expect(call.mock.calls.filter(([name]) => name === 'read_followed_companies_shelf')).toHaveLength(1);
+});
+
+function companyPointer(target: EventTarget, type: string, buttons: number, pointerId = 7) {
+  const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, buttons });
+  Object.defineProperties(event, { pointerId: { value: pointerId }, isPrimary: { value: true } });
+  target.dispatchEvent(event);
+}
+
+it.each(['Back focus', 'collapsed first selection point'] as const)('keeps company press geometry through native release after %s', async mode => {
+  const response = deferred<unknown>();
+  const call = vi.fn<Invoke>(async command => {
+    if (command === 'open_saved_goal_entry') return { goal, entry: id(2) };
+    if (command === 'enter_followed_companies') return id(3);
+    if (command === 'read_followed_companies_shelf') return response.promise;
+    if (command === 'return_from_followed_companies') return id(4);
+    if (command === 'leave_saved_goal_entry') return null;
+    throw new Error(`Unexpected navigation command: ${command}`);
+  });
+  await openSavedGoal(call);
+  const opener = action('open-followed-companies');
+  opener.focus(); opener.click();
+  await vi.waitFor(() => expect(call).toHaveBeenCalledWith('read_followed_companies_shelf', entryInput(id(3))));
+  const back = action('back-from-followed-companies');
+  const goalText = root.querySelector('#followed-companies-goal')!;
+  const geometry = vi.spyOn(back, 'getBoundingClientRect').mockImplementation(() => new DOMRect(10,
+    (opener.isConnected ? 100 : 20) + (status() === 'Opening followed companies…' ? 100 : 150), 140, 50));
+  const top = back.getBoundingClientRect().top;
+  const target = mode === 'Back focus' ? back : goalText;
+  try {
+    companyPointer(target, 'pointerdown', 1);
+    if (mode === 'Back focus') back.focus();
+    else {
+      opener.blur(); await Promise.resolve();
+      const selection = document.getSelection()!;
+      selection.collapse(goalText.firstChild!, 0);
+      document.dispatchEvent(new Event('selectionchange'));
+    }
+    expect(opener.isConnected).toBe(true);
+    expect(back.getBoundingClientRect().top).toBe(top);
+    response.resolve({ status: 'unavailable' });
+    for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+    expect(back.getBoundingClientRect().top).toBe(top);
+    if (mode !== 'Back focus') {
+      document.getSelection()!.setBaseAndExtent(goalText.firstChild!, 0, goalText.firstChild!, 4);
+      document.dispatchEvent(new Event('selectionchange'));
+      expect(document.getSelection()?.toString()).toBe('Rail');
+    }
+    companyPointer(target, 'pointerup', 0);
+    expect(back.getBoundingClientRect().top).toBe(top);
+    expect(call.mock.calls.filter(([name]) => name === 'return_from_followed_companies')).toHaveLength(0);
+    if (mode === 'Back focus') {
+      back.click(); await vi.waitFor(() => expect(call.mock.calls.filter(([name]) => name === 'return_from_followed_companies')).toHaveLength(1));
+      expect(document.activeElement).toBe(action('open-followed-companies'));
+    } else {
+      target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+      await vi.waitFor(() => expect(status()).toBe('Saved company records are unavailable.'));
+      expect(document.getSelection()?.toString()).toBe('Rail');
+      expect(opener.isConnected).toBe(false);
+    }
+  } finally { geometry.mockRestore(); document.getSelection()?.removeAllRanges(); }
+});
+
+it.each(['release outside', 'cancel', 'lost capture', 'missing release', 'wheel after missing release', 'blur', 'keyboard', 'next pointer'] as const)('settles a delayed company result after %s without activating Back', async mode => {
+  const response = deferred<unknown>();
+  const call = vi.fn<Invoke>(async command => {
+    if (command === 'open_saved_goal_entry') return { goal, entry: id(2) };
+    if (command === 'enter_followed_companies') return id(3);
+    if (command === 'read_followed_companies_shelf') return response.promise;
+    if (command === 'return_from_followed_companies') return id(4);
+    if (command === 'leave_saved_goal_entry') return null;
+    throw new Error(`Unexpected navigation command: ${command}`);
+  });
+  await openSavedGoal(call);
+  const opener = action('open-followed-companies'); opener.focus(); opener.click();
+  await vi.waitFor(() => expect(call).toHaveBeenCalledWith('read_followed_companies_shelf', entryInput(id(3))));
+  const back = action('back-from-followed-companies');
+  const frames: FrameRequestCallback[] = [];
+  const schedule = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => { frames.push(callback); return frames.length; });
+  const cancel = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
+  const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+  const bounds = vi.spyOn(back, 'getBoundingClientRect').mockReturnValue(new DOMRect(30, window.innerHeight - 20, 200, 30));
+  try {
+    companyPointer(back, 'pointerdown', 1);
+    back.focus(); await Promise.resolve();
+    expect(scroll).not.toHaveBeenCalled();
+    response.resolve({ status: 'unavailable' });
+    for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+    expect(opener.isConnected).toBe(true);
+    if (mode === 'release outside') {
+      companyPointer(document.body, 'pointerup', 0);
+      expect(opener.isConnected).toBe(true);
+      frames.splice(0).forEach(frame => frame(1));
+    } else if (mode === 'cancel') companyPointer(back, 'pointercancel', 0);
+    else if (mode === 'lost capture') companyPointer(back, 'lostpointercapture', 0);
+    else if (mode === 'missing release') companyPointer(back, 'pointermove', 0);
+    else if (mode === 'wheel after missing release') window.dispatchEvent(new WheelEvent('wheel', { buttons: 0 }));
+    else if (mode === 'blur') window.dispatchEvent(new Event('blur'));
+    else if (mode === 'keyboard') back.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+    else {
+      companyPointer(back, 'pointerup', 0);
+      companyPointer(back, 'pointerout', 0);
+      expect(opener.isConnected).toBe(true);
+      companyPointer(back, 'pointerdown', 1, 8);
+      companyPointer(back, 'pointercancel', 0, 8);
+    }
+    await vi.waitFor(() => expect(status()).toBe('Saved company records are unavailable.'));
+    expect(opener.isConnected).toBe(false);
+    expect(document.activeElement).toBe(back);
+    expect(call.mock.calls.filter(([name]) => name === 'return_from_followed_companies')).toHaveLength(0);
+    expect(root.querySelector('#followed-companies-answer')?.getAttribute('aria-live')).toBe('polite');
+    back.click();
+    expect(document.activeElement).toBe(action('open-followed-companies'));
+    await vi.waitFor(() => expect(call.mock.calls.filter(([name]) => name === 'return_from_followed_companies')).toHaveLength(1));
+  } finally { schedule.mockRestore(); cancel.mockRestore(); scroll.mockRestore(); bounds.mockRestore(); }
+});
+
+async function openPendingCompanyPress() {
+  const response = deferred<unknown>();
+  const call = vi.fn<Invoke>(async command => {
+    if (command === 'open_saved_goal_entry') return { goal, entry: id(2) };
+    if (command === 'enter_followed_companies') return id(3);
+    if (command === 'read_followed_companies_shelf') return response.promise;
+    if (command === 'return_from_followed_companies') return id(4);
+    if (command === 'leave_saved_goal_entry') return null;
+    throw new Error(`Unexpected navigation command: ${command}`);
+  });
+  await openSavedGoal(call);
+  const opener = action('open-followed-companies'); opener.focus(); opener.click();
+  await vi.waitFor(() => expect(call).toHaveBeenCalledWith('read_followed_companies_shelf', entryInput(id(3))));
+  return { opener, back: action('back-from-followed-companies'), response, call };
+}
+
+it.each(['during press', 'after outside release'] as const)('uses the workspace outline on actual company Back focus when the answer settles %s', async timing => {
+  const { opener, back, response, call } = await openPendingCompanyPress();
+  const stylesheet = document.createElement('style');
+  stylesheet.textContent = readFileSync('src/styles.css', 'utf8');
+  document.head.append(stylesheet);
+  try {
+    const selector = '.followed-companies button[data-action="back-from-followed-companies"]:focus';
+    const rules = Array.from(stylesheet.sheet!.cssRules);
+    const focusRule = rules.find((rule): rule is CSSStyleRule =>
+      rule.type === CSSRule.STYLE_RULE && (rule as CSSStyleRule).selectorText === selector);
+    const forcedColors = rules.filter((rule): rule is CSSMediaRule => rule.type === CSSRule.MEDIA_RULE)
+      .filter(rule => rule.media.mediaText === '(forced-colors: active)')
+      .flatMap(rule => Array.from(rule.cssRules));
+    const forcedFocusRule = forcedColors.find((rule): rule is CSSStyleRule =>
+      rule.type === CSSRule.STYLE_RULE && (rule as CSSStyleRule).selectorText === selector);
+
+    companyPointer(back, 'pointerover', 0);
+    expect(document.activeElement).toBe(opener);
+    expect(back.matches(selector)).toBe(false);
+
+    companyPointer(back, 'pointerdown', 1);
+    back.focus();
+    expect(document.activeElement).toBe(back);
+    expect(back.matches(selector)).toBe(true);
+    // jsdom does not model native pointer focus-visible heuristics or paint. Require
+    // the production focus rule that matches the actual button regardless of modality.
+    expect(focusRule?.style.getPropertyValue('outline')).toBe('3px solid var(--focus)');
+    expect(focusRule?.style.getPropertyValue('outline-offset')).toBe('3px');
+    expect(forcedFocusRule?.style.getPropertyValue('outline-color').toLowerCase()).toBe('highlight');
+
+    if (timing === 'during press') {
+      response.resolve({ status: 'unavailable' });
+      for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+      expect(document.activeElement).toBe(back);
+      expect(back.matches(selector)).toBe(true);
+    }
+    companyPointer(document.body, 'pointerup', 0);
+    companyPointer(document.body, 'click', 0);
+    if (timing === 'after outside release') response.resolve({ status: 'unavailable' });
+    await vi.waitFor(() => expect(status()).toBe('Saved company records are unavailable.'));
+    expect(document.activeElement).toBe(back);
+    expect(action('back-from-followed-companies')).toBe(back);
+    expect(back.matches(selector)).toBe(true);
+    expect(call.mock.calls.filter(([name]) => name === 'return_from_followed_companies')).toHaveLength(0);
+
+    action('settings').focus();
+    expect(back.matches(selector)).toBe(false);
+    expect(action('settings').matches(selector)).toBe(false);
+    back.focus();
+    expect(back.matches(selector)).toBe(true);
+    back.click();
+    await vi.waitFor(() => expect(call.mock.calls.filter(([name]) => name === 'return_from_followed_companies')).toHaveLength(1));
+    expect(document.activeElement).toBe(action('open-followed-companies'));
+    expect(action('open-followed-companies').matches(selector)).toBe(false);
+  } finally { stylesheet.remove(); }
+});
+
+it.each(['before release', 'after release', 'delayed click'] as const)('publishes the company answer after a same-target release %s without losing Back', async timing => {
+  const frames: FrameRequestCallback[] = [];
+  vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => { frames.push(callback); return frames.length; });
+  vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    if (this.classList.contains('followed-companies-status')) return new DOMRect(10, 100, 200, this.textContent === 'Opening followed companies…' ? 100 : 150);
+    if (this.classList.contains('goal-workspace')) return new DOMRect(10, 0, 200, 80);
+    return new DOMRect();
+  });
+  const { opener, back, response, call } = await openPendingCompanyPress();
+  const wrapper = opener.closest('.followed-companies-opening')!;
+  const statusNode = root.querySelector<HTMLElement>('#followed-companies-status')!;
+  const geometry = vi.spyOn(back, 'getBoundingClientRect').mockImplementation(() => new DOMRect(10,
+    (wrapper.isConnected ? 100 : 20) + Math.max(statusNode.textContent === 'Opening followed companies…' ? 100 : 150,
+      Number.parseFloat(statusNode.style.minHeight) || 0), 140, 50));
+  const top = back.getBoundingClientRect().top;
+  companyPointer(back, 'pointerdown', 1); back.focus();
+  if (timing !== 'after release') response.resolve({ status: 'unavailable' });
+  for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+  companyPointer(back, 'pointerup', 0);
+  frames.splice(0).forEach(frame => frame(1));
+  if (timing === 'after release') response.resolve({ status: 'unavailable' });
+  for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+  frames.splice(0).forEach(frame => frame(2));
+  expect(status()).toBe('Saved company records are unavailable.');
+  expect(document.activeElement).toBe(back);
+  expect(call.mock.calls.filter(([name]) => name === 'return_from_followed_companies')).toHaveLength(0);
+  if (timing === 'delayed click') {
+    expect(opener.isConnected).toBe(false);
+    expect(wrapper.isConnected).toBe(true);
+    expect(wrapper.getAttribute('aria-hidden')).toBe('true');
+    expect(back.getBoundingClientRect().top).toBe(top);
+    companyPointer(back, 'click', 0);
+    await vi.waitFor(() => expect(call.mock.calls.filter(([name]) => name === 'return_from_followed_companies')).toHaveLength(1));
+  } else {
+    expect(wrapper.isConnected).toBe(true);
+    expect(back.getBoundingClientRect().top).toBe(top);
+    if (timing === 'before release') {
+      companyPointer(back, 'pointerdown', 1, 8);
+      companyPointer(back, 'pointercancel', 0, 8);
+    } else back.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+    expect(wrapper.isConnected).toBe(false);
+    expect(statusNode.style.minHeight).toBe('');
+    expect(document.activeElement).toBe(back);
+    expect(call.mock.calls.filter(([name]) => name === 'return_from_followed_companies')).toHaveLength(0);
+  }
+  geometry.mockRestore();
+});
+
+it.each(['cancel', 'click', 'outside cancel', 'outside click'] as const)('does not release primary company press A on unrelated primary B %s', async event => {
+  const { opener, back, response, call } = await openPendingCompanyPress();
+  const other = event.startsWith('outside') ? document.body : root.querySelector('#followed-companies-goal')!;
+  companyPointer(back, 'pointerdown', 1, 7); back.focus();
+  companyPointer(other, 'pointerdown', 1, 8);
+  response.resolve({ status: 'unavailable' });
+  for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+  companyPointer(other, event.endsWith('cancel') ? 'pointercancel' : 'click', 0, 8);
+  back.dispatchEvent(new KeyboardEvent('keydown', { key: 'Shift', bubbles: true }));
+  expect(opener.isConnected).toBe(true);
+  expect(status()).toBe('Opening followed companies…');
+  companyPointer(back, 'pointerup', 0, 7);
+  companyPointer(back, 'click', 0, 7);
+  await vi.waitFor(() => expect(call.mock.calls.filter(([name]) => name === 'return_from_followed_companies')).toHaveLength(1));
+});
+
+it.each([0, 100])('keeps the selected company goal at scroll %s until selection clears', async scrollTop => {
+  const { opener, response } = await openPendingCompanyPress();
+  const selectedGoal = root.querySelector('#followed-companies-goal')!;
+  const wrapper = opener.closest('.followed-companies-opening')!;
+  vi.spyOn(wrapper, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 200, 80));
+  const footprint = () => wrapper.isConnected ? (opener.isConnected ? 80 : Number.parseFloat((wrapper as HTMLElement).style.height)) + 20 : 0;
+  vi.spyOn(selectedGoal, 'getBoundingClientRect').mockImplementation(() => new DOMRect(20, 160 + footprint() - scrollTop, 200, 30));
+  vi.spyOn(window, 'scrollY', 'get').mockReturnValue(scrollTop);
+  const top = selectedGoal.getBoundingClientRect().top;
+  companyPointer(selectedGoal, 'pointerdown', 1); opener.blur(); await Promise.resolve();
+  const selection = document.getSelection()!;
+  selection.setBaseAndExtent(selectedGoal.firstChild!, 0, selectedGoal.firstChild!, 4);
+  document.dispatchEvent(new Event('selectionchange'));
+  response.resolve({ status: 'unavailable' });
+  companyPointer(selectedGoal, 'pointerup', 0); companyPointer(selectedGoal, 'click', 0);
+  await vi.waitFor(() => expect(status()).toBe('Saved company records are unavailable.'));
+  expect(selection.toString()).toBe('Rail');
+  expect(selection.anchorNode).toBe(selectedGoal.firstChild);
+  expect(selection.focusOffset).toBe(4);
+  expect(selectedGoal.getBoundingClientRect().top).toBe(top);
+  expect(opener.isConnected).toBe(false);
+  expect(wrapper.isConnected).toBe(true);
+  expect((wrapper as HTMLElement).style.height).toBe('80px');
+  selection.removeAllRanges(); document.dispatchEvent(new Event('selectionchange'));
+  expect(wrapper.isConnected).toBe(false);
+});
+
+it('reserves the natural terminal status while pending and removes only its footprint on an owned result', async () => {
+  let width = 300;
+  let tallest = 96;
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    if (!this.classList.contains('followed-companies-status')) return new DOMRect();
+    if (!this.id) {
+      expect(this.inert).toBe(true);
+      expect(this.getAttribute('aria-hidden')).toBe('true');
+      expect(this.hasAttribute('aria-live')).toBe(false);
+      expect(this.closest('[role="status"]')).toBeNull();
+      expect(this.style.width).toBe(`${width}px`);
+    }
+    return new DOMRect(10, 100, width, this.textContent === 'Opening followed companies…' ? 32 : tallest);
+  });
+  const { response, back } = await openPendingCompanyPress();
+  const statusNode = root.querySelector<HTMLElement>('#followed-companies-status')!;
+  expect(statusNode.style.minHeight).toBe('96px');
+  expect(root.querySelectorAll('.followed-companies-status')).toHaveLength(1);
+  width = 170; tallest = 144;
+  window.dispatchEvent(new Event('resize'));
+  expect(statusNode.style.minHeight).toBe('144px');
+  response.resolve({ status: 'unavailable' });
+  await vi.waitFor(() => expect(document.activeElement?.id).toBe('followed-companies-heading'));
+  expect(statusNode.style.minHeight).toBe('');
+  expect(root.querySelectorAll('.followed-companies-status')).toHaveLength(1);
+  expect(action('back-from-followed-companies')).toBe(back);
+});
+
+it('keeps the previous selected status and Back geometry when a released Back click is delayed', async () => {
+  const frames: FrameRequestCallback[] = [];
+  vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => { frames.push(callback); return frames.length; });
+  vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
+  const { opener, back, response, call } = await openPendingCompanyPress();
+  const original = root.querySelector('#followed-companies-status')!;
+  const shelf = root.querySelector('.followed-companies')!;
+  const selection = document.getSelection()!;
+  selection.selectAllChildren(original);
+  document.dispatchEvent(new Event('selectionchange'));
+  companyPointer(back, 'pointerdown', 1);
+  // Model native focus retaining the existing selected text, as a platform can.
+  const active = vi.spyOn(document, 'activeElement', 'get').mockReturnValue(back);
+  back.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+  response.resolve({ status: 'unavailable' });
+  companyPointer(back, 'pointerup', 0);
+  frames.splice(0).forEach(frame => frame(1));
+  await vi.waitFor(() => expect(status()).toBe('Saved company records are unavailable.'));
+  expect(selection.toString()).toBe('Opening followed companies…');
+  expect(root.querySelector('#followed-companies-status')?.previousElementSibling).toBe(shelf);
+  expect(opener.isConnected).toBe(false);
+  expect(call.mock.calls.filter(([name]) => name === 'return_from_followed_companies')).toHaveLength(0);
+  active.mockRestore();
+  companyPointer(back, 'click', 0);
+  await vi.waitFor(() => expect(call.mock.calls.filter(([name]) => name === 'return_from_followed_companies')).toHaveLength(1));
+  document.getSelection()?.removeAllRanges();
+});
+
+it.each([
+  ['forward', 'during press'], ['reverse', 'during press'],
+  ['forward', 'after release'], ['reverse', 'after release'],
+] as const)('preserves selected status and Back coordinates at zero scroll for %s range settling %s', async (direction, timing) => {
+  const frames: FrameRequestCallback[] = [];
+  vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => { frames.push(callback); return frames.length; });
+  vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
+  vi.spyOn(window, 'scrollY', 'get').mockReturnValue(0);
+  const { opener, back, response } = await openPendingCompanyPress();
+  const original = root.querySelector<HTMLElement>('#followed-companies-status')!;
+  const shelf = root.querySelector('.followed-companies')!;
+  const moved = () => {
+    const current = root.querySelector('#followed-companies-status');
+    return current !== original && current?.parentElement === original.parentElement && current.nextElementSibling === original ? 50 : 0;
+  };
+  vi.spyOn(original, 'getBoundingClientRect').mockImplementation(() => new DOMRect(10, 160 + moved(), 200, 30));
+  vi.spyOn(back, 'getBoundingClientRect').mockImplementation(() => new DOMRect(10, 240 + moved(), 140, 50));
+  const statusTop = original.getBoundingClientRect().top;
+  const backTop = back.getBoundingClientRect().top;
+  companyPointer(original, 'pointerdown', 1);
+  opener.blur(); await Promise.resolve();
+  const selection = document.getSelection()!;
+  const statusText = original.firstChild!;
+  const backText = back.firstChild!;
+  if (direction === 'forward') selection.setBaseAndExtent(statusText, 8, backText, 4);
+  else selection.setBaseAndExtent(backText, 4, statusText, 8);
+  const text = selection.toString();
+  expect(text).toContain('followed companies');
+  expect(text).toContain('Back');
+  document.dispatchEvent(new Event('selectionchange'));
+  if (timing === 'during press') response.resolve({ status: 'unavailable' });
+  for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+  companyPointer(back, 'pointerup', 0);
+  frames.splice(0).forEach(frame => frame(1));
+  if (timing === 'after release') response.resolve({ status: 'unavailable' });
+  await vi.waitFor(() => expect(status()).toBe('Saved company records are unavailable.'));
+  const current = root.querySelector('#followed-companies-status')!;
+  expect(original.getBoundingClientRect().top).toBe(statusTop);
+  expect(back.getBoundingClientRect().top).toBe(backTop);
+  expect(selection.toString()).toBe(text);
+  expect(selection.anchorNode).toBe(direction === 'forward' ? statusText : backText);
+  expect(selection.focusNode).toBe(direction === 'forward' ? backText : statusText);
+  expect(selection.anchorOffset).toBe(direction === 'forward' ? 8 : 4);
+  expect(selection.focusOffset).toBe(direction === 'forward' ? 4 : 8);
+  expect(current.previousElementSibling).toBe(shelf);
+  expect(root.querySelectorAll('main [aria-live="polite"]')).toHaveLength(1);
+  expect(current.getAttribute('aria-live')).toBe('polite');
+  selection.removeAllRanges(); document.dispatchEvent(new Event('selectionchange'));
+  expect(original.isConnected).toBe(false);
+  expect(root.querySelector('#followed-companies-status')).toBe(current);
+  expect(current.parentElement?.id).toBe('followed-companies-answer');
+  expect(root.querySelectorAll('main [aria-live="polite"]')).toHaveLength(0);
+});
+
+it('keeps a company answer outside a range extending past the shelf into the app footer', async () => {
+  const { opener, back, response } = await openPendingCompanyPress();
+  const previous = root.querySelector('#followed-companies-status')!;
+  const footer = root.querySelector('.app-footer summary')!;
+  const shell = root.querySelector('.app-shell')!;
+  const selection = document.getSelection()!;
+  opener.blur(); await Promise.resolve();
+  selection.setBaseAndExtent(previous.firstChild!, 8, footer.firstChild!, 5);
+  const text = selection.toString();
+  document.dispatchEvent(new Event('selectionchange'));
+  response.resolve({ status: 'unavailable' });
+  await vi.waitFor(() => expect(status()).toBe('Saved company records are unavailable.'));
+  const current = root.querySelector('#followed-companies-status')!;
+  expect(selection.toString()).toBe(text);
+  expect(selection.anchorNode).toBe(previous.firstChild);
+  expect(selection.focusNode).toBe(footer.firstChild);
+  expect(current.previousElementSibling).toBe(shell);
+  expect(current.getAttribute('aria-live')).toBe('polite');
+  expect(root.querySelector('#followed-companies-answer')?.getAttribute('aria-live')).toBe('off');
+  expect(action('back-from-followed-companies')).toBe(back);
+  selection.removeAllRanges(); document.dispatchEvent(new Event('selectionchange'));
+  expect(current.parentElement?.id).toBe('followed-companies-answer');
+  expect(previous.isConnected).toBe(false);
+});
+
+it.each([
+  ['reply before outside click', true, 'click', true],
+  ['reply after outside click', false, 'click', true],
+  ['outside release without a click', true, 'frame', true],
+  ['legacy mouse click on outside release target', true, 'legacy', true],
+  ['legacy mouse click on common ancestor', true, 'legacy ancestor', true],
+  ['legacy mouse click with unrelated target', true, 'legacy unrelated', false],
+  ['legacy mouse click without physical detail', true, 'legacy no detail', false],
+  ['legacy secondary mouse click', true, 'legacy secondary', false],
+  ['identified click from another pointer', true, 'other pointer click', false],
+  ['already fitting', true, 'fitting', false],
+  ['oversized group', true, 'oversized', false],
+  ['wheel before scroll notification', true, 'wheel', false],
+  ['earlier deliberate scroll', true, 'scroll', false],
+  ['movement after release', true, 'move', false],
+  ['cancelled press', true, 'cancel', false],
+  ['lost window', true, 'blur', false],
+] as const)('settles a compact company Back group: %s', async (_label, early, mode, shouldReveal) => {
+  const { opener, back, response, call } = await openPendingCompanyPress();
+  const marker = opener.closest('.followed-companies-opening')!;
+  const statusNode = root.querySelector<HTMLElement>('#followed-companies-status')!;
+  const frames: FrameRequestCallback[] = [];
+  vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => { frames.push(callback); return frames.length; });
+  vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
+  vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(480);
+  vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(600);
+  vi.stubGlobal('visualViewport', undefined);
+  vi.spyOn(document.documentElement, 'clientHeight', 'get').mockReturnValue(480);
+  let desiredScroll = 693;
+  const maxScroll = () => marker.isConnected ? 693 : 565;
+  const scrollY = () => Math.min(desiredScroll, maxScroll());
+  vi.spyOn(document.documentElement, 'scrollHeight', 'get').mockImplementation(() => maxScroll() + 480);
+  vi.spyOn(window, 'scrollY', 'get').mockImplementation(scrollY);
+  vi.spyOn(window, 'scrollX', 'get').mockReturnValue(17);
+  const scroll = vi.spyOn(window, 'scrollTo').mockImplementation((options: ScrollToOptions | number, y?: number) => {
+    desiredScroll = typeof options === 'number' ? y! : options.top ?? scrollY();
+  });
+  const statusTop = () => 713.7 - scrollY() - (marker.isConnected ? 0 : mode === 'fitting' ? 120 : 176);
+  const statusHeight = mode === 'oversized' && !marker.isConnected ? 460 : 96;
+  vi.spyOn(statusNode, 'getBoundingClientRect').mockImplementation(() =>
+    new DOMRect(38.4, statusTop(), 523.2, mode === 'oversized' && !marker.isConnected ? 460 : statusHeight));
+  vi.spyOn(back, 'getBoundingClientRect').mockImplementation(() =>
+    new DOMRect(38.4, statusTop() + (mode === 'oversized' && !marker.isConnected ? 508 : 144), 263.4, 96));
+  const before = statusNode.getBoundingClientRect().top;
+  companyPointer(back, 'pointerdown', 1);
+  back.focus();
+  await Promise.resolve();
+  const focusEvents: Element[] = [];
+  const trackFocus = (event: FocusEvent) => { focusEvents.push(event.target as Element); };
+  document.addEventListener('focusin', trackFocus);
+  try {
+    if (early) response.resolve({ status: 'unavailable' });
+    for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+    expect(statusNode.getBoundingClientRect().top).toBe(before);
+    expect(back.getBoundingClientRect().top).toBe(before + 144);
+    expect(scroll).not.toHaveBeenCalled();
+    if (mode === 'scroll') {
+      desiredScroll = 690;
+      window.dispatchEvent(new Event('scroll'));
+    }
+    if (mode === 'cancel') companyPointer(back, 'pointercancel', 0);
+    else if (mode === 'blur') {
+      vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+      window.dispatchEvent(new Event('blur'));
+    } else {
+      const legacyAncestor = mode === 'legacy ancestor';
+      const outside = legacyAncestor ? root.querySelector('.app-footer')! : document.body;
+      companyPointer(outside, 'pointerup', 0);
+      if (mode === 'wheel') window.dispatchEvent(new WheelEvent('wheel', { buttons: 0, deltaY: 40 }));
+      else if (mode === 'move') companyPointer(document.body, 'pointermove', 0);
+      else if (mode === 'other pointer click') companyPointer(outside, 'click', 0, 8);
+      else if (mode.startsWith('legacy')) {
+        const target = legacyAncestor ? root.querySelector('.app-shell')!
+          : mode === 'legacy unrelated' ? root.querySelector('.app-header')! : outside;
+        target.dispatchEvent(new MouseEvent('click', { bubbles: true,
+          detail: mode === 'legacy no detail' ? 0 : 1, button: mode === 'legacy secondary' ? 2 : 0 }));
+      } else if (mode !== 'frame') companyPointer(outside, 'click', 0);
+      frames.splice(0).forEach(frame => frame(1));
+    }
+    if (!early) {
+      expect(status()).toBe('Opening followed companies…');
+      if (shouldReveal) expect(statusNode.getBoundingClientRect().top).toBeGreaterThanOrEqual(0);
+      response.resolve({ status: 'unavailable' });
+    }
+    await vi.waitFor(() => expect(status()).toBe('Saved company records are unavailable.'));
+    expect(marker.isConnected).toBe(false);
+    expect(document.activeElement).toBe(back);
+    expect(focusEvents).toEqual([]);
+    expect(root.querySelectorAll('main [aria-live="polite"]')).toHaveLength(1);
+    expect(call.mock.calls.filter(([name]) => name === 'return_from_followed_companies')).toHaveLength(0);
+    if (shouldReveal) {
+      expect(scroll).toHaveBeenCalledTimes(1);
+      expect(scrollY()).toBe(537);
+      expect(statusNode.getBoundingClientRect().top).toBeGreaterThanOrEqual(0);
+      expect(back.getBoundingClientRect().bottom + 6).toBeLessThanOrEqual(480);
+      expect(window.scrollX).toBe(17);
+    } else expect(scroll).not.toHaveBeenCalled();
+  } finally { document.removeEventListener('focusin', trackFocus); }
+  if (mode !== 'blur') {
+    back.click();
+    await vi.waitFor(() => expect(call.mock.calls.filter(([name]) => name === 'return_from_followed_companies')).toHaveLength(1));
+    expect(document.activeElement).toBe(action('open-followed-companies'));
+  }
+});
+
+it.each(['focus transfer', 'null relatedTarget', 'legacy click', 'release outside', 'cancel', 'missing click',
+  'unrelated legacy click', 'other pointer click', 'blur', 'next input', 'held reply'] as const)(
+  'protects a native footer disclosure gesture through %s during a company read', async mode => {
+    const { opener, back, response, call } = await openPendingCompanyPress();
+    const marker = opener.closest('.followed-companies-opening')!;
+    const summary = root.querySelector<HTMLElement>('.app-footer summary')!;
+    const details = summary.parentElement as HTMLDetailsElement;
+    const heading = root.querySelector<HTMLElement>('#followed-companies-heading')!;
+    const original = root.querySelector<HTMLElement>('#followed-companies-status')!;
+    const frames: FrameRequestCallback[] = [];
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => { frames.push(callback); return frames.length; });
+    vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
+    vi.spyOn(summary, 'getBoundingClientRect').mockImplementation(() => new DOMRect(32,
+      (marker.isConnected ? 484 : 396) + (status() === 'Opening followed companies…' ? 0 : 50), 114, 21));
+    const top = summary.getBoundingClientRect().top;
+    companyPointer(summary, 'pointerdown', 1);
+    if (mode === 'null relatedTarget') {
+      opener.blur();
+      await Promise.resolve();
+    }
+    summary.focus();
+    document.getSelection()!.collapse(summary.firstChild!, 0);
+    document.dispatchEvent(new Event('selectionchange'));
+    expect(marker.isConnected).toBe(true);
+    expect(summary.getBoundingClientRect().top).toBe(top);
+    if (mode !== 'held reply') response.resolve({ status: 'unavailable' });
+    for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+    expect(status()).toBe('Opening followed companies…');
+    expect(summary.getBoundingClientRect().top).toBe(top);
+    if (mode === 'cancel') companyPointer(summary, 'pointercancel', 0);
+    else if (mode === 'blur') window.dispatchEvent(new Event('blur'));
+    else {
+      companyPointer(mode === 'release outside' ? document.body : summary, 'pointerup', 0);
+      expect(summary.getBoundingClientRect().top).toBe(top);
+      if (mode === 'legacy click') summary.dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0, detail: 1 }));
+      else if (mode === 'other pointer click' || mode === 'unrelated legacy click') {
+        if (mode === 'other pointer click') companyPointer(document.body, 'click', 0, 8);
+        else document.body.dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0, detail: 1 }));
+        expect(marker.isConnected).toBe(true);
+        expect(summary.getBoundingClientRect().top).toBe(top);
+      } else if (mode === 'next input') summary.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+      else if (!['missing click', 'release outside'].includes(mode)) companyPointer(summary, 'click', 0);
+      frames.splice(0).forEach(frame => frame(1));
+    }
+    if (mode === 'held reply') {
+      expect(status()).toBe('Opening followed companies…');
+      response.resolve({ status: 'unavailable' });
+    }
+    await vi.waitFor(() => expect(status()).toBe('Saved company records are unavailable.'));
+    if (['missing click', 'other pointer click', 'unrelated legacy click'].includes(mode)) {
+      expect(marker.isConnected).toBe(true);
+      expect(opener.isConnected).toBe(false);
+      expect(marker instanceof HTMLElement && marker.inert).toBe(true);
+      summary.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+    }
+    expect(details.open).toBe(!['cancel', 'missing click', 'release outside', 'other pointer click', 'unrelated legacy click', 'blur', 'next input'].includes(mode));
+    expect(document.activeElement).toBe(summary);
+    expect(document.activeElement).not.toBe(heading);
+    expect(action('back-from-followed-companies')).toBe(back);
+    expect(root.querySelector('#followed-companies-status')).toBe(original);
+    expect(marker.isConnected).toBe(false);
+    expect(call.mock.calls.filter(([name]) => name === 'read_followed_companies_shelf')).toHaveLength(1);
+    expect(call.mock.calls.filter(([name]) => name === 'return_from_followed_companies')).toHaveLength(0);
+  });
+
+it('retains the exact reverse company range from the footer while a pending read settles', async () => {
+  const { opener, back, response, call } = await openPendingCompanyPress();
+  const marker = opener.closest('.followed-companies-opening')!;
+  const previous = root.querySelector('#followed-companies-status')!;
+  const footer = root.querySelector<HTMLElement>('.app-footer summary')!;
+  const selection = document.getSelection()!;
+  companyPointer(footer, 'pointerdown', 1);
+  footer.focus();
+  selection.collapse(footer.firstChild!, 5);
+  document.dispatchEvent(new Event('selectionchange'));
+  expect(marker.isConnected).toBe(true);
+  selection.setBaseAndExtent(footer.firstChild!, 5, previous.firstChild!, 8);
+  const text = selection.toString();
+  document.dispatchEvent(new Event('selectionchange'));
+  response.resolve({ status: 'unavailable' });
+  for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+  expect(status()).toBe('Opening followed companies…');
+  companyPointer(previous, 'pointerup', 0);
+  root.querySelector('.app-shell')!.dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0, detail: 1 }));
+  await vi.waitFor(() => expect(status()).toBe('Saved company records are unavailable.'));
+  expect(selection.toString()).toBe(text);
+  expect(selection.anchorNode).toBe(footer.firstChild);
+  expect(selection.focusNode).toBe(previous.firstChild);
+  expect(selection.anchorOffset).toBe(5);
+  expect(selection.focusOffset).toBe(8);
+  expect(action('back-from-followed-companies')).toBe(back);
+  expect(document.activeElement).toBe(footer);
+  expect(call.mock.calls.filter(([name]) => name === 'return_from_followed_companies')).toHaveLength(0);
+  selection.removeAllRanges(); document.dispatchEvent(new Event('selectionchange'));
+  expect(previous.isConnected).toBe(false);
+  expect(marker.isConnected).toBe(false);
+});
+
+it.each([['pointer', false], ['legacy', false], ['pointer', true], ['legacy', true]] as const)(
+  'retains the native footer position when a frame precedes the %s click (reply before release: %s)', async (kind, early) => {
+  const { opener, back, response, call } = await openPendingCompanyPress();
+  const marker = opener.closest<HTMLElement>('.followed-companies-opening')!;
+  const summary = root.querySelector<HTMLElement>('.app-footer summary')!;
+  const details = summary.parentElement as HTMLDetailsElement;
+  const frames: FrameRequestCallback[] = [];
+  vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => { frames.push(callback); return frames.length; });
+  vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
+  vi.spyOn(summary, 'getBoundingClientRect').mockImplementation(() => new DOMRect(32, marker.isConnected ? 484 : 396, 114, 21));
+  vi.spyOn(marker, 'getBoundingClientRect').mockReturnValue(new DOMRect(32, 80, 200, 80));
+  const top = summary.getBoundingClientRect().top;
+  companyPointer(summary, 'pointerdown', 1);
+  summary.focus();
+  if (early) {
+    response.resolve({ status: 'unavailable' });
+    for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+    expect(status()).toBe('Opening followed companies…');
+  }
+  companyPointer(summary, 'pointerup', 0);
+  frames.splice(0).forEach(frame => frame(1));
+  expect(summary.getBoundingClientRect().top).toBe(top);
+  if (!early) {
+    expect(status()).toBe('Opening followed companies…');
+    response.resolve({ status: 'unavailable' });
+  }
+  await vi.waitFor(() => expect(status()).toBe('Saved company records are unavailable.'));
+  expect(summary.getBoundingClientRect().top).toBe(top);
+  expect(marker.inert).toBe(true);
+  expect(opener.isConnected).toBe(false);
+  expect(details.open).toBe(false);
+  companyPointer(document.body, 'click', 0, 8);
+  document.body.dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0, detail: 1 }));
+  expect(marker.inert).toBe(true);
+  expect(summary.getBoundingClientRect().top).toBe(top);
+  if (kind === 'pointer') companyPointer(summary, 'click', 0);
+  else summary.dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0, detail: 1 }));
+  expect(details.open).toBe(true);
+  expect(marker.isConnected).toBe(false);
+  expect(document.activeElement).toBe(summary);
+  expect(action('back-from-followed-companies')).toBe(back);
+  expect(call.mock.calls.filter(([name]) => name === 'return_from_followed_companies')).toHaveLength(0);
+});
+
+it.each(['during press', 'after release'] as const)('keeps Back below the selected status without moving it for a reverse goal range %s', async timing => {
+  const { opener, back, response, call } = await openPendingCompanyPress();
+  const old = root.querySelector<HTMLElement>('#followed-companies-status')!;
+  const goal = root.querySelector<HTMLElement>('#followed-companies-goal')!;
+  const shelf = root.querySelector('.followed-companies')!;
+  const frames: FrameRequestCallback[] = [];
+  vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => { frames.push(callback); return frames.length; });
+  vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
+  vi.spyOn(window, 'scrollY', 'get').mockReturnValue(0);
+  const displacedAboveBack = () => {
+    const current = root.querySelector('#followed-companies-status');
+    return current !== old && !!current && !!(current.compareDocumentPosition(back) & Node.DOCUMENT_POSITION_FOLLOWING);
+  };
+  vi.spyOn(back, 'getBoundingClientRect').mockImplementation(() => new DOMRect(32, displacedAboveBack() ? 407 : 371, 140, 50));
+  const top = back.getBoundingClientRect().top;
+  companyPointer(old, 'pointerdown', 1);
+  opener.blur(); await Promise.resolve();
+  const selection = document.getSelection()!;
+  selection.setBaseAndExtent(old.firstChild!, 19, goal.firstChild!, 4);
+  const text = selection.toString();
+  document.dispatchEvent(new Event('selectionchange'));
+  if (timing === 'during press') response.resolve({ status: 'unavailable' });
+  for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+  companyPointer(goal, 'pointerup', 0);
+  frames.splice(0).forEach(frame => frame(1));
+  if (timing === 'after release') response.resolve({ status: 'unavailable' });
+  await vi.waitFor(() => expect(status()).toBe('Saved company records are unavailable.'));
+  const current = root.querySelector('#followed-companies-status')!;
+  expect(back.getBoundingClientRect().top).toBe(top);
+  expect(current.previousElementSibling).toBe(shelf);
+  expect(selection.toString()).toBe(text);
+  expect(selection.anchorNode).toBe(old.firstChild);
+  expect(selection.focusNode).toBe(goal.firstChild);
+  expect(selection.anchorOffset).toBe(19);
+  expect(selection.focusOffset).toBe(4);
+  expect(root.querySelectorAll('[aria-live="polite"]#followed-companies-status')).toHaveLength(1);
+  expect(call.mock.calls.filter(([name]) => name === 'return_from_followed_companies')).toHaveLength(0);
+  selection.removeAllRanges(); document.dispatchEvent(new Event('selectionchange'));
+  expect(old.isConnected).toBe(false);
+  expect(current.parentElement?.id).toBe('followed-companies-answer');
+});
+
+it.each(['during press', 'after release'] as const)('uses the shell-aligned answer for a reverse artwork range %s', async timing => {
+  const { opener, back, response, call } = await openPendingCompanyPress();
+  const old = root.querySelector<HTMLElement>('#followed-companies-status')!;
+  const shell = root.querySelector('.app-shell')!;
+  const disclosure = root.querySelector<HTMLDetailsElement>('.app-footer details')!;
+  const summary = disclosure.querySelector<HTMLElement>('summary')!;
+  summary.click();
+  const artwork = disclosure.querySelector('p')!.firstChild!;
+  const frames: FrameRequestCallback[] = [];
+  vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => { frames.push(callback); return frames.length; });
+  vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
+  companyPointer(disclosure.querySelector('p')!, 'pointerdown', 1);
+  opener.blur(); await Promise.resolve();
+  const selection = document.getSelection()!;
+  selection.setBaseAndExtent(artwork, 10, old.firstChild!, 8);
+  const text = selection.toString();
+  document.dispatchEvent(new Event('selectionchange'));
+  if (timing === 'during press') response.resolve({ status: 'unavailable' });
+  for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+  companyPointer(old, 'pointerup', 0);
+  frames.splice(0).forEach(frame => frame(1));
+  if (timing === 'after release') response.resolve({ status: 'unavailable' });
+  await vi.waitFor(() => expect(status()).toBe('Saved company records are unavailable.'));
+  const current = root.querySelector<HTMLElement>('#followed-companies-status')!;
+  expect(current.previousElementSibling).toBe(shell);
+  expect(current.classList.contains('followed-companies-displaced-answer')).toBe(true);
+  expect(disclosure.open).toBe(true);
+  expect(selection.toString()).toBe(text);
+  expect(selection.anchorNode).toBe(artwork);
+  expect(selection.focusNode).toBe(old.firstChild);
+  expect(selection.anchorOffset).toBe(10);
+  expect(selection.focusOffset).toBe(8);
+  expect(action('back-from-followed-companies')).toBe(back);
+  expect(call.mock.calls.filter(([name]) => name === 'return_from_followed_companies')).toHaveLength(0);
+  selection.removeAllRanges(); document.dispatchEvent(new Event('selectionchange'));
+  expect(old.isConnected).toBe(false);
+  expect(current.parentElement?.id).toBe('followed-companies-answer');
+  expect(current.classList.contains('followed-companies-displaced-answer')).toBe(false);
+  expect(disclosure.open).toBe(true);
+});
+
+it('shares the workspace width, shell width and responsive inline padding for the temporary answer', () => {
+  const css = readFileSync('src/styles.css', 'utf8').replace(/\s+/g, '');
+  const declaration = (selector: string) => {
+    const start = css.indexOf(selector + '{');
+    expect(start).toBeGreaterThanOrEqual(0);
+    return css.slice(start, css.indexOf('}', start));
+  };
+  expect(declaration(':root')).toContain('--workspace-shell-width:86rem');
+  expect(declaration(':root')).toContain('--workspace-content-width:67rem');
+  expect(declaration(':root')).toContain('--workspace-inline-padding:2rem');
+  expect(declaration('.app-shell')).toContain('max-width:var(--workspace-shell-width)');
+  expect(declaration('.app-shell')).toContain('padding:0var(--workspace-inline-padding)');
+  expect(declaration('.content')).toContain('width:min(100%,var(--workspace-content-width))');
+  const aligned = declaration('.followed-companies-displaced-answer');
+  expect(aligned).toContain('width:min(var(--workspace-content-width),calc(100%-2*var(--workspace-inline-padding)))');
+  expect(aligned).toContain('margin-inline-start:max(var(--workspace-inline-padding),calc((100%-var(--workspace-shell-width))/2+var(--workspace-inline-padding)))');
+  expect(css).toContain('@media(max-width:650px),(max-height:500px){:root{--workspace-inline-padding:1.2rem');
+});
+
+it('retires the aligned answer on departure without taking over manual scrolling or the selected range', async () => {
+  const { opener, response, call } = await openPendingCompanyPress();
+  const old = root.querySelector<HTMLElement>('#followed-companies-status')!;
+  const details = root.querySelector<HTMLDetailsElement>('.app-footer details')!;
+  details.querySelector('summary')!.click();
+  opener.blur(); await Promise.resolve();
+  const selection = document.getSelection()!;
+  selection.setBaseAndExtent(details.querySelector('p')!.firstChild!, 10, old.firstChild!, 8);
+  const text = selection.toString();
+  document.dispatchEvent(new Event('selectionchange'));
+  response.resolve({ status: 'unavailable' });
+  await vi.waitFor(() => expect(status()).toBe('Saved company records are unavailable.'));
+  const current = root.querySelector<HTMLElement>('#followed-companies-status')!;
+  expect(current.classList.contains('followed-companies-displaced-answer')).toBe(true);
+  const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+  vi.spyOn(window, 'scrollY', 'get').mockReturnValue(120);
+  window.dispatchEvent(new Event('scroll'));
+  expect(scroll).not.toHaveBeenCalled();
+  expect(selection.toString()).toBe(text);
+  expect(current.isConnected).toBe(true);
+  expect(call.mock.calls.filter(([name]) => name === 'return_from_followed_companies')).toHaveLength(0);
+  dispose?.();
+  expect(current.isConnected).toBe(false);
+  expect(root.querySelector('.followed-companies-displaced-answer')).toBeNull();
 });

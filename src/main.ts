@@ -30,6 +30,7 @@ import type { PreviousReportSaves } from './previous-report-saves';
 import { mountPriorApplicationHistory, type PriorApplicationReports, type SelectedHistoryPosting } from './prior-application-history';
 import { mountVerifiedOpeningHistory, type OriginalAssessment } from './verified-opening-assessment';
 import { mountVerifiedOpenings, verifiedOpeningActivationKey, type VerifiedOpeningReader } from './verified-openings';
+import { companyEntryUnavailable, companyOpeningStatus, companyRecordsUnavailable, mountFollowedCompaniesArrival, retainFollowedCompaniesOpener, type FollowedCompaniesOpener } from './followed-companies-arrival';
 import { mountCampaignShortlist, type ReadCampaignShortlist } from './campaign-shortlist';
 import { createApplicationFollowup } from './application-followup';
 import { createApplicationFollowupAdapter, type ApplicationFollowupAdapter } from './local-application-followup';
@@ -160,6 +161,9 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   let focusVersion = 0;
   let openingKey: string | null = null;
   let verifiedEntryKey: string | undefined;
+  let companyEntryKey: string | undefined;
+  let companyArrival: ReturnType<typeof mountFollowedCompaniesArrival> | undefined;
+  let companyArrivalPage: FollowedCompaniesRoute | undefined;
   let inboxOpeningPress: ListingEnterPress | undefined;
   let stopCaretCorrection: (() => void) | undefined;
   let todayPosition = 0;
@@ -295,7 +299,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         focusWithoutMovingReadingPosition(target);
         reading.trackFocus(null);
       }
-      else if (route.kind === 'today' || route.kind === 'editor' || route.kind === 'detail') {
+      else if (route.kind === 'today' || route.kind === 'editor' || route.kind === 'detail' || route.kind === 'followed-companies') {
         focusWorkspaceControl(target, target.closest<HTMLElement>('[data-focus-context]'));
         reading.revealed();
       } else {
@@ -363,8 +367,11 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   function render(focus: string | null = null, position: {
     top?: number; preserve?: boolean; fallback?: string; preserveFocus?: boolean;
     historyReturn?: SelectedHistoryPosting;
-  } = {}) {
-    if (disposed) return;
+  } = {}, companyOpener?: FollowedCompaniesOpener) {
+    if (disposed || companyArrivalPage === route) return;
+    companyArrival?.dispose();
+    companyArrival = undefined;
+    companyArrivalPage = undefined;
     if (writingProfileReturn) {
       if (route.kind === 'profile') return;
       closeWritingProfile();
@@ -463,12 +470,16 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       return;
     }
     if (route.kind === 'followed-companies') {
-      content.innerHTML = `<section class="detail" aria-labelledby="followed-companies-heading">
+      const shelf = `<section class="detail followed-companies" aria-labelledby="followed-companies-heading" data-focus-context>
         <h1 id="followed-companies-heading" tabindex="-1" data-focus="followed-companies-heading">Followed companies</h1>
-        <p class="supporting">${escapeHtml(route.goal.title)}</p>
-        <p id="followed-companies-status" class="supporting" role="status">${escapeHtml(route.status)}</p>
+        <p id="followed-companies-goal" class="followed-companies-goal">${escapeHtml(route.goal.title)}</p>
+        <div id="followed-companies-answer" role="status" aria-live="off" aria-atomic="true"><p id="followed-companies-status" class="followed-companies-status">${escapeHtml(route.status)}</p></div>
         <div class="actions">${button('Back to goal', 'back-from-followed-companies', { secondary: true })}</div>
       </section>`;
+      if (companyOpener) {
+        retainFollowedCompaniesOpener(content, companyOpener);
+        content.insertAdjacentHTML('beforeend', shelf);
+      } else content.innerHTML = shelf;
       restoreFocus(focus ?? oldKey);
       return;
     }
@@ -778,27 +789,45 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     const from = route;
     if (from.kind !== 'detail' || from.state !== 'ready' || !from.goal) return;
     const goal = from.goal;
+    const active = doc.activeElement;
+    const initialFocus = focusVersion;
+    const stillReading = reading.capture();
     leaveCurrentGoal(() => {
+      const owns = focusVersion === initialFocus && doc.activeElement === active && stillReading() &&
+        !doc.hidden && doc.hasFocus();
       epoch++;
       const child = from.entry?.openFeature('followed_companies');
-      const heldStatus = 'Followed companies are unavailable for this goal.';
+      const heldStatus = companyEntryUnavailable;
       const page: FollowedCompaniesRoute = {
         kind: 'followed-companies', from: rememberOpenSources(from), goal, child,
-        status: child ? 'Opening followed companies…' : heldStatus,
+        status: child ? companyOpeningStatus : heldStatus,
       };
+      const wrapper = active instanceof HTMLButtonElement && active.matches('[data-action="open-followed-companies"]')
+        ? active.closest<HTMLElement>('.goal-workspace') : null;
+      const opener = owns && doc.getSelection()?.isCollapsed !== false && active instanceof HTMLButtonElement
+        && wrapper?.parentElement === content ? { control: active, wrapper } : undefined;
       route = page;
-      render('followed-companies-heading');
-      if (!child) return;
+      render(null, {}, opener);
+      if (opener) {
+        opener.control.getBoundingClientRect();
+        reading.trackFocus(opener.control);
+      }
+      const arrival = mountFollowedCompaniesArrival(content, owns, companyEntryKey, reading.capture(),
+        () => restoreFocus('followed-companies-heading'), opener);
+      companyArrival = arrival;
+      companyArrivalPage = page;
+      if (!child) { arrival.settle(heldStatus); return; }
 
-      // The entry can be confirmed without accessing company records.
       function showStatus(status: string) {
         if (disposed || route !== page) return;
         page.status = status;
-        const liveStatus = content.querySelector('#followed-companies-status');
-        if (liveStatus) liveStatus.textContent = status;
+        arrival.settle(status);
       }
-      void child.useCurrent(async () => true).then(
-        admitted => showStatus(admitted ? 'Saved company records are unavailable.' : heldStatus),
+      const shelfRead = options.retainedInvoke ?? invoke;
+      void child.useCurrent(entry => shelfRead('read_followed_companies_shelf', { input: { entry } })).then(
+        result => showStatus(result && typeof result === 'object' && !Array.isArray(result) && Object.keys(result).length === 1 &&
+          Object.hasOwn(result, 'status') && 'status' in result && result.status === 'unavailable'
+          ? companyRecordsUnavailable : heldStatus),
         () => showStatus(heldStatus),
       );
     });
@@ -1397,6 +1426,11 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       verifiedEntryKey = verifiedOpeningActivationKey(event);
     }
     if (event.defaultPrevented || event.isComposing) return;
+    if (event.target instanceof HTMLButtonElement && event.target.matches('[data-action="open-followed-companies"]')) {
+      const key = verifiedOpeningActivationKey(event);
+      if (key && event.repeat) { event.preventDefault(); return; }
+      if (key) companyEntryKey = key;
+    }
     if (route.kind === 'agent-tool' && route.tool.kind === 'verified-opening-history') {
       const earlier = route.historyBackPress;
       if (earlier && isListingEnterModifier(event)) earlier.modifierChanged = true;
@@ -1415,6 +1449,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   function onOpeningKeyUp(event: KeyboardEvent) {
     onEditorKeyUp(event);
     if (verifiedEntryKey === verifiedOpeningActivationKey(event)) verifiedEntryKey = undefined;
+    if (companyEntryKey === verifiedOpeningActivationKey(event)) companyEntryKey = undefined;
     if (route.kind === 'agent-tool' && route.historyBackPress) {
       if (event.key === 'Enter' && listingEnterKey(event) === listingEnterKey(route.historyBackPress.start)) route.historyBackPress = undefined;
       else if (isListingEnterModifier(event)) route.historyBackPress.modifierChanged = true;
@@ -1426,11 +1461,13 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   function releaseOpeningKeys() {
     releaseOpeningKey();
     verifiedEntryKey = undefined;
+    companyEntryKey = undefined;
     inboxOpeningPress = undefined;
     if (route.kind === 'agent-tool') route.historyBackPress = undefined;
   }
   function onOpeningVisibility() {
     if (!doc.hidden) return;
+    companyEntryKey = undefined;
     inboxOpeningPress = undefined;
     if (route.kind === 'agent-tool') route.historyBackPress = undefined;
   }
@@ -1448,16 +1485,16 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         '.goal-heading, .goal-task, .saved-group > summary, .saved-rows > .button, .saved-actions, ' +
         '.saved-pagination, .vacancy-saved-row, .goal-shortlist > .campaign-shortlist, ' +
         '.panta-start, .goal-panta .panta-fields, .goal-panta .panta-review, .listing-workspace, ' +
-        '.agent-heading, .agent-saved');
+        '.agent-heading, .agent-saved, .followed-companies');
     const preserve = target instanceof HTMLElement && restoringReadingPosition(target);
     // A shortlist retry lands at the heading once. It must not scroll back there after publication.
     const temporaryHeading = tracked && target.matches('.campaign-shortlist > h2');
     reading.trackFocus(tracked && !preserve && !temporaryHeading ? target : null);
     if (restoringFocus || preserve) return;
     const version = ++focusVersion;
-    if (!tracked) return;
+    if (!tracked || companyArrival?.pointerActive(target)) return;
     queueMicrotask(() => {
-      if (disposed || version !== focusVersion || doc.activeElement !== target) return;
+      if (disposed || version !== focusVersion || doc.activeElement !== target || companyArrival?.pointerActive(target)) return;
       revealWorkspaceControl(target, target.closest<HTMLElement>('[data-focus-context]'));
       reading.revealed();
     });
@@ -1479,6 +1516,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     priorHistory?.dispose();
     mountedVerifiedChild?.close();
     mountedFollowedCompanies?.close();
+    companyArrival?.dispose();
     epoch++;
     todaySequence++;
     vacancies?.dispose();
