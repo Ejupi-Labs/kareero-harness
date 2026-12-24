@@ -6633,7 +6633,7 @@ class FirefoxPopupControls(unittest.TestCase):
         active = surface(permission)
         retired = surface(dict(item, states=set(), rect=None, text="") for item in permission)
         notice = self.no_layout_notification(False)[2]
-        notice.update(path=(0, 0, 2), native_path=permission[0]["native_path"],
+        notice.update(path=(0, 0, 2), native_path=permission[0]["native_path"], permission_marks_complete=True,
                       empty_frame=(firefox.native_identity(frame), frame["ancestors"], frame["rect"]))
         empty = surface((notice,))
         baseline = empty if blank else clean
