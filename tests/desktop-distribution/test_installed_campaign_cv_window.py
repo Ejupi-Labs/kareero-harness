@@ -1372,3 +1372,33 @@ class KeyboardEvidence(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class PostDraftTreeDiagnostics(unittest.TestCase):
+    def test_acquisition_failure_has_a_closed_reason_and_never_acts(self):
+        app = SimpleNamespace(process=SimpleNamespace(pid=42), snapshot=Mock(
+            side_effect=cv.WindowFailure('campaign-draft-tree-recheck-content')))
+        journey = cv.Journey(app, Mock())
+        journey.after_draft = True
+        with patch.object(cv, 'command') as command, self.assertRaisesRegex(
+                cv.WindowFailure, '^campaign-draft-tree-recheck-content$'):
+            journey.wait(lambda *_: self.fail('Incomplete acquisition reached the consumer'), 'campaign-draft')
+        command.assert_not_called()
+        app.snapshot.assert_called_once_with(today=True, interactive=True, interactive_diagnostics=True)
+
+    def test_distinguishes_acquisition_projection_and_pinned_document(self):
+        app = SimpleNamespace(process=SimpleNamespace(pid=42), snapshot=Mock(side_effect=cv.WindowFailure('today-tree')))
+        journey = cv.Journey(app, Mock())
+        journey.after_draft = True
+        with self.assertRaisesRegex(cv.WindowFailure, '^campaign-draft-tree-acquisition$'):
+            journey.snapshot()
+        app.snapshot.side_effect = None
+        app.snapshot.return_value = ([], (0, 0, 100, 100))
+        with self.assertRaisesRegex(cv.WindowFailure, '^campaign-draft-tree-projection$'):
+            journey.snapshot()
+        owned = KeyboardEvidence
+        rows = owned().owned_rows()
+        app.snapshot.return_value = (rows, (0, 0, 100, 100))
+        journey.starting_document_path = ('foreign-document',)
+        with self.assertRaisesRegex(cv.WindowFailure, '^campaign-draft-tree-document$'):
+            journey.snapshot()

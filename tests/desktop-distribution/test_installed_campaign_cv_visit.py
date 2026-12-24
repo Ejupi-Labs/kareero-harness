@@ -118,3 +118,23 @@ class VisitControls(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class PostDraftReceiptDiagnostics(unittest.TestCase):
+    def test_post_draft_tree_and_editor_diagnostics_are_confined_to_original_save(self):
+        pins = SimpleNamespace(fields=lambda: {'syntheticPin': 'a' * 64})
+        at = visit.PHASES.index('campaign-draft-created') + 1
+        for reason in ('campaign-draft-tree-recheck-content', 'campaign-draft-tree-document',
+                       'campaign-draft-original-facts', 'campaign-draft-original-save-control'):
+            with self.subTest(reason=reason):
+                for count in (at - 1, at, at + 1):
+                    progress = visit.Progress()
+                    progress.phases = list(visit.PHASES[:count])
+                    progress.reason = reason
+                    receipt = visit.result(pins, progress, passed=False)
+                    self.assertEqual(receipt['reason'], reason if count == at else 'receipt')
+                    if count == at:
+                        self.assertEqual(visit.validate_result(receipt, pins, 1).reason, reason)
+                    else:
+                        with self.assertRaises(RuntimeError):
+                            visit.validate_result(dict(receipt, reason=reason), pins, 1)
