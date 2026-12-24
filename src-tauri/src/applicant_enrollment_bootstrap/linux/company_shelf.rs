@@ -477,3 +477,33 @@ impl PreparedPairCustody for CompanyPair<'_> {
         current
     }
 }
+
+#[cfg(test)]
+mod company_namespace_tests {
+    use super::*;
+    use std::{
+        fs,
+        os::unix::{ffi::OsStrExt, fs::symlink},
+    };
+
+    #[test]
+    fn only_the_original_nominated_name_can_be_present_during_provisioning() {
+        let home = tempfile::tempdir().unwrap();
+        let held = File::open(home.path()).unwrap();
+        let allowed = namespace_name(Uuid::new_v4()).unwrap();
+        let accepted = home
+            .path()
+            .join(std::ffi::OsStr::from_bytes(allowed.to_bytes()));
+        fs::create_dir(home.path().join("writing-preferences")).unwrap();
+        assert!(no_apparent_company_namespace(&held).unwrap());
+        fs::create_dir(&accepted).unwrap();
+        assert!(!no_apparent_company_namespace(&held).unwrap());
+        assert!(no_other_company_namespace(&held, Some(&allowed)).unwrap());
+        let stray = home.path().join("followed-companies-unknown");
+        symlink("does-not-exist", &stray).unwrap();
+        assert!(!no_other_company_namespace(&held, Some(&allowed)).unwrap());
+        fs::remove_file(stray).unwrap();
+        assert!(no_other_company_namespace(&held, Some(&allowed)).unwrap());
+        assert!(namespace_name(Uuid::nil()).is_err());
+    }
+}
