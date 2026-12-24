@@ -44,10 +44,11 @@ enum AdmissionLookup<'a> {
     Exact(&'a Uuid),
 }
 
+#[derive(PartialEq, Eq)]
 pub(super) struct OwnedOriginalReport {
     pub(super) request: ReportRequest,
     pub(super) invocation: Uuid,
-    #[cfg(test)]
+    pub(super) save_number: i64,
     pub(super) outcome: String,
 }
 
@@ -121,7 +122,9 @@ impl StoredAdmission {
                 .ok_or(PrivateStoreUnavailable)
         }
         let request_id = non_nil(&self.request)?;
-        if !self.scope_matches || non_nil(&self.enrollment)? != held.applicant.enrollment_generation
+        if !self.scope_matches
+            || non_nil(&self.enrollment)? != held.applicant.enrollment_generation
+            || !(1..=9_007_199_254_740_991).contains(&self.save_number)
         {
             return Err(PrivateStoreUnavailable);
         }
@@ -152,7 +155,7 @@ impl StoredAdmission {
                 application_date: self.application_date.clone(),
             },
             invocation: non_nil(&self.invocation)?,
-            #[cfg(test)]
+            save_number: self.save_number,
             outcome: self.outcome.clone(),
         })
     }

@@ -2,15 +2,15 @@
 //! known request uses a read-only journal and cannot acquire write authority.
 use super::*;
 use crate::campaign::prior_application_history::PostingReference;
-#[cfg(test)]
 use std::collections::HashMap;
 use std::sync::Mutex;
 
 #[path = "retry.rs"]
 mod retry;
 #[cfg(test)]
-pub(crate) use retry::settle_unconfirmed_report;
+pub(crate) use retry::rollback_retry_before_insert;
 pub(super) use retry::unspent_report_fence;
+pub(crate) use retry::{ReportRetryPreparation, prepare_report_retry, retry_report};
 
 #[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -74,7 +74,6 @@ struct PendingReport {
 #[derive(Default)]
 pub(crate) struct OriginalReportForm {
     first_save: Mutex<Option<PendingReport>>,
-    #[cfg(test)]
     retries: Mutex<HashMap<Uuid, retry::RetryConsent>>,
 }
 
@@ -490,89 +489,17 @@ impl RetainedReportSave {
         write_pair: PreparedPair<'_>,
         read_pair: PreparedPair<'_>,
     ) -> ReportResult {
-        let admitted = self.admitted;
-        if !admitted.matches(custody, settlement, &write_pair)
-            || physical_scope(&read_pair, custody).ok() != Some(admitted.store)
+        if !self.admitted.matches(custody, settlement, &write_pair)
+            || physical_scope(&read_pair, custody).ok() != Some(self.admitted.store)
         {
             return ReportResult::Unavailable;
         }
-        let held = settlement.original;
-        let selection = &admitted.scope.selection;
-        let Ok(intent) = admitted.request.intent(selection) else {
-            return ReportResult::Unavailable;
-        };
         let joined = ReportCommitCustody {
             store: custody,
             settlement,
         };
         let _completion = write_prepared_pair(write_pair, &joined, |rows| {
-            check_owner(held, custody)?;
-            schema::validate(rows, selection.applicant, &admitted.store)?;
-            let report = Uuid::new_v4();
-            let request = admitted.request.request_id.as_bytes();
-            // The original pending invocation, report, first revision and receipt
-            // settle together in this transaction under the same writer order.
-            let generation_is_current = if self.is_retry {
-                rows.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM report_invocation_fences WHERE request=?1
-                     AND retry_invocation=?2 AND enrollment=?3 AND selection=?4 AND window=?5 AND parent=?6 AND child=?7)",
-                    params![request, admitted.invocation.as_bytes(), held.applicant.enrollment_generation.as_bytes(),
-                        held.applicant.selection_generation.as_bytes(), held.window_instance.as_bytes(),
-                        held.parent_generation.as_bytes(), held.child_generation.as_bytes()],
-                    |r| r.get::<_, bool>(0),
-                )?
-            } else {
-                rows.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM report_admissions WHERE request=?1
-                     AND enrollment=?2 AND selection=?3 AND window=?4 AND parent=?5 AND child=?6
-                     AND channel=?7 AND application_date IS ?8 AND goal=?9 AND occurrence=?10)",
-                    params![
-                        request,
-                        held.applicant.enrollment_generation.as_bytes(),
-                        held.applicant.selection_generation.as_bytes(),
-                        held.window_instance.as_bytes(),
-                        held.parent_generation.as_bytes(),
-                        held.child_generation.as_bytes(),
-                        admitted.request.reported_channel.stored(),
-                        admitted.request.application_date,
-                        selection.goal.as_bytes(),
-                        selection.occurrence
-                    ],
-                    |r| r.get::<_, bool>(0),
-                )?
-            };
-            if !generation_is_current {
-                return Err(PrivateStoreUnavailable);
-            }
-            let claimed = rows.execute(
-                "UPDATE report_operations SET outcome='committed_original',report=?1,revision=1
-                 WHERE request=?2 AND invocation=?3 AND outcome='unconfirmed' AND fence IS NULL
-                   AND action='recorded' AND goal=?4 AND occurrence=?5 AND frozen_intent=?6",
-                params![
-                    report.as_bytes(),
-                    request,
-                    admitted.invocation.as_bytes(),
-                    selection.goal.as_bytes(),
-                    selection.occurrence,
-                    intent
-                ],
-            )?;
-            if claimed != 1 {
-                return Err(PrivateStoreUnavailable);
-            }
-            rows.execute(
-                "INSERT INTO applicant_reports(report,original_request,origin,goal,campaign,assessment,occurrence,
-                    official_authority,official_tenant,official_posting) VALUES(?1,?2,'applicant_reported',?3,?4,?5,?6,?7,?8,?9)",
-                params![report.as_bytes(), request, selection.goal.as_bytes(), selection.campaign.as_bytes(),
-                    selection.assessment.as_bytes(), selection.occurrence, selection.authority, selection.tenant, selection.posting_id],
-            )?;
-            rows.execute(
-                "INSERT INTO report_revisions(report,revision,previous_revision,request,change,channel,application_date,recorded_at)
-                 VALUES(?1,1,NULL,?2,'recorded',?3,?4,?5)",
-                params![report.as_bytes(), request, admitted.request.reported_channel.stored(),
-                    admitted.request.application_date, time::OffsetDateTime::now_utc().unix_timestamp()],
-            )?;
-            check_owner(held, custody)
+            self.record_in(rows, custody, settlement)
         });
         if !(settlement.current)(PreparedPairUse::OriginalObjects) {
             return ReportResult::Unavailable;
@@ -580,10 +507,91 @@ impl RetainedReportSave {
         read_admitted_original(
             read_pair,
             custody,
-            held,
+            settlement.original,
             settlement.posting,
-            &admitted.request,
+            &self.admitted.request,
         )
+    }
+
+    /// The retry writer may spend its exact fence before entering this same
+    /// transaction. The original invocation reaches only this insertion.
+    fn record_in(
+        &self,
+        rows: &PreparedRows<'_>,
+        custody: &impl ReportWritingNamespace,
+        settlement: &ReportSettlementLease<'_>,
+    ) -> Result<(), PrivateStoreUnavailable> {
+        let admitted = &self.admitted;
+        let selection = &admitted.scope.selection;
+        let held = settlement.original;
+        let intent = admitted.request.intent(selection)?;
+        check_owner(held, custody)?;
+        schema::validate(rows, selection.applicant, &admitted.store)?;
+        let report = Uuid::new_v4();
+        let request = admitted.request.request_id.as_bytes();
+        // The original pending invocation, report, first revision and receipt
+        // settle together in this transaction under the same writer order.
+        let generation_is_current = if self.is_retry {
+            rows.query_row(
+                "SELECT EXISTS(SELECT 1 FROM report_invocation_fences WHERE request=?1
+                 AND retry_invocation=?2 AND enrollment=?3 AND selection=?4 AND window=?5 AND parent=?6 AND child=?7)",
+                params![request, admitted.invocation.as_bytes(), held.applicant.enrollment_generation.as_bytes(),
+                    held.applicant.selection_generation.as_bytes(), held.window_instance.as_bytes(),
+                    held.parent_generation.as_bytes(), held.child_generation.as_bytes()],
+                |r| r.get::<_, bool>(0),
+            )?
+        } else {
+            rows.query_row(
+                "SELECT EXISTS(SELECT 1 FROM report_admissions WHERE request=?1
+                 AND enrollment=?2 AND selection=?3 AND window=?4 AND parent=?5 AND child=?6
+                 AND channel=?7 AND application_date IS ?8 AND goal=?9 AND occurrence=?10)",
+                params![
+                    request,
+                    held.applicant.enrollment_generation.as_bytes(),
+                    held.applicant.selection_generation.as_bytes(),
+                    held.window_instance.as_bytes(),
+                    held.parent_generation.as_bytes(),
+                    held.child_generation.as_bytes(),
+                    admitted.request.reported_channel.stored(),
+                    admitted.request.application_date,
+                    selection.goal.as_bytes(),
+                    selection.occurrence
+                ],
+                |r| r.get::<_, bool>(0),
+            )?
+        };
+        if !generation_is_current {
+            return Err(PrivateStoreUnavailable);
+        }
+        let claimed = rows.execute(
+            "UPDATE report_operations SET outcome='committed_original',report=?1,revision=1
+             WHERE request=?2 AND invocation=?3 AND outcome='unconfirmed' AND fence IS NULL
+               AND action='recorded' AND goal=?4 AND occurrence=?5 AND frozen_intent=?6",
+            params![
+                report.as_bytes(),
+                request,
+                admitted.invocation.as_bytes(),
+                selection.goal.as_bytes(),
+                selection.occurrence,
+                intent
+            ],
+        )?;
+        if claimed != 1 {
+            return Err(PrivateStoreUnavailable);
+        }
+        rows.execute(
+            "INSERT INTO applicant_reports(report,original_request,origin,goal,campaign,assessment,occurrence,
+                official_authority,official_tenant,official_posting) VALUES(?1,?2,'applicant_reported',?3,?4,?5,?6,?7,?8,?9)",
+            params![report.as_bytes(), request, selection.goal.as_bytes(), selection.campaign.as_bytes(),
+                selection.assessment.as_bytes(), selection.occurrence, selection.authority, selection.tenant, selection.posting_id],
+        )?;
+        rows.execute(
+            "INSERT INTO report_revisions(report,revision,previous_revision,request,change,channel,application_date,recorded_at)
+             VALUES(?1,1,NULL,?2,'recorded',?3,?4,?5)",
+            params![report.as_bytes(), request, admitted.request.reported_channel.stored(),
+                admitted.request.application_date, time::OffsetDateTime::now_utc().unix_timestamp()],
+        )?;
+        check_owner(held, custody)
     }
 }
 

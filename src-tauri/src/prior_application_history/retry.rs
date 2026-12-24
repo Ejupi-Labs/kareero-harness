@@ -33,99 +33,196 @@ pub(in crate::prior_application_history) fn unspent_report_fence(
         .transpose()
 }
 
-#[cfg(test)]
-fn current_writer(
-    custody: &impl ReportWritingNamespace,
-    settlement: &ReportSettlementLease<'_>,
-    write: &PreparedPair<'_>,
-    read: &PreparedPair<'_>,
-) -> Result<(HistoryEntryScope, [u8; 32]), PrivateStoreUnavailable> {
-    if !(settlement.current)(PreparedPairUse::OriginalObjects) {
-        return Err(PrivateStoreUnavailable);
-    }
-    check_owner(settlement.original, custody)?;
-    let scope = HistoryEntryScope::current(settlement.original, settlement.posting)?;
-    let store = physical_scope(write, custody)?;
-    if physical_scope(read, custody)? != store {
-        return Err(PrivateStoreUnavailable);
-    }
-    Ok((scope, store))
+#[derive(Serialize)]
+#[serde(untagged)]
+pub(crate) enum ReportRetryPreparation {
+    Report(ReportResult),
+    Offer(ReportRetryOffer),
 }
 
-/// Explicit owner settlement of one previously admitted operation. The original
-/// writer and this decision serialize at the same prepared-pair write transaction.
-#[cfg(test)]
-pub(crate) fn settle_unconfirmed_report(
-    custody: &impl ReportWritingNamespace,
-    settlement: &ReportSettlementLease<'_>,
-    write_pair: PreparedPair<'_>,
-    read_pair: PreparedPair<'_>,
-    request_id: Uuid,
-) -> ReportResult {
-    let Ok((scope, store)) = current_writer(custody, settlement, &write_pair, &read_pair) else {
-        return ReportResult::Unavailable;
-    };
-    let held = settlement.original;
-    let selection = &scope.selection;
-    // Observe the owned original on the settled pair before acquiring the
-    // writer. A missing admission cannot start a write or initialize a store.
-    let before = read_prepared_pair(lend_report_pair(&read_pair), custody, |rows| {
-        schema::validate(rows, selection.applicant, &store)?;
-        previous_saves::find_owned_original(rows, selection, held, request_id)
-    });
-    let observed = match before {
-        Ok(Some(original)) if original.outcome == "unconfirmed" => original,
-        _ => {
-            if !(settlement.current)(PreparedPairUse::OriginalObjects) {
-                return ReportResult::Unavailable;
-            }
-            return recover_recorded_original(
-                read_pair,
-                custody,
-                held,
-                settlement.posting,
-                request_id,
-            );
-        }
-    };
-    if current_writer(custody, settlement, &write_pair, &read_pair).is_err() {
-        return ReportResult::Unavailable;
-    }
-    let joined = ReportCommitCustody {
-        store: custody,
-        settlement,
-    };
-    let _completion = write_prepared_pair(write_pair, &joined, |rows| {
-        check_owner(held, custody)?;
-        schema::validate(rows, selection.applicant, &store)?;
-        let original = previous_saves::find_owned_original(rows, selection, held, request_id)?
-            .ok_or(PrivateStoreUnavailable)?;
-        if original.outcome != "unconfirmed"
-            || original.invocation != observed.invocation
-            || original.request != observed.request
+#[derive(Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub(crate) enum ReportRetryOffer {
+    RetryOffered {
+        posting: PostingReference,
+        request: ReportRequest,
+        save_number: i64,
+        consent_id: Uuid,
+    },
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct FencedOriginal {
+    request: ReportRequest,
+    save_number: i64,
+    earlier_invocation: Uuid,
+    fence: Uuid,
+}
+
+enum Resolution {
+    Pending(previous_saves::OwnedOriginalReport),
+    Fenced(FencedOriginal),
+    Committed(ReportResult),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ConsentUse {
+    Offered,
+    Writing,
+    Spent,
+}
+
+pub(super) struct RetryConsent {
+    id: Uuid,
+    scope: HistoryEntryScope,
+    parent: Uuid,
+    store: [u8; 32],
+    original: FencedOriginal,
+    usage: ConsentUse,
+}
+
+struct RetryOwner<'a, 'hold, C> {
+    custody: &'a C,
+    settlement: &'a ReportSettlementLease<'hold>,
+    scope: HistoryEntryScope,
+    store: [u8; 32],
+}
+
+impl<'a, 'hold, C: ReportWritingNamespace> RetryOwner<'a, 'hold, C> {
+    fn open(
+        custody: &'a C,
+        settlement: &'a ReportSettlementLease<'hold>,
+        write: &PreparedPair<'_>,
+        read: &PreparedPair<'_>,
+    ) -> Result<Self, PrivateStoreUnavailable> {
+        let held = settlement.original;
+        if [
+            held.applicant.enrollment_generation,
+            held.applicant.selection_generation,
+            held.window_instance,
+            held.parent_generation,
+            held.child_generation,
+        ]
+        .iter()
+        .any(Uuid::is_nil)
         {
-            return Ok(());
+            return Err(PrivateStoreUnavailable);
         }
-        let request = request_id.as_bytes();
-        schema::enable_invocation_fences(rows)?;
-        let retired: bool = rows.query_row(
-            "SELECT EXISTS(SELECT 1 FROM report_invocation_fences WHERE request=?1)",
-            [request],
-            |r| r.get(0),
+        let owner = Self {
+            custody,
+            settlement,
+            scope: HistoryEntryScope::current(held, settlement.posting)?,
+            store: physical_scope(write, custody)?,
+        };
+        owner.current()?;
+        if physical_scope(read, custody)? != owner.store {
+            return Err(PrivateStoreUnavailable);
+        }
+        Ok(owner)
+    }
+
+    fn current(&self) -> Result<(), PrivateStoreUnavailable> {
+        if !(self.settlement.current)(PreparedPairUse::OriginalObjects) {
+            return Err(PrivateStoreUnavailable);
+        }
+        check_owner(self.settlement.original, self.custody)
+    }
+
+    fn exact(
+        &self,
+        rows: &PreparedRows<'_>,
+        request: &ReportRequest,
+        save_number: i64,
+    ) -> Result<previous_saves::OwnedOriginalReport, PrivateStoreUnavailable> {
+        let selection = &self.scope.selection;
+        schema::validate(rows, selection.applicant, &self.store)?;
+        schema::bounded_recorded_population(
+            rows,
+            selection.goal,
+            &selection.occurrence,
+            previous_saves::MAX_PREVIOUS_SAVES,
         )?;
-        if retired {
-            // A retry already consumed the first fence. This settlement has no
-            // authority to retire that new invocation or offer another retry.
+        let original = previous_saves::find_owned_original(
+            rows,
+            selection,
+            self.settlement.original,
+            request.request_id,
+        )?
+        .ok_or(PrivateStoreUnavailable)?;
+        if original.request != *request || original.save_number != save_number {
+            return Err(PrivateStoreUnavailable);
+        }
+        Ok(original)
+    }
+
+    fn read(
+        &self,
+        pair: &PreparedPair<'_>,
+        request: &ReportRequest,
+        save_number: i64,
+    ) -> Result<Resolution, PrivateStoreUnavailable> {
+        self.current()?;
+        let joined = ReportCommitCustody {
+            store: self.custody,
+            settlement: self.settlement,
+        };
+        let observed = read_prepared_pair(lend_report_pair(pair), &joined, |rows| {
+            let original = self.exact(rows, request, save_number)?;
+            match original.outcome.as_str() {
+                "unconfirmed" => {
+                    let absent: bool = rows.query_row(
+                        "SELECT NOT EXISTS(SELECT 1 FROM applicant_reports WHERE original_request=?1)
+                           AND NOT EXISTS(SELECT 1 FROM report_revisions WHERE request=?1)",
+                        [request.request_id.as_bytes()],
+                        |row| row.get(0),
+                    )?;
+                    if !absent {
+                        return Err(PrivateStoreUnavailable);
+                    }
+                    Ok(Resolution::Pending(original))
+                }
+                "fenced_absent" => Ok(Resolution::Fenced(read_fence(rows, original)?)),
+                "committed_original" => Ok(Resolution::Committed(committed_original_receipt(
+                    rows,
+                    &self.scope.selection,
+                    self.settlement.original,
+                    self.settlement.posting,
+                    request.request_id,
+                )?)),
+                _ => Err(PrivateStoreUnavailable),
+            }
+        })?;
+        self.current()?;
+        Ok(observed)
+    }
+
+    fn retire(
+        &self,
+        rows: &PreparedRows<'_>,
+        observed: &previous_saves::OwnedOriginalReport,
+    ) -> Result<(), PrivateStoreUnavailable> {
+        self.current()?;
+        let latest = self.exact(rows, &observed.request, observed.save_number)?;
+        if latest != *observed {
+            // The original or another deliberate resolution got the writer first.
+            // Only the closed reread may disclose what won.
             return Ok(());
         }
+        schema::enable_invocation_fences(rows)?;
         let fence = Uuid::new_v4();
-        let invocation = original.invocation.as_bytes();
-        let intent = original.request.intent(selection)?;
+        let selection = &self.scope.selection;
+        let request = observed.request.request_id.as_bytes();
+        let invocation = observed.invocation.as_bytes();
         let changed = rows.execute(
             "UPDATE report_operations SET outcome='fenced_absent',fence=?1
              WHERE request=?2 AND invocation=?3 AND outcome='unconfirmed' AND fence IS NULL
                AND action='recorded' AND goal=?4 AND occurrence=?5 AND frozen_intent=?6
                AND report IS NULL AND revision IS NULL
+               AND NOT EXISTS(SELECT 1 FROM report_invocation_fences WHERE request=?2)
                AND NOT EXISTS(SELECT 1 FROM applicant_reports WHERE original_request=?2)
                AND NOT EXISTS(SELECT 1 FROM report_revisions WHERE request=?2)",
             params![
@@ -134,7 +231,7 @@ pub(crate) fn settle_unconfirmed_report(
                 invocation,
                 selection.goal.as_bytes(),
                 selection.occurrence,
-                intent
+                observed.request.intent(selection)?
             ],
         )?;
         if changed != 1 {
@@ -144,195 +241,282 @@ pub(crate) fn settle_unconfirmed_report(
             "INSERT INTO report_invocation_fences(request,original_invocation,fence) VALUES(?1,?2,?3)",
             params![request, invocation, fence.as_bytes()],
         )?;
-        check_owner(held, custody)
-    });
-    if !(settlement.current)(PreparedPairUse::OriginalObjects) {
-        return ReportResult::Unavailable;
+        self.current()
     }
-    recover_recorded_original(read_pair, custody, held, settlement.posting, request_id)
 }
 
-#[derive(Clone, PartialEq, Eq)]
-#[cfg(test)]
-struct FencedOriginal {
-    request: ReportRequest,
-    earlier_invocation: Uuid,
-    fence: Uuid,
-}
-
-#[cfg(test)]
-fn fenced_original(
+fn read_fence(
     rows: &PreparedRows<'_>,
-    selection: &ReportSelection,
-    held: &HeldSavedGoal<'_>,
-    request: Uuid,
+    original: previous_saves::OwnedOriginalReport,
 ) -> Result<FencedOriginal, PrivateStoreUnavailable> {
-    let original = previous_saves::find_owned_original(rows, selection, held, request)?
+    let fence = unspent_report_fence(rows, original.request.request_id, original.invocation)?
         .ok_or(PrivateStoreUnavailable)?;
-    let fence =
-        unspent_report_fence(rows, request, original.invocation)?.ok_or(PrivateStoreUnavailable)?;
     Ok(FencedOriginal {
         request: original.request,
+        save_number: original.save_number,
         earlier_invocation: original.invocation,
         fence,
     })
 }
 
-#[cfg(test)]
-pub(super) struct RetryConsent {
-    id: Uuid,
-    scope: HistoryEntryScope,
-    store: [u8; 32],
-    original: FencedOriginal,
-    consumed: bool,
-}
-
-#[cfg(test)]
 impl OriginalReportForm {
-    /// Prepare a separate action on this current native form. A read of the
-    /// previous-Saves list or an original Check never creates this permission.
-    pub(crate) fn offer_fenced_retry(
+    fn consent_to_retry(
         &self,
-        custody: &impl ReportWritingNamespace,
-        held: &HeldSavedGoal<'_>,
-        posting: &OwnedPosting,
-        pair: PreparedPair<'_>,
-        request_id: Uuid,
+        owner: &RetryOwner<'_, '_, impl ReportWritingNamespace>,
+        original: FencedOriginal,
     ) -> Result<Uuid, PrivateStoreUnavailable> {
-        let scope = HistoryEntryScope::current(held, posting)?;
-        let store = physical_scope(&pair, custody)?;
-        check_owner(held, custody)?;
-        let original = read_prepared_pair(pair, custody, |rows| {
-            schema::validate(rows, scope.selection.applicant, &store)?;
-            fenced_original(rows, &scope.selection, held, request_id)
-        })?;
-        check_owner(held, custody)?;
         let mut offers = self.retries.lock().map_err(|_| PrivateStoreUnavailable)?;
-        if let Some(prior) = offers.get(&request_id) {
-            if prior.scope == scope
-                && prior.store == store
-                && prior.original == original
-                && !prior.consumed
+        let request = original.request.request_id;
+        let parent = owner.settlement.original.parent_generation;
+        if let Some(prior) = offers.get(&request) {
+            if prior.scope != owner.scope
+                || prior.parent != parent
+                || prior.store != owner.store
+                || prior.original != original
+                || prior.usage == ConsentUse::Writing
             {
+                return Err(PrivateStoreUnavailable);
+            }
+            if prior.usage == ConsentUse::Offered {
                 return Ok(prior.id);
             }
-            return Err(PrivateStoreUnavailable);
-        }
-        if offers.len() >= previous_saves::MAX_PREVIOUS_SAVES {
+        } else if offers.len() >= previous_saves::MAX_PREVIOUS_SAVES {
             return Err(PrivateStoreUnavailable);
         }
         let id = Uuid::new_v4();
         offers.insert(
-            request_id,
+            request,
             RetryConsent {
                 id,
-                scope,
-                store,
+                scope: owner.scope.clone(),
+                parent,
+                store: owner.store,
                 original,
-                consumed: false,
+                usage: ConsentUse::Offered,
             },
         );
         Ok(id)
     }
+}
 
-    /// The deliberate action supplies this form's offered consent and the
-    /// unchanged original fields. Consume the fence durably before any report
-    /// insert; a duplicate consent can only check the same original result.
-    pub(crate) fn retry_fenced_report(
-        &self,
-        custody: &impl ReportWritingNamespace,
-        settlement: &ReportSettlementLease<'_>,
-        write_pair: PreparedPair<'_>,
-        read_pair: PreparedPair<'_>,
-        consent_id: Uuid,
-        request: &ReportRequest,
-    ) -> ReportResult {
-        let Ok((scope, store)) = current_writer(custody, settlement, &write_pair, &read_pair)
-        else {
-            return ReportResult::Unavailable;
-        };
-        let held = settlement.original;
-        let original = {
-            let Ok(mut offers) = self.retries.lock() else {
-                return ReportResult::Unavailable;
+/// A deliberate resolution can fence only the previously admitted, exact Save.
+pub(crate) fn prepare_report_retry(
+    custody: &impl ReportWritingNamespace,
+    settlement: &ReportSettlementLease<'_>,
+    form: &OriginalReportForm,
+    write_pair: PreparedPair<'_>,
+    read_pair: PreparedPair<'_>,
+    request: &ReportRequest,
+    save_number: i64,
+) -> ReportRetryPreparation {
+    let unavailable = || ReportRetryPreparation::Report(ReportResult::Unavailable);
+    let Ok(owner) = RetryOwner::open(custody, settlement, &write_pair, &read_pair) else {
+        return unavailable();
+    };
+    let observed = match owner.read(&read_pair, request, save_number) {
+        Ok(Resolution::Pending(original)) => {
+            let joined = ReportCommitCustody {
+                store: custody,
+                settlement,
             };
-            let Some(offer) = offers.get_mut(&request.request_id) else {
-                return ReportResult::Unavailable;
+            let _completion =
+                write_prepared_pair(write_pair, &joined, |rows| owner.retire(rows, &original));
+            owner.read(&read_pair, request, save_number)
+        }
+        other => other,
+    };
+    match observed {
+        Ok(Resolution::Committed(receipt)) => ReportRetryPreparation::Report(receipt),
+        Ok(Resolution::Fenced(original)) => {
+            let Ok(consent_id) = form.consent_to_retry(&owner, original) else {
+                return unavailable();
             };
-            if offer.id != consent_id
-                || offer.scope != scope
-                || offer.store != store
-                || offer.original.request != *request
-            {
-                return ReportResult::Unavailable;
+            if owner.current().is_err() {
+                return unavailable();
             }
-            if offer.consumed {
-                None
-            } else {
-                offer.consumed = true;
-                Some(offer.original.clone())
-            }
-        };
-        let Some(original) = original else {
-            return read_recorded_original(read_pair, custody, held, settlement.posting, request);
-        };
-
-        let next = NewReportSave {
-            request: request.clone(),
-            scope,
-            store,
-            invocation: Uuid::new_v4(),
-        };
-        let joined = ReportCommitCustody {
-            store: custody,
-            settlement,
-        };
-        let admission = write_prepared_pair(lend_report_pair(&write_pair), &joined, |rows| {
-            check_owner(held, custody)?;
-            schema::validate(rows, next.scope.selection.applicant, &store)?;
-            let observed = fenced_original(rows, &next.scope.selection, held, request.request_id)?;
-            if observed != original {
-                return Err(PrivateStoreUnavailable);
-            }
-            let request_id = request.request_id.as_bytes();
-            let retry = next.invocation.as_bytes();
-            let spent = rows.execute(
-                "UPDATE report_invocation_fences SET retry_invocation=?1,enrollment=?2,selection=?3,
-                    window=?4,parent=?5,child=?6
-                 WHERE request=?7 AND original_invocation=?8 AND fence=?9 AND retry_invocation IS NULL",
-                params![retry, held.applicant.enrollment_generation.as_bytes(), held.applicant.selection_generation.as_bytes(),
-                    held.window_instance.as_bytes(), held.parent_generation.as_bytes(), held.child_generation.as_bytes(),
-                    request_id, original.earlier_invocation.as_bytes(), original.fence.as_bytes()],
-            )?;
-            let changed = rows.execute(
-                "UPDATE report_operations SET invocation=?1,outcome='unconfirmed',fence=NULL
-                 WHERE request=?2 AND invocation=?3 AND fence=?4 AND outcome='fenced_absent'
-                   AND action='recorded' AND frozen_intent=?5 AND goal=?6 AND occurrence=?7",
-                params![
-                    retry,
-                    request_id,
-                    original.earlier_invocation.as_bytes(),
-                    original.fence.as_bytes(),
-                    request.intent(&next.scope.selection)?,
-                    next.scope.selection.goal.as_bytes(),
-                    next.scope.selection.occurrence
-                ],
-            )?;
-            if spent != 1 || changed != 1 {
-                return Err(PrivateStoreUnavailable);
-            }
-            check_owner(held, custody)
-        });
-        if matches!(admission, PreparedPairResult::CommittedCandidate(())) {
-            return RetainedReportSave {
-                admitted: next,
-                is_retry: true,
-            }
-            .record(custody, settlement, write_pair, read_pair);
+            ReportRetryPreparation::Offer(ReportRetryOffer::RetryOffered {
+                posting: settlement.posting.reference(settlement.original.goal),
+                request: request.clone(),
+                save_number,
+                consent_id,
+            })
         }
-        if !(settlement.current)(PreparedPairUse::OriginalObjects) {
-            return ReportResult::Unavailable;
-        }
-        read_recorded_original(read_pair, custody, held, settlement.posting, request)
+        Ok(Resolution::Pending(_)) => ReportRetryPreparation::Report(ReportResult::Unconfirmed),
+        Err(_) => unavailable(),
     }
+}
+
+/// Spend a one-time consent and record its one original report.
+pub(crate) fn retry_report(
+    custody: &impl ReportWritingNamespace,
+    settlement: &ReportSettlementLease<'_>,
+    form: &OriginalReportForm,
+    write_pair: PreparedPair<'_>,
+    read_pair: PreparedPair<'_>,
+    request: &ReportRequest,
+    save_number: i64,
+    consent_id: Uuid,
+) -> ReportResult {
+    retry_report_at_insert(
+        custody,
+        settlement,
+        form,
+        write_pair,
+        read_pair,
+        request,
+        save_number,
+        consent_id,
+        || Ok(()),
+    )
+}
+
+fn retry_report_at_insert(
+    custody: &impl ReportWritingNamespace,
+    settlement: &ReportSettlementLease<'_>,
+    form: &OriginalReportForm,
+    write_pair: PreparedPair<'_>,
+    read_pair: PreparedPair<'_>,
+    request: &ReportRequest,
+    save_number: i64,
+    consent_id: Uuid,
+    before_insert: impl FnOnce() -> Result<(), PrivateStoreUnavailable>,
+) -> ReportResult {
+    let Ok(owner) = RetryOwner::open(custody, settlement, &write_pair, &read_pair) else {
+        return ReportResult::Unavailable;
+    };
+    let held = settlement.original;
+    let original = {
+        let Ok(mut offers) = form.retries.lock() else {
+            return ReportResult::Unavailable;
+        };
+        let Some(offer) = offers.get_mut(&request.request_id) else {
+            return ReportResult::Unavailable;
+        };
+        if offer.id != consent_id
+            || offer.scope != owner.scope
+            || offer.parent != held.parent_generation
+            || offer.store != owner.store
+            || offer.original.request != *request
+            || offer.original.save_number != save_number
+        {
+            return ReportResult::Unavailable;
+        }
+        if offer.usage == ConsentUse::Offered {
+            offer.usage = ConsentUse::Writing;
+            Some(offer.original.clone())
+        } else {
+            None
+        }
+    };
+    if let Some(original) = original {
+        if matches!(owner.read(&read_pair, request, save_number), Ok(Resolution::Fenced(fence)) if fence == original)
+        {
+            let retained = RetainedReportSave {
+                admitted: NewReportSave {
+                    request: request.clone(),
+                    scope: owner.scope.clone(),
+                    store: owner.store,
+                    invocation: Uuid::new_v4(),
+                },
+                is_retry: true,
+            };
+            let joined = ReportCommitCustody {
+                store: custody,
+                settlement,
+            };
+            let _completion = write_prepared_pair(write_pair, &joined, |rows| {
+                owner.current()?;
+                if read_fence(rows, owner.exact(rows, request, save_number)?)? != original {
+                    return Err(PrivateStoreUnavailable);
+                }
+                spend_fence(rows, held, &original, &retained.admitted)?;
+                before_insert()?;
+                retained.record_in(rows, custody, settlement)
+            });
+        }
+        let Ok(mut offers) = form.retries.lock() else {
+            return ReportResult::Unavailable;
+        };
+        let Some(offer) = offers.get_mut(&request.request_id) else {
+            return ReportResult::Unavailable;
+        };
+        if offer.id != consent_id || offer.usage != ConsentUse::Writing {
+            return ReportResult::Unavailable;
+        }
+        offer.usage = ConsentUse::Spent;
+    }
+    match owner.read(&read_pair, request, save_number) {
+        Ok(Resolution::Committed(receipt)) => receipt,
+        Ok(Resolution::Fenced(_)) => ReportResult::ProvedAbsent,
+        Ok(Resolution::Pending(_)) => ReportResult::Unconfirmed,
+        Err(_) => ReportResult::Unavailable,
+    }
+}
+
+fn spend_fence(
+    rows: &PreparedRows<'_>,
+    held: &HeldSavedGoal<'_>,
+    original: &FencedOriginal,
+    next: &NewReportSave,
+) -> Result<(), PrivateStoreUnavailable> {
+    let request_id = next.request.request_id.as_bytes();
+    let retry = next.invocation.as_bytes();
+    let spent = rows.execute(
+        "UPDATE report_invocation_fences SET retry_invocation=?1,enrollment=?2,selection=?3,
+            window=?4,parent=?5,child=?6
+         WHERE request=?7 AND original_invocation=?8 AND fence=?9 AND retry_invocation IS NULL",
+        params![
+            retry,
+            held.applicant.enrollment_generation.as_bytes(),
+            held.applicant.selection_generation.as_bytes(),
+            held.window_instance.as_bytes(),
+            held.parent_generation.as_bytes(),
+            held.child_generation.as_bytes(),
+            request_id,
+            original.earlier_invocation.as_bytes(),
+            original.fence.as_bytes(),
+        ],
+    )?;
+    let changed = rows.execute(
+        "UPDATE report_operations SET invocation=?1,outcome='unconfirmed',fence=NULL
+         WHERE request=?2 AND invocation=?3 AND fence=?4 AND outcome='fenced_absent'
+           AND action='recorded' AND frozen_intent=?5 AND goal=?6 AND occurrence=?7",
+        params![
+            retry,
+            request_id,
+            original.earlier_invocation.as_bytes(),
+            original.fence.as_bytes(),
+            next.request.intent(&next.scope.selection)?,
+            next.scope.selection.goal.as_bytes(),
+            next.scope.selection.occurrence,
+        ],
+    )?;
+    if spent != 1 || changed != 1 {
+        return Err(PrivateStoreUnavailable);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn rollback_retry_before_insert(
+    custody: &impl ReportWritingNamespace,
+    settlement: &ReportSettlementLease<'_>,
+    form: &OriginalReportForm,
+    write_pair: PreparedPair<'_>,
+    read_pair: PreparedPair<'_>,
+    request: &ReportRequest,
+    save_number: i64,
+    consent_id: Uuid,
+) -> ReportResult {
+    retry_report_at_insert(
+        custody,
+        settlement,
+        form,
+        write_pair,
+        read_pair,
+        request,
+        save_number,
+        consent_id,
+        || Err(PrivateStoreUnavailable),
+    )
 }
