@@ -18,6 +18,8 @@ from installed_desktop_window import (
 )
 from installed_inbox_check import (CheckFailure, FIREFOX_EMPTY_NATIVE_REASONS, FIREFOX_OFFER_DISPUTES,
                                    FIREFOX_PAIRED_DIAGNOSTIC, FIREFOX_PAIRED_OFFER_DISPUTES, FIREFOX_PENDING_OFFER,
+                                   FIREFOX_PERMISSION_CHOICE_PREFIX, FIREFOX_PERMISSION_CHOICE_REFUSALS,
+                                   FIREFOX_PERMISSION_CHOICE_TIMEOUT,
                                    FIREFOX_PERMISSION_MENU_ACTION_DIAGNOSTICS, FIREFOX_PERMISSION_MENU_PREFIX,
                                    FIREFOX_PERMISSION_MENU_REFUSALS,
                                    FIREFOX_POPUP_GEOMETRY_DETAILS,
@@ -83,7 +85,10 @@ PERMISSION_ACTIONS = ("Deny", "Allow")
 PERMISSION_MENU_ROLES = {"menu", "popup menu"}
 PERMISSION_MENU_NAME = "More actions"
 PERMISSION_MENU_CLASS = "popup-notification-more-actions-popup"
-PermissionOffer = namedtuple("PermissionOffer", "context notification evidence target pair", defaults=(None,))
+PERMISSION_NAMES_PENDING = "pending-permission-names"
+PermissionOffer = namedtuple("PermissionOffer", "context notification evidence target pair choices",
+                            defaults=(None, ()))
+PendingPermissionNames = namedtuple("PendingPermissionNames", "context notification evidence pair choices")
 PermissionPair = namedtuple("PermissionPair", "empty tree panel menu", defaults=(None, None))
 PermissionMenu = namedtuple("PermissionMenu", "identity role states interfaces action")
 EmptyNotification = namedtuple("EmptyNotification", "identity ancestors states rect interfaces action layout frame")
@@ -481,6 +486,22 @@ def bounded_permission_menu_action_name(actions):
     return name if type(name) is str and 0 < len(name) <= 64 else None
 
 
+def inner_permission_action(node):
+    """Read the inner button's own nonlocalized action without invoking it."""
+    try:
+        action = node.queryAction()
+        count = action.nActions
+        if type(count) is int and count == 1:
+            name = action.getName(0)
+            if type(name) is str and name in ("press", "click") and action.getName(0) == name:
+                count = action.nActions
+                if type(count) is int and count == 1:
+                    return name
+    except (*ACCESS_ERRORS, AttributeError, IndexError, TypeError):
+        pass
+    return None
+
+
 def permission_menu_action(node, *, read_delegated, diagnose):
     try:
         actions = node.queryAction()
@@ -743,7 +764,16 @@ def firefox_tree(pid, *, chooser_only=False, browser_caption=None, debugger=Fals
         native_branch = not any(role == "document web" for role, _ in ancestors)
         if native_branch:
             node.clear_cache()
-        role, raw_name = node.getRoleName(), node.name or ""
+        role = node.getRoleName()
+        notification_branch = native_branch and (role == "notification" or
+                              any(parent_role == "notification" for parent_role, _ in ancestors))
+        try:
+            supplied_name = node.name
+        except ACCESS_ERRORS:
+            if read_delegated_menu and notification_branch and role in BUTTONS:
+                raise CheckFailure(FIREFOX_PERMISSION_CHOICE_PREFIX + "witness") from None
+            raise
+        raw_name = supplied_name or ""
         if not isinstance(role, str) or not role or not isinstance(raw_name, str):
             raise FirefoxTreeIncomplete()
         name = normalize(raw_name)
@@ -773,12 +803,14 @@ def firefox_tree(pid, *, chooser_only=False, browser_caption=None, debugger=Fals
                 row["caption"] = raw_name
         if role in ("frame", "dialog", "document web") and not VISIBLE <= row["states"] and not current_native_window:
             return
-        notification_branch = native_branch and (role == "notification" or
-                              any(parent_role == "notification" for parent_role, _ in ancestors))
         if notification_branch and role != "document web":
             marks = native_permission_marks(node, evidence=row)
             if marks:
                 row["permission_marks"] = marks
+            if read_delegated_menu and owner == pid and role in BUTTONS and has_permission_mark(row, "inner-button"):
+                row["permission_choice_name"] = (
+                    supplied_name if type(supplied_name) is str and supplied_name in ("", *PERMISSION_ACTIONS) else None)
+                row["permission_choice_action"] = inner_permission_action(node)
             if permission_menu_candidate(row):
                 read_permission_menu(node, row, read_delegated_menu=read_delegated_menu and owner == pid,
                                      diagnose_menu_action=diagnose_menu_action and owner == pid)
@@ -1464,16 +1496,21 @@ def stock_permission_wording(scope, reject):
     return [caption, *headings, *groups], [*evidence, *observed_lists]
 
 
-def stock_permission_buttons(scope, reject):
+def stock_permission_buttons(scope, reject, panel_choices=()):
     if any(has_permission_mark(row, "deny") and has_permission_mark(row, "allow") for row in scope):
         reject("duplicates")
     result, witnesses = [], []
-    for label, mark in zip(PERMISSION_ACTIONS, ("deny", "allow"), strict=True):
+    for index, (label, mark) in enumerate(zip(PERMISSION_ACTIONS, ("deny", "allow"), strict=True)):
         choices = [row for row in scope if row["role"] in BUTTONS and label in caption_values(row)]
         for row in choices:
             if caption_values(row) != {label}:
                 position = "container" if has_permission_mark(row, "button-host") else "anchor"
                 reject("wording-conflict", row, "value", mark, position)
+        if panel_choices:
+            # Preserve the actual unnamed row in the structural comparisons.
+            choice = panel_choices[index]
+            if choice["permission_choice_name"] == "" and not any(row is choice for row in choices):
+                choices.append(choice)
         wrappers = [row for row in scope if has_permission_mark(row, "button-host") and has_permission_mark(row, mark)]
         if wrappers:
             if len(wrappers) != 1:
@@ -1666,13 +1703,13 @@ def permission_offer(rows, viewport, pid, prior=None, *, detailed=False, baselin
         return refusal("window")
     notifications = [row for row in chrome if row["role"] == "notification"]
     pair = None
+    panel_choices = ()
     paired_return = prior is not None and prior.pair is not None
     if baseline is not None and (len(notifications) > 1 or paired_return):
         try:
-            pair, paired_question = paired_permission_surface(rows, context, pid, notifications,
-                                                              baseline, prior, viewport, detailed=detailed,
-                                                              allow_delegated_menu=allow_delegated_menu,
-                                                              diagnose_menu_action=diagnose_menu_action)
+            pair, paired_question, panel_choices = paired_permission_surface(
+                rows, context, pid, notifications, baseline, prior, viewport, detailed=detailed,
+                allow_delegated_menu=allow_delegated_menu, diagnose_menu_action=diagnose_menu_action)
         except CheckFailure as failed:
             return failed.reason, None
         if paired_question is None:
@@ -1725,8 +1762,9 @@ def permission_offer(rows, viewport, pid, prior=None, *, detailed=False, baselin
     diagnose_panel = pair is not None and pair.panel is not None and detailed and prior is None
     wording_blocker = [] if diagnose_panel else None
     result = permission_presentation(rows, viewport, pid, prior, root, context, pair,
-                                     stock=stock, detailed=detailed, wording_blocker=wording_blocker)
-    if diagnose_panel and result[0] != "live":
+                                     stock=stock, detailed=detailed, wording_blocker=wording_blocker,
+                                     panel_choices=panel_choices)
+    if diagnose_panel and result[0] not in ("live", PERMISSION_NAMES_PENDING):
         reason = refused_pair_diagnostic(rows, context, pid, viewport, root, pair.tree,
                                          topology=True, outside=False, panel_verdict=result[0],
                                          wording_blocker=wording_blocker)
@@ -1747,7 +1785,7 @@ def permission_candidates(chrome, notifications, prior):
 
 
 def permission_presentation(rows, viewport, pid, prior, root, context, pair, *,
-                            stock, detailed=False, diagnostic_tree=None, wording_blocker=None):
+                            stock, detailed=False, diagnostic_tree=None, wording_blocker=None, panel_choices=()):
     """Use the same presentation comparisons for authorization and passive diagnosis."""
     def refusal(detail):
         return ("firefox-permission-offer-" + detail if detailed else PERMISSION_OFFER_AMBIGUOUS), None
@@ -1813,7 +1851,7 @@ def permission_presentation(rows, viewport, pid, prior, root, context, pair, *,
         try:
             content = [row for row in scope if native_identity(row) != panel]
             required, witnesses = stock_permission_wording(content, reject)
-            choices, button_hosts = stock_permission_buttons(content, reject)
+            choices, button_hosts = stock_permission_buttons(content, reject, panel_choices)
         except CheckFailure as failed:
             return refusal(failed.reason)
         required.extend(choices)
@@ -1862,8 +1900,29 @@ def permission_presentation(rows, viewport, pid, prior, root, context, pair, *,
     evidence = tuple((native_identity(row), row["role"], row["name"], frozenset(row["states"]), row["rect"],
                       row["text"], row["description"], row.get("permission_marks"), row.get("permission_attributes"))
                      for row in (root, *retained))
-    offer = PermissionOffer(context, native_identity(root), evidence, observed[-1], pair)
-    return "live", offer
+    choices = tuple((native_identity(row), row["permission_choice_name"], row["permission_choice_action"])
+                    for row in panel_choices)
+    notification = native_identity(root)
+    if any(not name for _, name, _ in choices):
+        return PERMISSION_NAMES_PENDING, PendingPermissionNames(context, notification, evidence, pair, choices)
+    return "live", PermissionOffer(context, notification, evidence, observed[-1], pair, choices)
+
+
+def advances_permission_names(previous, current):
+    """Keep the entire proof, allowing only an existing empty name to appear."""
+    if (previous.context, previous.notification, previous.pair) != (current.context, current.notification, current.pair):
+        return False
+    if len(previous.choices) != len(current.choices):
+        return False
+    names = {}
+    for (identity, name, action), (new_identity, new_name, new_action) in zip(
+            previous.choices, current.choices, strict=True):
+        if identity != new_identity or action != new_action or name and name != new_name:
+            return False
+        names[identity] = new_name
+    evidence = tuple((identity, role, names.get(identity, name), *rest)
+                     for identity, role, name, *rest in previous.evidence)
+    return current.evidence == evidence
 
 
 def before_native_permission(rows, state):
@@ -2128,7 +2187,8 @@ def permission_menu_action_refusal(shell, rows, question, tree, pid):
     return reason if reason in FIREFOX_PERMISSION_MENU_ACTION_DIAGNOSTICS else prefix
 
 
-def permission_panel(rows, question, tree, pid, viewport, *, allow_delegated_menu=False, diagnose_menu_action=False):
+def permission_panel(rows, question, tree, pid, viewport, *, allow_delegated_menu=False, diagnose_menu_action=False,
+                     allow_pending_names=False):
     """Prove the anonymous branch without dropping any native descendants."""
     path = question["path"]
     scope = [row for row in native(rows) if picker_descendant(row, question)]
@@ -2187,23 +2247,41 @@ def permission_panel(rows, question, tree, pid, viewport, *, allow_delegated_men
                 for row in scope), "containment")
     require(all(len(marks[name]) <= 1 if identifiers else len(marks[name]) == 1
                 for name in ("permissions", "collection", "caption")), "wording-witnesses")
+    delegated = menu is not None and menu.action == "delegated"
+    choice_reason = FIREFOX_PERMISSION_CHOICE_PREFIX + "witness" if delegated else "choice-witnesses"
     hosts = permission_button_hosts(marks)
-    require(hosts is not None and len(marks["inner-button"]) == 2, "choice-witnesses")
+    require(hosts is not None and len(marks["inner-button"]) == 2, choice_reason)
     if shell is not None:
         require(menu_follows_button_hosts(shell, panel, hosts), prefix + "placement")
     choices = []
     for host, label in zip(hosts, PERMISSION_ACTIONS, strict=True):
-        inner = [row for row in marks["inner-button"] if picker_descendant(row, host)]
-        require(len(inner) == 1 and VISIBLE <= host["states"] and caption_values(host) <= {label}
-                and inner[0]["role"] in BUTTONS and caption_values(inner[0]) == {label}
-                and VISIBLE <= inner[0]["states"], "choice-witnesses")
-        choices.extend(inner)
+        inners = [row for row in marks["inner-button"] if picker_descendant(row, host)]
+        require(len(inners) == 1 and VISIBLE <= host["states"] and caption_values(host) <= {label}, choice_reason)
+        inner = inners[0]
+        require(inner["role"] in BUTTONS and VISIBLE <= inner["states"], choice_reason)
+        words = caption_values(inner)
+        if delegated:
+            name = inner.get("permission_choice_name")
+            require(ENABLED <= inner["states"] and words <= {label}, choice_reason)
+            if name != label:
+                require(name == "" and allow_pending_names
+                        and all(len(marks[mark]) == 1 for mark in ("permissions", "collection", "caption")), choice_reason)
+            require(inner.get("permission_choice_action") in ("press", "click"),
+                    FIREFOX_PERMISSION_CHOICE_PREFIX + "unrelated-action")
+        else:
+            require(words == {label}, choice_reason)
+        choices.append(inner)
     wording = [row for row in scope if row is not panel
                and (row["role"] in ("heading", "list", "list item")
                     or (row.get("permission_marks") or set()) & {"caption", "permissions", "collection", "list-item"}
                     or caption_values(row).intersection(PERMISSION_LABELS))]
-    panel_extras(scope, choices, hosts, viewport, wording)
-    return native_identity(panel), menu
+    try:
+        panel_extras(scope, choices, hosts, viewport, wording)
+    except CheckFailure as failed:
+        if delegated and failed.reason.startswith(("extra-control-", "extra-action-")):
+            raise CheckFailure(FIREFOX_PERMISSION_CHOICE_PREFIX + "unrelated-action") from None
+        raise
+    return native_identity(panel), menu, tuple(choices) if delegated else ()
 
 
 def paired_permission_surface(rows, context, pid, notifications, baseline, prior, viewport, *, detailed,
@@ -2217,6 +2295,7 @@ def paired_permission_surface(rows, context, pid, notifications, baseline, prior
     notifications = [row for row in notifications if not any(descends(row, parent) for parent in notifications)]
     require(1 <= len(notifications) <= 2, prefix + "count")
     panel = menu = None
+    panel_choices = ()
     empty = [row for row in notifications if native_identity(row)[1:] == original.identity[1:]]
     require(len(empty) == 1, prefix + "baseline")
     empty = empty[0]
@@ -2263,12 +2342,13 @@ def paired_permission_surface(rows, context, pid, notifications, baseline, prior
         panel_verdict = None
         if not marked and topology and not outside and question.get("permission_attributes") == "complete-unmarked":
             try:
-                panel, menu = permission_panel(rows, question, tree, pid, viewport,
-                                              allow_delegated_menu=allow_delegated_menu,
-                                              diagnose_menu_action=diagnose_menu_action)
+                panel, menu, panel_choices = permission_panel(
+                    rows, question, tree, pid, viewport, allow_delegated_menu=allow_delegated_menu,
+                    diagnose_menu_action=diagnose_menu_action, allow_pending_names=prior is None)
             except CheckFailure as failed:
                 if (failed.reason in FIREFOX_PERMISSION_MENU_REFUSALS
-                        or failed.reason in FIREFOX_PERMISSION_MENU_ACTION_DIAGNOSTICS):
+                        or failed.reason in FIREFOX_PERMISSION_MENU_ACTION_DIAGNOSTICS
+                        or failed.reason in FIREFOX_PERMISSION_CHOICE_REFUSALS):
                     raise
                 panel_verdict = failed.reason
         if (not marked and panel is None) or (topology and outside):
@@ -2283,7 +2363,7 @@ def paired_permission_surface(rows, context, pid, notifications, baseline, prior
         if prior is not None and prior.pair is not None:
             require(panel == prior.pair.panel, prefix + "question")
             require(menu == prior.pair.menu, FIREFOX_PERMISSION_MENU_PREFIX + "changed")
-    return PermissionPair(proof, tree, panel, menu), question
+    return PermissionPair(proof, tree, panel, menu), question, panel_choices
 
 
 def refused_pair_diagnostic(rows, context, pid, viewport, question, tree, *, topology, outside,
@@ -3948,13 +4028,23 @@ class FirefoxSession:
         raise CheckFailure(state)
 
     def wait_permission_offer(self, deadline):
-        initial = None
+        waiting_names = initial = None
         consecutive = False
         reason = "firefox-permission-prompt"
         while time.monotonic() < deadline:
             state, offer = self.observe_permission()
-            if state == "live":
+            if state == PERMISSION_NAMES_PENDING or state == "live" and offer.choices:
+                self.preopen_focus(FIREFOX_PERMISSION_CHOICE_PREFIX + "focus")
+            if state == PERMISSION_NAMES_PENDING:
+                require(initial is None, PERMISSION_OFFER_CHANGED)
+                if waiting_names is not None:
+                    require(advances_permission_names(waiting_names, offer), PERMISSION_OFFER_CHANGED)
+                waiting_names = offer
+                reason = FIREFOX_PERMISSION_CHOICE_TIMEOUT
+            elif state == "live":
                 if initial is None:
+                    if waiting_names is not None:
+                        require(advances_permission_names(waiting_names, offer), PERMISSION_OFFER_CHANGED)
                     initial = offer
                 else:
                     require(offer == initial, PERMISSION_OFFER_CHANGED)
@@ -3966,10 +4056,12 @@ class FirefoxSession:
                 require(state not in FIREFOX_OFFER_DISPUTES and state not in FIREFOX_PAIRED_OFFER_DISPUTES
                         and state not in FIREFOX_PERMISSION_MENU_REFUSALS
                         and state not in FIREFOX_PERMISSION_MENU_ACTION_DIAGNOSTICS
+                        and state not in FIREFOX_PERMISSION_CHOICE_REFUSALS
                         and not paired_diagnostic_reason(state) and
                         state not in (PERMISSION_OFFER_AMBIGUOUS, PERMISSION_OFFER_CHANGED), state)
                 # Once the paired menu is proved, a lost observation ends this offer.
-                if initial is not None and initial.pair is not None and initial.pair.menu is not None:
+                if waiting_names is not None or (
+                        initial is not None and initial.pair is not None and initial.pair.menu is not None):
                     raise CheckFailure(PERMISSION_OFFER_CHANGED if state == "absent" else state)
                 consecutive = False
                 reason = state if state != "absent" else "firefox-permission-prompt"
@@ -3982,8 +4074,8 @@ class FirefoxSession:
         def reprove():
             current = self.observe_permission()
             detail = current[0]
-            if detail in FIREFOX_PERMISSION_MENU_REFUSALS or (
-                    offer.pair is not None and detail in FIREFOX_PAIRED_OFFER_DISPUTES):
+            if (detail in FIREFOX_PERMISSION_MENU_REFUSALS or detail in FIREFOX_PERMISSION_CHOICE_REFUSALS
+                    or offer.pair is not None and detail in FIREFOX_PAIRED_OFFER_DISPUTES):
                 raise CheckFailure(detail)
             require(current == ("live", offer), reason)
 
