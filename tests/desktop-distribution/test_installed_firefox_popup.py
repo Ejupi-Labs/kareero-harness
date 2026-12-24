@@ -3794,6 +3794,27 @@ class FirefoxPopupControls(unittest.TestCase):
                         menus[0].queryAction.return_value.doAction.assert_not_called()
                     send.assert_not_called()
 
+    def test_a_marked_menu_free_pair_reproves_the_same_choices_before_click(self):
+        question = self.permission_question_with_menu(marked=True)
+        with self.permission_clock(), self.materialized_permission_session(question, pregrant=True) as session:
+            offer = session.wait_permission_offer(1)
+            self.assertIsNotNone(offer.pair)
+            self.assertIsNone(offer.pair.panel)
+            self.assertIsNone(offer.pair.menu)
+            self.assertEqual(offer.target["permission_marks"], {"inner-button"})
+            session.mark("firefox-native-grant-observed")
+            session.permission_prior = offer
+            self.assertFalse(session.can_read_delegated_permission_menu())
+            x, y, width, height = offer.target["rect"]
+            center = str(x + width // 2), str(y + height // 2)
+            with patch.object(firefox, "input_command", side_effect=[
+                    "", f"X={center[0]}\nY={center[1]}\n", ""]) as send:
+                session.click_permission_offer(offer, 10)
+            self.assertEqual([invocation.args for invocation in send.call_args_list],
+                             [("xdotool", "mousemove", *center), ("xdotool", "getmouselocation", "--shell"),
+                              ("xdotool", "click", "1")])
+            self.assertTrue(session.permission_click_completed)
+
     def test_only_the_inner_allow_is_clicked_with_each_qualified_menu(self):
         for role, nested, action in (("menu", False, "zero"), ("popup menu", True, "delegated")):
             with self.subTest(role=role, action=action):
