@@ -85,6 +85,7 @@ pub(crate) struct ReviewedApplication<'a> {
     transaction: &'a Transaction<'a>,
     evidence: &'a DiscoveryEvidence,
     binding: AssessmentBinding,
+    plan_expires_at: i64,
     eligibility: Eligibility,
     observation: OfficialObservation,
     group: Publications,
@@ -104,6 +105,7 @@ impl ReviewedApplication<'_> {
             &self.binding,
             &self.observation,
             at,
+            self.plan_expires_at,
             |candidate, now| {
                 let source = &candidate.observation;
                 let employer = self.evidence.proposal_employer(
@@ -129,8 +131,8 @@ impl ReviewedApplication<'_> {
         })
     }
 
-    /// Repeat both age and publication checks after any slower material
-    /// or history checks, with the original Campaign reservation still held.
+    /// Repeat the plan deadline, age and publication checks after any slower
+    /// material or history checks, with the original reservation still held.
     pub(crate) fn confirm_current(&self, employer: ProposalEmployer, at: i64) -> Result<()> {
         self.current()?;
         if self.qualify(at)? != employer {
@@ -213,6 +215,12 @@ pub(crate) fn with_reviewed_application<T>(
     }
     let mut groups = publication_groups(&transaction)?;
     let at = now();
+    // The reservation keeps this exact plan revision stable. Its deadline
+    // still advances against the clock while the caller checks its materials.
+    let plan = matching::active_plan(&transaction, campaign_id, binding.revision, at)?;
+    if plan.goal_id != goal_id {
+        return Err(Error::StaleEvidence);
+    }
     let (eligibility, observation) =
         matching::eligible_source(root, &transaction, campaign_id, assessment_id, at)?;
     if eligibility.goal_id != goal_id || eligibility.assessment_id != assessment_id {
@@ -227,6 +235,7 @@ pub(crate) fn with_reviewed_application<T>(
         transaction: &transaction,
         evidence,
         binding,
+        plan_expires_at: plan.expires_at,
         eligibility,
         observation,
         group,
@@ -247,9 +256,11 @@ pub(super) fn qualified_employer<T: PartialEq>(
     binding: &AssessmentBinding,
     observation: &OfficialObservation,
     at: i64,
+    plan_expires_at: i64,
     identify: impl FnMut(&Positive, i64) -> Option<T>,
 ) -> Result<T> {
-    if binding.verification_id != observation.verification_id
+    if plan_expires_at <= at
+        || binding.verification_id != observation.verification_id
         || observation.identity.authority != "greenhouse"
     {
         return Err(Error::StaleEvidence);
