@@ -57,6 +57,54 @@ fn the_only_page_input_is_the_selected_child_and_public_url() {
         assert!(decode::<Confirm>("main", &exact(bad)).is_err())
     }
 
+    assert_eq!(submit.retry, None);
+    let retry = Uuid::new_v4();
+    let input = decode::<Confirm>(
+        "main",
+        &exact(json!({"entry":entry,"review":review,"reason":name,"retry":retry})),
+    )
+    .unwrap();
+    assert_eq!(input.retry, Some(retry));
+    assert_eq!(input.reason, name);
+    for invalid in [
+        json!(null),
+        json!(Uuid::nil()),
+        json!(retry.simple().to_string()),
+        json!(7),
+    ] {
+        assert!(
+            decode::<Confirm>(
+                "main",
+                &exact(json!({"entry":entry,"review":review,"reason":name,"retry":invalid})),
+            )
+            .is_err()
+        );
+    }
+    assert!(
+        decode::<Confirm>(
+            "main",
+            &exact(
+                json!({"entry":entry,"review":review,"reason":name,"retry":retry,"request":after})
+            ),
+        )
+        .is_err()
+    );
+    assert!(
+        decode::<ReviewHandle>(
+            "main",
+            &exact(json!({"entry":entry,"review":review,"retry":retry})),
+        )
+        .is_err()
+    );
+    assert_eq!(
+        serde_json::to_value(Decision::NotSaved { retry: Some(retry) }).unwrap(),
+        json!({"status":"not_saved","retry":retry})
+    );
+    assert_eq!(
+        serde_json::to_value(Decision::NotSaved { retry: None }).unwrap(),
+        json!({"status":"not_saved","retry":null})
+    );
+
     let check = exact(json!({"entry":entry,"review":review}));
     assert!(decode::<ReviewHandle>("main", &check).is_ok());
     assert!(decode::<Confirm>("main", &check).is_err());

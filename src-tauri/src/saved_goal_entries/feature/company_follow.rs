@@ -3,7 +3,8 @@ use super::*;
 use crate::applicant_enrollment_bootstrap::linux::{
     anchor::{OriginalContinuity, with_original_company_writer},
     company_consent::{ConfirmedFollow, FollowInput, OwnerBinding, ReviewedObservation},
-    company_shelf::{PendingCompanyRead, PendingFollowCheck, follow},
+    company_lifecycle::ShelfAttestation,
+    company_shelf::{PendingCompanyRead, PendingFollowCheck, PendingFollowRetry, follow},
 };
 use provider_connections::company_source::{self, CompanyObservation, ReadError};
 use serde::Serialize;
@@ -31,7 +32,7 @@ enum VisitState {
     Empty,
     LookingUp(ReviewTicket),
     Reviewed(Box<Review>),
-    Submitted(SubmissionRecord),
+    Submitted(Box<SubmissionRecord>),
 }
 
 #[derive(Clone, Copy)]
@@ -53,13 +54,90 @@ struct Review {
     goal: Uuid,
     observation: ReviewedObservation,
     continuity: Continuity,
+    physical: Continuity,
+    attestation: ShelfAttestation,
+}
+
+struct ReviewedOwner {
+    owner: OwnerBinding,
+    goal: Uuid,
+    continuity: Continuity,
+    physical: Continuity,
+    attestation: ShelfAttestation,
+}
+
+#[derive(Clone, Copy)]
+struct FollowVisit<'a> {
+    caller: &'a Caller,
+    child: Uuid,
+    token: Uuid,
+}
+
+struct FollowSubmission<'a> {
+    reason: &'a str,
+    retry: Option<Uuid>,
+}
+
+struct WriterClaim {
+    attempt: Uuid,
+    expected: Option<ShelfAttestation>,
+    visited: Cell<bool>,
+    refused_before_effect: Cell<bool>,
 }
 
 struct SubmissionRecord {
     token: Uuid,
+    ticket: ReviewTicket,
     follow: Arc<ConfirmedFollow>,
+    review_continuity: Continuity,
+    reviewed_shelf: ShelfAttestation,
+    attempt: Uuid,
+    disposition: AttemptDisposition,
+    check: Option<Uuid>,
+    choice: Option<RetryChoice>,
     goal: Option<OriginalContinuity>,
     settled: Option<follow::FollowReceipt>,
+}
+
+fn allows_retry_lifecycle(reviewed: &ShelfAttestation, current: &ShelfAttestation) -> bool {
+    match (reviewed, current) {
+        (ShelfAttestation::Unavailable, _) | (_, ShelfAttestation::Unavailable) => false,
+        (ShelfAttestation::Unextended, _) => true,
+        (
+            ShelfAttestation::NeverUsed {
+                namespace,
+                migration_operation,
+                migration_intent,
+            },
+            ShelfAttestation::Ready(ready),
+        ) => {
+            let first = ready.first_provisioning();
+            (*namespace, *migration_operation, *migration_intent)
+                == (
+                    first.namespace,
+                    first.migration_operation,
+                    first.migration_intent,
+                )
+        }
+        _ => reviewed == current,
+    }
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum AttemptDisposition {
+    Running,
+    Stopped,
+    Uncertain,
+}
+
+struct RetryChoice {
+    handle: Uuid,
+    attestation: ShelfAttestation,
+}
+
+pub(super) enum FollowCheck {
+    Receipt(follow::FollowReceipt),
+    NotSaved(Option<Uuid>),
 }
 
 enum Submission {
@@ -97,22 +175,42 @@ impl CompanyVisit {
         goal: Uuid,
         observation: ReviewedObservation,
     ) -> Result<(), Unavailable> {
-        self.publish_held(token, now, owner, goal, observation, None)
+        self.publish_held(
+            token,
+            now,
+            observation,
+            ReviewedOwner {
+                owner,
+                goal,
+                continuity: None,
+                physical: None,
+                attestation: ShelfAttestation::Unextended,
+            },
+        )
     }
 
     fn publish_held(
         &mut self,
         token: Uuid,
         now: Instant,
-        owner: OwnerBinding,
-        goal: Uuid,
         observation: ReviewedObservation,
-        continuity: Continuity,
+        reviewed: ReviewedOwner,
     ) -> Result<(), Unavailable> {
+        let ReviewedOwner {
+            owner,
+            goal,
+            continuity,
+            physical,
+            attestation,
+        } = reviewed;
         let VisitState::LookingUp(ticket) = &self.state else {
             return Err(Unavailable);
         };
-        if !ticket.accepts(token, now) || goal.is_nil() || !remained_current(&continuity) {
+        if !ticket.accepts(token, now)
+            || goal.is_nil()
+            || !remained_current(&continuity)
+            || !remained_current(&physical)
+        {
             return Err(Unavailable);
         }
         self.state = VisitState::Reviewed(Box::new(Review {
@@ -122,6 +220,8 @@ impl CompanyVisit {
             goal,
             observation,
             continuity,
+            physical,
+            attestation,
         }));
         Ok(())
     }
@@ -130,6 +230,7 @@ impl CompanyVisit {
         let current = match &self.state {
             VisitState::LookingUp(ticket) => ticket.token,
             VisitState::Reviewed(review) => review.ticket.token,
+            VisitState::Submitted(record) if record.settled.is_none() => record.token,
             _ => return Err(Unavailable),
         };
         if current != token {
@@ -163,6 +264,7 @@ impl CompanyVisit {
                     || &review.owner != owner
                     || review.goal != goal
                     || !remained_current(&review.continuity)
+                    || !remained_current(&review.physical)
                 {
                     return Err(Unavailable);
                 }
@@ -177,14 +279,37 @@ impl CompanyVisit {
                     .freeze()
                     .map_err(|_| Unavailable)?,
                 );
-                self.state = VisitState::Submitted(SubmissionRecord {
+                self.state = VisitState::Submitted(Box::new(SubmissionRecord {
                     token,
+                    ticket: review.ticket,
                     follow: Arc::clone(&follow),
+                    review_continuity: review.physical.clone(),
+                    reviewed_shelf: review.attestation.clone(),
+                    attempt: Uuid::new_v4(),
+                    disposition: AttemptDisposition::Running,
+                    check: None,
+                    choice: None,
                     goal: None,
                     settled: None,
-                });
+                }));
                 Ok(Submission::New(follow))
             }
+            _ => Err(Unavailable),
+        }
+    }
+
+    fn record(&self, token: Uuid) -> Result<&SubmissionRecord, Unavailable> {
+        self.submitted(token)?;
+        match &self.state {
+            VisitState::Submitted(record) => Ok(record),
+            _ => Err(Unavailable),
+        }
+    }
+
+    fn record_mut(&mut self, token: Uuid) -> Result<&mut SubmissionRecord, Unavailable> {
+        self.submitted(token)?;
+        match &mut self.state {
+            VisitState::Submitted(record) => Ok(record),
             _ => Err(Unavailable),
         }
     }
@@ -465,30 +590,33 @@ impl Entries {
             shelf,
             ..
         } = pending;
-        let (goal_title, released, final_continuity) = self.with_company_review_owner(
-            caller,
-            child,
-            issuer,
-            ApplicantPurpose::CompanyReview,
-            |entry, root, actual, held, current| {
-                if entry.goal.id != goal
-                    || actual != &owner
-                    || !remained_current(&continuity)
-                    || !entry
-                        .company_visit
-                        .lock()
-                        .map_err(|_| Unavailable)?
-                        .looking_up(token, Instant::now())
-                {
-                    return Err(Unavailable);
-                }
-                Ok((
-                    entry.opened.title.clone(),
-                    shelf.release(root, goal, held),
-                    current,
-                ))
-            },
-        )?;
+        let (goal_title, released, final_continuity, physical, attestation) = self
+            .with_company_review_owner(
+                caller,
+                child,
+                issuer,
+                ApplicantPurpose::CompanyReview,
+                |entry, root, actual, held, current| {
+                    if entry.goal.id != goal
+                        || actual != &owner
+                        || !remained_current(&continuity)
+                        || !entry
+                            .company_visit
+                            .lock()
+                            .map_err(|_| Unavailable)?
+                            .looking_up(token, Instant::now())
+                    {
+                        return Err(Unavailable);
+                    }
+                    Ok((
+                        entry.opened.title.clone(),
+                        shelf.release(root, goal, held),
+                        current,
+                        Some(Arc::clone(&root.review_continuity)),
+                        root.attestation.clone(),
+                    ))
+                },
+            )?;
         let first_use = released.finish_review()?;
         self.with_locked_entry(caller, child, |entry| {
             if !Self::is_direct_company_child(entry)
@@ -506,10 +634,14 @@ impl Entries {
                 .publish_held(
                     token,
                     Instant::now(),
-                    owner,
-                    goal,
                     observation,
-                    final_continuity,
+                    ReviewedOwner {
+                        owner,
+                        goal,
+                        continuity: final_continuity,
+                        physical,
+                        attestation,
+                    },
                 )?;
             Ok(CompanyReviewPreview {
                 review: token,
@@ -593,6 +725,7 @@ impl Entries {
         })
     }
 
+    #[cfg(test)]
     fn submit_company_follow_for(
         &self,
         config: &Path,
@@ -602,65 +735,157 @@ impl Entries {
         token: Uuid,
         reason: String,
     ) -> Result<follow::FollowReceipt, Unavailable> {
-        // A replay of an already accepted original can only reach the read path,
-        // even if the first writer returned before confirming the response.
-        let prior = self.with_locked_entry(caller, child, |entry| {
-            if !Self::is_direct_company_child(entry) || entry.applicant.is_none() {
+        self.submit_company_follow_attempt(
+            config,
+            FollowVisit {
+                caller,
+                child,
+                token,
+            },
+            issuer,
+            FollowSubmission {
+                reason: &reason,
+                retry: None,
+            },
+        )
+    }
+
+    fn submit_company_follow_attempt(
+        &self,
+        config: &Path,
+        visit: FollowVisit<'_>,
+        issuer: &dyn ApplicantAuthority,
+        input: FollowSubmission<'_>,
+    ) -> Result<follow::FollowReceipt, Unavailable> {
+        let candidate = self.execute_company_follow_attempt(config, visit, issuer, input)?;
+        self.check_company_follow_for_expected(
+            visit.caller,
+            visit.child,
+            issuer,
+            visit.token,
+            candidate.as_ref(),
+        )
+    }
+
+    fn execute_company_follow_attempt(
+        &self,
+        config: &Path,
+        visit: FollowVisit<'_>,
+        issuer: &dyn ApplicantAuthority,
+        input: FollowSubmission<'_>,
+    ) -> Result<Option<follow::FollowReceipt>, Unavailable> {
+        let FollowVisit {
+            caller,
+            child,
+            token,
+        } = visit;
+        let FollowSubmission { reason, retry } = input;
+        let claim = self.with_locked_entry(caller, child, |entry| {
+            let selected = entry.applicant.ok_or(Unavailable)?;
+            if !Self::is_direct_company_child(entry) {
                 return Err(Unavailable);
             }
-            let visit = entry.company_visit.lock().map_err(|_| Unavailable)?;
-            match &visit.state {
-                VisitState::Submitted(_) => {
-                    let follow = visit.submitted(token)?;
-                    if follow.reason() != reason {
-                        return Err(Unavailable);
-                    }
-                    Ok(Some(follow))
-                }
-                VisitState::Reviewed(review)
-                    if review.ticket.accepts(token, Instant::now())
-                        && remained_current(&review.continuity)
-                        && !reason.trim().is_empty()
-                        && reason.len() <= 4096
-                        && !reason.contains('\0') =>
+            let mut visit = entry.company_visit.lock().map_err(|_| Unavailable)?;
+            let now = Instant::now();
+            let expected = if let Some(retry) = retry {
+                let record = visit.record_mut(token)?;
+                if record.disposition != AttemptDisposition::Stopped
+                    || !record.ticket.accepts(token, now)
+                    || !remained_current(&record.review_continuity)
+                    || record.follow.reason() != reason
+                    || record
+                        .choice
+                        .as_ref()
+                        .is_none_or(|choice| choice.handle != retry)
                 {
-                    Ok(None)
+                    return Err(Unavailable);
                 }
-                _ => Err(Unavailable),
-            }
+                let choice = record.choice.take().ok_or(Unavailable)?;
+                record.check = None;
+                record.attempt = Uuid::new_v4();
+                record.disposition = AttemptDisposition::Running;
+                Some(choice.attestation)
+            } else {
+                let owner = match &visit.state {
+                    VisitState::Reviewed(review) => review.owner.clone(),
+                    VisitState::Submitted(record) => record.follow.owner().clone(),
+                    _ => return Err(Unavailable),
+                };
+                if owner.applicant != selected.applicant_id
+                    || owner.enrollment != selected.enrollment_generation
+                    || owner.selection != selected.selection_generation
+                {
+                    return Err(Unavailable);
+                }
+                let original = match &visit.state {
+                    VisitState::Reviewed(_) => Some(entry.goal.observe_continuity()?),
+                    _ => None,
+                };
+                match visit.consume(token, now, &owner, entry.goal.id, reason)? {
+                    Submission::New(follow) => {
+                        debug_assert_eq!(follow.reason(), reason);
+                        visit.remember_goal(token, original.ok_or(Unavailable)?)?;
+                    }
+                    Submission::Existing(earlier) => {
+                        debug_assert_eq!(earlier.reason(), reason);
+                        return Ok(None);
+                    }
+                }
+                None
+            };
+            let record = visit.record(token)?;
+            Ok(Some((record.attempt, expected)))
         })?;
-        if prior.is_some() {
-            return self.check_company_follow_for(caller, child, issuer, token);
-        }
-
-        let candidate = match self.commit_company_follow_for(config, caller, child, token, &reason)
-        {
-            Ok(candidate) => candidate,
-            Err(error) => {
-                // A failed storage operation never repeats. Rejoin only
-                // the owner here so an observed owner loss retires this form.
-                let _ = self.with_company_review_owner(
-                    caller,
-                    child,
-                    issuer,
-                    ApplicantPurpose::CompanyFollowCheck,
-                    |_, _, _, _, _| Ok(()),
-                );
-                return Err(error);
-            }
+        let Some((attempt, expected)) = claim else {
+            return Ok(None);
         };
-        self.check_company_follow_for_expected(caller, child, issuer, token, candidate.as_ref())
+        let claim = WriterClaim {
+            attempt,
+            expected,
+            visited: Cell::new(false),
+            refused_before_effect: Cell::new(false),
+        };
+        let candidate = self.commit_company_follow_for(config, visit, &claim);
+        self.with_locked_entry(caller, child, |entry| {
+            let mut visit = entry.company_visit.lock().map_err(|_| Unavailable)?;
+            let record = visit.record_mut(token)?;
+            if record.attempt != attempt || record.disposition != AttemptDisposition::Running {
+                return Err(Unavailable);
+            }
+            record.disposition = if candidate.is_err()
+                && (!claim.visited.get() || claim.refused_before_effect.get())
+            {
+                AttemptDisposition::Stopped
+            } else {
+                AttemptDisposition::Uncertain
+            };
+            Ok(())
+        })?;
+        if candidate.is_err() {
+            let _ = self.with_company_review_owner(
+                caller,
+                child,
+                issuer,
+                ApplicantPurpose::CompanyFollowCheck,
+                |_, _, _, _, _| Ok(()),
+            );
+        }
+        candidate.map(Some)
     }
 
     fn commit_company_follow_for(
         &self,
         config: &Path,
-        caller: &Caller,
-        child: Uuid,
-        token: Uuid,
-        reason: &str,
-    ) -> Result<Option<follow::FollowReceipt>, Unavailable> {
+        visit: FollowVisit<'_>,
+        claim: &WriterClaim,
+    ) -> Result<follow::FollowReceipt, Unavailable> {
+        let FollowVisit {
+            caller,
+            child,
+            token,
+        } = visit;
         with_original_company_writer(config, &caller.profile, |writer| {
+            claim.visited.set(true);
             self.with_locked_entry(caller, child, |entry| {
                 let selected = writer.selection();
                 if !Self::is_direct_company_child(entry) || entry.applicant != Some(selected) {
@@ -670,7 +895,23 @@ impl Entries {
                     .goal
                     .matches_profile(writer.original_profile().map_err(|_| Unavailable)?)?;
                 let goal = entry.goal.id;
-                let original = entry.goal.observe_continuity()?;
+                let (follow, original) = {
+                    let visit = entry.company_visit.lock().map_err(|_| Unavailable)?;
+                    let record = visit.record(token)?;
+                    if record.attempt != claim.attempt
+                        || record.disposition != AttemptDisposition::Running
+                        || !record.ticket.accepts(token, Instant::now())
+                        || !remained_current(&record.review_continuity)
+                        || record.follow.owner() != writer.owner()
+                        || record.follow.goal() != goal
+                    {
+                        return Err(Unavailable);
+                    }
+                    (
+                        Arc::clone(&record.follow),
+                        record.goal.clone().ok_or(Unavailable)?,
+                    )
+                };
                 entry.goal.read_with_held_witness(
                     || original.current(),
                     |read, check, held| {
@@ -678,53 +919,35 @@ impl Entries {
                             return Err(Unavailable);
                         }
                         check()?;
-                        let mut visit = entry.company_visit.lock().map_err(|_| Unavailable)?;
-                        let follow = match visit.consume(
-                            token,
-                            Instant::now(),
-                            writer.owner(),
-                            goal,
-                            reason,
-                        )? {
-                            Submission::New(follow) => {
-                                visit.remember_goal(token, original.clone())?;
-                                follow
-                            }
-                            Submission::Existing(earlier) => {
-                                // A competing confirmation can have consumed
-                                // the ticket between the two acquisitions.
-                                if earlier.goal() != goal
-                                    || earlier.owner() != writer.owner()
-                                    || earlier.reason() != reason
-                                {
-                                    return Err(Unavailable);
-                                }
-                                return Ok(None);
-                            }
-                        };
-                        drop(visit);
                         let current = |owner: &ApplicantSelection, selected_goal| {
                             *owner == selected
                                 && selected_goal == goal
                                 && original.current()
                                 && held().is_ok()
                         };
-                        let receipt = writer
-                            .write_company_follow(
-                                &follow,
-                                &current,
+                        let confirm = |rows: &private_sqlite::PreparedRows<'_>,
+                                       ready: &crate::applicant_enrollment_bootstrap::linux::company_lifecycle::ReadyShelf,
+                                       first| {
+                            if first {
+                                follow::confirm_first(rows, ready, &follow)
+                            } else {
+                                follow::confirm(rows, ready, &follow)
+                            }
+                        };
+                        let receipt = match claim.expected.as_ref() {
+                            Some(expected) => writer.retry_company_follow(
+                                &follow, expected, &claim.refused_before_effect, &current,
+                                |rows, ready, first| follow::save_retry(rows, ready, &follow, first),
+                                confirm,
+                            ),
+                            None => writer.write_company_follow(
+                                &follow, &current,
                                 |rows, ready, first| follow::save(rows, ready, &follow, first),
-                                |rows, ready, first| {
-                                    if first {
-                                        follow::confirm_first(rows, ready, &follow)
-                                    } else {
-                                        follow::confirm(rows, ready, &follow)
-                                    }
-                                },
-                            )
-                            .map_err(|_| Unavailable)?;
+                                confirm,
+                            ),
+                        }.map_err(|_| Unavailable)?;
                         check()?;
-                        Ok(Some(receipt))
+                        Ok(receipt)
                     },
                 )
             })
@@ -739,6 +962,7 @@ impl Entries {
         child: Uuid,
         token: Uuid,
         reason: String,
+        retry: Option<Uuid>,
     ) -> Result<follow::FollowReceipt, Unavailable> {
         let caller = Caller::from_window(window)?;
         let config = window.path().app_config_dir().map_err(|_| Unavailable)?;
@@ -748,13 +972,18 @@ impl Entries {
             child,
             ApplicantPurpose::CompanyFollowCheck,
         )?;
-        let receipt = self.submit_company_follow_for(
+        let receipt = self.submit_company_follow_attempt(
             &config,
-            &caller,
-            child,
+            FollowVisit {
+                caller: &caller,
+                child,
+                token,
+            },
             issuer.as_ref(),
-            token,
-            reason,
+            FollowSubmission {
+                reason: &reason,
+                retry,
+            },
         )?;
         if Caller::from_window(window)? != caller {
             return Err(Unavailable);
@@ -787,11 +1016,13 @@ impl Entries {
             issuer,
             purpose,
             |entry, root, owner, held, continuity| {
-                let saved = entry
-                    .company_visit
-                    .lock()
-                    .map_err(|_| Unavailable)?
-                    .submitted(token)?;
+                let visit = entry.company_visit.lock().map_err(|_| Unavailable)?;
+                let record = visit.record(token)?;
+                if record.disposition != AttemptDisposition::Uncertain {
+                    return Err(Unavailable);
+                }
+                let saved = Arc::clone(&record.follow);
+                drop(visit);
                 if saved.owner() != owner || saved.goal() != entry.goal.id {
                     return Err(Unavailable);
                 }
@@ -843,12 +1074,121 @@ impl Entries {
         })
     }
 
-    pub(crate) fn check_company_follow<R: tauri::Runtime>(
+    fn deliberate_company_follow_check(
+        &self,
+        caller: &Caller,
+        child: Uuid,
+        issuer: &dyn ApplicantAuthority,
+        token: Uuid,
+    ) -> Result<FollowCheck, Unavailable> {
+        let check = Uuid::new_v4();
+        let (attempt, disposition) = self.with_locked_entry(caller, child, |entry| {
+            if !Self::is_direct_company_child(entry) || entry.applicant.is_none() {
+                return Err(Unavailable);
+            }
+            let mut visit = entry.company_visit.lock().map_err(|_| Unavailable)?;
+            let record = visit.record_mut(token)?;
+            record.choice = None;
+            record.check = Some(check);
+            Ok((record.attempt, record.disposition))
+        })?;
+        let current_check = |record: &SubmissionRecord| {
+            record.attempt == attempt
+                && record.check == Some(check)
+                && record.disposition == disposition
+        };
+        match disposition {
+            AttemptDisposition::Running => return Err(Unavailable),
+            AttemptDisposition::Uncertain => {
+                let receipt = self.check_company_follow_for(caller, child, issuer, token)?;
+                return self.with_locked_entry(caller, child, |entry| {
+                    let visit = entry.company_visit.lock().map_err(|_| Unavailable)?;
+                    current_check(visit.record(token)?)
+                        .then_some(FollowCheck::Receipt(receipt))
+                        .ok_or(Unavailable)
+                });
+            }
+            AttemptDisposition::Stopped => {}
+        }
+
+        let purpose = ApplicantPurpose::CompanyFollowCheck;
+        let (pending, original, continuity) = self.with_company_review_owner(
+            caller,
+            child,
+            issuer,
+            purpose,
+            |entry, root, owner, held, continuity| {
+                let visit = entry.company_visit.lock().map_err(|_| Unavailable)?;
+                let record = visit.record(token)?;
+                if !current_check(record)
+                    || !remained_current(&record.review_continuity)
+                    || !allows_retry_lifecycle(&record.reviewed_shelf, &root.attestation)
+                    || record.follow.owner() != owner
+                    || record.follow.goal() != entry.goal.id
+                {
+                    return Err(Unavailable);
+                }
+                let follow = Arc::clone(&record.follow);
+                drop(visit);
+                let pending = PendingFollowRetry::read(root, entry.goal.id, held, &follow)?;
+                Ok((pending, follow, continuity))
+            },
+        )?;
+        let (released, current, attestation) = self.with_company_review_owner(
+            caller,
+            child,
+            issuer,
+            purpose,
+            |entry, root, owner, held, current| {
+                let visit = entry.company_visit.lock().map_err(|_| Unavailable)?;
+                let record = visit.record(token)?;
+                if !current_check(record)
+                    || !Arc::ptr_eq(&record.follow, &original)
+                    || !remained_current(&record.review_continuity)
+                    || !remained_current(&continuity)
+                    || record.follow.owner() != owner
+                    || record.follow.goal() != entry.goal.id
+                {
+                    return Err(Unavailable);
+                }
+                drop(visit);
+                let released = pending.release(root, entry.goal.id, held, &original)?;
+                Ok((released, current, root.attestation.clone()))
+            },
+        )?;
+        self.with_locked_entry(caller, child, |entry| {
+            if !Self::is_direct_company_child(entry)
+                || entry.applicant.is_none()
+                || !remained_current(&continuity)
+                || !remained_current(&current)
+            {
+                return Err(Unavailable);
+            }
+            let mut visit = entry.company_visit.lock().map_err(|_| Unavailable)?;
+            let record = visit.record_mut(token)?;
+            if !current_check(record) || !remained_current(&record.review_continuity) {
+                return Err(Unavailable);
+            }
+            let available = released.finish()?;
+            record.reviewed_shelf = attestation.clone();
+            if !available || !record.ticket.accepts(token, Instant::now()) {
+                return Ok(FollowCheck::NotSaved(None));
+            }
+            let handle = Uuid::new_v4();
+            record.choice = Some(RetryChoice {
+                handle,
+                attestation,
+            });
+            Ok(FollowCheck::NotSaved(Some(handle)))
+        })
+    }
+
+    pub(super) fn check_company_follow<R: tauri::Runtime>(
         &self,
         window: &WebviewWindow<R>,
         child: Uuid,
         token: Uuid,
-    ) -> Result<follow::FollowReceipt, Unavailable> {
+    ) -> Result<FollowCheck, Unavailable> {
         let caller = Caller::from_window(window)?;
         let issuer = self.company_follow_issuer(
             window,
@@ -856,11 +1196,12 @@ impl Entries {
             child,
             ApplicantPurpose::CompanyFollowCheck,
         )?;
-        let receipt = self.check_company_follow_for(&caller, child, issuer.as_ref(), token)?;
+        let result =
+            self.deliberate_company_follow_check(&caller, child, issuer.as_ref(), token)?;
         if Caller::from_window(window)? != caller {
             return Err(Unavailable);
         }
-        Ok(receipt)
+        Ok(result)
     }
 }
 

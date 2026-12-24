@@ -19,7 +19,9 @@ use uuid::Uuid;
 
 mod check;
 pub(crate) mod follow;
-pub(crate) use check::{CompanyAnswer, CompanyRead, EvidenceWatch, PendingFollowCheck};
+pub(crate) use check::{
+    CompanyAnswer, CompanyRead, EvidenceWatch, PendingFollowCheck, PendingFollowRetry,
+};
 
 /// A qualified listing is private until final release. The entry issues a
 /// fresh, scoped handle instead of returning the native row identities.
@@ -265,7 +267,7 @@ impl PendingCompanyRead {
                     DomainContinuity::Unextended(names),
                 ))
             }
-            ShelfAttestation::NeverUsed { namespace } => {
+            ShelfAttestation::NeverUsed { namespace, .. } => {
                 let name = namespace_name(*namespace)?;
                 let continuity = NamespaceContinuity::observe(root.directory, &[&name])?;
                 if !absent(root.directory, &name) || !continuity.current() {
