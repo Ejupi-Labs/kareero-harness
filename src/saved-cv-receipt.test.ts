@@ -4406,7 +4406,29 @@ it.each(comparisonPaths)('compares only the confirmed $source $kind receipt and 
   expect(outcome.textContent).not.toContain(row.document!.contentDigest);
   expect([...host.querySelectorAll('[data-saved-cv-paragraph]')].map(p => p.textContent))
     .toEqual(row.draft.paragraphs.map(p => p.text));
+  const opener = button(host, 'Check name and contact details')!;
+  expect(opener.getAttribute('aria-label')).toContain(row.document!.fileVersionId);
+  const boundary = call.mock.calls.length;
+  await click(opener);
+  const pane = host.querySelector<HTMLElement>('[data-saved-cv-passage-review]')!;
+  expect(pane.contains(document.activeElement)).toBe(true);
+  expect(pane.textContent).toContain(row.document!.filename);
+  expect(pane.textContent).toContain(row.document!.fileVersionId);
+  expect(pane.querySelector('[data-passage-text]')?.textContent).toBe(row.draft.paragraphs[1].text);
+  const originalName = pane.querySelector<HTMLInputElement>('[data-passage-choices] input')!;
+  originalName.click();
+  expect(pane.querySelector('[data-passage-summary]')?.textContent).toContain('Name: Paragraph 2');
+  await click(button(pane, 'Return to saved text'));
+  expect(document.activeElement).toBe(opener);
+  expect(pane.isConnected).toBe(false);
+  await click(opener);
+  const replacement = host.querySelector<HTMLElement>('[data-saved-cv-passage-review]')!;
+  expect(replacement).not.toBe(pane);
+  originalName.click();
+  expect(replacement.querySelector<HTMLInputElement>('[data-passage-choices] input')?.checked).toBe(false);
+  expect(call.mock.calls).toHaveLength(boundary);
   await click(action);
+  expect(replacement.isConnected).toBe(false);
   expect(button(host, 'Compare saved text')).toBe(action);
   expect(document.activeElement).toBe(action);
   expect(host.querySelector('[data-saved-cv-paragraph]')).toBeNull();
@@ -4433,6 +4455,7 @@ it.each(['wrong version', 'extra field', 'reordered', 'wrong style', 'wrong sour
     reply.deliver(response); await flush();
     expect(entry.host.querySelector('[data-saved-cv-paragraph]')).toBeNull();
     expect(entry.host.querySelector('[data-saved-cv-comparison-result]')?.textContent).toContain('Could not compare saved text');
+    expect(button(entry.host, 'Check name and contact details')).toBeUndefined();
     expect(button(entry.host, 'Compare saved text')).toBeUndefined();
     await click(action);
     expect(document.activeElement).toBe(button(entry.host, inspect));
