@@ -3,10 +3,11 @@
 set -euo pipefail
 umask 077
 
-if [[ $# != 4 && ( $# != 5 || ( ${5:-} != documents && ${5:-} != attachments && ${5:-} != first-fact-attachments && ${5:-} != first-fact-attachment-handback ) ) ]]; then exit 2; fi
-# Only the full visit also enters the original fact and returns to the selected pair.
+if [[ $# != 4 && ( $# != 5 || ( ${5:-} != documents && ${5:-} != attachments && ${5:-} != first-fact-attachments && ${5:-} != first-fact-attachment-handback && ${5:-} != saved-search ) ) ]]; then exit 2; fi
+# Reserve one more bounded visit for each additional application window.
 visit_limit=480s
 if [[ ${5:-} == first-fact-attachment-handback ]]; then visit_limit=720s; fi
+if [[ ${5:-} == saved-search ]]; then visit_limit=960s; fi
 readonly visit_limit
 extra_sources=()
 archive=$(realpath "$1")
