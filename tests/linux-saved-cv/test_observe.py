@@ -3,8 +3,9 @@
 import hashlib
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 import uuid
 
 import observe as obs
@@ -15,6 +16,36 @@ def new_scope():
 
 
 class ObservationRefusals(unittest.TestCase):
+    def test_writer_image_witnesses_are_checked_before_and_after_the_visit(self):
+        import ordinary_publication
+
+        home, gate, executable = (obs.SCOPE_ROOT / leaf for leaf in ('home', 'observation', 'test-image'))
+        arguments = SimpleNamespace(executable=executable, home=home, gate=gate, uid=61001, gid=61001, digest='a' * 64)
+        identity = (1, 21)
+        images = {'earlier': (obs.SCOPE_ROOT / 'earlier', (1, 22), 'b' * 64),
+                  'current': (obs.SCOPE_ROOT / 'current', (1, 23), 'c' * 64)}
+        changed = {**images, 'current': (images['current'][0], (1, 24), images['current'][2])}
+        counters = dict(zip(('parents', 'actors', 'coldReads', 'successfulWorkspaces', 'controlledClaims',
+                             'ordinaryClaims', 'interruptionWorkspaces'), (8, 107, 51, 2, 6, 2, 12)))
+        for final in (images, changed):
+            with self.subTest(changed=final is changed):
+                check = Mock(side_effect=[images, final])
+                report = dict(counters)
+                with (patch.dict(obs.sys.modules, {'reorder_images': SimpleNamespace(checked_images=check)}),
+                      patch.object(obs, 'CASES', ()), patch.object(obs, 'isolation', return_value={}),
+                      patch.object(obs, 'installed_image', return_value=identity),
+                      patch.object(obs, 'scope_names', return_value=set()), patch.object(obs, 'verify_retained') as retained,
+                      patch.object(ordinary_publication, 'run', return_value={'specimen'})):
+                    if final is changed:
+                        with self.assertRaisesRegex(obs.Refusal, '^IMAGE$'):
+                            obs.run(arguments, report, Mock())
+                    else:
+                        obs.run(arguments, report, Mock())
+                self.assertEqual(check.call_args_list, [call(arguments.digest, identity)] * 2)
+                retained.assert_called_once_with(home, arguments.uid, {}, {'specimen'}, specimen_count=86)
+                self.assertEqual(arguments.reorder_images, images)
+                self.assertEqual((report['earlierWriterSha256'], report['currentWriterSha256']), ('b' * 64, 'c' * 64))
+
     def test_setup_refuses_before_actor_start_with_specific_category(self):
         scope = obs.SCOPE_ROOT
         arguments = (scope / "test-image", scope / "home", scope / "observation", 61001, 61001)
