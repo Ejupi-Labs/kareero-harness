@@ -722,14 +722,44 @@ fn controlled_employer_fixture_stops_on_a_transport_rejection() {
 
 // A company choice can change future eligibility but cannot retire an
 // earlier application. Check the original while excluded and once restored.
+#[cfg(feature = "protected-employer-discovery")]
 impl Entries {
+    pub(crate) fn with_interview_employer_evidence<T>(
+        profile: &std::path::Path,
+        issuer: &dyn ApplicantAuthority,
+        goal: Uuid,
+        action: impl FnOnce(
+            &DiscoveryEvidence,
+            &dyn Fn() -> Result<(), Unavailable>,
+        ) -> Result<T, Unavailable>,
+    ) -> Result<T, Unavailable> {
+        let entries = Self::default();
+        let caller = Caller {
+            window: "main".into(),
+            profile: profile.to_owned(),
+        };
+        let parent = enter(&entries, &caller, issuer, goal);
+        let feature = SavedGoalFeature::VerifiedOpenings;
+        let child = entries.change_feature(&caller, parent, feature, false, issuer)?;
+        entries.with_feature_purpose_for(
+            &caller,
+            child,
+            feature,
+            ApplicantPurpose::EmployerDiscovery,
+            issuer,
+            |held| held.with_current_employer_decisions(action),
+        )
+    }
+
     pub(crate) fn restore_employer_under_original_goal(
         profile: &std::path::Path,
         issuer: &dyn ApplicantAuthority,
-        receipt: FollowReceipt,
-        check_application: impl Fn(),
+        [selected, namesake]: [FollowReceipt; 2],
+        official_cue: &str,
+        check_application: impl Fn(bool),
     ) {
-        let goal = receipt.goal;
+        let goal = selected.goal;
+        assert_eq!(namesake.goal, goal);
         let (_app, entries, main, caller) = employer_window(profile);
         let enter = || enter(&entries, &caller, issuer, goal);
         let visit = |input| native_reply(&main, "visit_employer_decisions", input);
@@ -754,11 +784,22 @@ impl Entries {
             "read_followed_companies_shelf",
             json!({"entry":entry}),
         );
-        let [company] = companies["companies"].as_array().unwrap().as_slice() else {
-            panic!("expected exactly the followed employer")
+        let [first, second] = companies["companies"].as_array().unwrap().as_slice() else {
+            panic!("expected both followed publishing employers")
         };
-        let employer = resolve_company(&entries, &caller, entry, company);
-        assert!(employer.original == receipt.into());
+        let mut subjects =
+            [first, second].map(|company| resolve_company(&entries, &caller, entry, company));
+        if subjects[0].original != selected.into() {
+            subjects.swap(0, 1);
+        }
+        let [employer, other] = subjects;
+        assert!(employer.original == selected.into() && other.original == namesake.into());
+        assert_eq!(employer.label["name"], other.label["name"]);
+        assert_eq!(
+            employer.label["officialDomain"],
+            other.label["officialDomain"]
+        );
+        assert_ne!(employer.handle, other.handle);
         let key = entries
             .select_company_detail(
                 &caller,
@@ -777,8 +818,12 @@ impl Entries {
             visit(json!({"action":"review-exclusion","entry":entry,"evidence":key.evidence}));
         assert_eq!(review["status"], "ready");
         assert_eq!(review["owner"], initial["owner"]);
-        assert_eq!(review["employer"]["officialDomain"], "alder.example");
-        assert_eq!(review["employer"]["officialCue"], "alder.example/works");
+        assert_eq!(review["employer"]["name"], employer.label["name"]);
+        assert_eq!(
+            review["employer"]["officialDomain"],
+            employer.label["officialDomain"]
+        );
+        assert_eq!(review["employer"]["officialCue"], official_cue);
         assert_eq!(review["applicableCoverage"], json!([]));
         let excluded = visit(json!({
             "action":"confirm-exclusion","entry":entry,"review":review["review"],"scope":"this-goal"
@@ -791,7 +836,7 @@ impl Entries {
             visit(json!({"entry":entry,"action":"check","original":review["original"]})),
             excluded
         );
-        check_application();
+        check_application(true);
 
         let returned = enter();
         let page = history(returned);
@@ -820,13 +865,15 @@ impl Entries {
             excluded["decision"]["committedAt"]
         );
         assert_eq!(restored["applicableCoverage"], json!([]));
-        check_application();
+        check_application(false);
     }
 
     pub(crate) fn verify_returned_employer(
         profile: &std::path::Path,
         issuer: &dyn ApplicantAuthority,
         goal: Uuid,
+        [selected, namesake]: [crate::saved_goal_entries::ProposalEmployer; 2],
+        official_cue: &str,
     ) {
         let (_app, entries, main, caller) = employer_window(profile);
         let entry = enter(&entries, &caller, issuer, goal);
@@ -839,8 +886,7 @@ impl Entries {
         };
         assert_eq!(closed["scope"], "this-goal");
         assert_eq!(closed["state"], "closed");
-        assert_eq!(closed["employer"]["officialDomain"], "alder.example");
-        assert_eq!(closed["employer"]["officialCue"], "alder.example/works");
+        assert_eq!(closed["employer"]["officialCue"], official_cue);
         assert!(closed.get("selector").is_none());
         assert_eq!(closed["applicableCoverage"], json!([]));
         let originals = page["originals"].as_array().unwrap();
@@ -862,5 +908,42 @@ impl Entries {
         assert_eq!(earlier["status"], "excluded");
         assert_eq!(later["status"], "reinstated");
         assert_eq!(earlier["decision"], later["decision"]);
+
+        let company_entry = entries
+            .change_feature(
+                &caller,
+                entry,
+                SavedGoalFeature::FollowedCompanies,
+                false,
+                issuer,
+            )
+            .unwrap();
+        let companies = native_reply(
+            &main,
+            "read_followed_companies_shelf",
+            json!({"entry":company_entry}),
+        );
+        let [first, second] = companies["companies"].as_array().unwrap().as_slice() else {
+            panic!("a fresh visit must find both original publishing employers")
+        };
+        let companies = [first, second]
+            .map(|company| resolve_company(&entries, &caller, company_entry, company));
+        for publisher in [selected, namesake] {
+            assert!(companies.iter().any(|company| {
+                company.original.goal == goal
+                    && company.original.company == publisher.company
+                    && company.original.association == publisher.association
+                    && company.original.observation == publisher.observation
+            }));
+        }
+        assert_eq!(companies[0].label["name"], companies[1].label["name"]);
+        assert_eq!(
+            companies[0].label["officialDomain"],
+            closed["employer"]["officialDomain"]
+        );
+        assert_eq!(
+            companies[1].label["officialDomain"],
+            closed["employer"]["officialDomain"]
+        );
     }
 }

@@ -777,14 +777,16 @@ fn the_interview_follow_has_an_attributed_organization_path() {
     assert!(observation().source_proof.organization_identifier.is_none());
 }
 
-// One deliberate follow under the already enrolled goal. Only the public
-// company page is supplied locally, without another goal or enrollment.
+// Only the external company-page response is supplied by the fixture.
+#[cfg(feature = "protected-employer-discovery")]
 impl Entries {
     pub(crate) fn follow_company_for_interview_history(
         profile: &Path,
         config: &Path,
         issuer: &dyn ApplicantAuthority,
         goal: Uuid,
+        source: (CompanyObservation, Option<company_source::CompanyJob>),
+        first_use: bool,
     ) -> follow::FollowReceipt {
         let entries = Self::default();
         let caller = Caller {
@@ -805,16 +807,16 @@ impl Entries {
             )
             .unwrap();
         let pending = entries
-            .begin_company_lookup_for(&caller, child, issuer, URL.into())
+            .begin_company_lookup_for(&caller, child, issuer, source.0.source_url.clone())
             .unwrap();
         let reply = tauri::async_runtime::block_on(
-            entries.observe_company_source(&pending, async { Ok((interview_employer(), None)) }),
+            entries.observe_company_source(&pending, async { Ok(source) }),
         )
         .unwrap();
         let review = entries
             .finish_company_lookup_for(&caller, child, issuer, pending, reply)
             .unwrap();
-        assert!(review.first_use);
+        assert_eq!(review.first_use, first_use);
         let receipt = entries
             .submit_company_follow_for(config, &caller, child, issuer, review.review, REASON.into())
             .unwrap();
