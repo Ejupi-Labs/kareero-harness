@@ -1422,3 +1422,122 @@ fn first_report_format_holds_the_live_posting_at_the_pager_commit_cut() {
         );
     });
 }
+
+#[test]
+#[ignore = "requires original saved Campaign occurrences and a native report store"]
+fn ordinary_check_requires_its_original_admission_but_preserves_legacy_receipts() {
+    let source = PathBuf::from(std::env::var_os("KAREERO_PRIOR_APPLICATION_FIXTURE").unwrap());
+    let saved: Value =
+        serde_json::from_slice(&fs::read(source.join("saved-official-occurrences.json")).unwrap())
+            .unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let profile = scratch.path();
+    fs::set_permissions(profile, fs::Permissions::from_mode(0o700)).unwrap();
+    for name in file_bytes(&source.join("app-profile")).keys() {
+        fs::copy(source.join("app-profile").join(name), profile.join(name)).unwrap();
+    }
+    let directory = "report-writer";
+    fs::create_dir(profile.join(directory)).unwrap();
+    fs::set_permissions(profile.join(directory), fs::Permissions::from_mode(0o700)).unwrap();
+
+    let receipts = with_fixture_report_form(profile, &saved["first"], 0, |held, posting, _, _| {
+        let namespace = FixtureNamespace::new(profile, directory, held.applicant);
+        namespace.create_pair();
+        let read = namespace.files(false);
+        let write = namespace.files(true);
+        assert_eq!(
+            initialize_original(namespace.pair(&write), &namespace, held, posting),
+            PreparedPairResult::CommittedCandidate(()),
+        );
+        let settlement = ReportSettlementLease::hold(held, posting, &|_| true).unwrap();
+        let mut receipts = Vec::new();
+        for channel in [ReportedChannel::Email, ReportedChannel::Other] {
+            let form = OriginalReportForm::default();
+            let request = ReportRequest {
+                request_id: form.offer(held, posting).unwrap(),
+                reported_channel: channel,
+                application_date: Some("2028-02-29".into()),
+            };
+            let ReportAdmission::First(admitted) = form
+                .claim_fixture_request(held, posting, &namespace, &namespace.pair(&read), &request)
+                .unwrap()
+            else {
+                panic!("expected a deliberate native admission")
+            };
+            let receipt = json!(admitted.record(
+                &namespace,
+                &settlement,
+                namespace.pair(&write),
+                namespace.pair(&read)
+            ));
+            assert_eq!(receipt["kind"], "committed_original");
+            receipts.push((request, receipt));
+        }
+        receipts
+    })
+    .unwrap();
+
+    with_fixture_selected_posting(profile, &saved["first"], 0, |held, posting| {
+        let namespace = FixtureNamespace::new(profile, directory, held.applicant);
+        let read = namespace.files(false);
+        let write = namespace.files(true);
+        let ordinary_check = |request: &ReportRequest| {
+            json!(read_admitted_original(
+                namespace.pair(&read),
+                &namespace,
+                held,
+                posting,
+                request
+            ))
+        };
+        let historical_check = |request: &ReportRequest| {
+            json!(recover_recorded_original(
+                namespace.pair(&read),
+                &namespace,
+                held,
+                posting,
+                request.request_id
+            ))
+        };
+        let legacy_submitted_check = |request: &ReportRequest| {
+            json!(read_recorded_original(
+                namespace.pair(&read),
+                &namespace,
+                held,
+                posting,
+                request
+            ))
+        };
+        for (request, receipt) in &receipts {
+            assert_eq!(ordinary_check(request), *receipt);
+            assert_eq!(historical_check(request), *receipt);
+            let changed = ReportRequest {
+                application_date: None,
+                ..request.clone()
+            };
+            assert_eq!(ordinary_check(&changed)["kind"], "unavailable");
+        }
+
+        for ((request, receipt), damage) in receipts.iter().zip([
+            "DELETE FROM report_admissions WHERE request=?1",
+            "UPDATE report_admissions SET enrollment=NULL,selection=NULL,window=NULL,parent=NULL,
+                child=NULL,channel=NULL,application_date=NULL WHERE request=?1",
+        ]) {
+            assert_eq!(
+                write_prepared_pair(namespace.pair(&write), &namespace, |rows| {
+                    Ok(rows.execute(damage, [request.request_id.as_bytes()])?)
+                }),
+                PreparedPairResult::CommittedCandidate(1),
+            );
+            let before = file_bytes(&profile.join(directory));
+            assert!(
+                read_personal_reports(Some(namespace.pair(&read)), &namespace, held, posting)
+                    .is_err()
+            );
+            assert_eq!(ordinary_check(request)["kind"], "unavailable");
+            assert_eq!(historical_check(request), *receipt);
+            assert_eq!(legacy_submitted_check(request), *receipt);
+            assert_eq!(file_bytes(&profile.join(directory)), before);
+        }
+    });
+}
