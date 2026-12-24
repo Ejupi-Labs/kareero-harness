@@ -59,6 +59,8 @@ struct ColdEvidence {
 
 const PERSONAL_EXPERIENCE: &str = "I met the workshop team. Ask about part-time schedules.";
 const PRIVATE_COMMAND: &str = "visit_private_experience";
+const COMPANY_NOTE: &str = "visit_company_note";
+const DISTINCT_EXPERIENCE: &str = "Ask the other workshop about evening shifts.";
 
 fn employer_window(
     profile: &std::path::Path,
@@ -74,7 +76,8 @@ fn employer_window(
         .invoke_handler(tauri::generate_handler![
             read_followed_companies_shelf,
             super::super::employer_decisions::visit_employer_decisions,
-            super::super::employer_decisions::experience::visit_private_experience
+            super::super::employer_decisions::experience::visit_private_experience,
+            super::super::employer_decisions::experience::visit_company_note
         ])
         .build(employer_context())
         .unwrap();
@@ -148,8 +151,9 @@ impl Entries {
         let request = |command: &str, input: Value| {
             let value = native_reply(&main, command, input);
             assert!(!value.to_string().contains(private_reason));
-            if command != PRIVATE_COMMAND {
+            if !matches!(command, PRIVATE_COMMAND | COMPANY_NOTE) {
                 assert!(!value.to_string().contains(PERSONAL_EXPERIENCE));
+                assert!(!value.to_string().contains(DISTINCT_EXPERIENCE));
             }
             value
         };
@@ -194,7 +198,7 @@ impl Entries {
         let first = choose(employer.handle);
         let open_note = |evidence: Uuid| {
             request(
-                PRIVATE_COMMAND,
+                COMPANY_NOTE,
                 json!({
                     "entry":entry, "action":"open-company", "evidence":evidence,
                 }),
@@ -202,12 +206,21 @@ impl Entries {
         };
         let write_note = |editor: &Value, text: &str| {
             request(
-                PRIVATE_COMMAND,
+                COMPANY_NOTE,
                 json!({
                     "entry":entry, "action":"save", "location":"company", "editor":editor, "text":text,
                 }),
             )
         };
+        // The ordinary command rejects every selector outside this company.
+        for input in [
+            json!({"entry":entry,"action":"open-company","evidence":first.evidence,"note":main.label()}),
+            json!({"entry":entry,"action":"identify","evidence":first.evidence}),
+            json!({"entry":entry,"action":"shelf","after":null}),
+            json!({"entry":entry,"action":"open-company","evidence":first.evidence,"text":"not allowed"}),
+        ] {
+            assert!(request(COMPANY_NOTE, input).is_null());
+        }
         let original_note = open_note(first.evidence);
         assert_eq!(original_note["status"], "ready");
         assert!(original_note["text"].is_null());
@@ -226,7 +239,7 @@ impl Entries {
         assert!(write_note(editor, "second submission").is_null());
         let check_note = |editor: &Value| {
             request(
-                PRIVATE_COMMAND,
+                COMPANY_NOTE,
                 json!({
                     "entry":entry, "action":"check", "editor":editor, "location":"company",
                 }),
@@ -241,6 +254,26 @@ impl Entries {
         assert_ne!(same_words["editor"], recovered["editor"]);
         assert!(same_words.get("text").is_none());
         assert!(check_note(editor).is_null());
+        let corrected = write_note(
+            &same_words["editor"],
+            "My original appointment was on Thursday.",
+        );
+        assert_eq!(corrected["status"], "recorded");
+        let removed = request(
+            COMPANY_NOTE,
+            json!({
+                "entry":entry,"action":"remove","location":"company","editor":corrected["editor"],
+            }),
+        );
+        assert_eq!(removed["status"], "recorded");
+        assert!(removed.get("text").is_none());
+        let absent = check_note(&corrected["editor"]);
+        assert_eq!(absent["status"], "ready");
+        assert!(absent["text"].is_null());
+        assert_eq!(absent["editor"], removed["editor"]);
+        let restored = write_note(&absent["editor"], PERSONAL_EXPERIENCE);
+        assert_eq!(restored["status"], "recorded");
+        assert_eq!(open_note(first.evidence)["text"], PERSONAL_EXPERIENCE);
         unchanged();
         let review = |evidence: Uuid| {
             visit(json!({"action":"review-exclusion","entry":entry,"evidence":evidence}))
@@ -266,6 +299,10 @@ impl Entries {
         let separate_note = open_note(namesake.evidence);
         assert_eq!(separate_note["status"], "ready");
         assert!(separate_note["text"].is_null());
+        assert!(write_note(&restored["editor"], "must not move across companies").is_null());
+        let distinct = write_note(&separate_note["editor"], DISTINCT_EXPERIENCE);
+        assert_eq!(distinct["status"], "recorded");
+        assert_eq!(open_note(namesake.evidence)["text"], DISTINCT_EXPERIENCE);
         assert_ne!(confirm(&old["review"], "this-goal")["status"], "excluded");
         assert_ne!(review(first.evidence)["status"], "ready");
         let key = choose(employer.handle);
@@ -386,12 +423,26 @@ impl Entries {
             let current = from_history(&closed["note"]);
             assert_eq!(current["status"], "ready");
             assert_eq!(current["text"], PERSONAL_EXPERIENCE);
+            // Even a genuine, currently usable history selector, editor and
+            // revision never authorize the ordinary saved-company command.
+            for forged in [
+                json!({"entry":fresh,"action":"open-history","note":closed["note"]}),
+                json!({"entry":fresh,"action":"save","location":"history","editor":current["editor"],"text":"wrong location"}),
+                json!({"entry":fresh,"action":"remove","location":"history","editor":current["editor"]}),
+                json!({"entry":fresh,"action":"check","location":"history","editor":current["editor"]}),
+                json!({"entry":fresh,"action":"save","location":"company","editor":current["editor"],"text":"wrong editor"}),
+            ] {
+                assert!(native_reply(&main, COMPANY_NOTE, forged).is_null());
+            }
             let edited = private(json!({
                 "entry":fresh, "action":"save", "editor":current["editor"], "location":"history",
                 "text":"I spoke with the team again.",
             }));
             assert_eq!(edited["status"], "recorded");
             assert!(edited.get("text").is_none());
+            assert!(native_reply(&main, COMPANY_NOTE, json!({
+                "entry":fresh,"action":"check","location":"history","editor":current["editor"],
+            })).is_null());
             assert_eq!(
                 from_history(&broader["note"])["text"],
                 "I spoke with the team again."
@@ -578,9 +629,37 @@ impl Entries {
             .unwrap();
         let detail = entries.read_current_company(&main, key).unwrap();
         assert_eq!(detail.check_status, "wrong_publisher");
+        let company_note = |evidence: Uuid| {
+            native_reply(
+                &main,
+                COMPANY_NOTE,
+                json!({
+                    "entry":company_entry,"action":"open-company","evidence":evidence,
+                }),
+            )
+        };
+        assert!(company_note(key.evidence).is_null());
         let withdrawn =
             visit(json!({"entry":company_entry,"action":"identify","evidence":key.evidence}));
         assert_ne!(withdrawn["status"], "verified");
+
+        // A new process still sees only the note of the other, verified original.
+        let other = entries
+            .select_company_detail(
+                &caller,
+                Selected {
+                    entry: company_entry,
+                    company: namesake.handle,
+                },
+            )
+            .unwrap();
+        let other_detail = entries.read_current_company(&main, other).unwrap();
+        assert_eq!(other_detail.evidence, other.evidence);
+        let reopened = company_note(other.evidence);
+        assert_eq!(reopened["status"], "ready");
+        assert_eq!(reopened["text"], DISTINCT_EXPERIENCE);
+        assert!(!reopened.to_string().contains(PERSONAL_EXPERIENCE));
+        assert!(company_note(key.evidence).is_null());
     }
 }
 
@@ -613,6 +692,7 @@ fn employer_context() -> tauri::Context<MockRuntime> {
             "read_followed_companies_shelf",
             "visit_employer_decisions",
             PRIVATE_COMMAND,
+            COMPANY_NOTE,
         ]
         .into_iter()
         .map(|command| (command.into(), vec![local_main.clone()]))
@@ -628,9 +708,14 @@ fn decode_employer_reply(command: &str, response: Result<InvokeResponseBody, Val
         Ok(body) => body
             .deserialize::<Value>()
             .unwrap_or_else(|_| panic!("Invalid employer fixture IPC response body")),
-        // The two controlled commands serialize their unit Unavailable error
+        // The employer and note commands serialize their unit Unavailable error
         // as null. Framework and shelf errors must fail the fixture visibly.
-        Err(Value::Null) if matches!(command, "visit_employer_decisions" | PRIVATE_COMMAND) => {
+        Err(Value::Null)
+            if matches!(
+                command,
+                "visit_employer_decisions" | PRIVATE_COMMAND | COMPANY_NOTE
+            ) =>
+        {
             Value::Null
         }
         Err(_) => panic!("Unexpected employer fixture IPC response"),
@@ -645,6 +730,11 @@ fn production_employer_permissions_keep_both_controlled_commands_closed() {
 
 fn assert_production_employer_permissions(context: &mut tauri::Context<MockRuntime>) {
     let authority = context.runtime_authority_mut();
+    assert!(
+        authority
+            .resolve_access(COMPANY_NOTE, "main", "main", &tauri::ipc::Origin::Local)
+            .is_some()
+    );
     for command in ["visit_employer_decisions", PRIVATE_COMMAND] {
         assert!(
             authority
@@ -680,6 +770,7 @@ fn controlled_employer_fixture_permissions_cover_only_its_local_main_handlers() 
         "read_followed_companies_shelf",
         "visit_employer_decisions",
         PRIVATE_COMMAND,
+        COMPANY_NOTE,
     ] {
         assert!(
             authority
@@ -708,6 +799,7 @@ fn controlled_employer_fixture_permissions_cover_only_its_local_main_handlers() 
 fn controlled_employer_fixture_preserves_a_native_unavailable_refusal() {
     let native = serde_json::to_value(Unavailable).unwrap();
     assert!(decode_employer_reply("visit_employer_decisions", Err(native.clone())).is_null());
+    assert!(decode_employer_reply(COMPANY_NOTE, Err(native.clone())).is_null());
     assert!(decode_employer_reply(PRIVATE_COMMAND, Err(native)).is_null());
 }
 
