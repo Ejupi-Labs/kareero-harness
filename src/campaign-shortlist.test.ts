@@ -1238,6 +1238,7 @@ it('records two distinct deliberate reports while keeping the selected personal 
     expect(posting.textContent).toContain(value);
   expect(section.textContent).not.toContain(f.reference(0).sourceUrl);
   await f.openOfferedForm();
+  expect(f.control('Check this report')).toBeUndefined();
   const submit = f.control('Save application report');
   submit.focus(); submit.click(); submit.click();
   await vi.waitFor(() => expect(section.querySelectorAll('.personal-history-entry')).toHaveLength(1));
@@ -1301,6 +1302,7 @@ it.each(['unavailable', 'missing receipt', 'changed original request'])(
     await vi.waitFor(() => expect(f.host.textContent).toContain('Return to the shortlist and reopen'));
     expect(f.host.textContent).toContain('Application report saved');
     expect(f.host.textContent).toContain('Application dateUnknown');
+    expect(f.host.querySelector('.personal-history-counts')?.textContent).not.toContain('unconfirmed');
     expect(f.control('Record a prior application')).toBeUndefined();
     expect(f.writes).toHaveBeenCalledTimes(1);
     expect(f.check).not.toHaveBeenCalled();
@@ -1351,6 +1353,40 @@ it.each([false, true])('shows the 20-original limit with pending=%s without offe
   expect(!!f.control('Check this report')).toBe(pending);
   expect(f.host.querySelectorAll('.personal-history-entry')).toHaveLength(pending ? 19 : 20);
   expect(f.writes).not.toHaveBeenCalled();
+  app.dispose();
+});
+
+it('checks only the chosen outstanding original and retargets the remaining live Check', async () => {
+  const f = personalHistory();
+  const requests = [{ requestId: savedId(951), reportedChannel: 'email' as const, applicationDate: null },
+    { requestId: savedId(952), reportedChannel: 'other' as const, applicationDate: '2024-02-29' }];
+  let committed = false;
+  let release!: () => void;
+  const receipt = { kind: 'committed_original', requestId: requests[1].requestId, posting: f.reference(0),
+    report: { ...nativeReport(1), reportedChannel: requests[1].reportedChannel, applicationDate: requests[1].applicationDate } };
+  f.read.mockImplementation(async () => ({ kind: 'available', posting: f.reference(0), reports: committed ? [receipt.report] : [],
+    originals: requests.map((request, i) => ({ ...request, saveNumber: i + 1, state: committed && i === 1 ? 'committed_original' : 'unconfirmed',
+      receipt: committed && i === 1 ? receipt : null })) }));
+  f.check.mockImplementation(async (_, request) => {
+    expect(request).toEqual(requests[1]);
+    await new Promise<void>(resolve => { release = resolve; }); committed = true; return receipt;
+  });
+  const app = await f.mountDefaultTransport();
+  f.historyAction(0).click();
+  await vi.waitFor(() => expect(f.host.querySelectorAll('.personal-history-outstanding button')).toHaveLength(2));
+  const controls = [...f.host.querySelectorAll<HTMLButtonElement>('.personal-history-outstanding button')];
+  expect(controls[1].getAttribute('aria-label')).toBe('Check this report · Save 2');
+  controls[1].focus(); controls[1].click();
+  await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+  expect(controls[0].getAttribute('aria-disabled')).toBe('true'); controls[0].click();
+  release();
+  await vi.waitFor(() => expect(f.host.querySelectorAll('.personal-history-entry')).toHaveLength(1));
+  await vi.waitFor(() => expect(f.host.querySelectorAll('.personal-history-outstanding button')).toHaveLength(1));
+  const remaining = f.control('Check this report');
+  expect(remaining.getAttribute('aria-label')).toBeNull();
+  expect(remaining.getAttribute('aria-disabled')).not.toBe('true');
+  expect(f.check.mock.calls).toEqual([[0, requests[1]]]);
+  expect(f.control('Record a prior application')).toBeUndefined();
   app.dispose();
 });
 
