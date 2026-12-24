@@ -99,6 +99,7 @@ COMPANY_WRITES = (
     "withdraw_after_company_directory_creation",
     "withdraw_after_company_main_creation",
     "actual_follow_reuses_only_exact_identity_and_keeps_each_original_receipt",
+    "competing_follow_reviews_preserve_one_original_and_its_private_reason",
 )
 CASES.update({name: COMPANY_OWNER + "writer::" + name for name in COMPANY_WRITES})
 CHECKS.update({name: "KAREERO_COMPANY_WRITE_CHECK " + name for name in COMPANY_WRITES})
