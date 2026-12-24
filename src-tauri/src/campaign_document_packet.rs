@@ -1137,3 +1137,5 @@ mod tests {
 #[cfg(all(test, target_os = "linux"))]
 #[path = "campaign_document_packet/original_history/tests.rs"]
 mod original_history_tests;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use original_history_tests::while_enrolled_packet_is_busy;

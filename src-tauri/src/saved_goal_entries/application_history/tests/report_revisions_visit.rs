@@ -256,10 +256,15 @@ fn verify_terminal(visit: &ReportVisit, id: &Value) {
     assert!(visit.offer(id, 3, "withdraw").is_err());
 }
 
-fn verify_namesake(visit: &ReportVisit, evidence: &OrdinaryReportEvidence, changes: [&Value; 2]) {
+fn verify_namesake(visit: &ReportVisit, evidence: &OrdinaryReportEvidence, changes: [&Value; 2], role: &str) {
+    assert_campaign_email(&visit.entries, &visit.caller, &visit.authority, visit.child,
+        &evidence.receipts[0]["posting"], Some(evidence.campaign_attempt));
+    println!("\nKAREERO_REPORT_PROGRESS {role} original_email");
     let namesake = visit.namesake(evidence);
     let other = visit.projection(namesake);
     assert_empty_namesake(&evidence.receipts[0]["posting"], &other);
+    assert_campaign_email(&visit.entries, &visit.caller, &visit.authority, namesake, &other["posting"], None);
+    println!("\nKAREERO_REPORT_PROGRESS {role} sibling_email");
     for (request, receipt) in evidence.requests.iter().zip(&evidence.receipts) {
         assert!(visit.original_check(namesake, request).unwrap()["kind"] == "unavailable");
         assert!(visit.history(namesake, &identity(receipt)).is_err());
@@ -337,7 +342,7 @@ pub(crate) fn change_ordinary_reports(
     println!("\nKAREERO_REPORT_PROGRESS editor withdrawal_check");
     assert!(visit.change(visit.child, &corrected, false).unwrap() == correction_receipt);
     println!("\nKAREERO_REPORT_PROGRESS editor earlier_correction");
-    verify_namesake(&visit, evidence, [&corrected, &withdrawn]);
+    verify_namesake(&visit, evidence, [&corrected, &withdrawn], "editor");
     println!("\nKAREERO_REPORT_PROGRESS editor namesake");
     assert!(evidence.unrelated == unrelated_report_state(profile, config));
     println!("\nKAREERO_REPORT_PROGRESS editor unrelated");
@@ -376,7 +381,7 @@ pub(crate) fn verify_ordinary_report_changes(
     verify_terminal(&visit, &id);
     verify_originals(&visit, evidence, &entries[2]["report"]);
     println!("\nKAREERO_REPORT_PROGRESS verifier originals");
-    verify_namesake(&visit, evidence, [&corrected, &withdrawn]);
+    verify_namesake(&visit, evidence, [&corrected, &withdrawn], "verifier");
     println!("\nKAREERO_REPORT_PROGRESS verifier namesake");
     assert!(evidence.unrelated == unrelated_report_state(profile, config));
     println!("\nKAREERO_REPORT_PROGRESS verifier unrelated");
