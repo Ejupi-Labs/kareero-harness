@@ -39,7 +39,9 @@ class RouteReceiptTests(unittest.TestCase):
         blank, fact = result("first-launch"), result("existing-fact")
         self.assertEqual(status(blank, fact), 0)
         self.assertEqual(status(blank, fact, 97), 1)
-        for reason in ("writing-add", "writing-text", "writing-italian", "writing-review", "writing-save-confirmation"):
+        for reason in ("writing-add", "writing-text", "writing-italian", "writing-review", "writing-save-confirmation",
+                       "writing-italian-binding", "writing-italian-focus",
+                       "writing-italian-visibility", "writing-italian-readback"):
             left, right = (stopped(route, reason) for route in check.ROUTES)
             self.assertEqual(status(left, right), 42)
             self.assertEqual(status(left, fact), 42)
@@ -50,6 +52,7 @@ class RouteReceiptTests(unittest.TestCase):
                 self.assertEqual(status(left, right, fact_code=code), 1)
             for bad in (None, {**right, "outcome": "INCOMPLETE"}, {**right, "reason": "control-unavailable"},
                         {**right, "reason": "window-identity"}, {**right, "evidence": {}},
+                        {**right, "reason": "writing-italian-after-save"},
                         {**right, "observations": right["observations"][:-1]},
                         {**right, "observations": [*right["observations"], "direction-reviewed"]},
                         {**right, "evidence": {**right["evidence"], "saved": "f" * 64}},

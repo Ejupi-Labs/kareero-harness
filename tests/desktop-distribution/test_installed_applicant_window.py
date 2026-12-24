@@ -49,13 +49,20 @@ def review(*, description=True, visible=True, wording=DIRECTION, **button):
     return [save, *prose]
 
 
+def direction_field(*, value=DIRECTION, identity="direction-field", focused=False):
+    return control("", "entry", labels=(("Direction",),), value=value, identity=identity, focused=focused)
+
+
+def italian(**changes):
+    return control("Italian", "check box", **({"labels": (("Italian",),)} | changes))
+
+
 def form():
-    label = (("Direction",),)
     return [[control("Add a writing preference")],
-            [control("", "entry", labels=label, value="", identity="direction-field")],
-            [control("", "entry", labels=label, value=DIRECTION, identity="direction-field")],
-            [control("Italian", "check box", labels=(("Italian",),))],
-            [control("Italian", "check box", labels=(("Italian",),), checked=True)],
+            [direction_field(value="", focused=True)],
+            [direction_field(focused=True)],
+            [direction_field(), italian()],
+            [direction_field(), italian(checked=True)],
             [control("Review direction")], review(), review()]
 
 
@@ -111,19 +118,100 @@ class WritingWindowTests(unittest.TestCase):
                           [control("Swiss French", "check box", labels=(("Italian",),))],
                           [control("Italian", "check box", labels=(("Italian",), ("Italian",)))],
                           [control("Italian", "entry")]):
-            window = self.window([*prefix, languages])
-            with self.assertRaisesRegex(CheckFailure, "^writing-italian$"):
+            window = self.window([*prefix, [direction_field(), *languages]])
+            with self.assertRaisesRegex(CheckFailure, "^writing-italian-binding$"):
                 self.exercise(window)
             self.assertEqual(window.key.call_args_list, [call("Return")])
 
+    def test_exact_native_name_can_bind_a_checkbox_without_a_label_relation(self):
+        frames = form()
+        frames[3:5] = [[direction_field(), italian(labels=())],
+                       [direction_field(), italian(labels=(), checked=True)]]
+        window = self.window(frames)
+        self.exercise(window)
+        self.assertEqual(window.key.call_args_list, [call("Return"), call("space"), call("Return")])
+
+    def test_no_second_tab_for_the_same_owner_or_for_missing_focus(self):
+        frames = form()
+        choice = italian(focused=False)
+        waiting = [direction_field(focused=True), choice]
+        no_focus = [direction_field(), choice]
+        for observed in ([waiting], [waiting, no_focus, waiting], [no_focus]):
+            with self.subTest(observed=len(observed)):
+                window = self.window([*frames[:3], *observed])
+                with self.assertRaisesRegex(CheckFailure, "^writing-italian-focus$"):
+                    self.exercise(window)
+                self.assertEqual(window.key.call_args_list,
+                                 [call("Return"), *([call("Tab")] if observed[0] is waiting else [])])
+
+    def test_tab_waits_for_each_distinct_owner_even_when_intermediate_names_agree(self):
+        frames = form()
+        choice = italian(focused=False)
+        waiting = [direction_field(focused=True), choice]
+        no_focus = [direction_field(), choice]
+        early = [direction_field(), choice, control("Examples", identity="first-examples")]
+        later = [direction_field(), choice, control("Examples", identity="second-examples")]
+        samples = [*frames[:3], waiting, waiting, no_focus, early, early, later, later, *frames[3:]]
+        window = self.window(samples)
+        actual = []
+        seen = iter(enumerate(samples))
+
+        def capture():
+            index, rows = next(seen)
+            actual.append(("read", index))
+            return rows, CLIENT
+
+        window._writing_snapshot.side_effect = capture
+        window.key.side_effect = lambda key: actual.append(("key", key))
+        self.exercise(window)
+        self.assertEqual([actual[index - 1][1] for index, event in enumerate(actual) if event == ("key", "Tab")],
+                         [3, 6, 8])
+        self.assertEqual(window.key.call_args_list,
+                         [call("Return"), call("Tab"), call("Tab"), call("Tab"), call("space"), call("Return")])
+
+    def test_clipped_italian_focus_observes_without_tab_and_cannot_be_substituted(self):
+        frames = form()
+        clipped = [direction_field(), italian(rect=(40, 680, 160, 40))]
+        window = self.window([*frames[:3], clipped, *frames[3:]])
+        self.exercise(window)
+        self.assertEqual(window.key.call_args_list, [call("Return"), call("space"), call("Return")])
+        for late, reason in ((clipped, "visibility"),
+                             ([direction_field(focused=True), italian(focused=False)], "focus"),
+                             ([direction_field(), italian(identity="new-checkbox")], "binding")):
+            window = self.window([*frames[:3], clipped, late])
+            with self.assertRaisesRegex(CheckFailure, "^writing-italian-" + reason + "$"):
+                self.exercise(window)
+            window.key.assert_called_once_with("Return")
+
+    def test_original_typed_direction_cannot_be_changed_during_language_choice(self):
+        frames = form()
+        for changed in (direction_field(value=DIRECTION + " "),
+                        direction_field(identity="replacement-direction")):
+            window = self.window([*frames[:3], [changed, italian()]])
+            with self.assertRaisesRegex(CheckFailure, "^writing-italian-binding$"):
+                self.exercise(window)
+            window.key.assert_called_once_with("Return")
+        window = self.window([*frames[:3], [direction_field(), italian(checked=True)]])
+        with self.assertRaisesRegex(CheckFailure, "^review-association$"):
+            self.exercise(window)
+        window.key.assert_called_once_with("Return")
+
     def test_language_change_requires_same_focus_and_never_repeats_space(self):
         prefix = form()[:4]
-        for result in (control("Italian", "check box"), control("Swiss French", "check box", checked=True),
-                       control("Italian", "check box", checked=True, focused=False)):
-            window = self.window([*prefix, [result]])
-            with self.assertRaisesRegex(CheckFailure, "^writing-italian$"):
+        for result in ([direction_field(), italian()], [direction_field(), control("Swiss French", "check box", checked=True)],
+                       [direction_field(), italian(checked=True, focused=False)],
+                       [direction_field(), italian(checked=True, identity="replacement")],
+                       [direction_field(value="Changed after Space"), italian(checked=True)]):
+            window = self.window([*prefix, result])
+            with self.assertRaisesRegex(CheckFailure, "^writing-italian-readback$"):
                 self.exercise(window)
             self.assertEqual(window.key.call_args_list, [call("Return"), call("space")])
+
+    def test_delayed_checked_readback_has_no_second_space_and_no_save(self):
+        frames = form()
+        window = self.window([*frames[:4], *([frames[3]] * 3), *frames[4:]])
+        self.exercise(window)
+        self.assertEqual(window.key.call_args_list, [call("Return"), call("space"), call("Return")])
 
     def test_missing_review_and_save_controls_report_the_first_unverified_stage(self):
         frames = form()
