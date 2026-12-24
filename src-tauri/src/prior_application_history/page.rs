@@ -173,7 +173,9 @@ enum CampaignEmailPage {
         preview: String,
         receipt: (),
     },
-    ProvedEmpty { posting: PostingReference },
+    ProvedEmpty {
+        posting: PostingReference,
+    },
 }
 
 #[cfg(target_os = "linux")]
@@ -192,7 +194,12 @@ pub(crate) fn original_campaign_email_body(
             {
                 return Err(Unavailable);
             }
-            CampaignEmailPage::Uncertain { posting, reference, preview, receipt: () }
+            CampaignEmailPage::Uncertain {
+                posting,
+                reference,
+                preview,
+                receipt: (),
+            }
         }
         OriginalCampaignMail::ProvedEmpty => CampaignEmailPage::ProvedEmpty { posting },
     };
@@ -209,25 +216,32 @@ pub(crate) fn read_campaign_email_page(
     let scope = HistoryEntryScope::current(held, posting)?;
     check_owner(held, custody)?;
     finish_staged_history_read(
-        |staged| crate::campaign_document_packet::original_history::with_saved_campaign_mail(
-            held,
-            posting,
-            |mail, mail_current| {
-                let current = || {
-                    mail_current()?;
-                    check_owner(held, custody)?;
-                    if HistoryEntryScope::current(held, posting)? != scope {
-                        return Err(Unavailable);
-                    }
+        |staged| {
+            crate::campaign_document_packet::original_history::with_saved_campaign_mail(
+                held,
+                posting,
+                |mail, mail_current| {
+                    let current = || {
+                        mail_current()?;
+                        check_owner(held, custody)?;
+                        if HistoryEntryScope::current(held, posting)? != scope {
+                            return Err(Unavailable);
+                        }
+                        Ok(())
+                    };
+                    *staged = Some(stage_history_projection(
+                        pair,
+                        custody,
+                        held,
+                        posting,
+                        None,
+                        &current,
+                        |rows| original_campaign_email_body(rows.posting, mail),
+                    )?);
                     Ok(())
-                };
-                *staged = Some(stage_history_projection(
-                    pair, custody, held, posting, None, &current,
-                    |rows| original_campaign_email_body(rows.posting, mail),
-                )?);
-                Ok(())
-            },
-        ),
+                },
+            )
+        },
         || check_owner(held, custody).map_err(|_| Unavailable),
     )
 }
@@ -243,66 +257,78 @@ pub(crate) fn read_application_history_page(
     attempts: &dyn OriginalAttemptHistorySource,
 ) -> Result<String, Unavailable> {
     let original = HistoryEntryScope::current(held, posting)?;
-    finish_staged_history_read(|published| reports.with_existing_report_store(
-        held,
-        posting,
-        Box::new(|pair, custody, report_original| {
-            check_owner(held, custody)?;
-            report_original()?;
-            let physical = pair
-                .as_ref()
-                .map(|p| OriginalReportPair::hold(p, custody))
-                .transpose()?;
-            let boundary = after
-                .map(|token| pages.resolve(token, &original, physical.as_ref()))
-                .transpose()?;
-            attempts.with_original_attempts(
+    finish_staged_history_read(
+        |published| {
+            reports.with_existing_report_store(
                 held,
                 posting,
-                Box::new(|observed, attempt_original| {
-                    let current = || {
-                        report_original()?;
-                        attempt_original()?;
-                        check_owner(held, custody)?;
-                        if HistoryEntryScope::current(held, posting)? != observed.scope {
-                            return Err(Unavailable);
-                        }
-                        Ok(())
-                    };
-                    if original != observed.scope {
-                        return Err(Unavailable);
-                    }
-                    let body = stage_history_projection(
-                        pair, custody, held, posting, boundary, &current,
-                        |rows| {
-                            let continuation = match rows.continuation {
-                                Some(row) => {
-                                    Some(pages.issue(row, original, physical.ok_or(Unavailable)?)?)
+                Box::new(|pair, custody, report_original| {
+                    check_owner(held, custody)?;
+                    report_original()?;
+                    let physical = pair
+                        .as_ref()
+                        .map(|p| OriginalReportPair::hold(p, custody))
+                        .transpose()?;
+                    let boundary = after
+                        .map(|token| pages.resolve(token, &original, physical.as_ref()))
+                        .transpose()?;
+                    attempts.with_original_attempts(
+                        held,
+                        posting,
+                        Box::new(|observed, attempt_original| {
+                            let current = || {
+                                report_original()?;
+                                attempt_original()?;
+                                check_owner(held, custody)?;
+                                if HistoryEntryScope::current(held, posting)? != observed.scope {
+                                    return Err(Unavailable);
                                 }
-                                None => None,
+                                Ok(())
                             };
-                            let selected = match observed.rows {
-                                OriginalAttemptRows::Matched(rows) => rows,
-                                OriginalAttemptRows::ProvedEmpty => Vec::new(),
-                            };
-                            serde_json::to_string(&ApplicationHistoryPage {
-                                posting: rows.posting,
-                                reports: rows.reports,
-                                continuation,
-                                attempts: selected,
-                            })
-                            .map_err(|_| Unavailable)
-                        },
+                            if original != observed.scope {
+                                return Err(Unavailable);
+                            }
+                            let body = stage_history_projection(
+                                pair,
+                                custody,
+                                held,
+                                posting,
+                                boundary,
+                                &current,
+                                |rows| {
+                                    let continuation = match rows.continuation {
+                                        Some(row) => Some(pages.issue(
+                                            row,
+                                            original,
+                                            physical.ok_or(Unavailable)?,
+                                        )?),
+                                        None => None,
+                                    };
+                                    let selected = match observed.rows {
+                                        OriginalAttemptRows::Matched(rows) => rows,
+                                        OriginalAttemptRows::ProvedEmpty => Vec::new(),
+                                    };
+                                    serde_json::to_string(&ApplicationHistoryPage {
+                                        posting: rows.posting,
+                                        reports: rows.reports,
+                                        continuation,
+                                        attempts: selected,
+                                    })
+                                    .map_err(|_| Unavailable)
+                                },
+                            )?;
+                            *published = Some(body);
+                            Ok(())
+                        }),
                     )?;
-                    *published = Some(body);
+                    report_original()?;
+                    check_owner(held, custody)?;
                     Ok(())
                 }),
-            )?;
-            report_original()?;
-            check_owner(held, custody)?;
-            Ok(())
-        }),
-    ), || held.check_current())
+            )
+        },
+        || held.check_current(),
+    )
 }
 
 #[cfg(all(test, target_os = "linux"))]

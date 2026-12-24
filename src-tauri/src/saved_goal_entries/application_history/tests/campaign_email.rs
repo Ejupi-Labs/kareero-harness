@@ -40,7 +40,10 @@ fn original_campaign_email_has_only_uncertain_or_proved_empty_shapes() {
     );
 
     for (reference, preview) in [
-        (reference.clone(), "Same company in a different posting".into()),
+        (
+            reference.clone(),
+            "Same company in a different posting".into(),
+        ),
         (reference.clone(), "".into()),
         (reference.clone(), "\n".into()),
         (reference.clone(), "a".repeat(401)),
@@ -50,7 +53,8 @@ fn original_campaign_email_has_only_uncertain_or_proved_empty_shapes() {
     ] {
         assert!(
             original_campaign_email_body(
-                posting(), OriginalCampaignMail::Uncertain { reference, preview },
+                posting(),
+                OriginalCampaignMail::Uncertain { reference, preview },
             )
             .is_err()
         );
@@ -61,10 +65,16 @@ fn original_campaign_email_has_only_uncertain_or_proved_empty_shapes() {
         let preview = selected.title.clone();
         let body = original_campaign_email_body(
             selected,
-            OriginalCampaignMail::Uncertain { reference: reference.clone(), preview },
+            OriginalCampaignMail::Uncertain {
+                reference: reference.clone(),
+                preview,
+            },
         );
         assert_eq!(body.is_ok(), accepted);
     }
     assert!(serde_json::from_value::<EntryInput>(json!({"entry":reference})).is_ok());
-    assert!(serde_json::from_value::<EntryInput>(json!({"entry":reference,"posting":posting_json})).is_err());
+    assert!(
+        serde_json::from_value::<EntryInput>(json!({"entry":reference,"posting":posting_json}))
+            .is_err()
+    );
 }

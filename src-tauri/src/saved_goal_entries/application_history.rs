@@ -411,17 +411,24 @@ fn read_personal_report(
 /// The staged Linux handler borrows the same original selection as the
 /// personal history view without joining the complete History command.
 #[cfg(target_os = "linux")]
-#[expect(dead_code, reason = "registration follows independent ordinary-owner verification")]
+#[expect(
+    dead_code,
+    reason = "registration follows independent ordinary-owner verification"
+)]
 #[tauri::command]
 pub(crate) fn read_prior_campaign_email(
     window: WebviewWindow,
     state: State<'_, Arc<Entries>>,
     input: EntryInput,
 ) -> Result<tauri::ipc::Response, Unavailable> {
-    let issuer = applicant_issuer(&window, ApplicantPurpose::PriorApplicationHistory)
-        .ok_or(Unavailable)?;
+    let issuer =
+        applicant_issuer(&window, ApplicantPurpose::PriorApplicationHistory).ok_or(Unavailable)?;
     state
-        .read_original_campaign_email(&Caller::from_window(&window)?, handle(input)?, issuer.as_ref())
+        .read_original_campaign_email(
+            &Caller::from_window(&window)?,
+            handle(input)?,
+            issuer.as_ref(),
+        )
         .map(tauri::ipc::Response::new)
 }
 
