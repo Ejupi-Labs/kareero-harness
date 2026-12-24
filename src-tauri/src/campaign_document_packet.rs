@@ -27,7 +27,7 @@ use std::{
 };
 use uuid::Uuid;
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(target_os = "linux")]
 pub(crate) mod original_history;
 
 const FILE: &str = "campaign-document-packets.sqlite3";

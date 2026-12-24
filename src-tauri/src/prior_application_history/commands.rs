@@ -46,7 +46,7 @@ pub(crate) struct PostingReference {
 }
 
 impl OwnedPosting {
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(target_os = "linux")]
     pub(crate) fn direct_vacancy(&self) -> Result<&crate::vacancies::SavedVacancy, Unavailable> {
         self.direct.as_ref().ok_or(Unavailable)
     }

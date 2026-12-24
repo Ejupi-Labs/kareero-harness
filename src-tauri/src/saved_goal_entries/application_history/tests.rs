@@ -1026,3 +1026,5 @@ fn correction_needs_a_calendar_choice_and_withdrawal_cannot_change_reported_fiel
         assert!(from_value::<ChangeRequestInput>(invalid).is_err());
     }
 }
+
+mod campaign_email;

@@ -503,7 +503,7 @@ pub(super) struct SubmissionIdentity {
 }
 
 impl SubmissionIdentity {
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(target_os = "linux")]
     pub(super) fn for_original_source(
         source: &crate::vacancy_assessment::EvidenceSource,
     ) -> Result<Self> {
