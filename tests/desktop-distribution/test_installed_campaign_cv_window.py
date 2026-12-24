@@ -1942,6 +1942,73 @@ class OriginalDraftArrival(unittest.TestCase):
         fixture.journey.key.assert_called_once_with('Return')
         self.assertEqual(fixture.listener.deregister.call_count, len(cv.ARRIVAL_EVENTS))
 
+    def test_save_refuses_a_wrapped_status_even_when_the_flat_file_region_is_replaced(self):
+        for retained in (False, True):
+            with self.subTest(retained=retained):
+                fixture = self.fixture(flat_file=True)
+                fixture.activation.name = self.reviewed
+                feedback = []
+                refusal = 'This file save is unconfirmed. Check this file save for its receipt.'
+
+                def add_feedback(message):
+                    wrapper = ArrivalNode('section', parent=fixture.editor)
+                    status = ArrivalNode('paragraph', message, wrapper)
+                    ArrivalNode('push button', 'Check this file save', wrapper, states=cv.AVAILABLE)
+                    feedback[:] = [wrapper, status]
+
+                if retained:
+                    add_feedback('Waiting for the original document.')
+                fixture.tree[:] = fixture.projection()
+                fixture.journey.focus.return_value = next(row for row in fixture.tree if row['id'] == fixture.activation)
+
+                def save(_):
+                    if not retained:
+                        add_feedback(refusal)
+                    else:
+                        feedback[1].name = refusal
+                    self.event(fixture, feedback[1], 'object:state-changed:showing')
+
+                def replace_feedback():
+                    fixture.editor.children.remove(feedback[0])
+                    feedback[0].parent = None
+                    ArrivalNode('grouping',
+                                f'{cv.FILENAME} Saved file version {self.version} Revision 1 · 42 bytes',
+                                fixture.editor)
+
+                fixture.journey.key.side_effect = save
+                with (self.clock(replace_feedback), self.assertRaisesRegex(
+                        cv.WindowFailure, '^campaign-draft-original-save-arrival-refused$')):
+                    self.activate(fixture, 'save')
+                fixture.journey.snapshot.assert_called_once_with()
+                fixture.journey.key.assert_called_once_with('Return')
+                self.assertEqual(fixture.listener.deregister.call_count, len(cv.ARRIVAL_EVENTS))
+
+    def test_save_does_not_attribute_wrapped_feedback_after_a_different_heading(self):
+        fixture = self.fixture(flat_file=True)
+        fixture.activation.name = self.reviewed
+        fixture.tree[-1]['name'] = self.reviewed
+        next_heading = []
+
+        def save(_):
+            next_heading.append(ArrivalNode('heading', 'Another file', fixture.editor))
+            wrapper = ArrivalNode('section', parent=fixture.editor)
+            refusal = ArrivalNode('paragraph', 'This file save is unconfirmed. Check this file save for its receipt.',
+                                  wrapper)
+            self.event(fixture, refusal, 'object:state-changed:showing')
+
+        def present():
+            result = ArrivalNode('grouping', f'{cv.FILENAME} Saved file version {self.version} Revision 1 · 42 bytes',
+                                 fixture.editor)
+            fixture.editor.children.remove(result)
+            fixture.editor.children.insert(fixture.editor.children.index(next_heading[0]), result)
+
+        fixture.journey.key.side_effect = save
+        with self.clock(present):
+            self.assertEqual(self.activate(fixture, 'save'), 15)
+        fixture.journey.snapshot.assert_called_once_with()
+        fixture.journey.key.assert_called_once_with('Return')
+        self.assertEqual(fixture.listener.deregister.call_count, len(cv.ARRIVAL_EVENTS))
+
     def test_save_refuses_a_detached_notification_even_after_the_file_appears(self):
         fixture = self.save_fixture()
         prior = []
