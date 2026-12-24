@@ -3745,16 +3745,31 @@ class FirefoxPopupControls(unittest.TestCase):
                         menus[0].queryAction.return_value.doAction.assert_not_called()
                     send.assert_not_called()
 
-    def test_only_the_inner_allow_is_clicked_with_an_empty_native_menu_present(self):
-        for role, nested in (("menu", False), ("popup menu", True)):
-            with self.subTest(role=role):
+    def test_only_the_inner_allow_is_clicked_with_each_qualified_menu(self):
+        for role, nested, action in (("menu", False, "zero"), ("popup menu", True, "delegated")):
+            with self.subTest(role=role, action=action):
                 menu = self.permission_menu_node(role=role)
+                actions = menu.queryAction.return_value
+                reads = []
+
+                def count():
+                    reads.append("count")
+                    return int(action == "delegated")
+
+                def name(index):
+                    reads.append(("name", index))
+                    return "clickAncestor"
+
+                actions.getName.side_effect = name
                 question = self.permission_question_with_menu(menu, nested=nested)
-                with self.materialized_permission_session(question) as session, self.permission_clock():
-                    state, offer = session.observe_permission()
-                    self.assertEqual(state, "live")
+                with patch.object(type(actions), "nActions", new_callable=PropertyMock, create=True,
+                                  side_effect=count), self.permission_clock(), \
+                        self.materialized_permission_session(question, pregrant=True) as session:
+                    offer = session.wait_permission_offer(1)
                     self.assertEqual(offer.target["permission_marks"], {"inner-button"})
                     self.assertIn(menu.path, {identity[1] for identity, *_ in offer.evidence})
+                    self.assertEqual(offer.pair.menu.action, action)
+                    session.mark("firefox-native-grant-observed")
                     session.permission_prior = offer
                     x, y, width, height = offer.target["rect"]
                     center = str(x + width // 2), str(y + height // 2)
@@ -3765,10 +3780,76 @@ class FirefoxPopupControls(unittest.TestCase):
                                      [("xdotool", "mousemove", *center),
                                       ("xdotool", "getmouselocation", "--shell"), ("xdotool", "click", "1")])
                     self.assertTrue(session.permission_click_completed)
-                self.assertGreaterEqual(menu.get_interfaces.call_count, 3)
+                self.assertEqual(menu.get_interfaces.call_count, 4)
                 menu.queryText.return_value.getText.assert_called_with(0, 0)
-                menu.queryAction.return_value.doAction.assert_not_called()
-                menu.queryAction.return_value.getName.assert_not_called()
+                actions.doAction.assert_not_called()
+                complete = ["count", ("name", 0)] if action == "delegated" else ["count"]
+                self.assertEqual(reads, complete * 8)
+
+    def test_a_paired_question_with_no_menu_keeps_its_original_offer(self):
+        question = self.permission_question_with_menu()
+        with self.permission_clock(), self.materialized_permission_session(question, pregrant=True) as session, \
+                patch.object(firefox, "input_command") as send:
+            offer = session.wait_permission_offer(1)
+        self.assertIsNotNone(offer.pair.panel)
+        self.assertIsNone(offer.pair.menu)
+        self.assertEqual(offer.target["name"], "Allow")
+        send.assert_not_called()
+
+    def test_changed_menu_action_cannot_reuse_an_offer_before_the_next_input(self):
+        for original, recheck, reason in (
+                (0, "second-offer", firefox.PERMISSION_OFFER_CHANGED),
+                (1, "second-offer", firefox.PERMISSION_OFFER_CHANGED),
+                (0, "before-move", "firefox-permission-offer-paired-menu-changed"),
+                (1, "before-move", "firefox-permission-offer-paired-menu-changed"),
+                (0, "after-move", "firefox-permission-offer-paired-menu-changed"),
+                (1, "after-move", "firefox-permission-offer-paired-menu-changed"),
+                (1, "lost-action-read", "firefox-permission-offer-paired-menu-action"),
+                (1, "lost-owner", "firefox-permission-offer-paired-menu-ownership")):
+            with self.subTest(original=original, recheck=recheck):
+                menu = self.permission_menu_node()
+                actions = menu.queryAction.return_value
+                actions.nActions = original
+                actions.getName.return_value = "clickAncestor"
+                question = self.permission_question_with_menu(menu)
+                with self.permission_clock(), self.materialized_permission_session(question, pregrant=True) as session:
+                    def change():
+                        if recheck == "lost-action-read":
+                            actions.getName.side_effect = RuntimeError("private native action failure")
+                        elif recheck == "lost-owner":
+                            menu.get_process_id.return_value = PID + 1
+                        else:
+                            actions.nActions = 1 - original
+
+                    if recheck == "second-offer":
+                        observed = session.observe_permission
+
+                        def observe_then_change():
+                            result = observed()
+                            change()
+                            return result
+
+                        with patch.object(session, "observe_permission", side_effect=observe_then_change), \
+                                patch.object(firefox, "input_command") as send, self.failure(reason):
+                            session.wait_permission_offer(1)
+                        send.assert_not_called()
+                    else:
+                        offer = session.wait_permission_offer(1)
+                        session.mark("firefox-native-grant-observed")
+                        session.permission_prior = offer
+
+                        def move(*_args, **_kwargs):
+                            change()
+                            return ""
+
+                        if recheck == "before-move":
+                            change()
+                        with patch.object(firefox, "input_command", side_effect=move) as send, self.failure(reason):
+                            session.click_permission_offer(offer, 10)
+                        self.assertEqual([call.args[:2] for call in send.call_args_list],
+                                         [] if recheck == "before-move" else [("xdotool", "mousemove")])
+                    self.assertFalse(session.permission_click_started)
+                actions.doAction.assert_not_called()
 
     def test_pregrant_zero_action_still_needs_two_complete_count_reads(self):
         menu = self.permission_menu_node()
@@ -3793,8 +3874,8 @@ class FirefoxPopupControls(unittest.TestCase):
                 ("interface-read", [], ()), ("count-read", [RuntimeError(private)], ()),
                 ("count-read", [0, RuntimeError(private)], ()),
                 ("count-malformed", [True, 1], ()), ("count-malformed", [-1, -1], ()),
-                ("count-malformed", [private, 0], ()), ("count-changed", [1, 0], ()),
-                ("inherited", [1, 1], ("clickAncestor", "clickAncestor")),
+                ("count-malformed", [private, 0], ()), ("count-changed", [1, 0], ("clickAncestor",)),
+                ("count-read", [1, RuntimeError(private)], ("clickAncestor",)),
                 ("other", [1, 1], (private, private)),
                 ("other", [1, 1], ("ClickAncestor", "ClickAncestor")),
                 ("multiple", [3, 3], ()), ("single-metadata", [1, 1], (RuntimeError(private),)),
@@ -3829,7 +3910,7 @@ class FirefoxPopupControls(unittest.TestCase):
     def test_pregrant_action_diagnostic_proves_shell_placement_separately_and_never_grants(self):
         prefix = "firefox-permission-offer-paired-menu-"
         for position, expected in (
-                ("after", "action-inherited-placed"), ("marked", "action-inherited-placed"),
+                ("marked", "action-inherited-placed"),
                 ("before", "action-inherited-unproved"), ("unmarked-host", "action-inherited-unproved"),
                 ("outside", "action-inherited-unproved"), ("duplicate", "duplicate"), ("foreign", "ownership"),
                 ("reused-identity", "firefox-permission-offer-paired-inventory")):
