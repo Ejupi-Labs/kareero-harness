@@ -7,7 +7,8 @@ import time
 
 from installed_workspace_window import (WindowFailure, belongs, command, in_view, campaign_window_rows,
                                         campaign_ancestry, campaign_document_path, BUTTON_ROLES,
-                                        CAMPAIGN_DOCUMENT_CHECKS, CAMPAIGN_SHORTLIST_CHECKS, POST_DRAFT_TREE_REASONS)
+                                        CAMPAIGN_DOCUMENT_CHECKS, CAMPAIGN_SHORTLIST_CHECKS, MAX_NODES,
+                                        POST_DRAFT_TREE_REASONS)
 from installed_campaign_cv_records import GOAL, ROLE, FACTS, SOURCE_URL
 
 VALUES = {'text', 'static', 'label', 'paragraph', 'section-text', 'heading', 'description term', 'term', 'definition'}
@@ -303,9 +304,23 @@ class DraftArrival:
         self.deadline = time.monotonic() + 15
         path = campaign_document_path(tree)
         self.need(path is not None and path == journey.starting_document_path, 'document')
+        self.document_path = path
         self.document, self.pid, self.document_role, *_ = path[0]
         self.owner = journey.app.process.pid
         self.old = {row['id'] for row in tree}
+        index = index_nodes(tree)
+        editor_title, file_title = [self.projected_heading(tree, title)
+                                    for title in ('Campaign CV draft', 'CV file')]
+        editor, file = [index[heading['parent']] for heading in (editor_title, file_title)]
+        self.need(editor['native_role'] in PRESENTED_BRANCHES and file['native_role'] in PRESENTED_BRANCHES
+                  and file['parent'] == editor['id'] and file['position'] == editor['child_count'] - 1, 'document')
+        self.editor_path = self.projected_path(index, self.document, editor)
+        self.need(bool(self.editor_path), 'document')
+        self.file_slot = self.projected_path(index, editor['id'], file)[0]
+        self.editor_title = self.projected_path(index, editor['id'], editor_title)[0]
+        self.file_title = self.projected_path(index, file['id'], file_title)[0]
+        self.action_path = self.projected_path(index, file['id'], chosen)
+        self.need(bool(self.action_path), 'document')
         self.queue = deque()
         self.registered = []
         self.listener = None
@@ -319,6 +334,63 @@ class DraftArrival:
     def budget(self, detail):
         self.need(time.monotonic() < self.deadline, detail)
 
+    def projected_heading(self, tree, title):
+        rows = [row for row in tree if row['native_role'] == 'heading' and values(row) == {title}
+                and 'VISIBLE' in row['states'] and 'EDITABLE' not in row['states']]
+        self.need(len(rows) == 1 and rows[0]['parent'] is not None, 'document')
+        return rows[0]
+
+    def projected_path(self, index, root, leaf):
+        path = []
+        row = leaf
+        while row['id'] != root:
+            parent = index.get(row['parent'])
+            self.need(len(path) < 55 and parent is not None and row['actual_parent'] == parent['id']
+                      and row['pid'] == self.pid and 0 <= row['position'] < parent['child_count'], 'document')
+            path.append((row['position'], parent['child_count'], row['native_role'], row['id']))
+            row = parent
+        return tuple(reversed(path))
+
+    def native_count(self, node):
+        count = node.childCount
+        self.need(type(count) is int and 0 <= count <= MAX_NODES, 'signal')
+        return count
+
+    def native_child(self, parent, position, count):
+        self.budget(self.presentation_timeout)
+        self.need(0 <= position < count, 'document')
+        node = parent.getChildAtIndex(position)
+        self.need(isinstance(node, self.atspi.Accessible), 'document')
+        node.clear_cache()
+        self.need(node.get_parent() == parent and node.get_index_in_parent() == position
+                  and self.native_count(parent) == count, 'document')
+        self.worker_owns(node)
+        return node
+
+    def at_slot(self, parent, slot, before, *, final=False, replace=False):
+        position, expected_count, role, original = slot
+        count = self.native_count(parent)
+        self.need(not before or count == expected_count, 'document')
+        node = self.native_child(parent, count - 1 if final else position, count)
+        self.need(node.getRoleName() == role and (node == original or replace and not before), 'document')
+        return node
+
+    def at_heading(self, parent, slot, title, before):
+        node = self.at_slot(parent, slot, before, replace=True)
+        self.need(self.has_states(self.presented_state(node), ('VISIBLE',))
+                  and (node.name or self.presented_text(node)) == title, 'document')
+
+    def current_file(self, *, before=False):
+        editor = self.document
+        for offset, slot in enumerate(self.editor_path, start=1):
+            editor = self.at_slot(editor, slot, before, replace=offset == len(self.editor_path))
+        self.at_heading(editor, self.editor_title, 'Campaign CV draft', before)
+        # An announcement can appear or disappear before the CV file section.
+        # Its position is exactly the last current native child of this editor.
+        file = self.at_slot(editor, self.file_slot, before, final=True, replace=True)
+        self.at_heading(file, self.file_title, 'CV file', before)
+        return editor, file
+
     def current_registration(self):
         self.document.clear_cache()
         self.need(self.document.getRoleName() == self.document_role, 'document')
@@ -326,6 +398,16 @@ class DraftArrival:
                   and self.application.get_process_id() == self.application_pid
                   and belongs(self.application_pid, self.owner), 'owner')
         self.need(self.document.getApplication() == self.application, 'registration')
+        # Include the existing WebKit bridge's projected forward edge and its
+        # distinct returned parent in the unchanged path to the window.
+        for node, pid, role, forward, parent, position in reversed(self.document_path):
+            node.clear_cache()
+            self.need(node.get_process_id() == pid, 'owner')
+            self.need(node.getRoleName() == role, 'document')
+            if forward is not None:
+                self.need(parent is not None and node.get_parent() == parent and node.get_index_in_parent() == position
+                          and 0 <= position < self.native_count(forward)
+                          and forward.getChildAtIndex(position) == node, 'document')
 
     def receive(self, event, _):
         if not self.armed:
@@ -375,10 +457,15 @@ class DraftArrival:
         node = self.chosen['id']
         reason = 'campaign-draft-original-' + self.stage + '-focus'
         try:
+            self.current_registration()
+            _, file = self.current_file(before=True)
+            action = file
+            for slot in self.action_path:
+                action = self.at_slot(action, slot, True)
             node.clear_cache()
             self.worker_owns(node)
             state = node.getState()
-            require(self.inside_document(node) and node.getRoleName() == self.chosen['native_role']
+            require(node == action and self.inside_document(node) and node.getRoleName() == self.chosen['native_role']
                     and node.name == self.chosen['name']
                     and all(state.contains(getattr(self.at, 'STATE_' + flag)) for flag in AVAILABLE | {'FOCUSED'})
                     and not state.contains(self.at.STATE_DEFUNCT), reason)
@@ -425,7 +512,7 @@ class DraftArrival:
         return value
 
     def presentation(self, node, role, state):
-        name = node.name
+        name = node.name or ''
         self.need(isinstance(name, str) and len(name) <= 4096, 'signal')
         text = None
         if role in PRESENTED_TEXT:
@@ -451,49 +538,68 @@ class DraftArrival:
             self.presentation_timeout = 'presentation-timeout'
         return None
 
-    def inspect(self, source, child, kind):
+    def event_target(self, source, child, kind):
         self.need(isinstance(source, self.atspi.Accessible), 'signal')
         if not self.inside_document(source):
             return
         self.worker_owns(source)
-        added = kind == ARRIVAL_EVENTS[0]
-        # A replacement section can be shown as a unit before its action is
-        # focused. An event on a retained section cannot open a traversal.
-        shown = kind == ARRIVAL_EVENTS[2] and source not in self.old
-        if added:
+        if kind == ARRIVAL_EVENTS[0]:
             self.need(isinstance(child, self.atspi.Accessible), 'document')
             child.clear_cache()
-            self.need(child.get_parent() == source, 'document')
-            pending = [(child, 0)]
-        elif source != self.document:
-            pending = [(source, 0)]
-        else:
+            self.need(self.native_child(source, child.get_index_in_parent(), self.native_count(source)) == child,
+                      'document')
+            self.need(child.getRoleName() not in DOCUMENT_ROLES, 'document')
+            return child
+        if source != self.document:
+            return source
+
+    def reject_reported_failure(self, editor, target):
+        # A named editor status may be notified just outside CV file. It can
+        # stop the visit, but only the bound file section can prove arrival.
+        if target is None or target in self.old or target.get_parent() != editor:
             return
+        role = target.getRoleName()
+        if role in PRESENTED_TEXT and self.has_states(self.presented_state(target), ('VISIBLE', 'SHOWING')):
+            text = target.name or (self.presented_text(target) if self.native_count(target) == 0 else None)
+            self.need(text not in ARRIVAL_REFUSALS[self.stage], 'refused')
+
+    def inspect_file(self, file):
+        pending = [(file, ())]
         visited = set()
+        matches = {}
         while pending:
             self.budget(self.presentation_timeout)
-            node, depth = pending.pop()
-            self.need(node not in visited and len(visited) < MAX_PRESENTED_NODES and depth <= 14, 'signal')
+            node, path = pending.pop()
+            self.need(node not in visited and len(visited) < MAX_PRESENTED_NODES and len(path) <= 14, 'signal')
             visited.add(node)
-            self.worker_owns(node)
-            node.clear_cache()
             role = node.getRoleName()
             self.need(role not in DOCUMENT_ROLES, 'document')
-            is_new = node not in self.old
-            state = self.presented_state(node) if is_new or shown else None
-            visible = state is not None and self.has_states(state, ('VISIBLE', 'SHOWING'))
-            if shown and not visible:
+            state = self.presented_state(node)
+            if not self.has_states(state, ('VISIBLE',)):
                 continue
-            match = self.presentation(node, role, state) if is_new and visible else None
-            if match:
-                yield node, match
-            elif (added or shown) and role in PRESENTED_BRANCHES:
-                count = node.childCount
-                self.need(type(count) is int and 0 <= count <= MAX_PRESENTED_NODES - len(visited) - len(pending), 'signal')
+            if node not in self.old and self.has_states(state, ('SHOWING',)):
+                match = self.presentation(node, role, state)
+                if match:
+                    label, version = match
+                    self.need(label not in matches, 'conflict')
+                    matches[label] = (version, path)
+            if role in PRESENTED_BRANCHES:
+                count = self.native_count(node)
+                self.need(count <= MAX_PRESENTED_NODES - len(visited) - len(pending), 'signal')
                 for index in reversed(range(count)):
-                    descendant = node.getChildAtIndex(index)
-                    self.need(isinstance(descendant, self.atspi.Accessible) and descendant.get_parent() == node, 'document')
-                    pending.append((descendant, depth + 1))
+                    child = self.native_child(node, index, count)
+                    pending.append((child, (*path, (index, count, child.getRoleName(), child))))
+        self.need(len({version for version, _ in matches.values()}) <= 1, 'conflict')
+        return matches
+
+    def recheck_presentation(self, file, matches):
+        for label, (version, path) in matches.items():
+            node = file
+            for slot in path:
+                node = self.at_slot(node, slot, True)
+            state = self.presented_state(node)
+            self.need(self.has_states(state, ('VISIBLE', 'SHOWING'))
+                      and self.presentation(node, node.getRoleName(), state) == (label, version), 'document')
 
     def wait(self):
         processed = 0
@@ -501,19 +607,24 @@ class DraftArrival:
             while True:
                 self.dispatch(self.presentation_timeout)
                 self.need(not self.overflow, 'signal')
-                matches = {}
+                notified = []
                 while self.queue:
                     processed += 1
                     self.need(processed <= MAX_ARRIVAL_EVENTS, 'signal')
                     kind, source, child = self.queue.popleft()
-                    for target, (label, version) in self.inspect(source, child, kind):
-                        self.need(label not in matches or matches[label] == (target, version), 'conflict')
-                        matches[label] = target, version
+                    notified.append(self.event_target(source, child, kind))
                 self.need(not self.overflow, 'signal')
+                self.current_registration()
+                editor, file = self.current_file()
+                for target in notified:
+                    self.reject_reported_failure(editor, target)
+                matches = self.inspect_file(file)
                 if matches:
-                    self.need(len({value[1] for value in matches.values()}) == 1, 'conflict')
-                    self.current_registration()
                     self.journey.app.active()
+                    self.current_registration()
+                    self.need(self.current_file() == (editor, file), 'document')
+                    self.budget('read-timeout')
+                    self.recheck_presentation(file, matches)
                     self.budget('read-timeout')
                     return
                 time.sleep(min(.04, max(0, self.deadline - time.monotonic())))
