@@ -51,7 +51,7 @@ function pressNavigation(control: HTMLElement) {
 }
 
 describe('reviewing the sources of the original packet CV', () => {
-  it.each([['Direct', true], ['Agent', false]] as const)(
+  it.each([['Direct', false], ['Agent', true]] as const)(
     'reads ordered original source occurrences from %s and returns to the same Word comparison', async (path, inspection) => {
       const f = mount(inspection);
       await f.open(path);
