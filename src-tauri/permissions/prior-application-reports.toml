@@ -1,4 +1,12 @@
 [[permission]]
 identifier = "allow-prior-application-reports"
-description = "Read, deliberately save and passively check a personal report in the current saved Campaign History child."
-commands.allow = ["read_personal_application_reports", "save_prior_application_report", "check_prior_application_report"]
+description = "Read, record, correct, withdraw and check personal reports in the current saved Campaign History child."
+commands.allow = [
+    "read_personal_application_reports",
+    "save_prior_application_report",
+    "check_prior_application_report",
+    "read_prior_application_report_changes",
+    "offer_prior_application_report_change",
+    "save_prior_application_report_change",
+    "check_prior_application_report_change",
+]

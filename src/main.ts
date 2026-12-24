@@ -360,7 +360,10 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     }
   }
 
-  function render(focus: string | null = null, position: { top?: number; preserve?: boolean; fallback?: string; preserveFocus?: boolean } = {}) {
+  function render(focus: string | null = null, position: {
+    top?: number; preserve?: boolean; fallback?: string; preserveFocus?: boolean;
+    historyReturn?: SelectedHistoryPosting;
+  } = {}) {
     if (disposed) return;
     if (writingProfileReturn) {
       if (route.kind === 'profile') return;
@@ -416,11 +419,11 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     if (priorHistory && route.kind !== 'prior-application-history') { priorHistory.dispose(); priorHistory = null; }
     if (route.kind === 'prior-application-history') {
       const page = route;
-      priorHistory ??= mountPriorApplicationHistory(content, page.posting.reference, page.child, () => {
+      priorHistory ??= mountPriorApplicationHistory(content, page.posting.reference, page.child, (restorePosting?: boolean) => {
         if (route !== page) return;
         page.from.entry = page.child?.returnToParent();
         route = page.from;
-        render('campaign-shortlist-heading');
+        render('campaign-shortlist-heading', restorePosting === true ? { historyReturn: page.posting } : {});
       }, options.priorApplicationReports, options.retainedInvoke, options.previousReportSaves);
       return;
     }
@@ -642,6 +645,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
           return mountSessionPacket(panel, { kind: 'agent', from: origin, goal: searchGoal, view: {} }, back, row);
         }, true, {
           goalTitle: searchGoal.title,
+          returnTo: position.historyReturn,
           open(posting) {
             if (route !== origin || origin.kind !== 'detail') return;
             leaveCurrentGoal(() => {

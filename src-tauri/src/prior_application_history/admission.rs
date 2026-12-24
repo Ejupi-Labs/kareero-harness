@@ -112,6 +112,32 @@ impl OriginalReportForm {
         Ok(id)
     }
 
+    pub(crate) fn settled(
+        &self,
+        held: &HeldSavedGoal<'_>,
+        posting: &OwnedPosting,
+        projection: &PersonalReportProjection,
+    ) -> Result<bool, PrivateStoreUnavailable> {
+        let scope = HistoryEntryScope::current(held, posting)?;
+        if projection.scope != scope {
+            return Err(PrivateStoreUnavailable);
+        }
+        let state = self
+            .first_save
+            .lock()
+            .map_err(|_| PrivateStoreUnavailable)?;
+        let Some(offer) = state.as_ref() else {
+            return Ok(true);
+        };
+        if offer.scope != scope {
+            return Err(PrivateStoreUnavailable);
+        }
+        Ok(offer
+            .prepared
+            .as_ref()
+            .is_none_or(|request| projection.committed_request(request)))
+    }
+
     /// The native form may withhold a fresh operation even when the settled
     /// store contains no outstanding admissions. A claimed invocation can have
     /// reached its write boundary before durable retention became observable.
@@ -259,9 +285,9 @@ impl OriginalReportForm {
 /// guard through SQLite completion. Its cut check must use already held, non-reentrant
 /// evidence. It may not reopen a registry, re-enter SQLite, or resolve another entry.
 pub(crate) struct ReportSettlementLease<'a> {
-    original: &'a HeldSavedGoal<'a>,
-    posting: &'a OwnedPosting,
-    current: &'a dyn Fn(PreparedPairUse) -> bool,
+    pub(super) original: &'a HeldSavedGoal<'a>,
+    pub(super) posting: &'a OwnedPosting,
+    pub(super) current: &'a dyn Fn(PreparedPairUse) -> bool,
 }
 
 impl<'a> ReportSettlementLease<'a> {
@@ -442,7 +468,7 @@ impl NewReportSave {
 
 // Both transaction calls borrow the very same owner-held descriptors. Neither
 // call needs a new path lookup, a new descriptor, or a separately admitted pair.
-fn lend_report_pair<'a>(pair: &PreparedPair<'a>) -> PreparedPair<'a> {
+pub(super) fn lend_report_pair<'a>(pair: &PreparedPair<'a>) -> PreparedPair<'a> {
     PreparedPair {
         main: private_sqlite::PrivateStore {
             root_path: pair.main.root_path,

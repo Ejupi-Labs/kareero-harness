@@ -66,3 +66,76 @@
 @media (max-width: 44rem) {
   .goal-panta .vacancy-filters { grid-template-columns: minmax(0, 1fr); gap: 0; }
 }
+
+/* Keep the selected vacancy, one pending action and its originals on one reading path. */
+.personal-application-history {
+  max-inline-size: 50rem;
+  margin-block: 0;
+  padding-block-start: 0;
+  border-block-start: 0;
+}
+.personal-history-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .75rem 1rem;
+}
+.personal-history-posting { margin-block: 1.25rem 1rem; }
+.personal-application-history .vacancy-facts { margin-block: .5rem; }
+.personal-application-history .button { max-inline-size: 100%; }
+.personal-application-history [hidden] { display: none; }
+.personal-history-action .personal-history-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  align-items: end;
+  gap: .85rem 1.25rem;
+  padding-block-start: 1rem;
+  border-block-start: 1px solid var(--border);
+}
+.personal-history-form :is(h2, .actions) { grid-column: 1 / -1; margin: 0; }
+.personal-history-form label { min-inline-size: 0; }
+.personal-history-form :is(input, select) {
+  display: block;
+  margin-block-start: .35rem;
+  min-block-size: 3rem;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  font-weight: 400;
+  border-color: var(--muted);
+}
+.personal-history-outstanding, .personal-history-result:has(h2:not([hidden])) {
+  margin-block-start: 1rem;
+  padding-inline-start: .9rem;
+  border-inline-start: .2rem solid var(--action);
+}
+.personal-history-result:has(h2:not([hidden])) { border-inline-start-color: var(--success); }
+.personal-history-result h2 { color: var(--success); }
+.personal-history-status:not(:empty), .personal-history-outstanding button { margin-block-start: .65rem; }
+.personal-history-list { margin-block-start: 1.75rem; }
+.personal-history-list > h2 { margin-block-end: .2rem; }
+.personal-history-counts, .personal-history-attempts { color: var(--muted); }
+.personal-history-limit { margin-block-start: .5rem; }
+.personal-history-entry, .personal-history-attempts {
+  margin-block-start: 1rem;
+  border-block-start: 1px solid var(--border);
+  padding-block-start: 1rem;
+}
+.personal-history-original summary {
+  inline-size: fit-content;
+  padding-block: .45rem;
+  font-weight: 600;
+  color: var(--action);
+  cursor: pointer;
+}
+.personal-history-original[open] .vacancy-facts {
+  padding-inline-start: 1rem;
+  border-inline-start: .15rem solid var(--border);
+}
+.personal-application-history :is(h1, h2, .personal-history-entry):focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: .2rem;
+}
+@media (forced-colors: active) {
+  .personal-history-original summary { color: LinkText; text-decoration: underline; }
+}

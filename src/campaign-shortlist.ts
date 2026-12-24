@@ -4,6 +4,7 @@ import { appendPriorApplicationSummaries, type ApplicantReport, type SelectedHis
 import { invoke } from '@tauri-apps/api/core';
 import { assessmentEvidence, type Citation, type Requirement } from './assessment-evidence';
 import { isGoalId } from './local-goals';
+import { samePosting } from './prior-application-history-page';
 import { savedSourceReads } from './saved-opportunities';
 import { focusWithoutMovingReadingPosition, revealWorkspaceControl } from './workspace-focus';
 import './vacancy-search.css';
@@ -56,7 +57,7 @@ export function mountCampaignShortlist(
   read: ReadCampaignShortlist = readLocalShortlist,
   openPacket?: RowPacketMount,
   includeRetainedPanta = false,
-  history?: { goalTitle: string; open(posting: SelectedHistoryPosting): void },
+  history?: { goalTitle: string; returnTo?: SelectedHistoryPosting; open(posting: SelectedHistoryPosting): void },
 ) {
   const document = host.ownerDocument;
   const region = host.ownerDocument.createElement('section');
@@ -88,6 +89,15 @@ export function mountCampaignShortlist(
   host.replaceChildren(region);
 
   const { evidence, requirementRow } = assessmentEvidence(document);
+  const historyControls = new WeakMap<ShortlistEntry, { posting: SelectedHistoryPosting; action: HTMLButtonElement }>();
+
+  function historyAction(saved: CampaignShortlist, expected: SelectedHistoryPosting) {
+    const matches = [...saved.eligible, ...saved.otherDecisions].filter(row =>
+      row.campaignId === expected.campaignId && row.assessmentId === expected.assessmentId);
+    if (matches.length !== 1) return;
+    const match = historyControls.get(matches[0]);
+    if (match && samePosting(match.posting.reference, expected.reference)) return match.action;
+  }
 
   function posting(entry: ShortlistEntry, heading: 'h3' | 'h4') {
     const row = element('li', undefined, 'vacancy-item');
@@ -123,6 +133,7 @@ export function mountCampaignShortlist(
       action.type = 'button';
       action.setAttribute('aria-label', ['Application history', reference.title, publicContext].join(' · '));
       const posting = { campaignId: entry.campaignId, assessmentId: entry.assessmentId, reference };
+      historyControls.set(entry, { posting, action });
       action.addEventListener('click', () => { if (live && region.contains(action)) history.open(posting); });
       row.append(action);
     }
@@ -212,8 +223,8 @@ export function mountCampaignShortlist(
   }
 
   const reads = savedSourceReads(region);
-  async function load(returningTo?: PantaPacketRow) {
-    const position = reads.begin(returningTo ? heading : undefined);
+  async function load(returningTo?: PantaPacketRow, fromHistory?: SelectedHistoryPosting) {
+    const position = reads.begin(returningTo || fromHistory ? heading : undefined);
     position.update(() => {
       status.textContent = includeRetainedPanta ? 'Opening saved vacancy assessments…' : 'Opening saved campaign assessments…';
       content.replaceChildren();
@@ -228,6 +239,7 @@ export function mountCampaignShortlist(
       if (saved.goalId !== goalId) throw new Error('Different goal');
       position.update(() => {
         target = showDecisions(saved, returningTo);
+        if (fromHistory) target = historyAction(saved, fromHistory);
         region.removeAttribute('aria-busy');
       });
     } catch {
@@ -242,6 +254,10 @@ export function mountCampaignShortlist(
     }
   }
 
-  void load();
+  const fromHistory = history?.returnTo;
+  // The goal puts focus on the waiting heading at the end of its synchronous render.
+  // Take ownership only then, so later reading or navigation cancels the return.
+  if (fromHistory) queueMicrotask(() => { if (live) void load(undefined, fromHistory); });
+  else void load();
   return { dispose() { live = false; reads.dispose(); navigation.dispose(); } };
 }
