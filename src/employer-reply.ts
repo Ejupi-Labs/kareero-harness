@@ -36,7 +36,7 @@ export function validReplyDay(value: unknown): value is string {
   return Number.isFinite(day.getTime()) && day.toISOString().slice(0, 10) === value;
 }
 
-function utc(value: unknown): value is string {
+export function validReplyRecordingTime(value: unknown): value is string {
   return typeof value === 'string' && validReplyDay(value.slice(0, 10)) &&
     /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,9})?(?:Z|\+00:00)$/u.test(value);
 }
@@ -50,7 +50,7 @@ export function receiptFor(item: AgentApplication): Acceptance | null {
   const receipt = item.receipt;
   if (item.status !== 'sent' || !receipt || !isGoalId(item.id) || !isGoalId(receipt.attemptId) ||
       (Object.hasOwn(item, 'attemptId') && item.attemptId !== receipt.attemptId) ||
-      !utc(receipt.settledAt) || !/^[a-f0-9]{64}$/u.test(item.reviewDigest) ||
+      !validReplyRecordingTime(receipt.settledAt) || !/^[a-f0-9]{64}$/u.test(item.reviewDigest) ||
       typeof receipt.providerRef !== 'string' || !receipt.providerRef || [...receipt.providerRef].length > 256 ||
       trimUnicodeWhitespace(receipt.providerRef) !== receipt.providerRef || /[\p{Cc}\p{Cs}]/u.test(receipt.providerRef)) return null;
   return { applicationId: item.id, reviewDigest: item.reviewDigest, attemptId: receipt.attemptId,
@@ -107,7 +107,7 @@ export function verifiedReplyList(list: unknown, goalId: string, revision: numbe
     const target = targets.get(value.applicationId);
     if (!target || !sameReceipt(target, value) || value.goalId !== goalId || !isGoalId(value.requestId) ||
         requests.has(value.requestId) || !Number.isSafeInteger(value.revision) || value.revision <= previous ||
-        value.revision > revision || !utc(value.recordedAt) || !draft(value)) return false;
+        value.revision > revision || !validReplyRecordingTime(value.recordedAt) || !draft(value)) return false;
     previous = value.revision;
     requests.add(value.requestId);
   }
