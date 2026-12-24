@@ -165,3 +165,105 @@ fn fixed_child_creation_cold_check_and_replacement() {
     );
     assert_eq!(protected_bytes(&child), before);
 }
+
+
+#[test]
+#[ignore = "Requires the independently admitted disposable Linux account and physical filesystem handles"]
+fn an_original_unpublished_reservation_is_a_read_only_exact_child_result() {
+    use crate::{
+        fault_controls::{CONFIGURATION, binding, verified},
+        saved_cv_inspection::contract::{
+            AdmissionIntent, AdmissionLockWitness, AdmissionProvenance, AdmissionRequest,
+            AdmissionReservation, INSPECTION_LOCK_FILE, INSPECTION_SNAPSHOT_FILE,
+            INSPECTION_SNAPSHOT_WITNESS_FILE, InspectionFileLock, ReservationResult, sha256,
+        },
+        store_file::StoreFile,
+    };
+    use std::{fs::OpenOptions, io::Write, os::unix::fs::OpenOptionsExt};
+
+    crate::applicant_enrollment_bootstrap::linux::anchor::workspace_birth::ordinary::require_disposable_publication_account().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let path = workspace.path().canonicalize().unwrap();
+    let parent = fs::File::open(&path).unwrap();
+    let child = path.join(CHILD);
+    let generation = Uuid::new_v4();
+    let witnesses = create_child(&parent, &path, generation, &|| true).unwrap();
+    let original = binding();
+    let saved = verified(&original);
+    let read = |file| read_settled_child(&parent, &path, generation, &witnesses, file, &|| true);
+    assert_eq!(read(&saved), Ok(SettledInspection::Uninspected));
+    assert!(!child.join(INSPECTION_LOCK_FILE).exists());
+
+    let profile = super::InspectionProfile::open_provisioned(&child, generation).unwrap();
+    let provider = profile.supplier(&saved, None);
+    let lock_path = child.join(INSPECTION_LOCK_FILE);
+    let lock = OpenOptions::new().read(true).write(true).create_new(true).mode(0o600)
+        .open(&lock_path).unwrap();
+    let mut held = InspectionFileLock::acquire(lock, true).unwrap();
+    let nonce = Uuid::new_v4();
+    held.initialize(nonce.as_bytes()).unwrap();
+    let reservation = AdmissionReservation {
+        request: AdmissionRequest {
+            operation_id: "original-start".into(),
+            binding: original.clone(),
+            intent: AdmissionIntent::Start {},
+        },
+        attempt_id: "original-attempt".into(),
+        requested_configuration: CONFIGURATION.into(),
+        store_witness: Uuid::new_v4(),
+        first_snapshot: true,
+        lock: AdmissionLockWitness {
+            file: StoreFile::bind(&child, INSPECTION_LOCK_FILE, true).unwrap().witness().unwrap(),
+            nonce,
+        },
+    };
+    assert_eq!(provider.reserve(&reservation), ReservationResult::Confirmed);
+    assert!(read(&saved).is_err());
+    drop(held);
+
+    let before = protected_bytes(&child);
+    let first = read(&saved).unwrap();
+    assert!(matches!(first, SettledInspection::Reserved(_)));
+    assert_eq!(read(&saved), Ok(first.clone()));
+    assert_eq!(protected_bytes(&child), before);
+    let mut sibling = original.clone();
+    sibling.file_version_id = "other-version-same-bytes".into();
+    assert!(read(&verified(&sibling)).is_err());
+
+    for leaf in [INSPECTION_SNAPSHOT_FILE, INSPECTION_SNAPSHOT_WITNESS_FILE] {
+        let path = child.join(leaf);
+        fs::write(&path, b"incomplete evidence").unwrap();
+        assert!(read(&saved).is_err());
+        fs::remove_file(path).unwrap();
+    }
+
+    let displaced = workspace.path().join("displaced-lock");
+    fs::rename(&lock_path, &displaced).unwrap();
+    assert!(read(&saved).is_err());
+    OpenOptions::new().write(true).create_new(true).mode(0o600)
+        .open(&lock_path).unwrap().write_all(nonce.as_bytes()).unwrap();
+    assert!(read(&saved).is_err());
+    fs::remove_file(&lock_path).unwrap();
+    fs::rename(&displaced, &lock_path).unwrap();
+    assert_eq!(read(&saved), Ok(first.clone()));
+
+    let mut substitute = reservation.clone();
+    substitute.requested_configuration = "b".repeat(64);
+    let record = super::DurableReservation::<()> {
+        generation,
+        reservation: substitute,
+        legacy: None,
+    };
+    let payload = serde_json::to_string(&record).unwrap();
+    let digest = sha256(payload.as_bytes());
+    let writer = Connection::open(child.join(LEAF)).unwrap();
+    writer.execute("UPDATE inspection_reservations SET payload=?1,digest=?2", params![payload, digest]).unwrap();
+    drop(writer);
+    let next = read(&saved).unwrap();
+    assert!(matches!(next, SettledInspection::Reserved(_)));
+    assert_ne!(first, next, "a same-status replacement must retire the original proof");
+    let writer = Connection::open(child.join(LEAF)).unwrap();
+    writer.execute("UPDATE inspection_reservations SET digest='damaged'", []).unwrap();
+    drop(writer);
+    assert!(read(&saved).is_err());
+}
