@@ -62,7 +62,6 @@ it('opens and returns to a fresh Direct parent without a second saved-goal open'
   const child = deferred<string>();
   const call = vi.fn<Invoke>(async (command, args) => {
     if (command === 'open_saved_goal_entry') return { goal, entry: id(2) };
-    if (command === 'list_retained_panta_collections') return [];
     if (command === 'enter_followed_companies') {
       return (args?.input as { entry: string }).entry === id(2) ? child.promise : id(5);
     }
@@ -91,7 +90,6 @@ it('opens and returns to a fresh Direct parent without a second saved-goal open'
   await vi.waitFor(() => expect(status()).toBe('Saved company records are unavailable.'));
   expect(call.mock.calls).toEqual([
     ['open_saved_goal_entry', { input: { id: goal.id } }],
-    ['list_retained_panta_collections', entryInput(id(2))],
     ['enter_followed_companies', entryInput(id(2))],
     ['read_followed_companies_shelf', entryInput(id(3))],
     ['return_from_followed_companies', entryInput(id(3))],
@@ -103,7 +101,6 @@ it('opens and returns to a fresh Direct parent without a second saved-goal open'
 it('holds ordinary access after native denial and preserves its prior parent for another deliberate entry', async () => {
   const call = vi.fn<Invoke>(async command => {
     if (command === 'open_saved_goal_entry') return { goal, entry: id(2) };
-    if (command === 'list_retained_panta_collections') return [];
     if (command === 'enter_followed_companies') throw new Error('Unavailable');
     if (command === 'leave_saved_goal_entry') return null;
     throw new Error(`Unexpected navigation command: ${command}`);
@@ -120,7 +117,6 @@ it('holds ordinary access after native denial and preserves its prior parent for
   await vi.waitFor(() => expect(status()).toBe('Followed companies are unavailable for this goal.'));
   expect(call.mock.calls).toEqual([
     ['open_saved_goal_entry', { input: { id: goal.id } }],
-    ['list_retained_panta_collections', entryInput(id(2))],
     ['enter_followed_companies', entryInput(id(2))],
     ['enter_followed_companies', entryInput(id(2))],
   ]);
