@@ -36,7 +36,8 @@ it.each(['Direct', 'Agent'] as const)('saves the original Word files explicitly 
   await f.press(offer);
   const panel = await vi.waitFor(() => {
     const current = f.root.querySelector<HTMLElement>('[data-packet-word-copy]');
-    expect(current).toBeTruthy();
+    expect(current?.querySelector('input[type=checkbox]')).toBeTruthy();
+    expect(f.button(save)?.getAttribute('aria-disabled')).toBe('false');
     return current!;
   });
   expect(panel.textContent).toContain(data.review.draft.source.listingTitle);
