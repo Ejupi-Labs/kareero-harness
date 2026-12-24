@@ -1145,8 +1145,8 @@ impl<'a> PreparedRegistryRead<'a> {
         }
         let continuity = OriginalContinuity::new()?;
         continuity.observe(&control_log, true)?;
-        let preparation = read_existing_preparation(&mut control_log)?;
-        let records = &preparation.records;
+        let existing = read_existing_preparation(&mut control_log)?;
+        let records = &existing.records;
         let [
             Record::WorkspaceReserved {
                 version: 1,
@@ -1212,7 +1212,7 @@ impl<'a> PreparedRegistryRead<'a> {
             control_log,
             main,
             journal,
-            preparation,
+            preparation: existing,
             extension_settlement: None,
             consent,
             continuity,
