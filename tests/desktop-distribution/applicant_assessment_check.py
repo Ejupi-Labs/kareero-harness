@@ -164,8 +164,9 @@ EXPERIENCE_OWNER = "applicant_enrollment_bootstrap::linux::anchor::report_store:
 CASES.update({name: EXPERIENCE_OWNER + name for name in PRIVATE_EXPERIENCE_CASES})
 CHECKS.update({name: "KAREERO_PRIVATE_EXPERIENCE_CHECK " + name for name in PRIVATE_EXPERIENCE_CASES})
 EXACT_OWNER_CASES = (*OPTED_IN_CASES, *PRIVATE_EXPERIENCE_CASES)
-RETIRED_VISITS = (SELECTED_EMPLOYER, *OPTED_IN_CASES, *PRIVATE_EXPERIENCE_CASES)
-COMPOUND_EMPLOYER_CASES = (SELECTED_EMPLOYER, ENROLLED_DISCOVERY, *CAMPAIGN_CASES)
+REINSTATEMENT_TRANSACTION = "deliberate_employer_transaction_reopens_the_original_and_closes_only_its_decision"
+RETIRED_VISITS = (SELECTED_EMPLOYER, REINSTATEMENT_TRANSACTION, *OPTED_IN_CASES, *PRIVATE_EXPERIENCE_CASES)
+COMPOUND_EMPLOYER_CASES = (SELECTED_EMPLOYER, REINSTATEMENT_TRANSACTION, ENROLLED_DISCOVERY, *CAMPAIGN_CASES)
 ENROLLED_EMPLOYER_CASES = (
     "the_unused_employer_owner_survives_review_without_creating_a_policy",
     "the_employer_store_is_separate_and_rejects_replaced_request_history_or_journal",
@@ -175,7 +176,7 @@ EMPLOYER_STORE_OWNER = "applicant_enrollment_bootstrap::linux::anchor::report_st
 EMPLOYER_TRANSACTION_CASES = {
     "original_account_reopens_the_pending_request_and_anchors_its_exact_successor": "tests",
     "an_unsettled_original_stays_checkable_across_a_read_and_blocks_a_second_stage": "tests",
-    "deliberate_employer_transaction_reopens_the_original_and_closes_only_its_decision": "transaction_tests",
+    REINSTATEMENT_TRANSACTION: "transaction_tests",
 }
 EMPLOYER_STORAGE = (*ENROLLED_EMPLOYER_CASES, *EMPLOYER_TRANSACTION_CASES)
 COMPANY_FAILURE_CASES = (*COMPANY_CASES, *EMPLOYER_TRANSACTION_CASES, *OPTED_IN_CASES)
