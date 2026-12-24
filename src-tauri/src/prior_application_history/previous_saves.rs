@@ -236,14 +236,23 @@ fn previous_for(
     posting: &OwnedPosting,
 ) -> Result<Vec<PreviousReportSave>, PrivateStoreUnavailable> {
     let operations = schema::bounded_recorded_population(
-        rows, selection.goal, &selection.occurrence, MAX_PREVIOUS_SAVES,
+        rows,
+        selection.goal,
+        &selection.occurrence,
+        MAX_PREVIOUS_SAVES,
     )?;
     if !schema::has_admissions(rows)? {
-        return if operations == 0 { Ok(Vec::new()) } else { Err(PrivateStoreUnavailable) };
+        return if operations == 0 {
+            Ok(Vec::new())
+        } else {
+            Err(PrivateStoreUnavailable)
+        };
     }
     let mut previous = Vec::new();
     let mut after = Vec::new();
-    while let Some(admission) = StoredAdmission::read(rows, selection, AdmissionLookup::After(&after))? {
+    while let Some(admission) =
+        StoredAdmission::read(rows, selection, AdmissionLookup::After(&after))?
+    {
         if previous.len() == MAX_PREVIOUS_SAVES {
             return Err(PrivateStoreUnavailable);
         }
@@ -324,17 +333,25 @@ pub(crate) fn read_personal_reports(
             let (reports, continuation) = page_for(rows, selection, None)?;
             // Every personal report must join one original retained receipt, and
             // every committed original must have its current report in this page.
-            let committed: Vec<_> = originals.iter().filter_map(|original| match &original.receipt {
-                Some(ReportResult::CommittedOriginal { report, .. }) => Some(report.report_id),
-                _ => None,
-            }).collect();
-            if continuation.is_some() || reports.len() != committed.len()
-                || reports.iter().any(|report| !committed.contains(&report.report_id))
+            let committed: Vec<_> = originals
+                .iter()
+                .filter_map(|original| match &original.receipt {
+                    Some(ReportResult::CommittedOriginal { report, .. }) => Some(report.report_id),
+                    _ => None,
+                })
+                .collect();
+            if continuation.is_some()
+                || reports.len() != committed.len()
+                || reports
+                    .iter()
+                    .any(|report| !committed.contains(&report.report_id))
             {
                 return Err(PrivateStoreUnavailable);
             }
             let offered = originals.len() < MAX_PREVIOUS_SAVES
-                && originals.iter().all(|original| matches!(original.state, PreviousSaveState::CommittedOriginal));
+                && originals
+                    .iter()
+                    .all(|original| matches!(original.state, PreviousSaveState::CommittedOriginal));
             Ok((reports, originals, offered))
         })?
     } else {

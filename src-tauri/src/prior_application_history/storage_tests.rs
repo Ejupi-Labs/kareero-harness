@@ -99,6 +99,20 @@ impl ReportWritingNamespace for FixtureNamespace {
     }
 }
 
+impl OriginalReportForm {
+    fn claim_fixture_request(
+        &self,
+        held: &HeldSavedGoal<'_>,
+        posting: &OwnedPosting,
+        custody: &impl ReportWritingNamespace,
+        pair: &PreparedPair<'_>,
+        request: &ReportRequest,
+    ) -> Result<ReportAdmission, PrivateStoreUnavailable> {
+        self.validate_save(held, posting, request)?;
+        self.claim(held, posting, custody, pair, request)
+    }
+}
+
 fn populate_existing_report(
     rows: &PreparedRows<'_>,
     selection: &ReportSelection,
@@ -455,7 +469,13 @@ fn deliberate_reports_preserve_original_requests_dates_and_each_namesake_after_c
                 )
                 .unwrap();
                 let claim = |value: &ReportRequest| {
-                    form.claim(held, posting, &namespace, &namespace.pair(&read), value)
+                    form.claim_fixture_request(
+                        held,
+                        posting,
+                        &namespace,
+                        &namespace.pair(&read),
+                        value,
+                    )
                 };
                 let mut wrong = json!(request);
                 wrong["requestId"] = json!(Uuid::new_v4());
@@ -558,7 +578,7 @@ fn deliberate_reports_preserve_original_requests_dates_and_each_namesake_after_c
         )
         .unwrap();
         let ReportAdmission::First(save) = form
-            .claim(
+            .claim_fixture_request(
                 held,
                 posting,
                 &namespace,
@@ -601,7 +621,7 @@ fn deliberate_reports_preserve_original_requests_dates_and_each_namesake_after_c
             )
             .unwrap();
             let ReportAdmission::First(save) = form
-                .claim(held, posting, &namespace, &namespace.pair(&read), &request)
+                .claim_fixture_request(held, posting, &namespace, &namespace.pair(&read), &request)
                 .unwrap()
             else {
                 panic!("expected first claim");
@@ -616,7 +636,13 @@ fn deliberate_reports_preserve_original_requests_dates_and_each_namesake_after_c
                 ReportResult::Unavailable
             ));
             assert!(matches!(
-                form.claim(held, posting, &namespace, &namespace.pair(&read), &request),
+                form.claim_fixture_request(
+                    held,
+                    posting,
+                    &namespace,
+                    &namespace.pair(&read),
+                    &request
+                ),
                 Ok(ReportAdmission::ReadOriginal)
             ));
         },
@@ -718,7 +744,7 @@ fn navigation_and_selection_withdrawal_at_report_settlement_preserve_the_exact_o
             )
             .unwrap();
             let ReportAdmission::First(admitted) = form
-                .claim(held, posting, &namespace, &namespace.pair(&read), &request)
+                .claim_fixture_request(held, posting, &namespace, &namespace.pair(&read), &request)
                 .unwrap()
             else {
                 panic!("expected first claim")
@@ -855,7 +881,7 @@ fn previous_saves_hold_when_an_earlier_recorded_operation_has_no_admission() {
                 application_date: Some("2028-02-29".into()),
             };
             let ReportAdmission::First(save) = form
-                .claim(held, posting, &namespace, &namespace.pair(&read), &later)
+                .claim_fixture_request(held, posting, &namespace, &namespace.pair(&read), &later)
                 .unwrap()
             else {
                 panic!("expected the later deliberate Save")
@@ -930,7 +956,15 @@ fn only_the_writer_fences_an_unconfirmed_original_for_one_exact_retry() {
                 reported_channel: ReportedChannel::Email,
                 application_date: Some("2028-02-29".into()),
             };
-            let claim = || form.claim(held, posting, &namespace, &namespace.pair(&read), &request);
+            let claim = || {
+                form.claim_fixture_request(
+                    held,
+                    posting,
+                    &namespace,
+                    &namespace.pair(&read),
+                    &request,
+                )
+            };
             let ReportAdmission::First(admitted) = claim().unwrap() else {
                 panic!("expected the original deliberate Save");
             };
@@ -1102,8 +1136,14 @@ fn only_the_writer_fences_an_unconfirmed_original_for_one_exact_retry() {
             assert_eq!(json!(retry(consent, &request)), receipt);
             assert!(offer().is_err());
             assert!(
-                form.claim(held, posting, &namespace, &namespace.pair(&read), &request)
-                    .is_err()
+                form.claim_fixture_request(
+                    held,
+                    posting,
+                    &namespace,
+                    &namespace.pair(&read),
+                    &request
+                )
+                .is_err()
             );
             let page = read_existing(Some(namespace.pair(&read)), &namespace, held, posting, None)
                 .unwrap();
@@ -1143,112 +1183,155 @@ fn report_retention_refuses_replacement_and_the_twenty_first_original() {
     fs::create_dir(profile.join(directory)).unwrap();
     fs::set_permissions(profile.join(directory), fs::Permissions::from_mode(0o700)).unwrap();
 
-    let requests = with_fixture_report_form(profile, &saved["first"], 0, |held, posting, form, _| {
-        let namespace = FixtureNamespace::new(profile, directory, held.applicant);
-        let unused = read_personal_reports(None, &namespace, held, posting).unwrap();
-        assert_eq!(json!(unused)["newReport"], "offered");
-        assert!(file_bytes(&profile.join(directory)).is_empty());
-        namespace.create_pair();
-        let read = namespace.files(false);
-        let write = namespace.files(true);
-        assert_eq!(
-            initialize_original(namespace.pair(&write), &namespace, held, posting),
-            PreparedPairResult::CommittedCandidate(()),
-        );
-        let lease = ReportSettlementLease::hold(held, posting, &|_| true).unwrap();
-        let read_personal = || {
-            let mut projection = read_personal_reports(Some(namespace.pair(&read)), &namespace, held, posting).unwrap();
-            form.limit_offer_to_current(held, posting, &mut projection).unwrap();
-            projection
-        };
-        let claim_bypassing_offer = || {
-            let form = OriginalReportForm::default();
-            let request = ReportRequest {
-                request_id: form.offer(held, posting).unwrap(),
-                reported_channel: ReportedChannel::Unknown,
-                application_date: None,
+    let requests =
+        with_fixture_report_form(profile, &saved["first"], 0, |held, posting, form, _| {
+            let namespace = FixtureNamespace::new(profile, directory, held.applicant);
+            let unused = read_personal_reports(None, &namespace, held, posting).unwrap();
+            assert_eq!(json!(unused)["newReport"], "offered");
+            assert!(file_bytes(&profile.join(directory)).is_empty());
+            namespace.create_pair();
+            let read = namespace.files(false);
+            let write = namespace.files(true);
+            assert_eq!(
+                initialize_original(namespace.pair(&write), &namespace, held, posting),
+                PreparedPairResult::CommittedCandidate(()),
+            );
+            let lease = ReportSettlementLease::hold(held, posting, &|_| true).unwrap();
+            let read_personal = || {
+                let mut projection =
+                    read_personal_reports(Some(namespace.pair(&read)), &namespace, held, posting)
+                        .unwrap();
+                form.limit_offer_to_current(held, posting, &mut projection)
+                    .unwrap();
+                projection
             };
-            let ReportAdmission::First(admission) = form
-                .claim(held, posting, &namespace, &namespace.pair(&read), &request)
-                .unwrap()
-            else {
-                panic!("expected a new native claim")
+            let claim_bypassing_offer = || {
+                let form = OriginalReportForm::default();
+                let request = ReportRequest {
+                    request_id: form.offer(held, posting).unwrap(),
+                    reported_channel: ReportedChannel::Unknown,
+                    application_date: None,
+                };
+                let ReportAdmission::First(admission) = form
+                    .claim_fixture_request(
+                        held,
+                        posting,
+                        &namespace,
+                        &namespace.pair(&read),
+                        &request,
+                    )
+                    .unwrap()
+                else {
+                    panic!("expected a new native claim")
+                };
+                (request, admission)
             };
-            (request, admission)
-        };
-        let mut requests = Vec::new();
-        for number in 1..=20 {
-            let projection = read_personal();
-            let request = ReportRequest {
-                request_id: form.offer_fresh(held, posting, &projection).unwrap(),
-                reported_channel: ReportedChannel::Unknown,
-                application_date: None,
-            };
-            assert_eq!(form.offer_fresh(held, posting, &projection).unwrap(), request.request_id);
-            let invalid = ReportRequest { application_date: Some("2029-02-29".into()), ..request.clone() };
-            assert!(form.validate_save(held, posting, &invalid).is_err());
-            assert!(form.validate_save(held, posting, &request).unwrap());
-            assert!(!form.validate_save(held, posting, &request).unwrap());
-            assert!(form.validate_save(held, posting, &ReportRequest { reported_channel: ReportedChannel::Email, ..request.clone() }).is_err());
-            assert!(!read_personal().new_report_offered());
-            let ReportAdmission::First(admission) = form
-                .claim(held, posting, &namespace, &namespace.pair(&read), &request)
-                .unwrap()
-            else {
-                panic!("expected a new native claim")
-            };
-            let retained = admission
-                .retain(&namespace, &lease, namespace.pair(&write))
-                .ok()
-                .expect("an admission at or below the bound should be durable");
-            if number == 1 {
-                let before_replacement = file_bytes(&profile.join(directory));
-                let pending = read_personal();
-                assert!(!pending.new_report_offered());
-                assert_eq!(json!(pending)["originals"][0]["state"], "unconfirmed");
-                assert!(form.offer_fresh(held, posting, &read_personal()).is_err());
-                let (_, replacement) = claim_bypassing_offer();
+            let mut requests = Vec::new();
+            for number in 1..=20 {
+                let projection = read_personal();
+                let request = ReportRequest {
+                    request_id: form.offer_fresh(held, posting, &projection).unwrap(),
+                    reported_channel: ReportedChannel::Unknown,
+                    application_date: None,
+                };
+                assert_eq!(
+                    form.offer_fresh(held, posting, &projection).unwrap(),
+                    request.request_id
+                );
+                let invalid = ReportRequest {
+                    application_date: Some("2029-02-29".into()),
+                    ..request.clone()
+                };
+                assert!(form.validate_save(held, posting, &invalid).is_err());
+                assert!(form.validate_save(held, posting, &request).unwrap());
+                assert!(!form.validate_save(held, posting, &request).unwrap());
+                assert!(
+                    form.validate_save(
+                        held,
+                        posting,
+                        &ReportRequest {
+                            reported_channel: ReportedChannel::Email,
+                            ..request.clone()
+                        }
+                    )
+                    .is_err()
+                );
+                assert!(!read_personal().new_report_offered());
+                let ReportAdmission::First(admission) = form
+                    .claim(held, posting, &namespace, &namespace.pair(&read), &request)
+                    .unwrap()
+                else {
+                    panic!("expected a new native claim")
+                };
+                let retained = admission
+                    .retain(&namespace, &lease, namespace.pair(&write))
+                    .ok()
+                    .expect("an admission at or below the bound should be durable");
+                if number == 1 {
+                    let before_replacement = file_bytes(&profile.join(directory));
+                    let pending = read_personal();
+                    assert!(!pending.new_report_offered());
+                    assert_eq!(json!(pending)["originals"][0]["state"], "unconfirmed");
+                    assert!(form.offer_fresh(held, posting, &read_personal()).is_err());
+                    let (_, replacement) = claim_bypassing_offer();
+                    assert!(matches!(
+                        replacement.retain(&namespace, &lease, namespace.pair(&write)),
+                        Err(AdmissionFailure::Unavailable)
+                    ));
+                    assert_eq!(file_bytes(&profile.join(directory)), before_replacement);
+                }
                 assert!(matches!(
-                    replacement.retain(&namespace, &lease, namespace.pair(&write)),
-                    Err(AdmissionFailure::Unavailable)
+                    retained.record(
+                        &namespace,
+                        &lease,
+                        namespace.pair(&write),
+                        namespace.pair(&read)
+                    ),
+                    ReportResult::CommittedOriginal { .. }
                 ));
-                assert_eq!(file_bytes(&profile.join(directory)), before_replacement);
+                requests.push(request);
             }
+            let before_extra = file_bytes(&profile.join(directory));
+            assert!(!read_personal().new_report_offered());
+            assert!(form.offer_fresh(held, posting, &read_personal()).is_err());
+            let (_, extra) = claim_bypassing_offer();
             assert!(matches!(
-                retained.record(&namespace, &lease, namespace.pair(&write), namespace.pair(&read)),
-                ReportResult::CommittedOriginal { .. }
+                extra.retain(&namespace, &lease, namespace.pair(&write)),
+                Err(AdmissionFailure::Unavailable)
             ));
-            requests.push(request);
-        }
-        let before_extra = file_bytes(&profile.join(directory));
-        assert!(!read_personal().new_report_offered());
-        assert!(form.offer_fresh(held, posting, &read_personal()).is_err());
-        let (_, extra) = claim_bypassing_offer();
-        assert!(matches!(
-            extra.retain(&namespace, &lease, namespace.pair(&write)),
-            Err(AdmissionFailure::Unavailable)
-        ));
-        assert_eq!(file_bytes(&profile.join(directory)), before_extra);
-        requests
-    })
-    .unwrap();
+            assert_eq!(file_bytes(&profile.join(directory)), before_extra);
+            requests
+        })
+        .unwrap();
     with_fixture_selected_posting(profile, &saved["first"], 0, |held, posting| {
         let namespace = FixtureNamespace::new(profile, directory, held.applicant);
         let read = namespace.files(false);
         let previous = read_previous_report_saves(namespace.pair(&read), &namespace, held, posting)
             .expect("all original operations remain reachable at the admission bound");
         let previous = json!(previous);
-        let personal = json!(read_personal_reports(Some(namespace.pair(&read)), &namespace, held, posting).unwrap());
+        let personal = json!(
+            read_personal_reports(Some(namespace.pair(&read)), &namespace, held, posting).unwrap()
+        );
         assert_eq!(personal["kind"], "available");
         assert!(personal.get("newReport").is_none());
         assert_eq!(personal["originals"], previous);
         let reports = personal["reports"].as_array().unwrap();
         assert_eq!(reports.len(), 20);
-        assert!(reports.windows(2).all(|pair| pair[0]["reportId"].as_str() < pair[1]["reportId"].as_str()));
+        assert!(
+            reports
+                .windows(2)
+                .all(|pair| pair[0]["reportId"].as_str() < pair[1]["reportId"].as_str())
+        );
         for (index, request) in requests.iter().enumerate() {
             assert_eq!(previous[index]["saveNumber"], index + 1);
             assert_eq!(previous[index]["requestId"], json!(request.request_id));
-            let checked = json!(read_recorded_original(namespace.pair(&read), &namespace, held, posting, request));
+            let checked = json!(read_recorded_original(
+                namespace.pair(&read),
+                &namespace,
+                held,
+                posting,
+                request
+            ));
             assert_eq!(previous[index]["receipt"], checked);
             assert_eq!(checked["kind"], "committed_original");
         }

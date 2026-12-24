@@ -7,9 +7,11 @@ pub(crate) use page::*;
 mod previous_saves;
 mod schema;
 pub(crate) use admission::*;
-pub(crate) use previous_saves::{PersonalReportProjection, publish_previous_report_saves, read_personal_reports};
 #[cfg(test)]
 use previous_saves::read_previous_report_saves;
+pub(crate) use previous_saves::{
+    PersonalReportProjection, publish_previous_report_saves, read_personal_reports,
+};
 
 use crate::{
     campaign::prior_application_history::{OwnedPosting, PostingReference},
@@ -134,10 +136,7 @@ fn check_owner(
     held.check_current().map_err(|_| PrivateStoreUnavailable)?;
     if !namespace.originals_current(PreparedPairUse::OriginalObjects)
         || held.applicant != namespace.selection()
-        || !same_directory(
-            held.original_profile.as_fd(),
-            namespace.original_profile(),
-        )?
+        || !same_directory(held.original_profile.as_fd(), namespace.original_profile())?
     {
         return Err(PrivateStoreUnavailable);
     }

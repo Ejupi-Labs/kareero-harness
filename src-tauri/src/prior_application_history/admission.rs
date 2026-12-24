@@ -2,9 +2,9 @@
 //! known request uses a read-only journal and cannot acquire write authority.
 use super::*;
 use crate::campaign::prior_application_history::PostingReference;
-use std::sync::Mutex;
 #[cfg(test)]
 use std::collections::HashMap;
+use std::sync::Mutex;
 
 #[path = "retry.rs"]
 mod retry;
@@ -114,7 +114,10 @@ impl OriginalReportForm {
         if projection.scope != scope {
             return Err(PrivateStoreUnavailable);
         }
-        let state = self.first_save.lock().map_err(|_| PrivateStoreUnavailable)?;
+        let state = self
+            .first_save
+            .lock()
+            .map_err(|_| PrivateStoreUnavailable)?;
         if let Some(offer) = state.as_ref() {
             if offer.scope != scope {
                 return Err(PrivateStoreUnavailable);
@@ -140,7 +143,10 @@ impl OriginalReportForm {
         if projection.scope != scope || !projection.new_report_offered() {
             return Err(PrivateStoreUnavailable);
         }
-        let mut state = self.first_save.lock().map_err(|_| PrivateStoreUnavailable)?;
+        let mut state = self
+            .first_save
+            .lock()
+            .map_err(|_| PrivateStoreUnavailable)?;
         if let Some(offer) = state.as_ref() {
             if offer.scope != scope {
                 return Err(PrivateStoreUnavailable);
@@ -172,7 +178,10 @@ impl OriginalReportForm {
     ) -> Result<bool, PrivateStoreUnavailable> {
         let scope = HistoryEntryScope::current(held, posting)?;
         request.intent(&scope.selection)?;
-        let mut state = self.first_save.lock().map_err(|_| PrivateStoreUnavailable)?;
+        let mut state = self
+            .first_save
+            .lock()
+            .map_err(|_| PrivateStoreUnavailable)?;
         let Some(offer) = state.as_mut() else {
             return Ok(false);
         };
@@ -214,12 +223,6 @@ impl OriginalReportForm {
             .as_mut()
             .filter(|offer| offer.id == request.request_id && offer.scope == scope)
             .ok_or(PrivateStoreUnavailable)?;
-        // Fixture offers predate the ordinary preflight. Production claims
-        // must always follow one validated deliberate request.
-        #[cfg(test)]
-        if offer.prepared.is_none() {
-            offer.prepared = Some(request.clone());
-        }
         if offer.prepared.as_ref() != Some(request) {
             return Err(PrivateStoreUnavailable);
         }
@@ -358,7 +361,10 @@ impl NewReportSave {
             check_owner(held, custody)?;
             schema::validate(rows, selection.applicant, &self.store)?;
             if !schema::new_recording_available(
-                rows, selection.goal, &selection.occurrence, previous_saves::MAX_PREVIOUS_SAVES,
+                rows,
+                selection.goal,
+                &selection.occurrence,
+                previous_saves::MAX_PREVIOUS_SAVES,
             )? {
                 return Err(PrivateStoreUnavailable);
             }
@@ -666,7 +672,10 @@ fn check_original_report(
                 [request_id.as_bytes()],
                 |r| r.get(0),
             )?;
-            if retained && previous_saves::find_owned_original(rows, &selection, held, request_id)?.is_none() {
+            if retained
+                && previous_saves::find_owned_original(rows, &selection, held, request_id)?
+                    .is_none()
+            {
                 return Ok(ReportResult::Unavailable);
             }
         }
