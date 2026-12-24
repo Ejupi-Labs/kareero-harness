@@ -88,6 +88,8 @@ PERMISSION_MENU_ROLES = {"menu", "popup menu"}
 PERMISSION_MENU_NAME = "More actions"
 PERMISSION_MENU_CLASS = "popup-notification-more-actions-popup"
 PERMISSION_NAMES_PENDING = "pending-permission-names"
+PermissionRequestView = namedtuple(
+    "PermissionRequestView", "context notification popup target content focus_ancestors focus at_target")
 PermissionOffer = namedtuple("PermissionOffer", "context notification evidence target pair choices",
                             defaults=(None, ()))
 PendingPermissionNames = namedtuple("PendingPermissionNames", "context notification evidence pair choices")
@@ -767,7 +769,8 @@ def corroborate_no_layout(desktop, lineage, pid, row):
 
 
 def firefox_tree(pid, *, chooser_only=False, browser_caption=None, debugger=False, read_permission_choices=False,
-                 read_delegated_menu=False, diagnose_menu_action=False, read_shutdown_tabs=False):
+                 read_delegated_menu=False, diagnose_menu_action=False, read_shutdown_tabs=False,
+                 read_permission_request=False):
     """Keep the complete ordinary tree or refuse the acquisition as a whole."""
     if chooser_only or debugger:
         return chooser_tree(pid, browser_caption, debugger=debugger)
@@ -829,6 +832,13 @@ def firefox_tree(pid, *, chooser_only=False, browser_caption=None, debugger=Fals
                 row["raw_application_name"] = bounded_application_name(raw_name)
             if role in ("frame", "dialog", "file chooser"):
                 row["caption"] = raw_name
+        elif (read_permission_request and role in BUTTONS and name == "Allow local delivery"
+              and ("document web", POPUP) in ancestors):
+            # The permission walk rechecks this original control across
+            # independent reads, without collecting identities from page text.
+            row["owner"] = node.get_process_id()
+            native_path = getattr(node, "path", None)
+            row["native_path"] = str(native_path) if native_path else ""
         if role in ("frame", "dialog", "document web") and not VISIBLE <= row["states"] and not current_native_window:
             return
         if notification_branch and role != "document web":
@@ -3195,18 +3205,19 @@ class FirefoxSession:
         return (self.can_read_permission_choices()
                 and (prior is None or prior.pair is not None and prior.pair.panel is not None))
 
-    def snapshot(self):
+    def snapshot(self, *, requesting=False):
         target = self.active()
+        request_read = {"read_permission_request": True} if requesting else {}
         rows = firefox_tree(self.process.pid, read_permission_choices=self.can_read_permission_choices(),
                             read_delegated_menu=self.can_read_delegated_permission_menu(),
                             diagnose_menu_action=self.diagnose_permission_menu_action(),
-                            read_shutdown_tabs=self.close_started)
+                            read_shutdown_tabs=self.close_started, **request_read)
         require(self.active() == target, "firefox-window-identity")
         return rows
 
-    def permission_snapshot(self):
+    def permission_snapshot(self, *, requesting=False):
         try:
-            return self.snapshot()
+            return self.snapshot(requesting=True) if requesting else self.snapshot()
         except FirefoxTreeIncomplete:
             return []
 
@@ -4043,21 +4054,26 @@ class FirefoxSession:
         self.preopen_popup = proved
         return True
 
-    def require_no_permission_offer(self, raw):
+    def original_no_permission_offer(self, raw, *, requesting=False):
+        context_reason = "firefox-permission-pre-request-context" if requesting else PERMISSION_OFFER_CHANGED
+        popup_reason = "firefox-permission-pre-request-popup" if requesting else PERMISSION_OFFER_CHANGED
+        notice_reason = "firefox-permission-pre-request-notification" if requesting else PERMISSION_OFFER_CHANGED
         require(not self.permission_request_started, PERMISSION_OFFER_CHANGED)
         state, _ = self.observe_permission(raw)
+        require(not requesting or state != PERMISSION_OFFER_CHANGED, context_reason)
         first = before_permission(raw, state)
         if self.empty_notification is not None:
-            require(first == self.empty_notification, PERMISSION_OFFER_CHANGED)
+            require(first == self.empty_notification, notice_reason)
+        context = permission_context(raw, self.process.pid)
         baseline = self.preopen_notification
+        tree = None
         if self.preopen_popup is not None:
             baseline, tree, popup_identity = self.preopen_popup
-            context = permission_context(raw, self.process.pid)
             root, _ = popup(raw)
-            require(context is not None and root is not None and native_identity(root) == popup_identity
-                    and native_menu_tree(raw, context, self.process.pid, PERMISSION_OFFER_CHANGED) == tree,
-                    PERMISSION_OFFER_CHANGED)
-            require((context, first[0] if first is not None else None) == baseline, PERMISSION_OFFER_CHANGED)
+            require(context is not None and context == baseline[0], context_reason)
+            require(root is not None and native_identity(root) == popup_identity
+                    and native_menu_tree(raw, context, self.process.pid, popup_reason) == tree, popup_reason)
+            require((context, first[0] if first is not None else None) == baseline, notice_reason)
         def requires_preopen(proof):
             return proof is not None and (proof.action == "ancestor" or proof.layout == "no-layout")
 
@@ -4065,6 +4081,10 @@ class FirefoxSession:
                 or requires_preopen(first[0] if first is not None else None)):
             require(first is not None and baseline == (permission_context(raw, self.process.pid), first[0]),
                     "firefox-permission-before-empty-baseline")
+        return context, first, tree
+
+    def require_no_permission_offer(self, raw):
+        _, first, tree = self.original_no_permission_offer(raw)
         if first is None:
             return
         # The second acquisition refreshes every native node and rechecks the
@@ -4163,24 +4183,108 @@ class FirefoxSession:
         input_command("xdotool", "click", "1", reason="firefox-permission-prompt")
         self.permission_click_completed = True
 
-    def grant_native_offer(self, original):
+    def permission_request_view(self, raw, stamp):
+        context_reason = "firefox-permission-pre-request-context"
+        popup_reason = "firefox-permission-pre-request-popup"
+        focus_reason = "firefox-permission-pre-request-focus"
+        require(raw, "firefox-permission-pre-request-acquisition")
+        require(self.fixture_selected(raw), "firefox-fixture")
+        context, _, viewport = self.native_permission_window(raw)
+        require(context is not None and context == self.permission_context, context_reason)
+        self.preopen_focus(focus_reason)
+        context, notification, _ = self.original_no_permission_offer(raw, requesting=True)
+        root, content = popup(raw)
+        require(root is not None and typed_bounds(root["rect"], positive=True) and in_view(root, viewport), popup_reason)
+        proof = reviewed_popup_identity(root, content)
+        observed = STAMP.fullmatch(proof[-1])
+        require(observed is not None and observed.group(1) == stamp, popup_reason)
+        try:
+            instant = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+        except ValueError:
+            raise CheckFailure(popup_reason) from None
+        require(instant.isoformat(timespec="milliseconds").replace("+00:00", "Z") == stamp, popup_reason)
+        forbidden = set(PERMISSION_ANSWERS) - {LOCAL_OFF}
+        require(not any({row["name"], row["text"], row["description"]} & forbidden for row in content), popup_reason)
+        target, = named(content, "Allow local delivery", BUTTONS)
+        require(target.get("owner") == self.process.pid and isinstance(target.get("native_path"), str)
+                and target["native_path"].startswith("/") and ENABLED <= target["states"]
+                and typed_bounds(target["rect"], positive=True) and in_view(target, root["rect"]), focus_reason)
+
+        def without_focus(row):
+            return dict(row, states=row["states"] - {"FOCUSED"})
+
+        focused = sorted((row for row in raw if "FOCUSED" in row["states"]), key=lambda row: row["path"])
+        require(all(picker_descendant(next_row, row) for row, next_row in zip(focused, focused[1:])),
+                focus_reason)
+        require(not focused or focused[-1] is root or picker_descendant(focused[-1], root), focus_reason)
+        focus_ancestors = tuple(without_focus(row) for row in native(raw) if picker_descendant(root, row))
+        focus = tuple(row["path"] for row in focused)
+        return PermissionRequestView((context, viewport), notification, proof, without_focus(target),
+                                     tuple(without_focus(row) for row in content), focus_ancestors,
+                                     focus, bool(focused and focused[-1] is target))
+
+    @staticmethod
+    def same_permission_request(left, right):
+        require(left.context == right.context, "firefox-permission-pre-request-context")
+        require(left.notification == right.notification, "firefox-permission-pre-request-notification")
+        require(left.target == right.target, "firefox-permission-pre-request-focus")
+        require((left.popup, left.content, left.focus_ancestors) == (right.popup, right.content, right.focus_ancestors),
+                "firefox-permission-pre-request-popup")
+
+    def grant_native_offer(self, original, stamp):
         reason = "firefox-permission-prompt"
+        focus_reason = "firefox-permission-pre-request-focus"
+        timeout = "firefox-permission-pre-request-focus-timeout"
         require(not self.permission_request_started, PERMISSION_OFFER_CHANGED)
+        require(original, "firefox-permission-pre-request-acquisition")
+        require(self.preopen_popup is not None and self.preopen_notification is not None and self.preopen_tree is not None,
+                "firefox-permission-pre-request-notification")
         self.permission_context = permission_context(original, self.process.pid)
-        require(self.permission_context is not None, "firefox-permission-offer-context")
-        self.require_no_permission_offer(original)
-        self.focus("Allow local delivery", requesting=True)
-        raw = self.snapshot()
-        root, content = self.popup_rows(raw)
-        require(root is not None and not previous_delivery(content) and reviewed_listing(content)
-                and not named(content, "Send to Kareero", BUTTONS), reason)
-        require(control(content, "Allow local delivery", BUTTONS, root["rect"], reason, focused=True) is not None,
-                reason)
-        self.require_no_permission_offer(raw)
+        require(self.permission_context is not None, "firefox-permission-pre-request-context")
+        deadline = time.monotonic() + 15
+
+        def fresh():
+            require(time.monotonic() < deadline, timeout)
+            result = self.permission_request_view(self.permission_snapshot(requesting=True), stamp)
+            require(time.monotonic() < deadline, timeout)
+            return result
+
+        last = self.permission_request_view(original, stamp)
+        before_tab = None
+        for _ in range(24):
+            current = fresh()
+            self.same_permission_request(last, current)
+            if last.focus != current.focus:
+                require(before_tab is not None, focus_reason)
+                last = current
+                time.sleep(0.15)
+                continue
+            if before_tab is not None and (not current.focus or current.focus == before_tab):
+                time.sleep(0.15)
+                continue
+            if current.at_target:
+                final = fresh()
+                self.same_permission_request(current, final)
+                require(final.focus == current.focus and final.at_target, focus_reason)
+                self.empty_notification = final.notification
+                break
+            require(current.focus, focus_reason)
+            self.key("Tab", focus_reason)
+            before_tab = current.focus
+            time.sleep(0.15)
+        else:
+            raise CheckFailure(timeout)
+
+        require(time.monotonic() < deadline, timeout)
         self.permission_request_started = True
         self.key("Return", reason)
         deadline = time.monotonic() + 15
-        offer = self.wait_permission_offer(deadline)
+        try:
+            offer = self.wait_permission_offer(deadline)
+        except CheckFailure as failed:
+            if failed.reason != PERMISSION_OFFER_CHANGED:
+                raise
+            raise CheckFailure("firefox-permission-request-offer-changed") from None
         self.mark("firefox-native-grant-observed")
         self.permission_prior = offer
         self.click_permission_offer(offer, deadline)
@@ -4280,11 +4384,12 @@ class FirefoxSession:
         return self.review()
 
     def grant(self, stamp):
-        original = self.snapshot()
+        original = self.permission_snapshot(requesting=True)
+        require(original, "firefox-permission-pre-request-acquisition")
         root, rows = self.popup_rows(original)
-        require(root is not None and not named(rows, "Send to Kareero", BUTTONS) and not previous_delivery(rows),
-                "firefox-duplicate-send")
-        self.grant_native_offer(original)
+        require(root is not None, "firefox-permission-pre-request-popup")
+        require(not named(rows, "Send to Kareero", BUTTONS) and not previous_delivery(rows), "firefox-duplicate-send")
+        self.grant_native_offer(original, stamp)
 
         # A native prompt can close or recreate the extension popup. Never grant twice.
         deadline = time.monotonic() + 16

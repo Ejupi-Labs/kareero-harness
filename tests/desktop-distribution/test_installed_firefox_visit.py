@@ -125,6 +125,19 @@ class FirefoxReceiptTests(unittest.TestCase):
         self.result['permissionReturn'] = None
         self.assertEqual(self.verify(self.result), self.result)
 
+    def test_request_refusals_are_closed_and_require_the_reviewed_pregrant_stage(self):
+        steps = self.result['observations']
+        end = steps.index('firefox-native-grant-observed')
+        for detail in ('context', 'popup', 'notification', 'focus', 'focus-timeout', 'acquisition', 'offer-changed'):
+            reason = ('firefox-permission-request-' if detail == 'offer-changed' else 'firefox-permission-pre-request-') + detail
+            current = dict(self.result, outcome='FAIL', reason=reason, observations=steps[:end], permissionReturn=None,
+                           viewports=self.result['viewports'][:2], recordsSha256=None)
+            self.assertEqual(self.verify(current), current)
+            self.assertFalse(check.accepted(current))
+            self.assertIsNone(self.verify(dict(current, reason=reason + " private value")))
+            for wrong in (end - 1, end + 1):
+                self.assertIsNone(self.verify(dict(current, observations=steps[:wrong])))
+
     def test_offer_diagnostics_end_after_review_and_before_grant_evidence(self):
         index = self.result['observations'].index('firefox-native-grant-observed')
         blocked = dict(self.result, outcome='FAIL', observations=self.result['observations'][:index],

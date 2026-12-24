@@ -4967,6 +4967,113 @@ class FirefoxPopupControls(unittest.TestCase):
                 self.assertEqual(firefox.permission_offer(observation, VIEW, PID)[0],
                                  "firefox-permission-offer-wording-missing")
 
+    def pre_request_view(self, focus):
+        rows = self.extension_menu_surface("popup")
+        root, _ = firefox.popup(rows)
+        controls = [row("Read this listing", "button"), row(firefox.LOCAL_OFF), row("Pair with the desktop", "push button")]
+        for index, control in enumerate(controls, start=30):
+            rows.append(dict(control, ancestors=(*root["ancestors"], (root["role"], root["name"])),
+                             path=(*root["path"], index)))
+        for item in rows:
+            if item["role"] in firefox.BUTTONS:
+                item["states"].add("FOCUSABLE")
+            if item["name"] == "Allow local delivery":
+                item.update(owner=PID, native_path="/original-allow-control")
+            if item["name"] == focus:
+                item["states"].add("FOCUSED")
+        return rows
+
+    def pre_request_session(self, original, samples):
+        baseline_rows = self.extension_menu_surface("before")
+        session = self.empty_notification_session(original)
+        before = session.preopen_native_surface(baseline_rows, "first")
+        session.preopen_notification = before
+        session.preopen_tree = firefox.native_menu_tree(baseline_rows, before[0], PID, "firefox-permission-evidence")
+        surface = session.preopen_native_surface(original, "popup", popup_present=True)
+        session.preopen_popup = (
+            surface, firefox.native_menu_tree(original, surface[0], PID, "firefox-permission-evidence"),
+            firefox.native_identity(firefox.popup(original)[0]),
+        )
+        session.observations.extend(firefox.FIREFOX_STEPS[:5])
+        session.x_focus = Mock(return_value=(int(MAIN, 16), int(MAIN, 16)))
+        session.permission_snapshot = Mock(side_effect=samples)
+        session.wait_permission_offer = Mock(return_value=object())
+        session.click_permission_offer = Mock()
+        session.key = Mock()
+        return session
+
+    def test_pre_request_waits_after_one_tab_until_two_fresh_views_agree_then_reproves_return(self):
+        old = self.pre_request_view("Read this listing")
+        desired = self.pre_request_view("Allow local delivery")
+        session = self.pre_request_session(old, [old, old, desired, desired, desired])
+        with self.permission_clock():
+            session.grant_native_offer(old, STAMP)
+        self.assertEqual([entry.args[0] for entry in session.key.call_args_list], ["Tab", "Return"])
+        self.assertEqual(session.permission_snapshot.call_count, 5)
+        session.wait_permission_offer.assert_called_once()
+        session.click_permission_offer.assert_called_once()
+
+    def test_pre_request_resumes_from_the_latest_stable_focus_and_rejects_unsolicited_focus_change(self):
+        original = self.pre_request_view("Read this listing")
+        intermediate = self.pre_request_view("Pair with the desktop")
+        desired = self.pre_request_view("Allow local delivery")
+        session = self.pre_request_session(original, [original, intermediate, intermediate, desired, desired, desired])
+        with self.permission_clock():
+            session.grant_native_offer(original, STAMP)
+        self.assertEqual([entry.args[0] for entry in session.key.call_args_list], ["Tab", "Tab", "Return"])
+        session = self.pre_request_session(original, [desired, desired])
+        with self.permission_clock(), self.failure("firefox-permission-pre-request-focus"):
+            session.grant_native_offer(original, STAMP)
+        session.key.assert_not_called()
+
+    def test_pre_request_focus_timeout_never_repeats_a_tab_or_requests_permission(self):
+        original = self.pre_request_view("Read this listing")
+        desired = self.pre_request_view("Allow local delivery")
+        session = self.pre_request_session(original, chain([original], (row for pair in repeat((original, desired))
+                                                                       for row in pair)))
+        with self.permission_clock(), self.failure("firefox-permission-pre-request-focus-timeout"):
+            session.grant_native_offer(original, STAMP)
+        self.assertEqual([entry.args[0] for entry in session.key.call_args_list], ["Tab"])
+        self.assertFalse(session.permission_request_started)
+        session.click_permission_offer.assert_not_called()
+
+    def test_pre_request_refuses_changed_preview_or_control_even_if_later_sample_would_recover(self):
+        for fault in ("stamp", "geometry", "identity", "foreign focus", "answer"):
+            with self.subTest(fault=fault):
+                original = self.pre_request_view("Read this listing")
+                changed = self.pre_request_view("Allow local delivery")
+                if fault == "stamp":
+                    next(r for r in changed if r["name"] == STAMP + " (UTC)")["name"] = "2026-04-20T08:31:46.123Z (UTC)"
+                elif fault == "geometry":
+                    next(r for r in changed if r["name"] == "Allow local delivery")["rect"] = (11, 11, 100, 25)
+                elif fault == "identity":
+                    next(r for r in changed if r["name"] == "Allow local delivery")["native_path"] = "/replacement"
+                elif fault == "foreign focus":
+                    next(r for r in changed if r["name"] == "Extensions")["states"].add("FOCUSED")
+                else:
+                    next(r for r in changed if r["name"] == firefox.LOCAL_OFF)["name"] = firefox.LOCAL_OFF_AFTER_REQUEST
+                session = self.pre_request_session(original, [original, changed, original])
+                reason = "focus" if fault in ("geometry", "identity", "foreign focus") else "popup"
+                with self.permission_clock(), self.failure("firefox-permission-pre-request-" + reason):
+                    session.grant_native_offer(original, STAMP)
+                self.assertEqual([entry.args[0] for entry in session.key.call_args_list], ["Tab"])
+                self.assertFalse(session.permission_request_started)
+                session.click_permission_offer.assert_not_called()
+        original = self.pre_request_view("Allow local delivery")
+        session = self.pre_request_session(original, [original])
+        with self.permission_clock(), self.failure("firefox-permission-pre-request-popup"):
+            session.grant_native_offer(original, "2026-04-20T08:31:46.123Z")
+        session.key.assert_not_called()
+
+    def test_native_offer_change_is_terminal_after_the_single_proved_request(self):
+        original = self.pre_request_view("Allow local delivery")
+        session = self.pre_request_session(original, repeat(original))
+        session.wait_permission_offer.side_effect = CheckFailure(firefox.PERMISSION_OFFER_CHANGED)
+        with self.permission_clock(), self.failure("firefox-permission-request-offer-changed"):
+            session.grant_native_offer(original, STAMP)
+        self.assertEqual([entry.args[0] for entry in session.key.call_args_list], ["Return"])
+        session.click_permission_offer.assert_not_called()
+
     def test_allow_moves_once_and_rechecks_the_current_native_offer_before_click(self):
         session = firefox.FirefoxSession(Path("firefox"), Path("listing.xpi"))
         session.active = Mock(return_value=MAIN)
@@ -5093,7 +5200,7 @@ class FirefoxPopupControls(unittest.TestCase):
     def mock_native_grant(self, session):
         # Return-path controls start after a separately verified native
         # activation. The independent offer tests exercise that activation.
-        def activate(original):
+        def activate(original, stamp):
             session.focus("Allow local delivery")
             session.key("Return", "firefox-permission-prompt")
             session.mark("firefox-native-grant-observed")
@@ -5201,7 +5308,7 @@ class FirefoxPopupControls(unittest.TestCase):
                 session.capture_empty_notification_baseline()
             activate = session.grant_native_offer.side_effect
 
-            def verified_activation(original):
+            def verified_activation(original, stamp):
                 context = firefox.permission_context(original, PID)
                 self.assertEqual(context, session.preopen_notification[0])
                 tree = firefox.native_menu_tree(original, context, PID, "firefox-permission-evidence")
@@ -5214,7 +5321,7 @@ class FirefoxPopupControls(unittest.TestCase):
                 session.permission_request_started = True
                 session.permission_click_started = True
                 session.permission_click_completed = True
-                activate(original)
+                activate(original, stamp)
 
             session.grant_native_offer.side_effect = verified_activation
         session.review = Mock(return_value=STAMP)
