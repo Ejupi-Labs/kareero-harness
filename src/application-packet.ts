@@ -29,7 +29,7 @@ import {
   type CapturedPacketEntry,
 } from './captured-packet';
 import { followPacketVisit, updatePacketStatus } from './application-packet-visit';
-import { focusWorkspaceControl } from './workspace-focus';
+import { focusWorkspaceControl, measureWorkspaceFocus, revealWorkspaceControl } from './workspace-focus';
 
 export type ApplicationProfile = {
   factVisitState(): 'new' | 'resume' | 'review';
@@ -1289,15 +1289,20 @@ export function mountApplicationPacket(
       panel.append(section);
     }
     const actions = el('div');
-    actions.className = 'actions packet-word-copy-actions';
+    actions.className = 'packet-word-copy-actions';
+    const local = el('div');
+    local.className = 'packet-word-copy-local';
+    const decisions = el('div');
+    decisions.className = 'actions';
+    const resultControls = el('div');
     const explanation = el('p', 'Saving creates a new local copy in Kareero’s application data. Nothing is sent.');
     explanation.id = 'packet-word-copy-explanation-' + ++nextPacketLabel;
     const outcome = el('p');
     outcome.setAttribute('role', 'status');
     outcome.setAttribute('aria-atomic', 'true');
+    outcome.dataset.focusIdentity = '';
     const location = el('div');
     location.className = 'packet-attachment-location';
-    location.hidden = true;
     const folderLabel = el('h3', 'Folder path for this visit');
     folderLabel.id = 'packet-word-copy-folder-' + nextPacketLabel;
     const folderText = el('textarea');
@@ -1306,11 +1311,15 @@ export function mountApplicationPacket(
     folderText.readOnly = true;
     folderText.spellcheck = false;
     folderText.setAttribute('aria-labelledby', folderLabel.id);
+    const copyOutcome = el('p');
+    copyOutcome.setAttribute('role', 'status');
+    copyOutcome.setAttribute('aria-atomic', 'true');
     location.append(folderLabel, folderText, el('p',
-      'Copy this path or select it by hand, then paste it into your file manager’s location field.'));
+      'Copy this path or select it by hand, then paste it into your file manager’s location field.'), copyOutcome);
     let folder: string | null = null;
     let state: 'ready' | 'reading' | 'writing' | 'saved' | 'held' = 'ready';
     let clearStatus: (() => void) | undefined;
+    let clearCopyStatus: (() => void) | undefined;
     let closeOperation: (() => void) | undefined;
     let closed = false;
     const mounted = () => !closed && alive && host.isConnected && host.contains(actions) &&
@@ -1321,6 +1330,10 @@ export function mountApplicationPacket(
       clearStatus?.();
       clearStatus = updatePacketStatus(outcome, message);
     };
+    const reportCopy = (message: string) => {
+      clearCopyStatus?.();
+      clearCopyStatus = updatePacketStatus(copyOutcome, message);
+    };
     const sync = () => {
       saveCopy.setAttribute('aria-disabled', String(state !== 'ready' || attachmentEffect));
       copy.setAttribute('aria-disabled', String(!folder || attachmentEffect));
@@ -1329,7 +1342,7 @@ export function mountApplicationPacket(
 
     // It is possible to detach and reattach this same DOM before a reply.
     // Remember the departure even when the nodes are connected again.
-    function protectVisit() {
+    function protectVisit(reading?: ReturnType<typeof followPacketVisit>) {
       let departed = false;
       const hidden = () => { if (doc.hidden) departed = true; };
       const inspect = (records: MutationRecord[]) => {
@@ -1346,6 +1359,7 @@ export function mountApplicationPacket(
       const release = () => {
         observer.disconnect();
         doc.removeEventListener('visibilitychange', hidden);
+        reading?.stop();
         if (closeOperation === release) closeOperation = undefined;
       };
       closeOperation = release;
@@ -1359,7 +1373,10 @@ export function mountApplicationPacket(
       if (!mounted() || state !== 'ready' || attachmentEffect) return;
       const sequence = ++continuationSequence;
       const original = structuredClone(review);
-      const owner = protectVisit();
+      const reading = followPacketVisit(host);
+      const owner = protectVisit(reading);
+      const view = doc.defaultView;
+      const left = view?.scrollX, top = view?.scrollY;
       state = 'reading';
       sync();
       report('Checking the two reviewed Word files…');
@@ -1378,12 +1395,20 @@ export function mountApplicationPacket(
         report('Saving the two Word files on this device…');
         const result = await api.exportAttachments(original);
         if (!owner.owns() || continuationSequence !== sequence) return;
+        const unselected = doc.getSelection()?.isCollapsed !== false;
+        const stillOnSave = doc.activeElement === saveCopy;
+        const revealResult = stillOnSave && unselected && doc.hasFocus() && reading.current() &&
+          view?.scrollX === left && view?.scrollY === top;
+        const keepLaterFocus = !stillOnSave && unselected ? measureWorkspaceFocus(panel) : undefined;
         folder = result;
         state = 'saved';
         folderText.defaultValue = folder;
-        location.hidden = false;
+        resultControls.append(copy);
+        local.append(location);
         saveCopy.textContent = 'Word files saved';
         report('Saved CV.docx and Cover letter.docx in a new local folder.');
+        if (revealResult) revealWorkspaceControl(saveCopy, resultControls);
+        else keepLaterFocus?.();
       } catch {
         if (!owner.owns() || continuationSequence !== sequence) return;
         state = 'held';
@@ -1414,10 +1439,10 @@ export function mountApplicationPacket(
         const clipboard = doc.defaultView?.navigator.clipboard;
         if (!clipboard?.writeText) throw new Error();
         await clipboard.writeText(path);
-        if (owner.owns() && sequence === continuationSequence) report('Folder path copied.');
+        if (owner.owns() && sequence === continuationSequence) reportCopy('Folder path copied.');
       } catch {
         if (owner.owns() && sequence === continuationSequence)
-          report('Kareero could not copy the path. Select and copy the path by hand.');
+          reportCopy('Kareero could not copy the path. Select and copy the path by hand.');
       } finally {
         owner.release();
         attachmentEffect = false;
@@ -1428,8 +1453,19 @@ export function mountApplicationPacket(
     const saveCopy = button('Save both Word files', () => void saveFiles());
     saveCopy.setAttribute('aria-describedby', explanation.id);
     const copy = button('Copy folder path', () => void copyFolder());
-    location.append(copy);
-    actions.append(saveCopy);
+    saveCopy.addEventListener('focus', () => {
+      if (state === 'saved' && doc.getSelection()?.isCollapsed !== false)
+        revealWorkspaceControl(saveCopy, resultControls);
+    });
+    copy.addEventListener('focus', () => {
+      if (doc.getSelection()?.isCollapsed !== false) revealWorkspaceControl(copy, outcome);
+    });
+    folderText.addEventListener('focus', () => {
+      if (doc.getSelection()?.isCollapsed !== false) revealWorkspaceControl(folderText, folderLabel);
+    });
+    resultControls.append(saveCopy, outcome);
+    local.append(explanation, resultControls);
+    actions.append(local, decisions);
     const next = continueToGmail && button('Continue to Gmail in Agent', () => {
       if (attachmentEffect || state === 'reading') return;
       const sequence = ++continuationSequence;
@@ -1438,33 +1474,32 @@ export function mountApplicationPacket(
     }, true);
     if (next) {
       next.dataset.packetFocus = 'continue-to-gmail';
-      actions.append(next);
+      decisions.append(next);
     }
-    actions.append(button('Back to saved version', () => {
+    decisions.append(button('Back to saved version', () => {
       continuationSequence++;
       attachmentReview = null;
       notice = '';
       draw();
       panelFocus('review-attachments', returnedVersion === value);
     }));
-    for (const group of [actions, location]) {
-      group.addEventListener('keydown', event => {
-        if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault();
-      });
-      group.addEventListener('click', event => {
-        if (event.detail > 1 && (event.target === saveCopy || event.target === copy)) event.stopPropagation();
-      }, true);
-    }
+    actions.addEventListener('keydown', event => {
+      if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault();
+    });
+    actions.addEventListener('click', event => {
+      if (event.detail > 1 && (event.target === saveCopy || event.target === copy)) event.stopPropagation();
+    }, true);
     closeAttachmentActions = () => {
       closed = true;
       closeOperation?.();
       clearStatus?.();
+      clearCopyStatus?.();
       refreshAttachmentActions = undefined;
       closeAttachmentActions = undefined;
     };
     refreshAttachmentActions = sync;
     sync();
-    panel.append(explanation, actions, outcome, location);
+    panel.append(actions);
   }
   function draw(focus = false) {
     if (!here()) return;
