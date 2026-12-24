@@ -1898,7 +1898,9 @@ class FirefoxPopupControls(unittest.TestCase):
                     self.assertIsNone(session.preopen_popup)
 
     def returning_menu_session(self, before, menu, after):
-        session = self.extension_menu_session(before, before, menu, after)
+        # The permission return has its own menu transition. Its original
+        # presentation listener was already retired before this session.
+        session = self.extension_menu_session(before, before, menu, after, present=False)
         session.preopen_addon_clicked = True
         session.preopen_popup = (session.preopen_notification, session.preopen_tree, ((), "/popup", PID))
         session.permission_request_started = True
