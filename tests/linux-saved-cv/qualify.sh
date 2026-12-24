@@ -9,9 +9,9 @@ verifier=$(realpath "$(dirname "$0")" 2>/dev/null)
 repository=Ejupi-Labs/kareero-harness
 ref=refs/heads/feature/verify-original-saved-cv
 phase=CANDIDATE
-revision= tree= executable= scope=
+revision= tree= executable= scope= earlier= current= instrumentation=
 if ! logs=$(mktemp -d "${RUNNER_TEMP:?}/kareero-cv-logs.XXXXXXXX" 2>/dev/null); then
-  printf '%s\n' '{"schema":"linux-saved-cv-v7","outcome":"INCOMPLETE","refusal":"STAGE"}' >&3
+  printf '%s\n' '{"schema":"linux-saved-cv-v8","outcome":"INCOMPLETE","refusal":"STAGE"}' >&3
   exit 1
 fi
 
@@ -43,14 +43,14 @@ finish() {
     fi
   fi
   if report=$(python3 -B -E -s "$verifier/receipt.py" "$logs/observer.json" \
-      "$revision" "$tree" "$executable" "$phase" "$status" "$logs/scope.log" "$cleanup"); then
+      "$revision" "$tree" "$executable" "$phase" "$status" "$logs/scope.log" "$cleanup" "$earlier" "$current" "$instrumentation"); then
     report_status=0
   fi
   # Prepare the independently refused cleanup receipt before deleting either
   # private stream, so a failed log retirement cannot replace the original stop.
   if [[ $cleanup == confirmed ]]; then
     unclean_report=$(python3 -B -E -s "$verifier/receipt.py" "$logs/observer.json" \
-      "$revision" "$tree" "$executable" "$phase" "$status" "$logs/scope.log" unconfirmed) || true
+      "$revision" "$tree" "$executable" "$phase" "$status" "$logs/scope.log" unconfirmed "$earlier" "$current" "$instrumentation") || true
   else
     unclean_report=$report
   fi
@@ -61,7 +61,7 @@ finish() {
   if [[ -n "$report" ]]; then
     printf '%s\n' "$report" >&3
   else
-    printf '%s\n' '{"schema":"linux-saved-cv-v7","outcome":"INCOMPLETE","refusal":"REPORT"}' >&3
+    printf '%s\n' '{"schema":"linux-saved-cv-v8","outcome":"INCOMPLETE","refusal":"REPORT"}' >&3
     report_status=1
   fi
   exit "$report_status"
@@ -97,7 +97,18 @@ require_source() {
 require_source
 
 phase=CONTROLS
-python3 -B -E -s -m unittest discover -s "$verifier" -p 'test_*.py'
+# Checkout is shallow. One additional pinned repository supplies the old
+# writer, while the candidate remains the sole source of test instrumentation.
+previous="$root/src-tauri/target/earlier-reorder-source"
+previous_commit=a94770b7ea8e0e1994f4d01eca7ed70844a256c6
+previous_tree=a3259ae9e5f50d68934a3ebd3f39544027ae86fc
+[[ $(git -C "$previous" rev-parse --show-toplevel) == "$previous" ]]
+[[ $(git -C "$previous" rev-parse HEAD) == "$previous_commit" ]]
+[[ $(git -C "$previous" rev-parse 'HEAD^{tree}') == "$previous_tree" ]]
+[[ -z $(git -C "$previous" status --porcelain --untracked-files=all) ]]
+# Only the source-control tests read both revisions from the same object view.
+GIT_ALTERNATE_OBJECT_DIRECTORIES="$previous/.git/objects" \
+  python3 -B -E -s -m unittest discover -s "$verifier" -p 'test_*.py'
 
 phase=BUILD
 export RUSTUP_TOOLCHAIN=1.96.0 CARGO_TARGET_DIR="$root/src-tauri/target"
@@ -112,6 +123,43 @@ python3 -B -E -s "$verifier/select_artifact.py" "$logs/metadata.json" "$logs/car
 mapfile -t selection <"$logs/selected"
 [[ ${#selection[@]} == 2 && ${selection[1]} =~ ^[0-9a-f]{64}$ ]]
 artifact=${selection[0]}; executable=${selection[1]}
+
+# Only an archived test build may pause the domain writer. Neither the live
+# candidate nor the historical checkout receives a probe or a new file.
+build_writer() (
+  set -euo pipefail
+  role=$1 repository_path=$2 commit=$3 source_tree=$4
+  work="$logs/$role"
+  mkdir -m 0700 "$work" "$work/source"
+  git -C "$repository_path" archive "$commit" | tar -xf - -C "$work/source" --no-same-owner
+  python3 -BIS "$verifier/prepare_reorder_writer.py" "$role" "$repository_path" "$work/source" "$commit" "$source_tree"
+  manifest="$work/source/src-tauri/Cargo.toml"
+  export CARGO_TARGET_DIR="$work/target" CARGO_INCREMENTAL=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_PROFILE_DEV_DEBUG=0
+  cargo metadata --manifest-path "$manifest" --offline --locked --no-deps --format-version 1 >"$work/metadata"
+  cargo test --manifest-path "$manifest" --offline --locked --package kareero --lib --no-run \
+    --message-format=json >"$work/cargo.jsonl" 2>"$work/build.log"
+  python3 -B -E -s "$verifier/select_artifact.py" "$work/metadata" "$work/cargo.jsonl" \
+    "$manifest" "$CARGO_TARGET_DIR" >"$work/selected"
+  mapfile -t image <"$work/selected"
+  [[ ${#image[@]} == 2 && ${image[1]} =~ ^[0-9a-f]{64}$ ]]
+  install -m 0500 -- "${image[0]}" "$logs/$role-image"
+  printf '%s\n' "${image[1]}" >"$logs/$role-digest"
+  rm -rf --one-file-system -- "$work"
+)
+phase=BUILD
+instrumentation=$(
+  cd "$verifier"
+  sha256sum -- prepare_reorder_writer.py reorder_actor.rs | sha256sum | cut -d' ' -f1
+)
+[[ $instrumentation =~ ^[0-9a-f]{64}$ ]]
+build_writer historical "$previous" "$previous_commit" "$previous_tree"
+build_writer current "$root" "$revision" "$tree"
+earlier=$(<"$logs/historical-digest")
+current=$(<"$logs/current-digest")
+[[ $earlier =~ ^[0-9a-f]{64}$ && $current =~ ^[0-9a-f]{64}$ ]]
+[[ $earlier != "$current" && $earlier != "$executable" && $current != "$executable" ]]
+require_source
+printf 'earlier %s\ncurrent %s\n' "$earlier" "$current" >"$logs/writer-images"
 
 phase=STAGE
 uid=61001; gid=61001; account=kareero-cv-fixture
@@ -141,12 +189,22 @@ stage_helper() {
 stage_helper scope.sh "$scope/scope.sh" 0500
 stage_helper scope_helpers.sh "$scope/scope_helpers.sh" 0400
 for helper in account_bootstrap.py native_scope.py observe.py case_results.py \
-    ordinary_publication.py ordinary_publication_records.py published_save_records.py first_reservation.py later_word_save.py visit_progress.py; do
+    ordinary_publication.py ordinary_publication_records.py published_save_records.py first_reservation.py later_word_save.py visit_progress.py \
+    reorder_images.py reorder_during_inspection.py reorder_during_inspection_records.py; do
   stage_helper "$helper" "$scope/jail/kareero-cv-scope/helpers/$helper" 0444
 done
-sudo -n install -o root -g root -m 0555 -- "$artifact" "$scope/jail/kareero-cv-scope/test-image"
-actual=$(sudo -n sha256sum -- "$scope/jail/kareero-cv-scope/test-image")
-[[ ${actual%% *} == "$executable" ]]
+stage_writer() {
+  local source=$1 destination=$2 expected=$3 actual
+  sudo -n install -o root -g root -m 0555 -- "$source" "$destination"
+  actual=$(sudo -n sha256sum -- "$destination")
+  [[ ${actual%% *} == "$expected" ]]
+}
+fixed="$scope/jail/kareero-cv-scope"
+stage_writer "$artifact" "$fixed/test-image" "$executable"
+stage_writer "$logs/historical-image" "$fixed/earlier-writer" "$earlier"
+stage_writer "$logs/current-image" "$fixed/current-writer" "$current"
+sudo -n install -o root -g root -m 0444 -- "$logs/writer-images" "$fixed/writer-images"
+sudo -n cmp -s -- "$logs/writer-images" "$fixed/writer-images"
 require_source
 
 phase=NAMESPACE_CREATE
@@ -155,7 +213,7 @@ for namespace in mnt net pid ipc; do
   outer+=("$(stat -Lc %i "/proc/self/ns/$namespace")")
 done
 status=0
-timeout --signal=TERM --kill-after=5s 26m sudo -n /usr/bin/unshare --mount --net --pid --fork --kill-child --ipc \
+timeout --signal=TERM --kill-after=5s 46m sudo -n /usr/bin/unshare --mount --net --pid --fork --kill-child --ipc \
   --propagation private /bin/bash "$scope/scope.sh" "$scope" "$executable" "$uid" "$gid" "${outer[@]}" \
   3>&- >"$logs/observer.json" 2>"$logs/scope.log" || status=$?
 case "$status" in

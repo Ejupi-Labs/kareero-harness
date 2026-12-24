@@ -21,7 +21,7 @@ permissions:
 jobs:
   linux-native:
     runs-on: ubuntu-26.04
-    timeout-minutes: 50
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && github.repository == 'Ejupi-Labs/kareero-harness' && github.ref == 'refs/heads/feature/verify-original-saved-cv' && github.run_attempt == 1 && 85 || 50 }}
     env:
       RUSTUP_TOOLCHAIN: 1.96.0
     steps:
@@ -64,6 +64,17 @@ jobs:
           github.ref == 'refs/heads/feature/verify-original-saved-cv' &&
           github.run_attempt == 1
         run: cargo clippy --manifest-path src-tauri/Cargo.toml --locked --package kareero --lib --bin kareero --features cv-inspection-workspace -- -D warnings
+      - name: Check out the earlier draft writer separately
+        if: >-
+          github.event_name == 'workflow_dispatch' &&
+          github.repository == 'Ejupi-Labs/kareero-harness' &&
+          github.ref == 'refs/heads/feature/verify-original-saved-cv' &&
+          github.run_attempt == 1
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: a94770b7ea8e0e1994f4d01eca7ed70844a256c6
+          path: src-tauri/target/earlier-reorder-source
+          persist-credentials: false
       - name: Verify the original saved CV on a disposable native Linux account
         if: >-
           github.event_name == 'workflow_dispatch' &&
