@@ -39,6 +39,7 @@ afterEach(() => {
   dispose = undefined;
   root.remove();
   window.getSelection()?.removeAllRanges();
+  vi.useRealTimers();
 });
 
 function button(label: string, scope: ParentNode = root) {
@@ -285,7 +286,7 @@ it('presents an unavailable shelf as unavailable and suppresses a late displaced
 
 it.each(['confirmed', 'changed'] as const)('uses the controlled Direct entry and observes %s saved evidence', async checkStatus => {
   const id = (number: number) => `123e4567-e89b-42d3-a456-${String(number).padStart(12, '0')}`;
-  const goal: Goal = { id: id(1), title: owner.goal, aim: null, createdAt: committedAt };
+  const goal: Goal = { id: id(1), title: owner.goal, aim: null, createdAt: '2026-12-19T13:01:00.000Z' };
   const company = { company: id(20), name: employer.name, officialDomain: employer.officialDomain, qualifier: employer.officialCue };
   const source = {
     name: company.name, officialDomain: company.officialDomain, qualifier: company.qualifier,
@@ -325,7 +326,8 @@ it.each(['confirmed', 'changed'] as const)('uses the controlled Direct entry and
     return root.querySelector<HTMLButtonElement>(selector)!;
   };
   (await goalControl('open-recent')).click();
-  await vi.waitFor(() => expect(button('Excluded employers', root.querySelector('.saved-opportunities')!)).toBeTruthy());
+  await vi.waitFor(() => expect(root.querySelector('.saved-opportunities [data-exclusion-action="open"]')).toBeTruthy());
+  expect(button('Excluded employers', root.querySelector('.saved-opportunities')!)).toBeTruthy();
   const parent = forGoal.mock.calls.length;
   button('Excluded employers').click();
   await vi.waitFor(() => expect(shelf.readShelf).toHaveBeenCalledOnce());
@@ -353,4 +355,134 @@ it.each(['confirmed', 'changed'] as const)('uses the controlled Direct entry and
   (await goalControl('back-from-followed-companies')).click();
   await vi.waitFor(() => expect(button('Excluded employers')).toBeTruthy());
   expect(forGoal.mock.calls.length).toBeGreaterThan(parent);
+});
+
+it.each(['this-goal', 'all-goals'] as const)('recovers a timed-out %s exclusion through its original Check', async scope => {
+  const port = savedPort();
+  const confirmReply = deferred<ExclusionOutcome>();
+  const checkReply = deferred<ExclusionOutcome>();
+  port.confirmExclusion.mockReturnValue(confirmReply.promise);
+  port.checkOriginal.mockReturnValueOnce(checkReply.promise).mockResolvedValueOnce({
+    status: 'excluded', decision: { ...activeGoal, scope }, applicableCoverage: [scope],
+  });
+  const panel = mountSaved(port);
+  await startExclusion();
+  panel.querySelector<HTMLInputElement>(`input[value="${scope}"]`)!.click();
+
+  vi.useFakeTimers();
+  const confirm = button('Confirm exclusion');
+  confirm.click();
+  await vi.advanceTimersByTimeAsync(14_999);
+  expect(panel.querySelector('[data-exclusion-action="check"]')?.hasAttribute('hidden')).toBe(true);
+  await vi.advanceTimersByTimeAsync(1);
+  const check = button('Check original decision');
+  expect(check.getAttribute('aria-disabled')).not.toBe('true');
+  expect(panel.textContent).toContain('Not confirmed');
+  check.focus();
+  check.click();
+  await vi.advanceTimersByTimeAsync(15_000);
+  expect(check.getAttribute('aria-disabled')).not.toBe('true');
+  expect(panel.textContent).toContain('Not confirmed');
+
+  confirmReply.resolve({ status: 'refused' });
+  checkReply.resolve({ status: 'not-applied' });
+  await Promise.resolve();
+  expect(panel.textContent).not.toContain('refused');
+  expect(panel.textContent).not.toContain('had no effect');
+  expect(document.activeElement).toBe(check);
+
+  check.click();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(panel.textContent).toContain('Exclusion saved');
+  expect(port.confirmExclusion.mock.calls).toEqual([[exclusion.review, scope, expect.any(AbortSignal)]]);
+  expect(port.checkOriginal.mock.calls).toEqual([
+    [exclusion.original, expect.any(AbortSignal)],
+    [exclusion.original, expect.any(AbortSignal)],
+  ]);
+});
+
+it('recovers a timed-out reinstatement through Check without resubmitting its exact closure', async () => {
+  const port = shelfPort();
+  const confirmReply = deferred<ExclusionOutcome>();
+  port.confirmReinstatement.mockReturnValue(confirmReply.promise);
+  port.checkOriginal.mockResolvedValueOnce({
+    status: 'reinstated', decision: closedGoal, applicableCoverage: ['all-goals'],
+  });
+  dispose = mountExcludedEmployers(root, port, () => current).dispose;
+  button('Excluded employers').click();
+  await vi.waitFor(() => expect(button('Review reinstatement')).toBeTruthy());
+  button('Review reinstatement').click();
+  await vi.waitFor(() => expect(button('Confirm reinstatement')).toBeTruthy());
+
+  vi.useFakeTimers();
+  const confirm = button('Confirm reinstatement');
+  confirm.click();
+  await vi.advanceTimersByTimeAsync(15_000);
+  const check = button('Check original decision');
+  expect(root.textContent).toContain('Not confirmed');
+  confirm.click();
+  check.click();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(root.textContent).toContain('Reinstatement saved');
+  confirmReply.resolve({ status: 'refused' });
+  await Promise.resolve();
+  expect(root.textContent).not.toContain('refused');
+  expect(port.confirmReinstatement.mock.calls).toEqual([[reinstatement.review, expect.any(AbortSignal)]]);
+  expect(port.checkOriginal.mock.calls).toEqual([[reinstatement.original, expect.any(AbortSignal)]]);
+});
+
+it('offers another passive Check when a cold original read times out', async () => {
+  const port = shelfPort();
+  const first = deferred<ExclusionOutcome>();
+  port.checkOriginal.mockReturnValueOnce(first.promise);
+  dispose = mountExcludedEmployers(root, port, () => current).dispose;
+  button('Excluded employers').click();
+  await vi.waitFor(() => expect(button('Check this exclusion')).toBeTruthy());
+
+  vi.useFakeTimers();
+  const check = button('Check this exclusion');
+  check.click();
+  await vi.advanceTimersByTimeAsync(15_000);
+  expect(root.textContent).toContain('Not confirmed');
+  expect(check.getAttribute('aria-disabled')).not.toBe('true');
+  check.click();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(root.textContent).toContain('Exclusion saved');
+  first.resolve({ status: 'refused' });
+  await Promise.resolve();
+  expect(root.textContent).not.toContain('refused');
+  expect(port.confirmReinstatement).not.toHaveBeenCalled();
+  expect(port.checkOriginal.mock.calls).toEqual([
+    [exclusion.original, expect.any(AbortSignal)],
+    [exclusion.original, expect.any(AbortSignal)],
+  ]);
+});
+
+it('describes both confirmations with their own visible account and applicant summary', async () => {
+  const exclusionPanel = mountSaved(savedPort());
+  const disposeExclusion = dispose!;
+  await startExclusion();
+
+  const shelfPanel = document.createElement('div');
+  root.append(shelfPanel);
+  const shelf = mountExcludedEmployers(shelfPanel, shelfPort(), () => current);
+  dispose = () => { disposeExclusion(); shelf.dispose(); };
+  button('Excluded employers', shelfPanel).click();
+  await vi.waitFor(() => expect(button('Review reinstatement', shelfPanel)).toBeTruthy());
+  button('Review reinstatement', shelfPanel).click();
+  await vi.waitFor(() => expect(button('Confirm reinstatement', shelfPanel)).toBeTruthy());
+
+  const confirmExclusion = button('Confirm exclusion', exclusionPanel);
+  const confirmReinstatement = button('Confirm reinstatement', shelfPanel);
+  const exclusionOwner = document.getElementById(confirmExclusion.getAttribute('aria-describedby') ?? '');
+  const reinstatementOwner = document.getElementById(confirmReinstatement.getAttribute('aria-describedby') ?? '');
+  expect(exclusionOwner?.closest('[hidden]')).toBeNull();
+  expect(reinstatementOwner?.closest('[hidden]')).toBeNull();
+  expect(exclusionPanel.contains(exclusionOwner)).toBe(true);
+  expect(shelfPanel.contains(reinstatementOwner)).toBe(true);
+  expect(exclusionOwner?.id).not.toBe(reinstatementOwner?.id);
+  for (const summary of [exclusionOwner, reinstatementOwner]) {
+    expect(summary?.textContent).toContain(owner.account);
+    expect(summary?.textContent).toContain(owner.applicant);
+  }
 });
