@@ -2821,13 +2821,41 @@ class FirefoxPopupControls(unittest.TestCase):
         state, offer = session.observe_permission()
         self.assertEqual(state, "live")
         session.permission_prior = offer
+        self.assertEqual(session.observe_permission(baseline)[0], "firefox-permission-offer-paired-departure")
         session.permission_click_started = True
         session.permission_click_completed = True
-        session.permission_snapshot.side_effect = [baseline, rows]
-        self.assertNotEqual(session.observe_permission(baseline)[0], "absent")
+        session.permission_snapshot.side_effect = [rows]
+        self.assertEqual(session.observe_permission(baseline)[0], "firefox-permission-offer-paired-departure")
         session.permission_snapshot.side_effect = None
         session.permission_snapshot.return_value = baseline
         self.assertEqual(session.observe_permission(baseline), ("absent", None))
+
+    def test_paired_departure_rejects_an_inactive_question_and_a_lingering_native_identity(self):
+        session, baseline, rows = self.paired_stock_permission()
+        state, session.permission_prior = session.observe_permission(rows)
+        self.assertEqual(state, "live")
+        session.permission_click_started = session.permission_click_completed = True
+        stale = [dict(item, states=set()) if item is rows[2] or firefox.descends(item, rows[2])
+                 else dict(item) for item in rows]
+        self.extension_structure(stale)
+        self.assertEqual(session.observe_permission(stale), (firefox.PERMISSION_PROMPT_UNSETTLED, None))
+
+        fragment = dict(baseline[2], role="panel", native_path=rows[2]["native_path"],
+                        path=(0, 0, 2), states=set())
+        partial = [*(dict(item) for item in baseline), fragment]
+        self.extension_structure(partial)
+        self.assertEqual(session.observe_permission(partial),
+                         ("firefox-permission-offer-paired-departure", None))
+
+        refused = [*(dict(item) for item in baseline), *self.empty_notification()[3:4]]
+        popup = refused[-1]
+        refused.append(dict(row(firefox.LOCAL_OFF_AFTER_REQUEST, "paragraph"), path=(*popup["path"], 0),
+                            ancestors=(*popup["ancestors"], ("document web", firefox.POPUP))))
+        self.extension_structure(refused)
+        session.permission_snapshot.return_value = refused
+        with self.failure("firefox-permission-off"):
+            session.fresh_read_rows(refused)
+        self.assertIsNone(session.permission_return)
 
     def test_paired_offer_refuses_a_replaced_or_changed_empty_object(self):
         for changed in (
