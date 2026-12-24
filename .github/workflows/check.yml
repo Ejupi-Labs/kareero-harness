@@ -111,6 +111,9 @@ jobs:
             /usr/bin/python3 -ISB "$stage/check.py" prove default "$home_identity"
           check_empty_home
           sudo -n systemd-run "${proof_service[@]}" \
+            /usr/bin/python3 -ISB "$stage/check.py" prove history "$home_identity"
+          check_empty_home
+          sudo -n systemd-run "${proof_service[@]}" \
             /usr/bin/python3 -ISB "$stage/check.py" prove protected "$home_identity"
           check_empty_home
       - run: cargo clippy --manifest-path src-tauri/crates/panta-source/Cargo.toml --locked --all-features --all-targets -- -D warnings
