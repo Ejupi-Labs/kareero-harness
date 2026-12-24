@@ -1884,6 +1884,125 @@ class OriginalDraftArrival(unittest.TestCase):
             with self.assertRaisesRegex(cv.WindowFailure, '^campaign-draft-original-file-inspect$'):
                 cv.saved_file([*tree, *invalid])
 
+    def save_fixture(self):
+        fixture = self.fixture()
+        fixture.activation.name = self.reviewed
+        fixture.tree[-1]['name'] = self.reviewed
+        return fixture
+
+    def show_saved_section(self, fixture):
+        section = self.replace_section(fixture)
+        ArrivalNode('grouping', f'{cv.FILENAME} Saved file version {self.version} Revision 1 · 42 bytes', section)
+        return section
+
+    def test_save_avoids_inspecting_the_transient_pending_section_before_it_is_replaced(self):
+        for notified in (False, True):
+            with self.subTest(notified=notified):
+                fixture = self.save_fixture()
+                attempted = []
+
+                def save(_):
+                    pending = self.replace_section(fixture)
+                    ArrivalNode('push button', 'Check this file save', pending, states={'FOCUSED', *cv.AVAILABLE})
+                    child = pending.getChildAtIndex
+
+                    def during_replacement(index):
+                        if index > 0:
+                            attempted.append(index)
+                            raise RuntimeError('the editor detached during this structural read')
+                        return child(index)
+
+                    pending.getChildAtIndex = during_replacement
+                    if notified:
+                        self.event(fixture, pending, 'object:state-changed:showing')
+
+                fixture.journey.key.side_effect = save
+                with self.clock(lambda: self.show_saved_section(fixture)):
+                    self.assertEqual(self.activate(fixture, 'save'), 15)
+                self.assertEqual(attempted, [])
+                self.assertEqual(fixture.journey.snapshot.call_count, 1)
+                fixture.journey.key.assert_called_once_with('Return')
+                self.assertEqual(fixture.listener.deregister.call_count, len(cv.ARRIVAL_EVENTS))
+
+    def test_save_observes_an_owned_refusal_even_during_coalescing(self):
+        fixture = self.save_fixture()
+
+        def save(_):
+            refusal = ArrivalNode('paragraph', 'This file save is unconfirmed. Check this file save for its receipt.',
+                                  fixture.editor)
+            self.event(fixture, refusal, 'object:state-changed:showing')
+
+        fixture.journey.key.side_effect = save
+        with (self.clock(lambda: self.show_saved_section(fixture)), self.assertRaisesRegex(
+                cv.WindowFailure, '^campaign-draft-original-save-arrival-refused$')):
+            self.activate(fixture, 'save')
+        self.assertEqual(fixture.journey.snapshot.call_count, 1)
+        fixture.journey.key.assert_called_once_with('Return')
+        self.assertEqual(fixture.listener.deregister.call_count, len(cv.ARRIVAL_EVENTS))
+
+    def test_save_coalesces_repeated_notifications_for_only_a_small_part_of_the_deadline(self):
+        fixture = self.save_fixture()
+
+        def save(_):
+            saved = self.show_saved_section(fixture)
+            self.event(fixture, saved, 'object:state-changed:showing')
+
+        fixture.journey.key.side_effect = save
+        ticks = [0.0]
+
+        def advance(duration):
+            ticks[0] += duration
+            self.event(fixture, fixture.editor, 'object:state-changed:showing')
+
+        with (patch.object(cv.time, 'monotonic', side_effect=lambda: ticks[0]),
+              patch.object(cv.time, 'sleep', side_effect=advance)):
+            self.assertEqual(self.activate(fixture, 'save'), 15)
+        self.assertGreater(ticks[0], .10)
+        self.assertLess(ticks[0], 1)
+        self.assertEqual(fixture.journey.snapshot.call_count, 1)
+        fixture.journey.key.assert_called_once_with('Return')
+
+    def test_save_a_structural_failure_is_final_and_labels_the_failed_read(self):
+        for origin, detail in (('editor', 'editor'), ('section', 'file-section'), ('heading', 'heading'),
+                               ('children', 'children'), ('recheck', 'recheck')):
+            with self.subTest(origin=origin):
+                fixture = self.save_fixture()
+                failed = []
+
+                def save(_):
+                    section = self.show_saved_section(fixture)
+                    if origin == 'editor':
+                        node, index = fixture.doc, 0
+                    elif origin == 'section':
+                        node, index = fixture.draft, fixture.draft.children.index(section)
+                    elif origin == 'heading':
+                        node, index = section, 0
+                    elif origin == 'children':
+                        node, index = section, 1
+                    else:
+                        node, index = section, 1
+                    read = node.getChildAtIndex
+                    visits = []
+
+                    def broken(position):
+                        if position == index:
+                            visits.append(position)
+                            if (origin != 'recheck' or len(visits) == 2) and not failed:
+                                failed.append(position)
+                                raise RuntimeError('the original structure is unreadable')
+                        return read(position)
+
+                    node.getChildAtIndex = broken
+
+                fixture.journey.key.side_effect = save
+                with (self.clock(), self.assertRaisesRegex(
+                        cv.WindowFailure, f'^campaign-draft-original-save-arrival-{detail}$')):
+                    self.activate(fixture, 'save')
+                self.assertEqual(len(failed), 1)
+                self.assertEqual(fixture.journey.snapshot.call_count, 1)
+                fixture.journey.key.assert_called_once_with('Return')
+                self.assertEqual(fixture.listener.deregister.call_count, len(cv.ARRIVAL_EVENTS))
+
     def test_reads_a_new_editor_in_the_original_slot_without_a_notification(self):
         fixture = self.fixture()
 

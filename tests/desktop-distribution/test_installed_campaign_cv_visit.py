@@ -154,6 +154,11 @@ class PostDraftReceiptDiagnostics(unittest.TestCase):
                        'campaign-draft-original-review-arrival-read-timeout',
                        'campaign-draft-original-review-arrival-position-timeout',
                        'campaign-draft-original-review-arrival-refused',
+                       'campaign-draft-original-save-arrival-editor',
+                       'campaign-draft-original-save-arrival-file-section',
+                       'campaign-draft-original-save-arrival-heading',
+                       'campaign-draft-original-save-arrival-children',
+                       'campaign-draft-original-save-arrival-recheck',
                        'campaign-draft-original-save-arrival-teardown'):
             with self.subTest(reason=reason):
                 for count in (at - 1, at, at + 1):
