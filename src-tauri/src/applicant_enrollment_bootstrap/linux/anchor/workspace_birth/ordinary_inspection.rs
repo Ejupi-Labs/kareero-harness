@@ -293,6 +293,21 @@ impl Held {
         )
     }
 
+    #[cfg(test)]
+    fn require_fresh_publication_reads(&self) {
+        for _ in 0..2 {
+            PUBLICATION_READ_COUNTS.with(|counts| {
+                assert_eq!(counts.replace(Some([0; 5])), None);
+                let result = self.current();
+                let observed = counts.replace(None);
+                assert!(result.is_ok());
+                // Independent origin and Materials checks plus one fresh
+                // publication byte triple on each synchronous checkpoint.
+                assert_eq!(observed, Some([2, 1, 1, 1, 1]));
+            });
+        }
+    }
+
     fn read_source(&self, lookup: &Lookup) -> Result<OriginalObservation, Failure> {
         let guard = || self.current();
         let owner = self.owner(&guard);
@@ -663,6 +678,16 @@ fn observe_child(held: &Held) -> Result<(), Unconfirmed> {
     checked_close(provision)?;
     checked_close(child)?;
     held.current()
+}
+
+#[cfg(test)]
+pub(in crate::applicant_enrollment_bootstrap::linux::anchor::workspace_birth) fn exercise_held_publication_reads(root: &Path) -> Result<(), Unconfirmed> {
+    let held = Held::open(root, false)?;
+    held.require_fresh_publication_reads();
+    let expected = (held.records.origin_bytes.clone(), held.records.chain.clone(), held.records.terminal.clone());
+    let binding = release(held.records, held.data_lock, held.configuration_lock, None)?;
+    after_release(&held.account, &binding, (&expected.0, &expected.1, &expected.2),
+        &held.former, &held.materials, &held.verified)
 }
 
 pub(crate) fn check(

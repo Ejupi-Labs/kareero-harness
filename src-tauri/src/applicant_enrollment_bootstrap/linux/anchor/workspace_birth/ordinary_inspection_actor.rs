@@ -60,6 +60,7 @@ fn inspection_actor() {
     let root = dirs::data_local_dir()
         .unwrap()
         .join("com.ejupilabs.kareero");
+    super::ordinary::inspection::exercise_held_publication_reads(&root).unwrap();
     let receipts: Vec<Value> =
         serde_json::from_reader(std::fs::File::open(root.join("test-receipts.json")).unwrap())
             .unwrap();

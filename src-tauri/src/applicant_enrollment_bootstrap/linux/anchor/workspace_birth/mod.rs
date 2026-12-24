@@ -385,6 +385,11 @@ fn current_leaf(
     checked_close(current)?;
     Ok(())
 }
+#[cfg(test)]
+thread_local! {
+    static PUBLICATION_READ_COUNTS: Cell<Option<[usize; 5]>> = const { Cell::new(None) };
+}
+
 fn read_bytes(
     parent: &File,
     leaf: &CStr,
@@ -402,6 +407,18 @@ fn read_bytes(
     }
     current_leaf(parent, leaf, &file, witness, false)?;
     checked_close(file)?;
+    #[cfg(test)]
+    PUBLICATION_READ_COUNTS.with(|counts| {
+        let Some(mut observed) = counts.get() else { return; };
+        let index = if leaf == ORIGIN { 0 }
+            else if leaf == CHAIN { 1 }
+            else if leaf == TERMINAL { 2 }
+            else if leaf == c"origin-reserved.json" { 3 }
+            else if leaf == c"origin-settled.json" { 4 }
+            else { return; };
+        observed[index] += 1;
+        counts.set(Some(observed));
+    });
     Ok(bytes)
 }
 
