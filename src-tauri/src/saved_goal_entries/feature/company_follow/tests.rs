@@ -54,6 +54,37 @@ fn observation() -> CompanyObservation {
 }
 
 #[test]
+fn the_approved_page_stays_with_its_own_job_without_exposing_a_second_source() {
+    const JOB: &str = "https://alder.example/teams/rail/jobs/engineer";
+    let page = br##"<html><head><script type="application/ld+json">
+    {"@context":"https://schema.org","@graph":[
+      {"@context":"https://schema.org","@type":"Organization","name":"Alder Works",
+       "@id":"https://alder.example/teams/rail#organization","url":"https://alder.example/teams/rail",
+       "identifier":{"@type":"PropertyValue","propertyID":"Trade register","value":"Synthetic 47"}},
+      {"@type":"JobPosting","title":"Rail engineer",
+       "hiringOrganization":{"@id":"https://alder.example/teams/rail#organization"},
+       "mainEntityOfPage":"https://alder.example/teams/rail/jobs/engineer",
+       "url":"https://boards.greenhouse.io/alder/jobs/41"},
+      {"@type":"WebPage","url":"https://alder.example/teams/rail/jobs/engineer","datePublished":"2026-03-01"}
+    ]}</script></head><body><main><h1>Alder Works</h1><p>Open position.</p></main></body></html>"##;
+    let read = || company_source::observed_opening(page, JOB, 1_800_000_000).unwrap();
+    let (observed, job) = read();
+    assert!(job.is_some());
+    let ordinary = ReviewedObservation::from_source(observed.clone()).unwrap();
+    let public = serde_json::to_value(CompanySourcePreview::from(observed.clone())).unwrap();
+    let (retained, preview) = review_selected_page((observed.clone(), job)).unwrap();
+    assert!(retained != ordinary);
+    assert_eq!(serde_json::to_value(&preview).unwrap(), public);
+    assert!(!public.to_string().contains("greenhouse.io"));
+    let (plain, preview) = review_selected_page((observed, None)).unwrap();
+    assert!(plain == ordinary);
+    assert_eq!(serde_json::to_value(preview).unwrap(), public);
+    let (mut replaced, job) = read();
+    replaced.source_body_digest[0] ^= 1;
+    assert!(review_selected_page((replaced, job)).is_err());
+}
+
+#[test]
 fn the_exact_review_consumes_once_and_response_loss_cannot_write_again() {
     let now = Instant::now();
     let mut visit = CompanyVisit::default();
