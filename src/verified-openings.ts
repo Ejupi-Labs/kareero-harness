@@ -626,23 +626,37 @@ export function mountVerifiedOpenings(
       if (error instanceof VerifiedOpeningEntryUnavailable) { retireEntry(initial && current(ticket) && ownsResult() && doc.activeElement === doc.body); return; }
       if (!current(ticket)) return;
       if (continuing) {
+        const withdraw = error === 'stale_revision' || error === 'review_unavailable';
+        if (withdraw) {
+          // Keep the focused node and any selected text. Remove the action's
+          // live binding before waiting for a held activation key to come up.
+          retainedRows = undefined;
+          visibleEmployerHold = false;
+          for (const review of list.querySelectorAll<HTMLButtonElement>('button[data-reference]')) {
+            review.setAttribute('aria-disabled', 'true');
+            review.setAttribute('aria-describedby', resultStatus.id);
+          }
+        }
+        const restart = withdraw
+          ? 'The next page could not be read. Review is unavailable until you restart the search.'
+          : 'The next page could not be read. Restart search to check the current results.';
         const pageRelease = waitForPageRelease('The next page could not be read. Release the activation key to continue.');
         if (pageRelease) await pageRelease;
         if (!current(ticket)) return;
         const preserveReading = laterReading();
-        if (preserveReading && error !== 'stale_revision') {
+        if (preserveReading && !withdraw) {
           settle('The next page could not be read. Retry Next or search again.', { employerUnconfirmed: visibleEmployerHold });
           return;
         }
         if (preserveReading && (heldContinuation || doc.activeElement === more)) {
           restartFromNext = true;
           more.textContent = 'Restart search from first page';
-          settle('The next page could not be read. Restart search to check the current results.');
+          settle(restart);
           return;
         }
         next = null;
         submit.textContent = 'Restart search';
-        settle('The next page could not be read. Restart search to check the current results.');
+        settle(restart);
       } else {
         next = null;
         retainedRows = undefined;
