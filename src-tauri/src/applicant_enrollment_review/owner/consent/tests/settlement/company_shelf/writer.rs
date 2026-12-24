@@ -114,7 +114,7 @@ fn confirm(
     Ok(rows.query_row(
         "SELECT f.reason FROM followed_company_follow_outcomes r
          JOIN followed_company_follows f ON f.id=r.association AND f.goal=r.goal AND f.company=r.company
-         JOIN followed_company_observations o ON o.id=r.observation AND o.id=f.reviewed_observation
+         JOIN followed_company_observations o ON o.id=r.original_observation AND o.id=f.reviewed_observation
          WHERE r.request=?1 AND r.goal=?2 AND r.intent_digest=?3 AND r.outcome='saved' AND o.excerpt=?4",
         rusqlite::params![follow.request().as_bytes().as_slice(), follow.goal().as_bytes().as_slice(), follow.intent_digest().as_slice(), EXCERPT],
         |row| row.get(0),
@@ -172,9 +172,16 @@ fn explicit_follow_provisions_one_original_and_a_later_owner_read_recovers_it() 
     let foreign = foreign.freeze().unwrap();
     let follow = input(&initial, goal).freeze().unwrap();
     let current = |owner: &ApplicantSelection, id| *owner == selected && id == goal;
-    let never = |_: &PreparedRows<'_>, _, _| panic!("unconfirmed owner reached a domain write");
     assert!(
-        write_company_follow(&config, &location, &foreign, &current, never, |_, _| Ok(())).is_err()
+        write_company_follow(
+            &config,
+            &location,
+            &foreign,
+            &current,
+            |_, _, _| panic!("unconfirmed owner reached a domain write"),
+            |_, _| Ok(())
+        )
+        .is_err()
     );
     assert!(
         write_company_follow(
@@ -182,7 +189,7 @@ fn explicit_follow_provisions_one_original_and_a_later_owner_read_recovers_it() 
             &location,
             &follow,
             &|_, _| false,
-            never,
+            |_, _, _| panic!("unconfirmed owner reached a domain write"),
             |_, _| Ok(())
         )
         .is_err()
@@ -231,11 +238,7 @@ fn explicit_follow_provisions_one_original_and_a_later_owner_read_recovers_it() 
         &location,
         &follow,
         &current,
-        |rows, _, first| {
-            assert!(!first);
-            assert_eq!(confirm(rows, &follow)?, REASON);
-            Ok(())
-        },
+        |_, _, _| panic!("an exact committed original reached another mutation"),
         |rows, _| confirm(rows, &follow),
     )
     .unwrap();

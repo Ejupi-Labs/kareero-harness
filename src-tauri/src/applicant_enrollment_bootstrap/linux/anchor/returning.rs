@@ -105,6 +105,20 @@ fn with_returning_control<T>(
         &AbsentReadNames,
     ) -> Result<T, Unconfirmed>,
 ) -> Result<T, Unconfirmed> {
+    with_account_control(config, workspace, libc::LOCK_SH, visit)
+}
+
+pub(super) fn with_account_control<T>(
+    config: &Path,
+    workspace: &Path,
+    account_lock: i32,
+    visit: impl FnOnce(
+        &HeldControl<'_>,
+        &HeldSettlement,
+        &OriginalContinuity,
+        &AbsentReadNames,
+    ) -> Result<T, Unconfirmed>,
+) -> Result<T, Unconfirmed> {
     let data_parent = ReviewWorkspace::open(workspace)?;
     let (mut path, components) = account_config_path(config)?;
     for name in components {
@@ -114,7 +128,7 @@ fn with_returning_control<T>(
     }
     // The original or any qualified writer using this account route excludes
     // the reader while changing the control, pair or selection.
-    if unsafe { libc::flock(path.last().as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } != 0 {
+    if unsafe { libc::flock(path.last().as_raw_fd(), account_lock | libc::LOCK_NB) } != 0 {
         return Err(Unconfirmed);
     }
     let directory = open_child(path.last(), CONTROL_DIRECTORY, DIRECTORY)?;
