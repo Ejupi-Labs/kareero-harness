@@ -303,7 +303,7 @@ def reviewed_save_tree(focused):
         record("These files are generated from saved wording.", role="paragraph"),
     ]
     for index, row in enumerate(rows):
-        row["native"] = ("original document", index)
+        row["native"] = (27, "42", ":1.27", f"/org/a11y/atspi/accessible/{index}")
     digest = [row for row in rows if row["name"] == "SHA-256"][-1]
     save = next(row for row in rows if row["name"] == capture.REVIEWED_SAVE)
     save["states"].add("FOCUSABLE")
@@ -311,6 +311,24 @@ def reviewed_save_tree(focused):
         digest["states"].remove("FOCUSED")
         save["states"].add("FOCUSED")
     return rows, digest, save
+
+
+def strict_reviewed_rows(rows, *, structural_focus=False, unrelated_focus=False):
+    states = {"VISIBLE", "SHOWING"}
+    focused = states | {"FOCUSED", "FOCUSABLE"} if structural_focus else states
+    structure = [
+        dict(record("Kareero", role="application", states=states.copy()), id=0, parent=None, depth=0),
+        dict(record("Kareero", role="frame", states=states.copy()), id=1, parent=0, depth=1),
+        dict(record("", role="scroll pane", states=focused.copy()), id=2, parent=1, depth=2),
+        dict(record("", role="document web", states=focused.copy()), id=3, parent=2, depth=3),
+    ]
+    for row in structure:
+        row["native"] = (17, "42", ":1.17", f"/org/a11y/atspi/accessible/root_{row['id']}")
+    if unrelated_focus:
+        structure.append(dict(record("", role="scroll pane", states={"VISIBLE", "FOCUSED", "FOCUSABLE"}),
+                              id=4, parent=1, depth=2,
+                              native=(17, "42", ":1.17", "/org/a11y/atspi/accessible/other_pane")))
+    return [*structure, *(dict(row, id=index, parent=3, depth=4) for index, row in enumerate(rows, 5))]
 
 
 class CapturedAttachmentControls(unittest.TestCase):
@@ -332,6 +350,7 @@ class CapturedAttachmentControls(unittest.TestCase):
         other = types.SimpleNamespace(**(vars(FIRST) | {"digest": "c" * 64}))
         cases = (
             ("digest conflicts", "digest-focus", False),
+            ("digest unrelated focus", "digest-focus", False),
             ("digest clipped", "digest-focus", False),
             ("duplicate save", "save-focus", False),
             ("other posting", "origin", False),
@@ -339,6 +358,8 @@ class CapturedAttachmentControls(unittest.TestCase):
             ("extra paragraph", "origin", False),
             ("disabled save", "save-focus", True),
             ("save clipped", "save-focus", True),
+            ("save conflicts", "save-focus", True),
+            ("save unrelated focus", "save-focus", True),
             ("save substituted", "save-focus", True),
             ("digest substituted", "digest-focus", True),
             ("operation substituted", "origin", True),
@@ -368,6 +389,8 @@ class CapturedAttachmentControls(unittest.TestCase):
                     next_save["states"].remove("ENABLED")
                 elif case == "save clipped":
                     next_save["states"].remove("SHOWING")
+                elif case == "save conflicts":
+                    next_digest["states"].add("FOCUSED")
                 elif case == "save substituted":
                     next_save["native"] = ("replacement", 1)
                 elif case == "digest substituted":
@@ -380,7 +403,10 @@ class CapturedAttachmentControls(unittest.TestCase):
                     after[-5]["name"] += " edited"
                 mark = Mock()
                 driver = Mock(window="0x29", generation="original", process=types.SimpleNamespace(pid=17))
-                snapshot = Mock(side_effect=[before, after])
+                snapshot = Mock(side_effect=[
+                    strict_reviewed_rows(before, unrelated_focus=case == "digest unrelated focus"),
+                    strict_reviewed_rows(after, unrelated_focus=case == "save unrelated focus"),
+                ])
                 with patch.dict(sys.modules, {"installed_desktop_window": desktop}), patch.multiple(
                         capture, reviewed_word_snapshot=snapshot, read_reviewed_folder=Mock()):
                     with self.assertRaisesRegex(CheckFailure, "^reviewed-word-" + reason + "$"):
@@ -398,9 +424,12 @@ class CapturedAttachmentControls(unittest.TestCase):
 
         def scan(collect, done, reason):
             self.assertEqual(reason, "attachment-digest-control")
-            collect(clipped, None)
+            # Shallow wheel snapshots only demonstrate that the existing
+            # focus is visible. They carry no native ancestry witness.
+            ancestor = record("", role="document web", states={"FOCUSED", "FOCUSABLE"})
+            collect([ancestor, *clipped], None)
             self.assertFalse(done())
-            collect(visible, None)
+            collect([ancestor, *visible], None)
             self.assertTrue(done())
 
         driver.scan.side_effect = scan
@@ -437,7 +466,8 @@ class CapturedAttachmentControls(unittest.TestCase):
             mark = Mock()
             before, _, _ = reviewed_save_tree("digest")
             after, _, _ = reviewed_save_tree("save")
-            snapshot = Mock(side_effect=[before, after])
+            snapshot = Mock(side_effect=[strict_reviewed_rows(before, structural_focus=True),
+                                         strict_reviewed_rows(after, structural_focus=True)])
             with self.subTest(agrees=agrees), patch.dict(sys.modules, {"installed_desktop_window": desktop}), patch.multiple(capture,
                     reviewed_word_snapshot=snapshot,
                     read_reviewed_folder=Mock(side_effect=None if agrees else CheckFailure("reviewed-word-folder"),
