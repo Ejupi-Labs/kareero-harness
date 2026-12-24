@@ -1281,7 +1281,7 @@ it.each(mailOutcomes)('Campaign email in personal History shows the original $ou
   expect(status.textContent).toContain('Attempt reference' + campaignEmailReference);
   expect(status.textContent).toContain('Reviewed vacancy' + f.reference(0).title);
   expect(status.textContent).not.toContain('Other application channels');
-  for (const other of mailOutcomes) if (other !== mail) expect(panel.textContent).not.toContain(other.title);
+  for (const other of mailOutcomes) if (other.outcome !== mail.outcome) expect(panel.textContent).not.toContain(other.title);
   expect(panel.textContent).toContain('Other application channels are unavailable in this view.');
   expect(panel.querySelector('button, a, input, form')).toBeNull();
   const entry = f.call.mock.results[f.call.mock.calls.findIndex(([name]) => name === 'enter_prior_application_history')].value;
