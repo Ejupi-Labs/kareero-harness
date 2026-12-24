@@ -98,7 +98,7 @@ class PublicationReceiptTests(unittest.TestCase):
                          "reorderCommittedEdits": 12, "reorderBaselines": 4, "reorderWriterFirstRefusals": 4,
                          "reorderGuardFirstSchemaBlocks": 4, "reorderAfterRelease": 4, "reorderEmptyReads": 16,
                          "reorderReservedReads": 8, "reorderUnpublishedRows": 4, "reorderLockChecks": 28}
-        base_groups = {key: value * 4 for key, value in self.reservation.items()
+        base_groups = {key: value * 8 for key, value in self.reservation.items()
                        if key.startswith(("publishedSave", "inspection"))}
         self.complete = {**self.reordered, **base_groups, "schema": "linux-saved-cv-v9",
                          "interruptedReservationCases": 8, "interruptedReservationActors": 24,

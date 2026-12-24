@@ -26,6 +26,7 @@ class InterruptedReservationControls(unittest.TestCase):
                     actor.payload.return_value = proof
                     case = SimpleNamespace(root=Path('/specimen'), unchanged=Mock(), snapshot=Mock(), last=initial)
                     patches.enter_context(patch.object(first, 'prepared_original', return_value=(initial, (), original, generation)))
+                    rows = patches.enter_context(patch.object(first, 'materials_rows', return_value=()))
                     events = patches.enter_context(patch.object(first, 'observe_events'))
                     patches.enter_context(patch.object(interruption, 'ReservationActor', return_value=actor))
                     patches.enter_context(patch.object(interruption.publication, 'Movement'))
@@ -46,6 +47,7 @@ class InterruptedReservationControls(unittest.TestCase):
                         actor.paused.assert_called_once_with('reservation-uncertain')
                     else:
                         actor.paused.assert_not_called()
+                    rows.assert_called_once_with(case)
                     cold.assert_called_once()
                     self.assertEqual(cold.call_args.args[-1], early)
                     self.assertIs(case.last, final)
