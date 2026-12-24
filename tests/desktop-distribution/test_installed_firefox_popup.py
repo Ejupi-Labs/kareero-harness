@@ -1784,6 +1784,82 @@ class FirefoxPopupControls(unittest.TestCase):
         self.extension_structure(rows)
         return leaf
 
+    def test_native_gecko_title_tags_are_read_only_on_a_caption_and_its_ancestors(self):
+        visible = {"VISIBLE", "SHOWING", "ENABLED", "SENSITIVE"}
+        leaf = native_node("text", "Extensions", visible)
+        leaf.getAttributes.return_value = ["tag:private-value", "id:private-marker"]
+        span = native_node("section", "", visible, (leaf,))
+        span.getAttributes.return_value = {"tag": "span", "id": "private-marker"}
+        heading = native_node("section", "", visible, (span,))
+        heading.getAttributes.return_value = ["tag:h1", "id:private-marker"]
+        unrelated = native_node("section", "", visible)
+        unrelated.getAttributes.return_value = ["tag:h1"]
+        panel = native_node("panel", "", visible, (heading, unrelated))
+        with self.acquired_permissions(self.permission_desktop(panel)):
+            rows = {item["native_path"]: item for item in firefox.firefox_tree(PID)}
+        self.assertEqual(rows[heading.path]["menu_title_tag"], "h1")
+        self.assertEqual(rows[span.path]["menu_title_tag"], "span")
+        self.assertNotIn("menu_title_tag", rows[leaf.path])
+        self.assertNotIn("menu_title_tag", rows[unrelated.path])
+        self.assertNotIn("private-marker", repr(rows))
+        unrelated.getAttributes.assert_not_called()
+
+    def gecko_title_structure(self, rows):
+        leaf = self.nested_menu_title(rows, caption="Extensions")
+        heading = self.native_menu_row(rows, "/extensions-heading")
+        heading.update(role="section", menu_title_tag="h1")
+        ancestry = (*heading["ancestors"], ("section", "Extensions"))
+        span = dict(row("Extensions", "section", rect=(11, 11, 90, 20), ancestors=ancestry),
+                    path=leaf["path"], native_path="/localized-span", owner=PID, menu_title_tag="span")
+        leaf.update(path=(*span["path"], 0), ancestors=(*ancestry, ("section", "Extensions")))
+        rows.append(span)
+        self.extension_structure(rows)
+        return heading, span, leaf
+
+    def test_gecko_native_h1_and_span_prove_one_caption_on_each_route(self):
+        for returning in (False, True):
+            with self.subTest(returning=returning):
+                before = self.extension_menu_surface("before")
+                status = "Can read and change data for this visit" if returning else "Run for this visit only"
+                menu = self.structured_extension_menu(status)
+                self.gecko_title_structure(menu)
+                popup = self.extension_menu_surface("popup")
+                session = (self.returning_menu_session(before, menu, menu) if returning else
+                           self.extension_menu_session(before, before, menu, menu, popup))
+                with self.permission_clock():
+                    self.assertTrue(session.open_popup(permission_deadline=16 if returning else None))
+                self.assertEqual([call.args[0]["native_path"] for call in session.click.call_args_list],
+                                 ["/extensions", "/extension-action"])
+                if returning:
+                    self.assertEqual(len(session.return_menu_choice.title), 3)
+
+    def test_gecko_title_rejects_unproved_semantics_and_distinguishes_the_fixed_cut(self):
+        for change, detail in (("heading-tag", "title-heading-unproved"), ("heading-state", "title-heading-state"),
+                               ("span-tag", "title-leaf-role"), ("leaf-state", "title-leaf-state"),
+                               ("non-leaf", "title-leaf-children"), ("conflict", "title-conflict")):
+            with self.subTest(change=change):
+                before = self.extension_menu_surface("before")
+                menu = self.structured_extension_menu()
+                heading, span, leaf = self.gecko_title_structure(menu)
+                if change == "heading-tag":
+                    heading.pop("menu_title_tag")
+                elif change == "heading-state":
+                    heading["states"].add("FOCUSABLE")
+                elif change == "span-tag":
+                    span.pop("menu_title_tag")
+                elif change == "leaf-state":
+                    leaf["states"].add("FOCUSED")
+                elif change == "non-leaf":
+                    menu.append(dict(leaf, name="", path=(*leaf["path"], 0), native_path="/nested-beyond-leaf",
+                                     ancestors=(*leaf["ancestors"], (leaf["role"], leaf["name"]))))
+                elif change == "conflict":
+                    span.update(text="Different title")
+                self.extension_structure(menu)
+                session = self.extension_menu_session(before, before, menu)
+                with self.permission_clock(), self.failure("firefox-permission-preopen-menu-" + detail):
+                    session.open_popup()
+                self.assertEqual(session.click.call_count, 1)
+
     def test_native_title_leaf_is_bound_through_one_assembled_menu_on_both_routes(self):
         for returning in (False, True):
             with self.subTest(returning=returning):
@@ -1812,7 +1888,7 @@ class FirefoxPopupControls(unittest.TestCase):
         for problem, detail in (
                 ("none", None), ("parent", "title-conflict"), ("leaf", "title-conflict"),
                 ("duplicate", "title-duplicate"), ("hidden", "title-hidden"),
-                ("role", "title-unsupported"), ("geometry", "title-misplaced"),
+                ("role", "title-leaf-role"), ("geometry", "title-misplaced"),
                 ("misordered", "title-misplaced"), ("missing", "title-missing")):
             with self.subTest(problem=problem):
                 before = self.extension_menu_surface("before")
@@ -2607,7 +2683,8 @@ class FirefoxPopupControls(unittest.TestCase):
                             ("return-menu", "firefox-native-grant-observed")):
             end = check.FIREFOX_VISIT.index(step) + 1
             for detail in ("title-missing", "title-conflict", "title-duplicate", "title-unsupported",
-                           "title-hidden", "title-misplaced"):
+                           "title-hidden", "title-misplaced", "title-heading-unproved", "title-heading-state",
+                           "title-leaf-role", "title-leaf-state", "title-leaf-children"):
                 reason = f"firefox-permission-{phase}-{detail}"
                 with self.subTest(reason=reason):
                     current = dict(receipt, reason=reason, observations=list(check.FIREFOX_VISIT[:end]))
