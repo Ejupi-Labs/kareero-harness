@@ -260,3 +260,59 @@ pub(super) fn read_cold(
     page(&Composer { main, key: other }.history(), 0);
     assert!(selected.history().is_null());
 }
+
+impl Entries {
+    /// Reopen the ordinary company note and history commands under a fresh
+    /// goal child. The observer retains no editor or renderer selector.
+    pub(crate) fn read_installed_company_drafts(
+        profile: &Path,
+        issuer: &dyn ApplicantAuthority,
+        goal: Uuid,
+        follows: [FollowReceipt; 2],
+    ) -> [Value; 2] {
+        let (_app, entries, main, caller) = employer_window(profile);
+        let parent = enter(&entries, &caller, issuer, goal);
+        let entry = entries
+            .change_feature(
+                &caller,
+                parent,
+                SavedGoalFeature::FollowedCompanies,
+                false,
+                issuer,
+            )
+            .expect("open the original followed company child");
+        let shelf = native_reply(
+            &main,
+            "read_followed_companies_shelf",
+            json!({"entry":entry}),
+        );
+        assert!(
+            shelf["status"] == "available",
+            "read the original company shelf"
+        );
+        let [first, second] = shelf["companies"].as_array().unwrap().as_slice() else {
+            panic!("expected exactly the two original companies");
+        };
+        let subjects = [first, second].map(|row| resolve_company(&entries, &caller, entry, row));
+        follows.map(|receipt| {
+            let identity = FollowIdentity::from(receipt);
+            let subject = subjects.iter().find(|row| row.original == identity)
+                .expect("bind the original company, association and observation");
+            let key = entries.select_company_detail(&caller, Selected { entry, company: subject.handle })
+                .expect("select the original company");
+            let detail = entries.read_current_company(&main, key).expect("read saved company evidence");
+            let detail = serde_json::to_value(detail).expect("project saved company evidence");
+            assert!(detail["checkStatus"] == "confirmed" && detail["history"] == json!([])
+                && detail["more"].is_null() && detail["current"] == detail["original"],
+                "the verified current observation must remain the original");
+            let note = native_reply(&main, COMPANY_NOTE, json!({"entry":entry, "evidence":key.evidence,
+                                                                 "action":"open-company"}));
+            assert!(note["status"] == "ready" && note.as_object().is_some_and(|body| body.len() == 3)
+                && note.get("text").is_some(), "read only the original company note");
+            let history = Composer { main: &main, key }.history();
+            assert!(history["status"] == "history" && history["more"].is_null()
+                && history.as_object().is_some_and(|body| body.len() == 3), "read only that company's complete history");
+            json!({"reason":detail["reason"], "source":detail["current"], "note":note["text"], "drafts":history["drafts"]})
+        })
+    }
+}
