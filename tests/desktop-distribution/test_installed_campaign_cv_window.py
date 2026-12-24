@@ -1940,6 +1940,27 @@ class OriginalDraftArrival(unittest.TestCase):
         fixture.journey.key.assert_called_once_with('Return')
         self.assertEqual(fixture.listener.deregister.call_count, len(cv.ARRIVAL_EVENTS))
 
+    def test_save_refuses_a_detached_notification_even_after_the_file_appears(self):
+        fixture = self.save_fixture()
+        prior = []
+
+        def save(_):
+            pending = self.replace_section(fixture)
+            prior.append(pending)
+            self.event(fixture, pending, 'object:state-changed:showing')
+
+        def replace_then_notify():
+            self.show_saved_section(fixture)
+            self.event(fixture, prior[0], 'object:state-changed:showing')
+
+        fixture.journey.key.side_effect = save
+        with (self.clock(replace_then_notify), self.assertRaisesRegex(
+                cv.WindowFailure, '^campaign-draft-original-save-arrival-document$')):
+            self.activate(fixture, 'save')
+        fixture.journey.snapshot.assert_called_once_with()
+        fixture.journey.key.assert_called_once_with('Return')
+        self.assertEqual(fixture.listener.deregister.call_count, len(cv.ARRIVAL_EVENTS))
+
     def test_save_coalesces_repeated_notifications_for_only_a_small_part_of_the_deadline(self):
         fixture = self.save_fixture()
 
