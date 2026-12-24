@@ -7,7 +7,7 @@ import { fixtureId as id } from './campaign-cv-draft.test-fixture';
 import { savedPacketCvDraftFixture, savedPacketCvFixture } from './saved-campaign-packet-cv.test-fixture';
 import type { ConfirmedPacketCv } from './native-saved-campaign-packet-cv';
 import type { CampaignShortlist } from './campaign-shortlist';
-import type { Goal, GoalAdapter, Invoke } from './local-goals';
+import { isGoal, type Goal, type GoalAdapter, type Invoke } from './local-goals';
 import type { SavedBinding } from './saved-cv-inspection-contract';
 import { bindInspectionNavigation } from './saved-cv-receipt';
 
@@ -46,7 +46,8 @@ function fixture(enabled = true) {
   Object.defineProperty(window, '__KAREERO_CV_INSPECTION_RECORDS__', { configurable: true, value: enabled });
   const data = savedPacketCvFixture();
   const { packet, review, confirmed, matched, earlier } = data;
-  const goal: Goal = { id: earlier.selection.goalId, title: 'Earlier goal', aim: null, createdAt: '2026-12-01T10:00:00Z' };
+  const goal: Goal = { id: earlier.selection.goalId, title: 'Earlier goal', aim: null, createdAt: '2026-12-01T10:00:00.000Z' };
+  expect(isGoal(goal), 'The retained goal fixture must satisfy the native Goal wire contract').toBe(true);
   const doc = review.document;
   const identity = review.draft.eligibility.observationRevision.identity;
   const binding = bindingFor(confirmed, data.records[0].operation);
@@ -96,14 +97,24 @@ function fixture(enabled = true) {
     otherDecisions: [] });
   const root = document.body.appendChild(document.createElement('main'));
   const button = (text: string) => [...root.querySelectorAll<HTMLButtonElement>('button')].find(item => !item.hidden && item.textContent === text);
-  async function press(find: string | (() => HTMLButtonElement | null | undefined)) {
-    const lookup = typeof find === 'string' ? () => button(find) : find;
-    await vi.waitFor(() => expect(lookup()).toBeTruthy());
-    const control = lookup()!;
+  async function press(expected: string, lookup: () => HTMLButtonElement | null | undefined = () => button(expected)) {
+    const unavailable = '[hidden], [inert], [aria-hidden="true"], [aria-disabled="true"], :disabled';
+    const control = await vi.waitFor(() => {
+      const current = lookup();
+      if (current?.isConnected && !current.closest(unavailable)) return current;
+      const route = root.querySelector<HTMLElement>('.app-shell')?.dataset.route ?? 'packet reader';
+      const choices = [...root.querySelectorAll('button')].filter(item => !item.closest(unavailable)).slice(0, 12)
+        .map(item => item.textContent?.trim().slice(0, 80)).join(', ');
+      const recent = (calls: typeof call.mock.calls) => calls.slice(-5).map(([command]) => command).join(', ');
+      throw new Error(`Waiting for enabled "${expected}" on ${route}. Controls: ${choices || 'none'}. `
+        + `Retained calls: ${recent(retained.mock.calls) || 'none'}. Document calls: ${recent(call.mock.calls) || 'none'}.`);
+    });
     control.focus();
     control.click();
     return control;
   }
+  const readOriginal = () => press('Read saved CV for the exact saved version',
+    () => root.querySelector(`[data-packet-focus="read-cv-${doc.fileVersionId}"]`));
   async function open(path: 'Direct' | 'Agent' | 'reader' = 'reader') {
     if (path === 'reader') {
       const controller = createNativeCampaignPacket({ call, context: earlier, onBack: vi.fn() });
@@ -116,24 +127,30 @@ function fixture(enabled = true) {
           throw new Error('Unexpected Agent request');
         }) });
       disposals.push(app.dispose);
-      await press(() => root.querySelector('[data-action="open-recent"]'));
+      await press('Open most recent goal', () => root.querySelector('[data-action="open-recent"]'));
+      expect(retained).toHaveBeenCalledWith('open_saved_goal_entry', { input: { id: goal.id } });
       if (path === 'Direct') {
         await press('Prepare application');
         await press('Review documents for this vacancy');
       } else {
-        await press(() => root.querySelector('[data-action="open-agent"]'));
+        await press('Open agent session', () => root.querySelector('[data-action="open-agent"]'));
         await press('Review campaign documents');
         await press(candidate.title + ' · Publication ' + [identity.authority, identity.tenant, identity.postingId].join(' / '));
       }
     }
-    await press('Open review');
-    await press(() => [...root.querySelectorAll<HTMLButtonElement>('button')].filter(item => item.textContent === 'Read saved CV')[1]);
-    await vi.waitFor(() => expect(button('Compare saved text')).toBeTruthy());
+    await press('Open review for the exact saved packet',
+      () => root.querySelector(`[data-packet-focus="open-${packet.operation.packetVersionId}"]`));
+    await readOriginal();
+    await vi.waitFor(() => expect(button('Compare saved text'), 'Compare saved text after reading the exact CV').toBeTruthy());
+    if (path === 'Agent') {
+      expect(retained).toHaveBeenCalledWith('enter_person_agent', { input: { entry: id(510) } });
+      expect(retained).toHaveBeenCalledWith('move_saved_materials_entry', { input: { entry: id(511), step: 'open_documents' } });
+    }
   }
   const commands = () => call.mock.calls.filter(([name]) => [packetRead, receiptRead, checkRecord, compareText].includes(name));
   const prohibitWrites = () => expect(call.mock.calls.map(([name]) => name).filter(name =>
     /^(setup|save|send|run|update|approve|review)_/u.test(name))).toEqual([]);
-  return { ...data, root, call, retained, reads, files, checks, button, press, open, binding, reference, commands, prohibitWrites };
+  return { ...data, root, call, retained, reads, files, checks, button, press, readOriginal, open, binding, reference, commands, prohibitWrites };
 }
 const visible = (host: HTMLElement, value: string) => vi.waitFor(() => expect(host.textContent).toContain(value));
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
@@ -438,7 +455,7 @@ describe('checking a saved packet CV inspection record', () => {
     await tick();
     expect(f.root.textContent).not.toContain('Setup available');
     expect(f.root.querySelector('[data-saved-packet-cv-reader]')).toBeNull();
-    await f.press(() => [...f.root.querySelectorAll<HTMLButtonElement>('button')].filter(item => item.textContent === 'Read saved CV')[1]);
+    await f.readOriginal();
     await vi.waitFor(() => expect(f.button(label)).toBeTruthy());
     expect(f.checks).toHaveBeenCalledTimes(1);
     expect(f.root.textContent).not.toContain('Setup available');
