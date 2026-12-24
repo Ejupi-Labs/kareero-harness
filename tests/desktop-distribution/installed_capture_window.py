@@ -393,9 +393,17 @@ def attachment_sections(rows):
                 and row_text(node).endswith(".docx")]
     require(tuple(name for _, name in headings) == ATTACHMENT_NAMES, "attachment-word-pair")
     first, second = (index for index, _ in headings)
-    end = next((index for index in range(second + 1, len(rows))
-                if rows[index]["role"] in BUTTONS and row_text(rows[index]) in
-                ("Continue to Gmail in Agent", "Back to saved version")), len(rows))
+    # The local-copy explanation belongs to the actions. Keep every paragraph
+    # before that exact last explanation in the comparison, even a duplicate.
+    actions = [index for index, row in enumerate(rows)
+               if row["role"] in BUTTONS and row_text(row) == REVIEWED_SAVE and "VISIBLE" in row["states"]]
+    require(len(actions) == 1 and actions[0] > second, "attachment-word-pair")
+    end = next((index for index in range(actions[0] - 1, second, -1)
+                if rows[index]["role"] in ("paragraph", "heading", *BUTTONS)
+                and "VISIBLE" in rows[index]["states"] and row_text(rows[index])), None)
+    require(end is not None and rows[end]["role"] == "paragraph"
+            and row_text(rows[end]) == "Saving creates a new local copy in Kareero’s application data. Nothing is sent.",
+            "attachment-word-pair")
     return rows[first:second], rows[second:end]
 
 
@@ -795,7 +803,11 @@ def focused_reviewed_save(window, chosen, other, original):
     focused = window.focused_in_view(REVIEWED_SAVE, BUTTONS, reason)
     rows = window.snapshot()
     matches = [row for row in rows if REVIEWED_SAVE in text_values(row) and "VISIBLE" in row["states"]]
+    interactive = (*BUTTONS, *ENTRIES, *SELECTS, "check box", "radio button", "toggle button", "link")
+    focused_controls = [row for row in rows if "FOCUSED" in row["states"] and
+                        ("FOCUSABLE" in row["states"] or row["role"] in interactive)]
     require(len(matches) == 1 and matches[0]["role"] in BUTTONS and
+            len(focused_controls) == 1 and focused_controls[0] is matches[0] and
             {"FOCUSED", "FOCUSABLE", "VISIBLE", "SHOWING", "ENABLED", "SENSITIVE"} <= matches[0]["states"]
             and matches[0]["rect"] == focused["rect"] and in_view(matches[0], window.client())
             and not foreign_receipt_visible(rows, other)
@@ -830,7 +842,9 @@ def raw_reviewed_folder(window, expected):
                          if item.getRelationType() == at.RELATION_LABELLED_BY]
             targets = [relation.getTarget(index) for relation in relations
                        for index in range(min(relation.getNTargets(), 8))]
-            labels = [label for label in targets if label is not None and label.name == REVIEWED_FOLDER]
+            labels = [label for label in targets if label is not None and label.getRoleName() == "heading"
+                      and label.getState().contains(at.STATE_VISIBLE) and label.getState().contains(at.STATE_SHOWING)
+                      and {value for value in (label.name, desktop.get_text(label)) if value} == {REVIEWED_FOLDER}]
             if labels or node.name == REVIEWED_FOLDER:
                 require(len(relations) == len(targets) == len(labels) == 1 and
                         relations[0].getNTargets() == 1 and desktop.belongs(labels[0].get_process_id(), owner)
