@@ -369,13 +369,13 @@ def baseline(run, case, route, requested, initial):
 
 
 def read_reservation(run, case, final, generation, rows, chosen=None, proof=None, reservation=None):
-    mode = 'empty' if chosen is None else 'cold'
+    mode = 'cold' if chosen is not None else first.empty_reader_mode(final)
     for _ in range(2):
         with publication.Movement(case.root / publication.DATA) as movement, ReservationActor(run, case, mode) as reader:
             movement.watch_passive(case.root, final)
             reader.reply()
             if chosen is None:
-                reader.paused('reservation-empty')
+                reader.paused('reservation-' + mode)
             else:
                 reader.payload('reservation-cold', observe.digest(records.canonical(chosen)), proof)
             case.unchanged(final)
