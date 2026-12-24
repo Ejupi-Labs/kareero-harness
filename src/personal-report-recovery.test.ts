@@ -281,9 +281,17 @@ describe('finishing an interrupted personal report in History', () => {
       .find(node => node.textContent === request.applicationDate)!;
     const selection = document.getSelection()!;
     const range = document.createRange(); range.selectNodeContents(exactDate); selection.addRange(range);
+    const start = selection.anchorOffset;
+    const end = selection.focusOffset;
+    expect(selection.toString()).toBe(request.applicationDate);
     resolve.click();
     await vi.waitFor(() => expect(answer).toBeTypeOf('function'));
-    expect(selection.getRangeAt(0)).toBe(range);
+    expect(exactDate.isConnected).toBe(true);
+    expect(selection.rangeCount).toBe(1);
+    expect(selection.anchorNode).toBe(exactDate);
+    expect(selection.focusNode).toBe(exactDate);
+    expect(selection.anchorOffset).toBe(start);
+    expect(selection.focusOffset).toBe(end);
     expect(selection.toString()).toBe(request.applicationDate);
     expect(f.control('Retry this report')).toBeUndefined();
     (await enabled(f, 'Back to Campaign shortlist')).click();
