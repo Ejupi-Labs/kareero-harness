@@ -568,6 +568,10 @@ pub fn run() {
             saved_goal_entries::retire_company_review,
             #[cfg(target_os = "linux")]
             saved_goal_entries::submit_company_follow,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::check_company_official_source,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::retire_company_evidence,
             saved_goal_entries::return_from_followed_companies,
             retained_entries::list_retained_panta_collections,
             get_goal,
