@@ -1647,6 +1647,82 @@ class FirefoxPopupControls(unittest.TestCase):
                 session.open_popup()
             self.assertEqual([call.args[0]["native_path"] for call in session.click.call_args_list], ["/extensions"])
 
+    def test_popup_wait_retains_the_exact_menu_or_observes_its_departure(self):
+        baseline = self.extension_menu_surface("before")
+        menu = self.extension_menu_surface("menu")
+        popup = self.extension_menu_surface("popup")
+        session = self.extension_menu_session(baseline, baseline, menu, menu, menu, baseline, popup)
+        with self.permission_clock():
+            self.assertTrue(session.open_popup())
+        self.assertEqual([call.args[0]["native_path"] for call in session.click.call_args_list],
+                         ["/extensions", "/extension-action"])
+        self.assertEqual(session.permission_snapshot.call_count, 8)
+        self.assertEqual(session.x_focus.call_count, 3)
+
+    def test_popup_wait_refuses_a_lost_original_even_if_a_later_popup_restores_it(self):
+        for problem in ("tab", "notice", "tree", "notice action", "frame", "other sibling", "menu action"):
+            with self.subTest(problem=problem):
+                baseline = self.extension_menu_surface("before")
+                menu = self.extension_menu_surface("menu")
+                popup = self.extension_menu_surface("popup")
+                changed = self.extension_menu_surface("menu" if problem == "menu action" else "before")
+                if problem == "tab":
+                    changed[4]["native_path"] = "/different-tab"
+                elif problem == "notice":
+                    changed.pop(5)
+                elif problem == "tree":
+                    del changed[1]["native_tree"]
+                elif problem == "notice action":
+                    changed[5]["empty_action"] = "none"
+                elif problem == "frame":
+                    changed[1]["native_path"] = "/other-frame"
+                elif problem == "menu action":
+                    changed[-1]["name"] = "Another native action"
+                else:
+                    changed.append(dict(row("", "panel", ancestors=changed[5]["ancestors"]),
+                                        path=(0, 0, 3), native_path="/other-sibling", owner=PID))
+                if problem != "tree":
+                    self.extension_structure(changed)
+                session = self.extension_menu_session(baseline, baseline, menu, menu, changed, popup)
+                with self.permission_clock(), self.assertRaises(CheckFailure):
+                    session.open_popup()
+                self.assertEqual(session.permission_snapshot.call_count, 6)
+                self.assertEqual(session.click.call_count, 2)
+                self.assertIsNone(session.preopen_popup)
+                self.assertFalse(session.permission_request_started)
+
+    def test_popup_wait_cannot_reopen_a_departed_menu_before_the_popup(self):
+        baseline = self.extension_menu_surface("before")
+        menu = self.extension_menu_surface("menu")
+        popup = self.extension_menu_surface("popup")
+        session = self.extension_menu_session(baseline, baseline, menu, menu, baseline, menu, popup)
+        with self.permission_clock(), self.assertRaises(CheckFailure):
+            session.open_popup()
+        self.assertEqual(session.permission_snapshot.call_count, 7)
+        self.assertEqual(session.click.call_count, 2)
+        self.assertIsNone(session.preopen_popup)
+
+    def test_popup_refuses_renamed_prior_menu_objects_or_lost_firefox_focus(self):
+        for problem in ("heading", "action", "focus"):
+            with self.subTest(problem=problem):
+                baseline = self.extension_menu_surface("before")
+                menu = self.extension_menu_surface("menu")
+                popup = self.extension_menu_surface("popup")
+                if problem != "focus":
+                    popup[6]["native_path"] = menu[6]["native_path"]  # reused outer panel
+                    prior = menu[7 if problem == "heading" else 8]
+                    popup.append(dict(prior, name="Renamed native control", path=(0, 0, 2, 1)))
+                    self.extension_structure(popup)
+                session = self.extension_menu_session(baseline, baseline, menu, menu, popup)
+                if problem == "focus":
+                    focused = (int(MAIN, 16), int(MAIN, 16))
+                    session.x_focus.side_effect = [focused, focused, (17, 17)]
+                with self.permission_clock(), self.assertRaises(CheckFailure):
+                    session.open_popup()
+                self.assertEqual(session.click.call_count, 2)
+                self.assertIsNone(session.preopen_popup)
+                self.assertFalse(session.permission_request_started)
+
     def test_only_the_exact_nonlocalized_ancestor_action_can_describe_an_empty_notice(self):
         def notice(count, names=()):
             node = native_node("notification", "", {"SHOWING", "VISIBLE"})
