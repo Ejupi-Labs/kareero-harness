@@ -57,13 +57,27 @@ fn project(
         let discovery = decisions.map(|policy| Discovery { owner, policy });
         let Some((db, witness)) = original else {
             // Even a genuinely absent Campaign file requires current decision custody.
-            binding = decisions.map(|policy| {
-                proof_key(&("protected-empty-campaign-v1", owner, held.goal, policy.binding()))
-            }).transpose()?;
+            binding = decisions
+                .map(|policy| {
+                    proof_key(&(
+                        "protected-empty-campaign-v1",
+                        owner,
+                        held.goal,
+                        policy.binding(),
+                    ))
+                })
+                .transpose()?;
             return Ok(None);
         };
         // No other goal's private label is admitted by this grant.
-        let snapshot = super::project_snapshot(db, witness, held.goal.clone(), campaign::now(), None, discovery)?;
+        let snapshot = super::project_snapshot(
+            db,
+            witness,
+            held.goal.clone(),
+            campaign::now(),
+            None,
+            discovery,
+        )?;
         binding.clone_from(&snapshot.discovery_binding);
         Ok(Some(snapshot))
     };
@@ -100,7 +114,10 @@ fn project(
         }
     }
     .map_err(|_| Error::StoreUnavailable)?;
-    Ok(ResolvedRead { outcome: PublicReadOutcome::Answer(wire), binding })
+    Ok(ResolvedRead {
+        outcome: PublicReadOutcome::Answer(wire),
+        binding,
+    })
 }
 
 /// Only a positively verified existing Campaign snapshot can close a cursor.
@@ -428,7 +445,8 @@ impl ComputedPublicRead {
         held: &HeldSavedGoal<'_>,
     ) -> std::result::Result<PublicReadOutcome, Unavailable> {
         with_discovery(held, &self.request, |policy| {
-            self.original.read(held, &self.request, policy, Some(&self.outcome))
+            self.original
+                .read(held, &self.request, policy, Some(&self.outcome))
                 .map(|read| read.outcome)
         })
     }
@@ -485,7 +503,9 @@ pub(crate) fn read_error(purpose: ApplicantPurpose, failure: FeatureReadFailure)
             FeatureReadFailure::StaleParent,
         ) => Error::StaleParent,
         #[cfg(feature = "protected-employer-discovery")]
-        (ApplicantPurpose::EmployerDiscovery, FeatureReadFailure::StaleParent) => Error::StaleParent,
+        (ApplicantPurpose::EmployerDiscovery, FeatureReadFailure::StaleParent) => {
+            Error::StaleParent
+        }
         _ => Error::ReviewUnavailable,
     }
 }

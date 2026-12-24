@@ -41,8 +41,14 @@ impl EmployerDecisions for crate::saved_goal_entries::DiscoveryEvidence {
     ) -> Option<EmployerMatch> {
         use crate::saved_goal_entries::DiscoveryMatch;
         match self.resolve(page, board, title, publisher, now) {
-            DiscoveryMatch::Clear(employer) => Some(EmployerMatch { employer, excluded: false }),
-            DiscoveryMatch::Excluded(employer) => Some(EmployerMatch { employer, excluded: true }),
+            DiscoveryMatch::Clear(employer) => Some(EmployerMatch {
+                employer,
+                excluded: false,
+            }),
+            DiscoveryMatch::Excluded(employer) => Some(EmployerMatch {
+                employer,
+                excluded: true,
+            }),
             DiscoveryMatch::Unresolved => None,
         }
     }
@@ -89,12 +95,16 @@ impl Discovery<'_> {
         // Any tied publication may be addressed by its own reference. The
         // representative cannot confer its reciprocal proof on another one.
         for other in group.verified.iter().filter(|candidate| {
-            candidate.current_campaign && candidate.origin != current.origin
+            candidate.current_campaign
+                && candidate.origin != current.origin
                 && candidate.observation.observed_at == current.observation.observed_at
         }) {
             if self.identify(other, now) != Some(employer)
                 || other.employer_page.as_ref().map(|page| page.company_url())
-                    != current.employer_page.as_ref().map(|page| page.company_url())
+                    != current
+                        .employer_page
+                        .as_ref()
+                        .map(|page| page.company_url())
             {
                 return Admission::Unconfirmed;
             }
@@ -112,20 +122,24 @@ impl Discovery<'_> {
         let mut dependencies = Vec::with_capacity(groups.len());
         for (identity, group) in groups {
             let admission = self.admission(group, now);
-            let proofs = group.verified.iter().map(|row| {
-                let current = &row.observation;
-                (
-                    &row.origin,
-                    row.current_campaign,
-                    current.verification_id,
-                    current.observed_at,
-                    &current.response_sha256,
-                    &current.content_sha256,
-                    &current.source_url,
-                    &current.api_url,
-                    row.employer_page.as_ref().map(|page| page.company_url()),
-                )
-            }).collect::<Vec<_>>();
+            let proofs = group
+                .verified
+                .iter()
+                .map(|row| {
+                    let current = &row.observation;
+                    (
+                        &row.origin,
+                        row.current_campaign,
+                        current.verification_id,
+                        current.observed_at,
+                        &current.response_sha256,
+                        &current.content_sha256,
+                        &current.source_url,
+                        &current.api_url,
+                        row.employer_page.as_ref().map(|page| page.company_url()),
+                    )
+                })
+                .collect::<Vec<_>>();
             dependencies.push((identity, group.incomplete, proofs, admission));
             outcomes.insert(identity.clone(), admission);
         }

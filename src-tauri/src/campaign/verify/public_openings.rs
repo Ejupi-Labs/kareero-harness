@@ -36,11 +36,11 @@ use employer_search::{Admission, Discovery};
 #[cfg(test)]
 use employer_search::{EmployerDecisions, EmployerMatch};
 #[cfg(test)]
-#[path = "public_opening_employer_settlement_tests.rs"]
-mod employer_settlement_tests;
-#[cfg(test)]
 #[path = "public_opening_employer_search_tests.rs"]
 mod employer_search_tests;
+#[cfg(test)]
+#[path = "public_opening_employer_settlement_tests.rs"]
+mod employer_settlement_tests;
 #[cfg(target_os = "linux")]
 #[path = "public_opening_entry.rs"]
 pub(crate) mod entry;
@@ -713,7 +713,14 @@ fn snapshot_for_search(
     goals.with_draft_goal(
         &goal_id.to_string(),
         |destination| {
-            let result = project_snapshot(&tx, bound_root, destination, now, permitted_label, discovery)?;
+            let result = project_snapshot(
+                &tx,
+                bound_root,
+                destination,
+                now,
+                permitted_label,
+                discovery,
+            )?;
             check_read_snapshot(&witness, root, leaf).map_err(|_| Error::StoreUnavailable)?;
             Ok(Some(result))
         },
@@ -730,14 +737,23 @@ fn project_snapshot(
     discovery: Option<Discovery<'_>>,
 ) -> Result<Snapshot> {
     let groups = publication_groups(db)?;
-    let protection = discovery.map(|held| held.qualify(&destination, &groups, now)).transpose()?;
+    let protection = discovery
+        .map(|held| held.qualify(&destination, &groups, now))
+        .transpose()?;
     let mut listings = Vec::new();
     let mut held = BTreeMap::new();
     let mut unattributed = BTreeSet::new();
     for (identity, group) in groups {
-        let admission = protection.as_ref().map(|protected| {
-            protected.outcomes.get(&identity).copied().ok_or(Error::ReviewUnavailable)
-        }).transpose()?;
+        let admission = protection
+            .as_ref()
+            .map(|protected| {
+                protected
+                    .outcomes
+                    .get(&identity)
+                    .copied()
+                    .ok_or(Error::ReviewUnavailable)
+            })
+            .transpose()?;
         if matches!(admission, Some(Admission::Matched(employer)) if employer.excluded) {
             continue;
         }
@@ -764,7 +780,9 @@ fn project_snapshot(
                     Some(SourceHold::NewerVerified)
                 }
                 Ok(_) if !current_campaign => Some(SourceHold::RefreshInconclusive),
-                Ok(_) if matches!(admission, Some(Admission::Unconfirmed)) => Some(SourceHold::EmployerUnconfirmed),
+                Ok(_) if matches!(admission, Some(Admission::Unconfirmed)) => {
+                    Some(SourceHold::EmployerUnconfirmed)
+                }
                 Ok(_) => None,
                 Err(reason) => Some(reason),
             };

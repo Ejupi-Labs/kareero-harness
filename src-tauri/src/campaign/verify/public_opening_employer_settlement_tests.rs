@@ -23,11 +23,19 @@ fn board(root: &Path) -> (Receiver, thread::JoinHandle<()>) {
     board_job(root, 42, PAGE)
 }
 
-pub(super) fn board_job(root: &Path, posting: u32, page: &str) -> (Receiver, thread::JoinHandle<()>) {
+pub(super) fn board_job(
+    root: &Path,
+    posting: u32,
+    page: &str,
+) -> (Receiver, thread::JoinHandle<()>) {
     let page = page.to_owned();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
-    let receiver = Receiver::configure(&root.join(format!("synthetic-provider-{posting}.sqlite3")), port).unwrap();
+    let receiver = Receiver::configure(
+        &root.join(format!("synthetic-provider-{posting}.sqlite3")),
+        port,
+    )
+    .unwrap();
     let received = thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
         stream
@@ -36,7 +44,10 @@ pub(super) fn board_job(root: &Path, posting: u32, page: &str) -> (Receiver, thr
         let mut reader = BufReader::new(&stream);
         let mut line = String::new();
         reader.read_line(&mut line).unwrap();
-        assert_eq!(line, format!("GET /v1/boards/synthetic/jobs/{posting} HTTP/1.1\r\n"));
+        assert_eq!(
+            line,
+            format!("GET /v1/boards/synthetic/jobs/{posting} HTTP/1.1\r\n")
+        );
         loop {
             line.clear();
             assert_ne!(reader.read_line(&mut line).unwrap(), 0);
