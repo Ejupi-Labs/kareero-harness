@@ -493,3 +493,55 @@ fn read_the_original_and_its_changes_in_a_new_process() {
 }
 
 mod accepted_campaign_mail;
+
+#[test]
+#[ignore = "one verified process in the registered interrupted report journey"]
+fn retain_the_interrupted_personal_report() {
+    with_original_report_handoff(|profile, config, evidence| {
+        println!("\nKAREERO_REPORT_PROGRESS retainer handoff");
+        crate::saved_goal_entries::retain_the_interrupted_personal_report(
+            profile, config, evidence,
+        );
+    });
+    println!("\nKAREERO_REPORT_PROGRESS retainer complete");
+    println!("\nKAREERO_PERSONAL_APPLICATION_CHECK retainer originals=3 reports=2 namesakes=1");
+}
+
+#[test]
+#[ignore = "one verified process in the registered interrupted report journey"]
+fn resolve_the_interrupted_personal_report_after_restart() {
+    with_original_report_handoff(|profile, config, evidence| {
+        println!("\nKAREERO_REPORT_PROGRESS resolver handoff");
+        crate::saved_goal_entries::resolve_the_interrupted_personal_report_after_restart(
+            profile, config, evidence,
+        );
+    });
+    println!("\nKAREERO_REPORT_PROGRESS resolver complete");
+    println!("\nKAREERO_PERSONAL_APPLICATION_CHECK resolver originals=3 reports=2 namesakes=1");
+}
+
+#[test]
+#[ignore = "one verified process in the registered interrupted report journey"]
+fn retry_the_verified_personal_report_after_restart() {
+    with_original_report_handoff(|profile, config, evidence| {
+        println!("\nKAREERO_REPORT_PROGRESS retrier handoff");
+        crate::saved_goal_entries::retry_the_verified_personal_report_after_restart(
+            profile, config, evidence,
+        );
+    });
+    println!("\nKAREERO_REPORT_PROGRESS retrier complete");
+    println!("\nKAREERO_PERSONAL_APPLICATION_CHECK retrier originals=3 reports=3 namesakes=1");
+}
+
+#[test]
+#[ignore = "one verified process in the registered interrupted report journey"]
+fn read_the_recovered_personal_report_after_restart() {
+    with_original_report_handoff(|profile, config, evidence| {
+        println!("\nKAREERO_REPORT_PROGRESS witness handoff");
+        crate::saved_goal_entries::read_the_recovered_personal_report_after_restart(
+            profile, config, evidence,
+        );
+    });
+    println!("\nKAREERO_REPORT_PROGRESS witness complete");
+    println!("\nKAREERO_PERSONAL_APPLICATION_CHECK witness originals=3 reports=3 namesakes=1");
+}

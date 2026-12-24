@@ -585,6 +585,8 @@ fn personal_report_commands_have_one_distinct_local_main_permission() {
         "read_personal_application_reports",
         "save_prior_application_report",
         "check_prior_application_report",
+        "prepare_prior_application_report_retry",
+        "retry_prior_application_report",
         "read_prior_application_report_changes",
         "offer_prior_application_report_change",
         "save_prior_application_report_change",

@@ -13,7 +13,11 @@ mod report_revisions_visit;
 pub(crate) use accepted_campaign_mail::{
     AcceptedCampaignMailEvidence, read_accepted_campaign_mail, write_accepted_campaign_mail,
 };
-pub(crate) use report_revisions_visit::{change_ordinary_reports, verify_ordinary_report_changes};
+pub(crate) use report_revisions_visit::{
+    change_ordinary_reports, read_the_recovered_personal_report_after_restart,
+    resolve_the_interrupted_personal_report_after_restart, retain_the_interrupted_personal_report,
+    retry_the_verified_personal_report_after_restart, verify_ordinary_report_changes,
+};
 
 struct ControlledApplicant {
     original: File,
@@ -1049,3 +1053,63 @@ fn correction_needs_a_calendar_choice_and_withdrawal_cannot_change_reported_fiel
 }
 
 mod campaign_email;
+
+// A missing date would otherwise deserialize as None and silently stand in
+// for explicit "unknown". Recovery uses only the exact frozen wire request.
+#[test]
+fn report_recovery_requires_all_original_fields_and_separate_consent() {
+    use serde_json::json;
+    let known = json!({"entry":Uuid::new_v4(),"saveNumber":3,
+        "request":{"requestId":Uuid::new_v4(),"reportedChannel":"email","applicationDate":null}});
+    let prepare =
+        |input: &Value| serde_json::from_value::<PrepareReportRetryInput>(input.clone()).is_ok();
+    let retry = |input: &Value| serde_json::from_value::<RetryReportInput>(input.clone()).is_ok();
+    assert!(prepare(&known) && !retry(&known));
+    let mut accepted = known.clone();
+    accepted["consentId"] = json!(Uuid::new_v4());
+    assert!(retry(&accepted) && !prepare(&accepted));
+    for field in ["entry", "saveNumber", "request"] {
+        let mut missing = known.clone();
+        missing.as_object_mut().unwrap().remove(field);
+        assert!(!prepare(&missing));
+        missing["consentId"] = accepted["consentId"].clone();
+        assert!(!retry(&missing));
+    }
+    for field in ["requestId", "reportedChannel", "applicationDate"] {
+        let mut missing = known.clone();
+        missing["request"].as_object_mut().unwrap().remove(field);
+        assert!(!prepare(&missing));
+        missing["consentId"] = accepted["consentId"].clone();
+        assert!(!retry(&missing));
+    }
+    for (field, value) in [
+        ("entry", json!(Uuid::nil())),
+        ("saveNumber", json!(0)),
+        ("saveNumber", json!(9_007_199_254_740_992_i64)),
+        ("applicant", json!(Uuid::new_v4())),
+        ("posting", json!({})),
+        ("saveNumber", json!(1.5)),
+    ] {
+        let mut malformed = known.clone();
+        malformed[field] = value;
+        assert!(!prepare(&malformed));
+        malformed["consentId"] = accepted["consentId"].clone();
+        assert!(!retry(&malformed));
+    }
+    for (field, value) in [
+        ("requestId", json!(Uuid::nil())),
+        ("reportedChannel", json!("automatic")),
+        ("newFields", json!({})),
+        ("applicationDate", json!(false)),
+    ] {
+        let mut malformed = known.clone();
+        malformed["request"][field] = value;
+        assert!(!prepare(&malformed));
+        malformed["consentId"] = accepted["consentId"].clone();
+        assert!(!retry(&malformed));
+    }
+    for consent in [Value::Null, json!(Uuid::nil()), json!("wrong")] {
+        accepted["consentId"] = consent;
+        assert!(!retry(&accepted));
+    }
+}
