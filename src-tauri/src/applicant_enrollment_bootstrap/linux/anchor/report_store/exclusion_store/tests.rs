@@ -72,7 +72,7 @@ fn frozen(account: Account) -> FrozenRequest {
 
 #[test]
 fn original_account_reopens_the_pending_request_and_anchors_its_exact_successor() {
-    let Some(fixture) = local_letter_test_owner::initialized() else {
+    let Some(fixture) = local_letter_test_owner::enrolled_for_employer_decisions() else {
         return;
     };
     let goal = Uuid::new_v4();
@@ -311,7 +311,7 @@ fn original_account_reopens_the_pending_request_and_anchors_its_exact_successor(
 
 #[test]
 fn an_unsettled_original_stays_checkable_across_a_read_and_blocks_a_second_stage() {
-    let Some(fixture) = local_letter_test_owner::initialized() else {
+    let Some(fixture) = local_letter_test_owner::enrolled_for_employer_decisions() else {
         return;
     };
     let goal = Uuid::new_v4();
