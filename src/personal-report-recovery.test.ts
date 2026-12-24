@@ -130,6 +130,90 @@ describe('finishing an interrupted personal report in History', () => {
     screen.dispose();
   });
 
+  it.each([
+    ['Resolve this save', 'Space'], ['Retry this report', 'Space'],
+    ['Resolve this save', 'pointer'], ['Retry this report', 'pointer'],
+  ] as const)('rejects a %s press that began during Check using %s', async (label, input) => {
+    const f = setup();
+    const screen = f.open();
+    if (label === 'Retry this report') (await enabled(f, 'Resolve this save')).click();
+    const action = await enabled(f, label);
+    const write = label === 'Retry this report' ? f.retry : f.prepare;
+    let finish!: () => void;
+    const originalCheck = f.check.getMockImplementation()!;
+    f.check.mockImplementationOnce(async () => {
+      await new Promise<void>(resolve => { finish = resolve; });
+      return originalCheck();
+    });
+    (await enabled(f, 'Check this report')).click();
+    await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
+    expect(action.getAttribute('aria-disabled')).toBe('true');
+    action.focus();
+
+    function keyboard(type: 'keydown' | 'keyup') {
+      return action.dispatchEvent(new KeyboardEvent(type, { bubbles: true, cancelable: true, key: ' ', code: 'Space' }));
+    }
+    function pointer(type: 'pointerdown' | 'pointerup') {
+      return action.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true,
+        pointerType: 'mouse', pointerId: 5, button: 0, isPrimary: true }));
+    }
+    function pointerClick() {
+      return action.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0, detail: 1 }));
+    }
+
+    if (input === 'Space') expect(keyboard('keydown')).toBe(false);
+    else pointer('pointerdown');
+    finish();
+    expect(await enabled(f, label)).toBe(action);
+    if (input === 'Space') expect(keyboard('keyup')).toBe(false);
+    else {
+      pointer('pointerup');
+      expect(pointerClick()).toBe(false);
+    }
+    expect(write).not.toHaveBeenCalled();
+    if (input === 'Space') {
+      expect(keyboard('keydown')).toBe(true);
+      expect(keyboard('keyup')).toBe(true);
+      action.click();
+    } else {
+      pointer('pointerdown');
+      pointer('pointerup');
+      expect(pointerClick()).toBe(true);
+    }
+    await vi.waitFor(() => expect(write).toHaveBeenCalledTimes(1));
+    screen.dispose();
+  });
+
+  it.each([
+    ['a missing response', async () => { throw new Error('Check reply unavailable'); }],
+    ['a malformed response', async () => ({ kind: 'proved_absent', extra: true })],
+    ['a contradiction', async () => ({ kind: 'unconfirmed' })],
+  ] as const)('holds existing retry consent after %s from Check', async (_, result) => {
+    const f = setup();
+    const screen = f.open();
+    (await enabled(f, 'Resolve this save')).click();
+    const retry = await enabled(f, 'Retry this report');
+    f.check.mockImplementationOnce(result);
+    (await enabled(f, 'Check this report')).click();
+    await vi.waitFor(() => expect(f.host.querySelector('.personal-history-status')?.textContent)
+      .toBe('Check unavailable. Check this report again.'));
+    expect(!retry.isConnected || retry.getAttribute('aria-disabled') === 'true').toBe(true);
+    retry.click();
+    expect(f.retry).not.toHaveBeenCalled();
+    expect(f.control('Resolve this save')?.getAttribute('aria-disabled')).toBe('true');
+    expect(f.prepare).toHaveBeenCalledTimes(1);
+
+    (await enabled(f, 'Check this report')).click();
+    const resolve = await enabled(f, 'Resolve this save');
+    expect(f.control('Retry this report')).toBeUndefined();
+    resolve.click();
+    const fresh = await enabled(f, 'Retry this report');
+    expect(f.prepare).toHaveBeenCalledTimes(2);
+    fresh.click();
+    await vi.waitFor(() => expect(f.retry).toHaveBeenCalledTimes(1));
+    screen.dispose();
+  });
+
   it('shows the original receipt when the original wins resolution', async () => {
     const f = setup();
     f.prepare.mockImplementationOnce(async () => { f.appear('committed_original'); return receipt(request); });
