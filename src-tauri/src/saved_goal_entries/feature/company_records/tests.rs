@@ -316,6 +316,50 @@ impl Entries {
             calls.set(calls.get() + 1);
             ready(Err(ReadError::Unavailable)).await
         };
+        let handed_off = std::cell::RefCell::new(Vec::new());
+        let sink = |address: &str| {
+            handed_off.borrow_mut().push(address.to_owned());
+            Ok(())
+        };
+        let open = |key| entries.open_official_page_with(&main, key, sink).unwrap();
+        let (stale, _) = read();
+        let (live_open, _) = read();
+        assert!(handed_off.borrow().is_empty());
+        for key in [
+            stale,
+            EvidenceKey { company: Uuid::new_v4(), ..live_open },
+            EvidenceKey { evidence: Uuid::new_v4(), ..live_open },
+        ] {
+            assert_eq!(open(key), WebsiteDecision::STALE);
+        }
+        let pending_open = entries.begin_website_open(&caller, live_open).unwrap();
+        assert_eq!(open(live_open), WebsiteDecision::STALE);
+        assert!(entries.begin_official_check(&main, live_open).is_err());
+        let status = entries.finish_website_open(&main, pending_open, |address| {
+            assert!(entries.begin_official_check(&main, live_open).is_err());
+            sink(address)
+        }).unwrap();
+        assert_eq!(status, WebsiteDecision::HANDED_OFF);
+        assert_eq!(*handed_off.borrow(), [url]);
+        assert_eq!(
+            entries.open_official_page_with(&main, live_open, |_| Err(std::io::Error::other("test browser failure"))).unwrap(),
+            WebsiteDecision::BROWSER_ERROR
+        );
+        let check_first = entries.begin_official_check(&main, live_open).unwrap();
+        assert_eq!(open(live_open), WebsiteDecision::STALE);
+        assert_eq!(check_first.source_url(), url);
+        entries.retire_official_page(&caller, live_open).unwrap();
+
+        let (withdrawn, _) = read();
+        let open_before_withdrawal = entries.begin_website_open(&caller, withdrawn).unwrap();
+        entries.retire_official_page(&caller, withdrawn).unwrap();
+        assert_eq!(
+            entries.finish_website_open(&main, open_before_withdrawal, sink).unwrap(),
+            WebsiteDecision::STALE
+        );
+        assert_eq!(*handed_off.borrow(), [url]);
+        assert_eq!(calls.get(), 0);
+        println!("\nKAREERO_COMPANY_SHELF_CHECK website exact=1 crossed=0 withdrawn=0");
         let (stale, _) = read();
         let (retired, _) = read();
         assert!(entries.begin_official_check(&main, stale).is_err());
@@ -381,4 +425,16 @@ fn an_overtaken_read_cannot_replace_the_newer_history_cursor_on_the_same_company
     );
     assert_eq!(cursor, actual_page.last().copied());
     assert_eq!(selected.claim(late).unwrap(), 2);
+}
+
+#[test]
+fn website_handoff_has_only_the_narrow_browser_status() {
+    for (reply, status) in [
+        (WebsiteDecision::HANDED_OFF, "handed_off"),
+        (WebsiteDecision::BROWSER_ERROR, "browser_error"),
+        (WebsiteDecision::STALE, "stale"),
+        (WebsiteDecision::UNCONFIRMED, "unconfirmed"),
+    ] {
+        assert_eq!(serde_json::to_value(reply).unwrap(), json!({"status":status}));
+    }
 }
