@@ -96,7 +96,8 @@ FIREFOX_STEPS = (
 # Only fixed private-observer classifications may cross the receipt boundary.
 FIREFOX_EMPTY_NATIVE_REASONS = frozenset("firefox-permission-before-empty-" + detail for detail in (
     "name", "description", "child-count", "child-count-changed", "interface-inventory",
-    "interactive-interface", "action", "text-count", "text-value", "read",
+    "interactive-interface", "action", "text-count", "text-value", "read", "geometry", "geometry-read",
+    "geometry-interface", "geometry-changed", "geometry-context", "frame-geometry",
 ))
 FIREFOX_EMPTY_PRESENTATION_REASONS = frozenset("firefox-permission-before-" + detail for detail in (
     "empty-visibility", "empty-focus", "empty-geometry", "empty-presentation-name",
@@ -128,7 +129,8 @@ FIREFOX_PREOPEN_NATIVE_DETAILS = {
         "empty-name", "empty-description", "empty-child-count", "empty-child-count-changed",
         "empty-interface-inventory", "empty-interactive-interface", "empty-text-count",
         "empty-text-value", "empty-read", "empty-visibility", "empty-focus", "empty-geometry",
-        "empty-presentation-name", "empty-presentation-text", "empty-presentation-description",
+        "empty-geometry-read", "empty-geometry-interface", "empty-geometry-changed", "empty-geometry-context",
+        "empty-frame-geometry", "empty-presentation-name", "empty-presentation-text", "empty-presentation-description",
         "inactive", "incomplete", "empty-unconfirmed", "other-content", "partial-wording", "partial-choices",
     )},
     "firefox-permission-offer-ambiguous": "offer-ambiguous",

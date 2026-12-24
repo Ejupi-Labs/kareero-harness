@@ -1171,7 +1171,8 @@ class FirefoxPopupControls(unittest.TestCase):
                 ("no Component", "geometry-interface"), ("first read", "geometry-read"),
                 ("second read", "geometry-read"), ("partial dimensions", "geometry"),
                 ("normal second", "geometry-changed"), ("different negatives", "geometry-changed"),
-                ("bool dimension", "geometry"), ("owner", "geometry-context"),
+                ("bool dimension", "geometry"), ("float sentinel", "geometry"),
+                ("float second", "geometry-changed"), ("owner", "geometry-context"),
                 ("defunct", "geometry-context"), ("interface change", "geometry-context"),
                 ("zero frame", "frame-geometry"), ("changed frame", "frame-geometry")):
             with self.subTest(problem=problem):
@@ -1191,6 +1192,10 @@ class FirefoxPopupControls(unittest.TestCase):
                     component.side_effect = [extent((-1, -1, -1, -1)), extent((-1, 1, -1, -1))]
                 elif problem == "bool dimension":
                     component.return_value = extent((-1, -1, True, 0))
+                elif problem == "float sentinel":
+                    component.return_value = extent((-1.0, -1.0, -1.0, -1.0))
+                elif problem == "float second":
+                    component.side_effect = [extent((-1, -1, -1, -1)), extent((-1.0, -1.0, -1.0, -1.0))]
                 elif problem == "owner":
                     notice.get_process_id.return_value = PID + 1
                 elif problem == "defunct":
@@ -1271,6 +1276,20 @@ class FirefoxPopupControls(unittest.TestCase):
                 with self.assertRaises(CheckFailure):
                     session.permission_clear(first)
             send.assert_not_called()
+
+    def test_a_raw_sentinel_or_a_changed_frame_never_substitutes_for_the_live_proof(self):
+        missing = self.empty_notification()
+        missing[2]["rect"] = (-1, -1, -1, -1)
+        changed = self.no_layout_notification()
+        changed[1]["rect"] = (10, 10, 120, 25)
+        for surface, reason in ((missing, "firefox-permission-before-empty-geometry"),
+                                (changed, "firefox-permission-before-empty-frame-geometry")):
+            with self.subTest(reason=reason):
+                session = self.empty_notification_session(surface)
+                with self.failure(reason), patch.object(firefox, "input_command") as send:
+                    session.require_no_permission_offer(surface)
+                session.permission_snapshot.assert_not_called()
+                send.assert_not_called()
 
     def test_no_layout_baseline_refuses_disappearance_switch_and_changed_frame_before_input(self):
         laid_out = self.empty_notification()[:3]
