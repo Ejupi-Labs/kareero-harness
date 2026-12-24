@@ -1,0 +1,368 @@
+//! Direct employer choices stay bound to the selected applicant, goal and visit.
+//! The controlled command is registered only by its explicit integration host.
+use super::*;
+use crate::{
+    applicant_enrollment_bootstrap::linux::{
+        Unconfirmed,
+        anchor::{HeldWritingOwner, WritingAccess, exclusion_store::transaction as store},
+        company_shelf::with_verified_employer,
+    },
+    employer_exclusion::native_decisions::{
+        self as decisions, Account, DecisionScopeChoice, FrozenRequest, prepared,
+    },
+};
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::{cell::RefCell, time::Instant};
+use store::{CheckOutcome, EmployerLabel};
+use time::OffsetDateTime;
+mod history;
+mod request;
+mod selectors;
+use request::Action;
+use selectors::{OwnerLabel, Views};
+
+#[derive(Default)]
+pub(super) struct DecisionViews(RefCell<Views>);
+
+struct Session<'a> {
+    owner: &'a HeldWritingOwner<'a>,
+    entry: store::Entry,
+    account: Account,
+    goal: &'a str,
+    live: &'a dyn Fn() -> bool,
+    state: &'a DecisionViews,
+}
+
+struct Selection<'a> {
+    caller: &'a Caller,
+    entry: store::Entry,
+    root: &'a CompanyWritingRoot<'a>,
+    visit: &'a CompanyVisit,
+    check: &'a dyn Fn() -> Result<(), Unavailable>,
+}
+
+impl Selection<'_> {
+    fn verify<T>(
+        &self,
+        review: &SavedEmployerReview,
+        visit: impl FnOnce(&dyn Fn() -> bool) -> Result<T, Unavailable>,
+    ) -> Result<T, Unavailable> {
+        let detail =
+            || review.require_live(self.visit, self.caller, self.entry.entry, self.entry.goal);
+        let current = || {
+            (self.check)()?;
+            self.root.check()?;
+            detail()
+        };
+        with_verified_employer(
+            self.root,
+            &current,
+            |rows, ready| {
+                self.visit.require_saved_employer_at_admission(
+                    review,
+                    self.caller,
+                    self.entry.entry,
+                    self.entry.goal,
+                    rows,
+                    ready,
+                )
+            },
+            visit,
+        )
+    }
+}
+
+fn display(value: impl Serialize) -> Result<Value, Unavailable> {
+    serde_json::to_value(value).map_err(|_| Unavailable)
+}
+
+fn employer(review: &SavedEmployerReview) -> EmployerLabel {
+    EmployerLabel {
+        company_name: review.evidence().name.clone(),
+        domain: review.official_domain().to_owned(),
+    }
+}
+
+impl Session<'_> {
+    fn with_views<T>(
+        &self,
+        use_views: impl FnOnce(&mut Views) -> Result<T, Unavailable>,
+    ) -> Result<T, Unavailable> {
+        let mut views = self.state.0.try_borrow_mut().map_err(|_| Unavailable)?;
+        use_views(&mut views)
+    }
+
+    fn labels(&self) -> Result<OwnerLabel, Unavailable> {
+        let (account, applicant) = self.owner.review_labels()?;
+        Ok(OwnerLabel {
+            account: account.to_owned(),
+            applicant: applicant.to_owned(),
+            goal: self.goal.to_owned(),
+        })
+    }
+
+    fn present(
+        &self,
+        review: SavedEmployerReview,
+        selection: &Selection<'_>,
+        identify: bool,
+    ) -> Result<Value, Unavailable> {
+        let label = employer(&review);
+        selection.verify(&review, |current| {
+            if !current() {
+                return Err(Unavailable);
+            }
+            Ok(())
+        })?;
+        if identify {
+            let verified = selectors::Employer::from_label(&label, &review.evidence().cue);
+            return Ok(json!({"status":"verified","employer":verified}));
+        }
+        let owner = self.labels()?;
+        self.with_views(|views| {
+            display(views.issue_exclusion(self.account, owner, label, review, Instant::now())?)
+        })
+    }
+
+    fn freeze_opening(
+        &self,
+        review: &SavedEmployerReview,
+        scope: DecisionScopeChoice,
+    ) -> Result<FrozenRequest, Unavailable> {
+        let facts = review.evidence();
+        let observed_at =
+            OffsetDateTime::from_unix_timestamp(facts.observed_at).map_err(|_| Unavailable)?;
+        store::with_account(self.owner, self.entry, self.live, |held| {
+            prepared::freeze_exclusion(
+                held,
+                |account| {
+                    (facts.goal == self.entry.goal && same_owner(account, &self.account)).then(
+                        || decisions::VerifiedEmployerEvidence {
+                            account: *account,
+                            company: facts.company,
+                            association: facts.association,
+                            observation: facts.observation,
+                            observed_at,
+                            cue: facts.cue.clone(),
+                        },
+                    )
+                },
+                scope,
+            )
+            .map_err(|_| Unconfirmed)
+        })
+        .map_err(|_| Unavailable)
+    }
+
+    fn confirm_opening(
+        &self,
+        selection: &Selection<'_>,
+        key: selectors::ExclusionReviewKey,
+        scope: DecisionScopeChoice,
+    ) -> Result<Value, Unavailable> {
+        // Freeze inside an independently held selection. Reopen and recheck the
+        // original files after taking the one-shot claim, before admitting any effect.
+        let (request, claim) = self.with_views(|views| {
+            let review = views.exclusion(self.account, key, Instant::now())?;
+            let request = selection.verify(review, |current| {
+                if !current() {
+                    return Err(Unavailable);
+                }
+                self.freeze_opening(review, scope)
+            })?;
+            let claim =
+                views.claim_exclusion(self.account, key, scope, &request, Instant::now())?;
+            Ok((request, claim))
+        })?;
+        if employer(&claim.review) != claim.confirmation.employer {
+            return Err(Unavailable);
+        }
+        selection.verify(&claim.review, |current| {
+            self.submit(&request, &claim.confirmation, current)
+        })
+    }
+
+    fn submit(
+        &self,
+        request: &FrozenRequest,
+        confirmation: &selectors::Confirmation,
+        source: &dyn Fn() -> bool,
+    ) -> Result<Value, Unavailable> {
+        let live = || (self.live)() && source();
+        let outcome = store::submit(
+            self.owner,
+            self.entry,
+            &live,
+            store::DeliberateDecision {
+                request,
+                employer: confirmation.employer.clone(),
+                review: &|bytes| live() && confirmation.current(bytes, Instant::now()),
+                retain: &|bytes| {
+                    live()
+                        && self
+                            .with_views(|views| {
+                                Ok(views.retain_original(
+                                    self.account,
+                                    confirmation,
+                                    bytes,
+                                    Instant::now(),
+                                ))
+                            })
+                            .unwrap_or(false)
+                },
+            },
+            OffsetDateTime::now_utc,
+        )
+        .unwrap_or(CheckOutcome::Unconfirmed);
+        if !live() {
+            return Err(Unavailable);
+        }
+        display(selectors::project_outcome(outcome))
+    }
+}
+
+fn same_owner(account: &Account, selected: &Account) -> bool {
+    *account
+        == Account {
+            availability: account.availability,
+            ..*selected
+        }
+}
+
+impl Session<'_> {
+    fn perform(
+        &self,
+        action: Action,
+        company: Option<Selection<'_>>,
+        prepared: Option<SavedEmployerReview>,
+    ) -> Result<Value, Unavailable> {
+        match action {
+            Action::Identify { .. } | Action::ReviewExclusion { .. } => self.present(
+                prepared.ok_or(Unavailable)?,
+                &company.ok_or(Unavailable)?,
+                matches!(action, Action::Identify { .. }),
+            ),
+            Action::ConfirmExclusion { review, scope, .. } => {
+                self.confirm_opening(&company.ok_or(Unavailable)?, review, scope.into())
+            }
+            Action::Check { original, .. } => self.check(original),
+            Action::Shelf { after, .. } => self.shelf(after),
+            Action::ReviewReinstatement { decision, .. } => self.reinstate(decision),
+            Action::ConfirmReinstatement { review, .. } => self.close(review),
+            Action::LeaveExclusion { review, .. } => {
+                self.with_views(|views| {
+                    views.retire_exclusion(self.account, review, Instant::now())
+                })?;
+                Ok(Value::Null)
+            }
+            Action::LeaveReinstatement { review, .. } => {
+                self.with_views(|views| {
+                    views.retire_reinstatement(self.account, review, Instant::now())
+                })?;
+                Ok(Value::Null)
+            }
+        }
+    }
+}
+
+impl Entries {
+    fn visit_employer(
+        &self,
+        caller: &Caller,
+        issuer: &dyn ApplicantAuthority,
+        action: Action,
+        prepared: Option<SavedEmployerReview>,
+    ) -> Result<Value, Unavailable> {
+        let purpose = action.purpose();
+        let handle = action.entry();
+        self.with_applicant_route_checks(
+            caller,
+            handle,
+            issuer,
+            purpose,
+            |entry, applicant, goal, held, check, held_check, continuity| {
+                let on_company = Self::is_direct_company_child(entry);
+                let correct_route = if matches!(action, Action::Check { .. }) {
+                    on_company || matches!(entry.route, Route::Direct)
+                } else if action.on_company() {
+                    on_company
+                } else {
+                    matches!(entry.route, Route::Direct)
+                };
+                if continuity.is_none() || !correct_route {
+                    return Err(Unavailable);
+                }
+                check()?;
+                let visit = entry.company_visit.lock().map_err(|_| Unavailable)?;
+                let id = store::Entry {
+                    entry: handle,
+                    goal: entry.goal.id,
+                };
+                let selected = if purpose == ApplicantPurpose::SavedEmployerDecision {
+                    let root = held.company_writing_root().ok_or(Unavailable)?;
+                    root.check()?;
+                    Some(Selection {
+                        caller,
+                        entry: id,
+                        root,
+                        visit: &visit,
+                        check: held_check,
+                    })
+                } else {
+                    None
+                };
+                let access = action.access();
+                let mut work = Some((action, selected, prepared));
+                let mut result = None;
+                held.with_exclusion_owner(access, &mut |owner| {
+                    let live = || owner.current() && held_check().is_ok();
+                    if !live()
+                        || owner.receipt.applicant_id != applicant.applicant_id
+                        || owner.receipt.enrollment_generation != applicant.enrollment_generation
+                        || owner.receipt.selection_generation != applicant.selection_generation
+                    {
+                        return Err(Unavailable);
+                    }
+                    let account =
+                        store::selected_account(owner, id, &live).map_err(|_| Unavailable)?;
+                    let (action, company, review) = work.take().ok_or(Unavailable)?;
+                    let session = Session {
+                        owner,
+                        entry: id,
+                        account,
+                        goal: &goal.title,
+                        live: &live,
+                        state: &visit.employer_decisions,
+                    };
+                    result = Some(session.perform(action, company, review)?);
+                    live().then_some(()).ok_or(Unavailable)
+                })?;
+                check()?;
+                Ok((result.ok_or(Unavailable)?, None))
+            },
+        )
+    }
+}
+
+/// The ordinary permission set intentionally excludes this controlled command.
+/// Decode the complete envelope in the same main window that holds the entry.
+#[cfg_attr(test, tauri::command)]
+pub(crate) fn visit_employer_decisions<R: tauri::Runtime>(
+    window: WebviewWindow<R>,
+    state: State<'_, Arc<Entries>>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<Value, Unavailable> {
+    let caller = Caller::from_window(&window)?;
+    let action: Action =
+        company_shelf::company_envelope(window.label(), request.body()).map_err(|_| Unavailable)?;
+    let review = action
+        .evidence()
+        .map(|evidence| state.selected_employer(&window, action.entry(), evidence))
+        .transpose()?;
+    if caller != Caller::from_window(&window)? {
+        return Err(Unavailable);
+    }
+    let issuer = applicant_issuer(&window, action.purpose()).ok_or(Unavailable)?;
+    state.visit_employer(&caller, issuer.as_ref(), action, review)
+}

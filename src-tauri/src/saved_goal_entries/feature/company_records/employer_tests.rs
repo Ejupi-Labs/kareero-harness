@@ -1,6 +1,5 @@
 //! Exercise the real registered command with an enrolled account and two
 //! identically named employers. Only the local application runtime is a mock.
-use super::super::employer_decisions::visit_employer_decisions;
 use super::*;
 use crate::applicant_enrollment_bootstrap::linux::company_shelf::follow::SourceCheckResponse;
 use serde_json::{Value, json};
@@ -24,7 +23,7 @@ impl Entries {
             .manage(Arc::clone(&entries))
             .invoke_handler(tauri::generate_handler![
                 read_followed_companies_shelf,
-                visit_employer_decisions
+                super::super::employer_decisions::visit_employer_decisions
             ])
             .build(tauri::generate_context!())
             .unwrap();

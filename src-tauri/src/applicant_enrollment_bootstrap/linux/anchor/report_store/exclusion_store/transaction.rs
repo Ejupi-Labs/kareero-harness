@@ -195,6 +195,16 @@ fn passive<T>(
     })
 }
 
+/// Bind in-memory selectors to the current account, including when a passive
+/// Check is the only permitted operation. This supplies no decision or grant.
+pub(crate) fn selected_account(
+    owner: &HeldWritingOwner<'_>,
+    entry: Entry,
+    live: &dyn Fn() -> bool,
+) -> Result<Account, Unconfirmed> {
+    passive(owner, entry, live, |_, _, account| Ok(account))
+}
+
 /// The callback may freeze an exact reviewed action while the current account
 /// is held. It must use evidence already held by the caller and must not reopen
 /// a pager or reacquire the account. A frozen request carries no live Review.

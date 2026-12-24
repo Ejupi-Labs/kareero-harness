@@ -24,6 +24,7 @@ const REVIEW_LIFETIME: Duration = Duration::from_secs(5 * 60);
 pub(crate) struct CompanyVisit {
     state: VisitState,
     pub(super) records: super::company_records::CompanyRecords,
+    pub(super) employer_decisions: super::employer_decisions::DecisionViews,
 }
 
 #[derive(Default)]
