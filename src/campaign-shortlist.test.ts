@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import type { PreviousReportSaves } from './previous-report-saves';
 import type { ReportRequest } from './prior-application-history-page';
+import type { ReportChangeRequest, ReportRevision } from './personal-report-changes';
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
 import { afterEach, expect, it, vi } from 'vitest';
 import { mountCampaignShortlist, type CampaignShortlist } from './campaign-shortlist';
@@ -1162,6 +1163,223 @@ function personalHistory() {
   });
   return { ...view, writes, check, saves, read, result };
 }
+
+function personalChanges() {
+  const f = personalHistory();
+  const originalRequestId = savedId(980);
+  const original: ApplicantReport = { ...nativeReport(1), applicationDate: '2024-02-29' };
+  f.saves[0].push({ requestId: originalRequestId, report: original });
+  const identity = { reportId: original.reportId, originalRequestId };
+  const revisions: ReportRevision[] = [{ requestId: originalRequestId, action: 'recorded', report: original }];
+  const current = () => revisions.at(-1)!.report;
+  const snapshot = (index: number) => {
+    const result = f.result(index);
+    if (index === 0) result.reports = result.reports.map(report => report.reportId === identity.reportId ? current() : report);
+    return result;
+  };
+  f.read.mockImplementation(async index => snapshot(index));
+  const read = vi.fn(async (_input: unknown) => ({ posting: f.reference(0), ...identity, current: current(),
+    entries: structuredClone(revisions), continuation: null, changeAllowed: !current().withdrawn }));
+  const offer = vi.fn(async (input: { identity: typeof identity; expectedRevision: number; action: 'correct' | 'withdraw' }) => ({
+    posting: f.reference(0), identity: input.identity, expectedRevision: input.expectedRevision, action: input.action,
+    requestId: savedId(981 + input.expectedRevision + (input.action === 'withdraw' ? 100 : 0)),
+  }));
+  const save = vi.fn(async (request: ReportChangeRequest) => {
+    const before = current();
+    expect(request.reportId).toBe(identity.reportId); expect(request.originalRequestId).toBe(originalRequestId);
+    expect(request.expectedRevision).toBe(before.revision);
+    const report: ApplicantReport = { ...before, revision: before.revision! + 1, changedAt: request.action === 'correct'
+      ? '2026-03-02T12:00:00Z' : '2026-03-03T12:00:00Z', withdrawn: request.action === 'withdraw',
+      ...(request.action === 'correct' ? { reportedChannel: request.reportedChannel, applicationDate: request.applicationDate } : {}) };
+    revisions.push({ requestId: request.requestId, action: request.action === 'correct' ? 'corrected' : 'withdrawn', report });
+    return { kind: 'committed_change', requestId: request.requestId, originalRequestId, action: request.action,
+      posting: f.reference(0), report };
+  });
+  const check = vi.fn(async (request: ReportChangeRequest) => {
+    const row = revisions.find(r => r.requestId === request.requestId);
+    return row ? { kind: 'committed_change', requestId: row.requestId, originalRequestId, action: request.action,
+      posting: f.reference(0), report: row.report } : { kind: 'unconfirmed' };
+  });
+  const ordinary = f.call.getMockImplementation()!;
+  const children = new Map<string, number>();
+  f.call.mockImplementation(async (command, args) => {
+    const input = args?.input as { entry: string; identity: typeof identity; expectedRevision: number;
+      action: 'correct' | 'withdraw'; afterRevision?: number | null; request: ReportChangeRequest; row?: { assessmentId: string } };
+    if (command === 'enter_prior_application_history') {
+      const child = await ordinary(command, args) as string;
+      children.set(child, f.rows.findIndex(row => row.assessmentId === input.row?.assessmentId));
+      return child;
+    }
+    if (children.get(input?.entry) === 0) {
+      if (command === 'read_prior_application_report_changes') {
+        expect(input.identity).toEqual(identity); expect(input.afterRevision).toBeNull();
+        return read(input);
+      }
+      if (command === 'offer_prior_application_report_change') {
+        expect(input.identity).toEqual(identity);
+        return offer(input);
+      }
+      if (command === 'save_prior_application_report_change') return save(input.request);
+      if (command === 'check_prior_application_report_change') return check(input.request);
+    }
+    if (command === 'return_from_prior_application_history') children.delete(input.entry);
+    return ordinary(command, args);
+  });
+  const card = () => f.host.querySelector<HTMLElement>('#application-history-report-' + identity.reportId)!;
+  const action = (label: string) => card().querySelector<HTMLButtonElement>(`button[aria-label="${label} · Save 1"]`)!;
+  const text = (name: string) => [...f.host.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === name)!;
+  const active = (control: HTMLButtonElement) => !!control && !control.disabled && control.getAttribute('aria-disabled') !== 'true';
+  async function openChange(kind: 'Correct report' | 'Withdraw report') {
+    const button = action(kind); button.focus(); button.click();
+    await vi.waitFor(() => expect(text(kind === 'Correct report' ? 'Save correction' : 'Confirm withdrawal')).toBeTruthy());
+  }
+  return { ...f, identity, original, revisions, current, snapshot, changesRead: read, changesOffer: offer,
+    changesSave: save, changesCheck: check, card, action, text, active, openChange };
+}
+
+it('corrects and withdraws one recorded application, preserving its original receipt and reading every attributable change', async () => {
+  const f = personalChanges();
+  const app = await f.mountDefaultTransport();
+  await f.open(0);
+  expect(f.host.textContent).toContain('on this device');
+  const card = f.card(), originalDisclosure = card.querySelector('.personal-history-original')!;
+  const correction = f.action('Correct report');
+  expect(f.active(correction)).toBe(true);
+  expect(f.active(f.action('Withdraw report'))).toBe(true);
+  await f.openChange('Correct report');
+  const channel = card.querySelector<HTMLSelectElement>('select')!;
+  const date = card.querySelector<HTMLInputElement>('input[type=date]')!;
+  expect(channel.value).toBe('email'); expect(date.value).toBe('2024-02-29');
+  const save = f.text('Save correction');
+  expect(f.active(save)).toBe(false); save.click(); expect(f.changesSave).not.toHaveBeenCalled();
+  channel.value = 'employer_website'; channel.dispatchEvent(new Event('change', { bubbles: true }));
+  date.value = ''; date.dispatchEvent(new Event('input', { bubbles: true }));
+  await vi.waitFor(() => expect(f.active(save)).toBe(true));
+  save.focus(); save.click(); save.click();
+  await vi.waitFor(() => expect(f.host.textContent).toContain('Report corrected'));
+  await vi.waitFor(() => expect(card.textContent).toContain('Last report change2026-03-02T12:00:00Z'));
+  expect(f.changesSave).toHaveBeenCalledExactlyOnceWith({ ...f.identity, requestId: savedId(982), action: 'correct',
+    expectedRevision: 1, reportedChannel: 'employer_website', applicationDate: null });
+  expect(card.textContent).toContain('Application dateUnknown');
+  expect(card.querySelector('.personal-history-original')).toBe(originalDisclosure);
+  expect(originalDisclosure.textContent).toContain('Original application date2024-02-29');
+  const back = f.text('Back to report'); back.focus(); back.click();
+  expect(document.activeElement).toBe(correction);
+  const review = f.action('Review changes'); review.focus(); review.click();
+  await vi.waitFor(() => expect(card.textContent).toContain('Revision 2 · Corrected'));
+  const history = card.querySelector('.personal-history-changes')!;
+  expect(history.textContent).toContain('Revision 1 · Recorded');
+  expect(history.textContent).toContain('2024-02-29'); expect(history.textContent).toContain('Unknown');
+  const reviewBack = f.text('Back to report'); reviewBack.focus(); reviewBack.click();
+  expect(document.activeElement).toBe(review);
+  await f.openChange('Withdraw report');
+  expect(card.textContent).toContain('does not withdraw the actual application');
+  expect(card.textContent).toContain('Employer website');
+  const cancel = f.text('Cancel'); cancel.focus(); cancel.click();
+  expect(document.activeElement).toBe(f.action('Withdraw report'));
+  expect(f.changesSave).toHaveBeenCalledTimes(1);
+  await f.openChange('Withdraw report');
+  const withdraw = f.text('Confirm withdrawal');
+  await vi.waitFor(() => expect(f.active(withdraw)).toBe(true));
+  withdraw.focus(); withdraw.click(); withdraw.click();
+  await vi.waitFor(() => expect(f.current().withdrawn).toBe(true));
+  await vi.waitFor(() => expect(card.querySelector(':scope > div')?.textContent).toContain('Report withdrawn'));
+  expect(f.changesSave.mock.calls[1][0]).toEqual({ ...f.identity, requestId: savedId(1083), action: 'withdraw', expectedRevision: 2 });
+  const resultBack = f.text('Back to report'); resultBack.focus(); resultBack.click();
+  expect(document.activeElement).toBe(card);
+  expect(f.action('Correct report')).toBeNull(); expect(f.action('Withdraw report')).toBeNull();
+  f.action('Review changes').click();
+  await vi.waitFor(() => expect(card.textContent).toContain('Revision 3 · Withdrawn'));
+  expect(f.revisions[0].report).toEqual(f.original); expect(f.saves[1]).toHaveLength(0);
+  expect(f.writes).not.toHaveBeenCalled(); expect(f.check).not.toHaveBeenCalled();
+  app.dispose();
+});
+
+it('retains a change draft during a delayed offer and cancels without writing or starting a competing action', async () => {
+  const f = personalChanges();
+  const offer = f.changesOffer.getMockImplementation()!;
+  let release!: () => void;
+  f.changesOffer.mockImplementationOnce(async input => { await new Promise<void>(resolve => { release = resolve; }); return offer(input); });
+  const app = await f.mountDefaultTransport(); await f.open(0);
+  await f.openChange('Correct report');
+  await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+  const channel = f.card().querySelector<HTMLSelectElement>('select')!, date = f.card().querySelector<HTMLInputElement>('input[type=date]')!;
+  channel.value = 'other'; channel.dispatchEvent(new Event('change', { bubbles: true }));
+  date.value = ''; date.focus(); date.dispatchEvent(new Event('input', { bubbles: true }));
+  f.action('Withdraw report').click(); f.control('Record a prior application')?.click();
+  expect(f.card().querySelectorAll('form')).toHaveLength(1);
+  expect(f.offer).not.toHaveBeenCalled(); expect(f.changesSave).not.toHaveBeenCalled();
+  release(); await vi.waitFor(() => expect(f.active(f.text('Save correction'))).toBe(true));
+  expect(channel.value).toBe('other'); expect(date.value).toBe(''); expect(document.activeElement).toBe(date);
+  const cancel = f.text('Cancel'); cancel.focus(); cancel.click();
+  expect(document.activeElement).toBe(f.action('Correct report'));
+  expect(f.card().querySelector('form')).toBeNull(); expect(f.changesSave).not.toHaveBeenCalled();
+  app.dispose();
+});
+
+it('checks a lost correction response with its identical frozen request, withholding new writes and preserving later focus', async () => {
+  const f = personalChanges();
+  const save = f.changesSave.getMockImplementation()!;
+  f.changesSave.mockImplementationOnce(async request => { await save(request); throw new Error('Lost committed reply'); });
+  const app = await f.mountDefaultTransport(); await f.open(0); await f.openChange('Correct report');
+  const channel = f.card().querySelector<HTMLSelectElement>('select')!;
+  channel.value = 'other'; channel.dispatchEvent(new Event('change', { bubbles: true }));
+  const confirm = f.text('Save correction'); await vi.waitFor(() => expect(f.active(confirm)).toBe(true)); confirm.click();
+  await vi.waitFor(() => expect(f.active(f.text('Check this change'))).toBe(true));
+  expect(channel.disabled).toBe(true); expect(channel.value).toBe('other');
+  expect(f.active(f.action('Withdraw report'))).toBe(false); f.action('Withdraw report').click();
+  expect(f.active(f.control('Record a prior application'))).toBe(false);
+  const check = f.changesCheck.getMockImplementation()!;
+  let release!: () => void;
+  f.changesCheck.mockImplementationOnce(async request => { await new Promise<void>(resolve => { release = resolve; }); return check(request); });
+  f.text('Check this change').click(); await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+  const back = f.control('Back to Campaign shortlist'); back.focus(); release();
+  await vi.waitFor(() => expect(f.card().textContent).toContain('Last report change2026-03-02T12:00:00Z'));
+  expect(document.activeElement).toBe(back);
+  expect(f.changesSave).toHaveBeenCalledTimes(1);
+  expect(f.changesCheck).toHaveBeenCalledExactlyOnceWith(f.changesSave.mock.calls[0][0]);
+  expect(f.writes).not.toHaveBeenCalled(); app.dispose();
+});
+
+it('retains a confirmed change when the refreshed history conflicts and refuses a crossed or stale offer', async () => {
+  const f = personalChanges();
+  const app = await f.mountDefaultTransport(); await f.open(0);
+  const offer = f.changesOffer.getMockImplementation()!;
+  f.changesOffer.mockImplementationOnce(async input => ({ ...await offer(input), posting: f.reference(1) }));
+  await f.openChange('Correct report');
+  await vi.waitFor(() => expect(f.card().textContent).toContain('Change unavailable'));
+  expect(f.active(f.text('Save correction'))).toBe(false); expect(f.changesSave).not.toHaveBeenCalled();
+  f.text('Cancel').click();
+  await f.openChange('Correct report');
+  const channel = f.card().querySelector<HTMLSelectElement>('select')!;
+  channel.value = 'other'; channel.dispatchEvent(new Event('change', { bubbles: true }));
+  await vi.waitFor(() => expect(f.active(f.text('Save correction'))).toBe(true));
+  f.read.mockImplementation(async index => f.result(index)); // stale current summary after committed change
+  f.text('Save correction').click();
+  await vi.waitFor(() => expect(f.card().textContent).toContain('history could not be refreshed'));
+  expect(f.card().textContent).toContain('Report corrected'); expect(f.card().textContent).toContain('Other');
+  expect(f.active(f.action('Correct report'))).toBe(false);
+  expect(f.active(f.control('Record a prior application'))).toBe(false);
+  expect(f.changesSave).toHaveBeenCalledTimes(1); expect(f.changesCheck).not.toHaveBeenCalled(); app.dispose();
+});
+
+it('does not expose a change from a departed posting and permits existing changes at the original report limit', async () => {
+  const f = personalChanges();
+  for (let i = 2; i <= 20; i++) f.saves[0].push({ requestId: savedId(1100 + i), report: nativeReport(i) });
+  const app = await f.mountDefaultTransport(); f.historyAction(0).click();
+  await vi.waitFor(() => expect(f.card()).toBeTruthy());
+  expect(f.control('Record a prior application')).toBeUndefined();
+  expect(f.active(f.action('Correct report'))).toBe(true);
+  const read = f.changesRead.getMockImplementation()!;
+  let release!: () => void;
+  f.changesRead.mockImplementationOnce(async input => { await new Promise<void>(resolve => { release = resolve; }); return read(input); });
+  await f.openChange('Correct report'); await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+  f.control('Back to Campaign shortlist').click(); await vi.waitFor(() => expect(f.historyAction(1)).toBeTruthy());
+  await f.open(1); release(); await Promise.resolve(); await Promise.resolve();
+  expect(f.host.textContent).toContain(f.reference(1).sourceUrl);
+  expect(f.host.textContent).not.toContain('Correct report'); expect(f.changesOffer).not.toHaveBeenCalled();
+  expect(f.changesSave).not.toHaveBeenCalled(); app.dispose();
+});
 
 it('records my submission on the selected namesake even when the separate delivery history cannot be read', async () => {
   const f = personalHistory();
