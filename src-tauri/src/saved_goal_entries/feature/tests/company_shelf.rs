@@ -60,8 +60,16 @@ pub(crate) fn assert_company_shelf_fresh_child(
     goal: Uuid,
     expected: serde_json::Value,
     originals: &[Uuid],
+    detail: &serde_json::Value,
 ) {
-    check_company_shelf_wire(profile, issuer, goal, expected, false, Some(originals));
+    check_company_shelf_wire(
+        profile,
+        issuer,
+        goal,
+        expected,
+        false,
+        Some((originals, detail)),
+    );
 }
 
 fn check_company_shelf_wire(
@@ -70,16 +78,13 @@ fn check_company_shelf_wire(
     goal: Uuid,
     expected: serde_json::Value,
     first_review: bool,
-    originals: Option<&[Uuid]>,
+    fresh_child: Option<(&[Uuid], &serde_json::Value)>,
 ) {
-    use crate::{
-        applicant_enrollment_bootstrap::linux::{
-            company_lifecycle::ShelfAttestation, company_shelf::PendingCompanyRead,
-        },
-        saved_goal_entries::read_followed_company,
+    use crate::applicant_enrollment_bootstrap::linux::{
+        company_lifecycle::ShelfAttestation, company_shelf::PendingCompanyRead,
     };
-    use std::collections::HashSet;
     use serde_json::{Value, json};
+    use std::collections::HashSet;
     use tauri::{
         WebviewUrl, WebviewWindowBuilder,
         ipc::{CallbackFn, InvokeBody},
@@ -91,7 +96,8 @@ fn check_company_shelf_wire(
         .manage(Arc::clone(&entries))
         .invoke_handler(tauri::generate_handler![
             read_followed_companies_shelf,
-            read_followed_company
+            crate::saved_goal_entries::read_followed_company,
+            crate::saved_goal_entries::check_saved_company_follow
         ])
         .build(tauri::generate_context!())
         .unwrap();
@@ -152,15 +158,28 @@ fn check_company_shelf_wire(
         )
         .map(|body| body.deserialize::<Value>().unwrap())
     };
-    let shelf = |entry| invoke("read_followed_companies_shelf", json!({"input": {"entry": entry}}));
-    let detail = |entry, company| {
-        invoke("read_followed_company", json!({"input": {"entry": entry, "company": company}}))
+    let shelf = |entry| {
+        invoke(
+            "read_followed_companies_shelf",
+            json!({"input": {"entry": entry}}),
+        )
     };
+    let company_request = |command, entry, company| {
+        invoke(
+            command,
+            json!({"input": {"entry": entry, "company": company}}),
+        )
+    };
+    let detail = |entry, company| company_request("read_followed_company", entry, company);
+    let check = |entry, company| company_request("check_saved_company_follow", entry, company);
     let read = |entry, parent| {
         let mut reply = shelf(entry).unwrap();
-        let mut tokens = HashSet::new();
+        let mut tokens = Vec::new();
+        let mut unique = HashSet::new();
         if expected["status"] == "available" {
-            let companies = reply["companies"].as_array_mut().expect("available company rows");
+            let companies = reply["companies"]
+                .as_array_mut()
+                .expect("available company rows");
             assert!(!companies.is_empty());
             for row in companies {
                 let company = row
@@ -174,17 +193,19 @@ fn check_company_shelf_wire(
                 assert_eq!(token.get_version_num(), 4);
                 assert_eq!(token.get_variant(), uuid::Variant::RFC4122);
                 assert!(![parent, entry, goal].contains(&token));
-                assert!(!originals.is_some_and(|ids| ids.contains(&token)));
-                assert!(tokens.insert(token), "duplicate company token");
+                assert!(!fresh_child.is_some_and(|(ids, _)| ids.contains(&token)));
+                assert!(unique.insert(token), "duplicate company token");
+                tokens.push(token);
             }
         }
         assert_eq!(reply, expected);
         tokens
     };
-    let assert_departed = |entry, tokens: &HashSet<Uuid>| {
+    let assert_departed = |entry, tokens: &[Uuid]| {
         assert_eq!(shelf(entry), Err(json!("stale_parent")));
         for token in tokens {
             assert_eq!(detail(entry, token), Err(json!("stale_parent")));
+            assert_eq!(check(entry, token), Err(json!("stale_parent")));
         }
     };
     let tokens = read(child, parent);
@@ -193,13 +214,29 @@ fn check_company_shelf_wire(
     assert_departed(child, &tokens);
 
     // Keep repeated live reads away from the single-visit counter assertions.
-    if originals.is_some() {
+    if let Some((_, wanted)) = fresh_child {
         assert!(!tokens.is_empty());
         let next = enter(restored);
         let fresh = read(next, restored);
-        assert!(tokens.is_disjoint(&fresh), "a fresh child reused an old company token");
-        for token in &tokens {
-            assert_eq!(detail(next, token), Err(json!("stale_parent")));
+        assert!(
+            tokens.iter().all(|token| !fresh.contains(token)),
+            "a fresh child reused an old company token"
+        );
+        let index = expected["companies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|label| label == &wanted["company"])
+            .expect("the detail belongs to an exact listed company");
+        let token = &fresh[index];
+        let mut details = (*wanted).clone();
+        details["company"]["company"] = json!(token);
+        let saved = json!({"status": "saved", "company": details["company"]});
+        assert_eq!(detail(next, token), Ok(details));
+        assert_eq!(check(next, token), Ok(saved));
+        for old in &tokens {
+            assert_eq!(detail(next, old), Err(json!("stale_parent")));
+            assert_eq!(check(next, old), Err(json!("stale_parent")));
         }
         leave(next);
         assert_departed(next, &fresh);
