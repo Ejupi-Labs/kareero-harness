@@ -4,8 +4,8 @@ use super::{Unconfirmed, company_lifecycle::Hex, company_shelf};
 use private_sqlite::{PreparedRows, PrivateStoreUnavailable};
 use provider_connections::company_source::{CompanyJob, CompanyObservation};
 use serde::Serialize;
-use std::borrow::Cow;
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use uuid::Uuid;
 
 #[cfg(test)]
@@ -92,9 +92,7 @@ pub(crate) struct ReviewedObservation {
 }
 
 impl ReviewedObservation {
-    pub(crate) fn from_source(
-        value: CompanyObservation,
-    ) -> Result<Self, Unconfirmed> {
+    pub(crate) fn from_source(value: CompanyObservation) -> Result<Self, Unconfirmed> {
         Self::from_source_with_opening(value, None)
     }
 
@@ -226,7 +224,12 @@ impl FollowInput {
         let digest = match self.observation.opening() {
             Some(opening) => binding(
                 b"kareero-company-follow-opening-v2",
-                (Hex(legacy_digest), 1u8, opening.board_url(), opening.title()),
+                (
+                    Hex(legacy_digest),
+                    1u8,
+                    opening.board_url(),
+                    opening.title(),
+                ),
             )?,
             None => legacy_digest,
         };

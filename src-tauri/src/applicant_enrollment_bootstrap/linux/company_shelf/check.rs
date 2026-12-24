@@ -111,7 +111,7 @@ fn exact_follow(
         return Err(PrivateStoreUnavailable);
     }
     let stored = follow::cold(rows, ready, goal, follow.request())?;
-    if stored.intent_digest() != follow.intent_digest() {
+    if stored.intent_digest() != follow.intent_for_store(rows)? {
         return Err(PrivateStoreUnavailable);
     }
     let receipt = if stored.is_first_save() {

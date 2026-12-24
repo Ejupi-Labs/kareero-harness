@@ -104,7 +104,9 @@ impl StoreVersion {
     fn marker_definition(self) -> std::borrow::Cow<'static, str> {
         match self {
             Self::Original => FOLLOWED_COMPANY_STORE.into(),
-            Self::Openings => FOLLOWED_COMPANY_STORE.replace("version = 1", "version = 2").into(),
+            Self::Openings => FOLLOWED_COMPANY_STORE
+                .replace("version = 1", "version = 2")
+                .into(),
         }
     }
 
