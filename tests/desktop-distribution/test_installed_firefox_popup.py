@@ -1922,6 +1922,8 @@ class FirefoxPopupControls(unittest.TestCase):
                 self.extension_structure(popup)
                 with self.permission_clock():
                     self.assertTrue(session.open_popup(permission_deadline=16))
+                    session.popup_events.create.assert_not_called()
+                    self.assertIsNone(session.popup_events.callback)
                     session.observe_return_menu(menu, None)
                     if change == "none":
                         session.observe_return_menu(popup, root)
