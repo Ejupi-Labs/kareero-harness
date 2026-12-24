@@ -64,9 +64,10 @@ export function personalReportResponseView(options: Host) {
     heading.id = 'personal-response-' + card.report.reportId;
     heading.tabIndex = -1; panel.setAttribute('aria-labelledby', heading.id);
     const owner = { card, invoking, panel, heading };
+    const takeFocus = doc.activeElement === invoking && !options.selectionIn([section]);
     panel.append(heading); card.panel.append(panel); visit = owner;
-    if (doc.activeElement === invoking && !options.selectionIn([section])) focusWorkspaceControl(heading, panel);
     options.changed();
+    if (takeFocus && owns(owner) && doc.activeElement === invoking) focusWorkspaceControl(heading, panel);
     return owner;
   }
   function close(owner: Visit) {
@@ -267,15 +268,24 @@ export function personalReportResponseView(options: Host) {
       const heading = make('h5', `Response saved · Save ${card.original.saveNumber}`); heading.tabIndex = -1;
       const rows = make('ol', '', 'personal-response-list'); appendResponse(rows, reply.entry, false);
       const back = button('Back to report', () => close(owner));
-      result.append(heading, rows, back); owner.panel.append(result);
-      if (takeFocus) focusWorkspaceControl(heading, result);
-      else options.announce(`Response saved on Save ${card.original.saveNumber}.`, true);
-      if (!form.contains(doc.activeElement)) form.remove();
-      else {
-        // A later return to the still-focused control keeps that target connected.
-        for (const field of [response, received, note, save, check]) field.addEventListener('blur', () => queueMicrotask(() => {
-          if (current() && !form.contains(doc.activeElement) && !options.selectionIn([form])) form.remove();
-        }));
+      result.append(heading, rows, back);
+      if (takeFocus) {
+        // Measure the surviving result after the form above it has left the layout.
+        form.replaceWith(result);
+        if (current() && (doc.activeElement === doc.body || doc.activeElement === control)) {
+          focusWorkspaceControl(heading, result);
+        } else if (current()) options.announce(`Response saved on Save ${card.original.saveNumber}.`, true);
+      } else {
+        owner.panel.append(result);
+        const canRetire = () => current() && !form.contains(doc.activeElement) && !options.selectionIn([form]);
+        if (canRetire()) form.remove();
+        else {
+          // Keep the later focus or selection connected until the person leaves it.
+          const retire = () => { if (canRetire()) form.remove(); };
+          for (const field of [response, received, note, save, check]) field.addEventListener('blur', () => queueMicrotask(retire));
+          void options.waitOutside([form]).then(retire);
+        }
+        options.announce(`Response saved on Save ${card.original.saveNumber}.`, true);
       }
       await options.refresh(current);
     }

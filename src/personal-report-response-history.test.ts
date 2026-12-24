@@ -27,7 +27,7 @@ function setup() {
   const host = document.body.appendChild(document.createElement('main'));
   let current = later, child = id(90), committed: ReportResponseEntry[] = [];
   let lost = true, stale = false, offerId = 50;
-  let freeze: ((response: unknown) => void) | undefined, delay = false;
+  let freeze: ((response: unknown) => void) | undefined, delay = false, delayCheck = false;
   const back = vi.fn();
   const call = vi.fn(async (command: string, args?: Record<string, unknown>): Promise<unknown> => {
     if (command === 'read_prior_application_posting') return posting;
@@ -63,8 +63,12 @@ function setup() {
         recordedAt: '2026-03-03T12:00:00Z' }];
       if (lost) { lost = false; throw Error('Lost original reply'); }
     }
-    if (command === responseCommands.save || command === responseCommands.check) return { kind: 'committed_response', posting,
-      ...identity, entry: committed.find(entry => entry.requestId === input.request.requestId) };
+    if (command === responseCommands.save || command === responseCommands.check) {
+      const answer = { kind: 'committed_response', posting, ...identity,
+        entry: committed.find(entry => entry.requestId === input.request.requestId) };
+      if (command === responseCommands.check && delayCheck) return new Promise(resolve => { freeze = () => resolve(answer); });
+      return answer;
+    }
     throw Error(`Unexpected command ${command}`);
   });
   let screen: ReturnType<typeof mountPriorApplicationHistory> | undefined;
@@ -85,7 +89,8 @@ function setup() {
   const calls = (command: string) => call.mock.calls.filter(([name]) => name === command);
   return { host, card, open, calls, back, close: () => screen?.dispose(),
     withdraw() { current = { ...later, revision: 2, withdrawn: true, changedAt: '2026-03-04T10:00:00Z' }; },
-    stale() { stale = true; lost = false; }, delay() { delay = true; }, delivery() { return freeze; } };
+    stale() { stale = true; lost = false; }, delay() { delay = true; }, delayCheck() { delayCheck = true; },
+    delivery() { return freeze; } };
 }
 function control(scope: HTMLElement, label: string) {
   return [...scope.querySelectorAll('button')].find(button => button.textContent === label && !button.hidden);
@@ -118,7 +123,7 @@ describe('personal response history in Direct', () => {
     expect(first.getAttribute('aria-label')).toContain('Save 3');
     expect(second.getAttribute('aria-label')).toContain('Save 5');
     click(second);
-    expect(f.card().textContent).toContain('older Kareero');
+    expect(f.card().textContent).toContain('Older Kareero versions cannot open personal report history once a response has been saved.');
     expect(f.card().textContent).toContain('Unknown');
     const fields = enter(f.card(), 'interview', '2024-02-29', '  ' + note + '  ');
     expect(f.calls(responseCommands.read)).toHaveLength(0);
@@ -155,6 +160,58 @@ describe('personal response history in Direct', () => {
     expect(f.card().textContent).not.toContain(note);
     expect(f.calls(responseCommands.save)).toHaveLength(2);
     f.close();
+  });
+
+  it('reveals the form and confirmed response only after the content above them has been removed', async () => {
+    const f = setup(); f.open();
+    const trigger = await active(f.card, 'Record a response');
+    const priorReport = await active(() => f.host, 'Record a prior application');
+    const before = HTMLElement.prototype.getBoundingClientRect;
+    const measurements: { text: string; connected: boolean; focused: boolean }[] = [];
+    let submitted: HTMLFormElement | undefined;
+    const measure = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const text = this.textContent ?? '';
+      if (text === 'Record a response · Save 5' || text === 'Response saved · Save 5') {
+        measurements.push({ text, connected: (text.startsWith('Record') ? priorReport : submitted)?.isConnected ?? true,
+          focused: document.activeElement === this });
+      }
+      return before.call(this);
+    });
+    try {
+      click(trigger);
+      submitted = enter(f.card(), 'interview', '', note).form;
+      click(await active(f.card, 'Save response'));
+      click(await active(f.card, 'Check this response'));
+      const back = await active(f.card, 'Back to report');
+      expect(document.activeElement?.textContent).toBe('Response saved · Save 5');
+      expect(measurements).toEqual([
+        { text: 'Record a response · Save 5', connected: false, focused: true },
+        { text: 'Response saved · Save 5', connected: false, focused: true },
+      ]);
+      expect(submitted.isConnected).toBe(false);
+      click(back);
+      expect(document.activeElement).toBe(trigger);
+    } finally { measure.mockRestore(); f.close(); }
+  });
+
+  it('leaves later navigation focus alone when an outstanding response Check confirms', async () => {
+    const f = setup(); f.open();
+    try {
+      click(await active(f.card, 'Record a response'));
+      const { form } = enter(f.card(), 'interview', '', note);
+      click(await active(f.card, 'Save response'));
+      const check = await active(f.card, 'Check this response');
+      f.delayCheck(); click(check);
+      await vi.waitFor(() => expect(f.delivery()).toBeTypeOf('function'));
+      const leave = await active(() => f.host, 'Back to Campaign shortlist');
+      leave.focus();
+      f.delivery()!(null);
+      await active(f.card, 'Back to report');
+      expect(document.activeElement).toBe(leave);
+      expect(form.isConnected).toBe(false);
+      expect(f.card().textContent).toContain('Response saved · Save 5');
+      expect(f.back).not.toHaveBeenCalled();
+    } finally { f.close(); }
   });
 
   it('holds a repeated Enter and preserves the draft through an explicitly refreshed stale refusal', async () => {
