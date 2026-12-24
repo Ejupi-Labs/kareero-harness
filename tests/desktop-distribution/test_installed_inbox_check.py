@@ -48,6 +48,10 @@ class InstalledInboxReceiptTests(unittest.TestCase):
 
         options = dict(firefox_assets=expected_pins())
         stop = check.FIREFOX_VISIT.index('original-records-unchanged') + 1
+        self.assertTrue({
+            'firefox-close-before-panel-permission-' + detail
+            for detail in ('evidence', 'live', 'competing', 'identity', 'departure')
+        } <= check.FIREFOX_CLOSE_ACTOR_REFUSALS)
         for reason in sorted(check.FIREFOX_CLOSE_ACTOR_REFUSALS):
             if not reason.startswith('firefox-close-before-panel-'):
                 continue

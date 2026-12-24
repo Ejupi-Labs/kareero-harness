@@ -6598,15 +6598,20 @@ class FirefoxPopupControls(unittest.TestCase):
                 session.close()
             session.key.assert_not_called()
 
-    def test_close_decorated_frame_binds_client_and_refuses_visible_permission(self):
+    def completed_permission_close(self, *, departure=True, blank=False):
         session = self.closing_session()
         session.closing_surface = types.MethodType(firefox.FirefoxSession.closing_surface, session)
         session.close_panel = types.MethodType(firefox.FirefoxSession.close_panel, session)
         session.owned_windows = Mock(return_value=[MAIN_ROW])
         session.x_focus = Mock(return_value=(int(MAIN, 16), int(MAIN, 16)))
         session.window_viewport = Mock(return_value=VIEW)
+        session.active = Mock(return_value=MAIN)
+        session.viewport = Mock(return_value=VIEW)
+        session.fixture_selected = Mock(return_value=True)
+        session.close_grace.return_value = 0
         app, frame = native_permission()[:2]
         frame["rect"] = (-5, -24, 410, 629)
+        app["raw_application_name"] = "Firefox Test Edition"
         parents = (*frame["ancestors"], ("frame", frame["name"]))
         tab = dict(row(firefox.TITLE, "page tab", ancestors=parents),
                    path=(0, 0, 0), native_path="/fixture-tab", owner=PID)
@@ -6618,28 +6623,117 @@ class FirefoxPopupControls(unittest.TestCase):
                 *[dict(row("", text=text, ancestors=(*parents, ("document web", firefox.TITLE))),
                        path=(0, 0, 1, index), native_path=f"/paragraph/{index}", owner=PID)
                   for index, text in enumerate((firefox.EMPLOYER, firefox.EXCERPT), 1)]]
-        rows = [app, frame, tab, document, *page]
-        frame["native_tree"] = tuple((item["path"], item["native_path"], PID, item["role"], True)
-                                     for item in (frame, tab, document))
-        context = firefox.permission_context(rows, PID)
-        session.preopen_notification = (context, None)
+        def surface(extra):
+            rows = [dict(item, states=set(item["states"])) for item in (app, frame, tab, document, *page, *extra)]
+            self.extension_structure(rows)
+            return rows
+
+        clean = surface(())
+        permission = [dict(item, path=(0, 0, 2, *item["path"][3:])) for item in native_permission()[2:]]
+        active = surface(permission)
+        retired = surface(dict(item, states=set(), rect=None, text="") for item in permission)
+        notice = self.no_layout_notification(False)[2]
+        notice.update(path=(0, 0, 2), native_path=permission[0]["native_path"],
+                      empty_frame=(firefox.native_identity(frame), frame["ancestors"], frame["rect"]))
+        empty = surface((notice,))
+        baseline = empty if blank else clean
+        context = firefox.permission_context(baseline, PID)
+        original_blank = firefox.empty_chrome_surface(baseline) if blank else None
+        session.preopen_notification = (context, original_blank)
+        if original_blank is not None:
+            session.empty_notification = (original_blank, None)
         session.preopen_application_name = app["raw_application_name"]
-        session.preopen_tree = firefox.native_menu_tree(rows, context, PID, "test-setup")
+        session.preopen_tree = firefox.native_menu_tree(baseline, context, PID, "test-setup")
+        session.permission_request_started = True
+        session.permission_context = context
+        state, session.permission_prior = session.observe_permission(active)
+        self.assertEqual(state, "live")
+        session.permission_click_started = session.permission_click_completed = True
+        if departure:
+            for _ in range(2):
+                self.assertEqual(session.observe_permission(clean), ("absent", None))
+        session.permission_snapshot = Mock(side_effect=AssertionError("use the current complete close observation"))
         session.confirmed_receipt_branch = (("/original-popup", PID, "document web"),)
-        session.snapshot = Mock(return_value=rows)
+        return session, clean, empty, active, retired
+
+    def add_confirmed_close_receipt(self, session, rows):
+        frame = rows[1]
+        path = (*frame["path"], sum(path[:-1] == frame["path"] for path, *_ in frame["native_tree"]))
+        root = dict(row(firefox.POPUP, "document web", ancestors=(*frame["ancestors"], ("frame", frame["name"])),
+                        rect=(8, 8, 340, 550)), path=path, native_path="/original-popup", owner=PID)
+        receipt = dict(row("Delivery result", "panel", focused=True, description=firefox.RECEIPT,
+                           ancestors=(*root["ancestors"], ("document web", root["name"]))),
+                       path=(*path, 0), native_path="/delivery-result", owner=PID)
+        rows = [*rows, root, receipt]
+        self.extension_structure(rows)
+        session.confirmed_receipt_branch = firefox.receipt_branch(root, frame, PID)
+        return rows
+
+    def test_close_decorated_frame_binds_client_and_refuses_visible_permission(self):
+        session, clean, _, active, _ = self.completed_permission_close()
+        session.snapshot = Mock(return_value=clean)
         self.assertIsNone(session.close_panel(session.closing_surface()))
         session.window_viewport.return_value = (10, 0, 400, 600)
         with self.failure("firefox-close-before-viewport"):
             session.closing_surface()
         session.window_viewport.return_value = VIEW
-        permission = native_permission()[2:]
-        permission = [dict(item, path=(0, 0, 2, *item["path"][3:])) for item in permission]
-        session.snapshot.return_value = [*rows, *permission]
-        frame["native_tree"] += tuple((item["path"], item["native_path"], PID, item["role"], True)
-                                      for item in permission)
-        with self.failure("firefox-close-before-panel-permission"):
+        session.snapshot.return_value = active
+        with self.failure("firefox-close-before-panel-permission-live"):
             session.close_panel(session.closing_surface())
         session.key.assert_not_called()
+
+    def test_close_proves_original_blank_clear_and_known_retired_surfaces_from_current_rows(self):
+        for choice in ("clean", "blank", "retired"):
+            with self.subTest(choice=choice):
+                session, clean, empty, _, retired = self.completed_permission_close(blank=choice == "blank")
+                rows = {"clean": clean, "blank": empty, "retired": retired}[choice]
+                session.snapshot = Mock(side_effect=[rows, rows])
+                session.close()
+                session.key.assert_called_once_with("ctrl+q", "firefox-close-input")
+                self.assertEqual(session.snapshot.call_count, 2)
+
+    def test_close_keeps_departure_proof_across_the_original_receipt_and_dismissal(self):
+        session, clean, _, _, retired = self.completed_permission_close()
+        receipt = self.add_confirmed_close_receipt(session, retired)
+        session.snapshot = Mock(side_effect=[receipt, clean, clean])
+        session.close()
+        self.assertEqual(session.key.call_args_list, [
+            call("Escape", "firefox-close-input"), call("ctrl+q", "firefox-close-input"),
+        ])
+        self.assertEqual(session.snapshot.call_count, 3)
+
+    def test_close_stops_before_input_for_a_missing_departure_or_a_replaced_or_unread_surface(self):
+        for issue in ("departure", "identity", "evidence", "competing"):
+            with self.subTest(issue=issue):
+                session, clean, _, _, rows = self.completed_permission_close(departure=issue != "departure")
+                if issue == "identity":
+                    rows[7]["native_path"] = "/substituted-notification"
+                elif issue == "evidence":
+                    rows = clean
+                    rows[1]["native_tree"] += (((0, 0, 2), "/unread-notification", PID, "notification", False),)
+                elif issue == "competing":
+                    fragment = dict(row("Deny", "button", ancestors=clean[2]["ancestors"]),
+                                    path=(0, 0, 2), native_path="/unrelated-choice", owner=PID)
+                    rows = [*clean, fragment]
+                if issue in ("identity", "competing"):
+                    self.extension_structure(rows)
+                session.snapshot = Mock(return_value=rows)
+                with self.failure("firefox-close-before-panel-permission-" + issue):
+                    session.close()
+                session.key.assert_not_called()
+                session.process.wait.assert_not_called()
+
+    def test_close_rechecks_permission_after_escape_and_at_the_final_quit_boundary(self):
+        for earlier in (0, 1):
+            with self.subTest(earlier=earlier):
+                session, clean, _, active, retired = self.completed_permission_close()
+                receipt = self.add_confirmed_close_receipt(session, retired)
+                session.snapshot = Mock(side_effect=[receipt, *([clean] * earlier), active])
+                with self.failure("firefox-close-before-panel-permission-live"):
+                    session.close()
+                session.key.assert_called_once_with("Escape", "firefox-close-input")
+                self.assertEqual(session.snapshot.call_count, earlier + 2)
+                session.process.wait.assert_not_called()
 
     def test_quit_question_must_fit_the_client_inside_a_decorated_frame(self):
         rows, frame, _, _ = self.quit_rows()
