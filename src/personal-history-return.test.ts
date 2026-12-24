@@ -68,7 +68,8 @@ async function mounted(reply: Promise<unknown>, mode?: 'combined' | 'unavailable
   };
   const host = document.body.appendChild(document.createElement('main'));
   const read = vi.fn(async () => shortlist).mockResolvedValueOnce(shortlist).mockImplementationOnce(() => fresh);
-  dispose = mountApp(host, { adapter, readCampaignShortlist: read, retainedInvoke: call, entrance: false, campaignEmailHistory: false }).dispose;
+  dispose = mountApp(host, { adapter, readCampaignShortlist: read, retainedInvoke: call, entrance: false, campaignEmailHistory: false,
+    careerDocumentsInvoke: vi.fn(async () => { throw new Error('Document unavailable'); }) }).dispose;
   const find = (selector: string) => host.querySelector<HTMLButtonElement>(selector);
   const history = (row = base) => find(`[aria-label^="Application history"][aria-label$="${row.sourceUrl}"]`);
   const back = () => [...host.querySelectorAll<HTMLButtonElement>('button')]
@@ -114,6 +115,42 @@ it('shows only the returned namesake with the exact current public occurrence an
   view.today().click();
   await view.openGoal();
   expect(view.summary()).toBeNull();
+});
+
+it('clears the first offer’s private cue when opening and returning from the other offer’s packet', async () => {
+  const view = await mounted(Promise.resolve({ entry: restored, summary: full }));
+  view.back()!.click();
+  await vi.waitFor(() => expect(view.summary()).toBeTruthy());
+  const summary = view.summary()!;
+  const originalHistory = view.history()!;
+  const otherHistory = view.history(namesake)!;
+  const otherPrepare = otherHistory.nextElementSibling as HTMLButtonElement;
+  const accessibleName = originalHistory.getAttribute('aria-label');
+  expect(document.activeElement).toBe(originalHistory);
+  expect(summary.nextElementSibling).toBe(originalHistory);
+  expect(summary.hasAttribute('data-focus-identity')).toBe(true);
+  expect(summary.id).not.toBe('');
+  expect(originalHistory.getAttribute('aria-describedby')).toBe(summary.id);
+  expect(otherHistory.hasAttribute('aria-describedby')).toBe(false);
+  expect(otherPrepare.textContent).toBe('Prepare application');
+
+  otherPrepare.focus();
+  otherPrepare.click();
+  const backToCandidates = () => [...view.host.querySelectorAll<HTMLButtonElement>('button')]
+    .find(button => button.textContent === 'Back to candidates');
+  await vi.waitFor(() => expect(backToCandidates()).toBeTruthy());
+  expect(view.summary()).toBeNull();
+  expect(originalHistory.hasAttribute('aria-describedby')).toBe(false);
+
+  backToCandidates()!.focus();
+  backToCandidates()!.click();
+  expect(view.history()).toBe(originalHistory);
+  expect(originalHistory.getAttribute('aria-label')).toBe(accessibleName);
+  expect(originalHistory.hasAttribute('aria-describedby')).toBe(false);
+  expect(view.summary()).toBeNull();
+  expect(document.activeElement).toBe(otherPrepare);
+  expect(view.call.mock.calls.filter(([name]) => name === command || name === ordinary))
+    .toEqual([[command, { input: { entry: child } }]]);
 });
 
 it.each([

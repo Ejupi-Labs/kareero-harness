@@ -66,7 +66,12 @@ export function mountCampaignShortlist(
   region.setAttribute('aria-label', 'Campaign shortlist');
   region.dataset.focusContext = '';
   let live = true;
-  const navigation = rowPacketNavigation(host, region, openPacket, (row, ownedFocus) => {
+  let personalCue: { action: HTMLButtonElement; result: HTMLElement } | undefined;
+  const mountPacket: RowPacketMount | undefined = openPacket && ((panel, row, back) => {
+    clearPersonalHistory();
+    return openPacket(panel, row, back);
+  });
+  const navigation = rowPacketNavigation(host, region, mountPacket, (row, ownedFocus) => {
     if (!('contextId' in row)) return false;
     if (ownedFocus) focusWithoutMovingReadingPosition(heading);
     void load(ownedFocus ? row : undefined);
@@ -100,8 +105,20 @@ export function mountCampaignShortlist(
     if (match && samePosting(match.posting.reference, expected.reference)) return match.action;
   }
 
-  function showPersonalHistory(action: HTMLButtonElement, summary: PersonalHistorySummary | null) {
+  function clearPersonalHistory() {
+    if (!personalCue) return;
+    const { action, result } = personalCue;
+    personalCue = undefined;
+    const descriptions = action.getAttribute('aria-describedby')?.split(/\s+/).filter(id => id && id !== result.id);
+    if (descriptions?.length) action.setAttribute('aria-describedby', descriptions.join(' '));
+    else action.removeAttribute('aria-describedby');
+    result.remove();
+  }
+
+  function showPersonalHistory(action: HTMLButtonElement, assessmentId: string, summary: PersonalHistorySummary | null) {
     const result = element('div', undefined, 'personal-history-summary');
+    result.id = 'campaign-personal-history-' + assessmentId;
+    result.dataset.focusIdentity = '';
     if (summary === null) {
       result.append(element('p', 'Personal history unavailable'));
     } else {
@@ -122,6 +139,8 @@ export function mountCampaignShortlist(
       }
     }
     action.before(result);
+    action.setAttribute('aria-describedby', [action.getAttribute('aria-describedby'), result.id].filter(Boolean).join(' '));
+    personalCue = { action, result };
   }
 
   function posting(entry: ShortlistEntry, heading: 'h3' | 'h4') {
@@ -254,6 +273,7 @@ export function mountCampaignShortlist(
     const handback = fromHistory ? history?.takeReturnedSummary?.().catch(() => undefined) : undefined;
     const position = reads.begin(returningTo || fromHistory ? heading : undefined);
     position.update(() => {
+      clearPersonalHistory();
       status.textContent = includeRetainedPanta ? 'Opening saved vacancy assessments…' : 'Opening saved campaign assessments…';
       content.replaceChildren();
       region.setAttribute('aria-busy', 'true');
@@ -273,7 +293,7 @@ export function mountCampaignShortlist(
           target = historyAction(saved, fromHistory);
           if (target?.isConnected && host.contains(region) && summary !== undefined && (summary === null || (summary.goalId === goalId
             && summary.campaignId === fromHistory.campaignId && summary.assessmentId === fromHistory.assessmentId
-            && samePosting(summary.posting, fromHistory.reference)))) showPersonalHistory(target, summary);
+            && samePosting(summary.posting, fromHistory.reference)))) showPersonalHistory(target, fromHistory.assessmentId, summary);
         }
         region.removeAttribute('aria-busy');
       });
@@ -294,5 +314,5 @@ export function mountCampaignShortlist(
   // Take ownership only then, so later reading or navigation cancels the return.
   if (fromHistory) queueMicrotask(() => { if (live) void load(undefined, fromHistory); });
   else void load();
-  return { dispose() { live = false; reads.dispose(); navigation.dispose(); } };
+  return { dispose() { live = false; clearPersonalHistory(); reads.dispose(); navigation.dispose(); } };
 }
