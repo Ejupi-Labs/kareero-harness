@@ -1565,7 +1565,9 @@ fn native_bridge_recovers_the_exact_closure_and_remaining_scope_from_a_cold_hand
     }
     impl HeldAccount for AccountHold<'_> {
         fn current(&self, connection: &Connection) -> Option<Account> {
-            if unsafe { connection.handle() } != self.connection { return None; }
+            if unsafe { connection.handle() } != self.connection {
+                return None;
+            }
             let custody = self.fixture.custody.get();
             Some(Account {
                 applicant: custody.entry.goal.owner.applicant.0,
@@ -1577,29 +1579,65 @@ fn native_bridge_recovers_the_exact_closure_and_remaining_scope_from_a_cold_hand
                 goal: custody.entry.goal.goal.0,
                 availability: if custody.availability == Availability::Fresh {
                     StoreAvailability::Fresh
-                } else { StoreAvailability::Established },
+                } else {
+                    StoreAvailability::Established
+                },
             })
         }
         fn holds_intent(&self, _: &Connection, intent: Intent, bytes: &[u8]) -> bool {
-            (match intent { Intent::LiveReview => &self.live, Intent::RetainedOriginal => &self.retained }).as_deref() == Some(bytes)
+            (match intent {
+                Intent::LiveReview => &self.live,
+                Intent::RetainedOriginal => &self.retained,
+            })
+            .as_deref()
+                == Some(bytes)
         }
     }
-    struct Supplier { foreign: bool }
+    struct Supplier {
+        foreign: bool,
+    }
     impl EmployerEvidence for Supplier {
         fn verified(&self, _: &Connection, account: &Account) -> Option<VerifiedEmployerEvidence> {
             let mut owner = *account;
-            if self.foreign { owner.applicant = id(400); }
-            Some(VerifiedEmployerEvidence { account: owner, company: id(31), association: id(41),
-                observation: id(141), observed_at: at(1_000), cue: "Verified synthetic employer".into() })
+            if self.foreign {
+                owner.applicant = id(400);
+            }
+            Some(VerifiedEmployerEvidence {
+                account: owner,
+                company: id(31),
+                association: id(41),
+                observation: id(141),
+                observed_at: at(1_000),
+                cue: "Verified synthetic employer".into(),
+            })
         }
     }
 
     for closing in [DecisionScopeChoice::ThisGoal, DecisionScopeChoice::AllGoals] {
         let fixture = Fixture::new();
         let mut writer = fixture.open();
-        let mut owner = AccountHold { fixture: &fixture, connection: unsafe { writer.handle() }, live: None, retained: None };
-        assert!(freeze_exclusion(&writer, &owner, &Supplier { foreign: true }, DecisionScopeChoice::ThisGoal).is_err());
-        let local = freeze_exclusion(&writer, &owner, &Supplier { foreign: false }, DecisionScopeChoice::ThisGoal).unwrap();
+        let mut owner = AccountHold {
+            fixture: &fixture,
+            connection: unsafe { writer.handle() },
+            live: None,
+            retained: None,
+        };
+        assert!(
+            freeze_exclusion(
+                &writer,
+                &owner,
+                &Supplier { foreign: true },
+                DecisionScopeChoice::ThisGoal
+            )
+            .is_err()
+        );
+        let local = freeze_exclusion(
+            &writer,
+            &owner,
+            &Supplier { foreign: false },
+            DecisionScopeChoice::ThisGoal,
+        )
+        .unwrap();
         owner.live = Some(local.as_bytes().to_vec());
         let first = fixture.custody.get();
         let mut changed = first;
@@ -1608,16 +1646,49 @@ fn native_bridge_recovers_the_exact_closure_and_remaining_scope_from_a_cold_hand
         assert!(bridge::submit(&mut writer, &owner, &local, || at(2_000)).is_err());
         fixture.custody.set(first);
         assert!(bridge::submit(&mut writer, &owner, &local, || at(2_000)).is_err());
-        let local = freeze_exclusion(&writer, &owner, &Supplier { foreign: false }, DecisionScopeChoice::ThisGoal).unwrap();
+        let local = freeze_exclusion(
+            &writer,
+            &owner,
+            &Supplier { foreign: false },
+            DecisionScopeChoice::ThisGoal,
+        )
+        .unwrap();
         owner.live = Some(local.as_bytes().to_vec());
-        assert!(bridge::submit(&mut writer, &owner, &local, || at(2_000)).unwrap().is_some());
-        fixture.custody.set(Custody { availability: Availability::Established, ..first });
-        assert!(bridge::submit(&mut writer, &owner, &local, || panic!("a review is consumed once")).is_err());
-        let wide = freeze_exclusion(&writer, &owner, &Supplier { foreign: false }, DecisionScopeChoice::AllGoals).unwrap();
+        assert!(
+            bridge::submit(&mut writer, &owner, &local, || at(2_000))
+                .unwrap()
+                .is_some()
+        );
+        fixture.custody.set(Custody {
+            availability: Availability::Established,
+            ..first
+        });
+        assert!(
+            bridge::submit(&mut writer, &owner, &local, || panic!(
+                "a review is consumed once"
+            ))
+            .is_err()
+        );
+        let wide = freeze_exclusion(
+            &writer,
+            &owner,
+            &Supplier { foreign: false },
+            DecisionScopeChoice::AllGoals,
+        )
+        .unwrap();
         owner.live = Some(wide.as_bytes().to_vec());
-        assert!(bridge::submit(&mut writer, &owner, &wide, || at(2_001)).unwrap().is_some());
+        assert!(
+            bridge::submit(&mut writer, &owner, &wide, || at(2_001))
+                .unwrap()
+                .is_some()
+        );
         let mut reader = fixture.read();
-        let mut reader_owner = AccountHold { fixture: &fixture, connection: unsafe { reader.handle() }, live: None, retained: None };
+        let mut reader_owner = AccountHold {
+            fixture: &fixture,
+            connection: unsafe { reader.handle() },
+            live: None,
+            retained: None,
+        };
         let rows = shelf(&mut reader, &reader_owner, None).unwrap().rows;
         assert_eq!(rows.len(), 2);
         let local_row = rows.iter().find(|row| row.scope == closing).unwrap();
@@ -1626,25 +1697,48 @@ fn native_bridge_recovers_the_exact_closure_and_remaining_scope_from_a_cold_hand
         drop(bridge::submit(&mut writer, &owner, &closure, || at(2_002)).unwrap());
         drop(writer);
         drop(reader);
-        fixture.custody.set(Custody { entry: entry(1, 21, 200), availability: Availability::Established, ..first });
+        fixture.custody.set(Custody {
+            entry: entry(1, 21, 200),
+            availability: Availability::Established,
+            ..first
+        });
         reader = fixture.read();
         reader_owner.connection = unsafe { reader.handle() };
         reader_owner.retained = Some(closure.as_bytes().to_vec());
         let baseline = material(fixture.root.path());
-        let recovered = bridge::check_original(&mut reader, &reader_owner, closure.as_bytes()).unwrap().unwrap();
+        let recovered = bridge::check_original(&mut reader, &reader_owner, closure.as_bytes())
+            .unwrap()
+            .unwrap();
         assert_eq!(recovered.outcome, ReceiptOutcome::Reinstated);
         assert!(!recovered.decision.active);
-        assert_eq!(recovered.decision.coverage.all_goals, closing == DecisionScopeChoice::ThisGoal);
-        assert_eq!(recovered.decision.coverage.this_goal, closing == DecisionScopeChoice::AllGoals);
+        assert_eq!(
+            recovered.decision.coverage.all_goals,
+            closing == DecisionScopeChoice::ThisGoal
+        );
+        assert_eq!(
+            recovered.decision.coverage.this_goal,
+            closing == DecisionScopeChoice::AllGoals
+        );
         assert!(bridge::check_original(&mut reader, &reader_owner, local.as_bytes()).is_err());
         assert_eq!(material(fixture.root.path()), baseline);
         if closing == DecisionScopeChoice::ThisGoal {
             for offset in 0..31 {
-                fixture.submit(&fixture.request_for(800 + offset, Scope::ApplicantWide, Action::Open,
-                    900 + offset, 1_000 + offset), 3_000);
+                fixture.submit(
+                    &fixture.request_for(
+                        800 + offset,
+                        Scope::ApplicantWide,
+                        Action::Open,
+                        900 + offset,
+                        1_000 + offset,
+                    ),
+                    3_000,
+                );
             }
             fixture.reenter(22, 300);
-            fixture.submit(&fixture.request(999, Scope::Goal(GoalId(id(22))), Action::Open), 3_001);
+            fixture.submit(
+                &fixture.request(999, Scope::Goal(GoalId(id(22))), Action::Open),
+                3_001,
+            );
             fixture.reenter(21, 200);
             let first = shelf(&mut reader, &reader_owner, None).unwrap();
             assert_eq!(first.rows.len(), 32);
@@ -1653,8 +1747,14 @@ fn native_bridge_recovers_the_exact_closure_and_remaining_scope_from_a_cold_hand
             assert_eq!(second.rows.len(), 1);
             assert_eq!(second.rows[0].scope, DecisionScopeChoice::ThisGoal);
             assert!(second.next.is_none());
-            let no_effect = fixture.submit(&fixture.request(1_100, Scope::ApplicantWide, Action::Open), 3_002);
-            assert!(matches!(no_effect.original.outcome, Outcome::AlreadyExcluded(_)));
+            let no_effect = fixture.submit(
+                &fixture.request(1_100, Scope::ApplicantWide, Action::Open),
+                3_002,
+            );
+            assert!(matches!(
+                no_effect.original.outcome,
+                Outcome::AlreadyExcluded(_)
+            ));
             assert!(shelf(&mut reader, &reader_owner, Some(&cursor)).is_err());
         }
     }

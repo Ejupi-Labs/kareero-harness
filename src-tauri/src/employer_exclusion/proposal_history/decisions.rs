@@ -482,7 +482,8 @@ impl Ledger {
             Some(closure) => Some(read_record(connection, closure)?),
             None => None,
         };
-        let (applicant_excluded, goal_excluded) = self.active_scopes(request.decision_scope(), entry.goal.goal);
+        let (applicant_excluded, goal_excluded) =
+            self.active_scopes(request.decision_scope(), entry.goal.goal);
         Ok(Check::Recorded(Box::new(Recovery {
             original: record,
             decision: DecisionRecord { original, closure },
@@ -494,8 +495,14 @@ impl Ledger {
 
     fn active_scopes(&self, scope: DecisionScope, goal: GoalId) -> (bool, bool) {
         (
-            self.active.contains_key(&DecisionScope { scope: Scope::ApplicantWide, ..scope }),
-            self.active.contains_key(&DecisionScope { scope: Scope::Goal(goal), ..scope }),
+            self.active.contains_key(&DecisionScope {
+                scope: Scope::ApplicantWide,
+                ..scope
+            }),
+            self.active.contains_key(&DecisionScope {
+                scope: Scope::Goal(goal),
+                ..scope
+            }),
         )
     }
 }

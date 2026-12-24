@@ -6,7 +6,10 @@ use std::cell::Cell;
 const SHELF_PAGE: usize = 32;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum StoreAvailability { Fresh, Established }
+pub(crate) enum StoreAvailability {
+    Fresh,
+    Established,
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Account {
@@ -24,17 +27,31 @@ impl Account {
     fn custody(self) -> Custody {
         Custody {
             entry: LiveEntry {
-                goal: OwnedGoal { owner: Owner { applicant: ApplicantId(self.applicant), workspace: WorkspaceId(self.workspace) }, goal: GoalId(self.goal) },
-                enrollment: EnrollmentGeneration(self.enrollment), selection: SelectionGeneration(self.selection), entry: EntryGeneration(self.entry),
+                goal: OwnedGoal {
+                    owner: Owner {
+                        applicant: ApplicantId(self.applicant),
+                        workspace: WorkspaceId(self.workspace),
+                    },
+                    goal: GoalId(self.goal),
+                },
+                enrollment: EnrollmentGeneration(self.enrollment),
+                selection: SelectionGeneration(self.selection),
+                entry: EntryGeneration(self.entry),
             },
             lineage: LineageId(self.lineage),
-            availability: match self.availability { StoreAvailability::Fresh => Availability::Fresh, StoreAvailability::Established => Availability::Established },
+            availability: match self.availability {
+                StoreAvailability::Fresh => Availability::Fresh,
+                StoreAvailability::Established => Availability::Established,
+            },
         }
     }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Intent { LiveReview, RetainedOriginal }
+pub(crate) enum Intent {
+    LiveReview,
+    RetainedOriginal,
+}
 
 pub(crate) trait HeldAccount {
     /// Check actual physical custody, recovery and live owner generations for
@@ -58,24 +75,39 @@ pub(crate) struct VerifiedEmployerEvidence {
 pub(crate) trait EmployerEvidence {
     /// Supply the selected original goal association and its verified company
     /// identity, bound to this live account and held separately from the ledger.
-    fn verified(&self, connection: &Connection, account: &Account) -> Option<VerifiedEmployerEvidence>;
+    fn verified(
+        &self,
+        connection: &Connection,
+        account: &Account,
+    ) -> Option<VerifiedEmployerEvidence>;
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct DecisionUnavailable;
 type NativeResult<T> = std::result::Result<T, DecisionUnavailable>;
 impl From<Unavailable> for DecisionUnavailable {
-    fn from(_: Unavailable) -> Self { Self }
+    fn from(_: Unavailable) -> Self {
+        Self
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum DecisionScopeChoice { ThisGoal, AllGoals }
+pub(crate) enum DecisionScopeChoice {
+    ThisGoal,
+    AllGoals,
+}
 impl DecisionScopeChoice {
     fn native(self, goal: GoalId) -> Scope {
-        match self { Self::ThisGoal => Scope::Goal(goal), Self::AllGoals => Scope::ApplicantWide }
+        match self {
+            Self::ThisGoal => Scope::Goal(goal),
+            Self::AllGoals => Scope::ApplicantWide,
+        }
     }
     fn from_scope(scope: Scope) -> Self {
-        match scope { Scope::Goal(_) => Self::ThisGoal, Scope::ApplicantWide => Self::AllGoals }
+        match scope {
+            Scope::Goal(_) => Self::ThisGoal,
+            Scope::ApplicantWide => Self::AllGoals,
+        }
     }
 }
 
@@ -98,9 +130,13 @@ impl<T: HeldAccount + ?Sized> OwnerAdapter<'_, T> {
 }
 
 fn request_bytes(request: &Request) -> Result<Vec<u8>> {
-    if !request.valid() { return Err(Unavailable); }
+    if !request.valid() {
+        return Err(Unavailable);
+    }
     let bytes = serde_json::to_vec(request).map_err(|_| Unavailable)?;
-    if bytes.len() > MAX_RECORD_BYTES { return Err(Unavailable); }
+    if bytes.len() > MAX_RECORD_BYTES {
+        return Err(Unavailable);
+    }
     Ok(bytes)
 }
 
@@ -112,41 +148,84 @@ pub(crate) struct FrozenRequest {
 impl FrozenRequest {
     fn new(request: Request) -> NativeResult<Self> {
         let bytes = request_bytes(&request)?;
-        Ok(Self { request, bytes, attempted: Cell::new(false) })
+        Ok(Self {
+            request,
+            bytes,
+            attempted: Cell::new(false),
+        })
     }
-    pub(crate) fn as_bytes(&self) -> &[u8] { &self.bytes }
+    pub(crate) fn as_bytes(&self) -> &[u8] {
+        &self.bytes
+    }
 }
 
-pub(crate) fn freeze_exclusion(connection: &Connection, owner: &(impl HeldAccount + ?Sized),
-    supplier: &(impl EmployerEvidence + ?Sized), scope: DecisionScopeChoice) -> NativeResult<FrozenRequest> {
+pub(crate) fn freeze_exclusion(
+    connection: &Connection,
+    owner: &(impl HeldAccount + ?Sized),
+    supplier: &(impl EmployerEvidence + ?Sized),
+    scope: DecisionScopeChoice,
+) -> NativeResult<FrozenRequest> {
     let account = owner.current(connection).ok_or(DecisionUnavailable)?;
-    let evidence = supplier.verified(connection, &account).ok_or(DecisionUnavailable)?;
-    if evidence.account != account || owner.current(connection) != Some(account) { return Err(DecisionUnavailable); }
+    let evidence = supplier
+        .verified(connection, &account)
+        .ok_or(DecisionUnavailable)?;
+    if evidence.account != account || owner.current(connection) != Some(account) {
+        return Err(DecisionUnavailable);
+    }
     let custody = account.custody();
     let source = SourceId(evidence.association);
     let employer = EmployerResolution::Verified(VerifiedEmployer {
-        employer: EmployerId(evidence.company), source, verification: VerificationId(evidence.observation),
+        employer: EmployerId(evidence.company),
+        source,
+        verification: VerificationId(evidence.observation),
         _observed_at: evidence.observed_at,
     });
-    FrozenRequest::new(Request::review(RequestId(Uuid::new_v4()), custody, &employer, source, &evidence.cue,
-        scope.native(custody.entry.goal.goal), Action::Open)?)
+    FrozenRequest::new(Request::review(
+        RequestId(Uuid::new_v4()),
+        custody,
+        &employer,
+        source,
+        &evidence.cue,
+        scope.native(custody.entry.goal.goal),
+        Action::Open,
+    )?)
 }
 
-pub(crate) fn freeze_reinstatement(connection: &Connection, owner: &(impl HeldAccount + ?Sized),
-    row: &DecisionRow) -> NativeResult<FrozenRequest> {
+pub(crate) fn freeze_reinstatement(
+    connection: &Connection,
+    owner: &(impl HeldAccount + ?Sized),
+    row: &DecisionRow,
+) -> NativeResult<FrozenRequest> {
     let custody = held(&OwnerAdapter(owner), connection)?;
-    if custody != row.issued || row.closure_bytes.is_some() || !row.original.readable_by(custody.entry) { return Err(DecisionUnavailable); }
+    if custody != row.issued
+        || row.closure_bytes.is_some()
+        || !row.original.readable_by(custody.entry)
+    {
+        return Err(DecisionUnavailable);
+    }
     FrozenRequest::new(Request {
-        id: RequestId(Uuid::new_v4()), entry: custody.entry, lineage: custody.lineage,
-        evidence: row.original.evidence.clone(), scope: row.original.scope, action: Action::Close(row.target),
+        id: RequestId(Uuid::new_v4()),
+        entry: custody.entry,
+        lineage: custody.lineage,
+        evidence: row.original.evidence.clone(),
+        scope: row.original.scope,
+        action: Action::Close(row.target),
     })
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ReceiptOutcome { Excluded, AlreadyExcluded, Reinstated, Superseded }
+pub(crate) enum ReceiptOutcome {
+    Excluded,
+    AlreadyExcluded,
+    Reinstated,
+    Superseded,
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct RemainingCoverage { pub all_goals: bool, pub this_goal: bool }
+pub(crate) struct RemainingCoverage {
+    pub all_goals: bool,
+    pub this_goal: bool,
+}
 
 pub(crate) struct DecisionRow {
     issued: Custody,
@@ -163,8 +242,12 @@ pub(crate) struct DecisionRow {
     pub coverage: RemainingCoverage,
 }
 impl DecisionRow {
-    pub(crate) fn original_request(&self) -> &[u8] { &self.original_bytes }
-    pub(crate) fn closure_request(&self) -> Option<&[u8]> { self.closure_bytes.as_deref() }
+    pub(crate) fn original_request(&self) -> &[u8] {
+        &self.original_bytes
+    }
+    pub(crate) fn closure_request(&self) -> Option<&[u8]> {
+        self.closure_bytes.as_deref()
+    }
 }
 
 pub(crate) struct Receipt {
@@ -173,51 +256,96 @@ pub(crate) struct Receipt {
     pub decision: DecisionRow,
 }
 
-fn row(original: Recorded, closure: Option<Recorded>, issued: Custody, coverage: RemainingCoverage) -> Result<DecisionRow> {
+fn row(
+    original: Recorded,
+    closure: Option<Recorded>,
+    issued: Custody,
+    coverage: RemainingCoverage,
+) -> Result<DecisionRow> {
     let original_bytes = request_bytes(&original.request)?;
-    let closure_bytes = closure.as_ref().map(|record| request_bytes(&record.request)).transpose()?;
+    let closure_bytes = closure
+        .as_ref()
+        .map(|record| request_bytes(&record.request))
+        .transpose()?;
     Ok(DecisionRow {
-        issued, target: original.outcome.decision(), scope: DecisionScopeChoice::from_scope(original.request.scope),
-        active: closure.is_none(), cue: original.request.evidence.cue.clone(), observed_at: original.request.evidence.observed_at.clone(),
-        excluded_at: original.committed_at, reinstated_at: closure.map(|record| record.committed_at),
-        original: original.request, original_bytes, closure_bytes, coverage,
+        issued,
+        target: original.outcome.decision(),
+        scope: DecisionScopeChoice::from_scope(original.request.scope),
+        active: closure.is_none(),
+        cue: original.request.evidence.cue.clone(),
+        observed_at: original.request.evidence.observed_at.clone(),
+        excluded_at: original.committed_at,
+        reinstated_at: closure.map(|record| record.committed_at),
+        original: original.request,
+        original_bytes,
+        closure_bytes,
+        coverage,
     })
 }
 
 fn project_receipt(check: Check, issued: Custody) -> NativeResult<Option<Receipt>> {
-    let Check::Recorded(recovery) = check else { return Ok(None); };
+    let Check::Recorded(recovery) = check else {
+        return Ok(None);
+    };
     let outcome = match recovery.original.outcome {
         Outcome::Opened(_) => ReceiptOutcome::Excluded,
         Outcome::AlreadyExcluded(_) => ReceiptOutcome::AlreadyExcluded,
         Outcome::Reinstated(_) => ReceiptOutcome::Reinstated,
         Outcome::Superseded(_) => ReceiptOutcome::Superseded,
     };
-    Ok(Some(Receipt { outcome, committed_at: recovery.original.committed_at,
-        decision: row(recovery.decision.original, recovery.decision.closure, issued,
-            RemainingCoverage { all_goals: recovery.applicant_excluded, this_goal: recovery.goal_excluded })?,
+    Ok(Some(Receipt {
+        outcome,
+        committed_at: recovery.original.committed_at,
+        decision: row(
+            recovery.decision.original,
+            recovery.decision.closure,
+            issued,
+            RemainingCoverage {
+                all_goals: recovery.applicant_excluded,
+                this_goal: recovery.goal_excluded,
+            },
+        )?,
     }))
 }
 
-pub(crate) fn submit(connection: &mut Connection, owner: &(impl HeldAccount + ?Sized), request: &FrozenRequest,
-    clock: impl FnOnce() -> OffsetDateTime) -> NativeResult<Option<Receipt>> {
-    if request.attempted.replace(true) { return Err(DecisionUnavailable); }
+pub(crate) fn submit(
+    connection: &mut Connection,
+    owner: &(impl HeldAccount + ?Sized),
+    request: &FrozenRequest,
+    clock: impl FnOnce() -> OffsetDateTime,
+) -> NativeResult<Option<Receipt>> {
+    if request.attempted.replace(true) {
+        return Err(DecisionUnavailable);
+    }
     let adapter = OwnerAdapter(owner);
     let issued = held(&adapter, connection)?;
     let result = super::submit(connection, &adapter, &request.request, clock)?;
     let current = check(&adapter, connection, issued)?;
-    if !adapter.holds_review(connection, &request.request) { return Err(DecisionUnavailable); }
+    if !adapter.holds_review(connection, &request.request) {
+        return Err(DecisionUnavailable);
+    }
     project_receipt(result, current)
 }
 
-pub(crate) fn check_original(connection: &mut Connection, owner: &(impl HeldAccount + ?Sized), bytes: &[u8]) -> NativeResult<Option<Receipt>> {
-    if bytes.is_empty() || bytes.len() > MAX_RECORD_BYTES { return Err(DecisionUnavailable); }
+pub(crate) fn check_original(
+    connection: &mut Connection,
+    owner: &(impl HeldAccount + ?Sized),
+    bytes: &[u8],
+) -> NativeResult<Option<Receipt>> {
+    if bytes.is_empty() || bytes.len() > MAX_RECORD_BYTES {
+        return Err(DecisionUnavailable);
+    }
     let request: Request = serde_json::from_slice(bytes).map_err(|_| DecisionUnavailable)?;
-    if request_bytes(&request)?.as_slice() != bytes { return Err(DecisionUnavailable); }
+    if request_bytes(&request)?.as_slice() != bytes {
+        return Err(DecisionUnavailable);
+    }
     let adapter = OwnerAdapter(owner);
     let issued = held(&adapter, connection)?;
     let result = super::check_original(connection, &adapter, &request)?;
     let current = check(&adapter, connection, issued)?;
-    if !adapter.holds_original(connection, &request) { return Err(DecisionUnavailable); }
+    if !adapter.holds_original(connection, &request) {
+        return Err(DecisionUnavailable);
+    }
     project_receipt(result, current)
 }
 
@@ -232,33 +360,83 @@ pub(crate) struct Shelf {
     pub next: Option<ShelfCursor>,
 }
 
-pub(crate) fn shelf(connection: &mut Connection, owner: &(impl HeldAccount + ?Sized), cursor: Option<&ShelfCursor>) -> NativeResult<Shelf> {
-    Ok(with_read(connection, &OwnerAdapter(owner), |_, _| Ok(()), |snapshot, issued, ledger| {
-        let Some(ledger) = ledger else {
-            return if cursor.is_none() { Ok(Shelf { rows: Vec::new(), next: None }) } else { Err(Unavailable) };
-        };
-        let policy = serde_json::to_vec(&ledger.requests.values().collect::<Vec<_>>()).map_err(|_| Unavailable)?;
-        let identity: [u8; 32] = Sha256::digest(policy).into();
-        if cursor.is_some_and(|cursor| cursor.issued != issued || cursor.revision != ledger.revision || cursor.snapshot != identity) {
-            return Err(Unavailable);
-        }
-        let goal = issued.entry.goal;
-        let mut applicable: Vec<_> = ledger.decisions.values().filter(|decision| {
-            let scope = decision.original.scope;
-            scope.owner == goal.owner && (scope.scope == Scope::ApplicantWide || scope.scope == Scope::Goal(goal.goal)) &&
-                cursor.is_none_or(|cursor| decision.original.revision < cursor.before)
-        }).collect();
-        applicable.sort_unstable_by_key(|decision| std::cmp::Reverse(decision.original.revision));
-        let rows = applicable.iter().take(SHELF_PAGE).map(|decision| {
-            let original = read_record(snapshot, decision.original)?;
-            let closure = decision.closure.map(|fact| read_record(snapshot, fact)).transpose()?;
-            let (all_goals, this_goal) = ledger.active_scopes(decision.original.scope, goal.goal);
-            row(original, closure, issued, RemainingCoverage { all_goals, this_goal })
-        }).collect::<Result<Vec<_>>>()?;
-        let next = if applicable.len() > SHELF_PAGE {
-            Some(ShelfCursor { issued, revision: ledger.revision, snapshot: identity,
-                before: applicable[SHELF_PAGE - 1].original.revision })
-        } else { None };
-        Ok(Shelf { rows, next })
-    })?)
+pub(crate) fn shelf(
+    connection: &mut Connection,
+    owner: &(impl HeldAccount + ?Sized),
+    cursor: Option<&ShelfCursor>,
+) -> NativeResult<Shelf> {
+    Ok(with_read(
+        connection,
+        &OwnerAdapter(owner),
+        |_, _| Ok(()),
+        |snapshot, issued, ledger| {
+            let Some(ledger) = ledger else {
+                return if cursor.is_none() {
+                    Ok(Shelf {
+                        rows: Vec::new(),
+                        next: None,
+                    })
+                } else {
+                    Err(Unavailable)
+                };
+            };
+            let policy = serde_json::to_vec(&ledger.requests.values().collect::<Vec<_>>())
+                .map_err(|_| Unavailable)?;
+            let identity: [u8; 32] = Sha256::digest(policy).into();
+            if cursor.is_some_and(|cursor| {
+                cursor.issued != issued
+                    || cursor.revision != ledger.revision
+                    || cursor.snapshot != identity
+            }) {
+                return Err(Unavailable);
+            }
+            let goal = issued.entry.goal;
+            let mut applicable: Vec<_> = ledger
+                .decisions
+                .values()
+                .filter(|decision| {
+                    let scope = decision.original.scope;
+                    scope.owner == goal.owner
+                        && (scope.scope == Scope::ApplicantWide
+                            || scope.scope == Scope::Goal(goal.goal))
+                        && cursor.is_none_or(|cursor| decision.original.revision < cursor.before)
+                })
+                .collect();
+            applicable
+                .sort_unstable_by_key(|decision| std::cmp::Reverse(decision.original.revision));
+            let rows = applicable
+                .iter()
+                .take(SHELF_PAGE)
+                .map(|decision| {
+                    let original = read_record(snapshot, decision.original)?;
+                    let closure = decision
+                        .closure
+                        .map(|fact| read_record(snapshot, fact))
+                        .transpose()?;
+                    let (all_goals, this_goal) =
+                        ledger.active_scopes(decision.original.scope, goal.goal);
+                    row(
+                        original,
+                        closure,
+                        issued,
+                        RemainingCoverage {
+                            all_goals,
+                            this_goal,
+                        },
+                    )
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let next = if applicable.len() > SHELF_PAGE {
+                Some(ShelfCursor {
+                    issued,
+                    revision: ledger.revision,
+                    snapshot: identity,
+                    before: applicable[SHELF_PAGE - 1].original.revision,
+                })
+            } else {
+                None
+            };
+            Ok(Shelf { rows, next })
+        },
+    )?)
 }
