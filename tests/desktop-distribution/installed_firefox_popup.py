@@ -1299,6 +1299,47 @@ def stock_permission_buttons(scope, reject):
     return result, witnesses
 
 
+def panel_wording(scope, panel, observed, witnesses, button_hosts):
+    """Attribute every native word to its one verified place in the question."""
+    caption, permissions_heading, collection_heading, *remainder = observed
+    permission, collection, deny, allow = remainder
+    wording = [
+        (caption, (), {PERMISSION_CAPTION, ADDON, PERMISSION_CAPTION_SUFFIX}),
+        (permissions_heading, (), {PERMISSION_LABELS[1]}),
+        (collection_heading, (), {PERMISSION_LABELS[2]}),
+    ]
+    for item, word in zip((permission, collection), PERMISSION_ITEMS, strict=True):
+        # The list may repeat the item or its bullet. Never let a peer leaf
+        # borrow the verified item's wording from elsewhere in the branch.
+        lists = [row for row in witnesses if picker_descendant(item, row)
+                 and (row["role"] == "list" or has_permission_mark(row, "permissions")
+                      or has_permission_mark(row, "collection"))]
+        list_ancestors = [row for row in scope if picker_descendant(item, row)
+                          and any(row is container or picker_descendant(row, container) for container in lists)]
+        wording.append((item, list_ancestors, {word, "• " + word, "•"}))
+    for target, label, mark in zip((deny, allow), PERMISSION_ACTIONS, ("deny", "allow"), strict=True):
+        hosts = [row for row in button_hosts if has_permission_mark(row, mark)]
+        wording.append((target, hosts, {label}))
+
+    for row in scope:
+        values = caption_values(row)
+        description = row["description"]
+        if description.replace("\ufffc", "").strip():
+            values.add(description)
+        if not values:
+            continue
+        if native_identity(row) == panel:
+            allowed = [{ADDON, PERMISSION_CAPTION}]
+        else:
+            allowed = [words for anchor, related, words in wording
+                       if row is anchor or picker_descendant(row, anchor) or any(row is peer for peer in related)]
+        if len(allowed) != 1 or not values <= allowed[0]:
+            return "wording-conflict"
+        if not VISIBLE <= row["states"]:
+            return "wording-hidden"
+    return None
+
+
 def permission_rectangles_overlap(left, right):
     left_x, left_y, left_width, left_height = left["rect"]
     right_x, right_y, right_width, right_height = right["rect"]
@@ -1464,13 +1505,11 @@ def permission_presentation(rows, viewport, pid, prior, root, context, pair, *,
             return incomplete(kind + "-hidden")
     observed = [matches[0] for matches in required]
     if panel is not None:
-        fragments = [row for row in scope if native_identity(row) != panel
-                     and (row in relevant or caption_values(row) & {ADDON, PERMISSION_CAPTION_SUFFIX})]
-        if any(not any(row is anchor or picker_descendant(row, anchor)
-                       for anchor in (*observed, *button_hosts)) for row in fragments):
-            return refusal("fragments")
-        if any(not VISIBLE <= row["states"] for row in fragments):
-            return incomplete("wording-hidden")
+        wording_failure = panel_wording(scope, panel, observed, witnesses, button_hosts)
+        if wording_failure == "wording-hidden":
+            return incomplete(wording_failure)
+        if wording_failure is not None:
+            return refusal(wording_failure)
     if not all(row["rect"] and in_view(row, viewport) for row in (*observed, *witnesses)):
         return incomplete("clipped")
     if not all(ENABLED <= row["states"] for row in observed[-2:]):
@@ -1697,7 +1736,8 @@ def permission_panel(rows, question, tree, pid):
                     and row.get("permission_attributes") in ("complete-marked", "complete-unmarked")
                     for row in branch), "attributes")
     require(all(identity[1] == pid for identity in inventory.values()), "ownership")
-    require(not question.get("permission_marks") and not caption_values(question) and not permission_interactive(question)
+    require(not question.get("permission_marks") and not caption_values(question)
+            and not question["description"].replace("\ufffc", "").strip() and not permission_interactive(question)
             and VISIBLE <= question["states"] and not ({"ACTIVE", "FOCUSED"} & question["states"]), "container")
     marks = {name: [row for row in branch if has_permission_mark(row, name)]
              for name in ("notification", "button-host", "contradictory", *PANEL_WITNESSES)}
