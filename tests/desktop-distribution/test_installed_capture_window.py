@@ -367,8 +367,8 @@ class CapturedAttachmentControls(unittest.TestCase):
             self.assertFalse(capture.search_results_ready(invalid, FIRST, SECOND))
 
     def test_listing_read_is_bound_to_the_inspected_reference_despite_the_other_agent_selection(self):
-        first = types.SimpleNamespace(**vars(FIRST), observed_at=TIME)
-        second = types.SimpleNamespace(**vars(SECOND), observed_at=TIME)
+        first = types.SimpleNamespace(**dict(vars(FIRST), observed_at=TIME))
+        second = types.SimpleNamespace(**dict(vars(SECOND), observed_at=TIME))
         rows = [record('Opportunities', role='heading'), record(first.title, role='heading'),
                 record('Reference ' + first.receipt_id, role='paragraph'),
                 record('Saved listing loaded.', role='paragraph'), record('Back to saved results'),
