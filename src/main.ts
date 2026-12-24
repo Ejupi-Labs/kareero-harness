@@ -830,8 +830,26 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         page.status = status;
         arrival.settle(status);
       }
-      const native = createFollowedCompaniesNative(child, options.retainedInvoke);
-      const currentCompanyVisit = () => !disposed && route === page;
+      let retired = false;
+      const currentCompanyVisit = () => !disposed && route === page && !retired;
+      const native = createFollowedCompaniesNative(child, options.retainedInvoke, () => {
+        if (!currentCompanyVisit()) return;
+        retired = true;
+        if (!companyWorkspace) { showStatus(heldStatus); return; }
+        const workspace = content.querySelector<HTMLElement>('[data-followed-companies-workspace]');
+        const restoreBack = workspace?.contains(doc.activeElement);
+        companyWorkspace.dispose();
+        companyWorkspace = undefined;
+        page.status = heldStatus;
+        const answer = content.querySelector<HTMLElement>('#followed-companies-answer');
+        const status = content.querySelector<HTMLElement>('#followed-companies-status');
+        answer?.setAttribute('role', 'status');
+        answer?.setAttribute('aria-live', 'polite');
+        if (status) status.textContent = heldStatus;
+        if (restoreBack && !doc.hidden) {
+          content.querySelector<HTMLButtonElement>('[data-action="back-from-followed-companies"]')?.focus();
+        }
+      });
       void native.readShelf().then(result => {
         if (!currentCompanyVisit()) return;
         if (!result) { showStatus(heldStatus); return; }

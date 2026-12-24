@@ -128,11 +128,18 @@ function details(value: unknown): value is CompanyDetails {
     && checkStatuses.some(status => status === value.checkStatus) && historyFields(value);
 }
 
-export function createFollowedCompaniesNative(child: SavedGoalFeatureEntry<'followed_companies'>, call: Invoke = invoke) {
+export function createFollowedCompaniesNative(
+  child: SavedGoalFeatureEntry<'followed_companies'>, call: Invoke = invoke, onOwnerLoss?: () => void,
+) {
   function request<T>(command: string, input: Record<string, unknown>, accept: (value: unknown) => value is T) {
     return child.useCurrent(async entry => {
       const value = await waitForNativeResponse(call(command, { input: { entry, ...input } }), nativeDeadlineMs);
       return accept(value) ? value : null;
+    }).catch((error: unknown) => {
+      // A lost response keeps the original Check. Only a confirmed native
+      // withdrawal closes all private content in the still-current child.
+      if (error === 'stale_parent') onOwnerLoss?.();
+      throw error;
     });
   }
 
