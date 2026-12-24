@@ -69,11 +69,12 @@ Obtain independent review of the [planned files](plan.md#saved-official-vacancy-
 - [ ] T006h [US1] Implement the borrowed native projection and independently implement the personal view against the agreed response. Compare the real Linux owner and fresh reader, exact serializer and mounted decisions before granting the command.
 - [ ] T006i [US1] Qualify registration and [ordinary cold return](quickstart.md#return-to-campaign-email) on the same candidate. Retain independent effect and usability evidence. Keep T014, T015 and full History qualification separate.
 
+- [ ] T006j [US1] Cover a real two-file acceptance in isolated mail, a fresh reader, malformed and crossed receipts, unavailable originals and the checked four-field result. Preserve all uncertain fixtures. [Accepted Campaign email](contracts/read-the-accepted-campaign-email.md)
+- [ ] T006k [US1] Rejoin exact pending or settled reservations in the native borrowed read and render acceptance separately from the personal report. Preserve the earlier uncertainty and guard late responses.
+- [ ] T006l [US1] Verify [the accepted result](quickstart.md#return-to-an-accepted-campaign-email) using separate processes and mounted compact keyboard and pointer checks. Review the exact integrated result independently before promotion.
+
 ## Responses to applications I reported
 
 - [ ] T006m [US3] Review [the personal response contract](contracts/record-a-response-on-a-reported-application.md) independently, then prove two distinct reports and a cold, exact interview on the second. Cover stale state, changes, interrupted replies and withdrawal.
 - [ ] T006n [US3] Bind the four operations to the original owner, verify prior layouts and test registration. Exercise the private form, timeline, retries through Check, keyboard and pointer in the actual History view.
 - [ ] T006o [US3] Verify independent visual and functional acceptance in the installed app with no mailbox. Compare untouched originals, adjacent jobs and the separate accepted Campaign email path.
-- [ ] T006j [US1] Cover a real two-file acceptance in isolated mail, a fresh reader, malformed and crossed receipts, unavailable originals and the checked four-field result. Preserve all uncertain fixtures. [Accepted Campaign email](contracts/read-the-accepted-campaign-email.md)
-- [ ] T006k [US1] Rejoin exact pending or settled reservations in the native borrowed read and render acceptance separately from the personal report. Preserve the earlier uncertainty and guard late responses.
-- [ ] T006l [US1] Verify [the accepted result](quickstart.md#return-to-an-accepted-campaign-email) using separate processes and mounted compact keyboard and pointer checks. Review the exact integrated result independently before promotion.
