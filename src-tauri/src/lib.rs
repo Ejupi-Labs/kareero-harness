@@ -550,6 +550,8 @@ pub fn run() {
             saved_goal_entries::read_prior_application_history,
             #[cfg(target_os = "linux")]
             saved_goal_entries::read_prior_campaign_email,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::read_prior_campaign_replies,
             saved_goal_entries::read_previous_application_report_saves,
             saved_goal_entries::offer_prior_application_report,
             saved_goal_entries::read_personal_application_reports,
