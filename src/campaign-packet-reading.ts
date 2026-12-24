@@ -17,11 +17,11 @@ function revealPacketChoice(control: HTMLElement) {
       bottom = Math.max(bottom, rect.bottom);
     }
   };
-  if (control.matches('select')) {
-    include(group.querySelector('label'));
+  if (control instanceof HTMLSelectElement) {
+    include(control.labels[0] ?? null);
     include(group.querySelector('.packet-file-choice span'));
   }
-  const name = group.querySelector('p');
+  const name = group.querySelector('.packet-file-choice label') ?? group.querySelector('p');
   include(name);
   include(group.querySelector('ul'));
   const tallName = control.matches('input') && name && name.getBoundingClientRect().bottom > bottom;
