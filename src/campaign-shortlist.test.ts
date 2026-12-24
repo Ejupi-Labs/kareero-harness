@@ -1977,15 +1977,21 @@ it('checks only the chosen outstanding original and retargets the remaining live
   });
   const app = await f.mountDefaultTransport();
   f.historyAction(0).click();
-  await vi.waitFor(() => expect(f.host.querySelectorAll('.personal-history-outstanding button')).toHaveLength(2));
-  const controls = [...f.host.querySelectorAll<HTMLButtonElement>('.personal-history-outstanding button')];
+  const recoveryActions = (name: string) => [...f.host.querySelectorAll<HTMLButtonElement>('.personal-history-outstanding button')]
+    .filter(button => button.textContent === name);
+  await vi.waitFor(() => expect(recoveryActions('Check this report')).toHaveLength(2));
+  expect(recoveryActions('Resolve this save').map(button => button.getAttribute('aria-label')))
+    .toEqual(['Resolve this save · Save 1', 'Resolve this save · Save 2']);
+  const controls = recoveryActions('Check this report');
   expect(controls[1].getAttribute('aria-label')).toBe('Check this report · Save 2');
   controls[1].focus(); controls[1].click();
   await vi.waitFor(() => expect(release).toBeTypeOf('function'));
   expect(controls[0].getAttribute('aria-disabled')).toBe('true'); controls[0].click();
   release();
   await vi.waitFor(() => expect(f.host.querySelectorAll('.personal-history-entry')).toHaveLength(1));
-  await vi.waitFor(() => expect(f.host.querySelectorAll('.personal-history-outstanding button')).toHaveLength(1));
+  await vi.waitFor(() => expect(recoveryActions('Check this report')).toHaveLength(1));
+  expect(recoveryActions('Resolve this save')).toHaveLength(1);
+  expect(recoveryActions('Resolve this save')[0].getAttribute('aria-label')).toBeNull();
   const remaining = f.control('Check this report');
   expect(remaining.getAttribute('aria-label')).toBeNull();
   expect(remaining.getAttribute('aria-disabled')).not.toBe('true');
