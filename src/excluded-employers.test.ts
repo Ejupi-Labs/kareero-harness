@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { Goal, GoalAdapter, Invoke } from './local-goals';
+import { mountApp } from './main';
 import {
   mountExcludedEmployers, mountSavedEmployerExclusion,
   type ExcludedEmployersPort, type ExclusionOutcome, type ExclusionSelector,
@@ -279,4 +281,76 @@ it('presents an unavailable shelf as unavailable and suppresses a late displaced
   next.resolve({ status: 'available', owner, decisions: [], originals: [], next: null });
   await Promise.resolve();
   expect(root.textContent).not.toContain('No saved exclusions');
+});
+
+it.each(['confirmed', 'changed'] as const)('uses the controlled Direct entry and observes %s saved evidence', async checkStatus => {
+  const id = (number: number) => `123e4567-e89b-42d3-a456-${String(number).padStart(12, '0')}`;
+  const goal: Goal = { id: id(1), title: owner.goal, aim: null, createdAt: committedAt };
+  const company = { company: id(20), name: employer.name, officialDomain: employer.officialDomain, qualifier: employer.officialCue };
+  const source = {
+    name: company.name, officialDomain: company.officialDomain, qualifier: company.qualifier,
+    publisher: company.name, sourceUrl: 'https://alder.example/rail', finalUrl: 'https://alder.example/rail',
+    observedAt: 1_700_000_000, publisherDate: null, excerpt: 'Alder Rail Division is a separate organization.', channel: null,
+  };
+  const saved = savedPort();
+  const shelf = shelfPort();
+  const call = vi.fn<Invoke>(async command => {
+    switch (command) {
+      case 'open_saved_goal_entry': return { goal, entry: id(2) };
+      case 'enter_followed_companies': return id(3);
+      case 'return_from_followed_companies': return id(4);
+      case 'read_followed_companies_shelf': return { status: 'available', companies: [company] };
+      case 'read_followed_company': return {
+        company, evidence: id(21), reason: 'Existing private reason', original: source, current: source,
+        checkStatus, history: [], more: null,
+      };
+      default: return null;
+    }
+  });
+  const forGoal = vi.fn(() => shelf);
+  const forSavedCompany = vi.fn(() => saved);
+  const adapter: GoalAdapter = {
+    today: vi.fn().mockResolvedValue({ ok: true, value: goal }),
+    get: vi.fn().mockResolvedValue({ ok: true, value: goal }),
+    listSavedGoals: vi.fn().mockResolvedValue({ ok: true, value: { goals: [], nextGoalId: null } }),
+    create: vi.fn(),
+  };
+  dispose = mountApp(root, {
+    adapter, retainedInvoke: call, entrance: false, employerExclusion: { forGoal, forSavedCompany },
+  }).dispose;
+
+  const goalControl = async (name: string) => {
+    const selector = `[data-action="${name}"]`;
+    await vi.waitFor(() => expect(root.querySelector(selector)).toBeTruthy());
+    return root.querySelector<HTMLButtonElement>(selector)!;
+  };
+  (await goalControl('open-recent')).click();
+  await vi.waitFor(() => expect(button('Excluded employers', root.querySelector('.saved-opportunities')!)).toBeTruthy());
+  const parent = forGoal.mock.calls.length;
+  button('Excluded employers').click();
+  await vi.waitFor(() => expect(shelf.readShelf).toHaveBeenCalledOnce());
+  button('Back to Opportunities').click();
+  (await goalControl('open-followed-companies')).click();
+  const row = `[data-company-row="${company.company}"]`;
+  await vi.waitFor(() => expect(root.querySelector(row)).toBeTruthy());
+  root.querySelector<HTMLButtonElement>(row)!.click();
+  await vi.waitFor(() => expect(root.querySelector('[data-company-reason]')?.textContent).toBe('Existing private reason'));
+
+  if (checkStatus === 'confirmed') {
+    await startExclusion();
+    expect(saved.identifySavedEmployer.mock.calls).toEqual([[id(21), expect.any(AbortSignal)]]);
+    expect(saved.reviewSavedEmployer.mock.calls).toEqual([[id(21), expect.any(AbortSignal)]]);
+    expect(root.querySelector('[data-company-exclusion-review]')?.textContent).not.toContain('Existing private reason');
+    button('Cancel').click();
+  } else {
+    expect(root.querySelector('[data-exclusion-action="exclude"]')).toBeNull();
+    expect(saved.identifySavedEmployer).not.toHaveBeenCalled();
+  }
+  expect(saved.confirmExclusion).not.toHaveBeenCalled();
+  expect(forSavedCompany).toHaveBeenCalledOnce();
+  expect(call.mock.calls.map(([command]) => command).filter(command => /exclusion|exclude|official|check_saved/.test(command)))
+    .toEqual([]);
+  (await goalControl('back-from-followed-companies')).click();
+  await vi.waitFor(() => expect(button('Excluded employers')).toBeTruthy());
+  expect(forGoal.mock.calls.length).toBeGreaterThan(parent);
 });
