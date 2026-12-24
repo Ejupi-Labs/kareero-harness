@@ -120,7 +120,8 @@ function validOriginal(value: unknown, reference: SavedPacketCvReference): value
   const request = value.draft.request, document = value.document;
   // A second CV in the same local packet can have an ordinary origin.
   if (binding.localPreparation === 'edited_cv' && !('packetSections' in value.draft) &&
-      !('authoredWording' in value.draft) && binding.members.filter(item => item.role === 'cv').length === 1) return false;
+      !('authoredWording' in value.draft) && !binding.members.some((item, index) =>
+        index !== reference.memberIndex && item.role === 'cv' && item.filename === 'CV variant.docx')) return false;
   if ('packetSections' in value.draft) {
     const sections = value.draft.packetSections;
     const overlay = value.draft.authoredWording;
