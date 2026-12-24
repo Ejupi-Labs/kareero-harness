@@ -182,6 +182,22 @@ impl CompanyRecords {
     }
 }
 
+fn publish_current_company<T>(
+    prior: &Continuity,
+    current: &Continuity,
+    publish: impl FnOnce() -> Result<T, Unavailable>,
+) -> Result<T, Unavailable> {
+    let active = || {
+        prior.as_ref().is_some_and(|owner| owner.current())
+            && current.as_ref().is_some_and(|owner| owner.current())
+    };
+    if !active() {
+        return Err(Unavailable);
+    }
+    let value = publish()?;
+    active().then_some(value).ok_or(Unavailable)
+}
+
 impl Entries {
     fn with_company_records<T>(
         &self,
@@ -210,17 +226,12 @@ impl Entries {
         &self,
         caller: &Caller,
         child: Uuid,
-        continuity: &Continuity,
+        prior: &Continuity,
+        current: &Continuity,
         release: crate::applicant_enrollment_bootstrap::linux::company_shelf::ReleasedCompanyRead,
     ) -> Result<FollowedCompanyShelf, Unavailable> {
         self.with_company_records(caller, child, |records| {
-            if !remained_current(continuity) {
-                return Err(Unavailable);
-            }
-            let listing = records.list(child, release.finish())?;
-            remained_current(continuity)
-                .then_some(listing)
-                .ok_or(Unavailable)
+            publish_current_company(prior, current, || records.list(child, release.finish()))
         })
     }
 
@@ -260,12 +271,7 @@ impl Entries {
             return Err(Unavailable);
         }
         self.with_company_visit(caller, child, |visit| {
-            let active = || remained_current(&prior) && remained_current(&current);
-            if !active() {
-                return Err(Unavailable);
-            }
-            let answer = publish(visit, released.finish()?)?;
-            active().then_some(answer).ok_or(Unavailable)
+            publish_current_company(&prior, &current, || publish(visit, released.finish()?))
         })
     }
 

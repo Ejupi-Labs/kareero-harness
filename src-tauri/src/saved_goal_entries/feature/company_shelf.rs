@@ -151,20 +151,22 @@ impl Entries {
             self.retire_company_child(caller, child)?;
             return Err(Unavailable);
         }
-        let result = self.with_company_shelf_for(caller, child, issuer, |root, goal, check, _| {
-            if !remained_current(&pending.continuity) {
-                return Err(Unavailable);
-            }
-            let value = pending.domain.release(root, goal, check);
-            remained_current(&pending.continuity)
-                .then_some(value)
-                .ok_or(Unavailable)
-        });
+        let result =
+            self.with_company_shelf_for(caller, child, issuer, |root, goal, check, current| {
+                if !remained_current(&pending.continuity) {
+                    return Err(Unavailable);
+                }
+                let value = pending.domain.release(root, goal, check);
+                remained_current(&pending.continuity)
+                    .then_some((value, current.clone()))
+                    .ok_or(Unavailable)
+            });
         if !remained_current(&pending.continuity) {
             self.retire_company_child(caller, child)?;
             return Err(Unavailable);
         }
-        self.publish_shelf(caller, child, &pending.continuity, result?)
+        let (released, current) = result?;
+        self.publish_shelf(caller, child, &pending.continuity, &current, released)
     }
 }
 
