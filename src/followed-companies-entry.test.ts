@@ -2909,3 +2909,50 @@ it('keeps the original ordinary Check when a save settles after hiding', async (
     'visit_company_note', { input: { entry: id(3), action: 'check', location: 'company', editor } },
   ]);
 });
+
+it.each([
+  { settlement: 'invalid', later: 'inside', expected: 'Cancel' },
+  { settlement: 'recorded', later: 'inside', expected: 'Edit note' },
+  { settlement: 'recorded', later: 'outside', expected: 'Go back to the list' },
+  { settlement: 'recorded', later: 'hidden', expected: null },
+] as const)('keeps delayed ordinary note focus after Tab $later with $settlement', async ({ settlement, later, expected }) => {
+  enableCompanyNotes();
+  const response = deferred<unknown>();
+  const call = vi.fn<Invoke>(async (command, args) => {
+    if (command === 'read_followed_companies_shelf') return { status: 'available', companies: [railCompany] };
+    if (command === 'read_followed_company') return beforeOfficialCheck;
+    if (command === 'visit_company_note') {
+      const input = args?.input as { action: string };
+      if (input.action === 'open-company') return { status: 'ready', editor: id(420), text: null };
+      if (input.action === 'save') return response.promise;
+    }
+    return nativeCompanyRoute(command);
+  });
+  const requests = () => call.mock.calls.filter(([name]) => name === 'visit_company_note');
+  await openCompanyDetail(call, railCompany, false);
+  await vi.waitFor(() => expect(companyButton('Open private note')).toBeTruthy());
+  pressPrivateNote('Open private note');
+  await vi.waitFor(() => expect(companyButton('Add note')).toBeTruthy());
+  pressPrivateNote('Add note');
+  companyField<HTMLTextAreaElement>('Your private note', 'Private text entered before using Tab');
+  const save = pressPrivateNote('Save note');
+  await vi.waitFor(() => expect(requests()).toHaveLength(2));
+  expect(document.activeElement).toBe(save);
+  const next = companyButton(later === 'outside' ? 'Go back to the list' : 'Cancel');
+  if (later === 'hidden') {
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    try { document.dispatchEvent(new Event('visibilitychange')); }
+    finally { hidden.mockRestore(); }
+    document.dispatchEvent(new Event('visibilitychange'));
+  }
+  save.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+  // jsdom requires an explicit focus move for the browser's Tab action.
+  next.focus();
+  expect(document.activeElement).toBe(next);
+  response.resolve(settlement === 'recorded' ? { status: settlement, editor: id(421) } : { status: settlement });
+  const outcome = later === 'hidden' ? 'The change is not confirmed.'
+    : settlement === 'recorded' ? 'Private note saved.' : 'The note could not be saved.';
+  await vi.waitFor(() => expect(root.querySelector('.private-experience-status')?.textContent).toContain(outcome));
+  expect(document.activeElement).toBe(expected ? companyButton(expected) : document.body);
+  expect(requests()).toHaveLength(2);
+});

@@ -113,7 +113,7 @@ export function mountPrivateExperience(options: {
     panel.querySelector<HTMLElement>('[data-note-focus]')?.focus();
   }
 
-  function render(focus = false) {
+  function render(focus = false, preferredAction?: string) {
     if (!live()) return;
     panel.replaceChildren();
     activationControls.clear();
@@ -220,8 +220,15 @@ export function mountPrivateExperience(options: {
       }));
       panel.append(choices);
     }
-    for (const button of panel.querySelectorAll('button')) activationControls.add(button);
-    if (focus) focusPrimary();
+    let preferred: HTMLButtonElement | undefined;
+    for (const button of panel.querySelectorAll('button')) {
+      activationControls.add(button);
+      if (preferredAction && button.textContent === preferredAction) preferred = button;
+    }
+    if (focus) {
+      if (preferred) preferred.focus();
+      else focusPrimary();
+    }
   }
 
   async function run(action: Action) {
@@ -235,8 +242,25 @@ export function mountPrivateExperience(options: {
       return;
     }
     const trigger = doc.activeElement;
-    const focus = trigger instanceof HTMLElement && panel.contains(trigger)
+    const startedIn = view;
+    const focusTracking = new AbortController();
+    let interrupted = doc.hidden;
+    let focused = trigger;
+    let focus = trigger instanceof HTMLElement && panel.contains(trigger)
       ? ordinary?.captureFocus(trigger) : undefined;
+    if (ordinary) {
+      doc.addEventListener('visibilitychange', () => {
+        if (doc.hidden) interrupted = true;
+      }, { signal: focusTracking.signal });
+      // Follow a deliberate move within the busy note while it still owns the
+      // visible view. The document listener runs after the old focus lease retires.
+      doc.addEventListener('focusin', event => {
+        focus?.release();
+        focused = event.target instanceof HTMLElement ? event.target : null;
+        focus = !interrupted && !doc.hidden && focused instanceof HTMLElement && panel.contains(focused)
+          ? ordinary.captureFocus(focused) : undefined;
+      }, { signal: focusTracking.signal });
+    }
     active = action;
     status.textContent = '';
     // Keep the initiating element in place while the native request is held.
@@ -256,7 +280,8 @@ export function mountPrivateExperience(options: {
     } catch {
       reply = { status: action === 'open' ? 'unavailable' : 'not-confirmed' };
     }
-    const restoreFocus = !ordinary || focus?.owns() === true;
+    const restoreFocus = !ordinary || (!interrupted && focus?.owns() === true);
+    focusTracking.abort();
     focus?.release();
     if (!live() || lifetime.signal.aborted) return;
     active = null;
@@ -289,7 +314,9 @@ export function mountPrivateExperience(options: {
       view = 'reload';
       status.textContent = 'The private note is unavailable.';
     }
-    render(restoreFocus);
+    const preferredAction = restoreFocus && startedIn === view && focused !== trigger && focused instanceof HTMLButtonElement
+      ? focused.textContent ?? undefined : undefined;
+    render(restoreFocus, preferredAction);
   }
 
   section.addEventListener('keydown', event => {
