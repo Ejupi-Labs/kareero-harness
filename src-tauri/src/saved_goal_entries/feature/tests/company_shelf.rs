@@ -167,7 +167,7 @@ fn check_company_shelf_wire(
             json!({"input": {"entry": entry}}),
         )
     };
-    let company_request = |command, entry, company| {
+    let company_request = |command, entry, company: Uuid| {
         invoke(
             command,
             json!({"input": {"entry": entry, "company": company}}),
@@ -206,7 +206,7 @@ fn check_company_shelf_wire(
     };
     let assert_departed = |entry, tokens: &[Uuid]| {
         assert_eq!(shelf(entry), Err(json!("stale_parent")));
-        for token in tokens {
+        for &token in tokens {
             assert_eq!(detail(entry, token), Err(json!("stale_parent")));
             assert_eq!(check(entry, token), Err(json!("stale_parent")));
         }
@@ -231,13 +231,13 @@ fn check_company_shelf_wire(
             .iter()
             .position(|label| label == &wanted["company"])
             .expect("the detail belongs to an exact listed company");
-        let token = &fresh[index];
+        let token = fresh[index];
         let mut details = (*wanted).clone();
         details["company"]["company"] = json!(token);
         let saved = json!({"status": "saved", "company": details["company"]});
         assert_eq!(detail(next, token), Ok(details));
         assert_eq!(check(next, token), Ok(saved));
-        for old in &tokens {
+        for &old in &tokens {
             assert_eq!(detail(next, old), Err(json!("stale_parent")));
             assert_eq!(check(next, old), Err(json!("stale_parent")));
         }
