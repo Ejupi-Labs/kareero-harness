@@ -26,12 +26,13 @@ def fixture(route):
     context = {route_key: source, 'assessmentId': assessment,
                'selection': {'goalId': goal, 'vacancyId': '2' * 64, 'postingIndex': 0, 'revision': '3' * 64}}
     scope = {'context': context, 'publication': {'title': saved.WORDS[0]}}
-    facts = [{'id': identifier(), 'revision': str(i) * 64, 'contribution': contribution}
-             for i, contribution in enumerate(saved.WORDS[2:], 1)]
+    facts = [{'id': identifier(), 'revision': identifier(), 'contribution': contribution}
+             for contribution in saved.WORDS[2:]]
     facts[0]['contribution'] = '\n'.join(saved.WORDS[1:3])
     order = [{key: fact[key] for key in ('id', 'revision')} for fact in facts]
     current = {'operationId': head, 'reviewDigest': 'a' * 64}
-    prior = {'operation': current, 'parent': None, 'ordinal': 1, 'author': 'local_editor', 'savedAt': 41, 'order': order}
+    prior = {'operation': current, 'parent': None, 'ordinal': 1, 'author': 'Local editor',
+             'savedAt': '2026-01-01T10:00:00Z', 'order': order}
     initial_request = {'operationId': head, **context, 'kind': 'cv', 'language': 'en', 'facts': facts}
     initial_value = {'request': initial_request, 'eligibility': {}, 'source': {}, 'facts': facts, 'paragraphs': []}
     before = {'cv_drafts': [(draft, 'b' * 64, 'c' * 64, raw(scope), head, head)],
@@ -64,7 +65,7 @@ def fixture(route):
     review_digest = observe.digest(records.canonical([value, digest]))
     review = (operation, goal, review_digest, observe.digest(records.canonical(value)), token, raw(value), bytes_, digest, 0)
     revision = {**prior, 'operation': {'operationId': operation, 'reviewDigest': review_digest},
-                'parent': current, 'ordinal': 2, 'savedAt': 42, 'order': order[::-1]}
+                'parent': current, 'ordinal': 2, 'savedAt': '2026-01-01T10:00:01Z', 'order': order[::-1]}
     after = {**prepared, 'cv_drafts': [before['cv_drafts'][0][:-1] + (operation,)],
              'cv_draft_revisions': before['cv_draft_revisions'] + [(operation, draft, 2, raw(revision))],
              'material_reviews': before['material_reviews'] + [review],
