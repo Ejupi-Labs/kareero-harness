@@ -689,6 +689,34 @@ pub(crate) struct ReportCustody<'a> {
 }
 
 impl ReportCustody<'_> {
+    /// Full path checks bracket the visitor. Inside another pager's final cut,
+    /// rely on the same already armed object, content and namespace watches.
+    #[cfg(feature = "protected-employer-discovery")]
+    fn discovery_current(&self) -> bool {
+        let record = self.record;
+        let consumption = match &record.consumption {
+            Consumption::Unused(names) => names.current(),
+            Consumption::Spent(witness) => {
+                witness.name.current() && witness.original.current() && witness.content.current()
+            }
+        };
+        (self.entry_current)()
+            && record.owner.discovery_current()
+            && record.name.current()
+            && record.original.current()
+            && record.content.current()
+            && consumption
+            && self.names.current()
+            && self
+                .request_names
+                .as_ref()
+                .is_none_or(NamespaceContinuity::current)
+            && self.objects.as_ref().is_none_or(|objects| {
+                objects.originals.current()
+                    && matches!(&objects.content, Contents::Passive(proof) if proof.current())
+            })
+    }
+
     fn current(&self) -> bool {
         if !(self.entry_current)() || !self.record.current() || !self.names.current() {
             return false;

@@ -117,7 +117,11 @@ impl<'a> NativeVisit<'a> {
     fn personal(&self, child: Uuid, request: Value) -> std::result::Result<Value, CampaignError> {
         let purpose = match request["action"].as_str().unwrap() {
             "facts" => ApplicantPurpose::OpeningFacts,
-            "review" | "retire" => ApplicantPurpose::OpeningReview,
+            "review" => ApplicantPurpose::OpeningReview,
+            #[cfg(feature = "protected-employer-discovery")]
+            "retire" => ApplicantPurpose::OpeningRetire,
+            #[cfg(not(feature = "protected-employer-discovery"))]
+            "retire" => ApplicantPurpose::OpeningReview,
             "assess" => ApplicantPurpose::OpeningCommit,
             "check" | "history" => ApplicantPurpose::OpeningHistory,
             _ => panic!("unknown personal fixture action"),

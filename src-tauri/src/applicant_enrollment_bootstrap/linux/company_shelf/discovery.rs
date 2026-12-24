@@ -31,10 +31,13 @@ pub(crate) fn with_discovery_companies<T>(
         ShelfAttestation::Unextended | ShelfAttestation::NeverUsed { .. } => {
             let (_, continuity) = PendingCompanyRead::read_original(root, goal, &owner_current)
                 .map_err(|_| Unavailable)?;
+            let names =
+                NamespaceContinuity::observe_all(root.directory).map_err(|_| Unavailable)?;
+            let held_current =
+                || owner_current().is_ok() && continuity.current() && names.current();
             let current = || {
-                owner_current().is_ok()
-                    && continuity.current()
-                    && no_apparent_company_namespace(root.directory).is_ok_and(|unused| unused)
+                no_apparent_company_namespace(root.directory).is_ok_and(|unused| unused)
+                    && held_current()
             };
             if !current() {
                 return Err(Unavailable);
@@ -57,7 +60,7 @@ pub(crate) fn with_discovery_companies<T>(
                     rows: Vec::new(),
                     binding: stamp.finalize().into(),
                 },
-                &current,
+                &held_current,
             )?;
             current().then_some(answer).ok_or(Unavailable)
         }
@@ -87,11 +90,13 @@ pub(crate) fn with_discovery_companies<T>(
                     ))
                 },
             )?;
-            let current = || {
-                original.current()
+            let held_current = || {
+                owner_current().is_ok()
+                    && original.continuity.current()
                     && changes(&original.main).is_ok_and(|actual| actual == main)
                     && changes(&original.journal).is_ok_and(|actual| actual == journal)
             };
+            let current = || original.current() && held_current();
             if !current() {
                 return Err(Unavailable);
             }
@@ -109,7 +114,7 @@ pub(crate) fn with_discovery_companies<T>(
                     rows,
                     binding: stamp.finalize().into(),
                 },
-                &current,
+                &held_current,
             )?;
             current().then_some(answer).ok_or(Unavailable)
         }

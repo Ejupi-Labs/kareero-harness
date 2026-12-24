@@ -18,6 +18,8 @@ mod returning;
 pub(super) mod settlement;
 pub(crate) mod writing_store;
 use crate::applicant_enrollment_commands::EnrollmentReceipt;
+#[cfg(feature = "protected-employer-discovery")]
+pub(crate) use allocation::AssessmentWritingOwner;
 #[cfg(test)]
 pub(crate) use allocation::write_company_follow;
 pub(crate) use allocation::{HeldWritingOwner, PendingWritingOwner, WritingAccess};

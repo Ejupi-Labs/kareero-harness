@@ -26,7 +26,10 @@ pub(crate) use company_shelf::*;
 #[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
 mod employer_discovery;
 #[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
-pub(crate) use employer_discovery::{DiscoveryEvidence, DiscoveryMatch, DiscoveryOwnerVisit};
+pub(crate) use employer_discovery::{
+    AssessmentPublicationVisit, DeferredCompanyVisit, DeferredDiscovery, DiscoveryEvidence,
+    DiscoveryMatch, DiscoveryOwnerVisit, HeldAssessmentPublication,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct ApplicantSelection {
@@ -85,6 +88,14 @@ pub(crate) trait HeldApplicantSelection {
     fn with_discovery_owner(
         &self,
         _visit: &mut employer_discovery::DiscoveryOwnerVisit<'_>,
+    ) -> Result<(), Unavailable> {
+        Err(Unavailable)
+    }
+
+    #[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
+    fn with_assessment_writer(
+        &self,
+        _visit: &mut AssessmentPublicationVisit<'_>,
     ) -> Result<(), Unavailable> {
         Err(Unavailable)
     }
@@ -152,6 +163,8 @@ pub(crate) enum ApplicantPurpose {
     EmployerDecisionHistory,
     #[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
     EmployerDiscovery,
+    #[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
+    OpeningRetire,
 }
 
 /// The callback borrows the native selection fence for its entire action.
@@ -202,10 +215,27 @@ pub(crate) trait ApplicantAuthority: Send + Sync {
 #[cfg(target_os = "linux")]
 impl ApplicantPurpose {
     fn personal_opening(self) -> bool {
+        #[cfg(feature = "protected-employer-discovery")]
+        if self == Self::OpeningRetire {
+            return true;
+        }
         matches!(
             self,
             Self::OpeningFacts | Self::OpeningReview | Self::OpeningCommit | Self::OpeningHistory
         )
+    }
+
+    #[cfg(feature = "protected-employer-discovery")]
+    fn reads_discovery(self) -> bool {
+        matches!(
+            self,
+            Self::EmployerDiscovery | Self::OpeningFacts | Self::OpeningReview
+        )
+    }
+
+    #[cfg(feature = "protected-employer-discovery")]
+    fn protects_opening(self) -> bool {
+        self.reads_discovery() || self == Self::OpeningCommit
     }
 }
 
@@ -316,6 +346,8 @@ pub(crate) struct HeldSavedGoal<'a> {
     pub(super) assessment_directory: Option<&'a File>,
     #[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
     pub(super) discovery_selection: Option<&'a dyn HeldApplicantSelection>,
+    #[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
+    pub(super) publication_selection: Option<&'a dyn HeldApplicantSelection>,
     pub(super) continuity: Continuity,
     #[cfg(test)]
     pub(crate) parent: FeatureParent,
@@ -460,6 +492,18 @@ impl Entries {
                                 check_file().inspect_err(|_| lost.set(true))
                             };
                             let recheck_held = || {
+                                #[cfg(all(
+                                    target_os = "linux",
+                                    feature = "protected-employer-discovery"
+                                ))]
+                                if purpose.protects_opening() {
+                                    if !continuity.as_ref().is_some_and(|witness| witness.current())
+                                    {
+                                        lost.set(true);
+                                        return Err(Unavailable);
+                                    }
+                                    return held_file().inspect_err(|_| lost.set(true));
+                                }
                                 if !current() {
                                     return Err(Unavailable);
                                 }
@@ -632,7 +676,7 @@ impl Entries {
                 // Outer route checks bracket the operation. Nested prepared
                 // readers must not re-enter the original goal pager.
                 #[cfg(feature = "protected-employer-discovery")]
-                let recheck = if purpose == ApplicantPurpose::EmployerDiscovery {
+                let recheck = if purpose.protects_opening() {
                     if continuity.is_none() {
                         return Err(Unavailable);
                     }
@@ -673,7 +717,9 @@ impl Entries {
                     profile: &entry.caller.profile,
                     original_profile: selection.original_profile(),
                     #[cfg(feature = "protected-employer-discovery")]
-                    discovery_selection: (purpose == ApplicantPurpose::EmployerDiscovery)
+                    discovery_selection: purpose.reads_discovery().then_some(selection),
+                    #[cfg(feature = "protected-employer-discovery")]
+                    publication_selection: (purpose == ApplicantPurpose::OpeningCommit)
                         .then_some(selection),
                     recheck,
                     goal,

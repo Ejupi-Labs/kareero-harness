@@ -219,7 +219,10 @@ impl crate::saved_goal_entries::ApplicantAuthority for FirstApplicantAuthority {
     fn permits(&self, purpose: crate::saved_goal_entries::ApplicantPurpose) -> bool {
         use crate::saved_goal_entries::{ApplicantPurpose, SavedGoalFeature};
         #[cfg(feature = "protected-employer-discovery")]
-        if purpose == ApplicantPurpose::EmployerDiscovery {
+        if matches!(
+            purpose,
+            ApplicantPurpose::EmployerDiscovery | ApplicantPurpose::OpeningRetire
+        ) {
             return true;
         }
         matches!(
@@ -287,9 +290,11 @@ impl crate::saved_goal_entries::ApplicantAuthority for FirstApplicantAuthority {
             return Err(Unavailable);
         }
         let access = match purpose {
-            ApplicantPurpose::OpeningHistory | ApplicantPurpose::OpeningCommit => {
-                allocation::DirectoryAccess::PersonalDecision
-            }
+            #[cfg(feature = "protected-employer-discovery")]
+            ApplicantPurpose::OpeningCommit => allocation::DirectoryAccess::PersonalPublication,
+            #[cfg(not(feature = "protected-employer-discovery"))]
+            ApplicantPurpose::OpeningCommit => allocation::DirectoryAccess::PersonalDecision,
+            ApplicantPurpose::OpeningHistory => allocation::DirectoryAccess::PersonalDecision,
             ApplicantPurpose::PriorApplicationHistory => {
                 allocation::DirectoryAccess::PersonalReport
             }
@@ -303,7 +308,9 @@ impl crate::saved_goal_entries::ApplicantAuthority for FirstApplicantAuthority {
                 allocation::DirectoryAccess::EmployerDecisionHistory
             }
             #[cfg(feature = "protected-employer-discovery")]
-            ApplicantPurpose::EmployerDiscovery => allocation::DirectoryAccess::EmployerDiscovery,
+            ApplicantPurpose::EmployerDiscovery
+            | ApplicantPurpose::OpeningFacts
+            | ApplicantPurpose::OpeningReview => allocation::DirectoryAccess::EmployerDiscovery,
             _ => return self.with_hold(profile, goal, visit),
         };
         let mode = if access.exclusion() {
