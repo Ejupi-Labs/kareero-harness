@@ -16,16 +16,17 @@ PUBLISHED_SAVE_SCHEMA = "linux-saved-cv-v4"
 INSPECTION_SCHEMA = "linux-saved-cv-v5"
 RESERVATION_SCHEMA = "linux-saved-cv-v6"
 LATER_SAVE_SCHEMA = "linux-saved-cv-v7"
-SCHEMA = "linux-saved-cv-v8"
+REORDER_SCHEMA = "linux-saved-cv-v8"
+SCHEMA = "linux-saved-cv-v9"
 EARLIER_WRITER_COMMIT = "a94770b7ea8e0e1994f4d01eca7ed70844a256c6"
 EARLIER_WRITER_TREE = "a3259ae9e5f50d68934a3ebd3f39544027ae86fc"
 REPORT_BYTES = 4096
-# Publication requires this exact v8 schedule even if supplied an older
+# Publication requires this exact v9 schedule even if supplied an older
 # progress reader that would otherwise accept its own shorter sequence.
 EXPECTED_VISIT_STEPS = tuple((phase, ordinal) for phase, count in (
     ("parent", 8), ("ordinary", 59), ("native-choice", 3), ("published-save", 4),
     ("inspection", 4), ("first-reservation", 4), ("later-word-save", 8),
-    ("reorder", 12), ("final-verification", 1),
+    ("reorder", 12), ("interrupted-reservation", 8), ("final-verification", 1),
 ) for ordinal in range(1, count + 1))
 PUBLICATION_EXPECTED = {
     "ordinaryCases": 59, "ordinaryActors": 122, "ordinaryColdReads": 59,
@@ -78,6 +79,13 @@ REORDER_EXPECTED = {
     "reorderWriterFirstRefusals": 4, "reorderGuardFirstSchemaBlocks": 4, "reorderAfterRelease": 4,
     "reorderEmptyReads": 16, "reorderReservedReads": 8, "reorderUnpublishedRows": 4, "reorderLockChecks": 28,
 }
+INTERRUPTED_EXPECTED = {
+    "interruptedReservationCases": 8, "interruptedReservationActors": 24,
+    "interruptedReservationColdReads": 16, "interruptedReservationBeforeCommit": 2,
+    "interruptedReservationAfterCommit": 2, "interruptedReservationBeforeReply": 2,
+    "interruptedReservationForceLoss": 2, "interruptedReservationUnconfirmed": 4,
+    "interruptedReservationReserved": 12,
+}
 RESERVATION_REFUSALS = {"RESERVATION_ACTOR", "RESERVATION_SEQUENCE", "RESERVATION_RECORDS",
                         "RESERVATION_COUNTS", "RESERVATION_LOCK"}
 INSPECTION_REFUSALS = {"INSPECTION_ACTOR", "INSPECTION_SEQUENCE", "INSPECTION_RECORDS", "INSPECTION_COUNTS"}
@@ -113,7 +121,8 @@ PUBLISHED_SAVE_COUNTS = (*NATIVE_CHOICE_COUNTS, *PUBLISHED_SAVE_EXPECTED)
 INSPECTION_COUNTS = (*PUBLISHED_SAVE_COUNTS, *INSPECTION_EXPECTED)
 RESERVATION_COUNTS = (*INSPECTION_COUNTS, *RESERVATION_EXPECTED)
 LATER_SAVE_COUNTS = (*RESERVATION_COUNTS, *LATER_SAVE_EXPECTED)
-CURRENT_COUNTS = (*LATER_SAVE_COUNTS, *REORDER_EXPECTED)
+REORDER_COUNTS = (*LATER_SAVE_COUNTS, *REORDER_EXPECTED)
+CURRENT_COUNTS = (*REORDER_COUNTS, *INTERRUPTED_EXPECTED)
 SCHEMA_COUNTS = {
     ORIGINAL_SCHEMA: COUNTS,
     PUBLICATION_SCHEMA: PUBLICATION_COUNTS,
@@ -122,6 +131,7 @@ SCHEMA_COUNTS = {
     INSPECTION_SCHEMA: INSPECTION_COUNTS,
     RESERVATION_SCHEMA: RESERVATION_COUNTS,
     LATER_SAVE_SCHEMA: LATER_SAVE_COUNTS,
+    REORDER_SCHEMA: REORDER_COUNTS,
     SCHEMA: CURRENT_COUNTS,
 }
 
@@ -160,7 +170,8 @@ def observed(path: Path, executable):
         raise ValueError("unrecognized observation schema")
     counts = SCHEMA_COUNTS[schema]
     current = schema == SCHEMA
-    later_save = current or schema == LATER_SAVE_SCHEMA
+    reorder = current or schema == REORDER_SCHEMA
+    later_save = reorder or schema == LATER_SAVE_SCHEMA
     reservation = later_save or schema == RESERVATION_SCHEMA
     inspection = reservation or schema == INSPECTION_SCHEMA
     published_save = inspection or schema == PUBLISHED_SAVE_SCHEMA
@@ -181,6 +192,8 @@ def observed(path: Path, executable):
         cases = cases | {"LATER_WORD_SAVE"}
     identity = IDENTITY
     if current:
+        cases = cases | {"INTERRUPTED_RESERVATION"}
+    if reorder:
         cases = cases | {"REORDER"}
         identity = identity | set(WRITER_FIELDS)
     if (
@@ -190,7 +203,7 @@ def observed(path: Path, executable):
         or any(type(result[key]) is not int or not 0 <= result[key] <= 10000 for key in counts)
     ):
         raise ValueError("unexpected observation report")
-    if current:
+    if reorder:
         writers = tuple(result[key] for key in WRITER_FIELDS)
         unqualified = (writers == ("", "") and result["outcome"] == "INCOMPLETE"
                        and result["case"] == "SETUP" and not any(result[key] for key in counts))
@@ -213,14 +226,16 @@ def observed(path: Path, executable):
             expected.update(INSPECTION_EXPECTED)
         if reservation:
             # Each order and writer route needs its own positively settled original.
-            multiple = 12 if current else 6 if later_save else 2
+            multiple = 16 if current else 12 if reorder else 6 if later_save else 2
             expected.update({key: count * multiple for key, count in PUBLISHED_SAVE_EXPECTED.items()})
             expected.update({key: count * multiple for key, count in INSPECTION_EXPECTED.items()})
             expected.update(RESERVATION_EXPECTED)
         if later_save:
             expected.update(LATER_SAVE_EXPECTED)
-        if current:
+        if reorder:
             expected.update(REORDER_EXPECTED)
+        if current:
+            expected.update(INTERRUPTED_EXPECTED)
         if (
             result["case"] != "COMPLETE" or result["refusal"] != "NONE"
             or any(result[k] != expected[k] for k in expected)

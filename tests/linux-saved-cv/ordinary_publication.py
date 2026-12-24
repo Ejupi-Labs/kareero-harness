@@ -1309,6 +1309,24 @@ class Run:
                     self.report["case"] = "REORDER"
                     reorder_during_inspection.qualify(self, case, route, writer, order, journey)
 
+    def interrupted_reservations(self, earlier_journeys):
+        import interrupted_reservation
+        import reorder_during_inspection
+
+        require(len(earlier_journeys) == 24 and all(
+            self.report[key] == count for key, count in reorder_during_inspection.COUNTS.items()),
+            "RESERVATION_COUNTS")
+        require(interrupted_reservation.BOUNDARIES == ("before-commit", "after-commit", "before-reply", "force-loss")
+                and all(self.report[key] == 0 for key in interrupted_reservation.COUNTS), "RESERVATION_COUNTS")
+        for route in ("campaign", "panta"):
+            for cut in interrupted_reservation.BOUNDARIES:
+                ordinal = self.report["interruptedReservationCases"] + 1
+                self.progress.mark("interrupted-reservation", ordinal)
+                case, journey = self.prepare_inspection(route, earlier_journeys)
+                self.report["case"] = "INTERRUPTED_RESERVATION"
+                interrupted_reservation.qualify(self, case, route, cut, journey)
+                require(self.report["interruptedReservationCases"] == ordinal, "RESERVATION_COUNTS")
+
     def execute(self):
         self.inspection_generations = set()
         require(all(self.report[key] == 0 for key in INSPECTION_COUNTS), "INSPECTION_COUNTS")
@@ -1392,11 +1410,13 @@ class Run:
                     qualify(self, case, route, writer, journey)
         import reorder_during_inspection
         self.reorder(earlier_journeys)
+        import interrupted_reservation
+        self.interrupted_reservations(earlier_journeys)
         self.progress.mark("final-verification", 1)
         self.no_actors()
         self.principal()
         names = {path.name for path in self.args.home.iterdir() if path.name.startswith(PREFIX)}
-        published_groups = 6
+        published_groups = 8
         total_cases = (EXPECTED_COUNTS["ordinaryCases"] + NATIVE_CHOICE_COUNTS["nativeChoiceCases"]
                        + published_groups * PUBLISHED_SAVE_COUNTS["publishedSaveCases"])
         require(names == set(self.retained) and len(names) == total_cases, "ORDINARY_COUNTS")
@@ -1415,6 +1435,9 @@ class Run:
         total_actors += sum(later_word_save.COUNTS[key] for key in ("laterSaveWriterActors", "laterSaveColdActors", "laterSaveReservationActors"))
         require(all(self.report[key] == count for key, count in reorder_during_inspection.COUNTS.items()), "RESERVATION_COUNTS")
         total_actors += sum(reorder_during_inspection.COUNTS[key] for key in ("reorderWriterActors", "reorderInspectionActors"))
+        require(all(self.report[key] == count for key, count in interrupted_reservation.COUNTS.items()),
+                "RESERVATION_COUNTS")
+        total_actors += interrupted_reservation.COUNTS["interruptedReservationActors"]
         require(len(self.identities) == total_actors and len(self.specimen_identities) == total_cases, "ORDINARY_COUNTS")
         return names
 
