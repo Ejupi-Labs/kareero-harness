@@ -156,7 +156,7 @@ fn decoded_word(root: &Path, file: &StoredDocument, expected: &[&str]) -> (Vec<u
         .read_to_string(&mut xml)
         .unwrap();
     let mut remaining = xml.as_str();
-    for line in expected {
+    for &line in expected {
         remaining = remaining
             .split_once(line)
             .expect("missing ordered Word text")
