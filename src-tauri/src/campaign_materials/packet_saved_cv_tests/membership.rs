@@ -1,3 +1,7 @@
+#[cfg(target_os = "linux")]
+#[path = "word_copy.rs"]
+mod word_copy;
+
 use super::{
     authored::{contact_paths, reference, retain_unmarked_packet},
     *,
@@ -190,6 +194,12 @@ fn cold_membership_packets_reopen_their_original_word_versions() {
     assert!(listed.next_before.is_none());
     assert_packet_words(root, &held["omitted"], Some(&excluded));
     assert_packet_words(root, &held["restored"], None);
+    #[cfg(target_os = "linux")]
+    word_copy::cold(
+        root,
+        &held["omitted"]["reference"],
+        &held["restored"]["reference"],
+    );
     println!("Both original Word files were read from their saved membership packets.");
 }
 
@@ -264,6 +274,14 @@ fn exercise(root: &Path, adopted: &draft_order_fixture::Adoption, authored: bool
     );
     let omitted_word = export_word(root, &omitted);
     let omitted_packet = save_pair(&omitted_word, true);
+    #[cfg(target_os = "linux")]
+    let _outside = word_copy::save(
+        root,
+        &reference(&omitted_packet, goal, campaign, 0),
+        &reference(&ordinary, goal, campaign, 0),
+        &omitted_word,
+        &letter,
+    );
 
     // Restore in the first position instead of its original last position.
     let restored = revise(
@@ -308,6 +326,9 @@ fn exercise(root: &Path, adopted: &draft_order_fixture::Adoption, authored: bool
     assert!(check_file(root, export(&exact)).unwrap().document.is_none());
     assert_packet_words(root, &earlier, Some(excluded));
     assert_packet_words(root, &later, None);
+
+    #[cfg(target_os = "linux")]
+    word_copy::changed_letter(root, &earlier["reference"], &letter);
 
     let crossed = compare_input(&earlier["reference"], &later["review"]);
     assert_unavailable(compare(root, &crossed));
