@@ -260,6 +260,7 @@ fn an_original_campaign_approval_cannot_resume_after_reinstatement() {
             campaign::integrity::require_original_approval(held, &recovered.applications[0].id)
         })
         .unwrap();
+    campaign::integrity::require_ordinary_refusal(&fixture.root, visit.submit(&recovered, 0));
     let send = visit.submit(&recovered, 0);
     visit.exclude(DecisionScopeChoice::AllGoals);
     let blocked = visit.use_entry(|held| campaign::claim(held, &visit.account, &send));
@@ -340,6 +341,7 @@ impl Visit<'_> {
                     })
                 ));
             }
+            campaign::integrity::require_ordinary_refusal(&self.fixture.root, repeated);
             assert_eq!(campaign::history(held)?.revision, before.revision);
             assert_eq!(campaign::reservation_counts(held)?, reservations);
             Ok(())

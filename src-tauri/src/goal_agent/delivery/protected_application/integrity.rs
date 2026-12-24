@@ -69,3 +69,35 @@ pub(crate) fn require_original_receipt(held: &HeldSavedGoal<'_>, id: &str) -> Re
         Ok(())
     })
 }
+
+// An ordinary dispatch must refuse this store synchronously before it can
+// prepare any account. A pending preflight is already too far.
+struct NoProvider;
+
+impl Mail for NoProvider {
+    fn account(&self, _: &str, _: &str) -> Result<Account> {
+        panic!("ordinary account reached for a protected application")
+    }
+
+    async fn send(&self, _: Envelope) -> MailResult {
+        panic!("ordinary sender reached for a protected application")
+    }
+
+    async fn reconcile(&self, _: Lookup) -> MailResult {
+        panic!("ordinary reconciliation reached for a protected application")
+    }
+}
+
+pub(crate) fn require_ordinary_refusal(root: &Path, input: SendInput) {
+    use std::task::{Context as PollContext, Poll, Waker};
+    let live = LiveOperations::default();
+    let mut attempt = std::pin::pin!(super::super::send(root, &live, &NoProvider, input));
+    let mut context = PollContext::from_waker(Waker::noop());
+    assert!(matches!(
+        attempt.as_mut().poll(&mut context),
+        Poll::Ready(Err(AgentError {
+            code: "store_unavailable",
+            ..
+        }))
+    ));
+}
