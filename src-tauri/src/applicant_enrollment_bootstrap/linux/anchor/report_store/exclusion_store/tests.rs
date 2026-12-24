@@ -1,4 +1,4 @@
-use super::*;
+use super::{requests::Recovery, *};
 use crate::{
     applicant_enrollment_review::local_letter_test_owner,
     employer_exclusion::native_decisions::{

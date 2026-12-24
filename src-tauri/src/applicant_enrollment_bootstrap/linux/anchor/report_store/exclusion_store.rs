@@ -3,7 +3,7 @@
 use super::*;
 
 mod requests;
-pub(crate) use requests::{OriginalRequest, Recovery, RequestPage, Requests};
+pub(crate) use requests::Requests;
 
 pub(crate) fn issue_unused(
     config: &Path,

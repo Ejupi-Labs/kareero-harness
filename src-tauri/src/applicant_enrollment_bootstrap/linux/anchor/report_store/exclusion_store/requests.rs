@@ -339,11 +339,9 @@ impl State {
         }
         let mut frame_bytes = [0; FRAME_BYTES];
         file.read_exact_at(&mut frame_bytes, HEADER_BYTES as u64)?;
-        let slot = if frame_bytes.iter().all(|&byte| byte == 0) {
-            None
-        } else {
-            Some(Frame::decode(&frame_bytes, binding)?)
-        };
+        // Every initialized witness has a staged, settled, or disposed
+        // original in this slot. An erased slot cannot prove a settled head.
+        let slot = Frame::decode(&frame_bytes, binding)?;
 
         let mut previous = state.position;
         for offset in (HISTORY_START..size).step_by(FRAME_BYTES) {
@@ -366,35 +364,33 @@ impl State {
             state.position.tip = digest;
             state.originals.push(frame.original);
         }
-        if let Some((frame, digest)) = slot {
-            state.position.slot = digest;
-            match frame.kind {
-                FrameKind::Settled => return Err(Unconfirmed),
-                FrameKind::RolledBack
-                    if frame.head == state.position.head
-                        && frame.previous == state.position.tip
-                        && !state.indices.contains_key(&frame.original.id) =>
-                {
-                    state.disposed = Some(frame.original);
-                }
-                FrameKind::Pending
-                    if frame.head == state.position.head
-                        && frame.previous == state.position.tip =>
-                {
-                    if state.indices.contains_key(&frame.original.id)
-                        || state.originals.len() >= MAX_OPERATIONS
-                        || (state.originals.len() >= ORDINARY_OPERATIONS && !frame.original.closing)
-                    {
-                        return Err(Unconfirmed);
-                    }
-                    state.pending = Some(frame.original);
-                }
-                FrameKind::Pending
-                    if frame.head == previous.head
-                        && frame.previous == previous.tip
-                        && state.originals.last() == Some(&frame.original) => {}
-                _ => return Err(Unconfirmed),
+        let (frame, digest) = slot;
+        state.position.slot = digest;
+        match frame.kind {
+            FrameKind::Settled => return Err(Unconfirmed),
+            FrameKind::RolledBack
+                if frame.head == state.position.head
+                    && frame.previous == state.position.tip
+                    && !state.indices.contains_key(&frame.original.id) =>
+            {
+                state.disposed = Some(frame.original);
             }
+            FrameKind::Pending
+                if frame.head == state.position.head && frame.previous == state.position.tip =>
+            {
+                if state.indices.contains_key(&frame.original.id)
+                    || state.originals.len() >= MAX_OPERATIONS
+                    || (state.originals.len() >= ORDINARY_OPERATIONS && !frame.original.closing)
+                {
+                    return Err(Unconfirmed);
+                }
+                state.pending = Some(frame.original);
+            }
+            FrameKind::Pending
+                if frame.head == previous.head
+                    && frame.previous == previous.tip
+                    && state.originals.last() == Some(&frame.original) => {}
+            _ => return Err(Unconfirmed),
         }
         if file.metadata()?.len() != size as u64 {
             return Err(Unconfirmed);
