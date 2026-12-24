@@ -121,7 +121,7 @@ fn confirm(
     )?)
 }
 
-fn events(log: Vec<u8>, prefix: &[u8]) -> Vec<String> {
+fn frames(log: &[u8], prefix: &[u8]) -> Vec<serde_json::Value> {
     let suffix = log.strip_prefix(prefix).unwrap();
     if suffix.is_empty() {
         return Vec::new();
@@ -129,16 +129,22 @@ fn events(log: Vec<u8>, prefix: &[u8]) -> Vec<String> {
     let mut suffix = suffix
         .strip_prefix(b"kareero-company-lifecycle-v1\n")
         .unwrap();
-    let mut events = Vec::new();
+    let mut frames = Vec::new();
     while !suffix.is_empty() {
         let length = u32::from_le_bytes(suffix[..4].try_into().unwrap()) as usize;
         let payload = &suffix[36..36 + length];
         assert_eq!(&suffix[4..36], Sha256::digest(payload).as_slice());
-        let frame: serde_json::Value = serde_json::from_slice(payload).unwrap();
-        events.push(frame["event"].as_str().unwrap().to_owned());
+        frames.push(serde_json::from_slice(payload).unwrap());
         suffix = &suffix[36 + length..];
     }
-    events
+    frames
+}
+
+fn events(log: Vec<u8>, prefix: &[u8]) -> Vec<String> {
+    frames(&log, prefix)
+        .into_iter()
+        .map(|frame| frame["event"].as_str().unwrap().to_owned())
+        .collect()
 }
 
 fn goal(location: &Path) -> Uuid {
@@ -151,6 +157,18 @@ fn goal(location: &Path) -> Uuid {
         })
         .unwrap();
     goal
+}
+
+fn pair_location(
+    config: &Path,
+    location: &Path,
+    initial: &Frame,
+    chain: &[serde_json::Value],
+) -> PathBuf {
+    let namespace = chain[0]["namespace"].as_str().unwrap();
+    reserved_child(config, location)
+        .join(format!("applicant-writing-{}", initial.writing_child))
+        .join(format!("followed-companies-{namespace}"))
 }
 
 #[test]
@@ -244,6 +262,33 @@ fn explicit_follow_provisions_one_original_and_a_later_owner_read_recovers_it() 
     .unwrap();
     assert_eq!(same, REASON);
     assert_eq!(original_bytes(&config), ready);
+
+    let directory = pair_location(&config, &location, &initial, &frames(&ready.1, &before.1));
+    let blocked = || {
+        assert!(
+            write_company_follow(
+                &config,
+                &location,
+                &follow,
+                &current,
+                |_, _, _| panic!("untrusted physical names reached the domain effect"),
+                |_, _| -> Result<(), _> { panic!("disputed originals reached a receipt") },
+            )
+            .is_err()
+        );
+    };
+    let wal = directory.join("followed-companies.sqlite3-wal");
+    fs::write(&wal, b"controlled forbidden sidecar").unwrap();
+    blocked();
+    assert_eq!(fs::read(&wal).unwrap(), b"controlled forbidden sidecar");
+    fs::remove_file(wal).unwrap();
+    let journal = directory.join("followed-companies.sqlite3-journal");
+    let held = directory.join("controlled-original-journal");
+    fs::rename(&journal, &held).unwrap();
+    fs::copy(&held, &journal).unwrap();
+    blocked();
+    assert_eq!(fs::read(&journal).unwrap(), fs::read(&held).unwrap());
+    assert_eq!(original_bytes(&config), ready);
 }
 
 #[test]
@@ -284,6 +329,23 @@ fn rolled_back_first_follow_leaves_an_unconfirmed_original_and_never_replays() {
             "journal_created",
         ]
     );
+    let directory = pair_location(
+        &config,
+        &location,
+        &initial,
+        &frames(&interrupted.1, &before.1),
+    );
+    let main = directory.join("followed-companies.sqlite3");
+    let journal = directory.join("followed-companies.sqlite3-journal");
+    let originals = (fs::read(&main).unwrap(), fs::read(&journal).unwrap());
+    let database =
+        rusqlite::Connection::open_with_flags(&main, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+    let schemas: u32 = database
+        .query_row("SELECT count(*) FROM sqlite_schema", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(schemas, 0);
+    database.close().unwrap();
     let native = FirstApplicantAuthority::new(config.clone());
     crate::saved_goal_entries::assert_company_shelf_wire(
         &location,
@@ -304,4 +366,98 @@ fn rolled_back_first_follow_leaves_an_unconfirmed_original_and_never_replays() {
         .is_err()
     );
     assert_eq!(original_bytes(&config), interrupted);
+    assert_eq!(
+        (fs::read(&main).unwrap(), fs::read(&journal).unwrap()),
+        originals
+    );
+}
+
+#[test]
+fn settled_unused_company_namespace_recovers_one_exact_follow_after_reply_loss() {
+    let Some((location, config)) = isolated_application_paths() else {
+        return;
+    };
+    confirm_with_original_writing(&location, &config);
+    let initial = start_frame(&config, &location);
+    let goal = goal(&location);
+    let attempt = input(&initial, goal);
+    let request = attempt.request;
+    let follow = attempt.freeze().unwrap();
+    let (publication, prefix) = original_bytes(&config);
+    projection::matched_never_used(&config, &location, &initial, &prefix);
+    let settled = original_bytes(&config);
+    let current = |owner: &ApplicantSelection, id| {
+        owner.applicant_id == follow.owner().applicant
+            && owner.enrollment_generation == follow.owner().enrollment
+            && owner.selection_generation == follow.owner().selection
+            && id == goal
+    };
+    let expected_openings = Cell::new(0);
+    let lost = write_company_follow(
+        &config,
+        &location,
+        &follow,
+        &current,
+        |rows, _, first| {
+            assert!(first);
+            save(rows, &follow)
+        },
+        |rows, _| {
+            let opened = expected_openings.get() + 1;
+            expected_openings.set(opened);
+            let reason = confirm(rows, &follow)?;
+            let stage = frames(&original_bytes(&config).1, &prefix).len();
+            if stage == 7 {
+                Err(PrivateStoreUnavailable)
+            } else {
+                assert_eq!(stage, 6);
+                Ok(reason)
+            }
+        },
+    );
+    assert!(lost.is_err());
+    assert_eq!(expected_openings.get(), 3);
+    let ready = original_bytes(&config);
+    assert_eq!(ready.0, publication);
+    assert!(ready.1.starts_with(&settled.1));
+    let chain = frames(&ready.1, &prefix);
+    assert_eq!(chain.len(), 7);
+    let namespace = Uuid::parse_str(chain[0]["namespace"].as_str().unwrap()).unwrap();
+    let migration = Uuid::parse_str(chain[0]["migration_operation"].as_str().unwrap()).unwrap();
+    let provision = Uuid::parse_str(chain[2]["provisioning_operation"].as_str().unwrap()).unwrap();
+    assert_eq!(namespace.simple().to_string(), initial.namespace);
+    assert_eq!(migration.simple().to_string(), initial.migration_operation);
+    assert_eq!(chain[2]["migration_intent"], hex(&[42; 32]));
+    assert_eq!(
+        chain[2]["provisioning_intent"],
+        hex(&follow
+            .provisioning_digest(namespace, migration, [42; 32], provision)
+            .unwrap())
+    );
+    let reason = write_company_follow(
+        &config,
+        &location,
+        &follow,
+        &current,
+        |_, _, _| panic!("the previously committed request reached a second effect"),
+        |rows, _| confirm(rows, &follow),
+    )
+    .unwrap();
+    assert_eq!(reason, REASON);
+    let mut collision = input(&initial, goal);
+    collision.request = request;
+    collision.reason = "Una ragione diversa.".into();
+    let collision = collision.freeze().unwrap();
+    assert!(
+        write_company_follow(
+            &config,
+            &location,
+            &collision,
+            &current,
+            |_, _, _| panic!("a different intent entered the writer with an earlier request"),
+            |_, _| Ok(()),
+        )
+        .is_err()
+    );
+    assert_eq!(original_bytes(&config), ready);
 }
