@@ -761,6 +761,8 @@ def prove_history_return(home, binary, roles, evidence, validate, journey):
                     label = role.rsplit("-", 1)[1]
                     stage = label + " launch failed"
                     arguments = [CASES[role], "--ignored", "--exact", "--show-output", "--test-threads=1"]
+                    if role in REPORT_RETURN:
+                        print("Starting native history role", role, flush=True)
                     try:
                         output = invoke(binary, root, environment, arguments)
                     except subprocess.CalledProcessError as error:
@@ -1003,6 +1005,11 @@ def prove_case(home, binary, case):
 def prove_all_cases(home, binary):
     original_home = home.lstat()
     company_failed = False
+
+    def readmit_home():
+        check_directory(home, os.geteuid())
+        require(os.path.samestat(original_home, home.lstat()) and not any(home.iterdir()))
+
     for case in CASES:
         if case in (*REPORT_RETURN, *ACCEPTED_RETURN, *EMPLOYER_RETURN, *OPTED_IN_CASES):
             continue
@@ -1015,8 +1022,7 @@ def prove_all_cases(home, binary):
             company_failed = True
             # Proceed only after the failed case's disposal and positive fresh
             # admission of the original owned, empty home.
-            check_directory(home, os.geteuid())
-            require(os.path.samestat(original_home, home.lstat()) and not any(home.iterdir()))
+            readmit_home()
         else:
             if case == "company-direct":
                 for signal in FOLLOW_RETRY:
@@ -1026,11 +1032,21 @@ def prove_all_cases(home, binary):
             print(CHECKS[case], flush=True)
             if case == SELECTED_EMPLOYER:
                 print(COLD_EMPLOYER, flush=True)
+    if company_failed:
+        readmit_home()
+        prove_personal_history(home, binary)
+        raise CheckFailed()
+
+
+def prove_personal_history(home, binary):
     print("Checking personal application restart", flush=True)
     prove_report_return(home, binary)
     for case in REPORT_RETURN:
         print(CHECKS[case], flush=True)
-    require(not company_failed)
+
+
+def prove_history_cases(home, binary):
+    prove_personal_history(home, binary)
     print("Checking accepted Campaign email restart", flush=True)
     prove_accepted_mail_return(home, binary)
     for case in ACCEPTED_RETURN:
@@ -1105,12 +1121,14 @@ def main():
         print(binary)
         return
     require(len(arguments) == 3 and arguments[0] == "prove"
-            and arguments[1] in ("default", "protected") and re.fullmatch(r"[0-9]+:[0-9]+", arguments[2]))
+            and arguments[1] in ("default", "history", "protected") and re.fullmatch(r"[0-9]+:[0-9]+", arguments[2]))
     _, mode, expected_identity = arguments
     os.umask(0o077)
     home = checked_home(expected_identity)
     if mode == "default":
         prove_all_cases(home, home.parent / "assessment-tests")
+    elif mode == "history":
+        prove_history_cases(home, home.parent / "assessment-tests")
     else:
         prove_opening_cases(home, home.parent / "assessment-tests-protected-employer-discovery")
     require(checked_home(expected_identity) == home)
