@@ -4,6 +4,7 @@ from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
+import re
 import resource
 import signal
 import subprocess
@@ -77,7 +78,7 @@ def tree_index(rows):
     return index
 
 
-def decode_rows(raw):
+def decode_rows(raw, *, reviewed=False):
     if not raw or len(raw) > MAX_REPLY:
         raise ValueError("reader-size")
     def unique_keys(pairs):
@@ -89,8 +90,9 @@ def decode_rows(raw):
     rows = json.loads(raw, object_pairs_hook=unique_keys)
     if not isinstance(rows, list) or not 1 <= len(rows) <= MAX_NODES:
         raise ValueError("reader-rows")
+    native_keys = set()
     for row in rows:
-        if not isinstance(row, dict) or set(row) != FIELDS:
+        if not isinstance(row, dict) or set(row) != (FIELDS | {"native"} if reviewed else FIELDS):
             raise ValueError("reader-row")
         if any(not isinstance(row[key], str) or len(row[key]) > MAX_TEXT
                for key in ("role", "name", "labelled_by", "text")):
@@ -103,8 +105,60 @@ def decode_rows(raw):
                                  or any(type(value) is not int for value in rect)):
             raise ValueError("reader-rectangle")
         row["states"] = set(row["states"])
+        if reviewed:
+            handle = row["native"]
+            if not isinstance(handle, list) or not valid_native_handle(handle):
+                raise ValueError("reader-identity")
+            row["native"] = tuple(handle)
+            if row["native"] in native_keys:
+                raise ValueError("reader-duplicate")
+            native_keys.add(row["native"])
     tree_index(rows)
     return rows
+
+
+def valid_native_handle(handle):
+    if len(handle) != 4:
+        return False
+    pid, generation, bus, path = handle
+    return (type(pid) is int and pid > 1
+            and isinstance(generation, str) and generation.isascii() and generation.isdecimal()
+            and isinstance(bus, str) and len(bus) <= 64 and re.fullmatch(r":[0-9]+\.[0-9]+", bus) is not None
+            and isinstance(path, str) and len(path) <= 512 and re.fullmatch(r"(?:/[A-Za-z0-9_]+)+", path) is not None)
+
+
+def valid_client(rect):
+    return (isinstance(rect, (tuple, list)) and len(rect) == 4
+            and all(type(value) is int and abs(value) <= 1_000_000 for value in rect)
+            and rect[2] > 0 and rect[3] > 0)
+
+
+def reviewed_word_snapshot(window, reason):
+    from installed_desktop_window import input_command
+    from installed_inbox_check import CheckFailure, require
+
+    def witness():
+        window.active()
+        pid, generation, xid = window.process.pid, window.generation, window.window
+        target = int(xid, 16)
+        focus = input_command("xdotool", "getwindowfocus", reason=reason).strip()
+        require(focus.isdecimal() and int(focus) == target, reason)
+        listing = input_command("wmctrl", "-lp", reason=reason)
+        owned_rows = [line.split(None, 4) for line in listing.splitlines()]
+        owned_rows = [row for row in owned_rows if len(row) == 5 and row[2] == str(pid)]
+        require(len(owned_rows) == 1 and int(owned_rows[0][0], 16) == target
+                and owned_rows[0][4] == "Kareero", reason)
+        client = window.client()
+        require(valid_client(client), reason)
+        return pid, generation, xid, tuple(client)
+
+    try:
+        witness_before = witness()
+        rows = read_once(window, require, reason, reviewed_client=witness_before[-1])
+        require(witness() == witness_before, reason)
+        return rows
+    except (CheckFailure, ValueError, TypeError, OSError, subprocess.SubprocessError):
+        raise CheckFailure(reason) from None
 
 
 def group_gone(pid):
@@ -158,7 +212,7 @@ def fresh_snapshot(window, require, category="form-reader"):
     require(False, stage + "-return-changed")
 
 
-def read_once(window, require, category, *, deadline=None, defer=False):
+def read_once(window, require, category, *, deadline=None, defer=False, reviewed_client=None):
     window.active()
     child = None
     failure = None
@@ -166,9 +220,11 @@ def read_once(window, require, category, *, deadline=None, defer=False):
     try:
         with tempfile.TemporaryFile() as output:
             try:
-                child = subprocess.Popen(["/usr/bin/python3", "-EsB", str(Path(__file__).resolve()),
-                                          str(window.process.pid), window.generation],
-                                         stdout=output, stderr=subprocess.DEVNULL, start_new_session=True)
+                arguments = ["/usr/bin/python3", "-EsB", str(Path(__file__).resolve()),
+                             str(window.process.pid), window.generation]
+                if reviewed_client is not None:
+                    arguments.extend(["reviewed-word", *map(str, reviewed_client)])
+                child = subprocess.Popen(arguments, stdout=output, stderr=subprocess.DEVNULL, start_new_session=True)
                 timeout = 8 if deadline is None else max(0, min(8, deadline - time.monotonic()))
                 status = child.wait(timeout=timeout)
                 if status != 0:
@@ -179,7 +235,7 @@ def read_once(window, require, category, *, deadline=None, defer=False):
                 else:
                     output.seek(0)
                     try:
-                        rows = decode_rows(output.read(MAX_REPLY + 1))
+                        rows = decode_rows(output.read(MAX_REPLY + 1), reviewed=reviewed_client is not None)
                     except (ValueError, TypeError):
                         failure = diagnostic_reason(window, category, b"reader-fault:decode")
             except subprocess.TimeoutExpired:
@@ -245,14 +301,62 @@ def original_process(pid, generation):
             raise ValueError("reader-session")
 
 
-def read_form(pid, generation):
+def verify_reviewed_document(rows, index, pid, client):
+    def parent_ids(row):
+        while row["parent"] is not None:
+            row = index[row["parent"]]
+            yield row["id"]
+
+    roots = [row for row in rows if row["parent"] is None]
+    frames = [row for row in rows if row["role"] == "frame"]
+    documents = [row for row in rows if row["role"] in ("document web", "document frame")]
+    if len(roots) != 1 or len(frames) != 1 or len(documents) != 1:
+        raise ValueError("reader-tree")
+    root, frame, document = roots[0], frames[0], documents[0]
+    if (root["role"] != "application" or root["native"][0] != pid
+            or frame["native"][:3] != root["native"][:3]
+            or frame["name"] != "Kareero" or root["id"] not in parent_ids(frame)
+            or document["role"] != "document web" or frame["id"] not in parent_ids(document)
+            or any(not {"VISIBLE", "SHOWING"} <= set(row["states"]) for row in (frame, document))):
+        raise ValueError("reader-owner")
+    if any(row["native"][:3] != document["native"][:3] for row in rows
+           if document["id"] in parent_ids(row)):
+        raise ValueError("reader-owner")
+
+    x, y, width, height = client
+    left, top, w, h = frame["rect"]
+    # GTK can include native decorations around the X11 client area.
+    if not all(-1 <= inset <= 96 for inset in (x - left, y - top,
+                                               left + w - x - width, top + h - y - height)):
+        raise ValueError("reader-rectangle")
+
+    def overlaps_client(rect):
+        if not valid_client(rect):
+            return False
+        left, top, w, h = rect
+        return left < x + width and x < left + w and top < y + height and y < top + h
+
+    focused = [row for row in rows if "FOCUSED" in row["states"]]
+    leaf = max(focused, key=lambda row: row["depth"], default=None)
+    if (leaf is None or document["id"] not in parent_ids(leaf)
+            or not {row["id"] for row in focused if row is not leaf} <= set(parent_ids(leaf))):
+        raise ValueError("reader-state")
+    if not overlaps_client(document["rect"]) or not overlaps_client(leaf["rect"]):
+        raise ValueError("reader-rectangle")
+
+
+def read_form(pid, generation, *, reviewed_client=None):
     import pyatspi as at
     from gi.repository import GLib
 
     errors = (GLib.Error, RuntimeError, AttributeError, NotImplementedError, ValueError, OSError)
     original_process(pid, generation)
+    reviewed = reviewed_client is not None
+    if reviewed and not valid_client(reviewed_client):
+        raise ValueError("reader-rectangle")
     records = []
     observed = {}
+    native_keys = set()
     tree_nodes = {}
     bridge = WebKitBridge(pid, at)
     links = []
@@ -266,6 +370,13 @@ def read_form(pid, generation):
                 raise ValueError("reader-owner")
             observed[node_pid] = proc_identity(node_pid)
 
+    def native_handle(node):
+        owner = node.get_process_id()
+        handle = (owner, observed[owner][2], node.app.bus_name, node.path)
+        if not valid_native_handle(handle):
+            raise ValueError("reader-identity")
+        return handle
+
     def normalize(value):
         value = " ".join((value or "").split())
         if len(value) > MAX_TEXT:
@@ -276,26 +387,28 @@ def read_form(pid, generation):
         try:
             content = node.queryText()
             count = content.characterCount
-        except errors:
-            if required:
+        except errors as error:
+            if required or reviewed and not isinstance(error, NotImplementedError):
                 raise
             return ""
-        if not 0 <= count <= MAX_TEXT:
+        if (reviewed and type(count) is not int) or not 0 <= count <= MAX_TEXT:
             raise ValueError("reader-text")
         try:
             value = content.getText(0, count)
         except errors:
-            if required:
+            if required or reviewed:
                 raise
             return ""
-        if required:
+        if required or reviewed:
             if not isinstance(value, str) or len(value) != count:
                 raise ValueError("reader-text")
-            return value
+            return value if required else normalize(value)
         return normalize(value)
 
     def flags(node):
         state = node.getState()
+        if reviewed and (state is None or state.contains(at.STATE_DEFUNCT)):
+            raise ValueError("reader-state")
         return sorted(flag for flag in STATES if state.contains(getattr(at, "STATE_" + flag)))
 
     def form_control(role, states):
@@ -340,6 +453,19 @@ def read_form(pid, generation):
             return ""
         return relation_text(targets[0], node, [])
 
+    def geometry(node, required=False):
+        try:
+            extents = node.queryComponent().getExtents(at.DESKTOP_COORDS)
+            rect = [extents.x, extents.y, extents.width, extents.height]
+        except errors as error:
+            if required or reviewed and not isinstance(error, NotImplementedError):
+                raise
+            return None
+        if reviewed and (any(type(value) is not int for value in rect)
+                         or required and not valid_client(rect)):
+            raise ValueError("reader-rectangle")
+        return rect
+
     def walk(node, parent, position, depth):
         nonlocal visited
         visited += 1
@@ -359,6 +485,8 @@ def read_form(pid, generation):
             if native_parent is None:
                 raise ValueError("reader-parent-absent")
             if node.getRoleName() != "scroll pane":
+                if reviewed:
+                    raise ValueError("reader-tree")
                 # Never borrow a second parent. Identify an owned local change
                 # only to let a new observer read the entire settled view.
                 process = node.get_process_id()
@@ -389,18 +517,22 @@ def read_form(pid, generation):
         child_count = node.childCount
         if not 0 <= child_count <= MAX_NODES:
             raise ValueError("reader-tree")
-        rect = None
-        try:
-            extents = node.queryComponent().getExtents(at.DESKTOP_COORDS)
-            rect = [extents.x, extents.y, extents.width, extents.height]
-        except errors:
-            if form_field and "FOCUSED" in states:
-                raise
+        required_geometry = (reviewed and (native_role in ("frame", "document web")
+                                           or {"FOCUSED", "FOCUSABLE"} <= set(states)))
+        rect = geometry(node, required=required_geometry or form_field and "FOCUSED" in states)
         if role == "section" and child_count == 0:
             role = "section-text"
+        complete_text = ("EDITABLE" in states
+                         or reviewed and role in ("entry", "text") and "FOCUSABLE" in states)
         record = dict(id=len(records), parent=None if parent is None else tree_nodes[parent], depth=depth,
                       name=name, labelled_by="", role=role,
-                      text=text(node, required="EDITABLE" in states), states=states, rect=rect)
+                      text=text(node, required=complete_text), states=states, rect=rect)
+        if reviewed:
+            key = native_handle(node)
+            if key in native_keys or not native_role or (parent is not None and node.get_index_in_parent() != position):
+                raise ValueError("reader-identity")
+            native_keys.add(key)
+            record["native"] = key
         records.append(record)
         tree_nodes[node] = record["id"]
         links.append((node, native_parent, parent, position, child_count, native_role, record))
@@ -425,6 +557,8 @@ def read_form(pid, generation):
         return roots
 
     roots = owned_roots()
+    if reviewed and len(roots) != 1:
+        raise ValueError("reader-owner")
     try:
         for index, root in enumerate(roots):
             walk(root, None, index, 0)
@@ -451,6 +585,16 @@ def read_form(pid, generation):
                 or set(current_states) & KEYBOARD_STATES != set(record["states"]) & KEYBOARD_STATES
                 or parent is not None and parent.getChildAtIndex(position) != node):
             raise ValueError("reader-tree-final")
+        if reviewed:
+            states = set(current_states)
+            required_geometry = native_role in ("frame", "document web") or {"FOCUSED", "FOCUSABLE"} <= states
+            complete_text = ("EDITABLE" in states
+                             or native_role in ("entry", "text") and "FOCUSABLE" in states)
+            if (current_states != record["states"] or native_handle(node) != record["native"]
+                    or normalize(node.name) != record["name"] or text(node, required=complete_text) != record["text"]
+                    or geometry(node, required=required_geometry) != record["rect"]
+                    or parent is not None and node.get_index_in_parent() != position):
+                raise ValueError("reader-tree-final")
         if record["labelled_by"]:
             if (current_states != record["states"] or normalize(node.name) != record["name"]
                     or text(node, required="EDITABLE" in current_states) != record["text"]
@@ -462,7 +606,9 @@ def read_form(pid, generation):
         raise ValueError("reader-bridge-final") from None
     if roots != owned_roots():
         raise ValueError("reader-tree-final")
-    tree_index(records)
+    index = tree_index(records)
+    if reviewed:
+        verify_reviewed_document(records, index, pid, reviewed_client)
     for node_pid, identity in observed.items():
         if proc_identity(node_pid) != identity or not owned(node_pid, pid):
             raise ValueError("reader-owner")
@@ -474,13 +620,22 @@ def main():
     # An unlinked private file is the only output channel; the child also
     # enforces the maximum size before writing or emitting anything.
     resource.setrlimit(resource.RLIMIT_FSIZE, (MAX_REPLY, MAX_REPLY))
-    if len(sys.argv) != 3 or not all(value.isdecimal() for value in sys.argv[1:]):
+    arguments = sys.argv[1:]
+    if len(arguments) not in (2, 7) or not all(value.isascii() and value.isdecimal() for value in arguments[:2]):
         return 1
+    client = None
+    if len(arguments) == 7:
+        if arguments[2] != "reviewed-word" or not all(re.fullmatch(r"-?[0-9]{1,7}", value) for value in arguments[3:]):
+            return 1
+        client = tuple(map(int, arguments[3:]))
+        if not valid_client(client):
+            return 1
     try:
-        payload = json.dumps(read_form(int(sys.argv[1]), sys.argv[2]), ensure_ascii=False).encode()
+        payload = json.dumps(read_form(int(arguments[0]), arguments[1], reviewed_client=client),
+                             ensure_ascii=False).encode()
         if len(payload) > MAX_REPLY:
             raise ValueError("reader-size")
-        decode_rows(payload)
+        decode_rows(payload, reviewed=client is not None)
         sys.stdout.buffer.write(payload)
         return 0
     except Exception as error:

@@ -114,7 +114,7 @@ def read_cached_roots(*roots, reviewed_client=None):
     with patch.dict(sys.modules, {'pyatspi': at, 'gi': SimpleNamespace(repository=gi), 'gi.repository': gi}), \
             patch.object(reader, 'original_process') as original, \
             patch.object(reader, 'owned', return_value=True), \
-            patch.object(reader, 'proc_identity', return_value=(1000, 1, 'generation')):
+            patch.object(reader, 'proc_identity', return_value=(1000, 1, '42')):
         result = reader.read_form(42, 'generation', reviewed_client=reviewed_client)
         original.assert_has_calls([call(42, 'generation'), call(42, 'generation')])
     return reader.decode_rows(json.dumps(result).encode(), reviewed=reviewed_client is not None)
@@ -208,9 +208,10 @@ class ReviewedWordReaderTests(unittest.TestCase):
                 elif fault == 'duplicate native id':
                     view.button.path = view.document.path
                 elif fault == 'changed focus':
-                    states = view.button.getState()
+                    states = set(view.button.actual_states)
                     view.button.getState = Mock(side_effect=[
-                        states, SimpleNamespace(contains=lambda state: state != 'FOCUSED' and states.contains(state))])
+                        SimpleNamespace(contains=states.__contains__),
+                        SimpleNamespace(contains=lambda state: state != 'FOCUSED' and state in states)])
                 elif fault == 'changed geometry':
                     view.button.queryComponent = Mock(side_effect=[
                         view.button.queryComponent(),
@@ -228,6 +229,42 @@ class ReviewedWordReaderTests(unittest.TestCase):
                     view.button.actual_states.add('DEFUNCT')
                 with self.assertRaises((ValueError, RuntimeError)):
                     read_cached_roots(*roots, reviewed_client=view.client)
+
+    def test_wrapper_requires_the_original_active_x11_client_before_and_after_the_child(self):
+        class Failure(Exception):
+            pass
+
+        def check(condition, reason):
+            if not condition:
+                raise Failure(reason)
+
+        for fault in (None, 'foreign focus', 'other owned window', 'changed client', 'child failure'):
+            with self.subTest(fault=fault):
+                view = reviewed_view()
+                window = Mock(window='0x12', process=SimpleNamespace(pid=42), generation='42')
+                window.client.side_effect = [view.client, (10, 12, 123, 20) if fault == 'changed client' else view.client]
+                rows = [{'native': (42, '42', ':1.42', '/org/a11y/atspi/accessible/1')}]
+
+                def command(tool, *_args, **_):
+                    if tool == 'xdotool':
+                        return '25' if fault == 'foreign focus' else '18'
+                    listing = '0x12 0 42 synthetic Kareero'
+                    return listing + '\n0x19 0 42 synthetic Another Window' if fault == 'other owned window' else listing
+
+                modules = {'installed_desktop_window': SimpleNamespace(input_command=command),
+                           'installed_inbox_check': SimpleNamespace(CheckFailure=Failure, require=check)}
+                with patch.dict(sys.modules, modules), patch.object(reader, 'read_once', return_value=rows) as live:
+                    if fault == 'child failure':
+                        live.side_effect = Failure('Native data must stay private')
+                    if fault is None:
+                        self.assertIs(reader.reviewed_word_snapshot(window, 'reviewed-word-focus'), rows)
+                    else:
+                        with self.assertRaisesRegex(Failure, '^reviewed-word-focus$'):
+                            reader.reviewed_word_snapshot(window, 'reviewed-word-focus')
+                    if fault in ('foreign focus', 'other owned window'):
+                        live.assert_not_called()
+                    else:
+                        live.assert_called_once_with(window, check, 'reviewed-word-focus', reviewed_client=view.client)
 
     def test_reader_refuses_native_fields_in_the_ordinary_reply(self):
         row = dict(choice(states=['VISIBLE']), native=[84, '42', ':1.84', '/org/a11y/atspi/accessible/4'])
