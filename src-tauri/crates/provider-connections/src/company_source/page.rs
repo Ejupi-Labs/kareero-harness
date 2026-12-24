@@ -960,9 +960,13 @@ fn unambiguous_declarations(
                 || redeclares_node(object, company_node, page)))
             || (!is_job
                 && (schema_type(value, &["JobPosting"]) || redeclares_node(object, job_node, page)))
+            || object.get("@context").is_some_and(|context| {
+                !matches!(context.as_str(), Some("https://schema.org" | "https://schema.org/"))
+            })
             || object.keys().any(|key| {
-                key.starts_with('@')
-                    && !matches!(key.as_str(), "@context" | "@graph" | "@type" | "@id")
+                key.contains([':', '/', '#'])
+                    || key.starts_with('@')
+                        && !matches!(key.as_str(), "@context" | "@graph" | "@type" | "@id")
             })
         {
             return false;
@@ -1022,9 +1026,9 @@ fn opening_fields(
     if !exact_type(job, "JobPosting")
         || job.get("@graph").is_some()
         || id_reference(job.get("hiringOrganization")?)? != company_id
-        || !job.get("@id").is_none_or(|id| {
+        || job.get("@id").is_some_and(|id| {
             id.as_str()
-                .is_some_and(|id| id == page.as_str() || exact_anchor(id, page.as_str()))
+                .is_none_or(|id| id != page.as_str() && !exact_anchor(id, page.as_str()))
         })
         || !scripts
             .iter()
@@ -1129,7 +1133,7 @@ pub(super) fn parse_observed_page(
             return Err(ReadError::Unattributable);
         }
     }
-    for node in nodes {
+    for &node in &nodes {
         if !page_node(node, final_url)? {
             continue;
         }
