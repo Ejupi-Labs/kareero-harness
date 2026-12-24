@@ -1903,7 +1903,8 @@ class OriginalDraftArrival(unittest.TestCase):
 
                 def save(_):
                     pending = self.replace_section(fixture)
-                    ArrivalNode('push button', 'Check this file save', pending, states={'FOCUSED', *cv.AVAILABLE})
+                    waiting = ArrivalNode('push button', 'Check this file save', pending,
+                                          states={'FOCUSED', *cv.AVAILABLE})
                     child = pending.getChildAtIndex
 
                     def during_replacement(index):
@@ -1915,6 +1916,7 @@ class OriginalDraftArrival(unittest.TestCase):
                     pending.getChildAtIndex = during_replacement
                     if notified:
                         self.event(fixture, pending, 'object:state-changed:showing')
+                        self.event(fixture, waiting)
 
                 fixture.journey.key.side_effect = save
                 with self.clock(lambda: self.show_saved_section(fixture)):
