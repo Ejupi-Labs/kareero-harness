@@ -279,6 +279,17 @@ COMPANY_PANIC_SOURCES = {
         ("report-revisions", 512, ("company-existing",)),
 }
 
+EMPLOYER_RETURN_PANIC_SOURCES = {
+    "src/saved_goal_entries/feature/company_follow/tests.rs":
+        ("employer-follow", 1024, ("restored-writer",)),
+    "src/saved_goal_entries/feature/company_records/employer_tests.rs":
+        ("employer-decision", 1024, EMPLOYER_RETURN),
+    "src/saved_goal_entries/application_history/tests/accepted_campaign_mail.rs":
+        ("accepted-mail-history", 768, EMPLOYER_RETURN),
+    ("src/applicant_enrollment_review/owner/consent/tests/settlement/personal_reports/"
+     "accepted_campaign_mail.rs"): ("registered-accepted-mail", 256, EMPLOYER_RETURN),
+}
+
 CHECK_SIGNALS = ("KAREERO_ACCOUNT_CHECK", "KAREERO_WRITING_CHECK", "KAREERO_LOCAL_LETTER_CHECK",
                  "KAREERO_REPORT_STORAGE_CHECK", "KAREERO_PERSONAL_APPLICATION_CHECK",
                  "KAREERO_EMPLOYER_STORE_CHECK",
@@ -382,7 +393,7 @@ def failed_case_capture(case, output):
                          r"[0-9]+ filtered out; finished in [0-9]+(?:\.[0-9]+)?s", results[0]))
     prefix = [line for line in lines[:start] if line]
     # The pinned libtest prints two empty success headings with --show-output.
-    if case == SELECTED_EMPLOYER or case in (*EMPLOYER_TRANSACTION_CASES, *OPTED_IN_CASES):
+    if case == SELECTED_EMPLOYER or case in (*EMPLOYER_TRANSACTION_CASES, *OPTED_IN_CASES, *EMPLOYER_RETURN):
         require("successes:" not in "\n".join(lines[start:]))
         if prefix == ["running 1 test", failed, "successes:", "successes:", "failures:"]:
             prefix = ["running 1 test", failed, "failures:"]
@@ -427,12 +438,22 @@ def company_panic_location(case, lines, start, finish):
     if header is None:
         return None
     path, line, column = header.groups()
-    source = COMPANY_PANIC_SOURCES.get(path.removeprefix("src-tauri/"))
+    sources = EMPLOYER_RETURN_PANIC_SOURCES if case in EMPLOYER_RETURN else COMPANY_PANIC_SOURCES
+    source = sources.get(path.removeprefix("src-tauri/"))
     if source is None:
         return None
     label, maximum, cases = source
     number = int(line)
     return (label, number) if case in cases and number <= maximum and int(column) <= 256 else None
+
+
+def employer_return_failure_location(case, output):
+    try:
+        lines, start, finish = failed_case_capture(case, output)
+        require(not any(REPORT_PROGRESS in line or "EMPLOYER_CHILD_FAILURE" in line for line in lines))
+        return company_panic_location(case, lines, start, finish)
+    except CheckFailed:
+        return None
 
 
 def child_failure_location(case, lines, start, finish, markers):
@@ -743,12 +764,21 @@ def prove_history_return(home, binary, roles, evidence, validate, journey):
                     try:
                         output = invoke(binary, root, environment, arguments)
                     except subprocess.CalledProcessError as error:
-                        step = (report_failure_step(role, error.output)
-                                if role in REPORT_RETURN and error.returncode == 101 else None)
-                        stage = label + (" last step " + step if step else " observation failed")
+                        stage = label + " observation failed"
+                        if role in REPORT_RETURN and error.returncode == 101:
+                            step = report_failure_step(role, error.output)
+                            if step is not None:
+                                stage = label + " last step " + step
+                        elif (role in EMPLOYER_RETURN and isinstance(error, EmployerVisitFailed)
+                              and error.cmd[1:] == arguments):
+                            _, location = error.evidence
+                            if location is not None:
+                                source, line = location
+                                stage = f"{label} native failed panic {source} line {line}"
                         raise CheckFailed() from None
                     except subprocess.TimeoutExpired:
-                        stage = label + (" native timeout" if role in REPORT_RETURN else " observation failed")
+                        timed = (*REPORT_RETURN, *EMPLOYER_RETURN)
+                        stage = label + (" native timeout" if role in timed else " observation failed")
                         raise CheckFailed() from None
                     except UnicodeError:
                         stage = label + " observation failed"
@@ -811,11 +841,16 @@ class EmployerVisitFailed(subprocess.CalledProcessError):
         self.evidence = (None, None)
         if status != 101 or len(output) > 1024 * 1024 or len(command) < 2:
             return
-        case = next((name for name in RETIRED_VISITS if CASES[name] == command[1]), None)
-        if case not in COMPANY_FAILURE_CASES:
+        case = next((name for name in (*RETIRED_VISITS, *EMPLOYER_RETURN)
+                     if CASES[name] == command[1]), None)
+        if case not in (*COMPANY_FAILURE_CASES, *EMPLOYER_RETURN):
             return
         try:
-            self.evidence = company_failure_evidence(case, output.decode("utf-8"))
+            if case in EMPLOYER_RETURN:
+                if command[2:] == ["--ignored", "--exact", "--show-output", "--test-threads=1"]:
+                    self.evidence = None, employer_return_failure_location(case, output.decode("utf-8"))
+            else:
+                self.evidence = company_failure_evidence(case, output.decode("utf-8"))
         except UnicodeError:
             pass
 
