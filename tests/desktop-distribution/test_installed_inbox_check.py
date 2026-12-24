@@ -184,7 +184,7 @@ class InstalledInboxReceiptTests(unittest.TestCase):
 
     def test_an_unexpected_answer_role_or_label_stops_before_writing_either_application(self):
         for attachments in (False, True):
-            mode = dict(documents=True, attachments=attachments)
+            mode = dict(documents=not attachments, attachments=attachments)
             _, steps, _ = check.contract(**mode)
             for detail in ("role", "relation", "duplicate", "state", "focus"):
                 halted = check.new_receipt(self.pins, **mode)
@@ -198,7 +198,7 @@ class InstalledInboxReceiptTests(unittest.TestCase):
 
     def test_new_private_form_refusals_are_fixed_and_never_accepted(self):
         for attachments in (False, True):
-            mode = dict(documents=True, attachments=attachments)
+            mode = dict(documents=not attachments, attachments=attachments)
             _, steps, _ = check.contract(**mode)
             for reason in ("capture-packet-form-reader-unavailable", "capture-packet-form-reader-retirement",
                            "capture-fact-empty-list", "capture-fact-caption-only",
