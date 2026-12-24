@@ -53,7 +53,7 @@ type ReaderOptions = {
   onBack: () => void;
   deadlineMs?: number;
 };
-type Pending = { action: HTMLButtonElement; owns: () => boolean; timer?: ReturnType<typeof setTimeout> };
+type Pending = { action: HTMLButtonElement; owns: () => boolean; controller: AbortController; timer?: ReturnType<typeof setTimeout> };
 
 function paragraphView(doc: Document, original: ConfirmedPacketCv, result: Extract<PacketCvComparison, { state: 'matches' }>) {
   const { draft } = original.review, listing = draft.source.officialSource;
@@ -84,11 +84,13 @@ function paragraphView(doc: Document, original: ConfirmedPacketCv, result: Extra
 /** A connected reader within the original packet. Its requests have no authority over packet decisions. */
 export function mountSavedPacketCvReader(options: ReaderOptions) {
   const { slot, opener, reference, service } = options;
+  const inspect = service.inspectionFor?.(reference.entry.goalId);
   const doc = slot.ownerDocument, owner = new AbortController();
   const panel = doc.createElement('section'), heading = doc.createElement('h3'), identity = doc.createElement('p');
   const status = doc.createElement('p'), originalDetails = doc.createElement('div'), text = doc.createElement('div');
   const references = doc.createElement('details'), label = doc.createElement('summary'), packet = doc.createElement('p');
   const actions = doc.createElement('div'), progress = doc.createElement('p'), comparison = doc.createElement('div');
+  const inspection = doc.createElement('div'), inspectionStatus = doc.createElement('p');
   const member = reference.packet.binding.members[reference.memberIndex];
   panel.className = 'saved-packet-cv-reader'; panel.dataset.savedPacketCvReader = '';
   heading.textContent = 'Original saved CV'; heading.tabIndex = -1;
@@ -98,19 +100,30 @@ export function mountSavedPacketCvReader(options: ReaderOptions) {
   references.append(label, packet, originalDetails);
   actions.className = 'packet-cv-actions';
   progress.setAttribute('role', 'status');
+  inspection.dataset.packetCvInspection = '';
+  inspection.hidden = true;
+  inspectionStatus.setAttribute('role', 'status');
+  inspectionStatus.setAttribute('aria-atomic', 'true');
+  inspection.append(inspectionStatus);
   identity.dir = 'auto'; status.className = 'feedback'; status.tabIndex = -1;
   originalDetails.className = 'saved-cv-supporting-details'; originalDetails.hidden = true;
   let original: ConfirmedPacketCv | undefined, pending: Pending | undefined;
   let retry: HTMLButtonElement | undefined, compare: HTMLButtonElement | undefined, draftAction: HTMLButtonElement | undefined;
+  let inspectionAction: HTMLButtonElement | undefined;
   const current = () => !owner.signal.aborted && panel.isConnected && opener.isConnected && options.current();
   function button(label: string, key: string, action: () => void) {
     const node = doc.createElement('button'); node.type = 'button'; node.className = 'button button-secondary';
     node.textContent = label; node.dataset.packetCvAction = key;
-    node.onclick = () => { if (current() && panel.contains(node) && !node.hidden && node.getAttribute('aria-disabled') !== 'true') action(); };
+    node.onclick = event => {
+      if (node === inspectionAction && event.detail > 1) return;
+      if (current() && panel.contains(node) && !node.hidden && node.getAttribute('aria-disabled') !== 'true') action();
+    };
     return node;
   }
   const back = button('Back to packet', 'back', options.onBack);
-  panel.append(heading, identity, references, back, status, actions, progress, comparison, text); slot.append(panel);
+  panel.append(heading, identity);
+  if (inspect) panel.append(inspection);
+  panel.append(references, back, status, actions, progress, comparison, text); slot.append(panel);
   opener.setAttribute('aria-expanded', 'true');
 
   let interrupted: { feedback: HTMLElement; previous: string; cue: string } | undefined;
@@ -134,13 +147,14 @@ export function mountSavedPacketCvReader(options: ReaderOptions) {
 
   function retire(leaving = false) {
     if (!pending) return;
-    const { action, timer } = pending;
-    clearTimeout(timer); pending = undefined;
+    const { action, timer, controller } = pending;
+    clearTimeout(timer); pending = undefined; controller.abort();
     if (leaving || !current()) return;
     // End the wait at the interaction itself. Never focus or announce over
     // the reader, or replace a status they are currently selecting.
-    const feedback = action === draftAction ? progress : status;
-    const cue = action === draftAction ? 'To check again, choose Compare with current draft.' :
+    const feedback = action === inspectionAction ? inspectionStatus : action === draftAction ? progress : status;
+    const cue = action === inspectionAction ? 'To check again, choose Check inspection record.' :
+      action === draftAction ? 'To check again, choose Compare with current draft.' :
       action === compare ? 'To compare, choose Compare saved text.' :
       action === opener ? 'To retry, choose Read saved CV.' : 'Choose Read saved CV again.';
     interrupted = { feedback, previous: feedback.textContent ?? '', cue };
@@ -197,13 +211,17 @@ export function mountSavedPacketCvReader(options: ReaderOptions) {
     if (!current() || pending) return;
     action.focus({ preventScroll: true });
     const owns = options.checkpoint();
-    if (!owns) return;
+    if (!owns || action === inspectionAction && !owns()) return;
     interrupted = undefined;
-    if (action === draftAction) progress.textContent = message;
+    if (action === inspectionAction) inspectionStatus.textContent = message;
+    else if (action === draftAction) progress.textContent = message;
     else status.textContent = message;
-    const request: Pending = { action, owns };
+    const request: Pending = { action, owns, controller: new AbortController() };
     pending = request;
-    request.timer = setTimeout(() => { if (finish(request)) expire(); }, options.deadlineMs ?? 10_000);
+    request.timer = setTimeout(() => {
+      request.controller.abort();
+      if (finish(request)) expire();
+    }, options.deadlineMs ?? 10_000);
     return request;
   }
   function finish(request: Pending) {
@@ -222,6 +240,8 @@ export function mountSavedPacketCvReader(options: ReaderOptions) {
   }
   function clearOriginal(keepRetry?: HTMLButtonElement) {
     closeComparison(); draftAction?.remove(); draftAction = undefined;
+    inspectionAction?.remove(); inspectionAction = undefined;
+    inspection.hidden = true; inspectionStatus.textContent = '';
     original = undefined; originalDetails.hidden = true; originalDetails.replaceChildren();
     compare?.remove(); compare = undefined;
     if (retry !== keepRetry) { retry?.remove(); retry = undefined; }
@@ -247,8 +267,32 @@ export function mountSavedPacketCvReader(options: ReaderOptions) {
       changes.setAttribute('aria-expanded', 'false');
       draftAction = changes; actions.append(changes);
     }
+    if (inspect) {
+      const check = button('Check inspection record', 'inspection', () => startInspection(check));
+      identity.id = 'packet-cv-file-' + saved.fileVersionId;
+      check.setAttribute('aria-describedby', identity.id);
+      inspectionAction = check; inspection.hidden = false;
+      inspection.prepend(check);
+    }
     publish('Original saved CV confirmed. Compare saved text checks the Word paragraphs against your original review.');
     retry?.remove(); retry = undefined;
+  }
+  function startInspection(action: HTMLButtonElement) {
+    if (!current() || pending || !inspect || !original || action !== inspectionAction) return;
+    const confirmed = original;
+    const unconfirmed = () => { inspectionStatus.textContent = 'Unconfirmed. The inspection record for this Word file could not be verified.'; };
+    const request = begin(action, 'Checking the inspection record…', unconfirmed);
+    if (!request) return;
+    const active = () => pending === request && current() && original === confirmed && request.owns();
+    void inspect(confirmed, active, request.controller.signal).then(result => {
+      if (!finish(request)) return;
+      if (result.state === 'unavailable') unavailable(result.reason);
+      else if (result.state === 'setup_available') {
+        inspectionStatus.textContent = 'Setup available. Set up inspection records from the saved CV receipt or Document review history.';
+      } else if (result.state === 'uninspected') {
+        inspectionStatus.textContent = 'Uninspected. No inspection record has been used for this saved Word file.';
+      } else if (result.state === 'unconfirmed') unconfirmed();
+    }).catch(() => { if (finish(request)) unconfirmed(); });
   }
   function startRead(action = opener) {
     if (!current() || pending || (action !== opener && action !== retry)) return;

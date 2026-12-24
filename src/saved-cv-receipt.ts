@@ -48,11 +48,16 @@ export function bindInspectionNavigation(win: Window, ready: () => Promise<boole
   inspectionNavigation.set(win, ready);
   return () => { if (inspectionNavigation.get(win) === ready) inspectionNavigation.delete(win); };
 }
-async function navigationReady(): Promise<boolean> {
+export async function savedCvInspectionNavigationReady(): Promise<boolean> {
   const win = inspectionWindow();
   if (!win) return false;
   const ready = inspectionNavigation.get(win);
-  return !ready || await ready();
+  try { return !ready || await ready(); }
+  catch { return false; }
+}
+
+export function savedCvInspectionEnabled(): boolean {
+  return !!inspectionWindow();
 }
 
 function inspectionWindow() {
@@ -395,7 +400,7 @@ export class SavedCvReceipts {
         const controller = new AbortController();
         inspecting = controller;
         try {
-          if (!await navigationReady() || !inspectionCurrent(original, owned) || controller.signal.aborted) return inspectionUnavailable;
+          if (!await savedCvInspectionNavigationReady() || !inspectionCurrent(original, owned) || controller.signal.aborted) return inspectionUnavailable;
           const response = await this.request(checkInspection, input, controller.signal);
           if (controller.signal.aborted || !inspectionCurrent(original, owned)) return inspectionUnavailable;
           if (keys(response, 'state', 'binding') && (response.state === 'setup_available' || response.state === 'uninspected') &&
@@ -421,7 +426,7 @@ export class SavedCvReceipts {
         inspectionSetups.set(win, { record, retire: ready.retire });
         const active = () => consent === ready && !controller.signal.aborted && inspectionCurrent(original, owned);
         try {
-          if (!await navigationReady() || !active()) { ready.retire(); return inspectionUnavailable; }
+          if (!await savedCvInspectionNavigationReady() || !active()) { ready.retire(); return inspectionUnavailable; }
           const response = await this.request(setupInspection, { action: 'prepare', reference: input }, controller.signal, discardPrepared);
           const token = preparedToken(response);
           if (active() && token && keys(response, 'state', 'workspace', 'confirmationId', 'binding') &&
@@ -450,7 +455,7 @@ export class SavedCvReceipts {
             const result = await cancelToken(confirmationId, controller.signal);
             return !controller.signal.aborted && inspectionCurrent(ready.proof, owned) ? result : inspectionUnavailable;
           }
-          if (!await navigationReady() || !inspectionCurrent(ready.proof, owned) || controller.signal.aborted) {
+          if (!await savedCvInspectionNavigationReady() || !inspectionCurrent(ready.proof, owned) || controller.signal.aborted) {
             void cancelToken(confirmationId);
             return inspectionUnavailable;
           }

@@ -6,6 +6,7 @@ import { compareSavedSections, type SectionComparison } from './saved-cv-section
 import { isGoalId } from './local-goals';
 import { trimUnicodeWhitespace } from './unicode-whitespace';
 import type { SavedDocument } from './career-documents';
+import { SavedCvReceipts, savedCvInspectionEnabled, savedCvInspectionNavigationReady } from './saved-cv-receipt';
 
 export type SavedPacketCvReference = {
   packet: PacketReceipt;
@@ -24,10 +25,13 @@ export type PacketCvComparison = { state: 'matches'; reference: SavedPacketCvRef
 export type PacketDraftComparison =
   | { state: 'ready'; revision: number; sections: Exclude<SectionComparison, { kind: 'unavailable' }> }
   | { state: 'no_draft' | 'draft_unavailable' | 'file_unconfirmed' | 'unsupported' | 'superseded' };
+export type PacketCvInspection = { state: 'setup_available' | 'uninspected' | 'unconfirmed' | 'superseded' } | PacketCvFailure;
+type CheckPacketCvInspection = (original: ConfirmedPacketCv, owned: () => boolean, signal: AbortSignal) => Promise<PacketCvInspection>;
 export type SavedPacketCvService = {
   read(reference: SavedPacketCvReference): Promise<PacketCvRead>;
   compare(original: ConfirmedPacketCv): Promise<PacketCvComparison>;
   compareDraft?(original: ConfirmedPacketCv, current: () => boolean): Promise<PacketDraftComparison>;
+  inspectionFor?(goalId: string): CheckPacketCvInspection | undefined;
 };
 type Call = (command: string, args: Record<string, unknown>) => Promise<unknown>;
 const encoder = new TextEncoder();
@@ -320,10 +324,54 @@ async function compareDraftWithPacket(original: ConfirmedPacketCv, current: () =
   finally { active = false; clearTimeout(timer); }
 }
 
+/** One inline reader owns the receipts. No inspection proof outlives its Check. */
+function packetInspection(goalId: string, call: Call, read: SavedPacketCvService['read']): CheckPacketCvInspection {
+  const receipts = new SavedCvReceipts(goalId, call);
+  return async (original, owned, signal) => {
+    const active = () => !signal.aborted && owned();
+    if (!active()) return { state: 'superseded' };
+    let frozen: ConfirmedPacketCv | undefined;
+    try { frozen = freezeOriginal(original); } catch { return failure('review_unconfirmed'); }
+    if (!frozen || frozen.reference.entry.goalId !== goalId) return failure('review_unconfirmed');
+    const before = await read(frozen.reference);
+    if (!active()) return { state: 'superseded' };
+    if (before.state !== 'confirmed') return before;
+    if (!exactSavedPacketValue(before, frozen)) return failure('review_unconfirmed');
+
+    let state: 'setup_available' | 'uninspected' | 'unconfirmed' = 'unconfirmed';
+    if (await savedCvInspectionNavigationReady() && active() && receipts.observe(before.review)) {
+      const selection = receipts.select(before.review, 'material_receipt');
+      if (selection) {
+        signal.addEventListener('abort', selection.retire, { once: true });
+        try {
+          const saved = await selection.read(active);
+          if (saved.state === 'confirmed' && active() && selection.canInspect()) {
+            state = (await selection.checkInspection(active)).state;
+          }
+        } catch { state = 'unconfirmed'; }
+        finally {
+          signal.removeEventListener('abort', selection.retire);
+          selection.retire();
+        }
+      }
+    }
+
+    if (!active()) return { state: 'superseded' };
+    const after = await read(frozen.reference);
+    if (!active()) return { state: 'superseded' };
+    if (after.state !== 'confirmed') return after;
+    if (!exactSavedPacketValue(after, frozen)) return failure('review_unconfirmed');
+    const retained = state !== 'unconfirmed' && await savedCvInspectionNavigationReady();
+    return active() ? { state: retained ? state : 'unconfirmed' } : { state: 'superseded' };
+  };
+}
+
 /** Passive reads only. Every response is rejoined to the frozen packet and saved review. */
 export function createNativeSavedPacketCvService(call: Call): SavedPacketCvService {
+  const readers = savedPacketCvReaders(call);
   return {
-    ...savedPacketCvReaders(call),
+    ...readers,
     compareDraft: (original, current) => compareDraftWithPacket(original, current, call),
+    inspectionFor: goalId => savedCvInspectionEnabled() ? packetInspection(goalId, call, readers.read) : undefined,
   };
 }
