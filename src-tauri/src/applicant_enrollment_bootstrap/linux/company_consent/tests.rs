@@ -247,3 +247,56 @@ fn the_approved_page_must_belong_to_the_original_publisher_and_fit_the_store() {
         assert!(proposal.freeze().is_err());
     }
 }
+
+#[test]
+fn the_read_page_becomes_the_exact_reviewed_observation_and_private_reason() {
+    use provider_connections::company_source::{
+        ApplicationChannel, CompanyIdentityProof, CompanyObservation,
+    };
+    let mut page = CompanyObservation {
+        source_url: "https://arco.example/torino/carriere".into(),
+        final_url: "https://arco.example/torino/lavoro".into(),
+        publisher: "Officine Arco".into(),
+        observed_at: 1_772_366_400,
+        publisher_date: None,
+        excerpt: PASSAGE.into(),
+        source_body_digest: [15; 32],
+        source_proof: CompanyIdentityProof {
+            version: 1,
+            name: "Officine Arco".into(),
+            official_domain: "arco.example".into(),
+            qualifier: Some("Torino".into()),
+            publisher: "Officine Arco".into(),
+            source_authority: "https://arco.example/torino".into(),
+            jurisdiction: None,
+            organization_identifier: Some("TO-17".into()),
+            corroboration: "Officine Arco · Torino".into(),
+        },
+        channel: Some(ApplicationChannel {
+            destination: "lavoro@arco.example".into(),
+            scope: "Candidature spontanee".into(),
+            instructions: PASSAGE.into(),
+            excerpt: PASSAGE.into(),
+        }),
+    };
+    let mut submitted = example();
+    submitted.observation = ReviewedObservation::from_source(page.clone()).unwrap();
+    let confirmed = submitted.freeze().unwrap();
+    assert!(confirmed.observation() == &example().observation);
+    assert_eq!(confirmed.reason(), example().reason);
+    assert_eq!(
+        confirmed.intent_digest(),
+        example().freeze().unwrap().intent_digest()
+    );
+    page.channel = None;
+    page.publisher_date = Some("2026-03-01".into());
+    let without_invitation = ReviewedObservation::from_source(page.clone()).unwrap();
+    assert!(without_invitation.channel.is_none());
+    assert_eq!(
+        without_invitation.publisher_date.as_deref(),
+        Some("2026-03-01")
+    );
+    assert_eq!(without_invitation.source_proof, SOURCE);
+    page.publisher = "Unrelated employer".into();
+    assert!(ReviewedObservation::from_source(page).is_err());
+}
