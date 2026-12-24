@@ -2758,6 +2758,11 @@ class FirefoxPopupControls(unittest.TestCase):
     def stock_permission_rows(self):
         rows = native_permission()
         root, caption = rows[2:4]
+        tab = dict(row(firefox.TITLE, "page tab", ancestors=root["ancestors"]),
+                   path=(0, 0, 0), owner=PID, native_path="/selected-tab")
+        tab["states"].add("SELECTED")
+        rows[5]["path"], rows[6]["path"] = rows[6]["path"], rows[5]["path"]
+        rows[5]["rect"], rows[6]["rect"] = rows[6]["rect"], rows[5]["rect"]
         root.update(name=firefox.PERMISSION_CAPTION, permission_marks=frozenset({"notification"}))
         for item in rows[3:]:
             item["ancestors"] = (*root["ancestors"], ("notification", root["name"]))
@@ -2783,6 +2788,8 @@ class FirefoxPopupControls(unittest.TestCase):
             choice["ancestors"] = (*wrapper["ancestors"], ("button", wrapper["name"]))
             choice["permission_marks"] = frozenset({"inner-button"})
             rows.append(wrapper)
+        rows.append(tab)
+        self.extension_structure(rows)
         return rows
 
     def test_recognizes_the_stock_caption_lists_and_inner_permission_buttons(self):
@@ -2816,7 +2823,7 @@ class FirefoxPopupControls(unittest.TestCase):
                                  path=(*rows[6]["path"][:-1], 1), native_path="/unexpected")
                     rows.append(extra)
                 elif change == "independent-allow":
-                    rows.append(dict(rows[9], path=(0, 0, 1, 8), native_path="/other-allow",
+                    rows.append(dict(rows[9], path=(0, 0, 1, 7), native_path="/other-allow",
                                      ancestors=rows[3]["ancestors"]))
                 elif change == "overlap":
                     rows[9]["rect"] = rows[8]["rect"]
@@ -2826,6 +2833,7 @@ class FirefoxPopupControls(unittest.TestCase):
                 elif change == "outside":
                     rows.append(dict(rows[6], path=(0, 0, 8), native_path="/outside",
                                      ancestors=rows[2]["ancestors"]))
+                self.extension_structure(rows)
                 reason = "firefox-permission-offer-" + detail
                 self.assertEqual(firefox.permission_offer(rows, VIEW, PID, detailed=True), (reason, None))
                 session = firefox.FirefoxSession(Path("firefox"), Path("listing.xpi"))

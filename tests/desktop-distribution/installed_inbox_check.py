@@ -120,7 +120,12 @@ FIREFOX_EMPTY_PRESENTATION_REASONS = frozenset("firefox-permission-before-" + de
     "popup-source", "popup-history", "popup-allow-choice", "popup-send-choice", "popup-title", "popup-timestamp",
 ))
 # These observations only describe refusals before the native grant is observed.
+FIREFOX_OFFER_DISPUTES = frozenset("firefox-permission-offer-" + detail for detail in (
+    "context", "window", "fragments", "notifications", "root", "ownership", "subtree",
+    "permissions", "duplicates", "wording-conflict", "overlap",
+))
 FIREFOX_PENDING_OFFER = frozenset({
+    *FIREFOX_OFFER_DISPUTES,
     *FIREFOX_EMPTY_NATIVE_REASONS, *FIREFOX_EMPTY_PRESENTATION_REASONS,
     "firefox-permission-before-inactive", "firefox-permission-before-incomplete",
     "firefox-permission-before-empty-unconfirmed", "firefox-permission-before-other-content",

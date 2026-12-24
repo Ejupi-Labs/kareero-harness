@@ -15,7 +15,7 @@ from installed_desktop_window import (
     ACCESS_ERRORS, BUTTONS, belongs, descendants_gone, force_group, get_text,
     group_gone, in_view, input_command, normalize, owned_descendants, process_start, relations,
 )
-from installed_inbox_check import (CheckFailure, FIREFOX_EMPTY_NATIVE_REASONS, FIREFOX_PENDING_OFFER,
+from installed_inbox_check import (CheckFailure, FIREFOX_EMPTY_NATIVE_REASONS, FIREFOX_OFFER_DISPUTES, FIREFOX_PENDING_OFFER,
                                    FIREFOX_PREOPEN, FIREFOX_PREOPEN_NATIVE_DETAILS, FIREFOX_RETURN_MENU, FIREFOX_STEPS, require)
 
 
@@ -60,6 +60,9 @@ PERMISSION_CAPTION = f"{ADDON} requests additional settings"
 PERMISSION_LABELS = (PERMISSION_CAPTION, "New permissions:", "New data collection:",
                      "• Exchange messages with programs other than Firefox",
                      "• The developer says the extension wants to collect: browsing activity, website content")
+PERMISSION_CAPTION_SUFFIX = "requests additional settings"
+PERMISSION_ITEMS = tuple(label.removeprefix("• ") for label in PERMISSION_LABELS[-2:])
+PERMISSION_ACTIONS = ("Deny", "Allow")
 PermissionOffer = namedtuple("PermissionOffer", "context notification evidence target")
 EmptyNotification = namedtuple("EmptyNotification", "identity ancestors states rect interfaces action layout frame")
 NO_LAYOUT_BOUNDS = (-1, -1, -1, -1)
@@ -599,6 +602,11 @@ def firefox_tree(pid, *, chooser_only=False, browser_caption=None, debugger=Fals
             return
         notification_branch = native_branch and (role == "notification" or
                               any(parent_role == "notification" for parent_role, _ in ancestors))
+        if notification_branch and (role == "notification" or any(
+                has_permission_mark(ancestor, "notification") for _, ancestor, _ in lineage)):
+            marks = native_permission_marks(node)
+            if marks:
+                row["permission_marks"] = marks
         geometry_failed = False
         if "VISIBLE" in row["states"]:
             try:
@@ -1072,13 +1080,167 @@ def permission_context(rows, pid):
     return app["registration"], native_identity(app), native_identity(frame), frame["caption"]
 
 
+def has_permission_mark(row, mark):
+    return mark in row.get("permission_marks", ())
+
+
+def native_permission_marks(node):
+    """Keep only closed structural markers from the stock Firefox prompt."""
+    try:
+        raw = node.getAttributes()
+    except ACCESS_ERRORS:
+        return frozenset()
+    if isinstance(raw, (tuple, list)):
+        entries = [item.split(":", 1) for item in raw if isinstance(item, str) and ":" in item]
+    elif isinstance(raw, dict):
+        entries = list(raw.items())
+    else:
+        return frozenset()
+
+    def exact(key):
+        values = [value for name, value in entries if name == key and isinstance(value, str)]
+        return values[0] if len(values) == 1 else ""
+
+    node_id, tag, classes = exact("id"), exact("tag"), exact("class").split()
+    marks = set()
+    ids = {
+        "addon-webext-permissions-notification": "notification",
+        "addon-webext-perm-list-required": "permissions",
+        "addon-webext-perm-list-data-collection": "collection",
+    }
+    if node_id in ids:
+        marks.add(ids[node_id])
+    if "popup-notification-description" in classes:
+        marks.add("caption")
+    if tag == "description":
+        marks.add("description")
+    if tag == "li":
+        marks.add("list-item")
+    if tag == "moz-button":
+        marks.add("button-host")
+        if "popup-notification-primary-button" in classes:
+            marks.add("allow")
+        if "popup-notification-secondary-button" in classes:
+            marks.add("deny")
+    if tag == "button" and node_id == "main-button":
+        marks.add("inner-button")
+    return frozenset(marks)
+
+
 def native_permission_fragments(chrome):
-    names = (*PERMISSION_LABELS, "Deny", "Allow")
-    descendants = [row for row in chrome if any(role == "notification" for role, _ in row["ancestors"])
-                   and row["name"] in names]
+    names = (*PERMISSION_LABELS, *PERMISSION_ITEMS, *PERMISSION_ACTIONS, PERMISSION_CAPTION_SUFFIX)
+    relevant = [row for row in chrome if any(role == "notification" for role, _ in row["ancestors"])
+                and caption_values(row).intersection(names)]
     visible = [row for row in chrome if "VISIBLE" in row["states"]
-               and (row["name"] in names or row.get("text") in names)]
-    return descendants, visible
+               and caption_values(row).intersection(names)]
+    return relevant, visible
+
+
+def stock_permission_caption(scope, reject):
+    descriptions = [row for row in scope if has_permission_mark(row, "caption")]
+    if not descriptions:
+        descriptions = [row for row in scope if has_permission_mark(row, "description")
+                        and (PERMISSION_CAPTION in caption_values(row) or any(
+                            picker_descendant(child, row) and caption_values(child) & {ADDON, PERMISSION_CAPTION_SUFFIX}
+                            for child in scope))]
+    if len(descriptions) > 1:
+        reject("duplicates")
+    caption_roles = {*PERMISSION_PROMPT_ROLES, "text", "static", "section", "paragraph"}
+    matching = [row for row in scope if row["role"] in caption_roles and PERMISSION_CAPTION in caption_values(row)]
+    if not descriptions:
+        if any(caption_values(row) != {PERMISSION_CAPTION} for row in matching):
+            reject("wording-conflict")
+        return matching, []
+    description = descriptions[0]
+    if any(row is not description and not picker_descendant(row, description) for row in matching):
+        reject("duplicates")
+    rows = [row for row in scope if picker_descendant(row, description) and caption_values(row)]
+    # The XUL description may report one flattened string, or the exact
+    # bold add-on name and its following localized suffix as separate rows.
+    full = {PERMISSION_CAPTION}
+    words = caption_values(description)
+    if words and words != full:
+        reject("wording-conflict")
+    pieces = ({ADDON}, {PERMISSION_CAPTION_SUFFIX})
+    if any(caption_values(row) not in (*pieces, full) for row in rows):
+        reject("wording-conflict")
+    if any(row["role"] in BUTTONS or row["states"] & {"EDITABLE", "FOCUSABLE", "FOCUSED"}
+           for row in (description, *rows)):
+        reject("wording-conflict")
+    split = [row for row in rows if caption_values(row) in pieces]
+    if split:
+        expected = [next(iter(part)) for part in pieces]
+        values = [next(iter(caption_values(row))) for row in sorted(split, key=lambda row: row["path"])]
+        if values != expected:
+            if all(word in expected for word in values) and len(values) == len(set(values)) < len(expected):
+                return [], []
+            reject("wording-conflict")
+    if not (words or split or matching):
+        return [], []
+    return [description], rows
+
+
+def stock_permission_wording(scope, reject):
+    caption, evidence = stock_permission_caption(scope, reject)
+    headings = [[row for row in scope if row["role"] in ("heading", "label", "section", "static", "text")
+                 and title in caption_values(row)] for title in PERMISSION_LABELS[1:3]]
+    for title, matches in zip(PERMISSION_LABELS[1:3], headings, strict=True):
+        if any(caption_values(row) != {title} for row in matches):
+            reject("wording-conflict")
+
+    items = [row for row in scope if (has_permission_mark(row, "list-item") or row["role"] == "list item")
+             and (caption_values(row) or VISIBLE <= row["states"])]
+    groups = []
+    observed_lists = []
+    for mark, word in zip(("permissions", "collection"), PERMISSION_ITEMS, strict=True):
+        matches = [item for item in items if {text.removeprefix("• ") for text in caption_values(item)} == {word}]
+        lists = [row for row in scope if has_permission_mark(row, mark)]
+        if len(lists) > 1 or any(not picker_descendant(item, lists[0]) for item in matches if lists):
+            reject("permissions")
+        if any(not has_permission_mark(item, "list-item") and word in caption_values(item) and not lists
+               for item in matches):
+            reject("permissions")
+        groups.append(matches)
+        observed_lists.extend(lists)
+    if any(item not in (*groups[0], *groups[1]) for item in items):
+        reject("permissions")
+    if all(len(matches) == 1 for matches in (*headings, *groups)):
+        paths = [matches[0]["path"] for matches in (headings[0], groups[0], headings[1], groups[1])]
+        if paths != sorted(paths):
+            reject("permissions")
+    return [caption, *headings, *groups], [*evidence, *observed_lists]
+
+
+def stock_permission_buttons(scope, reject):
+    result, witnesses = [], []
+    for label, mark in zip(PERMISSION_ACTIONS, ("deny", "allow"), strict=True):
+        choices = [row for row in scope if row["role"] in BUTTONS and label in caption_values(row)]
+        if any(caption_values(row) != {label} for row in choices):
+            reject("wording-conflict")
+        wrappers = [row for row in scope if has_permission_mark(row, "button-host") and has_permission_mark(row, mark)]
+        if wrappers:
+            if len(wrappers) != 1:
+                reject("duplicates")
+            wrapper = wrappers[0]
+            direct = [row for row in choices if picker_descendant(row, wrapper)]
+            if len(direct) > 1 or any(row is not wrapper and row not in direct for row in choices):
+                reject("duplicates")
+            if direct:
+                if (not has_permission_mark(direct[0], "inner-button")
+                        or not typed_bounds(wrapper["rect"], positive=True)
+                        or not typed_bounds(direct[0]["rect"], positive=True)
+                        or not in_view(direct[0], wrapper["rect"])):
+                    reject("duplicates")
+                if any(child not in direct and child["role"] in BUTTONS and VISIBLE <= child["states"]
+                       and picker_descendant(child, wrapper) for child in scope):
+                    reject("duplicates")
+            choices = direct
+            witnesses.append(wrapper)
+        result.append(choices)
+    if any(row["role"] in BUTTONS and VISIBLE <= row["states"] and row not in (*result[0], *result[1], *witnesses)
+           for row in scope):
+        reject("duplicates")
+    return result, witnesses
 
 
 def disputed_permission_window(chrome, context):
@@ -1089,21 +1251,22 @@ def disputed_permission_window(chrome, context):
                    {"ACTIVE", "FOCUSED"} & row["states"] for row in chrome))
 
 
-def permission_offer(rows, viewport, pid, prior=None):
+def permission_offer(rows, viewport, pid, prior=None, *, detailed=False):
     """Classify one current native notification, retaining no inferred answer."""
+    def refusal(detail):
+        return ("firefox-permission-offer-" + detail if detailed else PERMISSION_OFFER_AMBIGUOUS), None
+
     context = permission_context(rows, pid)
     if context is None:
-        return PERMISSION_OFFER_AMBIGUOUS, None
+        return refusal("context")
     if prior is not None and context != prior.context:
         return PERMISSION_OFFER_CHANGED, None
     chrome = native(rows)
     if disputed_permission_window(chrome, context):
-        return PERMISSION_OFFER_AMBIGUOUS, None
+        return refusal("window")
     frame = next(row for row in chrome if native_identity(row) == context[2])
     notifications = [row for row in chrome if row["role"] == "notification"]
-    # Exact visible permission fragments elsewhere in native chrome can be a
-    # competing or incomplete question. They must never establish absence or
-    # be combined with the verified notification's own controls.
+    # A native fragment outside the question cannot supply authority or prove absence.
     relevant, visible_fragments = native_permission_fragments(chrome)
     active_states = {"SHOWING", "ACTIVE", "FOCUSED"}
     active_rows = [row for row in chrome if active_states & row["states"]]
@@ -1111,35 +1274,43 @@ def permission_offer(rows, viewport, pid, prior=None):
                   if (prior is not None and root.get("native_path") == prior.notification[1])
                   or active_states & root["states"]
                   or any(picker_descendant(row, root) for row in (*relevant, *active_rows))]
-    if any(not any(picker_descendant(row, root) for root in candidates)
-           for row in (*relevant, *visible_fragments)):
-        return PERMISSION_OFFER_AMBIGUOUS, None
+    if len(candidates) > 1:
+        return refusal("notifications")
     if not candidates:
-        return "absent", None
-    if len(candidates) != 1:
-        return PERMISSION_OFFER_AMBIGUOUS, None
+        return refusal("fragments") if relevant or visible_fragments else ("absent", None)
     root = candidates[0]
-    if root["name"] != "" or not picker_descendant(root, frame):
-        return PERMISSION_OFFER_AMBIGUOUS, None
+    stock = has_permission_mark(root, "notification")
+    if (root["name"] and (not stock or root["name"] not in (ADDON, PERMISSION_CAPTION))
+            or not picker_descendant(root, frame)):
+        return refusal("root")
+    if any(not (stock and row is root) and not picker_descendant(row, root)
+           for row in (*relevant, *visible_fragments)):
+        return refusal("fragments")
     scope = [row for row in chrome if picker_descendant(row, root)]
     identities = [native_identity(row) for row in (root, *scope)]
     if (any(not path or not native_path or owner != pid for path, native_path, owner in identities)
             or len({identity[0] for identity in identities}) != len(identities)
             or len({identity[1] for identity in identities}) != len(identities)):
-        return PERMISSION_OFFER_AMBIGUOUS, None
+        return refusal("ownership")
     if any(row["role"] in ("dialog", "file chooser", "notification", "document web") for row in scope):
-        return PERMISSION_OFFER_AMBIGUOUS, None
+        return refusal("subtree")
     if any(row["role"] == "list item" and row["name"].startswith("• ")
            and row["name"] not in PERMISSION_LABELS for row in scope):
-        return PERMISSION_OFFER_AMBIGUOUS, None
-    required = [named(scope, label, PERMISSION_PROMPT_ROLES) for label in PERMISSION_LABELS]
-    required += [named(scope, label, BUTTONS) for label in ("Deny", "Allow")]
-    if any(len(matches) > 1 for matches in required):
-        return PERMISSION_OFFER_AMBIGUOUS, None
+        return refusal("permissions")
     if prior is not None and native_identity(root) != prior.notification:
         return PERMISSION_OFFER_CHANGED, None
+    if stock:
+        try:
+            tree = native_menu_tree(rows, context, pid, "subtree")
+        except CheckFailure:
+            return refusal("subtree")
+        root_path = root["path"]
+        if any(identity[1] != pid for path, identity, _ in tree.nodes
+               if path[:len(root_path)] == root_path or root_path[:len(path)] == path):
+            return refusal("ownership")
+
     def incomplete(condition):
-        # Never turn a dismissal after Allow into a new request observation.
+        # A partial dismissal is never a new permission request.
         if prior is not None:
             return PERMISSION_PROMPT_UNSETTLED, None
         return "firefox-permission-offer-" + condition, None
@@ -1149,25 +1320,48 @@ def permission_offer(rows, viewport, pid, prior=None):
                                      for row in relevant):
             return PERMISSION_PROMPT_STALE, None
         return incomplete("inactive")
+
+    def reject(detail):
+        raise CheckFailure(detail)
+
+    witnesses = []
+    if stock:
+        try:
+            required, witnesses = stock_permission_wording(scope, reject)
+            choices, button_hosts = stock_permission_buttons(scope, reject)
+        except CheckFailure as failed:
+            return refusal(failed.reason)
+        required.extend(choices)
+        witnesses.extend(button_hosts)
+    else:
+        required = [named(scope, label, PERMISSION_PROMPT_ROLES) for label in PERMISSION_LABELS]
+        required += [named(scope, label, BUTTONS) for label in PERMISSION_ACTIONS]
+    if any(len(matches) > 1 for matches in required):
+        return refusal("duplicates")
     for group, kind in ((required[:-2], "wording"), (required[-2:], "choice")):
         if any(len(matches) != 1 for matches in group):
             return incomplete(kind + "-missing")
         if any(not VISIBLE <= matches[0]["states"] for matches in group):
             return incomplete(kind + "-hidden")
     observed = [matches[0] for matches in required]
-    if not all(in_view(row, viewport) for row in observed):
+    if not all(row["rect"] and in_view(row, viewport) for row in (*observed, *witnesses)):
         return incomplete("clipped")
     if not all(ENABLED <= row["states"] for row in observed[-2:]):
         return incomplete("disabled")
     if not VISIBLE <= root["states"]:
         return incomplete("container")
-    deny_x, deny_y, deny_width, deny_height = observed[-2]["rect"]
-    allow_x, allow_y, allow_width, allow_height = observed[-1]["rect"]
-    if (max(deny_x, allow_x) < min(deny_x + deny_width, allow_x + allow_width)
-            and max(deny_y, allow_y) < min(deny_y + deny_height, allow_y + allow_height)):
-        return PERMISSION_OFFER_AMBIGUOUS, None
-    evidence = tuple((native_identity(row), row["role"], row["name"], frozenset(row["states"]), row["rect"])
-                     for row in (root, *observed))
+    deny = [observed[-2], *(row for row in witnesses if has_permission_mark(row, "deny"))]
+    allow = [observed[-1], *(row for row in witnesses if has_permission_mark(row, "allow"))]
+    for denied in deny:
+        deny_x, deny_y, deny_width, deny_height = denied["rect"]
+        for allowed in allow:
+            allow_x, allow_y, allow_width, allow_height = allowed["rect"]
+            if (max(deny_x, allow_x) < min(deny_x + deny_width, allow_x + allow_width)
+                    and max(deny_y, allow_y) < min(deny_y + deny_height, allow_y + allow_height)):
+                return refusal("overlap")
+    evidence = tuple((native_identity(row), row["role"], row["name"], frozenset(row["states"]), row["rect"],
+                      row["text"], row.get("permission_marks"))
+                     for row in (root, *observed, *witnesses))
     offer = PermissionOffer(context, native_identity(root), evidence, observed[-1])
     return "live", offer
 
@@ -1178,6 +1372,8 @@ def before_native_permission(rows, state):
         return None
     if state == "live":
         raise CheckFailure(PERMISSION_PROMPT_PRESENT)
+    if state in FIREFOX_OFFER_DISPUTES:
+        raise CheckFailure(state)
     if state not in FIREFOX_PENDING_OFFER:
         reason = state if state in (PERMISSION_OFFER_AMBIGUOUS, PERMISSION_OFFER_CHANGED, PERMISSION_EVIDENCE) else PERMISSION_EVIDENCE
         raise CheckFailure(reason)
@@ -2435,7 +2631,8 @@ class FirefoxSession:
             return PERMISSION_OFFER_CHANGED, None
         if self.permission_context is not None and context != self.permission_context:
             return PERMISSION_OFFER_CHANGED, None
-        return permission_offer(rows, viewport, self.process.pid, self.permission_prior)
+        return permission_offer(rows, viewport, self.process.pid, self.permission_prior,
+                                detailed=self.permission_context is not None and self.permission_prior is None)
 
     def preopen_native_surface(self, rows, phase, *, popup_present=False):
         require(not self.permission_request_started and self.permission_prior is None and self.permission_context is None,
@@ -2672,7 +2869,8 @@ class FirefoxSession:
                 reason = "firefox-permission-offer-unconfirmed"
                 consecutive = True
             else:
-                require(state not in (PERMISSION_OFFER_AMBIGUOUS, PERMISSION_OFFER_CHANGED), state)
+                require(state not in FIREFOX_OFFER_DISPUTES and
+                        state not in (PERMISSION_OFFER_AMBIGUOUS, PERMISSION_OFFER_CHANGED), state)
                 consecutive = False
                 reason = state if state != "absent" else "firefox-permission-prompt"
             time.sleep(0.12)
@@ -2702,7 +2900,7 @@ class FirefoxSession:
         reason = "firefox-permission-prompt"
         require(not self.permission_request_started, PERMISSION_OFFER_CHANGED)
         self.permission_context = permission_context(original, self.process.pid)
-        require(self.permission_context is not None, PERMISSION_OFFER_AMBIGUOUS)
+        require(self.permission_context is not None, "firefox-permission-offer-context")
         self.require_no_permission_offer(original)
         self.focus("Allow local delivery", requesting=True)
         raw = self.snapshot()
