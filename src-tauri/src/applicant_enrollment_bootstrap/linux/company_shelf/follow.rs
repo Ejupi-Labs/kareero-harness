@@ -20,6 +20,7 @@ pub(crate) use details::{
 };
 #[cfg(feature = "protected-employer-discovery")]
 pub(super) use details::{DiscoveryCompany, read_discovery_companies};
+pub(super) use details::{current_row, read_observation};
 
 type Result<T> = std::result::Result<T, PrivateStoreUnavailable>;
 

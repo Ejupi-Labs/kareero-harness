@@ -37,6 +37,14 @@ impl SourceEvidence {
         self.current.observation()
     }
 
+    pub(in super::super::super) fn observation_id(&self) -> Uuid {
+        self.current.id()
+    }
+
+    pub(in super::super::super) fn evidence_digest(&self) -> [u8; 32] {
+        self.current.evidence
+    }
+
     pub(crate) fn saved(&self) -> &SavedCompany {
         &self.saved
     }

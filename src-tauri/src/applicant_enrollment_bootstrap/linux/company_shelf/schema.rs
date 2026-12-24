@@ -144,14 +144,7 @@ pub(super) fn initialize(
     } else {
         StoreVersion::Original
     };
-    rows.execute(&version.marker_definition(), [])?;
-    for (_, definition) in TABLES {
-        rows.execute(definition, [])?;
-    }
-    if version == StoreVersion::Openings {
-        rows.execute(FOLLOWED_COMPANY_OPENINGS, [])?;
-    }
-    rows.create_original_follow_index()?;
+    create_tables(rows, version)?;
     let inserted = rows.execute(
         "INSERT INTO followed_company_store (slot,signature,version,scope,applicant,enrollment)
          VALUES (1,'kareero-followed-companies',?1,?2,?3,?4)",
@@ -168,15 +161,48 @@ pub(super) fn initialize(
     Ok(())
 }
 
+fn create_tables(
+    rows: &PreparedRows<'_>,
+    version: StoreVersion,
+) -> Result<(), PrivateStoreUnavailable> {
+    rows.execute(&version.marker_definition(), [])?;
+    for (_, definition) in TABLES {
+        rows.execute(definition, [])?;
+    }
+    if version == StoreVersion::Openings {
+        rows.execute(FOLLOWED_COMPANY_OPENINGS, [])?;
+    }
+    rows.create_original_follow_index()
+}
+
+#[cfg(test)]
+pub(super) fn test_layout(
+    rows: &PreparedRows<'_>,
+    version: StoreVersion,
+) -> Result<(), PrivateStoreUnavailable> {
+    create_tables(rows, version)?;
+    rows.execute(
+        "INSERT INTO followed_company_store VALUES(1,'kareero-followed-companies',?1,?2,?3,?4)",
+        rusqlite::params![
+            version as i64,
+            &[1u8; 32],
+            uuid::Uuid::new_v4().as_bytes(),
+            uuid::Uuid::new_v4().as_bytes()
+        ],
+    )?;
+    Ok(())
+}
+
 pub(super) fn require(rows: &PreparedRows<'_>) -> Result<StoreVersion, PrivateStoreUnavailable> {
     let version = StoreVersion::read(rows)?;
     let openings = version == StoreVersion::Openings;
+    let drafts = super::open_application::qualify_extension(rows)?;
     let count: u32 = rows.query_row(
         "SELECT count(*) FROM sqlite_schema WHERE sql IS NOT NULL",
         [],
         |row| row.get(0),
     )?;
-    if count != 6 + u32::from(openings) {
+    if count != 6 + u32::from(openings) + u32::from(drafts) {
         return Err(PrivateStoreUnavailable);
     }
     let marker = version.marker_definition();
@@ -220,7 +246,10 @@ pub(super) fn require(rows: &PreparedRows<'_>) -> Result<StoreVersion, PrivateSt
         |row| row.get(0),
     )?;
     if unknown != 0
-        || count != generated.iter().map(|(_, count)| *count).sum::<u32>() + u32::from(openings)
+        || count
+            != generated.iter().map(|(_, count)| *count).sum::<u32>()
+                + u32::from(openings)
+                + if drafts { 2 } else { 0 }
     {
         return Err(PrivateStoreUnavailable);
     }
