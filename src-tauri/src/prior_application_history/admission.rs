@@ -282,9 +282,9 @@ impl<'a> ReportSettlementLease<'a> {
     }
 }
 
-struct ReportCommitCustody<'a, C> {
-    store: &'a C,
-    settlement: &'a ReportSettlementLease<'a>,
+pub(super) struct ReportCommitCustody<'a, C> {
+    pub(super) store: &'a C,
+    pub(super) settlement: &'a ReportSettlementLease<'a>,
 }
 impl<C: ReportWritingNamespace> PreparedPairCustody for ReportCommitCustody<'_, C> {
     fn originals_current(&self, at: PreparedPairUse) -> bool {
@@ -296,6 +296,7 @@ impl<C: ReportWritingNamespace> PreparedPairCustody for ReportCommitCustody<'_, 
     fn admit_content_writes(&self) -> bool {
         self.originals_current(PreparedPairUse::OriginalObjects)
             && self.store.admit_content_writes()
+            && self.originals_current(PreparedPairUse::OriginalObjects)
     }
 }
 

@@ -1338,3 +1338,87 @@ fn report_retention_refuses_replacement_and_the_twenty_first_original() {
     })
     .unwrap();
 }
+
+#[test]
+#[ignore = "requires original saved Campaign occurrences and a native report store"]
+fn first_report_format_holds_the_live_posting_at_the_pager_commit_cut() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct RevokePosting<'a> {
+        namespace: &'a FixtureNamespace,
+        active: &'a AtomicBool,
+        reached: &'a AtomicBool,
+    }
+    impl PreparedPairCustody for RevokePosting<'_> {
+        fn originals_current(&self, at: PreparedPairUse) -> bool {
+            if at == PreparedPairUse::BeforeHeaderInvalidation {
+                self.reached.store(true, Ordering::Release);
+                self.active.store(false, Ordering::Release);
+            }
+            // File and writing-owner custody remain valid. Only the original
+            // selected posting is lost at this pager cut.
+            self.namespace.originals_current(at)
+        }
+    }
+    impl ReportWritingNamespace for RevokePosting<'_> {
+        fn selection(&self) -> ApplicantSelection {
+            self.namespace.selection()
+        }
+        fn original_profile(&self) -> &File {
+            self.namespace.original_profile()
+        }
+        fn original_workspace(&self) -> &File {
+            self.namespace.original_workspace()
+        }
+        fn committed_writing_directory(&self) -> &File {
+            self.namespace.committed_writing_directory()
+        }
+    }
+
+    let source = PathBuf::from(std::env::var_os("KAREERO_PRIOR_APPLICATION_FIXTURE").unwrap());
+    let saved: Value =
+        serde_json::from_slice(&fs::read(source.join("saved-official-occurrences.json")).unwrap())
+            .unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let profile = scratch.path();
+    fs::set_permissions(profile, fs::Permissions::from_mode(0o700)).unwrap();
+    for name in file_bytes(&source.join("app-profile")).keys() {
+        fs::copy(source.join("app-profile").join(name), profile.join(name)).unwrap();
+    }
+    let directory = "report-writer";
+    fs::create_dir(profile.join(directory)).unwrap();
+    fs::set_permissions(profile.join(directory), fs::Permissions::from_mode(0o700)).unwrap();
+
+    let reached = AtomicBool::new(false);
+    let released =
+        with_fixture_report_form(profile, &saved["first"], 0, |held, posting, _, active| {
+            let namespace = FixtureNamespace::new(profile, directory, held.applicant);
+            namespace.create_pair();
+            let files = namespace.files(true);
+            let custody = RevokePosting {
+                namespace: &namespace,
+                active,
+                reached: &reached,
+            };
+            assert_ne!(
+                initialize_original(namespace.pair(&files), &custody, held, posting),
+                PreparedPairResult::CommittedCandidate(()),
+            );
+        });
+    assert!(released.is_err() && reached.load(Ordering::Acquire));
+    with_fixture_selected_posting(profile, &saved["first"], 0, |held, posting| {
+        let namespace = FixtureNamespace::new(profile, directory, held.applicant);
+        let files = namespace.files(false);
+        assert!(
+            read_existing(
+                Some(namespace.pair(&files)),
+                &namespace,
+                held,
+                posting,
+                None
+            )
+            .is_err(),
+            "lost posting authority cannot complete the first schema"
+        );
+    });
+}
