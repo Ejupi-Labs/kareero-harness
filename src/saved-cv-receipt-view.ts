@@ -1,7 +1,9 @@
 import { compareDraftWithFile, presentDraftComparison, type ReadDraftSnapshot } from './saved-cv-draft-comparison';
 import { isCvDecisionRepeat } from './campaign-cv-decision-key';
 import { captureDocumentScroll } from './document-recovery-feedback';
+import { waitForNativeResponse } from './local-goals';
 import { observeReviewText } from './review-text-interaction';
+import { mountSavedCvPages, type SavedPageSource } from './saved-cv-inspection-view';
 import type { InspectionUnavailable, InspectionRecordRead, InspectionPreparation, InspectionSetupResult,
   SavedCvReceipts, TextComparison } from './saved-cv-receipt';
 import type { SavedBinding } from './saved-cv-inspection-contract';
@@ -20,6 +22,7 @@ const returnToFile = 'Back to file check';
 const textPending = 'Comparing the saved text…';
 const textScope = 'Page layout and CV approval require separate checks.';
 const comparisonUnavailable = 'Could not compare saved text.';
+const savedPagesUnavailable = 'These saved pages could not be verified. Choose Return to saved document.';
 const receiptRepeat = new WeakSet<Event>();
 const reasons = {
   reference_unavailable: 'The original receipt could not be matched.',
@@ -484,9 +487,11 @@ function inspectionRecord(doc: Document, selection: Selection, file: string, own
 // The disclosure stays in the source view. Back uses the same keyboard
 // position and cancels presentation of an outstanding passive response.
 type OpenCurrentDraft = (binding: SavedBinding, action: HTMLButtonElement, current: () => boolean) => Promise<boolean>;
+export type ReadSavedCvPages = (binding: SavedBinding, signal: AbortSignal) => Promise<SavedPageSource | null>;
 
 export function savedCvReceiptControl(doc: Document, selection: Selection, current: () => boolean,
-  openCurrentDraft?: OpenCurrentDraft, canOpenCurrentDraft = () => true, readSnapshot?: ReadDraftSnapshot) {
+  openCurrentDraft?: OpenCurrentDraft, canOpenCurrentDraft = () => true, readSnapshot?: ReadDraftSnapshot,
+  readSavedPages?: ReadSavedCvPages) {
   const panel = doc.createElement('div'), action = doc.createElement('button'), compare = doc.createElement('button');
   const { group: outcome, status } = namedResult(doc, 'savedCvResult');
   const { group: textOutcome, status: textStatus } = namedResult(doc, 'savedCvComparisonResult');
@@ -505,6 +510,11 @@ export function savedCvReceiptControl(doc: Document, selection: Selection, curre
   let comparison: AbortController | undefined, words: HTMLElement | undefined, details: HTMLElement | undefined;
   let inspectionRecordControl: ReturnType<typeof inspectionRecord> | undefined;
   let openingDraft: AbortController | undefined;
+  const viewPages = doc.createElement('button'), pagesFeedback = doc.createElement('p');
+  viewPages.type = 'button'; viewPages.className = 'button button-secondary';
+  label(viewPages, 'View saved pages');
+  pagesFeedback.setAttribute('role', 'status');
+  let pagesVisit: { stop(): void } | undefined;
   const draftBlock = doc.createElement('div'), draft = doc.createElement('button');
   const draftExplanation = doc.createElement('p'), draftFeedback = doc.createElement('p');
   draftBlock.className = 'saved-cv-draft-entry';
@@ -578,11 +588,13 @@ export function savedCvReceiptControl(doc: Document, selection: Selection, curre
     changeResult.replaceChildren();
     changeSummary.textContent = '';
   }
-  function closeDraft() {
+  function closeFileOptions() {
     closeChanges();
     openingDraft?.abort(); openingDraft = undefined;
     draft.removeAttribute('aria-disabled'); draftFeedback.removeAttribute('role');
     draftFeedback.textContent = ''; draftBlock.remove();
+    viewPages.remove(); viewPages.onclick = null;
+    pagesFeedback.remove(); pagesFeedback.textContent = '';
   }
   function label(control: HTMLButtonElement, value: string) {
     control.textContent = value;
@@ -595,9 +607,10 @@ export function savedCvReceiptControl(doc: Document, selection: Selection, curre
     label(compare, compareText);
   }
   function close() {
+    pagesVisit?.stop();
     generation++; stopReading?.(); selection.retire();
     inspectionRecordControl?.close(); inspectionRecordControl = undefined;
-    closeDraft(); closeComparison(); compare.remove(); details?.remove(); details = undefined;
+    closeFileOptions(); closeComparison(); compare.remove(); details?.remove(); details = undefined;
     if (!open) return;
     open = false;
     outcome.remove(); status.textContent = ''; outcome.style.minHeight = '';
@@ -607,6 +620,105 @@ export function savedCvReceiptControl(doc: Document, selection: Selection, curre
     return current() && action.isConnected && panel.contains(action) &&
       !action.disabled && !action.closest('[hidden], [inert], [aria-disabled="true"]');
   }
+
+  async function showPages(binding: SavedBinding, read: ReadSavedCvPages) {
+    const position = captureDocumentScroll(doc);
+    const host = doc.createElement('div'), pending = doc.createElement('section');
+    const heading = doc.createElement('h1'), metadata = doc.createElement('p');
+    const progress = doc.createElement('p'), back = doc.createElement('button');
+    pending.className = 'saved-cv-pages';
+    heading.textContent = 'Saved CV pages';
+    metadata.textContent = file;
+    progress.setAttribute('role', 'status');
+    progress.textContent = 'Checking the saved pages for this Word version…';
+    back.type = 'button'; back.className = 'button button-secondary';
+    back.textContent = 'Return to saved document';
+    pending.append(heading, metadata, progress, back);
+    host.append(pending);
+    const controller = new AbortController();
+    const stopKeys = watchReceiptKeys(host);
+    let viewer: ReturnType<typeof mountSavedCvPages> | undefined;
+    const visit = { stop() {
+      pagesVisit = undefined;
+      controller.abort();
+      stopKeys();
+      viewer?.dispose();
+      host.remove();
+      panel.hidden = false; panel.inert = false;
+    } };
+    pagesVisit = visit;
+    const active = () => pagesVisit === visit && current() && host.isConnected && panel.nextElementSibling === host;
+    const target = () => !pagesVisit && owned() && panel.contains(viewPages) ? viewPages : null;
+    function returnToReceipt() {
+      if (!active()) return;
+      visit.stop();
+      position.restore();
+    }
+    back.onclick = () => {
+      if (!active()) return;
+      const restoreFocus = doc.hasFocus();
+      returnToReceipt();
+      if (restoreFocus) target()?.focus({ preventScroll: true });
+    };
+    const moveFocus = doc.activeElement === viewPages && doc.hasFocus() && doc.getSelection()?.isCollapsed;
+    panel.after(host);
+    panel.hidden = true; panel.inert = true;
+    if (moveFocus) {
+      back.focus({ preventScroll: true });
+      revealSavedCvControl(back, pending);
+    }
+    const reading = watchCvFileReader(back, host, undefined, true);
+    controller.signal.addEventListener('abort', reading.dispose, { once: true });
+
+    try {
+      let source: SavedPageSource | null;
+      try { source = await waitForNativeResponse(read(structuredClone(binding), controller.signal), 10_000); }
+      catch { source = null; }
+      if (!active()) return;
+      const held = reading.waitForRelease();
+      if (held) await held.released;
+      if (!active()) return;
+      if (!source || !selection.canCompare()) {
+        progress.textContent = savedPagesUnavailable;
+        return;
+      }
+
+      const verified = source;
+      const moveToHeading = reading.waiting();
+      const backStillFocused = doc.activeElement === back && doc.hasFocus();
+      const restoreReading = preserveOtherReader(doc, host);
+      async function whileCurrent<T>(request: () => Promise<T>, unavailable: T) {
+        if (!active() || !selection.canCompare()) return unavailable;
+        const reply = await request();
+        return active() && selection.canCompare() ? reply : unavailable;
+      }
+      // Mount off the document first. A late source must not take focus from
+      // the heading, control or text the person moved to while it was read.
+      const display = doc.createElement('div');
+      try {
+        viewer = mountSavedCvPages(display, {
+          binding, readOnly: verified.readOnly,
+          service: {
+            check: query => whileCurrent(() => verified.service.check(query), { outcome: 'unconfirmed', reason: 'binding_unconfirmed' }),
+            readText: (file, evidence) => whileCurrent(() => verified.service.readText(file, evidence), null),
+            readPage: (file, page) => whileCurrent(() => verified.service.readPage(file, page), null),
+          },
+          onBack: returnToReceipt, returnFocus: target, returnHeading: () => null,
+        });
+      } catch {
+        progress.textContent = savedPagesUnavailable;
+        return;
+      }
+      host.replaceChildren(display);
+      if (moveToHeading) display.querySelector('h1')?.focus({ preventScroll: true });
+      else if (backStillFocused) display.querySelector<HTMLButtonElement>('[data-inspection-control="back"]')?.focus({ preventScroll: true });
+      restoreReading();
+    } finally {
+      reading.dispose();
+      controller.signal.removeEventListener('abort', reading.dispose);
+    }
+  }
+
   const pointer = trackReceiptPointer(panel, action, close);
   label(action, inspect);
   label(compare, compareText);
@@ -654,7 +766,7 @@ export function savedCvReceiptControl(doc: Document, selection: Selection, curre
         status.textContent = unconfirmed('The comparison could not recheck the original save.');
         inspectionRecordControl?.close(); inspectionRecordControl = undefined;
         closeComparison(); compare.remove(); details?.remove(); details = undefined;
-        closeDraft();
+        closeFileOptions();
         if (handoff && owned()) {
           action.focus({ preventScroll: true }); revealSavedCvControl(action, outcome);
         } else restore();
@@ -708,7 +820,7 @@ export function savedCvReceiptControl(doc: Document, selection: Selection, curre
         status.textContent = unconfirmed(`The current CV draft could not be opened. ${reasons[result.reason]}`);
         inspectionRecordControl?.close(); inspectionRecordControl = undefined;
         closeComparison(); compare.remove(); details?.remove(); details = undefined;
-        closeDraft();
+        closeFileOptions();
         if (handoff && owned()) {
           action.focus({ preventScroll: true }); revealSavedCvControl(action, outcome);
         }
@@ -768,6 +880,19 @@ export function savedCvReceiptControl(doc: Document, selection: Selection, curre
     status.textContent = result.state === 'confirmed' ? confirmed : unconfirmed(reasons[result.reason]);
     if (result.state === 'confirmed') {
       details = fileDetails(doc, result.binding);
+      if (readSavedPages && selection.currentDraftBinding()) {
+        viewPages.onclick = async event => {
+          if (event.defaultPrevented || !active() || pagesVisit || !selection.canCompare()) return;
+          if (readingChanges || openingDraft || comparison || inspectionRecordControl?.pending() || !canOpenCurrentDraft()) {
+            pagesFeedback.textContent = 'Finish the current check or comparison before opening the saved pages.';
+            return;
+          }
+          pagesFeedback.textContent = '';
+          if (event.detail > 0 && doc.activeElement !== viewPages) viewPages.focus({ preventScroll: true });
+          await showPages(result.binding, readSavedPages);
+        };
+        panel.append(viewPages, pagesFeedback);
+      }
       if (openCurrentDraft && selection.currentDraftBinding()) panel.append(draftBlock);
       panel.append(compare, details);
       if (selection.canInspect()) {
@@ -821,7 +946,7 @@ export function savedCvReceiptControl(doc: Document, selection: Selection, curre
     if (!selection.canCompare()) {
       status.textContent = unconfirmed('The comparison could not recheck the original save.');
       inspectionRecordControl?.close(); inspectionRecordControl = undefined;
-      closeDraft(); details?.remove();
+      closeFileOptions(); details?.remove();
     }
     textStatus.textContent = comparisonMessage(result);
     if (result.state === 'matches') {

@@ -172,6 +172,8 @@ input[readonly], textarea[readonly] { background: var(--soft); }
 [data-saved-cv-receipt] > [role=group] { margin-top: .9rem; scroll-margin-block: .9rem; border-radius: .2rem; }
 [data-saved-cv-receipt] > [role=group]:focus { outline: 3px solid var(--focus); outline-offset: 3px; }
 [data-saved-cv-compare] { margin-block-start: .85rem; }
+.saved-cv-pages button { margin: 0 .45rem .45rem 0; }
+.saved-cv-pages pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .saved-cv-draft-entry { margin-block-start: 1.15rem; }
 .saved-cv-draft-entry > .button { margin: 0 .55rem .5rem 0; }
 .saved-cv-draft-entry > p:empty { margin: 0; }
