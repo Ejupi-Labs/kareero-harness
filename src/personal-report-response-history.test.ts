@@ -118,7 +118,7 @@ describe('personal response history in Direct', () => {
     expect(first.getAttribute('aria-label')).toContain('Save 3');
     expect(second.getAttribute('aria-label')).toContain('Save 5');
     click(second);
-    expect(f.card().textContent).toContain('older Kareero');
+    expect(f.card().textContent).toContain('Older Kareero versions cannot open personal report history once a response has been saved.');
     expect(f.card().textContent).toContain('Unknown');
     const fields = enter(f.card(), 'interview', '2024-02-29', '  ' + note + '  ');
     expect(f.calls(responseCommands.read)).toHaveLength(0);
@@ -155,6 +155,38 @@ describe('personal response history in Direct', () => {
     expect(f.card().textContent).not.toContain(note);
     expect(f.calls(responseCommands.save)).toHaveLength(2);
     f.close();
+  });
+
+  it('reveals the form and confirmed response only after the content above them has been removed', async () => {
+    const f = setup(); f.open();
+    const trigger = await active(f.card, 'Record a response');
+    const priorReport = await active(() => f.host, 'Record a prior application');
+    const before = HTMLElement.prototype.getBoundingClientRect;
+    const measurements: { text: string; connected: boolean; focused: boolean }[] = [];
+    let submitted: HTMLFormElement | undefined;
+    const measure = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const text = this.textContent ?? '';
+      if (text === 'Record a response · Save 5' || text === 'Response saved · Save 5') {
+        measurements.push({ text, connected: (text.startsWith('Record') ? priorReport : submitted)?.isConnected ?? true,
+          focused: document.activeElement === this });
+      }
+      return before.call(this);
+    });
+    try {
+      click(trigger);
+      submitted = enter(f.card(), 'interview', '', note).form;
+      click(await active(f.card, 'Save response'));
+      click(await active(f.card, 'Check this response'));
+      const back = await active(f.card, 'Back to report');
+      expect(document.activeElement?.textContent).toBe('Response saved · Save 5');
+      expect(measurements).toEqual([
+        { text: 'Record a response · Save 5', connected: false, focused: true },
+        { text: 'Response saved · Save 5', connected: false, focused: true },
+      ]);
+      expect(submitted.isConnected).toBe(false);
+      click(back);
+      expect(document.activeElement).toBe(trigger);
+    } finally { measure.mockRestore(); f.close(); }
   });
 
   it('holds a repeated Enter and preserves the draft through an explicitly refreshed stale refusal', async () => {
