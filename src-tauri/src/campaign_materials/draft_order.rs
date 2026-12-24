@@ -20,6 +20,7 @@ pub(super) mod section_membership;
 #[cfg(test)]
 pub(crate) use historical_file::HistoricalFileError;
 pub(crate) use historical_file::{HistoricalSavedCv, SavedCvEntry, read_historical_saved_cv};
+pub(super) use historical_file::{PacketClaim, verify_packet_claim};
 use section_membership::{MembershipChange, MembershipSource};
 
 #[path = "cv_wording_requests.rs"]

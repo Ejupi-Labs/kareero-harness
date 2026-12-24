@@ -164,17 +164,26 @@ impl Reference {
         if member.role != Role::Cv {
             return Err(Reason::UnsupportedOriginal);
         }
-        packet_saved_cv::read(
-            root,
-            FrozenScope {
-                campaign_id: self.entry.campaign_id,
-                assessment_id: binding.assessment_id,
-                selection: &binding.selection,
-                eligibility: &binding.eligibility,
-                source: &binding.source,
-            },
-            member,
-        )
+        let scope = FrozenScope {
+            campaign_id: self.entry.campaign_id,
+            assessment_id: binding.assessment_id,
+            selection: &binding.selection,
+            eligibility: &binding.eligibility,
+            source: &binding.source,
+            permits_edited_cv: binding.local_preparation.is_some(),
+        };
+        let original = packet_saved_cv::read(root, scope, member)?;
+        if scope.permits_edited_cv
+            && !original.edited()
+            && !binding.members.iter().any(|other| {
+                other != member
+                    && other.could_be_edited_cv()
+                    && packet_saved_cv::read(root, scope, other).is_ok_and(|candidate| candidate.edited())
+            })
+        {
+            return Err(Reason::PacketUnconfirmed);
+        }
+        Ok(original)
     }
 }
 

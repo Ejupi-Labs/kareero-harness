@@ -109,9 +109,13 @@ pub fn packet_context(root: &Path, input: PacketContextInput) -> Result<PacketCo
     let status = ledger::packet_status(root, goal_id, campaign_id, assessment_id, &packet)?.into();
     let saved = crate::campaign_document_packet::check(root, &packet)
         .map_err(|_| Error::new("store_unavailable"))?;
-    let channel = if saved
-        .is_some_and(|receipt| receipt.belongs_to(goal_id, campaign_id, assessment_id))
-    {
+    let channel_allowed = match saved {
+        Some(receipt) if receipt.belongs_to(goal_id, campaign_id, assessment_id) => receipt
+            .allows_channel_context(root)
+            .map_err(|_| Error::new("store_unavailable"))?,
+        _ => false,
+    };
+    let channel = if channel_allowed {
         match crate::campaign::application_channel::for_packet(
             root,
             goal_id,

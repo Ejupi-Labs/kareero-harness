@@ -1,4 +1,4 @@
-//! Original plain generated material and the exact document it saved.
+//! Original generated material and the exact document it saved.
 use super::*;
 use crate::{
     campaign_document_packet::{Member, saved_cv::Reason},
@@ -8,26 +8,34 @@ use crate::{
     vacancy_assessment::EvidenceSource,
 };
 
+#[derive(Clone, Copy)]
 pub(crate) struct FrozenScope<'a> {
     pub campaign_id: Uuid,
     pub assessment_id: Uuid,
     pub selection: &'a Selection,
     pub eligibility: &'a Value,
     pub source: &'a EvidenceSource,
+    pub permits_edited_cv: bool,
 }
 
 pub(crate) struct Original {
     pub review: Review,
+    claim: Option<draft_order::PacketClaim>,
     token: String,
     pub bytes: Vec<u8>,
 }
 
 impl Original {
+    pub(crate) fn edited(&self) -> bool {
+        self.review.draft.authored_wording.is_some()
+    }
+
     pub(crate) fn same(&self, other: &Self) -> bool {
         self.review.operation == other.review.operation
             && self.review.draft == other.review.draft
             && self.review.document == other.review.document
             && self.review.content_digest == other.review.content_digest
+            && self.claim == other.claim
             && self.token == other.token
             && self.bytes == other.bytes
     }
@@ -67,10 +75,21 @@ fn check_original_paragraphs(documents: &DocumentStore, draft: &Draft) -> Result
             .facts
             .iter()
             .all(|fact| valid_fact(fact) && ids.insert(&fact.id))
-        || deterministic_paragraphs(request, &draft.source, &draft.facts)
-            .map_err(|_| Reason::ReviewUnconfirmed)?
-            != draft.paragraphs
     {
+        return Err(Reason::ReviewUnconfirmed);
+    }
+    let deterministic = deterministic_paragraphs(request, &draft.source, &draft.facts)
+        .map_err(|_| Reason::ReviewUnconfirmed)?;
+    if let Some(wording) = &draft.authored_wording {
+        let baseline = Draft {
+            paragraphs: deterministic,
+            authored_wording: None,
+            ..draft.clone()
+        };
+        if wording.apply(baseline).map_err(|_| Reason::ReviewUnconfirmed)? != *draft {
+            return Err(Reason::ReviewUnconfirmed);
+        }
+    } else if deterministic != draft.paragraphs {
         return Err(Reason::ReviewUnconfirmed);
     }
     if let Some(narrative) = &request.narrative {
@@ -114,7 +133,7 @@ pub(crate) fn read(
     let draft = &stored.draft;
     let request = &draft.request;
     if request.kind != Kind::Cv
-        || draft.authored_wording.is_some()
+        || draft.authored_wording.is_some() && !scope.permits_edited_cv
         || draft.section_membership.is_some()
     {
         return Err(Reason::UnsupportedOriginal);
@@ -130,16 +149,36 @@ pub(crate) fn read(
         return Err(Reason::ReviewUnconfirmed);
     }
     check_original_paragraphs(&documents, draft)?;
+    let claim = draft.authored_wording.as_ref()
+        .map(|_| draft_order::verify_packet_claim(root, &operation, &stored))
+        .transpose()
+        .map_err(|_| Reason::ReviewUnconfirmed)?;
 
-    let saved = saved_document(root, &operation, &stored)
+    let (saved, bytes) = exact_file(root, &operation, member, &stored)?;
+    let token = stored.token.clone();
+    Ok(Original {
+        review: review_state(operation, stored, Some(saved)),
+        claim,
+        token,
+        bytes,
+    })
+}
+
+pub(super) fn exact_file(
+    root: &Path,
+    operation: &Operation,
+    member: &Member,
+    stored: &Stored,
+) -> Result<(StoredDocument, Vec<u8>), Reason> {
+    let saved = saved_document(root, operation, stored)
         .map_err(|_| Reason::FileUnconfirmed)?
         .ok_or(Reason::FileUnconfirmed)?;
-    let (actual, bytes) = documents
+    let (actual, bytes) = DocumentStore::new(root)
         .read_saved_campaign_cv(GeneratedFileBinding {
-            operation: &operation_id,
+            operation: &operation.operation_id.to_string(),
             review_digest: &operation.review_digest,
             token: &stored.token,
-            filename: filename(&Kind::Cv),
+            filename: CV_FILENAME,
             content_digest: &stored.digest,
             bytes: &stored.bytes,
         })
@@ -152,10 +191,5 @@ pub(crate) fn read(
     {
         return Err(Reason::FileUnconfirmed);
     }
-    let token = stored.token.clone();
-    Ok(Original {
-        review: review_state(operation, stored, Some(saved)),
-        token,
-        bytes,
-    })
+    Ok((saved, bytes))
 }

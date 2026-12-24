@@ -2,7 +2,9 @@
 use crate::{
     application_packet::{Paragraph, ParagraphStyle, evidence_digest},
     campaign::Error,
-    campaign_document_packet::{Scope, selection_source, with_scope, with_verified_draft_source},
+    campaign_document_packet::{
+        PacketUse, Scope, selection_source, with_scope, with_verified_draft_source,
+    },
     career_document_db::{self, BoundDatabase, StoreKind},
     career_documents::{self, DocumentStore, StoredDocument},
     packet_export,
@@ -728,31 +730,53 @@ fn saved_document(
     Ok(document)
 }
 
-/// A new packet use must rejoin the original review and all current source revisions.
-pub(crate) fn verify_for_packet(
+fn generated_packet_review(
     root: &Path,
-    scope: Scope,
-    eligibility: &crate::vacancy_assessment::matching::Eligibility,
-    observation: &crate::vacancy_assessment::official_observation::OfficialObservation,
-    selection: &Selection,
-    (member, verified): (
-        &crate::campaign_document_packet::Member,
-        &career_documents::VerifiedMember,
-    ),
-    facts: &[ProfileFact],
-) -> Result<(), Error> {
+    verified: &career_documents::VerifiedMember,
+) -> Result<Option<(Operation, Stored)>, Error> {
     let career_documents::DocumentOrigin::Generated {
         review_operation,
         review_digest,
     } = &verified.origin
     else {
-        return Ok(());
+        return Ok(None);
     };
     let operation = Operation {
         operation_id: Uuid::parse_str(review_operation).map_err(|_| Error::ReviewUnavailable)?,
         review_digest: review_digest.clone(),
     };
     let stored = lookup(root, &operation)?.ok_or(Error::ReviewUnavailable)?;
+    Ok(Some((operation, stored)))
+}
+
+pub(crate) fn packet_member_blocks_contact(
+    root: &Path,
+    verified: &career_documents::VerifiedMember,
+) -> Result<bool, Error> {
+    Ok(generated_packet_review(root, verified)?.is_some_and(|(_, stored)| {
+        stored.draft.authored_wording.is_some() || stored.draft.section_membership.is_some()
+    }))
+}
+
+/// A new packet use must rejoin the original review and all current source revisions.
+/// Only local Campaign preparation can admit a verified edited CV.
+pub(crate) fn verify_for_packet(
+    root: &Path,
+    packet_use: PacketUse,
+    (eligibility, observation): (
+        &crate::vacancy_assessment::matching::Eligibility,
+        &crate::vacancy_assessment::official_observation::OfficialObservation,
+    ),
+    selection: &Selection,
+    (member, verified): (
+        &crate::campaign_document_packet::Member,
+        &career_documents::VerifiedMember,
+    ),
+    facts: &[ProfileFact],
+) -> Result<bool, Error> {
+    let Some((operation, stored)) = generated_packet_review(root, verified)? else {
+        return Ok(false);
+    };
     let request = &stored.draft.request;
     let role_matches = matches!(
         (&request.kind, &member.role),
@@ -761,23 +785,38 @@ pub(crate) fn verify_for_packet(
             crate::campaign_document_packet::Role::CoverLetter
         ) | (Kind::Cv, crate::campaign_document_packet::Role::Cv)
     );
+    let wording = stored.draft.authored_wording.as_ref();
     if !role_matches
-        || stored.draft.authored_wording.is_some()
+        || wording.is_some() && (!packet_use.permits_edited_cv() || request.kind != Kind::Cv)
         || stored.draft.section_membership.is_some()
-        || request.scope()? != scope
+        || request.scope()? != packet_use.scope()
         || request.assessment_id != eligibility.assessment_id
         || request.selection != *selection
         || stored.bytes != verified.bytes
         || stored.digest != member.content_digest
-        || materialize_with_facts(root, request, eligibility, observation, facts)? != stored.draft
     {
+        return Err(Error::ReviewUnavailable);
+    }
+
+    let current = materialize_with_facts(root, request, eligibility, observation, facts)?;
+    if let Some(wording) = wording {
+        if wording.apply(current)? != stored.draft {
+            return Err(Error::ReviewUnavailable);
+        }
+        let _claim = draft_order::verify_packet_claim(root, &operation, &stored)?;
+        packet_saved_cv::exact_file(root, &operation, member, &stored)
+            .map_err(|_| Error::ReviewUnavailable)?;
+        return Ok(true);
+    }
+
+    if current != stored.draft {
         return Err(Error::ReviewUnavailable);
     }
     let document = saved_document(root, &operation, &stored)?.ok_or(Error::ReviewUnavailable)?;
     if document.file_version_id != member.file_version_id || document.filename != member.filename {
         return Err(Error::ReviewUnavailable);
     }
-    Ok(())
+    Ok(false)
 }
 
 fn review_state(operation: Operation, stored: Stored, document: Option<StoredDocument>) -> Review {
@@ -879,6 +918,12 @@ fn lookup_review_row(
         return Ok(None);
     };
     let draft: Draft = serde_json::from_str(&record).map_err(|_| Error::StoreUnavailable)?;
+    if draft.authored_wording.is_some()
+        && serde_json::to_value(&draft).map_err(|_| Error::StoreUnavailable)?
+            != serde_json::from_str::<Value>(&record).map_err(|_| Error::StoreUnavailable)?
+    {
+        return Err(Error::StoreUnavailable);
+    }
     if goal != draft.request.selection.goal_id
         || draft
             .request
@@ -906,10 +951,12 @@ fn lookup_review_row(
     }))
 }
 
+pub(crate) const CV_FILENAME: &str = "CV variant.docx";
+
 fn filename(kind: &Kind) -> &'static str {
     match kind {
         Kind::Letter => "Cover letter.docx",
-        Kind::Cv => "CV variant.docx",
+        Kind::Cv => CV_FILENAME,
     }
 }
 

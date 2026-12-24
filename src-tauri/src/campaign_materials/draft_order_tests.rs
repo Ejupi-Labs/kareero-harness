@@ -3920,7 +3920,7 @@ fn authored_file_claim_and_head_preserve_both_native_winner_orders() {
 }
 
 #[test]
-fn equal_generated_bytes_do_not_substitute_or_authorize_new_authored_packet_use() {
+fn equal_generated_bytes_keep_edited_packets_local_and_cannot_authorize_contact() {
     use crate::campaign_document_packet::{self as packet, Member, Role};
 
     tauri::async_runtime::block_on(async {
@@ -3996,17 +3996,33 @@ fn equal_generated_bytes_do_not_substitute_or_authorize_new_authored_packet_use(
             .unwrap();
         let earlier = packet.save(root, &earlier.operation).unwrap();
         let before = fs::read(root.join("career-documents.sqlite3")).unwrap();
-        assert!(
-            packet
-                .review(
-                    root,
-                    campaign_id,
-                    adoption.assessment,
-                    &adoption.selection,
-                    &[exact_member(&authored), letter_member]
-                )
-                .is_err()
-        );
+        let local = packet
+            .review(
+                root,
+                campaign_id,
+                adoption.assessment,
+                &adoption.selection,
+                &[exact_member(&authored), letter_member],
+            )
+            .unwrap();
+        assert_eq!(serde_json::to_value(&local).unwrap()["binding"]["localPreparation"], "edited_cv");
+        let local = packet.save(root, &local.operation).unwrap();
+        let channel = |operation: &packet::Operation| {
+            use crate::goal_agent::companion_delivery::{Packet, PacketContextInput, packet_context};
+            packet_context(root, PacketContextInput {
+                goal_id: Uuid::parse_str(&adoption.selection.goal_id).unwrap(),
+                campaign_id,
+                assessment_id: adoption.assessment,
+                packet: Packet {
+                    packet_version_id: operation.packet_version_id,
+                    review_digest: operation.review_digest.clone(),
+                },
+            }).unwrap()
+        };
+        assert!(channel(&earlier.operation).channel_review.is_some());
+        let local_context = channel(&local.operation);
+        assert!(local_context.reference.is_none() && local_context.inspection_id.is_none());
+        assert!(local_context.channel_review.is_none());
         let substituted = packet::retain_equal_byte_member_for_approval_fixture(
             root,
             &earlier,
@@ -4016,6 +4032,10 @@ fn equal_generated_bytes_do_not_substitute_or_authorize_new_authored_packet_use(
             packet::check(root, &substituted.operation).unwrap(),
             Some(substituted.clone())
         );
+        assert!(serde_json::to_value(&substituted).unwrap()["binding"].get("localPreparation").is_none());
+        let unmarked_context = channel(&substituted.operation);
+        assert!(unmarked_context.reference.is_none() && unmarked_context.inspection_id.is_none());
+        assert!(unmarked_context.channel_review.is_none());
         crate::goal_agent::tests::assert_synthetic_approval_holds_equal_byte_authored_file(
             root,
             &adoption.selection.goal_id,
