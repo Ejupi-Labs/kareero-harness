@@ -248,8 +248,12 @@ export function watchSavedGoalPress(root: HTMLElement, onFocusedPress: () => voi
     if (event.button !== 0 || !event.isPrimary) return;
     clear();
     const button = event.target instanceof Element ? event.target.closest('button') : null;
-    if (!button || !root.contains(button) || !button.closest('.today-summary') ||
-      !['open-recent', 'open-confirmed', 'open-earlier-goal'].includes(button.dataset.action ?? '')) return;
+    if (!button || !root.contains(button)) return;
+    const action = button.dataset.action;
+    const opener = action === 'open-earlier-goal'
+      ? button.closest('.today-goals .earlier-goals')
+      : (action === 'open-recent' || action === 'open-confirmed') && button.closest('.today-summary');
+    if (!opener || !root.contains(opener)) return;
     press = { button, id: event.pointerId };
     if (doc.activeElement === button) onFocusedPress();
   }, options);
