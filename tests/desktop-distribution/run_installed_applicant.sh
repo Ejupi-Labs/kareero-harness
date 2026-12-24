@@ -51,8 +51,9 @@ trap 'rm -rf -- "$reports"' EXIT
 
 run_route() (
     set -euo pipefail
-    local route=$1 account=$2 stage= unit= created=no uid= service=no
-    local expected_stage="^/var/lib/$prefix\\.[a-zA-Z0-9]{10}$"
+    # The private subshell outlives function locals on a redirected external failure.
+    route=$1 account=$2 stage= unit= created=no uid= service=no
+    expected_stage="^/var/lib/$prefix\\.[a-zA-Z0-9]{10}$"
     trap 'cleanup' EXIT
     cleanup() {
         local status=$? closed=yes
