@@ -1652,8 +1652,24 @@ class FirefoxPopupControls(unittest.TestCase):
             heading["ancestors"] = (*header["ancestors"], ("menu", ""))
         def detached_geometry(rows, status):
             status["rect"] = (30, 130, 200, 15)
+        def interactive_container(rows, address):
+            parent = self.native_menu_row(rows, address)
+            parent.update(role="button", name="Open menu for " + firefox.ADDON)
+            for item in rows:
+                if item is not parent and firefox.descends(item, parent):
+                    ancestors = list(item["ancestors"])
+                    ancestors[len(parent["path"])-1] = (parent["role"], parent["name"])
+                    item["ancestors"] = tuple(ancestors)
+        def interactive_body(rows, status):
+            interactive_container(rows, "/body")
+        def interactive_deck(rows, status):
+            interactive_container(rows, "/site-deck")
+        def hidden_body(rows, status):
+            self.native_menu_row(rows, "/body")["states"].discard("SHOWING")
+        def hidden_deck(rows, status):
+            self.native_menu_row(rows, "/site-deck")["states"].discard("SHOWING")
         cases = (changed_owner, hidden, clipped, detached, conflicting, second_status, context_menu,
-                 unrelated_menu, detached_geometry)
+                 unrelated_menu, detached_geometry, interactive_body, interactive_deck, hidden_body, hidden_deck)
         for mutate in cases:
             with self.subTest(mutate=mutate.__name__):
                 baseline = self.extension_menu_surface("before")
@@ -1696,19 +1712,48 @@ class FirefoxPopupControls(unittest.TestCase):
                     self.assertEqual(session.click.call_count, 1 if phase == "reacquire" else 2)
                     self.assertIsNone(session.preopen_popup)
 
+    def returning_menu_session(self, before, menu, after):
+        session = self.extension_menu_session(before, before, menu, after)
+        session.preopen_addon_clicked = True
+        session.preopen_popup = (session.preopen_notification, session.preopen_tree, ((), "/popup", PID))
+        session.permission_request_started = True
+        session.permission_click_completed = True
+        session.permission_context = session.preopen_notification[0]
+        session.observe_permission = Mock(return_value=("absent", None))
+        return session
+
+    def test_reopened_popup_requires_the_same_owned_menu_transition(self):
+        for change in ("none", "foreign-popup", "unrelated-toolbar"):
+            with self.subTest(change=change):
+                before = self.extension_menu_surface("before")
+                menu = self.structured_extension_menu("Can read and change data for this visit")
+                session = self.returning_menu_session(before, menu, menu)
+                popup = self.extension_menu_surface("popup")
+                root = self.native_menu_row(popup, "/extension-popup")
+                if change == "foreign-popup":
+                    root["owner"] = PID + 1
+                elif change == "unrelated-toolbar":
+                    self.native_menu_row(popup, "/extensions")["native_path"] = "/replacement-toolbar"
+                self.extension_structure(popup)
+                with self.permission_clock():
+                    self.assertTrue(session.open_popup(permission_deadline=16))
+                    session.observe_return_menu(menu, None)
+                    if change == "none":
+                        session.observe_return_menu(popup, root)
+                        self.assertIsNone(session.return_menu_choice)
+                    else:
+                        with self.assertRaises(CheckFailure):
+                            session.observe_return_menu(popup, root)
+                        self.assertIsNotNone(session.return_menu_choice)
+                self.assertEqual(session.click.call_count, 2)
+
     def test_same_tab_return_reacquires_temporary_status_and_refuses_a_replacement_tab(self):
         for change in ("none", "tab", "status"):
             with self.subTest(change=change):
                 before = self.extension_menu_surface("before")
                 menu = self.structured_extension_menu("Can read and change data for this visit")
                 after = self.structured_extension_menu("Can read and change data for this visit")
-                session = self.extension_menu_session(before, before, menu, after)
-                session.preopen_addon_clicked = True
-                session.preopen_popup = (session.preopen_notification, session.preopen_tree, ((), "/popup", PID))
-                session.permission_request_started = True
-                session.permission_click_completed = True
-                session.permission_context = session.preopen_notification[0]
-                session.observe_permission = Mock(return_value=("absent", None))
+                session = self.returning_menu_session(before, menu, after)
                 if change == "tab":
                     self.native_menu_row(menu, "/selected-tab")["native_path"] = "/replaced-tab"
                     self.extension_structure(menu)
@@ -2643,9 +2688,29 @@ class FirefoxPopupControls(unittest.TestCase):
         return self.permission_desktop(self.permission_document(button, answer, *additional))
 
     @contextmanager
-    def acquired_permissions(self, *desktops):
+    def acquired_permissions(self, *desktops, held_desktop=None):
         registry = Mock()
-        registry.getDesktop.side_effect = chain(desktops, repeat(desktops[-1]))
+        if held_desktop is None:
+            registry.getDesktop.side_effect = chain(desktops, repeat(desktops[-1]))
+        else:
+            def frame_for(desktop):
+                return desktop.getChildAtIndex(0).getChildAtIndex(0)
+
+            held_frame = frame_for(held_desktop)
+            stable = [held_frame.getChildAtIndex(index) for index in range(2)]
+            samples = []
+            for desktop in desktops:
+                frame = frame_for(desktop)
+                samples.append([frame.getChildAtIndex(index) for index in range(2, frame.childCount)])
+            sequence = chain(samples, repeat(samples[-1]))
+
+            def acquire():
+                current = stable + next(sequence)
+                held_frame.childCount = len(current)
+                held_frame.getChildAtIndex.side_effect = current.__getitem__
+                return held_desktop
+
+            registry.getDesktop.side_effect = acquire
         constants = {"STATE_" + name: name for name in firefox.STATES}
         with patch.multiple(firefox.pyatspi, create=True, Registry=registry, DESKTOP_COORDS=0, **constants), \
              patch.object(firefox, "normalize", side_effect=lambda text: " ".join(text.split())), \
@@ -2653,7 +2718,7 @@ class FirefoxPopupControls(unittest.TestCase):
              patch.object(firefox, "belongs", side_effect=lambda candidate, expected: candidate == expected):
             yield registry
 
-    def acquired_grant_session(self, *, real_reopen=False):
+    def acquired_grant_session(self, *, real_reopen=False, held_desktop=None):
         session = firefox.FirefoxSession(Path("firefox"), Path("listing.xpi"))
         session.observations.extend(firefox.FIREFOX_STEPS[:5])
         session.process = Mock(pid=PID)
@@ -2664,6 +2729,29 @@ class FirefoxPopupControls(unittest.TestCase):
         session.owned_windows = Mock(return_value=[MAIN_ROW])
         if not real_reopen:
             session.open_popup = Mock()
+        else:
+            self.assertIsNotNone(held_desktop)
+            session.x_focus = Mock(return_value=(int(MAIN, 16), int(MAIN, 16)))
+            with self.acquired_permissions(held_desktop):
+                session.capture_empty_notification_baseline()
+            activate = session.grant_native_offer.side_effect
+
+            def verified_activation(original):
+                context = firefox.permission_context(original, PID)
+                self.assertEqual(context, session.preopen_notification[0])
+                tree = firefox.native_menu_tree(original, context, PID, "firefox-permission-evidence")
+                self.assertEqual(tree.selected, session.preopen_tree.selected)
+                root, _ = firefox.popup(original)
+                self.assertIsNotNone(root)
+                session.preopen_addon_clicked = True
+                session.preopen_popup = (session.preopen_notification, tree, firefox.native_identity(root))
+                session.permission_context = context
+                session.permission_request_started = True
+                session.permission_click_started = True
+                session.permission_click_completed = True
+                activate(original)
+
+            session.grant_native_offer.side_effect = verified_activation
         session.review = Mock(return_value=STAMP)
         session.read = Mock(return_value="2026-04-20T08:31:47.123Z")
         return session
@@ -2728,19 +2816,19 @@ class FirefoxPopupControls(unittest.TestCase):
 
     def test_lost_evidence_during_toolbar_wait_requires_a_new_grace_before_click(self):
         absent = self.permission_desktop()
-        session = self.acquired_grant_session(real_reopen=True)
+        session = self.acquired_grant_session(real_reopen=True, held_desktop=absent)
         with self.acquired_permissions(self.original_permission_desktop(), *([absent] * 6),
                                        self.broken_popup_or_prompt("popup"), *([absent] * 4),
-                                       self.readable_unread_desktop()), self.permission_clock():
+                                       self.readable_unread_desktop(), held_desktop=absent), self.permission_clock():
             self.assertEqual(session.grant(STAMP), session.read.return_value)
         session.click.assert_called_once_with(prompt()[-1], "firefox-permission-prompt")
         session.read.assert_called_once_with(granted=True)
 
     def test_lost_evidence_after_the_toolbar_click_prevents_the_addon_click(self):
         absent = self.permission_desktop()
-        session = self.acquired_grant_session(real_reopen=True)
+        session = self.acquired_grant_session(real_reopen=True, held_desktop=absent)
         with self.acquired_permissions(self.original_permission_desktop(), *([absent] * 7),
-                                       self.broken_popup_or_prompt("prompt")), self.permission_clock(), \
+                                       self.broken_popup_or_prompt("prompt"), held_desktop=absent), self.permission_clock(), \
              self.failure("firefox-permission-evidence"):
             session.grant(STAMP)
         self.assertEqual(session.click.call_count, 2)
