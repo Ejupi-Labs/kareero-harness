@@ -312,6 +312,11 @@ def controls_in_file_branch(role, name):
     return None
 
 
+def file_section_owner(role, name):
+    return controls_in_file_branch(role, name) is True or (
+        name == 'CV file' and role in REGION_ROLES | WORKSPACE_ROLES)
+
+
 def original_file_scope(tree, reason):
     def heading(title):
         return unique([row for row in tree if row['native_role'] == 'heading' and values(row) == {title}
@@ -323,7 +328,7 @@ def original_file_scope(tree, reason):
     require(owner is not None and editor['parent'] is not None and tree.index(editor) < tree.index(file)
             and (editor['parent'] == owner['id']
                  or editor['parent'] == owner['parent']
-                 and controls_in_file_branch(owner['native_role'], owner['name']) is True), reason)
+                 and file_section_owner(owner['native_role'], owner['name'])), reason)
     rows = []
     branches = {owner['id']: True}
     for row in tree[tree.index(file) + 1:]:
@@ -407,6 +412,7 @@ class DraftArrival:
                   and (editor == file or file['native_role'] in PRESENTED_BRANCHES), 'binding')
         self.editor_path = self.projected_path(index, self.document, editor)
         self.file_slot = None if editor == file else self.projected_path(index, editor['id'], file)[0]
+        self.file_owner_name = file['name']
         self.editor_title = self.projected_path(index, editor['id'], editor_title)[0]
         self.file_title = self.projected_path(index, file['id'], file_title)[0]
         self.action_path = self.projected_path(index, file['id'], chosen)
@@ -547,7 +553,8 @@ class DraftArrival:
             # Announcements can change sibling positions before the final file section.
             file = self.at_slot(editor, self.file_slot, before, detail,
                                 final=replace and position == count - 1, replace=replace)
-            self.need(controls_in_file_branch(file.getRoleName(), file.name or '') is True, detail)
+            name = file.name or ''
+            self.need(name == self.file_owner_name and file_section_owner(file.getRoleName(), name), detail)
         return file
 
     def flat_file_heading(self, editor, detail, *, pending=False):
@@ -858,6 +865,8 @@ class DraftArrival:
                 expected = self.native_count(editor) - 1 if position == count - 1 else position
                 in_file = section.get_index_in_parent() == expected and section.getRoleName() == section_role
                 if in_file:
+                    name = section.name or ''
+                    self.need(name == self.file_owner_name and file_section_owner(section_role, name), 'file-section')
                     parent = editor
                     for child in (*parents, target):
                         position = child.get_index_in_parent()
@@ -871,7 +880,10 @@ class DraftArrival:
                 text = target.name or (self.presented_text(target) if self.native_count(target) == 0 else None)
                 self.need(text not in ARRIVAL_REFUSALS['save'], 'refused')
             return False
-        branches = [controls_in_file_branch(node.getRoleName(), node.name or '') for node in parents]
+        # The bound section has its own role and name check. Apply the
+        # ordinary branch rules only to its descendants.
+        wrappers = parents if self.file_slot is None else parents[1:]
+        branches = [controls_in_file_branch(node.getRoleName(), node.name or '') for node in wrappers]
         if None in branches or role in BUTTON_ROLES and not all(branches):
             return False
         match = self.presentation(target, role, state, before=False)
@@ -1013,12 +1025,14 @@ class DraftArrival:
                         saved_notification |= self.save_notification(target)
                     notified.append(target)
                 self.need(not self.overflow, 'signal')
-                if schedule is not None and not saved_notification:
+                if schedule is not None:
+                    # Even a verified saved notification may precede the settled
+                    # editor projection. It still cannot replace the complete read.
                     delay = schedule.delay(time.monotonic(), any(target is not None for target in notified))
                     if delay > 0:
                         time.sleep(min(.04, delay, max(0, self.deadline - time.monotonic())))
                         continue
-                    if self.save_still_pending():
+                    if not saved_notification and self.save_still_pending():
                         time.sleep(min(.04, max(0, self.deadline - time.monotonic())))
                         continue
                 if self.stage == 'inspect':

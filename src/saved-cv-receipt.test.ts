@@ -1851,6 +1851,7 @@ it.each(contexts.flatMap(source => (['waiting', 'selected text', 'lost reply'] a
     const draftHeading = editor.querySelector('h1')!;
     const files = editor.querySelector('.campaign-cv-file')!;
     const fileHeading = files.querySelector('h2')!;
+    const regionName = fileHeading.id;
     const paragraph = editor.querySelector<HTMLElement>('[data-cv-paragraph]')!;
     const words = paragraph.firstChild!;
     const originalText = words.textContent;
@@ -1866,6 +1867,9 @@ it.each(contexts.flatMap(source => (['waiting', 'selected text', 'lost reply'] a
       expect(files).toBe(editor.querySelector('.campaign-cv-file'));
       expect(fileHeading).toBe(files.querySelector('h2'));
       expect(fileHeading.textContent).toBe('CV file');
+      expect(regionName).toBeTruthy();
+      expect(files.getAttribute('aria-labelledby')).toBe(regionName);
+      expect(document.getElementById(regionName)).toBe(fileHeading);
       expect(paragraph.firstChild).toBe(words);
       expect(words.textContent).toBe(originalText);
     };
@@ -1915,6 +1919,8 @@ it.each(contexts.flatMap(source => (['waiting', 'selected text', 'lost reply'] a
       selection.removeAllRanges();
     } else expect(document.activeElement).toBe(info);
     const inspection = button(host, inspect)!;
+    expect(inspection.closest('.campaign-cv-file')).toBe(files);
+    expect(info.compareDocumentPosition(inspection) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     await click(inspection);
     expect(calls(command)).toEqual([[command, { input: { kind: 'draft_receipt', goalId, receipt } }]]);
     expect(host.textContent).toContain('File confirmed');
