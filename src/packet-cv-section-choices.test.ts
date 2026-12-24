@@ -61,6 +61,15 @@ it.each(['before', 'after'] as const)('compares the same saved revision %s resto
   });
 });
 
+it('refuses the sole local CV if its included facts lost all traces of the excluded edit', async () => {
+  const { original, service, call } = packetAfterSectionChange('before', 'before');
+  expect(original.review.draft.authoredWording).toBeUndefined();
+  expect(Reflect.deleteProperty(original.review.draft, 'packetSections')).toBe(true);
+  expect(await service.read(original.reference)).toEqual({ state: 'unavailable', reason: 'review_unconfirmed' });
+  expect((await service.compare(original)).state).toBe('unavailable');
+  expect(call.mock.calls.map(([command]) => command)).toEqual([read]);
+});
+
 it('shows a restored contribution only on the current side after choosing to compare', async () => {
   const { original, matched, service } = packetAfterSectionChange('before', 'after');
   expect(await service.compareDraft!(original, () => true)).toMatchObject({
