@@ -322,6 +322,7 @@ impl Entries {
                 let CompanyAnswer::Detail(detail) = answer else {
                     return Err(Unavailable);
                 };
+                let detail = *detail;
                 use follow::CompanyCheckStatus as Status;
                 // Check the read generation under this same visit lock before
                 // advancing a cursor, even for two reads of the same company.
