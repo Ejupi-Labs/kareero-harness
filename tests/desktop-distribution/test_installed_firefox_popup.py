@@ -3219,8 +3219,11 @@ class FirefoxPopupControls(unittest.TestCase):
         menu.queryAction.return_value.nActions = 0
         return menu
 
-    def permission_question_with_menu(self, *menus, nested=False, before_buttons=False, outside=False):
-        _, _, rows = self.anonymous_paired_stock_permission(nested=nested)
+    def permission_question_with_menu(self, *menus, nested=False, before_buttons=False, outside=False, marked=False):
+        if marked:
+            rows = self.stock_permission_rows()
+        else:
+            _, _, rows = self.anonymous_paired_stock_permission(nested=nested)
         question = self.materialized_permission_question(rows)
         parent = question.getChildAtIndex(0) if nested and not outside else question
         children = [parent.getChildAtIndex(index) for index in range(parent.childCount)]
@@ -3231,6 +3234,32 @@ class FirefoxPopupControls(unittest.TestCase):
         parent.childCount = len(children)
         parent.getChildAtIndex.side_effect = children.__getitem__
         return question
+
+    def test_a_directly_marked_permission_question_refuses_a_menu_without_the_panel_proof(self):
+        for paired in (True, False):
+            for actions in (None, 0, 1):
+                with self.subTest(paired=paired, actions=actions):
+                    menus = () if actions is None else (self.permission_menu_node(),)
+                    if menus:
+                        menus[0].queryAction.return_value.nActions = actions
+                    question = self.permission_question_with_menu(*menus, marked=True)
+                    with patch.object(firefox, "input_command") as send:
+                        if paired:
+                            with self.materialized_permission_session(question) as session:
+                                state, offer = session.observe_permission()
+                        else:
+                            with self.acquired_permissions(self.permission_desktop(question)):
+                                rows = firefox.firefox_tree(PID)
+                                state, offer = firefox.permission_offer(rows, VIEW, PID, detailed=True)
+                    if actions is None:
+                        self.assertEqual(state, "live")
+                        self.assertEqual(offer.target["permission_marks"], {"inner-button"})
+                    else:
+                        reason = "action" if actions else "placement"
+                        self.assertEqual(state, "firefox-permission-offer-paired-menu-" + reason)
+                        self.assertIsNone(offer)
+                        menus[0].queryAction.return_value.doAction.assert_not_called()
+                    send.assert_not_called()
 
     def test_only_the_inner_allow_is_clicked_with_an_empty_native_menu_present(self):
         for role, nested in (("menu", False), ("popup menu", True)):

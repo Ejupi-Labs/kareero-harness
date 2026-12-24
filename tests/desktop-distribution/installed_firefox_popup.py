@@ -1591,6 +1591,25 @@ def permission_offer(rows, viewport, pid, prior=None, *, detailed=False, baselin
     stock = has_permission_mark(root, "notification") or pair is not None and pair.panel is not None
     if baseline is not None and pair is None and native_identity(root)[1:] != baseline[0].identity[1:]:
         return refusal("paired-baseline")
+    # A marked root does not supply the shell proof from the independent panel
+    # check. Keep its menu-free route but refuse any unbound native menu.
+    menu = pair.menu if pair is not None else None
+    frame_path = context[2][0]
+    for row in chrome:
+        if not permission_menu_candidate(row):
+            continue
+        under_question = row is root or descends(row, root)
+        read_as_notification_menu = ("permission_menu_failure" in row or "permission_menu_interfaces" in row)
+        if not (under_question or read_as_notification_menu and row["path"][:len(frame_path)] == frame_path):
+            continue
+        if menu is not None and menu.identity == native_identity(row):
+            continue
+        if not detailed and prior is None:
+            return PERMISSION_OFFER_AMBIGUOUS, None
+        failure = row.get("permission_menu_failure")
+        if isinstance(failure, str) and failure in FIREFOX_PERMISSION_MENU_REFUSALS:
+            return failure, None
+        return FIREFOX_PERMISSION_MENU_PREFIX + "placement", None
     diagnose_panel = pair is not None and pair.panel is not None and detailed and prior is None
     wording_blocker = [] if diagnose_panel else None
     result = permission_presentation(rows, viewport, pid, prior, root, context, pair,
@@ -3482,8 +3501,8 @@ class FirefoxSession:
         def reprove():
             current = self.observe_permission()
             detail = current[0]
-            if offer.pair is not None and (detail in FIREFOX_PAIRED_OFFER_DISPUTES
-                                           or detail in FIREFOX_PERMISSION_MENU_REFUSALS):
+            if detail in FIREFOX_PERMISSION_MENU_REFUSALS or (
+                    offer.pair is not None and detail in FIREFOX_PAIRED_OFFER_DISPUTES):
                 raise CheckFailure(detail)
             require(current == ("live", offer), reason)
 
