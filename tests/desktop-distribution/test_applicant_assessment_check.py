@@ -744,7 +744,7 @@ class AssessmentChecks(unittest.TestCase):
         marker = "PROTECTED_EMPLOYER_DISCOVERY_ENROLLED_OWNER_CONFIRMED"
         self.assertEqual(CHECKS[enrolled], marker)
         self.assertIn(enrolled, driver.RETIRED_VISITS)
-        self.assertEqual(driver.OPTED_IN_CASES, (*driver.OPENING_CASES, focused, enrolled))
+        self.assertEqual(driver.OPTED_IN_CASES, (*driver.OPENING_CASES, focused, enrolled, *driver.CAMPAIGN_CASES))
         outcome = self.result(enrolled)
         check_output(enrolled, outcome)
         for bad in (outcome.replace(marker, ""), outcome.replace(marker, marker + " incomplete"),
@@ -758,6 +758,23 @@ class AssessmentChecks(unittest.TestCase):
         for case in ("two-goals", focused):
             with self.assertRaises(CheckFailed):
                 check_output(case, self.result(case) + "\n " + marker)
+
+        for case in driver.CAMPAIGN_CASES:
+            self.assertEqual(CASES[case], "saved_goal_entries::feature::tests::employer_discovery::deferred_application::" + case)
+            self.assertIn(case, driver.RETIRED_VISITS)
+            marker = CHECKS[case]
+            outcome = self.result(case)
+            check_output(case, outcome)
+            for bad in (outcome.replace(marker, ""), outcome.replace(marker, marker + " incomplete"),
+                        outcome.replace(marker, marker + "\n" + marker),
+                        outcome.replace(marker, CHECKS[enrolled]), outcome.replace(marker, "") + "\n" + marker,
+                        marker + "\n" + outcome.replace(marker, ""), outcome + "\n " + marker):
+                with self.assertRaises(CheckFailed):
+                    check_output(case, bad)
+            for other in (enrolled, *driver.CAMPAIGN_CASES):
+                if other != case:
+                    with self.assertRaises(CheckFailed):
+                        check_output(other, self.result(other) + "\n " + marker)
 
         with tempfile.TemporaryDirectory() as name:
             home = Path(name)
