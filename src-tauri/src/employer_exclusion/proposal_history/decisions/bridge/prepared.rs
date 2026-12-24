@@ -39,6 +39,8 @@ impl DecisionRows for PreparedRows<'_> {
     }
 
     fn read_events(&self, count: i64, custody: Custody, ledger: &mut Ledger) -> Result<()> {
+        #[cfg(test)]
+        super::prepared_tests::observe_ledger_load();
         let outside: bool = self.query_row(
             "SELECT EXISTS(SELECT 1 FROM main.employer_exclusion_events WHERE sequence < 1 OR sequence > ?1)",
             [count],
