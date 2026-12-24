@@ -38,7 +38,7 @@ export function watchPacketReading(
   const doc = host.ownerDocument;
   const owner = new AbortController(), options = { signal: owner.signal, capture: true };
   const pressed = new Set<number>();
-  let changes = 0, scroll = captureDocumentScroll(doc);
+  let changes = 0, selectionChanges = 0, scroll = captureDocumentScroll(doc);
   let delayed: (() => void) | undefined;
   function selecting() {
     const selection = doc.getSelection();
@@ -88,7 +88,7 @@ export function watchPacketReading(
   doc.addEventListener('pointerup', release, options);
   doc.addEventListener('pointercancel', release, options);
   doc.addEventListener('selectionchange', () => {
-    if (selecting()) interrupt();
+    if (selecting()) { selectionChanges++; tab = undefined; }
     resume();
   }, options);
   doc.defaultView?.addEventListener('blur', () => {
@@ -97,11 +97,12 @@ export function watchPacketReading(
 
   return {
     isReading: reading,
-    checkpoint() {
-      const current = changes, active = doc.activeElement;
+    checkpoint(retainsSelection?: () => boolean) {
+      const current = changes, selected = selectionChanges, active = doc.activeElement;
       const initial = scroll = captureDocumentScroll(doc);
+      const sameText = retainsSelection ?? (() => selected === selectionChanges && !selecting());
       return () => !owner.signal.aborted && current === changes && active === doc.activeElement &&
-        doc.hasFocus() && host.isConnected && !reading() && initial.unchanged();
+        doc.hasFocus() && host.isConnected && !pressed.size && sameText() && initial.unchanged();
     },
     defer(publish: () => void) {
       tab = undefined;

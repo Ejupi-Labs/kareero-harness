@@ -55,6 +55,8 @@ NATIVE_CHOICE_COUNTS = {"nativeChoiceCases": 3, "nativeChoiceActors": 4, "native
                         "nativePublications": 1, "nativeColdConfirmed": 1}
 PUBLISHED_SELECTOR = "campaign_materials::draft_order::tests::original_processes::published_save_actor"
 PUBLISHED_ARGS = ("--ignored", "--exact", PUBLISHED_SELECTOR, "--nocapture", "--test-threads=1", "--format", "pretty")
+REORDER_SELECTOR = "campaign_materials::draft_order::tests::reorder_actor::reorder_writer_actor"
+REORDER_ARGS = ("--ignored", "--exact", REORDER_SELECTOR, "--nocapture", "--test-threads=1", "--format", "pretty")
 PUBLISHED_READY = "PUBLISHED_MATERIALS_CASE_READY"
 PUBLISHED_COMPLETE = "PUBLISHED_MATERIALS_CASE_COMPLETE"
 PUBLISHED_SAVE_COUNTS = {
@@ -628,9 +630,11 @@ class PublishedCase(ChoiceCase):
 
 
 class Actor:
-    def __init__(self, run, case, action, pauses):
+    def __init__(self, run, case, action, pauses, *, reorder_writer=None):
+        require(reorder_writer in (None, "earlier", "current"), "IMAGE")
         self.run = run
         self.case = case
+        self.reorder_writer = reorder_writer
         self.activity = Activity(pauses)
         self.process = None
         self.buffer = bytearray()
@@ -645,10 +649,21 @@ class Actor:
                             "XDG_DATA_HOME": str(case.root / DATA), "KAREERO_ORDINARY_CV_PUBLICATION_TEST": action,
                             "KAREERO_ORDINARY_CV_PUBLICATION_PAUSE": "all"}
 
+    def execution_image(self):
+        if self.reorder_writer is None:
+            require(REORDER_SELECTOR not in self.command, "IMAGE")
+            return self.run.args.executable, self.run.image
+        require(self.command == REORDER_ARGS, "IMAGE")
+        images = getattr(self.run.args, "reorder_images", None)
+        require(type(images) is dict and set(images) == {"earlier", "current"}, "IMAGE")
+        executable, identity, _ = images[self.reorder_writer]
+        return executable, identity
+
     def __enter__(self):
         self.run.principal()
         self.case.locations_current()
-        self.process = subprocess.Popen((str(self.run.args.executable), *self.command), stdin=subprocess.PIPE,
+        executable, _ = self.execution_image()
+        self.process = subprocess.Popen((str(executable), *self.command), stdin=subprocess.PIPE,
                                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, close_fds=True,
                                         start_new_session=True, cwd=observe.SCOPE_ROOT, env=self.environment)
         self.deadline = time.monotonic() + 120
@@ -710,8 +725,9 @@ class Actor:
         self.case.locations_current()
         process = self.process
         require(process.poll() is None, "ORDINARY_ACTOR")
+        executable, identity = self.execution_image()
         current = observe.process_identity(process.pid, os.getpid(), args.uid, args.gid,
-                                           args.executable, self.run.image, self.run.namespaces, self.command)
+                                           executable, identity, self.run.namespaces, self.command)
         proc = Path("/proc") / str(process.pid)
         raw = (proc / "environ").read_bytes()
         expected = {os.fsencode(key + "=" + value) for key, value in self.environment.items()}
@@ -1268,6 +1284,31 @@ class Run:
         case.last = current
         self.retained[case.root.name] = current
 
+    def prepare_inspection(self, route, earlier_journeys):
+        self.report["case"] = "PUBLISHED_SAVE"
+        case, journey = self.published_save(route)
+        for earlier in earlier_journeys:
+            observe.distinct_journeys((earlier, journey))
+        earlier_journeys.append(journey)
+        self.report["case"] = "INSPECTION"
+        self.inspection(case, route, journey)
+        return case, journey
+
+    def reorder(self, earlier_journeys):
+        import later_word_save
+        import reorder_during_inspection
+
+        require(all(self.report[key] == count for key, count in later_word_save.COUNTS.items())
+                and len(earlier_journeys) == 12, "RESERVATION_COUNTS")
+        require(all(self.report[key] == 0 for key in reorder_during_inspection.COUNTS), "RESERVATION_COUNTS")
+        for route in ("campaign", "panta"):
+            for writer in ("earlier", "current"):
+                for order in ("baseline", "writer-first", "guard-first"):
+                    self.progress.mark("reorder", self.report["reorderCases"] + 1)
+                    case, journey = self.prepare_inspection(route, earlier_journeys)
+                    self.report["case"] = "REORDER"
+                    reorder_during_inspection.qualify(self, case, route, writer, order, journey)
+
     def execute(self):
         self.inspection_generations = set()
         require(all(self.report[key] == 0 for key in INSPECTION_COUNTS), "INSPECTION_COUNTS")
@@ -1346,33 +1387,34 @@ class Run:
             for writer in ("draft-file", "published-file"):
                 for qualify in (later_word_save.writer_first, later_word_save.guard_first):
                     self.progress.mark("later-word-save", self.report["laterSaveCases"] + 1)
-                    self.report["case"] = "PUBLISHED_SAVE"
-                    case, journey = self.published_save(route)
-                    for earlier in earlier_journeys:
-                        observe.distinct_journeys((earlier, journey))
-                    earlier_journeys.append(journey)
-                    self.report["case"] = "INSPECTION"
-                    self.inspection(case, route, journey)
+                    case, journey = self.prepare_inspection(route, earlier_journeys)
                     self.report["case"] = "LATER_WORD_SAVE"
                     qualify(self, case, route, writer, journey)
+        import reorder_during_inspection
+        self.reorder(earlier_journeys)
         self.progress.mark("final-verification", 1)
         self.no_actors()
         self.principal()
         names = {path.name for path in self.args.home.iterdir() if path.name.startswith(PREFIX)}
-        total_cases = EXPECTED_COUNTS["ordinaryCases"] + NATIVE_CHOICE_COUNTS["nativeChoiceCases"] + 3 * PUBLISHED_SAVE_COUNTS["publishedSaveCases"]
+        published_groups = 6
+        total_cases = (EXPECTED_COUNTS["ordinaryCases"] + NATIVE_CHOICE_COUNTS["nativeChoiceCases"]
+                       + published_groups * PUBLISHED_SAVE_COUNTS["publishedSaveCases"])
         require(names == set(self.retained) and len(names) == total_cases, "ORDINARY_COUNTS")
         for name, inventory in self.retained.items():
             require(observe.canonical_uuid(name.removeprefix(PREFIX)), "ORDINARY_COUNTS")
             observe.unchanged(inventory, observe.snapshot(self.args.home / name, self.args.uid, physical=True))
         require(all(self.report[key] == count for key, count in EXPECTED_COUNTS.items()), "ORDINARY_COUNTS")
         require(all(self.report[key] == count for key, count in NATIVE_CHOICE_COUNTS.items()), "ORDINARY_COUNTS")
-        require(all(self.report[key] == 3 * count for key, count in PUBLISHED_SAVE_COUNTS.items()), "PUBLISHED_SAVE_COUNTS")
-        require(all(self.report[key] == 3 * count for key, count in INSPECTION_COUNTS.items()), "INSPECTION_COUNTS")
-        total_actors = EXPECTED_COUNTS["ordinaryActors"] + NATIVE_CHOICE_COUNTS["nativeChoiceActors"] + 3 * (PUBLISHED_SAVE_COUNTS["publishedSaveActors"] + INSPECTION_COUNTS["inspectionActors"])
+        require(all(self.report[key] == published_groups * count for key, count in PUBLISHED_SAVE_COUNTS.items()), "PUBLISHED_SAVE_COUNTS")
+        require(all(self.report[key] == published_groups * count for key, count in INSPECTION_COUNTS.items()), "INSPECTION_COUNTS")
+        total_actors = (EXPECTED_COUNTS["ordinaryActors"] + NATIVE_CHOICE_COUNTS["nativeChoiceActors"] + published_groups
+                        * (PUBLISHED_SAVE_COUNTS["publishedSaveActors"] + INSPECTION_COUNTS["inspectionActors"]))
         require(all(self.report[key] == count for key, count in first_reservation.COUNTS.items()), "RESERVATION_COUNTS")
         total_actors += first_reservation.COUNTS["reservationActors"] + first_reservation.COUNTS["reservationWriterActors"]
         require(all(self.report[key] == count for key, count in later_word_save.COUNTS.items()), "RESERVATION_COUNTS")
         total_actors += sum(later_word_save.COUNTS[key] for key in ("laterSaveWriterActors", "laterSaveColdActors", "laterSaveReservationActors"))
+        require(all(self.report[key] == count for key, count in reorder_during_inspection.COUNTS.items()), "RESERVATION_COUNTS")
+        total_actors += sum(reorder_during_inspection.COUNTS[key] for key in ("reorderWriterActors", "reorderInspectionActors"))
         require(len(self.identities) == total_actors and len(self.specimen_identities) == total_cases, "ORDINARY_COUNTS")
         return names
 

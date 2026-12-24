@@ -7,9 +7,10 @@ import time
 
 ORIGINAL_SECONDS = 12 * 60
 LATER_SECONDS = 14 * 60
+REORDER_SECONDS = 20 * 60
 STEPS = tuple((phase, ordinal) for phase, count in (
     ("parent", 8), ("ordinary", 59), ("native-choice", 3), ("published-save", 4),
-    ("inspection", 4), ("first-reservation", 4), ("later-word-save", 8), ("final-verification", 1),
+    ("inspection", 4), ("first-reservation", 4), ("later-word-save", 8), ("reorder", 12), ("final-verification", 1),
 ) for ordinal in range(1, count + 1))
 DIGEST = re.compile(r"[0-9a-f]{64}")
 
@@ -77,6 +78,9 @@ class VisitProgress:
         if step == ("later-word-save", 1):
             self.deadline = now + LATER_SECONDS
             self.later_started = True
+            self._arm()
+        elif step == ("reorder", 1):
+            self.deadline = now + REORDER_SECONDS
             self._arm()
         self.stream.write(line(self.executable, step))
         self.stream.flush()
