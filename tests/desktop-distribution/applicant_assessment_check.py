@@ -130,6 +130,26 @@ CASES.update({name: SOURCE_OWNER + ("processes::" if name in SOURCE_PROCESS_CASE
               for name in SOURCE_CHECKS})
 CHECKS.update(SOURCE_CHECKS)
 COMPANY_CASES = (*COMPANY_SHELF, *COMPANY_WRITES, *SOURCE_CHECKS)
+OPENING_FEATURE = "verified-employer-openings"
+OPENING_CASES = (
+    "unchanged_text_refreshes_and_withdraws_the_verified_opening",
+    "legacy_shelf_stays_writable_without_opening_evidence",
+    "missing_or_substituted_company_openings_refuse_cold_reuse",
+)
+OPENING_REVIEW = "the_approved_page_stays_with_its_own_job_without_exposing_a_second_source"
+OPTED_IN_CASES = (*OPENING_CASES, OPENING_REVIEW)
+CASES.update({name: SOURCE_OWNER + "openings::" + name for name in OPENING_CASES})
+CASES[OPENING_REVIEW] = "saved_goal_entries::feature::company_follow::tests::" + OPENING_REVIEW
+CHECKS.update({name: "KAREERO_COMPANY_WRITE_CHECK " + name for name in OPENING_CASES})
+PRIVATE_EXPERIENCE_CASES = (
+    "private_experience_first_save_and_editor_revisions_are_independent",
+    "private_experience_missing_or_substituted_witness_never_provisions",
+)
+EXPERIENCE_OWNER = "applicant_enrollment_bootstrap::linux::anchor::report_store::experience_store::tests::"
+CASES.update({name: EXPERIENCE_OWNER + name for name in PRIVATE_EXPERIENCE_CASES})
+CHECKS.update({name: "KAREERO_PRIVATE_EXPERIENCE_CHECK " + name for name in PRIVATE_EXPERIENCE_CASES})
+EXACT_OWNER_CASES = (*OPENING_CASES, *PRIVATE_EXPERIENCE_CASES)
+RETIRED_VISITS = (SELECTED_EMPLOYER, *OPTED_IN_CASES, *PRIVATE_EXPERIENCE_CASES)
 ENROLLED_EMPLOYER_CASES = (
     "the_unused_employer_owner_survives_review_without_creating_a_policy",
     "the_employer_store_is_separate_and_rejects_replaced_request_history_or_journal",
@@ -212,7 +232,8 @@ COMPANY_PANIC_SOURCES = {
 CHECK_SIGNALS = ("KAREERO_ACCOUNT_CHECK", "KAREERO_WRITING_CHECK", "KAREERO_LOCAL_LETTER_CHECK",
                  "KAREERO_REPORT_STORAGE_CHECK", "KAREERO_PERSONAL_APPLICATION_CHECK",
                  "KAREERO_EMPLOYER_STORE_CHECK",
-                 "KAREERO_COMPANY_SHELF_CHECK", "KAREERO_COMPANY_WRITE_CHECK")
+                 "KAREERO_COMPANY_SHELF_CHECK", "KAREERO_COMPANY_WRITE_CHECK",
+                 "KAREERO_PRIVATE_EXPERIENCE_CHECK")
 REPORT_EVIDENCE = "ordinary-report-receipts.json"
 WRITING_EVIDENCE = "writing-direction-restart-evidence.json"
 OLDER_ITEM = b"synthetic existing saved item"
@@ -229,7 +250,7 @@ def require(condition):
         raise CheckFailed()
 
 
-def select_binary(lines, manifest):
+def select_binary(lines, manifest, features=()):
     matches = []
     for line in lines:
         event = json.loads(line)
@@ -237,9 +258,10 @@ def select_binary(lines, manifest):
                 and event["manifest_path"] == str(manifest)
                 and event["target"]["name"] == "kareero_lib"
                 and event["profile"]["test"] is True and event.get("executable")):
-            matches.append(Path(event["executable"]))
+            matches.append(event)
     require(len(matches) == 1)
-    return matches[0]
+    require(matches[0].get("features") == list(features))
+    return Path(matches[0]["executable"])
 
 
 def check_inventory(selector, listing):
@@ -407,9 +429,21 @@ def check_output(case, output):
         require(signals == [WEBSITE_HANDOFF, CHECKS[case]])
     elif case == SELECTED_EMPLOYER:
         require(signals == [CHECKS[case], COLD_EMPLOYER])
+    elif case == OPENING_REVIEW:
+        # This focused parser and review test emits no fixture marker.
+        completed = f"test {CASES[case]} ... ok"
+        require(not any(any(signal in line for signal in CHECK_SIGNALS) for line in lines)
+                and lines.index("running 1 test") < lines.index(completed) < lines.index(results[0])
+                and [line for line in lines if line.startswith("test ") and not line.startswith("test result:")]
+                == [completed]
+                and not any(line.startswith("---- ") for line in lines))
+    elif case in EXACT_OWNER_CASES:
+        require([line for line in lines if any(signal in line for signal in CHECK_SIGNALS)]
+                == [CHECKS[case]]
+                and lines.index("running 1 test") < lines.index(f"test {CASES[case]} ... ok"))
     else:
         require(signals == [CHECKS[case]])
-    if case in REPORT_RETURN or case in REPORT_STORAGE or case in EMPLOYER_STORAGE or case in COMPANY_CASES:
+    if case in (*REPORT_RETURN, *REPORT_STORAGE, *EMPLOYER_STORAGE, *COMPANY_CASES, *EXACT_OWNER_CASES):
         header = f"---- {CASES[case]} stdout ----"
         require(lines.count(header) == 1
                 and lines.index(f"test {CASES[case]} ... ok") < lines.index(header)
@@ -421,7 +455,7 @@ def check_output(case, output):
             require(lines.index(header) < lines.index(WEBSITE_HANDOFF) < lines.index(CHECKS[case]))
         if case == SELECTED_EMPLOYER:
             require(lines.index(CHECKS[case]) < lines.index(COLD_EMPLOYER) < lines.index(results[0]))
-        if case in REPORT_RETURN or case in EMPLOYER_STORAGE or case in COMPANY_CASES:
+        if case in (*REPORT_RETURN, *EMPLOYER_STORAGE, *COMPANY_CASES, *EXACT_OWNER_CASES):
             require([line for line in lines if line.startswith("---- ") and line.endswith(" ----")] == [header])
             require([line for line in lines if line.startswith("test ") and not line.startswith("test result:")]
                     == [f"test {CASES[case]} ... ok"])
@@ -680,7 +714,7 @@ class EmployerVisitFailed(subprocess.CalledProcessError):
     def __init__(self, status, command, output):
         super().__init__(status, command)
         self.evidence = (None, None)
-        if status != 101 or len(output) > 1024 * 1024:
+        if status != 101 or len(output) > 1024 * 1024 or command[1] != CASES[SELECTED_EMPLOYER]:
             return
         try:
             self.evidence = company_failure_evidence(SELECTED_EMPLOYER, output.decode("utf-8"))
@@ -689,8 +723,8 @@ class EmployerVisitFailed(subprocess.CalledProcessError):
 
 
 def employer_visit(command, directory, environment, limit):
-    # The test parent owns two sequential children. Give this visit a private
-    # process group and retire any reader or writer before account disposal.
+    # A fixture can own a fresh reader or writer. Retire its private process
+    # group before disposing of the account directories.
     with subprocess.Popen(command, cwd=directory, env=environment, start_new_session=True,
                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as child:
         try:
@@ -727,7 +761,8 @@ def invoke(binary, directory, environment, arguments):
         limit = 360
     elif arguments == editor:
         limit = 240
-    elif arguments == [CASES[SELECTED_EMPLOYER], "--exact", "--show-output", "--test-threads=1"]:
+    elif (arguments[1:] == ["--exact", "--show-output", "--test-threads=1"]
+          and arguments[0] in {CASES[case] for case in RETIRED_VISITS}):
         return employer_visit([str(binary), *arguments], directory, environment, limit)
     return subprocess.run(
         [str(binary), *arguments], cwd=directory, env=environment, check=True, timeout=limit,
@@ -823,7 +858,7 @@ def prove_all_cases(home, binary):
     original_home = home.lstat()
     company_failed = False
     for case in CASES:
-        if case in REPORT_RETURN:
+        if case in REPORT_RETURN or case in OPTED_IN_CASES:
             continue
         print("Checking", case, flush=True)
         try:
@@ -852,10 +887,20 @@ def prove_all_cases(home, binary):
     require(not company_failed)
 
 
+def prove_opening_cases(home, binary):
+    original_home = home.lstat()
+    for case in OPTED_IN_CASES:
+        check_directory(home, os.geteuid())
+        require(os.path.samestat(original_home, home.lstat()) and not any(home.iterdir()))
+        print("Checking", case, flush=True)
+        prove_case(home, binary, case)
+        print(CHECKS.get(case, "Controlled employer opening review passed"), flush=True)
+
+
 def main():
-    if sys.argv[1:] == ["select"]:
+    if sys.argv[1:] in (["select"], ["select", OPENING_FEATURE]):
         manifest = Path("src-tauri/Cargo.toml").resolve(strict=True)
-        binary = select_binary(sys.stdin, manifest)
+        binary = select_binary(sys.stdin, manifest, tuple(sys.argv[2:]))
         require(binary.is_absolute() and binary.resolve(strict=True) == binary
                 and binary.parent == manifest.parent / "target/debug/deps"
                 and re.fullmatch(r"kareero_lib-[a-f0-9]+", binary.name)
@@ -866,6 +911,7 @@ def main():
     os.umask(0o077)
     home = checked_home()
     prove_all_cases(home, home.parent / "assessment-tests")
+    prove_opening_cases(home, home.parent / "assessment-tests-verified-employer-openings")
 
 
 if __name__ == "__main__":
