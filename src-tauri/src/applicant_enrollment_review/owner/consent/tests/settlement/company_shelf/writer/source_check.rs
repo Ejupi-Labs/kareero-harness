@@ -414,8 +414,24 @@ fn only_the_current_detail_can_update_the_original_official_page() {
     let unsafe_address = "https://other-alder.example/works?token=synthetic";
     install_namesake(&fixture, unsafe_address, PROOF);
     let issuer = FirstApplicantAuthority::new(fixture.config.clone());
-    let (_, prior) = fixture.read(&fixture.original, fixture.receipt);
+    let (company, prior) = fixture.read(&fixture.original, fixture.receipt);
     let saved = fixture.store();
+    // A verified company page by itself never proves a particular job.
+    let employer = write_company_follow(
+        &fixture.config,
+        &fixture.location,
+        &fixture.original,
+        &|selection, goal| held(&fixture.original, selection, goal),
+        |_, _, _| panic!("the previously committed Follow must remain passive"),
+        |rows, ready| {
+            follow::read_verified_employer(rows, ready, fixture.original.goal(), &company)
+                .map(|(_, evidence)| evidence)
+        },
+    )
+    .unwrap();
+    assert_eq!(employer.company, fixture.receipt.company);
+    assert!(employer.opening().is_none());
+    assert_eq!(fixture.store(), saved);
     crate::saved_goal_entries::Entries::verify_official_page(
         &fixture.location,
         &issuer,
