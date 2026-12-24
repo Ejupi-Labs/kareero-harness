@@ -1581,7 +1581,7 @@ fn native_bridge_recovers_the_exact_closure_and_remaining_scope_from_a_cold_hand
             })
         }
         fn holds_intent(&self, _: &Connection, intent: Intent, bytes: &[u8]) -> bool {
-            match intent { Intent::LiveReview => &self.live, Intent::RetainedOriginal => &self.retained }.as_deref() == Some(bytes)
+            (match intent { Intent::LiveReview => &self.live, Intent::RetainedOriginal => &self.retained }).as_deref() == Some(bytes)
         }
     }
     struct Supplier { foreign: bool }
@@ -1630,13 +1630,32 @@ fn native_bridge_recovers_the_exact_closure_and_remaining_scope_from_a_cold_hand
         reader = fixture.read();
         reader_owner.connection = unsafe { reader.handle() };
         reader_owner.retained = Some(closure.as_bytes().to_vec());
-        let baseline = fs::read(&fixture.path).unwrap();
+        let baseline = material(fixture.root.path());
         let recovered = bridge::check_original(&mut reader, &reader_owner, closure.as_bytes()).unwrap().unwrap();
         assert_eq!(recovered.outcome, ReceiptOutcome::Reinstated);
         assert!(!recovered.decision.active);
         assert_eq!(recovered.decision.coverage.all_goals, closing == DecisionScopeChoice::ThisGoal);
         assert_eq!(recovered.decision.coverage.this_goal, closing == DecisionScopeChoice::AllGoals);
         assert!(bridge::check_original(&mut reader, &reader_owner, local.as_bytes()).is_err());
-        assert_eq!(fs::read(&fixture.path).unwrap(), baseline);
+        assert_eq!(material(fixture.root.path()), baseline);
+        if closing == DecisionScopeChoice::ThisGoal {
+            for offset in 0..31 {
+                fixture.submit(&fixture.request_for(800 + offset, Scope::ApplicantWide, Action::Open,
+                    900 + offset, 1_000 + offset), 3_000);
+            }
+            fixture.reenter(22, 300);
+            fixture.submit(&fixture.request(999, Scope::Goal(GoalId(id(22))), Action::Open), 3_001);
+            fixture.reenter(21, 200);
+            let first = shelf(&mut reader, &reader_owner, None).unwrap();
+            assert_eq!(first.rows.len(), 32);
+            let cursor = first.next.unwrap();
+            let second = shelf(&mut reader, &reader_owner, Some(&cursor)).unwrap();
+            assert_eq!(second.rows.len(), 1);
+            assert_eq!(second.rows[0].scope, DecisionScopeChoice::ThisGoal);
+            assert!(second.next.is_none());
+            let no_effect = fixture.submit(&fixture.request(1_100, Scope::ApplicantWide, Action::Open), 3_002);
+            assert!(matches!(no_effect.original.outcome, Outcome::AlreadyExcluded(_)));
+            assert!(shelf(&mut reader, &reader_owner, Some(&cursor)).is_err());
+        }
     }
 }
