@@ -74,7 +74,7 @@ PERMISSION_MENU_NAME = "More actions"
 PERMISSION_MENU_CLASS = "popup-notification-more-actions-popup"
 PermissionOffer = namedtuple("PermissionOffer", "context notification evidence target pair", defaults=(None,))
 PermissionPair = namedtuple("PermissionPair", "empty tree panel menu", defaults=(None, None))
-PermissionMenu = namedtuple("PermissionMenu", "identity role states interfaces")
+PermissionMenu = namedtuple("PermissionMenu", "identity role states interfaces action")
 EmptyNotification = namedtuple("EmptyNotification", "identity ancestors states rect interfaces action layout frame")
 NO_LAYOUT_BOUNDS = (-1, -1, -1, -1)
 REVIEW_HEADINGS = {TITLE, "Listing details", "Listing excerpt"}
@@ -462,40 +462,47 @@ def permission_menu_candidate(row):
             or "permission_menu_attributes" in row)
 
 
-def permission_menu_action_fault(node, *, diagnose):
+def bounded_permission_menu_action_name(actions):
+    try:
+        name = actions.getName(0)
+    except (*ACCESS_ERRORS, AttributeError, IndexError, TypeError):
+        return None
+    return name if type(name) is str and 0 < len(name) <= 64 else None
+
+
+def permission_menu_action(node, *, read_delegated, diagnose):
     try:
         actions = node.queryAction()
     except (*ACCESS_ERRORS, AttributeError, IndexError, TypeError):
-        return "interface-read"
+        return None, "interface-read"
     if actions is None:
-        return "interface-read"
+        return None, "interface-read"
+
     try:
-        before, after = actions.nActions, actions.nActions
+        before = actions.nActions
+        first = (bounded_permission_menu_action_name(actions)
+                 if type(before) is int and before == 1 and (read_delegated or diagnose) else None)
+        after = actions.nActions
     except (*ACCESS_ERRORS, AttributeError, IndexError, TypeError):
-        return "count-read"
+        return None, "count-read"
     if any(type(count) is not int or count < 0 for count in (before, after)):
-        return "count-malformed"
+        return None, "count-malformed"
     if before != after:
-        return "count-changed"
+        return None, "count-changed"
     if before == 0:
-        return None
+        return "zero", None
     if before > 1:
-        return "multiple"
-    if not diagnose:
-        return "action"
-    try:
-        first = actions.getName(0)
-        if type(first) is not str or not 0 < len(first) <= 64:
-            return "single-metadata"
-        second = actions.getName(0)
-        if type(second) is not str or not 0 < len(second) <= 64 or second != first:
-            return "single-metadata"
-    except (*ACCESS_ERRORS, AttributeError, IndexError, TypeError):
-        return "single-metadata"
-    return "inherited" if first == "clickAncestor" else "other"
+        return None, "multiple"
+    if not (read_delegated or diagnose):
+        return None, "action"
+    if first is None or bounded_permission_menu_action_name(actions) != first:
+        return None, "single-metadata"
+    if first != "clickAncestor":
+        return None, "other"
+    return ("delegated", None) if read_delegated else (None, "inherited")
 
 
-def read_permission_menu(node, row, *, diagnose_menu_action=False):
+def read_permission_menu(node, row, *, read_delegated_menu=False, diagnose_menu_action=False):
     """Prove the stock menu directly, including channels omitted for hidden rows."""
     prefix = FIREFOX_PERMISSION_MENU_PREFIX
     reason = prefix + "name"
@@ -534,13 +541,20 @@ def read_permission_menu(node, row, *, diagnose_menu_action=False):
             links = node.queryHypertext().getNLinks()
             require(type(links) is int and links == 0, reason)
         reason = prefix + "action"
+        # A complete inventory without Action proves the shell exposes no actions.
+        action = "zero"
         if "Action" in names:
-            fault = permission_menu_action_fault(node, diagnose=diagnose_menu_action)
+            action, fault = permission_menu_action(node, read_delegated=read_delegated_menu,
+                                                   diagnose=diagnose_menu_action)
             if fault is not None:
                 if diagnose_menu_action:
                     row["permission_menu_action_fault"] = fault
                 raise CheckFailure(reason)
 
+        if action == "delegated":
+            reason = prefix + "ownership"
+            owner = node.get_process_id()
+            require(type(owner) is int and owner == row["owner"] and str(node.path) == row["native_path"], reason)
         reason = prefix + "children"
         count = node.childCount
         require(type(count) is int and count == 0, reason)
@@ -552,6 +566,7 @@ def read_permission_menu(node, row, *, diagnose_menu_action=False):
         reason = prefix + "role"
         require(node.getRoleName() == row["role"], reason)
         row["permission_menu_interfaces"] = names
+        row["permission_menu_action"] = action
     except CheckFailure as failed:
         row["permission_menu_failure"] = failed.reason
     except (*ACCESS_ERRORS, AttributeError, IndexError, TypeError):
@@ -691,7 +706,8 @@ def corroborate_no_layout(desktop, lineage, pid, row):
     return None
 
 
-def firefox_tree(pid, *, chooser_only=False, browser_caption=None, debugger=False, diagnose_menu_action=False):
+def firefox_tree(pid, *, chooser_only=False, browser_caption=None, debugger=False, read_delegated_menu=False,
+                 diagnose_menu_action=False):
     """Keep the complete ordinary tree or refuse the acquisition as a whole."""
     if chooser_only or debugger:
         return chooser_tree(pid, browser_caption, debugger=debugger)
@@ -752,7 +768,8 @@ def firefox_tree(pid, *, chooser_only=False, browser_caption=None, debugger=Fals
             if marks:
                 row["permission_marks"] = marks
             if permission_menu_candidate(row):
-                read_permission_menu(node, row, diagnose_menu_action=diagnose_menu_action and owner == pid)
+                read_permission_menu(node, row, read_delegated_menu=read_delegated_menu and owner == pid,
+                                     diagnose_menu_action=diagnose_menu_action and owner == pid)
         geometry_failed = False
         if "VISIBLE" in row["states"]:
             try:
@@ -1617,7 +1634,8 @@ def disputed_permission_window(chrome, context):
                    {"ACTIVE", "FOCUSED"} & row["states"] for row in chrome))
 
 
-def permission_offer(rows, viewport, pid, prior=None, *, detailed=False, baseline=None, diagnose_menu_action=False):
+def permission_offer(rows, viewport, pid, prior=None, *, detailed=False, baseline=None, allow_delegated_menu=False,
+                     diagnose_menu_action=False):
     """Classify one current native notification, retaining no inferred answer."""
     def refusal(detail):
         return ("firefox-permission-offer-" + detail if detailed else PERMISSION_OFFER_AMBIGUOUS), None
@@ -1637,6 +1655,7 @@ def permission_offer(rows, viewport, pid, prior=None, *, detailed=False, baselin
         try:
             pair, paired_question = paired_permission_surface(rows, context, pid, notifications,
                                                               baseline, prior, viewport, detailed=detailed,
+                                                              allow_delegated_menu=allow_delegated_menu,
                                                               diagnose_menu_action=diagnose_menu_action)
         except CheckFailure as failed:
             return failed.reason, None
@@ -1676,6 +1695,8 @@ def permission_offer(rows, viewport, pid, prior=None, *, detailed=False, baselin
         if not detailed and prior is None:
             return PERMISSION_OFFER_AMBIGUOUS, None
         failure = row.get("permission_menu_failure")
+        if row.get("permission_menu_action") == "delegated":
+            failure = FIREFOX_PERMISSION_MENU_PREFIX + "action"
         if isinstance(failure, str) and failure in FIREFOX_PERMISSION_MENU_REFUSALS:
             if diagnose_menu_action and failure == FIREFOX_PERMISSION_MENU_PREFIX + "action":
                 try:
@@ -2078,6 +2099,8 @@ def permission_menu_position_proved(shell, rows, question, tree, pid):
 def permission_menu_action_refusal(shell, rows, question, tree, pid):
     prefix = FIREFOX_PERMISSION_MENU_PREFIX + "action"
     fault = shell.get("permission_menu_action_fault")
+    if fault is None and shell.get("permission_menu_action") == "delegated":
+        fault = "inherited"
     if fault is None:
         return prefix
     position = "placed" if permission_menu_position_proved(shell, rows, question, tree, pid) else "unproved"
@@ -2085,7 +2108,7 @@ def permission_menu_action_refusal(shell, rows, question, tree, pid):
     return reason if reason in FIREFOX_PERMISSION_MENU_ACTION_DIAGNOSTICS else prefix
 
 
-def permission_panel(rows, question, tree, pid, viewport, *, diagnose_menu_action=False):
+def permission_panel(rows, question, tree, pid, viewport, *, allow_delegated_menu=False, diagnose_menu_action=False):
     """Prove the anonymous branch without dropping any native descendants."""
     path = question["path"]
     scope = [row for row in native(rows) if picker_descendant(row, question)]
@@ -2106,10 +2129,16 @@ def permission_panel(rows, question, tree, pid, viewport, *, diagnose_menu_actio
         interfaces = shell.get("permission_menu_interfaces")
         require(shell.get("permission_menu_attributes") == "exact", prefix + "attributes")
         require(isinstance(interfaces, frozenset), prefix + "interface")
+        action = shell.get("permission_menu_action")
+        require(action in ("zero", "delegated"), prefix + "action")
+        if action == "delegated":
+            require(allow_delegated_menu, prefix + "action")
+            if diagnose_menu_action and not permission_menu_position_proved(shell, rows, question, tree, pid):
+                raise CheckFailure(permission_menu_action_refusal(shell, rows, question, tree, pid))
         shell_path = shell["path"]
         require(not any(position != shell_path and position[:len(shell_path)] == shell_path
                         for position in inventory), prefix + "children")
-        menu = PermissionMenu(native_identity(shell), shell["role"], frozenset(shell["states"]), interfaces)
+        menu = PermissionMenu(native_identity(shell), shell["role"], frozenset(shell["states"]), interfaces, action)
     require({row["path"] for row in branch} == set(inventory)
             and all(row.get("permission_marks_complete") is True
                     and row.get("permission_attributes") in ("complete-marked", "complete-unmarked")
@@ -2158,7 +2187,7 @@ def permission_panel(rows, question, tree, pid, viewport, *, diagnose_menu_actio
 
 
 def paired_permission_surface(rows, context, pid, notifications, baseline, prior, viewport, *, detailed,
-                              diagnose_menu_action=False):
+                              allow_delegated_menu=False, diagnose_menu_action=False):
     """Prove both native roots without pruning rows from the permission classifier."""
     original, trees = baseline
     prefix = "firefox-permission-offer-paired-"
@@ -2215,6 +2244,7 @@ def paired_permission_surface(rows, context, pid, notifications, baseline, prior
         if not marked and topology and not outside and question.get("permission_attributes") == "complete-unmarked":
             try:
                 panel, menu = permission_panel(rows, question, tree, pid, viewport,
+                                              allow_delegated_menu=allow_delegated_menu,
                                               diagnose_menu_action=diagnose_menu_action)
             except CheckFailure as failed:
                 if (failed.reason in FIREFOX_PERMISSION_MENU_REFUSALS
@@ -2911,9 +2941,22 @@ class FirefoxSession:
                 and self.permission_prior is None and not self.permission_click_started and self.permission_return is None
                 and self.observations[-1:] == ["firefox-listing-reviewed"])
 
+    def can_read_delegated_permission_menu(self):
+        if (not self.permission_request_started or self.permission_context is None
+                or self.permission_click_started or self.permission_return is not None
+                or self.empty_notification is None or self.preopen_tree is None
+                or self.preopen_notification is None or self.preopen_notification[0] != self.permission_context):
+            return False
+        prior = self.permission_prior
+        if prior is None:
+            return self.observations[-1:] == ["firefox-listing-reviewed"]
+        return (self.observations[-1:] == ["firefox-native-grant-observed"]
+                and prior.context == self.permission_context and prior.pair is not None and prior.pair.panel is not None)
+
     def snapshot(self):
         target = self.active()
-        rows = firefox_tree(self.process.pid, diagnose_menu_action=self.diagnose_permission_menu_action())
+        rows = firefox_tree(self.process.pid, read_delegated_menu=self.can_read_delegated_permission_menu(),
+                            diagnose_menu_action=self.diagnose_permission_menu_action())
         require(self.active() == target, "firefox-window-identity")
         return rows
 
@@ -3551,6 +3594,7 @@ class FirefoxSession:
                 baseline = original, trees
         current = permission_offer(rows, viewport, self.process.pid, self.permission_prior, baseline=baseline,
                                    detailed=self.permission_context is not None and self.permission_prior is None,
+                                   allow_delegated_menu=self.can_read_delegated_permission_menu(),
                                    diagnose_menu_action=self.diagnose_permission_menu_action())
         if self.permission_click_started and current[0] in FIREFOX_PERMISSION_MENU_REFUSALS:
             return PERMISSION_PROMPT_UNSETTLED, None
