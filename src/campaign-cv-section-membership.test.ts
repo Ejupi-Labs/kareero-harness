@@ -240,6 +240,43 @@ function openLocalDraft(initial: DraftView, retained?: LocalOrderIntent) {
   return { call, host, enter, order, intent: () => retained };
 }
 
+it.each([false, true])('recovers the exact pending membership file with an unsaved order (unavailable first = %s)', async unavailable => {
+  const { root, result } = authoredSourceFixture();
+  const initial: DraftView = { ...result, membershipRoot: root.review,
+    review: { ...result.review, state: 'save_pending', document: null } };
+  const [a, b] = initial.head.order;
+  const local: LocalOrderIntent = { binding: initial.binding, root: initial.root, parent: initial.head.operation,
+    order: [b, a], moves: [{ id: b.id, order: [a, b] }] };
+  const { host, enter, order, call, intent } = openLocalDraft(initial, local);
+  const receipt = { binding: initial.binding, revision: initial.head.operation,
+    origin: { kind: 'generated' as const, review: initial.head.operation },
+    document: { fileVersionId: fixtureId(979), filename: 'Saved CV.docx', format: 'docx' as const,
+      interpretation: 'document' as const, contentDigest: initial.review.contentDigest, byteLength: 3015, parentVersionId: null } };
+  if (unavailable) call.mockResolvedValueOnce(null);
+  call.mockResolvedValueOnce(receipt);
+  const editor = enter();
+  const expectedOrder = [`section-${b.id}`, `section-${a.id}`];
+  expect(order()).toEqual(expectedOrder);
+  expect(key(host, 'undo')!.getAttribute('aria-disabled')).toBe('true');
+  choose(host, 'file-check'); await wait();
+  if (unavailable) {
+    expect(key(host, 'file-check')!.hasAttribute('aria-disabled')).toBe(false);
+    expect(key(host, 'undo')!.getAttribute('aria-disabled')).toBe('true');
+    expect(order()).toEqual(expectedOrder);
+    expect(editor.confirmedFileReceipt()).toBeNull();
+    choose(host, 'file-check'); await wait();
+  }
+  expect(editor.confirmedFileReceipt()).toEqual(receipt);
+  expect(key(host, 'file-check')).toBeNull();
+  expect(key(host, 'file-saved')!.textContent).toContain(receipt.document.fileVersionId);
+  expect(order()).toEqual(expectedOrder);
+  expect(key(host, 'undo')!.hasAttribute('aria-disabled')).toBe(false);
+  const read = ['check_campaign_cv_draft_export', { input: { ...initial.binding, revision: initial.head.operation } }];
+  expect(call.mock.calls).toEqual(unavailable ? [read, read] : [read]);
+  editor.dispose();
+  expect(intent()).toEqual(local);
+});
+
 it.each(['matching', 'missing root', 'another parent', 'another binding', 'changed revision', 'duplicate', 'unknown member'])(
   'keeps old orders read-only on the corresponding workspace with %s', change => {
     const { root, result } = authoredSourceFixture();

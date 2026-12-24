@@ -1926,6 +1926,62 @@ it.each(contexts.flatMap(source => (['waiting', 'selected text', 'lost reply'] a
     expect(calls('save_campaign_cv_draft_export')).toHaveLength(1);
   });
 
+it.each(contexts)('keeps the %s reader geometry while holding drag through Word Save', async source => {
+  const { view, root, receipt } = fileExample(source, 'order');
+  const pending = delayed();
+  const app = await openSectionRestoreRoute(source === 'Campaign' ? 'Direct' : 'Agent', root,
+    () => structuredClone(view), async name => {
+      if (name === 'list_profile_facts') return { facts: root.draft.facts };
+      if (name === 'present_campaign_cv_draft_export') return { binding: view.binding, revision: view.head.operation, review: view.review };
+      if (name === 'save_campaign_cv_draft_export') return pending.response;
+      throw Error(name);
+    });
+  mounted.push(app);
+  const { host } = app;
+  activateCv(host, 'present-file'); await flush();
+  const originalOrder = sectionSequence(host);
+  const drag = dragSurface(host, originalOrder[0]);
+  const help = host.querySelector<HTMLElement>('[data-cv-text="drag-instruction"]')!;
+  const grips = [...host.querySelectorAll<HTMLElement>('[data-cv-grip]')];
+  const paragraph = drag.rows[0].querySelector<HTMLElement>('[data-cv-paragraph]')!;
+  const scroll = document.documentElement;
+  const selected = document.getSelection()!;
+  paragraph.getBoundingClientRect = () => {
+    // The help and the minimum height of the grippable heading each occupy a line.
+    const offset = (help.isConnected ? 30 : 0) + (drag.rows[0].classList.contains('campaign-cv-grippable') ? 30 : 0);
+    return new DOMRect(30, 250 + offset - scroll.scrollTop, 350, 28);
+  };
+  try {
+    scroll.scrollTop = 73;
+    const top = paragraph.getBoundingClientRect().top;
+    const stableGeometry = () => {
+      expect(help.isConnected).toBe(true);
+      expect([...host.querySelectorAll('[data-cv-grip]')]).toEqual(grips);
+      expect(paragraph.getBoundingClientRect().top).toBe(top);
+      expect(scroll.scrollTop).toBe(73);
+    };
+    drag.start();
+    expect(drag.press).toHaveBeenCalledTimes(1);
+    await click(button(host, 'Save this document'));
+    expect(drag.release).toHaveBeenCalledTimes(1);
+    expect(moveMarker(host)).toBeNull();
+    stableGeometry();
+    drag.start(); drag.finish(170);
+    expect(drag.press).toHaveBeenCalledTimes(1);
+    selected.setBaseAndExtent(paragraph.firstChild!, 7, paragraph.firstChild!, 1);
+    pending.deliver(receipt); await flush();
+    stableGeometry();
+    expect(selected.anchorNode).toBe(paragraph.firstChild);
+    expect([selected.anchorOffset, selected.focusOffset]).toEqual([7, 1]);
+    expect(sectionSequence(host)).toEqual(originalOrder);
+    selected.removeAllRanges();
+    drag.start();
+    expect(drag.press).toHaveBeenCalledTimes(2);
+    drag.finish(170);
+    expect(sectionSequence(host)).toEqual(originalOrder);
+  } finally { drag.dispose(); }
+});
+
 it.each(contexts.flatMap(source => (['held Space', 'held pointer', 'leave'] as const).map(input => ({ source, input }))))(
   'guards the $source Word Save handoff against $input', async ({ source, input }) => {
     const { view, root, receipt } = fileExample(source, 'order');
