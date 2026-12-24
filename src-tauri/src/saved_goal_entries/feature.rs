@@ -623,12 +623,28 @@ impl Entries {
         {
             return Err(Unavailable);
         }
-        self.with_applicant_route(
+        self.with_applicant_route_checks(
             caller,
             handle,
             issuer,
             purpose,
-            |entry, applicant, goal, selection, recheck, continuity| {
+            |entry, applicant, goal, selection, full, held_file, continuity| {
+                // Outer route checks bracket the operation. Nested prepared
+                // readers must not re-enter the original goal pager.
+                #[cfg(feature = "protected-employer-discovery")]
+                let recheck = if purpose == ApplicantPurpose::EmployerDiscovery {
+                    if continuity.is_none() {
+                        return Err(Unavailable);
+                    }
+                    held_file
+                } else {
+                    full
+                };
+                #[cfg(not(feature = "protected-employer-discovery"))]
+                let recheck = {
+                    let _ = held_file;
+                    full
+                };
                 let Route::Feature(child) = entry.route else {
                     return Err(Unavailable);
                 };
@@ -694,9 +710,11 @@ impl Entries {
         handle: Uuid,
         purpose: ApplicantPurpose,
     ) -> Result<(), Unavailable> {
-        if purpose != ApplicantPurpose::Feature(SavedGoalFeature::VerifiedOpenings)
-            && !purpose.personal_opening()
-        {
+        let active = purpose == ApplicantPurpose::Feature(SavedGoalFeature::VerifiedOpenings)
+            || purpose.personal_opening();
+        #[cfg(feature = "protected-employer-discovery")]
+        let active = active || purpose == ApplicantPurpose::EmployerDiscovery;
+        if !active {
             return Ok(());
         }
         let mut state = self.0.lock().map_err(|_| Unavailable)?;
