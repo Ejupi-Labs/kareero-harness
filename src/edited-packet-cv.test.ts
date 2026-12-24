@@ -175,7 +175,8 @@ describe('the saved edited CV in a local Campaign packet', () => {
       const available = <T>(value: T) => ({ outcome: 'available' as const, value });
       const service: CampaignPacketService = {
         documents: vi.fn().mockResolvedValue(available({ documents: [original.review.document], nextBefore: null })),
-        list: vi.fn().mockResolvedValue(available({ packets: [reviewed], nextBefore: null })),
+        list: vi.fn().mockResolvedValueOnce(available({ packets: [reviewed], nextBefore: null }))
+          .mockResolvedValue(available({ packets: [saved], nextBefore: null })),
         review: vi.fn(), present: vi.fn().mockResolvedValue(available(reviewed)),
         save: vi.fn().mockResolvedValue(available(saved)), check: vi.fn(),
       };
@@ -199,8 +200,11 @@ describe('the saved edited CV in a local Campaign packet', () => {
       await new Promise(resolve => setTimeout(resolve, 0));
       if (route === 'lost restriction') expect(root.textContent).not.toContain('Packet saved on this device');
       else {
+        await vi.waitFor(() => expect(service.list).toHaveBeenCalledTimes(2));
         expect(root.textContent).toContain('Packet saved on this device');
         expect(root.textContent).toContain('Local preparation only');
+        expect(root.textContent).not.toContain('Conflicting packet details');
+        expect(root.textContent).not.toContain('This packet could not be verified');
       }
       expect(root.querySelector('[data-packet-focus="review-gmail"], [data-packet-focus="review-delivery"]')).toBeNull();
       expect(contact).not.toHaveBeenCalled();
