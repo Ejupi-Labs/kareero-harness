@@ -71,15 +71,18 @@ pub(crate) struct ComparedParagraph {
 pub(crate) enum Reply {
     Confirmed {
         reference: Box<Reference>,
+        #[serde(serialize_with = "packet_saved_cv::serialize_review")]
         review: Box<Review>,
     },
     Matches {
         reference: Box<Reference>,
+        #[serde(serialize_with = "packet_saved_cv::serialize_review")]
         review: Box<Review>,
         paragraphs: Vec<ComparedParagraph>,
     },
     Different {
         reference: Box<Reference>,
+        #[serde(serialize_with = "packet_saved_cv::serialize_review")]
         review: Box<Review>,
         issue: TextIssue,
         paragraph: usize,

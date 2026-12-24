@@ -1,5 +1,5 @@
 //! Original generated material and the exact document it saved.
-use super::*;
+use super::{draft_order::section_membership::SectionMembership, *};
 use crate::{
     campaign_document_packet::{Member, saved_cv::Reason},
     career_documents::{DocumentOrigin, GeneratedFileBinding},
@@ -27,7 +27,7 @@ pub(crate) struct Original {
 
 impl Original {
     pub(crate) fn edited(&self) -> bool {
-        self.review.draft.authored_wording.is_some()
+        self.review.draft.requires_local_packet()
     }
 
     pub(crate) fn same(&self, other: &Self) -> bool {
@@ -43,6 +43,68 @@ impl Original {
     pub(crate) fn retained_text(&self) -> RetainedReview {
         retained_cv_text(&self.review.draft, &self.review.operation)
     }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PacketSections<'a> {
+    draft_id: &'a Uuid,
+    root: &'a Operation,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PacketSectionDraft<'a> {
+    request: &'a Request,
+    eligibility: &'a Value,
+    source: &'a EvidenceSource,
+    facts: &'a [ProfileFact],
+    paragraphs: &'a [DraftParagraph],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    authored_wording: Option<cv_wording::AuthoredWording>,
+    packet_sections: PacketSections<'a>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PacketSectionReview<'a> {
+    operation: &'a Operation,
+    draft: PacketSectionDraft<'a>,
+    content_digest: &'a str,
+    state: State,
+    document: &'a Option<StoredDocument>,
+}
+
+/// Applied only to saved-packet replies. The review retained by the
+/// observation still contains the complete membership and authored overlay.
+pub(crate) fn serialize_review<S: serde::Serializer>(
+    review: &Review,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    let draft = &review.draft;
+    let Some(SectionMembership::RootedSections { draft_id, root, .. }) = &draft.section_membership
+    else {
+        return review.serialize(serializer);
+    };
+    PacketSectionReview {
+        operation: &review.operation,
+        draft: PacketSectionDraft {
+            request: &draft.request,
+            eligibility: &draft.eligibility,
+            source: &draft.source,
+            facts: &draft.facts,
+            paragraphs: &draft.paragraphs,
+            authored_wording: draft
+                .authored_wording
+                .as_ref()
+                .and_then(|wording| wording.for_included_facts(&draft.facts)),
+            packet_sections: PacketSections { draft_id, root },
+        },
+        content_digest: &review.content_digest,
+        state: review.state,
+        document: &review.document,
+    }
+    .serialize(serializer)
 }
 
 fn valid_fact(fact: &ProfileFact) -> bool {
@@ -136,10 +198,8 @@ pub(crate) fn read(
         .ok_or(Reason::ReviewUnconfirmed)?;
     let draft = &stored.draft;
     let request = &draft.request;
-    if request.kind != Kind::Cv
-        || draft.authored_wording.is_some() && !scope.permits_edited_cv
-        || draft.section_membership.is_some()
-    {
+    let edited = draft.requires_local_packet();
+    if request.kind != Kind::Cv || edited && !scope.permits_edited_cv {
         return Err(Reason::UnsupportedOriginal);
     }
     if !stored.save_attempted
@@ -152,13 +212,16 @@ pub(crate) fn read(
     {
         return Err(Reason::ReviewUnconfirmed);
     }
-    check_original_paragraphs(&documents, draft)?;
-    let claim = draft
-        .authored_wording
-        .as_ref()
-        .map(|_| draft_order::verify_packet_claim(root, &operation, &stored))
+    let claim = edited
+        .then(|| draft_order::verify_packet_claim(root, &operation, &stored))
         .transpose()
         .map_err(|_| Reason::ReviewUnconfirmed)?;
+    let original = if draft.section_membership.is_some() {
+        claim.as_ref().ok_or(Reason::ReviewUnconfirmed)?.original()
+    } else {
+        draft
+    };
+    check_original_paragraphs(&documents, original)?;
 
     let (saved, bytes) = exact_file(root, &operation, member, &stored)?;
     let token = stored.token.clone();
