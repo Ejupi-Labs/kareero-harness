@@ -1292,13 +1292,46 @@ class KeyboardEvidence(unittest.TestCase):
         for change, reason in (
                 (rows[:-1], 'campaign-draft-takeover-control'),
                 ([*rows[:-1], dict(rows[-1], states={'VISIBLE', 'SHOWING', 'FOCUSABLE'})],
-                 'campaign-draft-takeover-control'),
+                 'campaign-draft-takeover-held'),
+                ([*rows[:-1], dict(rows[-1], name='Check saved CV draft status')],
+                 'campaign-draft-takeover-held'),
                 ([*rows[:-1], dict(rows[-1], parent='document')], 'campaign-draft-takeover-review'),
                 ([item for item in rows if not item['text'].startswith('Review ID:')],
                  'campaign-draft-takeover-review')):
             with self.subTest(reason=reason), self.assertRaises(cv.WindowFailure) as failure:
                 cv.review_takeover_groups(change, inputs)
             self.assertEqual(failure.exception.reason, reason)
+
+    def test_review_takeover_holds_the_scanned_identity_at_native_focus_handoff(self):
+        inputs, initial = self.takeover_review_rows()
+        for replacement in ('review-id', 'button'):
+            with self.subTest(replacement=replacement):
+                actor = Mock()
+
+                def scan(proof, reason, **options):
+                    if reason == 'campaign-draft-takeover-position':
+                        self.assertTrue(options['settle_last'])
+                        proof(initial)
+
+                def activate(name, reason, **options):
+                    if name != 'Take over editing':
+                        return
+                    changed = [dict(item) for item in initial]
+                    if replacement == 'review-id':
+                        next(item for item in changed if item['text'].startswith('Review ID:'))['text'] = (
+                            'Review ID: 12345678-1234-4234-8234-123456789abd')
+                    else:
+                        changed[-1]['id'] = 'another-takeover'
+                    options['selector'](changed)
+                    self.fail('a changed proof reached the takeover action')
+
+                actor.scan.side_effect = scan
+                actor.activate.side_effect = activate
+                with self.assertRaises(cv.WindowFailure) as failure:
+                    cv.review_material(actor, inputs)
+                self.assertEqual(failure.exception.reason, 'campaign-draft-takeover-review')
+                actor.read.assert_not_called()
+                actor.mark.assert_not_called()
 
     def test_document_language_is_entered_before_reviewing_the_real_facts(self):
         class JourneyRecorder:
