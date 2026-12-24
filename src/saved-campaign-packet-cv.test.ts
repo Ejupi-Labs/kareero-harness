@@ -458,6 +458,12 @@ it('keeps the previous Word check in context after the latest file cannot be ver
   expect(panel.querySelector('.saved-cv-text')).toBe(prior);
   expect(panel.querySelector('.feedback')?.textContent).toContain('earlier check');
   expect(panel.querySelector('.feedback')?.textContent).not.toContain('Text matches');
+  answers.file = undefined;
+  press(button);
+  await vi.waitFor(() => expect(outcome()?.textContent).toContain('Same wording and order'));
+  press(action(panel, 'Close comparison'));
+  expect(panel.querySelector('.feedback')?.textContent).not.toContain('did not succeed');
+  expect(panel.querySelector('.saved-cv-text')).toBe(prior);
 });
 
 it('retires selected progress after release without disturbing the selection or continuing the draft lookup', async () => {
