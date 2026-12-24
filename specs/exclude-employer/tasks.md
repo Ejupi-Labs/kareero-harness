@@ -22,6 +22,8 @@
 
 - [ ] T005a Integrate the [verified saved company and exact exclusion](contracts/exclude-a-verified-saved-employer.md) with the actual current Linux applicant, goal, original company, applicant-owned decision custody and frozen request. Exercise separate process recovery, live detail withdrawal, independent scopes and closure capacity. Verify the controlled Direct entry and shelf under T006–T008 and T013–T014. Preserve the existing hold on ordinary access until filtering, delivery and route verification.
 
+- [ ] T005b Apply the [destination employer checks](contracts/search-with-the-current-employer-decisions.md) to protected Search, Preview and fresh assessment under T007–T010. Prove the current policy and both website observations before limits, on release and on reuse. Exercise a later goal and old references after reinstatement. Keep ordinary discovery held from this feature until the wider routes pass.
+
 ## Phase 3 — User Story 1 · Exclude the intended employer (P1)
 
 **Independent test** Apply one scope, then both. Cold-read the original decision and compare the namesake, unresolved lead, proven alias, second applicant and a new goal.
