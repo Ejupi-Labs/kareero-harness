@@ -2,6 +2,8 @@
 use super::*;
 use private_sqlite::PreparedRows;
 
+#[cfg(feature = "protected-employer-discovery")]
+mod application_policy;
 mod review_coverage;
 pub(crate) use review_coverage::{ReviewCoverage, recheck_opening, review_coverage};
 
