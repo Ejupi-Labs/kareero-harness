@@ -424,7 +424,7 @@ fn personal_decision_requires_a_live_source_after_the_last_scope_scan() {
 #[test]
 fn borrowed_personal_decision_keeps_the_original_lock_for_read_and_publication() {
     let (temp, locked) = writing_root();
-    let (_, unrelated) = writing_root();
+    let (_unrelated_directory, unrelated) = writing_root();
     let original = File::open(temp.path()).unwrap();
     assert_eq!(
         unsafe { libc::flock(locked.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },

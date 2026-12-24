@@ -1,5 +1,7 @@
 //! Immutable personal receipts in the writing directory lent by the enrollment owner.
 use super::{AssessInput, Error, Receipt, Result, digest, wire};
+#[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
+use crate::saved_goal_entries::HeldAssessmentPublication;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     ffi::{CStr, CString},
@@ -31,6 +33,15 @@ pub(super) struct Scope {
     pub goal: Uuid,
 }
 
+impl Scope {
+    fn validate(self) -> Result<()> {
+        if self.applicant.is_nil() || self.enrollment.is_nil() || self.goal.is_nil() {
+            return Err(Error::InvalidRequest);
+        }
+        Ok(())
+    }
+}
+
 pub(super) type Page = Batch<Receipt>;
 
 pub(super) struct Batch<T> {
@@ -46,13 +57,20 @@ pub(super) fn check(
     validate: impl Fn(&Receipt) -> Result<()>,
 ) -> Result<Option<Receipt>> {
     let request = wire(input)?;
-    Store::new(root, scope, false, current)?.check(
-        input.review.operation_id,
-        &|receipt, operation, assessed_at| {
-            verify_receipt(receipt, scope, operation, assessed_at, &validate)
-        },
-        |receipt| Ok(wire(&receipt.decision.request)? == request),
-    )
+    Store::new(root, scope, false, current)?.check_receipt(input, &request, validate)
+}
+
+#[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
+pub(super) fn check_held(
+    root: &File,
+    grant: &HeldAssessmentPublication<'_>,
+    scope: Scope,
+    input: &AssessInput,
+    current: impl Fn() -> Result<()>,
+    validate: impl Fn(&Receipt) -> Result<()>,
+) -> Result<Option<Receipt>> {
+    let request = wire(input)?;
+    Store::from_held(root, grant, scope, false, current)?.check_receipt(input, &request, validate)
 }
 
 pub(super) fn publish(
@@ -63,12 +81,23 @@ pub(super) fn publish(
     current: impl Fn() -> Result<()>,
     validate: impl Fn(&Receipt) -> Result<()>,
 ) -> Result<Receipt> {
-    Store::new(root, scope, true, current)?.publish(
-        receipt.decision.request.review.operation_id,
+    Store::new(root, scope, true, current)?.publish_receipt(receipt, assessed_at, validate)
+}
+
+#[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
+pub(super) fn publish_held(
+    root: &File,
+    grant: &HeldAssessmentPublication<'_>,
+    scope: Scope,
+    receipt: Receipt,
+    assessed_at: i64,
+    current: impl Fn() -> Result<()>,
+    validate: impl Fn(&Receipt) -> Result<()>,
+) -> Result<Receipt> {
+    Store::from_held(root, grant, scope, true, current)?.publish_receipt(
         receipt,
         assessed_at,
-        &|receipt, operation, time| verify_receipt(receipt, scope, operation, time, &validate),
-        |first, second| Ok(wire(&first.decision.request)? == wire(&second.decision.request)?),
+        validate,
     )
 }
 
@@ -207,6 +236,18 @@ fn open_at(root: &File, name: &CStr, flags: i32, mode: libc::mode_t) -> io::Resu
     Ok(unsafe { File::from_raw_fd(fd) })
 }
 
+#[cfg(any(
+    test,
+    all(target_os = "linux", feature = "protected-employer-discovery")
+))]
+fn clone_held_directory(original: &File, held: &File) -> Result<(File, Identity)> {
+    let identity = Identity::of(&private_metadata(original, true, 0)?);
+    if Identity::of(&private_metadata(held, true, 0)?) != identity {
+        return Err(Error::StoreUnavailable);
+    }
+    Ok((held.try_clone().map_err(unavailable)?, identity))
+}
+
 fn prefix(scope: Scope) -> Result<String> {
     Ok(format!(
         "personal-assessment-v{VERSION}-{}-",
@@ -249,8 +290,8 @@ struct Loaded<T> {
 
 type Entries<T> = Vec<(Uuid, Loaded<T>)>;
 
-// An independently opened description owns the decision flock. Dropping this
-// guard neither unlocks nor consumes the enrollment owner's borrowed handle.
+// Standalone access owns its independent flock. A held visit shares the
+// description locked by its owner and only closes its duplicate on drop.
 struct Store<'a, C> {
     original: &'a File,
     root: File,
@@ -262,9 +303,7 @@ struct Store<'a, C> {
 
 impl<'a, C: Fn() -> Result<()>> Store<'a, C> {
     fn new(original: &'a File, scope: Scope, exclusive: bool, current: C) -> Result<Self> {
-        if scope.applicant.is_nil() || scope.enrollment.is_nil() || scope.goal.is_nil() {
-            return Err(Error::InvalidRequest);
-        }
+        scope.validate()?;
         let identity = Identity::of(&private_metadata(original, true, 0)?);
         let root = open_at(
             original,
@@ -291,6 +330,73 @@ impl<'a, C: Fn() -> Result<()>> Store<'a, C> {
         };
         store.rejoin()?;
         Ok(store)
+    }
+
+    #[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
+    fn from_held(
+        original: &'a File,
+        grant: &'a HeldAssessmentPublication<'_>,
+        scope: Scope,
+        exclusive: bool,
+        current: C,
+    ) -> Result<Store<'a, impl Fn() -> Result<()> + 'a>>
+    where
+        C: 'a,
+    {
+        scope.validate()?;
+        let qualify = move || {
+            if !grant.matches(scope.applicant, scope.enrollment, scope.goal) || !grant.current() {
+                return Err(Error::StoreUnavailable);
+            }
+            Ok(())
+        };
+        qualify()?;
+        let (root, identity) = clone_held_directory(original, grant.directory())?;
+        let store = Store {
+            original,
+            root,
+            identity,
+            scope,
+            exclusive,
+            current: move || {
+                qualify()?;
+                current()
+            },
+        };
+        store.rejoin()?;
+        Ok(store)
+    }
+
+    fn check_receipt(
+        &self,
+        input: &AssessInput,
+        request: &str,
+        validate: impl Fn(&Receipt) -> Result<()>,
+    ) -> Result<Option<Receipt>> {
+        self.check(
+            input.review.operation_id,
+            &|receipt, operation, assessed_at| {
+                verify_receipt(receipt, self.scope, operation, assessed_at, &validate)
+            },
+            |receipt| Ok(wire(&receipt.decision.request)? == request),
+        )
+    }
+
+    fn publish_receipt(
+        &self,
+        receipt: Receipt,
+        assessed_at: i64,
+        validate: impl Fn(&Receipt) -> Result<()>,
+    ) -> Result<Receipt> {
+        self.publish(
+            receipt.decision.request.review.operation_id,
+            receipt,
+            assessed_at,
+            &|receipt, operation, time| {
+                verify_receipt(receipt, self.scope, operation, time, &validate)
+            },
+            |first, second| Ok(wire(&first.decision.request)? == wire(&second.decision.request)?),
+        )
     }
 
     fn rejoin(&self) -> Result<()> {
@@ -596,7 +702,7 @@ impl<'a, C: Fn() -> Result<()>> Store<'a, C> {
         let target = self.name(operation)?;
         // Scanning existing receipts can outlast the remaining source lifetime.
         // Confirm this applicant, posting and fact selection at publication.
-        (self.current)()?;
+        self.rejoin()?;
         if unsafe {
             libc::linkat(
                 libc::AT_FDCWD,
