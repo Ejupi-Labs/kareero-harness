@@ -22,15 +22,17 @@ export type PacketCvRead = ConfirmedPacketCv | PacketCvFailure;
 export type PacketCvComparison = { state: 'matches'; reference: SavedPacketCvReference; review: SavedPacketCvReview; paragraphs: ComparedPacketParagraph[] }
   | { state: 'different'; reference: SavedPacketCvReference; review: SavedPacketCvReview; issue: 'missing' | 'unexpected' | 'changed'; paragraph: number }
   | PacketCvFailure;
+export type PacketDraftComparisonPhase = 'draft_unavailable' | 'file_unconfirmed';
 export type PacketDraftComparison =
   | { state: 'ready'; revision: number; sections: Exclude<SectionComparison, { kind: 'unavailable' }> }
-  | { state: 'no_draft' | 'draft_unavailable' | 'file_unconfirmed' | 'unsupported' | 'superseded' };
+  | { state: PacketDraftComparisonPhase | 'no_draft' | 'unsupported' | 'superseded' };
+type PacketDraftComparisonControl = { signal: AbortSignal; phase(state: PacketDraftComparisonPhase): void };
 export type PacketCvInspection = { state: 'setup_available' | 'uninspected' | 'unconfirmed' | 'superseded' } | PacketCvFailure;
 type CheckPacketCvInspection = (original: ConfirmedPacketCv, owned: () => boolean, signal: AbortSignal) => Promise<PacketCvInspection>;
 export type SavedPacketCvService = {
   read(reference: SavedPacketCvReference): Promise<PacketCvRead>;
   compare(original: ConfirmedPacketCv): Promise<PacketCvComparison>;
-  compareDraft?(original: ConfirmedPacketCv, current: () => boolean): Promise<PacketDraftComparison>;
+  compareDraft?(original: ConfirmedPacketCv, current: () => boolean, control?: PacketDraftComparisonControl): Promise<PacketDraftComparison>;
   inspectionFor?(goalId: string): CheckPacketCvInspection | undefined;
 };
 type Call = (command: string, args: Record<string, unknown>) => Promise<unknown>;
@@ -251,11 +253,20 @@ function validComparisonDraft(view: DraftView, scope: DraftScope, original: Conf
   return view.head.operation.operationId !== operation.operationId || exactSavedPacketValue(view.review, original.review);
 }
 
-async function compareDraftWithPacket(original: ConfirmedPacketCv, current: () => boolean, call: Call): Promise<PacketDraftComparison> {
+async function compareDraftWithPacket(original: ConfirmedPacketCv, current: () => boolean, call: Call,
+  control?: PacketDraftComparisonControl): Promise<PacketDraftComparison> {
   const deadlineMs = 10_000;
   let active = true, retired = false;
-  let failed: 'file_unconfirmed' | 'draft_unavailable' = 'file_unconfirmed';
+  let failed: PacketDraftComparisonPhase = 'file_unconfirmed';
+  function phase(state: PacketDraftComparisonPhase) {
+    failed = state;
+    control?.phase(state);
+  }
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let stop!: () => void;
+  const stopped = new Promise<null>(resolve => {
+    stop = () => { active = false; resolve(null); };
+  });
   const owned = () => {
     if (!retired) {
       try { retired = !current(); }
@@ -263,11 +274,11 @@ async function compareDraftWithPacket(original: ConfirmedPacketCv, current: () =
     }
     return !retired;
   };
-  const refusal = (): PacketDraftComparison => ({ state: owned() ? failed : 'superseded' });
-  const held = () => active && owned();
+  const refusal = (): PacketDraftComparison => ({ state: !control?.signal.aborted && owned() ? failed : 'superseded' });
+  const held = () => active && !control?.signal.aborted && owned();
   const checkedCall = async (command: string, args?: Record<string, unknown>): Promise<unknown> => {
     if (!args || !held()) throw new Error('comparison unavailable');
-    const reply = await call(command, structuredClone(args));
+    const reply = await Promise.race([call(command, structuredClone(args)), stopped]);
     if (!held() || !bounded(reply, responseLimit) ||
         (command === 'list_campaign_materials' && !keys(reply, 'reviews', 'nextBefore'))) throw new Error('comparison unavailable');
     return structuredClone(reply);
@@ -284,7 +295,7 @@ async function compareDraftWithPacket(original: ConfirmedPacketCv, current: () =
       return { state: 'unsupported' };
     if (!exactSavedPacketValue(earlier, frozen)) return refusal();
 
-    failed = 'draft_unavailable';
+    phase('draft_unavailable');
     const scope = comparisonScope(frozen);
     if (!scope) return refusal();
     const candidate = await currentCandidate(checkedCall, scope);
@@ -294,7 +305,7 @@ async function compareDraftWithPacket(original: ConfirmedPacketCv, current: () =
     if (before.value === null) return { state: 'no_draft' };
     if (!validComparisonDraft(before.value, scope, frozen)) return refusal();
 
-    failed = 'file_unconfirmed';
+    phase('file_unconfirmed');
     const decoded = await readers.compare(frozen);
     if (!held()) return refusal();
     if (decoded.state === 'unavailable' && decoded.reason === 'unsupported_document') return { state: 'unsupported' };
@@ -302,26 +313,32 @@ async function compareDraftWithPacket(original: ConfirmedPacketCv, current: () =
 
     const again = await readers.read(frozen.reference);
     if (!held() || !exactSavedPacketValue(again, frozen)) return refusal();
-    failed = 'draft_unavailable';
+    phase('draft_unavailable');
     const after = await drafts.read(scope.context, before.value.binding.draftId, frozen.review.operation);
     if (!held() || !after.ok || !after.value || !validComparisonDraft(after.value, scope, frozen) ||
         !exactSavedPacketValue(after.value, before.value)) return refusal();
     const stillCurrent = await currentCandidate(checkedCall, scope);
     if (!held() || !exactSavedPacketValue(stillCurrent, candidate)) return refusal();
 
-    failed = 'file_unconfirmed';
+    phase('file_unconfirmed');
     const sections = compareSavedSections(frozen.review.draft.paragraphs, decoded.paragraphs, after.value.review.draft.paragraphs);
     return sections.kind === 'unavailable' || !held() ? refusal() : { state: 'ready', revision: after.value.head.ordinal, sections };
   }
 
   try {
     if (!held()) return refusal();
-    const deadline = new Promise<PacketDraftComparison>(resolve => {
-      timer = setTimeout(() => { active = false; resolve(refusal()); }, deadlineMs);
-    });
-    return await Promise.race([visit(), deadline]);
+    phase('file_unconfirmed');
+    // A mounted reader already has the interaction deadline. The standalone
+    // service keeps its original deadline when called without that owner.
+    if (control) control.signal.addEventListener('abort', stop, { once: true });
+    else timer = setTimeout(stop, deadlineMs);
+    return await Promise.race([visit(), stopped.then(refusal)]);
   } catch { return refusal(); }
-  finally { active = false; clearTimeout(timer); }
+  finally {
+    clearTimeout(timer);
+    control?.signal.removeEventListener('abort', stop);
+    stop();
+  }
 }
 
 /** One inline reader owns the receipts. No inspection proof outlives its Check. */
@@ -371,7 +388,7 @@ export function createNativeSavedPacketCvService(call: Call): SavedPacketCvServi
   const readers = savedPacketCvReaders(call);
   return {
     ...readers,
-    compareDraft: (original, current) => compareDraftWithPacket(original, current, call),
+    compareDraft: (original, current, control) => compareDraftWithPacket(original, current, call, control),
     inspectionFor: goalId => savedCvInspectionEnabled() ? packetInspection(goalId, call, readers.read) : undefined,
   };
 }

@@ -1,7 +1,7 @@
 import { captureDocumentScroll } from './document-recovery-feedback';
 import { presentDraftComparison } from './saved-cv-draft-comparison';
 import { revealSavedCvControl } from './saved-cv-receipt-view';
-import type { ConfirmedPacketCv, PacketCvComparison, PacketCvFailure, PacketDraftComparison, SavedPacketCvReference, SavedPacketCvService } from './native-saved-campaign-packet-cv';
+import type { ConfirmedPacketCv, PacketCvComparison, PacketCvFailure, PacketDraftComparison, PacketDraftComparisonPhase, SavedPacketCvReference, SavedPacketCvService } from './native-saved-campaign-packet-cv';
 
 const cannotRead: Record<PacketCvFailure['reason'], string> = {
   reference_unavailable: 'The original packet member could not be matched.',
@@ -372,11 +372,15 @@ export function mountSavedPacketCvReader(options: ReaderOptions) {
     if (!current() || pending || !original || action !== draftAction || !service.compareDraft) return;
     const confirmed = original;
     closeComparison();
-    const unavailable = () => showDraftComparison(confirmed, { state: 'draft_unavailable' });
+    let failure: PacketDraftComparisonPhase = 'draft_unavailable';
+    const unavailable = () => showDraftComparison(confirmed, { state: failure });
     const request = begin(action, 'Checking the latest saved draft…', unavailable);
     if (!request) return;
     const active = () => pending === request && current() && original === confirmed && request.owns();
-    void service.compareDraft(confirmed, active).then(result => {
+    void service.compareDraft(confirmed, active, {
+      signal: request.controller.signal,
+      phase(state) { if (active()) failure = state; },
+    }).then(result => {
       if (!finish(request)) return;
       showDraftComparison(confirmed, result);
     }).catch(() => { if (finish(request)) unavailable(); });
