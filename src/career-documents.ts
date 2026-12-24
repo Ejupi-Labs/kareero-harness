@@ -1,3 +1,6 @@
+import type { DocumentOriginDetails } from './career-document-origin';
+import './career-document-origin.css';
+
 export type DocumentInterpretation = 'document' | 'narrative' | 'fact_candidate';
 export type InspectedDocument = {
   token: string;
@@ -15,9 +18,17 @@ export type SavedDocument = Omit<InspectedDocument, 'token' | 'text' | 'format' 
   duplicateOf?: string | null;
   parentVersionId: string | null;
 };
+// Older clients and imported receipts may omit provenance. Only an explicit native
+// Generated list item can establish an origin lookup.
+export type ListedDocument = SavedDocument & { origin?: 'generated' | 'provided' };
+export const savedDocumentFields = ['fileVersionId', 'filename', 'format', 'interpretation', 'contentDigest', 'byteLength', 'duplicateOf', 'parentVersionId'] as const;
+function sameListedDocument(actual: ListedDocument, expected: ListedDocument): boolean {
+  return actual.origin === expected.origin && savedDocumentFields.every(key => actual[key] === expected[key]);
+}
 export type ImportRequest = { token: string; contentDigest: string; interpretation: DocumentInterpretation; parentVersionId: string | null; operationId: string };
 export type DocumentService = {
-  list(before: string | null): Promise<{ outcome: 'available'; documents: SavedDocument[]; nextBefore: string | null } | { outcome: 'unavailable' }>;
+  list(before: string | null): Promise<{ outcome: 'available'; documents: ListedDocument[]; nextBefore: string | null } | { outcome: 'unavailable' }>;
+  readOrigin?(document: ListedDocument): Promise<DocumentOriginDetails | null>;
   choose(): Promise<{ outcome: 'inspected'; document: InspectedDocument } | { outcome: 'cancelled' | 'cancelled_or_unavailable' | 'unsupported' | 'unavailable' }>;
   import(request: ImportRequest): Promise<{ outcome: 'saved'; document: SavedDocument } | { outcome: 'unavailable' | 'conflict' }>;
   checkImport(request: ImportRequest): Promise<{ outcome: 'saved'; document: SavedDocument } | { outcome: 'absent' | 'pending' | 'unavailable' | 'conflict' }>;
@@ -50,10 +61,13 @@ export function validSaved(value: SavedDocument): boolean {
 export function createCareerDocuments(options: Options) {
   let host: HTMLElement | null = null, disposed = false, choosing = false, checking = false, waiting = false;
   let selected: InspectedDocument | null = null, saved: SavedDocument | null = null, pending: ImportRequest | null = null;
-  let library: SavedDocument[] = [], libraryState: 'loading' | 'available' | 'unavailable' = 'loading', nextBefore: string | null = null, listEpoch = 0;
+  let library: ListedDocument[] = [], libraryState: 'loading' | 'available' | 'unavailable' = 'loading', nextBefore: string | null = null, listEpoch = 0;
   let interpretation: DocumentInterpretation = 'document', message = '', epoch = 0;
   let parentVersionId: string | null = null;
   let checkEpoch = 0;
+  let originEpoch = 0;
+  let origin: { document: ListedDocument; state: 'loading' | 'unavailable' | 'available'; detail?: DocumentOriginDetails } | null = null;
+  let originTimer: ReturnType<typeof setTimeout> | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
   const makeId = options.makeId ?? (() => crypto.randomUUID());
   const announce = (value: string) => { if (host && !disposed) options.announce?.(value); };
@@ -98,8 +112,37 @@ export function createCareerDocuments(options: Options) {
     if (message) { const status = doc.createElement('div'); status.className = 'feedback'; const p = doc.createElement('p'); p.textContent = message; status.append(p); if (pending && !waiting) status.append(button('Check import', 'check', () => void check(), checking)); section.append(status); }
     const librarySection = doc.createElement('section'); const libraryHeading = doc.createElement('h2'); libraryHeading.textContent = 'Saved sources'; librarySection.append(libraryHeading);
     const state = doc.createElement('p'); state.textContent = libraryState === 'loading' ? 'Loading saved sources…' : libraryState === 'unavailable' ? 'Saved sources could not be refreshed.' : library.length ? 'Saved on this device. Importing did not share these sources.' : 'No saved sources yet.'; librarySection.append(state);
-    if (libraryState === 'unavailable') librarySection.append(button('Refresh sources', 'refresh', () => void load()));
-    if (library.length) { const list = doc.createElement('ul'); for (const item of library) { const row = doc.createElement('li'); row.textContent = `${item.filename} · ${item.format === 'history_json' ? 'Application history' : item.format.toUpperCase()}${item.duplicateOf ? ' · same bytes as another saved version' : ''}`; list.append(row); } librarySection.append(list); }
+    if (libraryState === 'unavailable' || (libraryState === 'available' && library.some(item => item.format === 'docx' && item.origin !== 'generated' && item.origin !== 'provided')))
+      librarySection.append(button('Refresh sources', 'refresh', () => void load()));
+    if (library.length) {
+      const list = doc.createElement('ul'); list.className = 'career-library';
+      for (const item of library) {
+        const row = doc.createElement('li'); row.className = 'career-library-row'; row.dataset.documentVersion = item.fileVersionId;
+        const name = doc.createElement('p'); name.textContent = `${item.filename} · ${item.format === 'history_json' ? 'Application history' : item.format.toUpperCase()}${item.duplicateOf ? ' · same bytes as another saved version' : ''}`; row.append(name);
+        if (item.format === 'docx') {
+          const version = doc.createElement('p'); version.className = 'hint'; version.textContent = `Version ${item.fileVersionId}`; row.append(version);
+        }
+        if (item.format === 'docx' && item.origin === 'provided') {
+          const provided = doc.createElement('p'); provided.className = 'hint'; provided.textContent = 'Provided source'; row.append(provided);
+        } else if (item.format === 'docx') {
+          if (item.origin === 'generated' && options.service.readOrigin) {
+            const active = origin && sameListedDocument(origin.document, item) ? origin : null;
+            const label = active?.state === 'unavailable' ? 'Check saved origin again' : 'Open saved document';
+            const open = button(label, `origin-${item.fileVersionId}`, () => void readOrigin(item), active?.state === 'loading');
+            const panelId = `document-origin-${item.fileVersionId}`;
+            open.setAttribute('aria-label', `${label}: ${item.filename}, version ${item.fileVersionId}`);
+            open.setAttribute('aria-expanded', String(!!active));
+            if (active) open.setAttribute('aria-controls', panelId);
+            row.append(open);
+            if (active) row.append(originPanel(doc, panelId, active));
+          } else {
+            const unavailable = doc.createElement('p'); unavailable.className = 'hint'; unavailable.textContent = 'Saved document origin is unavailable. Refresh saved sources to try again.'; row.append(unavailable);
+          }
+        }
+        list.append(row);
+      }
+      librarySection.append(list);
+    }
     if (nextBefore && libraryState === 'available') librarySection.append(button('Load more sources', 'more', () => void load(nextBefore)));
     section.append(librarySection);
     root.append(section);
@@ -114,8 +157,65 @@ export function createCareerDocuments(options: Options) {
     if (response?.outcome === 'available' && Array.isArray(response.documents) && response.documents.length <= 100 && response.documents.every(validSaved) && new Set(response.documents.map(item => item.fileVersionId)).size === response.documents.length && (response.nextBefore === null || (response.documents.length === 100 && response.nextBefore === response.documents[response.documents.length - 1].fileVersionId)) && (!before || !response.documents.some(item => library.some(existing => existing.fileVersionId === item.fileVersionId)))) {
       const combined = before ? [...library, ...response.documents] : response.documents;
       library = structuredClone(saved && !combined.some(item => item.fileVersionId === saved!.fileVersionId) ? [saved, ...combined] : combined); nextBefore = response.nextBefore; libraryState = 'available';
+      if (origin && !library.some(item => sameListedDocument(item, origin!.document))) clearOrigin();
     } else { libraryState = 'unavailable'; }
     render();
+  }
+  function originPanel(doc: Document, panelId: string, selectedOrigin: NonNullable<typeof origin>) {
+    const panel = doc.createElement('section'); panel.className = 'career-origin-panel'; panel.id = panelId;
+    const heading = doc.createElement('h3'); heading.id = `${panelId}-heading`; panel.setAttribute('aria-labelledby', heading.id);
+    const detail = selectedOrigin.detail;
+    panel.append(heading);
+    if (!detail) {
+      heading.textContent = 'Saved document origin';
+      const status = doc.createElement('p'); status.textContent = selectedOrigin.state === 'loading' ? 'Reading the origin of this saved version…' : 'The origin of this saved version is unavailable. Try opening the same version again.';
+      if (!options.announce) status.setAttribute('role', 'status');
+      panel.append(status); return panel;
+    }
+    heading.textContent = `${detail.title} · Editable DOCX`;
+    const list = doc.createElement('dl');
+    const field = (label: string, value: string) => {
+      const term = doc.createElement('dt'); term.textContent = label;
+      const description = doc.createElement('dd'); description.textContent = value; list.append(term, description);
+    };
+    const file = selectedOrigin.document;
+    field('Opportunity', detail.opportunity);
+    if (detail.layout) {
+      field('Saved draft revision', detail.layout.revision);
+      field('Column widths', detail.layout.widths);
+      field('Section placement', detail.layout.placement);
+      field('Appearance', detail.layout.photo);
+    }
+    field('Review operation', detail.operationId);
+    field('Review fingerprint', detail.reviewDigest);
+    field('Saved file size', `${file.byteLength} bytes`);
+    field('File fingerprint (SHA-256)', file.contentDigest);
+    if (file.duplicateOf) field('Same bytes as version', file.duplicateOf);
+    panel.append(list); return panel;
+  }
+  function clearOrigin() {
+    originEpoch++;
+    if (originTimer !== null) clearTimeout(originTimer);
+    originTimer = null; origin = null;
+  }
+  async function readOrigin(item: ListedDocument) {
+    if (!options.service.readOrigin || disposed || !host || item.origin !== 'generated' || item.format !== 'docx' ||
+        !library.some(document => sameListedDocument(document, item)) ||
+        (origin?.state === 'loading' && sameListedDocument(origin.document, item))) return;
+    clearOrigin();
+    const current = originEpoch;
+    const expected = structuredClone(item);
+    origin = { document: expected, state: 'loading' }; render();
+    announce('Reading the origin of this saved version.');
+    function settle(detail: DocumentOriginDetails | null) {
+      if (disposed || !host || current !== originEpoch || !library.some(document => sameListedDocument(document, expected))) return;
+      if (originTimer !== null) clearTimeout(originTimer);
+      originTimer = null; originEpoch++;
+      origin = detail ? { document: expected, detail, state: 'available' } : { document: expected, state: 'unavailable' };
+      render(); announce(detail ? `${detail.title}, saved version ${expected.fileVersionId}.` : 'The origin of this saved version is unavailable. Try opening the same version again.');
+    }
+    originTimer = setTimeout(() => settle(null), options.deadlineMs ?? 10_000);
+    try { settle(await options.service.readOrigin(expected)); } catch { settle(null); }
   }
   async function choose() {
     if (choosing || pending || disposed) return;
@@ -159,7 +259,7 @@ export function createCareerDocuments(options: Options) {
   }
   return {
     mount(target: HTMLElement) { if (disposed) return; host = target; render('heading', true); void load(); },
-    unmount() { epoch++; choosing = false; if (!pending) { selected = null; saved = null; } host?.replaceChildren(); host = null; },
-    dispose() { disposed = true; epoch++; if (timer) clearTimeout(timer); host?.replaceChildren(); host = null; },
+    unmount() { epoch++; clearOrigin(); choosing = false; if (!pending) { selected = null; saved = null; } host?.replaceChildren(); host = null; },
+    dispose() { disposed = true; epoch++; clearOrigin(); if (timer) clearTimeout(timer); host?.replaceChildren(); host = null; },
   };
 }

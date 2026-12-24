@@ -1,4 +1,5 @@
 import { mountCvLayoutComparison } from './campaign-cv-layout-editor';
+import type { GraphicalFileReference } from './campaign-cv-graphical-action';
 import { markCvWordingOpener, watchCvDecisionKeys } from './campaign-cv-decision-key';
 import { isSectionInsertion, restoredPosition, sameSection, sectionParagraphs, withoutSection, type LocalOmission } from './campaign-cv-section-membership';
 import { changesMembership, fitOrderCheck, keepSectionReaderVisible, revealSectionSaveHint, sectionRecovery, watchSaveRead, type PendingOrder } from './campaign-cv-section-recovery';
@@ -28,6 +29,8 @@ type Options = {
   focusOnMount?: boolean;
   service: CvDraftService;
   receipts?: SavedCvReceipts;
+  onGraphicalHistory?: (file: GraphicalFileReference) => void;
+  backLabel?: string;
   onBack: () => void;
   makeId: () => string;
   announce?: (text: string) => StatusPublication | void;
@@ -441,6 +444,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     original.inert = true;
     const visit = mountCvLayoutComparison(host, {
       draft: revision, preview: service.previewLayout,
+      graphicalFile: service.graphicalFile, makeId: options.makeId, onHistory: options.onGraphicalHistory,
       active: () => !disposed && mountedSection === original && original.parentElement === host && view === revision,
       back() {
         if (layoutVisit !== visit) return;
@@ -711,7 +715,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     const goalTitle = 'goalTitle' in source && typeof source.goalTitle === 'string' ? source.goalTitle : source.goalId;
     const resultHeading = heading('h2', source.listingTitle, 'result');
     section.append(heading('h1', 'Campaign CV draft', 'heading'),
-      button('Back to document preparation', 'back', () => {
+      button(options.backLabel ?? 'Back to document preparation', 'back', () => {
         if (wordingEditor) wordingEditor.requestLeave(options.onBack); else options.onBack();
       }), resultHeading,
       text('p', `Goal ${goalTitle} · Opportunity ${publication.authority} / ${publication.tenant} / ${publication.postingId}`, 'draft-opportunity'),

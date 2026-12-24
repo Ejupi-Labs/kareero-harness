@@ -7,8 +7,8 @@ use crate::{
         draft_order::{
             self, CheckInput as OrderCheckInput, DraftBinding, DraftView, ExportCheck, ExportInput,
             ExportReceipt, ExportReview, HistoryInput, OrderCheck, OrderSave, OrderSavePage,
-            ReadInput, SaveInput as OrderSaveInput, StageInput, TakeOverInput, layout_preview,
-            saved_binding, wording,
+            ReadInput, SaveInput as OrderSaveInput, StageInput, TakeOverInput, graphical_file,
+            layout_preview, saved_binding, wording,
         },
         letter_draft,
         standalone_letter::{self, ActiveAnchor, HistoryAnchor, OriginalLetter},
@@ -57,11 +57,33 @@ pub(crate) struct OriginInput {
 pub(crate) struct ListInput {
     goal_id: Uuid,
     #[serde(default)]
+    view: Option<ListView>,
+    #[serde(default)]
     operation_id: Option<Uuid>,
     #[serde(default)]
     original_letter: Option<Operation>,
     #[serde(deserialize_with = "required_option")]
     before: Option<Uuid>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ListView {
+    DocumentHistory,
+}
+
+impl ListInput {
+    fn is_history_page(&self) -> Result<bool, Error> {
+        match self.view {
+            None => Ok(false),
+            Some(ListView::DocumentHistory)
+                if self.original_letter.is_none() && self.operation_id.is_none() =>
+            {
+                Ok(true)
+            }
+            Some(ListView::DocumentHistory) => Err(Error::ReviewUnavailable),
+        }
+    }
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -131,7 +153,9 @@ pub(crate) async fn list_campaign_materials<R: Runtime>(
     let path = root(&app)?;
     let reviews = state.inner().clone();
     local(move || {
-        if let Some(original) = input.original_letter {
+        if input.is_history_page()? {
+            reviews.mixed_catalogue(&path, input.goal_id, input.before)
+        } else if let Some(original) = input.original_letter {
             if input.before.is_some() || input.operation_id.is_some() {
                 return Err(Error::ReviewUnavailable);
             }
@@ -526,6 +550,19 @@ pub(crate) async fn preview_campaign_cv_layout<R: Runtime>(
 }
 
 #[tauri::command]
+pub(crate) async fn campaign_graphical_cv_file<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, Arc<Reviews>>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<Option<graphical_file::GraphicalReview>, Error> {
+    let value = saved_cv_reference_input(request.body()).ok_or(Error::InvalidRequest)?;
+    let input = graphical_file::Input::parse(value)?;
+    let path = root(&app)?;
+    let reviews = state.inner().clone();
+    local(move || graphical_file::handle(&reviews, &path, input)).await
+}
+
+#[tauri::command]
 pub(crate) async fn present_campaign_cv_draft_export(
     app: AppHandle,
     state: State<'_, Arc<Reviews>>,
@@ -554,6 +591,24 @@ pub(crate) async fn check_campaign_cv_draft_export(
 ) -> Result<ExportCheck, Error> {
     let path = root(&app)?;
     local(move || draft_order::check_file(&path, input)).await
+}
+
+#[test]
+fn mixed_history_is_an_explicit_page_read_without_a_second_operation() {
+    use serde_json::json;
+    let goal = Uuid::new_v4();
+    let page = json!({"view":"document_history","goalId":goal,"before":null});
+    let input = serde_json::from_value::<ListInput>(page.clone()).unwrap();
+    assert!(input.is_history_page().unwrap());
+    let strict = serde_json::from_value::<ListInput>(json!({"goalId":goal,"before":null})).unwrap();
+    assert!(!strict.is_history_page().unwrap());
+    let mut crossed = page.clone();
+    crossed["operationId"] = json!(Uuid::new_v4());
+    let exact = serde_json::from_value::<ListInput>(crossed).unwrap();
+    assert_eq!(exact.is_history_page(), Err(Error::ReviewUnavailable));
+    let mut unknown = page;
+    unknown["view"] = json!("other");
+    assert!(serde_json::from_value::<ListInput>(unknown).is_err());
 }
 
 #[test]

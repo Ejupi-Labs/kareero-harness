@@ -2,11 +2,15 @@ import type { CvDraftService, DraftView, FactReference } from './campaign-cv-dra
 import { validLayoutPreview, type CvLayout, type CvLayoutPreview } from './campaign-cv-layout';
 import type { Paragraph } from './campaign-reviewed-material';
 import { focusWorkspaceControl } from './workspace-focus';
+import { mountGraphicalFileDecision, type GraphicalFileReference } from './campaign-cv-graphical-action';
 import './campaign-cv-layout-editor.css';
 
 type Options = {
   draft: DraftView;
   preview: NonNullable<CvDraftService['previewLayout']>;
+  graphicalFile?: CvDraftService['graphicalFile'];
+  makeId?: () => string;
+  onHistory?: (file: GraphicalFileReference) => void;
   active(): boolean;
   back(): void;
 };
@@ -44,6 +48,11 @@ export function mountCvLayoutComparison(host: HTMLElement, options: Options) {
   const review = source.review.draft;
   const visit = 'cv-appearance-' + ++nextVisit;
   let generation = 0, pending = false, disposed = false;
+  let releaseDecision: (() => void) | undefined;
+  function retireDecision() {
+    releaseDecision?.();
+    releaseDecision = undefined;
+  }
   function element<K extends keyof HTMLElementTagNameMap>(tag: K, value?: string, style?: string) {
     const node = doc.createElement(tag);
     if (value !== undefined) node.textContent = value;
@@ -172,13 +181,27 @@ export function mountCvLayoutComparison(host: HTMLElement, options: Options) {
     }
     const facts = element('details');
     facts.append(element('summary', 'Generated file details · DOCX'),
-      element('p', data.byteLength.toLocaleString() + ' bytes · Created in memory only.'),
+      element('p', data.byteLength.toLocaleString() + ' bytes · Editable Word document.'),
       element('strong', 'SHA-256'), element('code', data.contentDigest));
     const estimate = body.length
       ? 'Estimated columns. Word can wrap text and move it between pages differently.'
       : 'This revision has no fact sections. Its opening text uses the full width.';
     content.replaceChildren(element('h3', 'Graphical · Estimated layout'), element('p', estimate, 'hint'),
       sheet, readingOrder(lines), facts);
+    if (options.graphicalFile && options.makeId) {
+      if (!body.length) {
+        content.prepend(element('p', 'Return to the CV and include a section before saving a two-column file.', 'hint'));
+        return;
+      }
+      const request = generation;
+      const area = element('section', undefined, 'cv-graphical-file');
+      area.setAttribute('aria-label', 'Two-column Word document');
+      content.prepend(area);
+      releaseDecision = mountGraphicalFileDecision(area, {
+        source, preview: data, service: options.graphicalFile, makeId: options.makeId, onHistory: options.onHistory,
+        active: () => current() && generation === request && graphical.checked && area.parentElement === content,
+      });
+    }
   }
   function progress(value: boolean) {
     pending = value;
@@ -186,6 +209,7 @@ export function mountCvLayoutComparison(host: HTMLElement, options: Options) {
     else generate.removeAttribute('aria-disabled');
   }
   function changed() {
+    retireDecision();
     generation++;
     progress(false);
     controls.hidden = !graphical.checked;
@@ -207,6 +231,7 @@ export function mountCvLayoutComparison(host: HTMLElement, options: Options) {
     if (index !== null && (!Number.isInteger(index) || index < 1 || !source.head.order[index])) return;
     const layout: CvLayout = { profile: 'two_columns_v1', widths: selected,
       startNext: index === null ? null : structuredClone(source.head.order[index]) };
+    retireDecision();
     const request = ++generation;
     progress(true);
     status.textContent = 'Checking the saved revision and preparing the DOCX…';
@@ -216,7 +241,8 @@ export function mountCvLayoutComparison(host: HTMLElement, options: Options) {
       if (!current() || request !== generation) return;
       if (result.ok && validLayoutPreview(result.value, source, layout)) {
         showDocument(result.value);
-        status.textContent = 'Layout ready for revision ' + source.head.ordinal + '. No file was saved or inspected.';
+        status.textContent = 'Layout ready for revision ' + source.head.ordinal +
+          (releaseDecision ? '. The actual pages have not been inspected.' : '. No file was saved or inspected.');
         return;
       }
     } catch { /* Do not display native error strings or paths. */ }
@@ -233,6 +259,6 @@ export function mountCvLayoutComparison(host: HTMLElement, options: Options) {
   return {
     focus() { if (current()) focusWorkspaceControl(title, headline); },
     ownsFocus: () => panel.contains(doc.activeElement),
-    dispose() { disposed = true; generation++; panel.remove(); },
+    dispose() { disposed = true; generation++; retireDecision(); panel.remove(); },
   };
 }

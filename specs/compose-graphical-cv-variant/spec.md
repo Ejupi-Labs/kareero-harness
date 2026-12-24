@@ -84,3 +84,9 @@ The approved acceptance of [CV order and Save](https://github.com/Ejupi-Labs/kar
 A person with a retained Campaign or Panta CV can open **Compare CV layouts** beside the ordinary file controls. Show the vacancy and exact saved revision. Let the person read **Plain** and try **Graphical**, choose a width and optionally start one later section in the next column. Show all the words in reading order, including any revised paragraph, and identify the estimated column starts. Keep the original file, any earlier reviews, confirmed facts and the current application choice unchanged.
 
 Use a real in-memory DOCX for the graphical comparison. Make clear which information is estimated, what the actual generated file contains, and that no file was saved or inspected. Comparison requires no photo and infers no identity roles. A separate affirmative review and Save remain required to create any new version. See [the comparison contract](contracts/compare-retained-cv-layouts.md). This is one step toward US1. Mixed History, graphical Save, photo handling and inspection still require the [full export contract](contracts/graphical-cv-export.md).
+
+## Save a two-column CV and reopen that version
+
+When I have compared layouts, I can deliberately **Review graphical CV** and then **Save this document** with Photo off. I can find that exact version beside earlier documents after a restart. My previous Plain file, current draft, selected application material and approved text remain intact. Later draft edits do not change what the earlier file shows. An uncertain save tells me what I can check without creating a second file.
+
+Follow the [file and History contract](contracts/save-two-column-cv.md) and [repeatable verification](quickstart.md#recover-a-separate-two-column-file). This adds a deliberate step after passive comparison. Use in an application, inspection of physical pages, identity roles and photo inclusion still require their own verification.

@@ -1,0 +1,26 @@
+.career-library {
+  padding-inline-start: 1.5rem;
+}
+.career-library-row {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.career-library-row > p + p { margin-block-start: .35rem; }
+.career-library-row:has(> .button) { padding-block: .65rem; }
+.career-library-row > .button { margin-block-start: .65rem; }
+.career-origin-panel {
+  margin-block-start: .7rem;
+  padding: .8rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: .55rem;
+  background: var(--surface);
+}
+.career-origin-panel dl {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: .2rem;
+  margin: .65rem 0 0;
+}
+.career-origin-panel dt { font-weight: 650; }
+.career-origin-panel dd { margin: 0 0 .45rem; overflow-wrap: anywhere; }
+.career-origin-panel dd:last-child { margin-block-end: 0; }

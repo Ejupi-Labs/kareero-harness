@@ -495,7 +495,7 @@ it('opens a saved CV and cover letter alongside a later omission in goal History
   expect(detail.textContent).not.toContain(cv.document.fileVersionId);
   expect(detail.textContent).not.toContain(letter.document.fileVersionId);
   expect(call.mock.calls.map(([, args]) => args?.input)).toEqual([
-    { goalId, before: null }, { goalId, before: null, operationId: cv.operation.operationId },
+    { goalId, before: null, view: 'document_history' }, { goalId, before: null, operationId: cv.operation.operationId },
     { goalId, before: null, originalLetter: letter.operation }, { goalId, before: null, operationId: parent.head.operation.operationId },
     { goalId, before: null, operationId: result.head.operation.operationId },
     { goalId, before: null, operationId: cv.operation.operationId },

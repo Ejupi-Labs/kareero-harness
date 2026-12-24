@@ -1,0 +1,820 @@
+//! Separate Photo-off review, original file claim and passive exact readback.
+use super::{commit_with_live_authority, layout_preview, read_with_store};
+use crate::{
+    campaign::Error,
+    campaign_materials::{
+        self, Draft, DraftParagraph, Operation, Reviews, evidence_digest, required_option,
+        storage_schema, valid_id, validate_operation,
+    },
+    career_document_db::{self, StoreKind},
+    career_documents::{
+        ClaimDestination, DocumentStore, GeneratedFileBinding, GeneratedFileCustody, StoredDocument,
+    },
+    store_file::Witness,
+};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::VecDeque,
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
+use uuid::Uuid;
+
+mod archive;
+use archive::verify_archive;
+
+const RECORD_LIMIT: usize = 256 * 1024;
+const CLAIM_LIMIT: usize = 4096;
+const FILENAME: &str = "CV variant.docx";
+const VERSION: u8 = 1;
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Photo {
+    Off,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+enum Request {
+    Review {
+        request_id: Uuid,
+        composition: Box<layout_preview::Input>,
+        photo: Photo,
+        content_digest: String,
+        byte_length: u32,
+    },
+    Save {
+        goal_id: Uuid,
+        operation: Operation,
+    },
+    Check {
+        goal_id: Uuid,
+        request_id: Uuid,
+        #[serde(deserialize_with = "required_option")]
+        review_digest: Option<String>,
+    },
+}
+
+pub(crate) struct Input(Request);
+impl Input {
+    pub(crate) fn parse(value: &Value) -> Result<Self, Error> {
+        encode(value, RECORD_LIMIT)?;
+        let request = Request::deserialize(value).map_err(|_| Error::InvalidRequest)?;
+        if serde_json::to_value(&request).map_err(|_| Error::InvalidRequest)? != *value {
+            return Err(Error::InvalidRequest);
+        }
+        match &request {
+            Request::Review {
+                request_id,
+                composition,
+                content_digest,
+                byte_length,
+                ..
+            } => {
+                composition.validate()?;
+                if !valid_id(*request_id)
+                    || !valid_digest(content_digest)
+                    || *byte_length == 0
+                    || *byte_length as usize > layout_preview::ARCHIVE_LIMIT
+                {
+                    return Err(Error::InvalidRequest);
+                }
+            }
+            Request::Save { goal_id, operation } => {
+                if !valid_id(*goal_id) {
+                    return Err(Error::InvalidRequest);
+                }
+                validate_operation(operation)?;
+            }
+            Request::Check {
+                goal_id,
+                request_id,
+                review_digest,
+            } => validate_check(*goal_id, *request_id, review_digest.as_deref())?,
+        }
+        Ok(Self(request))
+    }
+}
+
+fn valid_digest(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn validate_check(goal: Uuid, request: Uuid, digest: Option<&str>) -> Result<(), Error> {
+    if !valid_id(goal) || !valid_id(request) || digest.is_some_and(|value| !valid_digest(value)) {
+        return Err(Error::InvalidRequest);
+    }
+    Ok(())
+}
+
+fn encode(value: &impl Serialize, limit: usize) -> Result<String, Error> {
+    let value = serde_json::to_string(value).map_err(|_| Error::StoreUnavailable)?;
+    if value.len() > limit {
+        return Err(Error::InvalidRequest);
+    }
+    Ok(value)
+}
+
+fn decode<T: DeserializeOwned + Serialize>(record: &str, limit: usize) -> Result<T, Error> {
+    let value = serde_json::from_str(record).map_err(|_| Error::StoreUnavailable)?;
+    if encode(&value, limit).map_err(|_| Error::StoreUnavailable)? != record {
+        return Err(Error::StoreUnavailable);
+    }
+    Ok(value)
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Frozen {
+    version: u8,
+    request_id: Uuid,
+    composition: layout_preview::Input,
+    photo: Photo,
+    draft: Draft,
+    parent: Option<Operation>,
+    materials: Witness,
+    token: Uuid,
+    filename: String,
+    byte_length: u32,
+    content_digest: String,
+}
+impl Frozen {
+    fn operation(&self) -> Result<Operation, Error> {
+        Ok(Operation {
+            operation_id: self.request_id,
+            review_digest: evidence_digest(&("retained-graphical-cv-review-v1", self))
+                .map_err(|_| Error::StoreUnavailable)?,
+        })
+    }
+
+    fn matches(&self, current: &layout_preview::Composition) -> bool {
+        self.draft == current.draft
+            && self.parent == current.parent
+            && self.byte_length == current.byte_length
+            && self.content_digest == current.content_digest
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Claim {
+    operation: Operation,
+    actor: Uuid,
+    materials: Witness,
+    initial_documents: Option<Witness>,
+    execution: Option<Witness>,
+}
+
+struct Record {
+    frozen: Frozen,
+    operation: Operation,
+    bytes: Vec<u8>,
+    claim: Option<Claim>,
+    receipt: Option<StoredDocument>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum State {
+    Reviewed,
+    SavePending,
+    Saved,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum Origin {
+    Generated { review: Operation },
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct GraphicalReview {
+    pub(crate) operation: Operation,
+    composition: layout_preview::Input,
+    photo: Photo,
+    paragraphs: Vec<DraftParagraph>,
+    byte_length: u32,
+    pub(crate) content_digest: String,
+    state: State,
+    pub(crate) document: Option<StoredDocument>,
+    origin: Option<Origin>,
+}
+
+#[derive(Default)]
+pub(crate) struct Presentations(Mutex<VecDeque<(PathBuf, Witness, Operation)>>);
+impl Presentations {
+    fn remember(&self, root: &Path, witness: Witness, operation: &Operation) -> Result<(), Error> {
+        let mut entries = self.0.lock().map_err(|_| Error::StoreUnavailable)?;
+        let key = (root.to_owned(), witness, operation.clone());
+        entries.retain(|entry| entry != &key);
+        if entries.len() == 16 {
+            entries.pop_front();
+        }
+        entries.push_back(key);
+        Ok(())
+    }
+    fn contains(
+        &self,
+        root: &Path,
+        witness: Witness,
+        operation: &Operation,
+    ) -> Result<bool, Error> {
+        Ok(self
+            .0
+            .lock()
+            .map_err(|_| Error::StoreUnavailable)?
+            .iter()
+            .any(|entry| entry.0.as_path() == root && entry.1 == witness && &entry.2 == operation))
+    }
+}
+
+fn read_record(db: &Connection, materials: Witness, id: Uuid) -> Result<Option<Record>, Error> {
+    storage_schema::require_no_other_graphical_owner(db, id)?;
+    if !storage_schema::recognize(db)?.has_graphical_cvs() {
+        return Ok(None);
+    }
+    type Raw = (
+        String,
+        String,
+        String,
+        Vec<u8>,
+        Option<String>,
+        Option<String>,
+    );
+    let row: Option<Raw> = db
+        .query_row(
+            "SELECT CASE WHEN length(goal)=36 THEN goal END,
+           CASE WHEN length(review_digest)=64 THEN review_digest END,
+           CASE WHEN length(CAST(record AS BLOB))<=?2 THEN record END,
+           CASE WHEN length(docx) BETWEEN 1 AND ?3 THEN docx END,
+           CASE WHEN claim IS NULL OR length(CAST(claim AS BLOB))<=?4 THEN claim ELSE '' END,
+           CASE WHEN receipt IS NULL OR length(CAST(receipt AS BLOB))<=?4 THEN receipt ELSE '' END
+         FROM graphical_cv_reviews WHERE operation=?1",
+            params![
+                id.to_string(),
+                RECORD_LIMIT as u32,
+                layout_preview::ARCHIVE_LIMIT as u32,
+                CLAIM_LIMIT as u32
+            ],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(|_| Error::StoreUnavailable)?;
+    let Some((goal, digest, record, bytes, claim, receipt)) = row else {
+        return Ok(None);
+    };
+    let frozen: Frozen = decode(&record, RECORD_LIMIT)?;
+    let operation = frozen.operation()?;
+    frozen
+        .composition
+        .validate()
+        .map_err(|_| Error::StoreUnavailable)?;
+    if frozen.version != VERSION
+        || frozen.request_id != id
+        || frozen.materials != materials
+        || !valid_id(frozen.token)
+        || frozen.composition.goal_id()?.to_string() != goal
+        || frozen.filename != FILENAME
+        || frozen.byte_length as usize != bytes.len()
+        || !valid_digest(&digest)
+        || operation.review_digest != digest
+        || format!("{:x}", Sha256::digest(&bytes)) != frozen.content_digest
+    {
+        return Err(Error::StoreUnavailable);
+    }
+    let (draft, parent) = layout_preview::historical_source(db, &frozen.composition)
+        .map_err(|_| Error::StoreUnavailable)?;
+    if draft != frozen.draft || parent != frozen.parent || draft.request.facts.is_empty() {
+        return Err(Error::StoreUnavailable);
+    }
+    verify_archive(&frozen, &bytes)?;
+    let claim: Option<Claim> = claim.map(|raw| decode(&raw, CLAIM_LIMIT)).transpose()?;
+    let receipt: Option<StoredDocument> =
+        receipt.map(|raw| decode(&raw, CLAIM_LIMIT)).transpose()?;
+    if claim.as_ref().is_some_and(|claim| {
+        claim.operation != operation
+            || claim.materials != materials
+            || !valid_id(claim.actor)
+            || claim
+                .initial_documents
+                .is_some_and(|before| before.0 != materials.0)
+            || claim.execution.is_some_and(|actual| {
+                actual.0 != materials.0
+                    || claim
+                        .initial_documents
+                        .is_some_and(|before| before != actual)
+            })
+    }) || receipt.as_ref().is_some_and(|file| {
+        claim.as_ref().is_none_or(|claim| claim.execution.is_none())
+            || file.filename != FILENAME
+            || !Uuid::parse_str(&file.file_version_id).is_ok_and(valid_id)
+            || file.format != "docx"
+            || file.interpretation != "document"
+            || file.parent_version_id.is_some()
+            || file.byte_length != frozen.byte_length
+            || file.content_digest != frozen.content_digest
+    }) {
+        return Err(Error::StoreUnavailable);
+    }
+    Ok(Some(Record {
+        frozen,
+        operation,
+        bytes,
+        claim,
+        receipt,
+    }))
+}
+
+impl Record {
+    fn require_scope(&self, goal: Uuid, digest: Option<&str>) -> Result<(), Error> {
+        if self.frozen.composition.goal_id()? != goal {
+            return Err(Error::ReviewUnavailable);
+        }
+        if digest.is_some_and(|digest| digest != self.operation.review_digest) {
+            return Err(Error::RequestConflict);
+        }
+        Ok(())
+    }
+    fn with_binding<T>(&self, action: impl FnOnce(GeneratedFileBinding<'_>) -> T) -> T {
+        action(GeneratedFileBinding {
+            operation: &self.operation.operation_id.to_string(),
+            review_digest: &self.operation.review_digest,
+            token: &self.frozen.token.to_string(),
+            filename: &self.frozen.filename,
+            content_digest: &self.frozen.content_digest,
+            bytes: &self.bytes,
+        })
+    }
+    fn answer(&self, root: &Path) -> Result<GraphicalReview, Error> {
+        let docs = DocumentStore::new(root);
+        let before = docs.identity().map_err(|_| Error::StoreUnavailable)?;
+        if before.is_some_and(|identity| identity.0 != self.frozen.materials.0) {
+            return Err(Error::StoreUnavailable);
+        }
+        let mut saved = None;
+        let state = match &self.claim {
+            None => {
+                if before.is_some()
+                    && !matches!(
+                        self.with_binding(|binding| docs.read_generated_file(binding))
+                            .map_err(|_| Error::StoreUnavailable)?,
+                        GeneratedFileCustody::Pending
+                    )
+                {
+                    return Err(Error::StoreUnavailable);
+                }
+                State::Reviewed
+            }
+            Some(claim) => {
+                if claim
+                    .initial_documents
+                    .is_some_and(|initial| before != Some(initial))
+                    || claim
+                        .execution
+                        .is_some_and(|expected| before != Some(expected))
+                {
+                    return Err(Error::StoreUnavailable);
+                }
+                if let Some(expected) = claim.execution {
+                    match self
+                        .with_binding(|binding| docs.read_generated_file(binding))
+                        .map_err(|_| Error::StoreUnavailable)?
+                    {
+                        GeneratedFileCustody::Pending if self.receipt.is_none() => {
+                            State::SavePending
+                        }
+                        GeneratedFileCustody::Verified(file) => {
+                            let (proven, bytes) = self
+                                .with_binding(|binding| docs.read_saved_campaign_cv(binding))
+                                .map_err(|_| Error::StoreUnavailable)?;
+                            if file != proven
+                                || self
+                                    .receipt
+                                    .as_ref()
+                                    .is_some_and(|receipt| receipt != &proven)
+                                || bytes != self.bytes
+                                || docs.identity().map_err(|_| Error::StoreUnavailable)?
+                                    != Some(expected)
+                            {
+                                return Err(Error::StoreUnavailable);
+                            }
+                            saved = Some(proven);
+                            State::Saved
+                        }
+                        _ => return Err(Error::StoreUnavailable),
+                    }
+                } else {
+                    if before.is_some()
+                        && !matches!(
+                            self.with_binding(|binding| docs.read_generated_file(binding))
+                                .map_err(|_| Error::StoreUnavailable)?,
+                            GeneratedFileCustody::Pending
+                        )
+                    {
+                        return Err(Error::StoreUnavailable);
+                    }
+                    State::SavePending
+                }
+            }
+        };
+        if docs.identity().map_err(|_| Error::StoreUnavailable)? != before {
+            return Err(Error::StoreUnavailable);
+        }
+        Ok(GraphicalReview {
+            operation: self.operation.clone(),
+            composition: self.frozen.composition.clone(),
+            photo: self.frozen.photo,
+            paragraphs: self.frozen.draft.paragraphs.clone(),
+            byte_length: self.frozen.byte_length,
+            content_digest: self.frozen.content_digest.clone(),
+            state,
+            origin: saved.as_ref().map(|_| Origin::Generated {
+                review: self.operation.clone(),
+            }),
+            document: saved,
+        })
+    }
+}
+
+fn load<T>(
+    root: &Path,
+    id: Uuid,
+    action: impl FnOnce(Record) -> Result<T, Error>,
+) -> Result<Option<T>, Error> {
+    read_with_store(root, |db, witness| {
+        let owner = witness.witness().map_err(|_| Error::StoreUnavailable)?;
+        read_record(db, owner, id)?.map(action).transpose()
+    })
+    .map(Option::flatten)
+}
+
+pub(crate) fn check(
+    root: &Path,
+    goal_id: Uuid,
+    request_id: Uuid,
+    review_digest: Option<&str>,
+) -> Result<Option<GraphicalReview>, Error> {
+    validate_check(goal_id, request_id, review_digest)?;
+    load(root, request_id, |record| {
+        record.require_scope(goal_id, review_digest)?;
+        record.answer(root)
+    })
+}
+
+fn write<T>(
+    root: &Path,
+    action: impl FnOnce(&Connection, Witness) -> Result<(T, Option<i64>), Error>,
+) -> Result<T, Error> {
+    let mut bound = career_document_db::open_existing_writer(
+        root,
+        campaign_materials::FILE,
+        StoreKind::Materials,
+    )
+    .map_err(|_| Error::StoreUnavailable)?
+    .ok_or(Error::ReviewUnavailable)?;
+    let tx = bound
+        .db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|_| Error::StoreUnavailable)?;
+    storage_schema::recognize(&tx)?;
+    let owner = bound
+        .witness
+        .witness()
+        .map_err(|_| Error::StoreUnavailable)?;
+    let (result, expiry) = action(&tx, owner)?;
+    career_document_db::check_binding(&bound.witness, root, bound.leaf)
+        .map_err(|_| Error::StoreUnavailable)?;
+    if let Some(expiry) = expiry {
+        commit_with_live_authority(&tx, expiry, crate::campaign::now)?;
+    }
+    tx.commit().map_err(|_| Error::WriteOutcomeUnknown)?;
+    bound.recheck().map_err(|_| Error::WriteOutcomeUnknown)?;
+    Ok(result)
+}
+
+fn review(
+    reviews: &Reviews,
+    root: &Path,
+    request_id: Uuid,
+    composition: layout_preview::Input,
+    photo: Photo,
+    content_digest: String,
+    byte_length: u32,
+) -> Result<GraphicalReview, Error> {
+    let goal = composition.goal_id()?;
+    let (operation, materials, unclaimed) = layout_preview::with_current(
+        root,
+        &composition,
+        |selected, expiry| {
+            write(root, |db, materials| {
+                let existing = read_record(db, materials, request_id)?;
+                if existing.as_ref().is_some_and(|record| {
+                    record.frozen.composition != composition
+                        || record.frozen.photo != photo
+                        || record.frozen.content_digest != content_digest
+                        || record.frozen.byte_length != byte_length
+                }) {
+                    return Err(Error::RequestConflict);
+                }
+                let current = layout_preview::compose_current(root, db, &composition, selected)?;
+                if current.draft.request.facts.is_empty()
+                    || current.content_digest != content_digest
+                    || current.byte_length != byte_length
+                {
+                    return Err(Error::ReviewUnavailable);
+                }
+                if let Some(record) = existing {
+                    if !record.frozen.matches(&current) || record.bytes != current.bytes {
+                        return Err(Error::StoreUnavailable);
+                    }
+                    return Ok((
+                        (record.operation, materials, record.claim.is_none()),
+                        Some(expiry),
+                    ));
+                }
+                let frozen = Frozen {
+                    version: VERSION,
+                    request_id,
+                    composition: composition.clone(),
+                    photo,
+                    draft: current.draft,
+                    parent: current.parent,
+                    materials,
+                    token: Uuid::new_v4(),
+                    filename: FILENAME.into(),
+                    byte_length,
+                    content_digest: content_digest.clone(),
+                };
+                let operation = frozen.operation()?;
+                verify_archive(&frozen, &current.bytes)?;
+                let candidate = Record {
+                    frozen,
+                    operation,
+                    bytes: current.bytes,
+                    claim: None,
+                    receipt: None,
+                };
+                // No unclaimed review may share an original file identity.
+                candidate.answer(root)?;
+                storage_schema::enable_graphical_cvs(db)?;
+                db.execute("INSERT INTO graphical_cv_reviews(operation,goal,review_digest,record,docx,claim,receipt) VALUES(?,?,?,?,?,NULL,NULL)",
+                params![request_id.to_string(),goal.to_string(),candidate.operation.review_digest,encode(&candidate.frozen, RECORD_LIMIT)?,candidate.bytes])
+                .map_err(|_| Error::StoreUnavailable)?;
+                Ok(((candidate.operation, materials, true), Some(expiry)))
+            })
+        },
+    )?;
+    if unclaimed {
+        reviews
+            .graphical_presented
+            .remember(root, materials, &operation)?;
+    }
+    check(
+        root,
+        goal,
+        operation.operation_id,
+        Some(&operation.review_digest),
+    )?
+    .ok_or(Error::ReviewUnavailable)
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum SavePoint {
+    AfterClaim,
+    AfterImport,
+}
+
+pub(super) fn save_with_hook(
+    reviews: &Reviews,
+    root: &Path,
+    goal: Uuid,
+    operation: Operation,
+    mut hook: impl FnMut(SavePoint) -> Result<(), Error>,
+) -> Result<GraphicalReview, Error> {
+    validate_check(goal, operation.operation_id, Some(&operation.review_digest))?;
+    let record = load(root, operation.operation_id, |record| {
+        record.require_scope(goal, Some(&operation.review_digest))?;
+        Ok(record)
+    })?
+    .ok_or(Error::ReviewUnavailable)?;
+    if record.claim.is_some() {
+        return check(
+            root,
+            goal,
+            operation.operation_id,
+            Some(&operation.review_digest),
+        )?
+        .ok_or(Error::ReviewUnavailable);
+    }
+    let actor = Uuid::new_v4();
+    let first = layout_preview::with_current(
+        root,
+        &record.frozen.composition,
+        |selected, expiry| {
+            write(root, |db, materials| {
+                let record = read_record(db, materials, operation.operation_id)?
+                    .ok_or(Error::ReviewUnavailable)?;
+                record.require_scope(goal, Some(&operation.review_digest))?;
+                if record.claim.is_some() {
+                    return Ok((false, None));
+                }
+                if !reviews
+                    .graphical_presented
+                    .contains(root, materials, &operation)?
+                {
+                    return Err(Error::ReviewUnavailable);
+                }
+                let current = layout_preview::compose_current(
+                    root,
+                    db,
+                    &record.frozen.composition,
+                    selected,
+                )?;
+                if !record.frozen.matches(&current) || record.bytes != current.bytes {
+                    return Err(Error::ReviewUnavailable);
+                }
+                let docs = DocumentStore::new(root);
+                let initial = docs
+                    .read_file_destination()
+                    .map_err(|_| Error::StoreUnavailable)?;
+                record.answer(root)?;
+                if initial.is_some_and(|identity| identity.0 != materials.0)
+                    || docs.identity().map_err(|_| Error::StoreUnavailable)? != initial
+                {
+                    return Err(Error::StoreUnavailable);
+                }
+                let claim = Claim {
+                    operation: operation.clone(),
+                    actor,
+                    materials,
+                    initial_documents: initial,
+                    execution: None,
+                };
+                let changed = db.execute("UPDATE graphical_cv_reviews SET claim=? WHERE operation=? AND review_digest=? AND claim IS NULL AND receipt IS NULL",
+                params![encode(&claim, CLAIM_LIMIT)?,operation.operation_id.to_string(),operation.review_digest]).map_err(|_| Error::StoreUnavailable)?;
+                if changed != 1 || docs.identity().map_err(|_| Error::StoreUnavailable)? != initial
+                {
+                    return Err(Error::StoreUnavailable);
+                }
+                Ok((true, Some(expiry)))
+            })
+        },
+    )?;
+    if !first {
+        return check(
+            root,
+            goal,
+            operation.operation_id,
+            Some(&operation.review_digest),
+        )?
+        .ok_or(Error::ReviewUnavailable);
+    }
+    hook(SavePoint::AfterClaim)?;
+    // Only the original claimant can reserve the exact Documents destination.
+    write(root, |db, materials| {
+        let record = read_record(db, materials, operation.operation_id)?
+            .ok_or(Error::WriteOutcomeUnknown)?;
+        record.require_scope(goal, Some(&operation.review_digest))?;
+        let claim = record
+            .claim
+            .as_ref()
+            .filter(|claim| claim.actor == actor && claim.execution.is_none())
+            .ok_or(Error::WriteOutcomeUnknown)?;
+        let docs = DocumentStore::new(root);
+        if record.receipt.is_some()
+            || docs.identity().map_err(|_| Error::WriteOutcomeUnknown)? != claim.initial_documents
+        {
+            return Err(Error::WriteOutcomeUnknown);
+        }
+        let destination = docs
+            .claim_graphical_destination(ClaimDestination {
+                profile: materials.0,
+                existing: claim.initial_documents,
+            })
+            .map_err(|_| Error::WriteOutcomeUnknown)?;
+        if destination.0 != materials.0
+            || claim
+                .initial_documents
+                .is_some_and(|before| before != destination)
+        {
+            return Err(Error::WriteOutcomeUnknown);
+        }
+        let entered = Claim {
+            execution: Some(destination),
+            ..claim.clone()
+        };
+        let changed = db.execute("UPDATE graphical_cv_reviews SET claim=? WHERE operation=? AND review_digest=? AND claim=? AND receipt IS NULL",
+            params![encode(&entered, CLAIM_LIMIT)?,operation.operation_id.to_string(),operation.review_digest,encode(claim, CLAIM_LIMIT)?]).map_err(|_| Error::WriteOutcomeUnknown)?;
+        if changed != 1 {
+            return Err(Error::WriteOutcomeUnknown);
+        }
+        Ok(((), None))
+    })?;
+    // The durable execution proof is now present. No later caller can reach the importer.
+    write(root, |db, materials| {
+        let record = read_record(db, materials, operation.operation_id)?
+            .ok_or(Error::WriteOutcomeUnknown)?;
+        record.require_scope(goal, Some(&operation.review_digest))?;
+        let claim = record
+            .claim
+            .as_ref()
+            .filter(|claim| claim.actor == actor)
+            .ok_or(Error::WriteOutcomeUnknown)?;
+        let destination = claim.execution.ok_or(Error::WriteOutcomeUnknown)?;
+        if record.receipt.is_some() {
+            return Err(Error::WriteOutcomeUnknown);
+        }
+        let docs = DocumentStore::new(root);
+        let before = record.answer(root)?;
+        let imported = if let Some(saved) = before.document {
+            saved
+        } else {
+            record
+                .with_binding(|binding| {
+                    docs.import_claimed_generated(
+                        binding,
+                        ClaimDestination {
+                            profile: materials.0,
+                            existing: Some(destination),
+                        },
+                    )
+                })
+                .map_err(|_| Error::WriteOutcomeUnknown)?
+        };
+        let verified = record.answer(root)?;
+        if verified.document.as_ref() != Some(&imported) {
+            return Err(Error::WriteOutcomeUnknown);
+        }
+        hook(SavePoint::AfterImport)?;
+        let changed = db.execute("UPDATE graphical_cv_reviews SET receipt=? WHERE operation=? AND review_digest=? AND claim=? AND receipt IS NULL",
+            params![encode(&imported, CLAIM_LIMIT)?, operation.operation_id.to_string(),operation.review_digest,encode(claim, CLAIM_LIMIT)?]).map_err(|_| Error::WriteOutcomeUnknown)?;
+        if changed != 1
+            || docs.identity().map_err(|_| Error::WriteOutcomeUnknown)? != Some(destination)
+        {
+            return Err(Error::WriteOutcomeUnknown);
+        }
+        Ok(((), None))
+    })?;
+    check(
+        root,
+        goal,
+        operation.operation_id,
+        Some(&operation.review_digest),
+    )?
+    .ok_or(Error::WriteOutcomeUnknown)
+}
+
+pub(crate) fn handle(
+    reviews: &Reviews,
+    root: &Path,
+    input: Input,
+) -> Result<Option<GraphicalReview>, Error> {
+    match input.0 {
+        Request::Review {
+            request_id,
+            composition,
+            photo,
+            content_digest,
+            byte_length,
+        } => review(
+            reviews,
+            root,
+            request_id,
+            *composition,
+            photo,
+            content_digest,
+            byte_length,
+        )
+        .map(Some),
+        Request::Save { goal_id, operation } => {
+            save_with_hook(reviews, root, goal_id, operation, |_| Ok(())).map(Some)
+        }
+        Request::Check {
+            goal_id,
+            request_id,
+            review_digest,
+        } => check(root, goal_id, request_id, review_digest.as_deref()),
+    }
+}

@@ -449,7 +449,7 @@ it.each(coldLetterRoutes)('reports cold %s %s original custody as %s in active r
     expect(detail?.textContent).not.toContain('Saved original file:');
   }
   expect(native.mock.calls.slice(beforeHistory)).toEqual([
-    ['list_campaign_materials', { input: { goalId: goal.id, before: null } }],
+    ['list_campaign_materials', { input: { goalId: goal.id, before: null, view: 'document_history' } }],
     ['list_campaign_materials', { input: exactLetterHistory(selected.operation) }],
   ]);
 });
@@ -929,7 +929,7 @@ it.each(paths)('takes a held %s letter with %s evidence to the exact read-only g
   expect(body?.textContent).toContain(selected.document!.fileVersionId);
   expect(body?.textContent).not.toContain(equalBytes.document!.fileVersionId);
   expect(native.mock.calls.slice(before)).toEqual([
-    ['list_campaign_materials', { input: { goalId: goal.id, before: null } }],
+    ['list_campaign_materials', { input: { goalId: goal.id, before: null, view: 'document_history' } }],
     ['list_campaign_materials', { input: exactLetterHistory(selected.operation) }],
   ]);
   await activate(button('Back to goal'));
@@ -1099,9 +1099,9 @@ it.each(paths)('keeps an older %s %s original bound to its passive Check until t
   expect(document.activeElement?.parentElement?.textContent).toContain(`Version ${selected.document!.fileVersionId} · 248 bytes`);
   const exact = exactLetterHistory(selected.operation);
   expect(native.mock.calls.slice(before)).toEqual([
-    ['list_campaign_materials', { input: { goalId: goal.id, before: null } }],
+    ['list_campaign_materials', { input: { goalId: goal.id, before: null, view: 'document_history' } }],
     ['list_campaign_materials', { input: exact }],
-    ['list_campaign_materials', { input: { goalId: goal.id, before: null } }],
+    ['list_campaign_materials', { input: { goalId: goal.id, before: null, view: 'document_history' } }],
     ...Array.from({ length: 3 }, () => ['list_campaign_materials', { input: exact }]),
   ]);
 });
@@ -1882,7 +1882,7 @@ it.each([
     await activate(history);
     expect(document.activeElement?.parentElement?.textContent).toContain(selected.document!.fileVersionId);
     expect(native.mock.calls.slice(before)).toEqual([
-      ['list_campaign_materials', { input: { goalId: goal.id, before: null } }],
+      ['list_campaign_materials', { input: { goalId: goal.id, before: null, view: 'document_history' } }],
       ['list_campaign_materials', { input: exactLetterHistory(selected.operation) }],
     ]);
     return;

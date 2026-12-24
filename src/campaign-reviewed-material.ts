@@ -1,3 +1,4 @@
+import type { GraphicalFileReference } from './campaign-cv-graphical-action';
 import { validMembershipMaterial, validMembershipShape, type SectionMembership } from './campaign-cv-section-membership';
 import type { LetterFileService } from './campaign-letter-file';
 import type { LetterRecovery } from './campaign-letter-recovery';
@@ -57,7 +58,7 @@ export type ActiveLetter = { status: 'editable' | 'held'; original: MaterialRevi
 export type LetterDraftSave = (context: PacketContext, original: MaterialOperation, input: Parameters<SaveLetterWording>[0]) => ReturnType<SaveLetterWording>;
 export type LetterRead = (context: PacketContext, original: MaterialOperation) => Promise<ActiveLetter | null>;
 export type LetterHistoryAnchor = { original: MaterialOperation; file: SavedDocument | null; recordedFile?: SavedDocument };
-type Options = { cvDraftWorkspace?: CvDraftWorkspace; correctSource?: OpenCareerProfile; context: PacketContext; goalTitle?: string; publication?: PacketPublication; checkDraftEntry?: () => Promise<boolean>; service: MaterialService; cvDrafts?: CvDraftService; cvReceipts?: SavedCvReceipts; readLetter?: LetterRead; saveLetterDraft?: LetterDraftSave; letterFile?: (original: MaterialReview) => LetterFileService; letterRecovery?: (original: MaterialOperation) => LetterRecovery; onLetterHistory?: (anchor: LetterHistoryAnchor) => void; onBack: () => void; announce?: (text: string) => void; appStatus?: HTMLElement; appStatusPublication?: () => AppStatusPublication | undefined; deadlineMs?: number; makeId?: () => string };
+type Options = { cvDraftWorkspace?: CvDraftWorkspace; correctSource?: OpenCareerProfile; context: PacketContext; goalTitle?: string; publication?: PacketPublication; checkDraftEntry?: () => Promise<boolean>; service: MaterialService; cvDrafts?: CvDraftService; cvReceipts?: SavedCvReceipts; readLetter?: LetterRead; saveLetterDraft?: LetterDraftSave; letterFile?: (original: MaterialReview) => LetterFileService; letterRecovery?: (original: MaterialOperation) => LetterRecovery; onLetterHistory?: (anchor: LetterHistoryAnchor) => void; onGraphicalHistory?: (file: GraphicalFileReference) => void; onBack: () => void; announce?: (text: string) => void; appStatus?: HTMLElement; appStatusPublication?: () => AppStatusPublication | undefined; deadlineMs?: number; makeId?: () => string };
 const uuid = (value: string) => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(value);
 const hash = (value: string) => typeof value === 'string' && /^[0-9a-f]{64}$/u.test(value);
 const canonical = (value: unknown) => JSON.stringify(value, (_key, item: unknown) => item && typeof item === 'object' && !Array.isArray(item) ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b))) : item);
@@ -1344,6 +1345,11 @@ export function createCampaignReviewedMaterial(options: Options) {
     draftEditor = mountCampaignCvDraft(root, {
       initial: savedDraft, focusOnMount: feedbackControl !== null, service: drafts, makeId: options.makeId ?? newGoalId,
       receipts: options.cvReceipts,
+      onGraphicalHistory: options.onGraphicalHistory && (file => {
+        if (!disposed && host === root && root.isConnected && draftEditor && ticket === draftTicket &&
+            file.goalId === context.selection.goalId && uuid(file.requestId) &&
+            (file.reviewDigest === null || hash(file.reviewDigest))) options.onGraphicalHistory?.(structuredClone(file));
+      }),
       announce: options.announce, appStatus: options.appStatus, appStatusPublication: options.appStatusPublication, workspace: options.cvDraftWorkspace, correctSource: options.correctSource, reviewIsValid: draftReviewIsValid, documentIsValid: validDocument,
       async readEarlierSection(operation) {
         const goalId = context.selection.goalId;

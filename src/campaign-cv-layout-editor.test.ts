@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
 import { mountCampaignCvDraft } from './campaign-cv-draft-editor';
+import { createNativeCvDraftService } from './native-campaign-reviewed-material';
 import { draftContext, draftFixture, fixtureId } from './campaign-cv-draft.test-fixture';
 import { activateCv, cvControl, flushRestore, renderedSections } from './campaign-cv-restore.test-fixture';
 import { validHistoricalMaterial } from './campaign-reviewed-material';
@@ -63,6 +64,198 @@ function openEditor(initial = structuredClone(draftFixture()), overrides: Partia
   const back = () => { const control = button('Back to CV'); control.focus(); control.click(); };
   return { host, opener, open, initial, panel, show, widths, placement, choose, generate, back, previewLayout, other, dispose, editor };
 }
+
+function fileSequence(source = draftFixture()) {
+  const operation = { operationId: fixtureId(912), reviewDigest: '9'.repeat(64) };
+  const draft = structuredClone(source);
+  const passage = draft.review.draft.paragraphs;
+  const review = {
+    composition: { binding: draft.binding, root: draft.root, revision: draft.head.operation,
+      layout: { profile: 'two_columns_v1', widths: 'wider_right', startNext: draft.head.order[1] } },
+    operation, paragraphs: passage, photo: 'off', state: 'reviewed', byteLength: 4157,
+    contentDigest: 'a'.repeat(64), origin: null, document: null,
+  };
+  const saved = { ...review, state: 'saved', origin: { kind: 'generated', review: operation },
+    document: { filename: 'CV variant.docx', fileVersionId: fixtureId(931), parentVersionId: null,
+      format: 'docx', interpretation: 'document', byteLength: 4157, duplicateOf: fixtureId(922),
+      contentDigest: review.contentDigest } };
+  const call = vi.fn<(command: string, args?: Record<string, unknown>) => Promise<unknown>>(async () => {
+    throw Error('A file command must be explicitly expected');
+  });
+  const f = openEditor(draft, { graphicalFile: createNativeCvDraftService(call).graphicalFile });
+  const action = (name: string) => [...f.panel().querySelectorAll('button')]
+    .find(button => !button.closest('[hidden]') && button.textContent === name);
+  const click = (name: string) => {
+    const target = action(name)!;
+    expect(target).toBeTruthy();
+    target.focus();
+    target.click();
+    return target;
+  };
+  const start = () => {
+    f.open(); f.show('Graphical');
+    f.choose(f.widths(), 'wider_right'); f.choose(f.placement(), '1'); f.generate();
+  };
+  return { ...f, call, click, action, start, operation, review, saved };
+}
+
+it.each(['Campaign', 'Panta'])('reviews and explicitly saves only the two-column file in %s', async entry => {
+  const source = entry === 'Campaign' ? draftFixture() : draftFixture({
+    selection: draftContext.selection, assessmentId: draftContext.assessmentId, pantaContextId: fixtureId(911),
+  }, { authority: 'lever', tenant: 'sample', postingId: '42' });
+  const before = structuredClone(source);
+  const f = fileSequence(source);
+  f.start(); await flushRestore();
+  expect(f.call).not.toHaveBeenCalled();
+  expect(f.action('Save this document')).toBeUndefined();
+  expect(f.panel().textContent).toContain('Photo off');
+  f.call.mockResolvedValueOnce(f.review);
+  const reviewer = f.click('Review graphical CV');
+  await flushRestore();
+  expect(f.call).toHaveBeenCalledExactlyOnceWith('campaign_graphical_cv_file', { input: {
+    kind: 'review', requestId: f.operation.operationId, photo: 'off', composition: f.review.composition,
+    contentDigest: f.review.contentDigest, byteLength: f.review.byteLength,
+  } });
+  expect(f.panel().textContent).toContain('Wider right');
+  expect(f.panel().textContent).toContain('Printed labels.');
+  expect(f.action('Save this document')).toBeTruthy();
+  reviewer.click(); await flushRestore();
+  expect(f.call).toHaveBeenCalledTimes(1);
+  f.call.mockResolvedValueOnce(f.saved);
+  const save = f.click('Save this document');
+  save.click(); await flushRestore(); save.click();
+  expect(f.call).toHaveBeenCalledTimes(2);
+  expect(f.call).toHaveBeenLastCalledWith('campaign_graphical_cv_file', { input: {
+    kind: 'save', goalId: draftContext.selection.goalId, operation: f.operation,
+  } });
+  expect(f.panel().textContent).toContain(f.saved.document.fileVersionId);
+  expect(f.panel().textContent).toContain('Document review history');
+  expect(f.panel().textContent).not.toContain('Created in memory only');
+  f.back();
+  expect(cvControl(f.host, 'present-file')).toBeTruthy();
+  expect(f.other).not.toHaveBeenCalled();
+  expect(f.initial).toEqual(before);
+});
+
+it('recovers the exact version when the graphical Save acknowledgement was lost', async () => {
+  const f = fileSequence();
+  f.start(); await flushRestore();
+  f.call.mockResolvedValueOnce(f.review).mockRejectedValueOnce('outcome_unknown');
+  f.click('Review graphical CV'); await flushRestore();
+  const original = f.click('Save this document');
+  await flushRestore(); original.click();
+  expect(f.call).toHaveBeenCalledTimes(2);
+  expect(f.panel().textContent).toContain('Document review history');
+  expect(f.panel().textContent).toContain('Review ID ' + f.operation.operationId);
+  f.call.mockResolvedValueOnce({ ...f.saved, origin: { kind: 'generated', review: f.initial.head.operation } });
+  f.click('Check saved file'); await flushRestore();
+  expect(f.panel().textContent).not.toContain(f.saved.document.fileVersionId);
+  f.call.mockResolvedValueOnce({ ...f.review, state: 'save_pending' });
+  f.click('Check saved file'); await flushRestore();
+  expect(f.panel().textContent).toContain('Review ID ' + f.operation.operationId);
+  f.call.mockResolvedValueOnce(f.saved);
+  f.click('Check saved file'); await flushRestore();
+  expect(f.panel().textContent).toContain(f.saved.document.fileVersionId);
+  for (const [command, args] of f.call.mock.calls.slice(2)) {
+    expect(command).toBe('campaign_graphical_cv_file');
+    expect(args).toEqual({ input: { kind: 'check', goalId: draftContext.selection.goalId,
+      requestId: f.operation.operationId, reviewDigest: f.operation.reviewDigest } });
+  }
+  expect(f.other).not.toHaveBeenCalled();
+});
+
+it('requires a new Enter press after Review and after a pending file check', async () => {
+  const f = fileSequence();
+  f.start(); await flushRestore();
+  const key = (button: HTMLButtonElement, type: 'keydown' | 'keyup', repeat = false) => {
+    button.focus();
+    const event = new KeyboardEvent(type, { key: 'Enter', code: 'Enter', repeat, bubbles: true, cancelable: true });
+    if (button.dispatchEvent(event) && type === 'keydown') button.click();
+    return event.defaultPrevented;
+  };
+  f.call.mockResolvedValueOnce(f.review).mockRejectedValueOnce('outcome_unknown')
+    .mockResolvedValueOnce({ ...f.review, state: 'save_pending' }).mockResolvedValueOnce(f.saved);
+  expect(key(f.action('Review graphical CV')!, 'keydown')).toBe(false);
+  await flushRestore();
+  const save = f.action('Save this document')!;
+  expect(key(save, 'keydown', true)).toBe(true);
+  expect(f.call).toHaveBeenCalledTimes(1);
+  key(save, 'keyup');
+  expect(key(save, 'keydown')).toBe(false);
+  key(save, 'keyup'); await flushRestore();
+  const check = f.action('Check saved file')!;
+  expect(key(check, 'keydown')).toBe(false);
+  await flushRestore();
+  expect(key(check, 'keydown', true)).toBe(true);
+  expect(f.call).toHaveBeenCalledTimes(3);
+  key(check, 'keyup');
+  expect(key(check, 'keydown')).toBe(false);
+  key(check, 'keyup'); await flushRestore();
+  expect(f.call).toHaveBeenCalledTimes(4);
+  expect(f.panel().textContent).toContain(f.saved.document.fileVersionId);
+});
+
+it('ignores a pointer press begun before a file check became available again', async () => {
+  const f = fileSequence();
+  f.start(); await flushRestore();
+  let answer!: (result: unknown) => void;
+  f.call.mockResolvedValueOnce(f.review).mockRejectedValueOnce('outcome_unknown')
+    .mockImplementationOnce(() => new Promise(resolve => { answer = resolve; })).mockResolvedValueOnce(f.saved);
+  f.click('Review graphical CV'); await flushRestore();
+  f.click('Save this document'); await flushRestore();
+  const check = f.click('Check saved file');
+  await flushRestore();
+  expect(check.getAttribute('aria-disabled')).toBe('true');
+  const pointer = { pointerId: 31, isPrimary: true, button: 0, bubbles: true, cancelable: true };
+  check.dispatchEvent(new PointerEvent('pointerdown', pointer));
+  answer({ ...f.review, state: 'save_pending' });
+  await flushRestore();
+  expect(check.hasAttribute('aria-disabled')).toBe(false);
+  check.dispatchEvent(new PointerEvent('pointerup', pointer));
+  expect(check.dispatchEvent(new PointerEvent('click', { ...pointer, detail: 1 }))).toBe(false);
+  await flushRestore();
+  expect(f.call).toHaveBeenCalledTimes(3);
+  f.click('Check saved file'); await flushRestore();
+  expect(f.panel().textContent).toContain(f.saved.document.fileVersionId);
+});
+
+it('does not present a lost review by passive Check or change the request on re-presentation', async () => {
+  const f = fileSequence();
+  f.start(); await flushRestore();
+  f.call.mockRejectedValueOnce('not_confirmed').mockResolvedValueOnce(f.review).mockResolvedValueOnce(f.review);
+  f.click('Review graphical CV'); await flushRestore();
+  f.click('Check review'); await flushRestore();
+  expect(f.action('Save this document')).toBeUndefined();
+  expect(f.call.mock.calls[1][1]).toEqual({ input: { kind: 'check', goalId: draftContext.selection.goalId,
+    requestId: f.operation.operationId, reviewDigest: null } });
+  f.click('Review graphical CV'); await flushRestore();
+  expect(f.call.mock.calls[2]).toEqual(f.call.mock.calls[0]);
+  expect(f.action('Save this document')).toBeTruthy();
+});
+
+it('retires the held review on changing away and back and keeps later reading in place', async () => {
+  const f = fileSequence();
+  f.start(); await flushRestore();
+  let deliver!: (review: typeof f.review) => void;
+  f.call.mockReturnValueOnce(new Promise(resolve => { deliver = resolve; }));
+  f.click('Review graphical CV');
+  const current = f.widths();
+  current.focus();
+  f.choose(current, 'equal'); f.choose(current, 'wider_right');
+  f.generate(); await flushRestore();
+  deliver(f.review); await flushRestore();
+  expect(document.activeElement).toBe(current);
+  expect(f.action('Save this document')).toBeUndefined();
+  f.call.mockResolvedValueOnce(f.review);
+  f.click('Review graphical CV'); await flushRestore();
+  const old = f.action('Save this document')!;
+  expect(old).toBeTruthy();
+  f.show('Plain'); f.show('Graphical');
+  old.click(); await flushRestore();
+  expect(f.action('Save this document')).toBeUndefined();
+  expect(f.call).toHaveBeenCalledTimes(2);
+  expect(f.other).not.toHaveBeenCalled();
+});
 
 function pending() {
   let answer!: (result: Result<CvLayoutPreview>) => void;

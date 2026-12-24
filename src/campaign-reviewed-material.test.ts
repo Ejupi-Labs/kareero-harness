@@ -951,7 +951,7 @@ describe('document review history from the goal detail', () => {
       shell.dispose(); root.remove();
     }
     expect(call.mock.calls).toEqual(Array.from({ length: 2 }, () => [
-      ['list_campaign_materials', { input: { goalId: goal.id, before: null } }],
+      ['list_campaign_materials', { input: { goalId: goal.id, before: null, view: 'document_history' } }],
       ['list_campaign_materials', { input: { goalId: goal.id, before: null, originalLetter: operation } }],
     ]).flat());
   });

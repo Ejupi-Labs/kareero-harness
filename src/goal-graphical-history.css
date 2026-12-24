@@ -1,0 +1,17 @@
+.graphical-history-detail {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+  line-height: 1.55;
+}
+.graphical-history-detail h2 { margin-block: 0 .6rem; }
+.graphical-history-detail h2 + p { font-weight: 650; }
+.graphical-history-detail p { margin-block: .45rem; }
+.graphical-history-detail details { margin-block: .9rem; }
+.graphical-history-detail summary { cursor: pointer; font-weight: 600; }
+.graphical-history-detail summary:focus-visible { outline: 3px solid var(--action); outline-offset: 3px; }
+.graphical-history-detail .actions { display: flex; flex-wrap: wrap; gap: .75rem; }
+.graphical-history-detail .actions + p { color: var(--muted); }
+.graphical-history-detail button { max-inline-size: 100%; white-space: normal; }
+.graphical-history-detail ol { padding-inline-start: 1.5rem; }
+.graphical-history-detail li { margin-block: .55rem; white-space: pre-wrap; }
+.document-history[hidden] { display: none; }

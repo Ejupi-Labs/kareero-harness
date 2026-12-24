@@ -5104,3 +5104,6 @@ mod section_drag_baseline;
 
 #[path = "layout_preview_tests.rs"]
 mod layout_preview_checks;
+
+#[path = "graphical_file_tests.rs"]
+mod graphical_files;

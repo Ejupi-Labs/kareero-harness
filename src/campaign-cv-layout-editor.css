@@ -63,6 +63,26 @@
 .cv-layout-tools .button[aria-disabled=true] { color: var(--muted); background: var(--surface); border-color: var(--border); cursor: wait; }
 .cv-layout-status { margin-block: .625rem; }
 .cv-layout-status:empty { margin: 0; }
+.cv-graphical-file {
+  border-block-start: 1px solid var(--border);
+  margin-block-start: 1rem;
+  padding-block-start: .9rem;
+  overflow-wrap: anywhere;
+}
+.cv-graphical-file p { margin: 0 0 .45rem; line-height: 1.5; }
+.cv-graphical-choice { font-weight: 650; }
+.cv-graphical-actions { display: flex; flex-wrap: wrap; gap: .75rem; align-items: start; margin-block: .8rem; }
+.cv-graphical-actions:empty, .cv-graphical-status:empty, .cv-graphical-receipt:empty { display: none; }
+.cv-graphical-actions .button { max-inline-size: 100%; white-space: normal; }
+.cv-graphical-actions .button[hidden] { display: none; }
+.cv-graphical-actions .button[aria-disabled=true] {
+  color: var(--muted);
+  background: var(--surface);
+  border-color: var(--border);
+  cursor: default;
+}
+.cv-graphical-receipt { padding-inline-start: .9rem; border-inline-start: .2rem solid var(--action); }
+.cv-graphical-receipt strong { display: block; margin-block: .5rem .3rem; }
 .cv-layout-result h3 { margin: 1.35rem 0 .45rem; }
 .cv-layout-sheet {
   border-block-start: .22rem solid var(--action);

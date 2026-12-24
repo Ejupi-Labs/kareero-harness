@@ -1,3 +1,4 @@
+import type { GraphicalFileReference } from './campaign-cv-graphical-action';
 import { createLetterFileService } from './campaign-letter-file';
 import { createLetterRecovery } from './campaign-letter-recovery';
 import { invoke } from '@tauri-apps/api/core';
@@ -10,11 +11,12 @@ import type { PacketContext } from './campaign-document-packet';
 import type { PacketPublication } from './campaign-packet-row';
 import type { SavedDocument } from './career-documents';
 import { exactOperation, sameValue, validOperation, type DraftView, type CvDraftService, type CvDraftWorkspace, type ExportReference, type Result } from './campaign-cv-draft';
-import { layoutInput, validLayoutInput, validLayoutPreview, type CvLayoutPreview } from './campaign-cv-layout';
+import { denseArray, fields, layoutInput, validLayoutInput, validLayoutPreview, validParagraph, type CvLayoutPreview } from './campaign-cv-layout';
+import { createGraphicalFileService, validGraphicalReview, type GraphicalReview } from './campaign-cv-graphical-file';
 import type { OpenCareerProfile, AppStatusPublication } from './campaign-cv-wording-editor';
 
 type Call = (command: string, args?: Record<string, unknown>) => Promise<unknown>;
-type Options = { cvDraftWorkspace?: CvDraftWorkspace; correctSource?: OpenCareerProfile; context: PacketContext; goalTitle?: string; publication?: PacketPublication; checkDraftEntry?: () => Promise<boolean>; onLetterHistory?: (anchor: LetterHistoryAnchor) => void; onBack: () => void; announce?: (text: string) => void; appStatus?: HTMLElement; appStatusPublication?: () => AppStatusPublication | undefined; call?: Call; makeId?: () => string };
+type Options = { cvDraftWorkspace?: CvDraftWorkspace; correctSource?: OpenCareerProfile; context: PacketContext; goalTitle?: string; publication?: PacketPublication; checkDraftEntry?: () => Promise<boolean>; onLetterHistory?: (anchor: LetterHistoryAnchor) => void; onGraphicalHistory?: (file: GraphicalFileReference) => void; onBack: () => void; announce?: (text: string) => void; appStatus?: HTMLElement; appStatusPublication?: () => AppStatusPublication | undefined; call?: Call; makeId?: () => string };
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 
 export function createNativeCvDraftService(call: Call, deadlineMs = 10_000): CvDraftService {
@@ -41,6 +43,7 @@ export function createNativeCvDraftService(call: Call, deadlineMs = 10_000): CvD
   };
   return {
     wording,
+    graphicalFile: createGraphicalFileService((input, nullable) => draftCall('campaign_graphical_cv_file', input, nullable)),
     async previewLayout(view, layout) {
       if (!validLayoutInput(view, layout)) return { ok: false, reason: 'invalid_request' };
       // The request and its expected reply belong to the same saved review even
@@ -82,6 +85,10 @@ export function createNativeCvDraftService(call: Call, deadlineMs = 10_000): CvD
   };
 }
 type ListInput = { goalId: string; before: string | null; operationId?: string; originalLetter?: MaterialOperation };
+export type DocumentHistoryItem = HistoryItem | { graphical: GraphicalReview } |
+  { graphicalUnavailable: { operationId: string; reason: 'collision' | 'unsupported' | 'unavailable' } };
+export type DocumentHistoryPage = { outcome: 'available'; value: { items: DocumentHistoryItem[]; nextBefore: string | null } } |
+  { outcome: 'unavailable' };
 const unavailable = { outcome: 'unavailable' } as const;
 const exactKeys = (value: Record<string, unknown>, keys: string[]) =>
   Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
@@ -94,6 +101,20 @@ function unavailableSection(row: Record<string, unknown>, goalId: string): Unava
       row.operation.operationId === row.root.operationId || typeof row.contentDigest !== 'string' ||
       !/^[0-9a-f]{64}$/u.test(row.contentDigest)) return null;
   return { operation: row.operation, root: row.root, contentDigest: row.contentDigest };
+}
+
+function legacyItem(item: Record<string, unknown>, input: ListInput): HistoryItem | null {
+  const { goalId, operationId, originalLetter } = input;
+  if (item.state === 'section_unavailable') {
+    const identity = unavailableSection(item, goalId);
+    return (operationId ?? originalLetter?.operationId) !== undefined || !identity ? null : { unavailable: identity };
+  }
+  const review = item as MaterialReview;
+  if (originalLetter && (review.draft?.request?.kind !== 'letter' || !exactOperation(review.operation, originalLetter))) return null;
+  const membership = review.draft?.sectionMembership;
+  if ((membership !== undefined && !operation(membership?.root)) ||
+      !validHistoricalProjection(review, goalId, !!originalLetter)) return null;
+  return { review };
 }
 
 // Validate the native positions before indexing possible roots or projecting a vacancy's drafts.
@@ -113,18 +134,9 @@ async function readCatalogue(call: Call, input: ListInput): Promise<HistoryPage>
       const current = item.operation.operationId;
       if ((previous !== null && current >= previous) || (id !== undefined && current !== id)) return unavailable;
       previous = current;
-      if (item.state === 'section_unavailable') {
-        const identity = unavailableSection(item, goalId);
-        if (id !== undefined || !identity) return unavailable;
-        items.push({ unavailable: identity });
-        continue;
-      }
-      const review = item as MaterialReview;
-      if (originalLetter && (review.draft?.request?.kind !== 'letter' || !exactOperation(review.operation, originalLetter))) return unavailable;
-      const membership = review.draft?.sectionMembership;
-      if ((membership !== undefined && !operation(membership?.root)) ||
-          !validHistoricalProjection(review, goalId, !!originalLetter)) return unavailable;
-      items.push({ review });
+      const decoded = legacyItem(item, input);
+      if (!decoded) return unavailable;
+      items.push(decoded);
     }
     const { nextBefore } = result;
     if (nextBefore !== null && (!isGoalId(nextBefore) || items.length !== 20 || nextBefore !== previous)) return unavailable;
@@ -132,36 +144,108 @@ async function readCatalogue(call: Call, input: ListInput): Promise<HistoryPage>
   } catch { return unavailable; }
 }
 
-export async function readMaterialHistoryPage(call: Call, goalId: string, before: string | null, operationId?: string): Promise<HistoryPage> {
-  const page = await readCatalogue(call, operationId === undefined ? { goalId, before } : { goalId, before, operationId });
-  if (page.outcome !== 'available') return page;
+function closedLegacyReview(value: unknown): boolean {
+  if (!fields(value, ['operation', 'draft', 'contentDigest', 'state', 'document'], ['letterFileCustody']) ||
+      !fields(value.operation, ['operationId', 'reviewDigest']) ||
+      !fields(value.draft, ['request', 'eligibility', 'source', 'facts', 'paragraphs'], ['authoredWording', 'sectionMembership'])) return false;
+  const { source, facts, paragraphs } = value.draft;
+  if (!fields(source, ['goalId', 'vacancyId', 'listingTitle', 'officialSource'],
+        ['goalTitle', 'listingId', 'provider', 'postingIndex', 'source', 'observedAt', 'lastCheckedAt', 'referenceState', 'advertisedType']) ||
+      !fields(source.officialSource, ['authority', 'tenant', 'postingId', 'verificationId', 'responseSha256', 'contentSha256', 'textSha256'], ['identity']) ||
+      !denseArray(facts) || !denseArray(paragraphs) || !paragraphs.every(validParagraph)) return false;
+  if ('source' in source && source.source !== null && !fields(source.source, ['linkStatus', 'availability'],
+    ['postingId', 'sourceId', 'sourceName', 'sourceKind', 'sourceUrl', 'openKey', 'freshness', 'observedOpenAt', 'verifiedOpenAt',
+      'lastSeenAt', 'publishedAt', 'active', 'sourceEnabled'])) return false;
+  return value.document === null || fields(value.document, ['fileVersionId', 'filename', 'format', 'interpretation',
+    'contentDigest', 'byteLength', 'parentVersionId'], ['duplicateOf']);
+}
+
+function mixedItem(value: unknown, goalId: string): DocumentHistoryItem | null {
+  if (!object(value) || !fields(value, Object.keys(value))) return null;
+  if (value.state === 'graphical_cv') {
+    return fields(value, ['state', 'review']) && validGraphicalReview(value.review, goalId) ? { graphical: value.review } : null;
+  }
+  if (value.state === 'graphical_unavailable') {
+    if (!fields(value, ['state', 'goalId', 'operationId', 'reason']) || value.goalId !== goalId || !isGoalId(value.operationId) ||
+        (value.reason !== 'collision' && value.reason !== 'unsupported' && value.reason !== 'unavailable')) return null;
+    return { graphicalUnavailable: { operationId: value.operationId, reason: value.reason } };
+  }
+  if (value.state === 'section_unavailable') {
+    if (!fields(value, ['state', 'goalId', 'operation', 'contentDigest', 'root']) ||
+        !fields(value.operation, ['operationId', 'reviewDigest']) || !fields(value.root, ['operationId', 'reviewDigest'])) return null;
+  } else if (!closedLegacyReview(value)) return null;
+  return operation(value.operation) ? legacyItem(value, { goalId, before: null }) : null;
+}
+
+function position(item: DocumentHistoryItem): string {
+  if ('graphical' in item) return item.graphical.operation.operationId;
+  if ('graphicalUnavailable' in item) return item.graphicalUnavailable.operationId;
+  return 'review' in item ? item.review.operation.operationId : item.unavailable.operation.operationId;
+}
+
+async function resolveHistoryRoots<T extends DocumentHistoryItem>(call: Call, goalId: string, rows: T[], mixed = false): Promise<(T | HistoryItem)[] | null> {
   const roots = new Map<string, MaterialReview | null>();
-  for (const item of page.value.items) {
+  for (const item of rows) {
     if ('review' in item && item.review.draft.sectionMembership === undefined) {
       roots.set(item.review.operation.operationId, item.review);
+    } else if ('graphical' in item || 'graphicalUnavailable' in item) {
+      // This position cannot establish an ordinary revision, even if a later
+      // exact read were to return a conflicting ordinary identity.
+      roots.set(position(item), null);
     }
   }
-  const items: HistoryItem[] = [];
-  for (const item of page.value.items) {
-    if ('unavailable' in item || !item.review.draft.sectionMembership) { items.push(item); continue; }
+  const items: (T | HistoryItem)[] = [];
+  for (const item of rows) {
+    if (!('review' in item) || !item.review.draft.sectionMembership) { items.push(item); continue; }
     const row = item.review, root = item.review.draft.sectionMembership.root;
     const rootId = root.operationId;
     if (!roots.has(rootId)) {
       const exact = await readCatalogue(call, { goalId, before: null, operationId: rootId });
       const candidate = exact.outcome === 'available' ? exact.value.items[0] : null;
-      roots.set(rootId, candidate && 'review' in candidate && !candidate.review.draft.sectionMembership ? candidate.review : null);
+      roots.set(rootId, candidate && 'review' in candidate && !candidate.review.draft.sectionMembership &&
+        (!mixed || closedLegacyReview(candidate.review)) ? candidate.review : null);
     }
     const original = roots.get(rootId);
     if (original && exactOperation(original.operation, root)) {
       const review = { ...row, membershipRoot: original };
-      if (!validHistoricalMaterial(review, goalId)) return unavailable;
+      if (!validHistoricalMaterial(review, goalId)) return null;
       items.push({ review });
     } else {
       // The complete item can also be held if its supplementary exact root read failed.
       items.push({ unavailable: { operation: row.operation, contentDigest: row.contentDigest, root } });
     }
   }
-  return { outcome: 'available', value: { items, nextBefore: page.value.nextBefore } };
+  return items;
+}
+
+export async function readMaterialHistoryPage(call: Call, goalId: string, before: string | null, operationId?: string): Promise<HistoryPage> {
+  const page = await readCatalogue(call, operationId === undefined ? { goalId, before } : { goalId, before, operationId });
+  if (page.outcome !== 'available') return page;
+  const items = await resolveHistoryRoots(call, goalId, page.value.items);
+  return items ? { outcome: 'available', value: { items, nextBefore: page.value.nextBefore } } : unavailable;
+}
+
+export async function readDocumentHistoryPage(call: Call, goalId: string, before: string | null): Promise<DocumentHistoryPage> {
+  if (!isGoalId(goalId) || (before !== null && !isGoalId(before))) return unavailable;
+  try {
+    const result = await call('list_campaign_materials', { input: { goalId, before, view: 'document_history' } });
+    if (!fields(result, ['reviews', 'nextBefore']) || !denseArray(result.reviews) || result.reviews.length > 20) return unavailable;
+    const rows: DocumentHistoryItem[] = [];
+    let previous = before;
+    for (const raw of result.reviews) {
+      const item = mixedItem(raw, goalId);
+      if (!item) return unavailable;
+      const id = position(item);
+      if (previous !== null && id >= previous) return unavailable;
+      previous = id;
+      rows.push(item);
+    }
+    const { nextBefore } = result;
+    if (nextBefore !== null && (!isGoalId(nextBefore) || rows.length !== 20 || nextBefore !== previous)) return unavailable;
+    // Validate the entire page and cursor before allowing any supplemental read.
+    const items = await resolveHistoryRoots(call, goalId, rows, true);
+    return items ? { outcome: 'available', value: { items, nextBefore } } : unavailable;
+  } catch { return unavailable; }
 }
 
 function completeReviews(page: HistoryPage): Awaited<ReturnType<MaterialService['list']>> {
@@ -238,6 +322,6 @@ export function createNativeCampaignReviewedMaterial(options: Options) {
     saveLetterDraft: createNativeLetterSave(call),
     letterFile: original => createLetterFileService(call, letterAnchor(options.context, original.operation), original),
     letterRecovery: original => createLetterRecovery(call, { goal: options.context.selection.goalId, original }),
-    onLetterHistory: options.onLetterHistory, onBack: options.onBack,
+    onLetterHistory: options.onLetterHistory, onGraphicalHistory: options.onGraphicalHistory, onBack: options.onBack,
     announce: options.announce, appStatus: options.appStatus, appStatusPublication: options.appStatusPublication, makeId: options.makeId, correctSource: options.correctSource, cvDraftWorkspace: options.cvDraftWorkspace });
 }
