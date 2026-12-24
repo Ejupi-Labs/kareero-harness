@@ -1926,6 +1926,55 @@ it.each(contexts.flatMap(source => (['waiting', 'selected text', 'lost reply'] a
     expect(calls('save_campaign_cv_draft_export')).toHaveLength(1);
   });
 
+it.each(contexts.flatMap(source => (['held Space', 'held pointer', 'leave'] as const).map(input => ({ source, input }))))(
+  'guards the $source Word Save handoff against $input', async ({ source, input }) => {
+    const { view, root, receipt } = fileExample(source, 'order');
+    const save = delayed();
+    const app = await openSectionRestoreRoute(source === 'Campaign' ? 'Direct' : 'Agent', root,
+      () => structuredClone(view), async name => {
+        if (name === 'list_profile_facts') return { facts: root.draft.facts };
+        if (name === 'present_campaign_cv_draft_export') return { binding: view.binding, revision: view.head.operation, review: view.review };
+        if (name === 'save_campaign_cv_draft_export') return save.response;
+        throw Error(name);
+      });
+    mounted.push(app);
+    const { host, call } = app;
+    activateCv(host, 'present-file'); await flush();
+    await click(button(host, 'Save this document'));
+    const wording = button(host, 'Check saved CV wording')!;
+    const space = (type: string) => new KeyboardEvent(type, { bubbles: true, cancelable: true, code: 'Space', key: ' ' });
+    if (input === 'leave') await click(button(host, 'Back to document preparation'));
+    else {
+      wording.focus();
+      expect(wording.getAttribute('aria-disabled')).toBe('true');
+      if (input === 'held Space') expect(wording.dispatchEvent(space('keydown'))).toBe(false);
+      else wording.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, isPrimary: true, pointerId: 7 }));
+    }
+    save.deliver(receipt); await flush();
+    if (input === 'leave') {
+      expect(host.querySelector('.campaign-cv-draft')).toBeNull();
+      expect(host.textContent).not.toContain(receipt.document.fileVersionId);
+      expect(button(host, inspect)).toBeUndefined();
+    } else {
+      if (input === 'held pointer') {
+        expect(button(host, inspect)).toBeUndefined();
+        document.dispatchEvent(new PointerEvent('pointerup', { pointerId: 7 })); await flush();
+      }
+      expect(button(host, 'Check saved CV wording')).toBe(wording);
+      expect(wording.hasAttribute('aria-disabled')).toBe(false);
+      expect(document.activeElement).toBe(wording);
+      if (input === 'held Space') expect(wording.dispatchEvent(space('keyup'))).toBe(false);
+      else expect(wording.dispatchEvent(new PointerEvent('click', {
+        bubbles: true, cancelable: true, pointerId: 7, detail: 1,
+      }))).toBe(false);
+      expect(host.querySelector('.campaign-cv-wording')).toBeNull();
+      await click(wording);
+      expect(host.querySelector('.campaign-cv-wording')).not.toBeNull();
+    }
+    expect(call.mock.calls.filter(([name]) => name === 'save_campaign_cv_draft_export')).toHaveLength(1);
+    expect(call.mock.calls.filter(([name]) => name === 'check_campaign_cv_draft_export')).toHaveLength(0);
+  });
+
 it.each(contexts.flatMap(source => (['save', 'check'] as const).flatMap(outcome =>
   exportKinds.flatMap(kind => [false, true].map(incomplete => ({ source, outcome, kind, incomplete }))))))(
   'lands at the $source $kind exported file after $outcome with incomplete evidence $incomplete', async test => {
