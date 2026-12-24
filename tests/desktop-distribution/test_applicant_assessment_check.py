@@ -395,6 +395,18 @@ class AssessmentChecks(unittest.TestCase):
                 self.assertEqual(CASES[case], owner + nested + case)
                 self.assertEqual(CHECKS[case], marker)
                 output = self.result(case)
+                if case == "only_the_current_detail_can_update_the_original_official_page":
+                    opening = "KAREERO_COMPANY_SHELF_CHECK website exact=1 crossed=0 withdrawn=0"
+                    with self.assertRaises(CheckFailed):
+                        check_output(case, output)
+                    output = output.replace(marker, opening + "\n" + marker)
+                    for bad in (output.replace("exact=1", "exact=2"), output.replace("crossed=0", "crossed=1"),
+                                output.replace("withdrawn=0", "withdrawn=1"),
+                                output.replace(opening, opening + "\n" + opening),
+                                output.replace(opening + "\n" + marker, marker + "\n" + opening),
+                                opening + "\n" + output.replace(opening, "")):
+                        with self.assertRaises(CheckFailed):
+                            check_output(case, bad)
                 check_output(case, output)
                 for bad in (output.replace(marker, ""), output + marker,
                             output.replace(marker, CHECKS["company-reader"]),
