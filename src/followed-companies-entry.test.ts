@@ -2839,6 +2839,37 @@ it('reviews the exact private introduction and selected CV in Direct, then check
   ]);
 });
 
+it.each(['hidden', 'returned'] as const)('leaves a late saved introduction undisclosed when the window was %s', async mode => {
+  const call = vi.fn<Invoke>(async command => {
+    if (command === 'read_followed_companies_shelf') return { status: 'available', companies: [railCompany] };
+    if (command === 'read_followed_company') return detail;
+    return nativeCompanyRoute(command);
+  });
+  const result = deferred<unknown>();
+  const request = vi.fn<Invoke>(() => result.promise);
+  await openCompanyDetail(call, railCompany, false, false, request);
+  await vi.waitFor(() => expect(companyButton('Saved drafts')).toBeTruthy());
+  clickCompany('Saved drafts');
+  await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+  document.dispatchEvent(new Event('visibilitychange'));
+  if (mode === 'returned') {
+    hidden.mockReturnValue(false);
+    document.dispatchEvent(new Event('visibilitychange'));
+  }
+  result.resolve({ status: 'history', drafts: [{ revision: 1, savedAt: 1_700_000_101, introduction: 'for my eyes only',
+    document: provided(31), source }], more: null });
+  await vi.waitFor(() => expect(root.textContent).toContain('Read saved drafts again'));
+  expect(root.textContent).not.toContain('for my eyes only');
+  hidden.mockReturnValue(false);
+  document.dispatchEvent(new Event('visibilitychange'));
+  expect(request).toHaveBeenCalledTimes(1);
+  clickCompany('Saved drafts');
+  await vi.waitFor(() => expect(root.textContent).toContain('for my eyes only'));
+  expect(request).toHaveBeenCalledTimes(2);
+  hidden.mockRestore();
+});
+
 it('keeps draft history available without a current channel and drops a late response after leaving Direct', async () => {
   const call = vi.fn<Invoke>(async command => {
     if (command === 'read_followed_companies_shelf') return { status: 'available', companies: [railCompany] };
