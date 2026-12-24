@@ -247,15 +247,31 @@ fn complete_settled_intervals_distinguish_active_closed_and_unrelated_coverage()
         check(established, Some(&observed), employer, Some(&older)),
         ApplicationDecision::FreshProposalRequired
     );
-    let current = issue(established, Some(&observed), employer).unwrap();
-    assert_eq!(
-        check(established, Some(&observed), employer, Some(&current)),
-        ApplicationDecision::Clear
-    );
-    assert_eq!(
-        check(fresh, None, employer, Some(&current)),
-        ApplicationDecision::Held
-    );
+    let current = project_application(
+        established,
+        Some(&observed),
+        employer,
+        id(81),
+        id(82),
+        ApplicationBinding::stamp,
+    )
+    .unwrap()
+    .unwrap();
+    for (account, history, expected) in [
+        (established, Some(&observed), ApplicationDecision::Clear),
+        (fresh, None, ApplicationDecision::Held),
+    ] {
+        let actual = project_application(
+            account,
+            history,
+            employer,
+            id(81),
+            id(82),
+            |binding, evidence| binding.check(Some(&current), evidence),
+        )
+        .unwrap();
+        assert_eq!(actual, expected);
+    }
 }
 
 #[test]

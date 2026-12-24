@@ -352,6 +352,17 @@ struct ProposalStamp {
     revision: Revision,
 }
 
+fn matches_proposal_stamp(
+    original: &OriginalProposal,
+    stamp: &ProposalStamp,
+    policy: &PolicyRead,
+) -> bool {
+    stamp.original == *original
+        && stamp.lineage == policy.lineage
+        && stamp.revision >= policy.floor
+        && stamp.revision <= policy.current
+}
+
 fn stamp(
     authorization: FreshAuthorization,
     evidence: &CurrentEvidence<'_>,
@@ -391,11 +402,7 @@ fn queued(
     let Some(stamp) = stamp else {
         return Held;
     };
-    if stamp.original != *original
-        || stamp.lineage != current.policy.lineage
-        || stamp.revision < current.policy.floor
-        || stamp.revision > current.policy.current
-    {
+    if !matches_proposal_stamp(original, stamp, &current.policy) {
         return Held;
     }
     let mut intervening = false;
