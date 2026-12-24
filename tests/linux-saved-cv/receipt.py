@@ -15,7 +15,18 @@ NATIVE_CHOICE_SCHEMA = "linux-saved-cv-v3"
 PUBLISHED_SAVE_SCHEMA = "linux-saved-cv-v4"
 INSPECTION_SCHEMA = "linux-saved-cv-v5"
 RESERVATION_SCHEMA = "linux-saved-cv-v6"
-SCHEMA = "linux-saved-cv-v7"
+LATER_SAVE_SCHEMA = "linux-saved-cv-v7"
+SCHEMA = "linux-saved-cv-v8"
+EARLIER_WRITER_COMMIT = "a94770b7ea8e0e1994f4d01eca7ed70844a256c6"
+EARLIER_WRITER_TREE = "a3259ae9e5f50d68934a3ebd3f39544027ae86fc"
+REPORT_BYTES = 4096
+# Publication requires this exact v8 schedule even if supplied an older
+# progress reader that would otherwise accept its own shorter sequence.
+EXPECTED_VISIT_STEPS = tuple((phase, ordinal) for phase, count in (
+    ("parent", 8), ("ordinary", 59), ("native-choice", 3), ("published-save", 4),
+    ("inspection", 4), ("first-reservation", 4), ("later-word-save", 8),
+    ("reorder", 12), ("final-verification", 1),
+) for ordinal in range(1, count + 1))
 PUBLICATION_EXPECTED = {
     "ordinaryCases": 59, "ordinaryActors": 122, "ordinaryColdReads": 59,
     "ordinaryInterruptions": 42, "ordinaryColdConfirmed": 9,
@@ -58,6 +69,15 @@ LATER_SAVE_EXPECTED = {
     "laterSaveColdReads": 24, "laterSaveEmptyReads": 8, "laterSaveReservationColdReads": 8,
     "laterSaveUnpublishedRows": 4, "laterSaveOriginalLockChecks": 8,
 }
+# The observer owns its activity counters. Publication independently pins the
+# required aggregate across two writers, two sources and three orders.
+REORDER_EXPECTED = {
+    "reorderCases": 12, "reorderWriterActors": 12, "reorderInspectionActors": 32,
+    "reorderEarlierWriters": 6, "reorderCurrentWriters": 6,
+    "reorderStages": 12, "reorderCommittedEdits": 12, "reorderBaselines": 4,
+    "reorderWriterFirstRefusals": 4, "reorderGuardFirstSchemaBlocks": 4, "reorderAfterRelease": 4,
+    "reorderEmptyReads": 16, "reorderReservedReads": 8, "reorderUnpublishedRows": 4, "reorderLockChecks": 28,
+}
 RESERVATION_REFUSALS = {"RESERVATION_ACTOR", "RESERVATION_SEQUENCE", "RESERVATION_RECORDS",
                         "RESERVATION_COUNTS", "RESERVATION_LOCK"}
 INSPECTION_REFUSALS = {"INSPECTION_ACTOR", "INSPECTION_SEQUENCE", "INSPECTION_RECORDS", "INSPECTION_COUNTS"}
@@ -86,12 +106,24 @@ COUNTS = (
     "ordinaryClaims", "interruptionWorkspaces", "coldReads",
 )
 IDENTITY = {"schema", "outcome", "case", "refusal", "executableSha256"}
+WRITER_FIELDS = ("earlierWriterSha256", "currentWriterSha256")
 PUBLICATION_COUNTS = (*COUNTS, *PUBLICATION_EXPECTED)
 NATIVE_CHOICE_COUNTS = (*PUBLICATION_COUNTS, *NATIVE_CHOICE_EXPECTED)
 PUBLISHED_SAVE_COUNTS = (*NATIVE_CHOICE_COUNTS, *PUBLISHED_SAVE_EXPECTED)
 INSPECTION_COUNTS = (*PUBLISHED_SAVE_COUNTS, *INSPECTION_EXPECTED)
 RESERVATION_COUNTS = (*INSPECTION_COUNTS, *RESERVATION_EXPECTED)
-CURRENT_COUNTS = (*RESERVATION_COUNTS, *LATER_SAVE_EXPECTED)
+LATER_SAVE_COUNTS = (*RESERVATION_COUNTS, *LATER_SAVE_EXPECTED)
+CURRENT_COUNTS = (*LATER_SAVE_COUNTS, *REORDER_EXPECTED)
+SCHEMA_COUNTS = {
+    ORIGINAL_SCHEMA: COUNTS,
+    PUBLICATION_SCHEMA: PUBLICATION_COUNTS,
+    NATIVE_CHOICE_SCHEMA: NATIVE_CHOICE_COUNTS,
+    PUBLISHED_SAVE_SCHEMA: PUBLISHED_SAVE_COUNTS,
+    INSPECTION_SCHEMA: INSPECTION_COUNTS,
+    RESERVATION_SCHEMA: RESERVATION_COUNTS,
+    LATER_SAVE_SCHEMA: LATER_SAVE_COUNTS,
+    SCHEMA: CURRENT_COUNTS,
+}
 
 
 def unique_fields(pairs):
@@ -104,7 +136,7 @@ def unique_fields(pairs):
 
 
 def digest(value, digits):
-    if len(value) == digits and re.fullmatch(r"[0-9a-f]+", value):
+    if isinstance(value, str) and len(value) == digits and re.fullmatch(r"[0-9a-f]+", value):
         return value
     return None
 
@@ -113,25 +145,27 @@ def fallback(phase, executable):
     return {
         "schema": SCHEMA, "outcome": "INCOMPLETE", "case": "SETUP",
         "refusal": phase if phase in REFUSALS - {"NONE"} else "REPORT",
-        "executableSha256": executable, **dict.fromkeys(CURRENT_COUNTS, 0),
+        "executableSha256": executable, **dict.fromkeys(WRITER_FIELDS, ""), **dict.fromkeys(CURRENT_COUNTS, 0),
     }
 
 
 def observed(path: Path, executable):
     with path.open("rb") as file:
-        data = file.read(4097)
-    if len(data) > 4096:
+        data = file.read(REPORT_BYTES + 1)
+    if len(data) > REPORT_BYTES:
         raise ValueError("excessive observation report")
     result = json.loads(data, object_pairs_hook=unique_fields)
-    if not isinstance(result, dict) or result.get("schema") not in (SCHEMA, RESERVATION_SCHEMA, INSPECTION_SCHEMA, PUBLISHED_SAVE_SCHEMA, NATIVE_CHOICE_SCHEMA, PUBLICATION_SCHEMA, ORIGINAL_SCHEMA):
+    schema = result.get("schema") if isinstance(result, dict) else None
+    if not isinstance(schema, str) or schema not in SCHEMA_COUNTS:
         raise ValueError("unrecognized observation schema")
-    current = result["schema"] == SCHEMA
-    reservation = result["schema"] in (SCHEMA, RESERVATION_SCHEMA)
-    inspection = reservation or result["schema"] == INSPECTION_SCHEMA
-    published_save = inspection or result["schema"] == PUBLISHED_SAVE_SCHEMA
-    native_choice = published_save or result["schema"] == NATIVE_CHOICE_SCHEMA
-    publication = native_choice or result["schema"] == PUBLICATION_SCHEMA
-    counts = CURRENT_COUNTS if current else RESERVATION_COUNTS if reservation else INSPECTION_COUNTS if inspection else PUBLISHED_SAVE_COUNTS if published_save else NATIVE_CHOICE_COUNTS if native_choice else PUBLICATION_COUNTS if publication else COUNTS
+    counts = SCHEMA_COUNTS[schema]
+    current = schema == SCHEMA
+    later_save = current or schema == LATER_SAVE_SCHEMA
+    reservation = later_save or schema == RESERVATION_SCHEMA
+    inspection = reservation or schema == INSPECTION_SCHEMA
+    published_save = inspection or schema == PUBLISHED_SAVE_SCHEMA
+    native_choice = published_save or schema == NATIVE_CHOICE_SCHEMA
+    publication = native_choice or schema == PUBLICATION_SCHEMA
     cases = CASE_NAMES | {"ORDINARY_PUBLICATION"} if publication else CASE_NAMES
     refusals = REFUSALS | PUBLICATION_REFUSALS if publication else REFUSALS
     if published_save:
@@ -143,15 +177,26 @@ def observed(path: Path, executable):
     if reservation:
         cases = cases | {"FIRST_RESERVATION"}
         refusals = refusals | RESERVATION_REFUSALS
-    if current:
+    if later_save:
         cases = cases | {"LATER_WORD_SAVE"}
+    identity = IDENTITY
+    if current:
+        cases = cases | {"REORDER"}
+        identity = identity | set(WRITER_FIELDS)
     if (
-        set(result) != IDENTITY | set(counts)
+        set(result) != identity | set(counts)
         or result["executableSha256"] != executable or executable is None
         or result["case"] not in cases or result["refusal"] not in refusals
         or any(type(result[key]) is not int or not 0 <= result[key] <= 10000 for key in counts)
     ):
         raise ValueError("unexpected observation report")
+    if current:
+        writers = tuple(result[key] for key in WRITER_FIELDS)
+        unqualified = (writers == ("", "") and result["outcome"] == "INCOMPLETE"
+                       and result["case"] == "SETUP" and not any(result[key] for key in counts))
+        if not digest(executable, 64) or (not unqualified and (
+                not all(digest(writer, 64) for writer in writers) or len({executable, *writers}) != 3)):
+            raise ValueError("invalid reorder writer identities")
     if result["outcome"] == "PASS":
         expected = {
             "parents": 8, "actors": 107, "coldReads": 51,
@@ -168,12 +213,14 @@ def observed(path: Path, executable):
             expected.update(INSPECTION_EXPECTED)
         if reservation:
             # Each order and writer route needs its own positively settled original.
-            multiple = 6 if current else 2
+            multiple = 12 if current else 6 if later_save else 2
             expected.update({key: count * multiple for key, count in PUBLISHED_SAVE_EXPECTED.items()})
             expected.update({key: count * multiple for key, count in INSPECTION_EXPECTED.items()})
             expected.update(RESERVATION_EXPECTED)
-        if current:
+        if later_save:
             expected.update(LATER_SAVE_EXPECTED)
+        if current:
+            expected.update(REORDER_EXPECTED)
         if (
             result["case"] != "COMPLETE" or result["refusal"] != "NONE"
             or any(result[k] != expected[k] for k in expected)
@@ -184,16 +231,22 @@ def observed(path: Path, executable):
     return result
 
 
-def primary_result(raw, executable, phase, status):
+def primary_result(raw, executable, phase, status, writers, instrumentation):
     result = fallback(phase, executable)
     if phase == "OBSERVATION":
         try:
             result = observed(Path(raw), executable)
             if result["schema"] != SCHEMA:
                 raise ValueError("historical observation cannot qualify this build")
-            if result["outcome"] == "PASS" and status != "0":
-                result = fallback("INCOMPLETE", executable)
-        except (ValueError, KeyError, TypeError, OSError):
+            reported = tuple(result[key] for key in WRITER_FIELDS)
+            if reported != ("", "") and reported != writers:
+                raise ValueError("reorder writer images do not match the supervised build")
+            if result["outcome"] == "PASS":
+                if not instrumentation:
+                    raise ValueError("reorder instrumentation is unavailable")
+                if status != "0":
+                    result = fallback("INCOMPLETE", executable)
+        except (ValueError, KeyError, TypeError, OSError, RecursionError):
             result = fallback("REPORT", executable)
     return result
 
@@ -206,7 +259,7 @@ def supervised_result(result, executable, phase, trace, cleanup):
     if cleanup not in ("confirmed", "unconfirmed"):
         cleanup = "unconfirmed"
     if result["outcome"] == "PASS":
-        if last != VISIT_STEPS[-1]:
+        if VISIT_STEPS != EXPECTED_VISIT_STEPS or last != EXPECTED_VISIT_STEPS[-1]:
             result = fallback("REPORT", executable)
         elif cleanup != "confirmed":
             result = fallback("CLEANUP", executable)
@@ -219,17 +272,22 @@ def supervised_result(result, executable, phase, trace, cleanup):
 
 
 def main():
-    if len(sys.argv) != 9:
+    if len(sys.argv) != 12:
         return 2
-    raw, candidate, tree, executable, phase, status, trace, cleanup = sys.argv[1:]
+    raw, candidate, tree, executable, phase, status, trace, cleanup, earlier, current, instrumentation = sys.argv[1:]
     executable = digest(executable, 64)
     candidate = digest(candidate, 40)
     tree = digest(tree, 40)
-    result = primary_result(raw, executable, phase, status)
+    writers = digest(earlier, 64), digest(current, 64)
+    instrumentation = digest(instrumentation, 64)
+    result = primary_result(raw, executable, phase, status, writers, instrumentation)
     if result["outcome"] == "PASS" and (candidate is None or tree is None):
         result = fallback("CANDIDATE", executable)
     result = supervised_result(result, executable, phase, trace if candidate and tree else None, cleanup)
     result.update(workflow="Checks", candidate=candidate, tree=tree)
+    if result["outcome"] == "PASS":
+        result.update(earlierWriterCommit=EARLIER_WRITER_COMMIT, earlierWriterTree=EARLIER_WRITER_TREE,
+                      instrumentationSha256=instrumentation)
     print(json.dumps(result, sort_keys=True, separators=(",", ":")))
     return 0 if result["outcome"] == "PASS" else 1
 

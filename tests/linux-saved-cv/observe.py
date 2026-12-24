@@ -991,6 +991,10 @@ PUBLICATION_COUNTS = (
     "laterSaveGuardFirstDraftBlocks", "laterSaveGuardFirstFallbackBlocks", "laterSaveDraftClaims", "laterSavePublishedClaims",
     "laterSaveAfterRelease", "laterSavePeerRefusals", "laterSaveColdReads", "laterSaveEmptyReads",
     "laterSaveReservationColdReads", "laterSaveUnpublishedRows", "laterSaveOriginalLockChecks",
+    "reorderCases", "reorderWriterActors", "reorderInspectionActors", "reorderEarlierWriters", "reorderCurrentWriters",
+    "reorderStages", "reorderCommittedEdits", "reorderBaselines", "reorderWriterFirstRefusals",
+    "reorderGuardFirstSchemaBlocks", "reorderAfterRelease", "reorderEmptyReads", "reorderReservedReads",
+    "reorderUnpublishedRows", "reorderLockChecks",
 )
 
 
@@ -1010,8 +1014,15 @@ def verify_retained(home, uid, retained, specimens, specimen_count=66):
 
 
 def run(args, report, progress):
+    import reorder_images
+
     namespaces = isolation(args.executable, args.home, args.gate, args.uid, args.gid)
     identity = installed_image(args.executable, args.digest)
+    writer_images = reorder_images.checked_images(args.digest, identity)
+    require(type(writer_images) is dict and set(writer_images) == {"earlier", "current"}, "IMAGE")
+    args.reorder_images = dict(writer_images)
+    report["earlierWriterSha256"] = writer_images["earlier"][2]
+    report["currentWriterSha256"] = writer_images["current"][2]
     retained = {}
     for ordinal, selector in enumerate(CASES, 1):
         progress.mark("parent", ordinal)
@@ -1041,8 +1052,9 @@ def run(args, report, progress):
     report["case"] = "ORDINARY_PUBLICATION"
     import ordinary_publication
     specimens = ordinary_publication.run(args, identity, namespaces, report, progress)
-    verify_retained(args.home, args.uid, retained, specimens, specimen_count=74)
+    verify_retained(args.home, args.uid, retained, specimens, specimen_count=86)
     require(installed_image(args.executable, args.digest) == identity, "IMAGE")
+    require(reorder_images.checked_images(args.digest, identity) == writer_images == args.reorder_images, "IMAGE")
 
 
 def main():
@@ -1058,8 +1070,8 @@ def main():
     parser.add_argument("--gid", type=int, required=True)
     parser.add_argument("--digest", required=True)
     args = parser.parse_args()
-    report = {**dict.fromkeys(PUBLICATION_COUNTS, 0), "schema": "linux-saved-cv-v7", "outcome": "INCOMPLETE", "case": "SETUP", "refusal": "INCOMPLETE",
-              "executableSha256": "", "parents": 0, "actors": 0, "successfulWorkspaces": 0,
+    report = {**dict.fromkeys(PUBLICATION_COUNTS, 0), "schema": "linux-saved-cv-v8", "outcome": "INCOMPLETE", "case": "SETUP", "refusal": "INCOMPLETE",
+              "executableSha256": "", "earlierWriterSha256": "", "currentWriterSha256": "", "parents": 0, "actors": 0, "successfulWorkspaces": 0,
               "controlledClaims": 0, "ordinaryClaims": 0, "interruptionWorkspaces": 0, "coldReads": 0}
     progress = None
     exit_status = 1
