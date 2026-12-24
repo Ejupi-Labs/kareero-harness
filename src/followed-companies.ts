@@ -1,4 +1,5 @@
 import { escapeHtml } from './workspace-controls';
+import { captureDocumentScroll } from './document-recovery-feedback';
 import {
   companyText, officialPageUrl, type CompanyDetails, type CompanyFollowResult,
   type CompanyReview, type CompanyShelf, type CompanySource, type CompanySourceCheck, type CompanySummary, type FollowedCompaniesNative,
@@ -129,17 +130,35 @@ export function mountFollowedCompanies(
     const temporary = new AbortController();
     const { signal } = temporary;
     const left = view.scrollX, top = view.scrollY;
-    let owns = doc.activeElement === trigger && doc.hasFocus() && doc.getSelection()?.isCollapsed !== false;
+    const pageScroll = captureDocumentScroll(doc);
+    const scroller = doc.scrollingElement ?? doc.documentElement;
+    const sameScroll = () => view.scrollX === left && view.scrollY === top && pageScroll.unchanged();
+    const selectionPosition = (selection: Selection | null) => [
+      selection?.anchorNode, selection?.anchorOffset, selection?.focusNode, selection?.focusOffset,
+      selection?.rangeCount, selection?.isCollapsed,
+    ] as const;
+    const selection = doc.getSelection();
+    const startingSelection = selectionPosition(selection);
+    const sameSelection = () => selectionPosition(doc.getSelection())
+      .every((value, index) => value === startingSelection[index]);
+    let owns = doc.activeElement === trigger && doc.hasFocus() && selection?.isCollapsed !== false;
     const retire = () => { owns = false; };
     for (const event of ['focusin', 'keydown', 'pointerdown', 'visibilitychange']) {
       doc.addEventListener(event, retire, { signal });
     }
     doc.addEventListener('selectionchange', () => {
-      if (doc.getSelection()?.isCollapsed === false) retire();
+      if (!sameSelection()) retire();
     }, { signal });
+    // Scroll events on nested reading panes do not bubble to the window.
+    doc.addEventListener('scroll', event => {
+      if ((event.target !== doc && event.target !== scroller) || !sameScroll()) retire();
+    }, { capture: true, passive: true, signal });
+    for (const event of ['wheel', 'touchmove']) {
+      doc.addEventListener(event, retire, { capture: true, passive: true, signal });
+    }
     view.addEventListener('blur', retire, { signal });
     view.addEventListener('scroll', () => {
-      if (view.scrollX !== left || view.scrollY !== top) retire();
+      if (!sameScroll()) retire();
     }, { signal });
     view.addEventListener('resize', retire, { signal });
     view.visualViewport?.addEventListener('scroll', retire, { signal });
@@ -148,7 +167,7 @@ export function mountFollowedCompanies(
     paneSignal.addEventListener('abort', abort, { once: true });
     return {
       owns: () => owns && !doc.hidden && doc.activeElement === trigger && doc.hasFocus()
-        && view.scrollX === left && view.scrollY === top && doc.getSelection()?.isCollapsed !== false,
+        && sameScroll() && sameSelection(),
       release() {
         paneSignal.removeEventListener('abort', abort);
         temporary.abort();
