@@ -137,6 +137,44 @@ function fixture(enabled = true) {
 const visible = (host: HTMLElement, value: string) => vi.waitFor(() => expect(host.textContent).toContain(value));
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 
+function draftPacket(override?: (command: string) => { value: unknown } | undefined) {
+  Object.defineProperty(window, '__KAREERO_CV_INSPECTION_RECORDS__', { configurable: true, value: true });
+  const data = savedPacketCvDraftFixture();
+  const { original, context, current, matched, candidate } = data;
+  const packet = original.reference.packet;
+  const binding = bindingFor(original);
+  const call = vi.fn<Invoke>(async command => {
+    const changed = override?.(command);
+    if (changed) return changed.value;
+    if (command === 'list_career_documents') return { documents: [original.review.document], nextBefore: null };
+    if (command === 'list_campaign_document_packets') return { packets: [packet], nextBefore: null };
+    if (command === 'present_campaign_document_packet') return packet;
+    if (command === 'manage_goal_packet_candidate') return candidate;
+    if (command === 'read_campaign_cv_draft') return current;
+    if (command === packetRead) return original;
+    if (command === compareText) return matched;
+    if (command === receiptRead) return { state: 'confirmed', binding };
+    if (command === checkRecord) return { state: 'setup_available', binding };
+    throw new Error('Unexpected request ' + command);
+  });
+  const root = document.body.appendChild(document.createElement('main'));
+  const controller = createNativeCampaignPacket({ call, context, onBack: vi.fn() });
+  controller.mount(root); disposals.push(controller.dispose);
+  const button = (text: string) => [...root.querySelectorAll<HTMLButtonElement>('button')].find(item => !item.hidden && item.textContent === text);
+  async function press(text: string) {
+    await vi.waitFor(() => expect(button(text)).toBeTruthy());
+    const control = button(text)!;
+    control.focus();
+    control.click();
+  }
+  async function open() {
+    await press('Open review');
+    await press('Read saved CV');
+    await vi.waitFor(() => expect(button('Compare saved text')).toBeTruthy());
+  }
+  return { root, call, button, press, open };
+}
+
 describe('checking a saved packet CV inspection record', () => {
   it.each([['Direct', 'setup_available', 'Setup available'], ['Agent', 'uninspected', 'Uninspected']] as const)(
     'checks the exact packet from %s with result %s through only passive native commands', async (path, state, message) => {
@@ -213,34 +251,8 @@ describe('checking a saved packet CV inspection record', () => {
   });
 
   it('keeps the later saved draft comparison open while checking the earlier Word inspection record', async () => {
-    Object.defineProperty(window, '__KAREERO_CV_INSPECTION_RECORDS__', { configurable: true, value: true });
-    const data = savedPacketCvDraftFixture();
-    const { original, context, current, matched, candidate } = data;
-    const packet = original.reference.packet;
-    const binding = bindingFor(original);
-    const call = vi.fn<Invoke>(async command => {
-      if (command === 'list_career_documents') return { documents: [original.review.document], nextBefore: null };
-      if (command === 'list_campaign_document_packets') return { packets: [packet], nextBefore: null };
-      if (command === 'present_campaign_document_packet') return packet;
-      if (command === 'manage_goal_packet_candidate') return candidate;
-      if (command === 'read_campaign_cv_draft') return current;
-      if (command === packetRead) return original;
-      if (command === compareText) return matched;
-      if (command === receiptRead) return { state: 'confirmed', binding };
-      if (command === checkRecord) return { state: 'setup_available', binding };
-      throw new Error('Unexpected request ' + command);
-    });
-    const root = document.body.appendChild(document.createElement('main'));
-    const controller = createNativeCampaignPacket({ call, context, onBack: vi.fn() });
-    controller.mount(root); disposals.push(controller.dispose);
-    async function press(text: string) {
-      const lookup = () => [...root.querySelectorAll<HTMLButtonElement>('button')].find(item => !item.hidden && item.textContent === text);
-      await vi.waitFor(() => expect(lookup()).toBeTruthy());
-      lookup()!.focus();
-      lookup()!.click();
-    }
-    await press('Open review');
-    await press('Read saved CV');
+    const { root, call, press, open } = draftPacket();
+    await open();
     await press('Compare with current draft');
     await visible(root, '3 sections changed · Revision 2');
     const compared = root.querySelector('[data-draft-comparison]')!;
@@ -252,6 +264,53 @@ describe('checking a saved packet CV inspection record', () => {
     expect(compared.textContent).toContain('Revision 2');
     expect(call.mock.calls.slice(before).map(([name]) => name)).toEqual([packetRead, receiptRead, checkRecord, packetRead]);
   });
+
+  it.each([
+    ['file_unconfirmed', 'Could not verify the original Word file again.'],
+    ['unsupported_original', 'This Word format cannot be compared with the draft.'],
+    ['draft_unavailable', 'Could not verify the current draft.'],
+    ['no_draft', 'No saved draft is linked to this CV.'],
+  ] as const)('keeps inspection status tied to the original-file proof when the draft comparison returns %s',
+    async (result, message) => {
+      let changed = false;
+      const f = draftPacket(command => {
+        if (!changed) return;
+        if (command === packetRead && (result === 'file_unconfirmed' || result === 'unsupported_original')) {
+          return { value: { state: 'unavailable', reason: result } };
+        }
+        if (command === 'read_campaign_cv_draft' && result === 'no_draft') return { value: null };
+        if (command === 'read_campaign_cv_draft' && result === 'draft_unavailable') return { value: { unavailable: true } };
+      });
+      await f.open();
+      await f.press('Compare saved text');
+      await visible(f.root, 'Text matches');
+      const words = f.root.querySelector('[data-saved-cv-paragraph]');
+      await f.press(label);
+      await visible(f.root, 'Setup available');
+      const check = f.button(label);
+      changed = true;
+      await f.press('Compare with current draft');
+      await visible(f.root, message);
+      expect(f.root.querySelector('[data-saved-cv-paragraph]')).toBe(words);
+      expect(f.call.mock.calls.filter(([name]) => name === checkRecord)).toHaveLength(1);
+      if (result === 'file_unconfirmed' || result === 'unsupported_original') {
+        expect(f.root.textContent).not.toContain('Setup available');
+        expect(check?.isConnected).toBe(false);
+        expect(f.button('Compare saved text')).toBeUndefined();
+        expect(f.button('Compare with current draft')).toBeUndefined();
+        await visible(f.root, 'The Word text below is from an earlier check.');
+        await f.press('Close comparison');
+        expect(document.activeElement).toBe(f.button('Read saved CV again'));
+        changed = false;
+        await f.press('Read saved CV again');
+        await vi.waitFor(() => expect(f.button(label)).toBeTruthy());
+        expect(f.root.textContent).not.toContain('Setup available');
+      } else {
+        expect(f.root.textContent).toContain('Setup available');
+        expect(f.button(label)).toBe(check);
+        expect(f.button('Read saved CV again')).toBeUndefined();
+      }
+    });
 
   it.each(['before', 'after'] as const)('reports Unconfirmed when retained navigation is lost %s the native Check', async stage => {
     const f = fixture();

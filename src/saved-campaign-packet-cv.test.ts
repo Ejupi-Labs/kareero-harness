@@ -410,16 +410,19 @@ it('keeps the previous Word check in context after the latest file cannot be ver
   press(button);
   await vi.waitFor(() => expect(outcome()?.textContent).toContain('Could not verify the original Word file again'));
   press(action(panel, 'Close comparison'));
-  expect(document.activeElement).toBe(button);
+  const retry = action(panel, 'Read saved CV again');
+  expect(document.activeElement).toBe(retry);
   expect(panel.querySelector('.saved-cv-text')).toBe(prior);
   expect(panel.querySelector('.feedback')?.textContent).toContain('earlier check');
   expect(panel.querySelector('.feedback')?.textContent).not.toContain('Text matches');
+  expect(button.isConnected).toBe(false);
   answers.file = undefined;
-  press(button);
+  press(retry);
+  await vi.waitFor(() => expect(action(panel, 'Compare with current draft')).toBeTruthy());
+  press(action(panel, 'Compare with current draft'));
   await vi.waitFor(() => expect(outcome()?.textContent).toContain('Same wording and order'));
   press(action(panel, 'Close comparison'));
   expect(panel.querySelector('.feedback')?.textContent).not.toContain('did not succeed');
-  expect(panel.querySelector('.saved-cv-text')).toBe(prior);
 });
 
 it('retires selected progress after release without disturbing the selection or continuing the draft lookup', async () => {
