@@ -9,6 +9,11 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      build_saved_page_verifier:
+        description: Build the ARM64 saved-page test executable for offline verification
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -52,6 +57,74 @@ jobs:
         run: |
           cargo build --manifest-path src-tauri/Cargo.toml --locked -p listing-inbox --bin kareero-listing-host
           python3 -B -m unittest discover -s tests/browser-pairing -p 'test_*.py' -v
+      - name: Check the optional Linux workspace creator without test actors
+        if: >-
+          github.event_name == 'workflow_dispatch' &&
+          github.repository == 'Ejupi-Labs/kareero-harness' &&
+          github.ref == 'refs/heads/feature/verify-original-saved-cv' &&
+          github.run_attempt == 1
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --locked --package kareero --lib --bin kareero --features cv-inspection-workspace -- -D warnings
+      - name: Verify the original saved CV on a disposable native Linux account
+        if: >-
+          github.event_name == 'workflow_dispatch' &&
+          github.repository == 'Ejupi-Labs/kareero-harness' &&
+          github.ref == 'refs/heads/feature/verify-original-saved-cv' &&
+          github.run_attempt == 1
+        run: bash tests/linux-saved-cv/qualify.sh
+
+  saved-page-verifier-arm64:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'Ejupi-Labs/kareero-harness' &&
+      github.ref == 'refs/heads/feature/verify-original-saved-cv' &&
+      github.run_attempt == 1 && inputs.build_saved_page_verifier == true
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 50
+    env:
+      RUSTUP_TOOLCHAIN: 1.96.0
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_PROFILE_TEST_INCREMENTAL: 'false'
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify the event source and reserve a fresh build directory
+        run: python3 -B tests/linux-saved-cv/hosted_saved_page.py preflight
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24.18.1
+          package-manager-cache: false
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential binutils pkg-config libdbus-1-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libxdo-dev libssl-dev librsvg2-dev
+          rustup toolchain install 1.96.0 --profile minimal
+      - run: npm ci
+      - run: npm run build
+      - name: Compile only the native library tests
+        run: |
+          work="$RUNNER_TEMP/saved-page-verifier-build"
+          export CARGO_TARGET_DIR="$work/target"
+          test ! -e "$CARGO_TARGET_DIR"
+          cargo metadata --manifest-path src-tauri/Cargo.toml --locked --no-default-features --no-deps --format-version 1 > "$work/metadata.json"
+          cargo test --manifest-path src-tauri/Cargo.toml --package kareero --lib --locked --no-default-features --no-run --message-format json > "$work/cargo.jsonl"
+      - name: Stage the test executable and fixed manifest
+        run: python3 -B tests/linux-saved-cv/hosted_saved_page.py stage
+      - name: Recheck source, executable and manifest digests before upload
+        run: python3 -B tests/linux-saved-cv/hosted_saved_page.py verify
+      - name: Upload the uninstalled saved-page test executable and manifest
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: saved-page-verifier-arm64-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/saved-page-verifier-artifact/kareero-saved-page-verifier
+            ${{ runner.temp }}/saved-page-verifier-artifact/manifest.json
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
 
   windows-arm64:
     runs-on: windows-11-arm

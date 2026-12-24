@@ -1,21 +1,31 @@
 import { createLetterRecovery } from './campaign-letter-recovery';
 import { letterRecoveryPanel } from './campaign-letter-recovery-panel';
 import { invoke } from '@tauri-apps/api/core';
-import { agreesWithLetterFile, appendMaterialText, confirmsMaterialFile, letterFileHold, materialFileIdentity, recordedLetterFile, sameMaterialReview, validHistoricalMaterial, type LetterHistoryAnchor, type MaterialReview, type UnavailableSectionReview } from './campaign-reviewed-material';
-import { isGoalId, type Invoke } from './local-goals';
-import { createNativeCvDraftService, readMaterialHistoryPage, readOriginalLetterHistory } from './native-campaign-reviewed-material';
-import { bindingForReview, sameValue, validOrderCheck, validOrderPage, type DraftBinding, type HistoryAnchor, type OrderSave } from './campaign-cv-draft';
+import { agreesWithLetterFile, appendMaterialText, confirmsMaterialFile, letterFileHold, materialFileIdentity, recordedLetterFile, sameMaterialReview, validHistoricalMaterial, validHistoricalProjection, type LetterHistoryAnchor, type MaterialReview, type UnavailableSectionReview } from './campaign-reviewed-material';
+import { isGoalId, newGoalId, type Invoke } from './local-goals';
+import { createNativeCvDraftService, readMaterialHistoryPage, readMaterialPage, readOriginalLetterHistory } from './native-campaign-reviewed-material';
+import { bindingForReview, exactOperation, sameValue, validDraftView, validOrderCheck, validOrderPage, type CvDraftWorkspace, type DraftBinding, type HistoryAnchor, type OrderSave } from './campaign-cv-draft';
 import { observeReviewText } from './review-text-interaction';
 import { captureDocumentScroll } from './document-recovery-feedback';
 import { SavedCvReceipts } from './saved-cv-receipt';
-import { revealSavedCvControl, savedCvReceiptControl, unconfirmedCvFile } from './saved-cv-receipt-view';
+import { revealSavedCvControl, savedCvReceiptControl, unconfirmedCvFile, watchCvFileReader, type ReadSavedCvPages } from './saved-cv-receipt-view';
 import { revealWorkspaceControl } from './workspace-focus';
 import type { SavedDocument } from './career-documents';
+import type { SavedBinding } from './saved-cv-inspection-contract';
+import { mountCampaignCvDraft } from './campaign-cv-draft-editor';
+import { validDocument } from './campaign-material-document';
+import { createProfileAdapter } from './local-profile-facts';
+import { object } from './campaign-packet-row';
+import type { OpenCareerProfile } from './campaign-cv-wording-editor';
+import type { StatusPublication } from './workspace-controls';
 
 let historyNumber = 0;
 
 export type HistoryLetterEntry = LetterHistoryAnchor & { focusOnMount: boolean };
-export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back: () => void, call: Invoke = invoke, initialLetter?: HistoryLetterEntry) {
+type HistoryDraftOptions = { workspace?: CvDraftWorkspace; makeId?: () => string;
+  announce?: (text: string) => StatusPublication | void; correctSource?: OpenCareerProfile; readSavedPages?: ReadSavedCvPages };
+export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back: () => void, call: Invoke = invoke,
+  initialLetter?: HistoryLetterEntry, draftOptions: HistoryDraftOptions = {}) {
   const doc = host.ownerDocument;
   const heading = doc.createElement('h1');
   heading.textContent = 'Document review history';
@@ -39,11 +49,14 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
   const recordedChoices = new Map<string, ReturnType<typeof choiceIdentity>>();
   const letterChoices = new Map<string, { review?: MaterialReview; refusal?: string }>();
   let disposed = false, catalogRead = 0, reviewRead = 0, displayedReview = 0, cursor: string | null = null;
-  let pendingSectionRead: number | undefined, pendingRefresh: number | undefined;
+  let pendingSectionRead: number | undefined, pendingRefresh: number | undefined, pendingCatalogRead: number | undefined;
+  const pendingRecoveryReads = new Set<() => boolean>();
   let lookupVersion = 0, requestedLookup: HTMLElement | undefined;
   let displayed: { review: MaterialReview; title: HTMLElement; status: HTMLElement } | null = null;
   let cvDetail: { id: string; status: HTMLElement; controls: HTMLElement;
     receipt?: ReturnType<typeof savedCvReceiptControl> } | undefined;
+  let draftEditor: ReturnType<typeof mountCampaignCvDraft> | undefined;
+  let draftVisit = 0, checkingReturn = false;
   // Keep the last stable message until its replacement is actually visible.
   const progress = new Map<HTMLElement, { previous: string; previousLetterId?: string;
     waiting?: AbortController; resultLetterId?: string }>();
@@ -167,7 +180,9 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
   if (letter) section.append(letterMessage, checkLetter);
   section.append(lookup, catalogMessage, list, paging, reviewMessage, detail, letterAnnouncement);
   host.replaceChildren(section);
-  const currentHost = () => !disposed && host.isConnected && section.parentElement === host;
+  const currentHost = () => !disposed && host.isConnected && section.parentElement === host && !section.hidden;
+  const draftHandoffReady = () => currentHost() && !checkingReturn && pendingCatalogRead === undefined &&
+    pendingSectionRead === undefined && !Array.from(pendingRecoveryReads).some(current => current());
   const activeElement = () => currentHost() && doc.hasFocus() ? doc.activeElement : null;
   const reviewBinding = (row: Pick<MaterialReview, 'operation' | 'contentDigest'>) =>
     `${row.operation.operationId}:${row.operation.reviewDigest}:${row.contentDigest}`;
@@ -381,6 +396,122 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
     present();
   }
 
+  async function currentCandidate(scope: DraftBinding['scope']) {
+    const { context, publication } = scope;
+    const { campaignId, pantaContextId, assessmentId, selection } = context;
+    const description = publication as typeof publication & Record<string, unknown>;
+    if (typeof description.title !== 'string' ||
+        (description.organization !== null && typeof description.organization !== 'string')) return false;
+    const input = { version: 1, goalId, assessmentId, draftSource: { selection, publication },
+      ...(campaignId ? { action: 'get', campaignId } : { action: 'get_panta', contextId: pantaContextId }) };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const limit = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('unavailable')), 10_000); });
+      const reply = await Promise.race([call('manage_goal_packet_candidate', { input }), limit]);
+      if (!object(reply) || reply.version !== 1 || reply.status !== 'candidate' || reply.goalId !== goalId ||
+          reply.assessmentId !== assessmentId || reply.title !== description.title || reply.organization !== description.organization ||
+          typeof reply.candidateDigest !== 'string' || !/^[a-f0-9]{64}$/u.test(reply.candidateDigest) ||
+          !sameValue(reply.officialIdentity, publication.identity)) return false;
+      if (campaignId) return reply.campaignId === campaignId && reply.contextId === undefined && reply.sourceKind === undefined;
+      return reply.campaignId === undefined && reply.sourceKind === 'panta_local' && reply.contextId === pantaContextId &&
+        reply.vacancyId === selection.vacancyId && sameValue(reply.selection, selection) && object(reply.eligibility) &&
+        reply.eligibility.goalId === goalId && reply.eligibility.assessmentId === assessmentId &&
+        sameValue(reply.eligibility.vacancySourceIdentity, publication.identity) && sameValue(reply.eligibility.observationRevision, publication);
+    } catch { return false; }
+    finally { clearTimeout(timer); }
+  }
+
+  async function readCurrentDraft(owner: NonNullable<typeof cvDetail>, original: SavedBinding, stillHere: () => boolean) {
+    if (!draftHandoffReady() || draftEditor || cvDetail !== owner || !displayed ||
+        original.lineage.kind !== 'draft' || !stillHere()) return false;
+    const review = displayed.review, lineage = original.lineage, scope = bindingForReview(review);
+    if (!exactOperation(original.review, review.operation) || !exactOperation(lineage.exportedReview, review.operation) ||
+        original.fileVersionId !== review.document?.fileVersionId || lineage.revisionId !== review.operation.operationId) return false;
+    const expected = { scope, draftId: lineage.draftId }, visit = ++draftVisit;
+    const reading = captureDocumentScroll(doc);
+    const current = () => visit === draftVisit && draftHandoffReady() && cvDetail === owner && displayed?.review === review && stillHere();
+    const reviewIsValid = (value: MaterialReview) => validHistoricalProjection(value, goalId) &&
+      sameValue(bindingForReview(value), scope);
+    const result = await drafts.read(scope.context, expected.draftId, review.operation);
+    if (!current() || !result.ok || !result.value || !validDraftView(result.value, scope.context, reviewIsValid, expected) ||
+        !exactOperation(result.value.root, lineage.root)) return false;
+    const view = result.value;
+    const exported = [view.head, view.previous].find(row => row?.operation.operationId === lineage.revisionId);
+    if (exported && (!exactOperation(exported.operation, lineage.exportedReview) ||
+        (exported.parent?.operationId ?? null) !== lineage.parentRevisionId) ||
+        view.head.ordinal === 1 && !exactOperation(view.head.operation, lineage.exportedReview)) return false;
+    if (!await currentCandidate(scope) || !current() || !reading.unchanged()) return false;
+    return { view, review, scope, reviewIsValid, visit, reading, current };
+  }
+
+  async function openDraft(owner: NonNullable<typeof cvDetail>, original: SavedBinding, action: HTMLButtonElement, stillHere: () => boolean) {
+    const saved = await readCurrentDraft(owner, original, stillHere);
+    if (!saved || !saved.current() || !saved.reading.unchanged()) return false;
+    const { view, review, scope, reviewIsValid, visit, reading } = saved;
+    // The History result remains the exact original DOM and keeps its receipt
+    // proof. The editor has its own mounted owner and ordinary recovery state.
+    const editorHost = doc.createElement('div'); editorHost.className = 'history-current-draft';
+    section.hidden = true; section.inert = true;
+    host.append(editorHost);
+    const profile = createProfileAdapter(call);
+    const backFromDraft = () => {
+      if (disposed || !draftEditor || visit !== draftVisit || !editorHost.isConnected) return;
+      draftEditor.dispose(); draftEditor = undefined; editorHost.remove();
+      section.hidden = false; section.inert = false;
+      const surviving = currentHost() && cvDetail === owner && action.isConnected && !receipts.held(owner.id) && !heldFiles.has(owner.id);
+      if (!surviving) {
+        reviewMessage.textContent = 'The earlier saved Word version could not be confirmed. Choose its review again.';
+        heading.focus(); return;
+      }
+      restoring = true;
+      action.focus({ preventScroll: true }); reading.restore();
+      restoring = false;
+      revealSavedCvControl(action);
+      // A new passive read checks the original on return without replacing the
+      // selected inspection or withdrawing any confirmation from it.
+      const returned = receipts.select(review, 'history');
+      if (!returned) { holdFile(owner.id); heading.focus(); return; }
+      checkingReturn = true;
+      const waiting = watchCvFileReader(action, owner.controls, undefined, true);
+      const ownsReturn = () => currentHost() && visit === draftVisit && cvDetail === owner && !heldFiles.has(owner.id);
+      void returned.read(ownsReturn).then(found => {
+        if (!ownsReturn()) return;
+        if (found.state !== 'confirmed' || !sameValue(found.binding, original)) {
+          const ownsFocus = waiting.waiting();
+          holdFile(owner.id);
+          reviewMessage.textContent = 'The earlier saved Word version could not be confirmed. Choose its review again.';
+          if (ownsFocus) heading.focus();
+        }
+      }).finally(() => { returned.retire(); waiting.dispose(); if (visit === draftVisit) checkingReturn = false; });
+    };
+    try {
+      draftEditor = mountCampaignCvDraft(editorHost, {
+        initial: view, service: drafts, makeId: draftOptions.makeId ?? newGoalId, announce: draftOptions.announce,
+        workspace: draftOptions.workspace, correctSource: draftOptions.correctSource, receipts: new SavedCvReceipts(goalId, call),
+        reviewIsValid, documentIsValid: validDocument, earlierFile: review.document!, backLabel: 'Back to document review history',
+        async readEarlierSection(operation) {
+          const page = await readMaterialPage(call, goalId, null, operation.operationId);
+          if (page.outcome !== 'available' || page.value.nextBefore !== null || page.value.reviews.length !== 1) return;
+          const earlier = page.value.reviews[0];
+          if (exactOperation(earlier.operation, operation) && validHistoricalMaterial(earlier, goalId) &&
+              earlier.draft.request.kind === 'cv' && sameValue(bindingForReview(earlier), scope)) return earlier;
+        },
+        async verifyRestoreSources(earlier) {
+          const facts = await profile.list();
+          if (!facts.ok) return false;
+          const byId = new Map(facts.value.map(fact => [fact.id, fact]));
+          return byId.size === facts.value.length && earlier.draft.facts.every(fact => sameValue(byId.get(fact.id), fact));
+        },
+        onBack: backFromDraft,
+      });
+    } catch {
+      editorHost.remove(); section.hidden = false; section.inert = false;
+      action.focus({ preventScroll: true }); reading.restore();
+      return false;
+    }
+    return true;
+  }
+
   function showFile(id: string) {
     if (!cvDetail || cvDetail.id !== id || !displayed) return;
     const { status, controls, receipt } = cvDetail;
@@ -403,7 +534,14 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
       const owner = cvDetail;
       const control = savedCvReceiptControl(doc, selection, () => currentHost() && cvDetail === owner &&
         owner.controls.contains(control.panel) && !heldFiles.has(id) && !receipts.held(id) &&
-        pendingRefresh === undefined && pendingSectionRead === undefined);
+        pendingRefresh === undefined && pendingSectionRead === undefined,
+        (binding, action, active) => openDraft(owner, binding, action, active), draftHandoffReady,
+        async (binding, active) => {
+          const saved = await readCurrentDraft(owner, binding, active);
+          if (!saved || !saved.current() || !saved.reading.unchanged()) return;
+          return structuredClone({ head: saved.view.head, approved: saved.review.draft.paragraphs,
+            current: saved.view.review.draft.paragraphs });
+        }, draftOptions.readSavedPages);
       cvDetail.receipt = control;
       controls.append(control.panel);
       target = control.action;
@@ -471,6 +609,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
   async function loadPage(before: string | null) {
     cvDetail?.receipt?.close();
     const current = ++catalogRead;
+    pendingCatalogRead = current;
     retainedPageSelection?.abort();
     pendingRefresh = before === null ? current : undefined;
     if (before === null && pendingSectionRead === reviewRead) claimRecoveryIntent();
@@ -497,6 +636,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
       if (!currentHost() || current !== catalogRead) return;
     }
     pendingRefresh = undefined;
+    pendingCatalogRead = undefined;
     more.removeAttribute('aria-disabled');
     if (result.outcome === 'available') {
       const { items, nextBefore } = result.value;
@@ -610,6 +750,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
       catalogRead++;
       retainedPageSelection?.abort();
       pendingRefresh = undefined;
+      pendingCatalogRead = undefined;
       more.removeAttribute('aria-disabled');
       reportCatalogSize();
     }
@@ -823,6 +964,8 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
         claimRecoveryIntent();
         checking = true; check.setAttribute('aria-disabled', 'true');
         checkMessage.textContent = 'Checking the retained save…';
+        const pending = () => active(expected);
+        pendingRecoveryReads.add(pending);
         void drafts.check({ binding: save.request.binding, requestId: save.request.requestId, history: anchor }).then(reply => {
           if (!active(expected)) return;
           checking = false; check.removeAttribute('aria-disabled');
@@ -836,7 +979,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
               ? 'No record was found for this exact save. You can check again.'
               : 'This retained save could not be read. You can check it again.';
           }
-        });
+        }).finally(() => pendingRecoveryReads.delete(pending));
       });
       check.setAttribute('aria-label', `Check this save ${save.request.requestId}`);
       panel.append(status, order, check, checkMessage);
@@ -850,7 +993,9 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
       paging = true;
       if (before) trigger.setAttribute('aria-disabled', 'true');
       message.textContent = 'Reading retained CV saves…';
-      const result = await drafts.history({ ...anchor, before });
+      const pending = () => active(expected);
+      pendingRecoveryReads.add(pending);
+      const result = await drafts.history({ ...anchor, before }).finally(() => pendingRecoveryReads.delete(pending));
       if (!active(expected) || before !== cursor) return;
       paging = false;
       trigger.removeAttribute('aria-disabled');
@@ -895,7 +1040,10 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
   void loadPage(null);
   if (letter) void open(letter.original.operationId, heading);
   return { dispose() {
-    disposed = true;
+    disposed = true; draftVisit++; draftEditor?.dispose(); draftEditor = undefined;
+    pendingRecoveryReads.clear();
+    cvDetail?.receipt?.close();
+    host.querySelector(':scope > .history-current-draft')?.remove();
     retainedPageSelection?.abort(); retainedStatusSelection?.abort();
     for (const pending of progress.values()) pending.waiting?.abort();
     for (const interaction of heldInteractions) interaction.abort();

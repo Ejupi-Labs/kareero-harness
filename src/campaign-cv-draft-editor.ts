@@ -28,6 +28,8 @@ type Options = {
   service: CvDraftService;
   receipts?: SavedCvReceipts;
   onBack: () => void;
+  backLabel?: string;
+  earlierFile?: SavedDocument;
   makeId: () => string;
   announce?: (text: string) => StatusPublication | void;
   correctSource?: OpenCareerProfile;
@@ -530,12 +532,13 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     const goalTitle = 'goalTitle' in source && typeof source.goalTitle === 'string' ? source.goalTitle : source.goalId;
     const resultHeading = heading('h2', source.listingTitle, 'result');
     section.append(heading('h1', 'Campaign CV draft', 'heading'),
-      button('Back to document preparation', 'back', () => {
+      button(options.backLabel ?? 'Back to document preparation', 'back', () => {
         if (wordingEditor) wordingEditor.requestLeave(options.onBack); else options.onBack();
       }), resultHeading,
       text('p', `Goal ${goalTitle} · Opportunity ${publication.authority} / ${publication.tenant} / ${publication.postingId}`, 'draft-opportunity'),
       text('p', `${refreshRequired ? 'Last known revision' : 'Revision'} ${view.head.ordinal} · ${view.head.author} · Saved ${new Date(view.head.savedAt).toLocaleString()}`,
         `revision-${view.head.operation.operationId}`));
+    if (options.earlierFile) section.append(text('p', `Earlier saved Word file: ${options.earlierFile.filename} · Version ${options.earlierFile.fileVersionId}`, 'earlier-file'));
     const keptOrder = orderDecisionDestination === 'kept';
     const besideTitle = keptOrder || orderDecisionDestination === 'result';
     const status = text(keptOrder ? 'span' : 'p', summaryMessage ?? message, keptOrder ? 'kept-order' : undefined);

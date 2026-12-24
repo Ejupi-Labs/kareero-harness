@@ -1095,3 +1095,9 @@ impl AccountControlOwner {
 }
 #[cfg(test)]
 mod tests;
+
+#[cfg(any(test, feature = "cv-inspection-workspace"))]
+pub(crate) mod workspace_birth;
+
+#[cfg(any(test, feature = "cv-inspection-workspace"))]
+pub(crate) use workspace_birth::ordinary::PreparedWorkspace;

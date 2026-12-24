@@ -34,6 +34,12 @@ const host = () => document.body.appendChild(document.createElement('main'));
 const controls = (el: HTMLElement, label: string) => Array.from(el.querySelectorAll('button')).filter(b => b.textContent === label);
 const button = (el: HTMLElement, label: string) => { const b = controls(el, label)[0]; if (!b) throw new Error(label); return b; };
 const wait = () => new Promise(resolve => setTimeout(resolve, 0));
+const selectedCaption = (control: HTMLButtonElement, expected: string) => {
+  const caption = document.getElementById(control.getAttribute('aria-describedby') ?? '');
+  expect(caption?.tagName).toBe('P');
+  expect(caption?.parentElement).toBe(control.parentElement);
+  expect(caption?.textContent).toBe(expected);
+};
 afterEach(() => { document.body.replaceChildren(); vi.restoreAllMocks(); });
 
 it.each(['active re-entry', 'blur before reply', 'reply queued before blur', 'take over while inactive', 'workspace exits', 'Career profile returns', 'local omission and ambiguous Undo'] as const)(
@@ -108,6 +114,7 @@ it.each(['active re-entry', 'blur before reply', 'reply queued before blur', 'ta
       button(el, 'Check selected assessment').click(); await wait();
     }
     expect(el.textContent).toContain('greenhouse / sample / 42');
+    selectedCaption(button(el, 'Review documents for this vacancy'), 'Inspector · Sample · greenhouse / sample / 42');
     button(el, 'Review documents for this vacancy').click(); await wait();
     expect(el.querySelector('[data-packet-focus="heading"]')?.textContent).toBe('Prepare documents');
     el.querySelector<HTMLButtonElement>('[data-packet-focus="prepare-material"]')!.click(); await wait();
@@ -291,6 +298,7 @@ it.each(['exact retained revision', 'stale selection lookup', 'stale selection r
         expect(controls(el, 'Review documents for this vacancy')).toHaveLength(0);
       } else {
         const review = button(el, 'Review documents for this vacancy');
+        selectedCaption(review, 'Inspector · Panta Works · Panta · greenhouse / sample / 41');
         review.focus(); review.click();
         if (fixture === 'later picker focus' || fixture === 'refusal preserves picker focus') {
           const back = button(el, 'Back to candidates');
@@ -300,8 +308,13 @@ it.each(['exact retained revision', 'stale selection lookup', 'stale selection r
           await wait();
           expect(document.activeElement).toBe(back);
           expect(el.querySelector('[data-packet-focus="heading"]')).toBeNull();
-          if (fixture === 'refusal preserves picker focus') expect(el.textContent).toContain('Could not confirm this assessment');
-          review.focus(); review.click();
+          if (fixture === 'refusal preserves picker focus') {
+            expect(el.textContent).toContain('Could not confirm this assessment');
+            expect(review.getAttribute('aria-disabled')).toBe('true');
+            button(el, 'Check selected assessment').click(); await wait();
+          }
+          const currentReview = button(el, 'Review documents for this vacancy');
+          currentReview.focus(); currentReview.click();
         }
         await wait();
         if (fixture === 'exact retained revision' || fixture === 'changed before Materials' ||
@@ -398,6 +411,7 @@ it.each(['exact retained revision', 'stale selection lookup', 'stale selection r
     }
     const expectedPicks = eligible ? ['get_panta'] : [];
     if (eligible && fixture !== 'stale selection lookup') expectedPicks.push('adopt_panta');
+    if (fixture === 'refusal preserves picker focus') expectedPicks.push('get_panta');
     if (fixture === 'later picker focus' || fixture === 'refusal preserves picker focus') expectedPicks.push('adopt_panta');
     if (['changed before Materials', 'different draft publication'].includes(fixture)) expectedPicks.push('get_panta');
     if (['exact retained revision', 'later picker focus', 'refusal preserves picker focus',
@@ -535,11 +549,110 @@ it('requires a separate adoption approval and recovers its lost reply with a pas
   const el = host();
   const view = mountCampaignPacketPicker(el, { goalId: row.goalId, target: row, onBack: vi.fn(), announce: vi.fn(), call });
   await wait(); expect(controls(el, 'Review documents for this vacancy')).toHaveLength(0);
-  button(el, 'Review adoption of this vacancy').click(); await wait(); expect(adopted).toBe(false);
-  button(el, 'Approve adoption').click(); await wait();
+  const review = button(el, 'Review adoption of this vacancy');
+  selectedCaption(review, 'Inspector · Sample · greenhouse / sample / 42');
+  review.click(); await wait(); expect(adopted).toBe(false);
+  const approve = button(el, 'Approve adoption');
+  selectedCaption(approve, 'Inspector · Sample · greenhouse / sample / 42');
+  review.click(); await wait();
+  expect(actions).toEqual(['get', 'review_assessment_adoption']);
+  approve.click(); await wait();
   expect(el.textContent).toContain('Adoption could not be confirmed');
   button(el, 'Check selected assessment').click(); await wait();
   expect(button(el, 'Review documents for this vacancy')).toBeTruthy();
   expect(actions).toEqual(['get','review_assessment_adoption','authorize_assessment_adoption','get']);
   view.dispose();
 });
+
+
+it('leaves a pending Campaign packet choice in the picker after a later focus move and refuses the retired control', async () => {
+  const actions: string[] = [];
+  let finish!: (value: unknown) => void;
+  const call: Invoke = async (_name, args) => {
+    const input = args?.input as { action: string };
+    actions.push(input.action);
+    if (input.action === 'get') return selected;
+    return new Promise(resolve => { finish = resolve; });
+  };
+  const el = host();
+  const view = mountCampaignPacketPicker(el, { goalId: row.goalId, target: row, onBack: vi.fn(), announce: vi.fn(), call });
+  await wait();
+  const review = button(el, 'Review documents for this vacancy');
+  const back = button(el, 'Back to candidates');
+  review.focus(); review.click(); back.focus();
+  const vacancyId = '4'.repeat(64);
+  finish({ ...selected, status: 'adopted', vacancyId, selection: { goalId: row.goalId, vacancyId, revision: 'b'.repeat(64), postingIndex: null },
+    eligibility: { vacancySourceIdentity: publication } });
+  await wait();
+  expect(document.activeElement).toBe(back);
+  expect(el.querySelector('[data-packet-focus="heading"]')).toBeNull();
+  button(el, 'Check selected assessment').click(); await wait();
+  review.click(); await wait();
+  expect(actions).toEqual(['get', 'adopt', 'get']);
+  view.dispose();
+});
+
+
+it.each(['current row', 'later Back', 'inactive window', 'selected text'] as const)(
+  'keeps the deliberate Agent refresh focus valid for %s', async decision => {
+    const el = host();
+    const actions: string[] = [];
+    const candidate = { ...selected };
+    const result = { version: 1, status: 'candidates', goalId: row.goalId, candidates: [candidate], nextBefore: null };
+    let finish!: (value: typeof result) => void;
+    const call: Invoke = async (_name, args) => {
+      const input = args?.input as { action: string };
+      actions.push(input.action);
+      if (actions.length === 1) return result;
+      return new Promise<typeof result>(resolve => { finish = resolve; });
+    };
+    const picker = mountCampaignPacketPicker(el, { goalId: row.goalId, onBack: vi.fn(), announce: vi.fn(), call });
+    await wait();
+    const label = 'Inspector · Sample · Publication greenhouse / sample / 42';
+    const original = button(el, label);
+    const refresh = button(el, 'Refresh assessments');
+    const back = button(el, 'Back to agent session');
+    original.focus();
+    if (decision === 'inactive window') vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+    if (decision === 'selected text') {
+      const selectedText = document.getSelection()!;
+      selectedText.removeAllRanges();
+      const range = document.createRange();
+      range.selectNodeContents(original);
+      selectedText.addRange(range);
+      expect(selectedText.toString()).toBe(label);
+      expect(selectedText.isCollapsed).toBe(false);
+    }
+    refresh.click();
+    if (decision === 'current row' || decision === 'later Back') expect(document.activeElement).toBe(refresh);
+    else expect(document.activeElement).toBe(original);
+    refresh.click();
+    expect(actions).toEqual(['list', 'list']);
+    if (decision === 'later Back') back.focus();
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus');
+    finish(result); await wait();
+    if (decision === 'selected text') {
+      expect(document.getSelection()!.toString()).toBe(label);
+      expect(original.isConnected).toBe(true);
+      expect(original.getAttribute('aria-disabled')).toBe('true');
+      expect(refresh.getAttribute('aria-disabled')).toBeNull();
+      document.getSelection()!.removeAllRanges();
+      document.dispatchEvent(new Event('selectionchange'));
+      await wait();
+      expect(original.isConnected).toBe(true);
+      expect(focus).not.toHaveBeenCalled();
+      original.click();
+      expect(actions).toEqual(['list', 'list']);
+      refresh.click();
+      expect(document.activeElement).toBe(refresh);
+      expect(actions).toEqual(['list', 'list', 'list']);
+      focus.mockClear();
+      finish(result); await wait();
+    }
+    expect(focus).not.toHaveBeenCalled();
+    if (decision === 'current row') expect(document.activeElement).toBe(refresh);
+    if (decision === 'later Back') expect(document.activeElement).toBe(back);
+    expect(original.isConnected).toBe(false);
+    expect(button(el, label)).not.toBe(original);
+    picker.dispose();
+  });

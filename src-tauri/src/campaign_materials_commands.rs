@@ -358,6 +358,10 @@ pub(crate) async fn check_campaign_material(
 }
 
 // Inspect the whole envelope so a second anchor outside input cannot be ignored.
+#[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
+#[path = "saved_cv_inspection_commands.rs"]
+pub(crate) mod inspection;
+
 fn saved_cv_reference_input(body: &tauri::ipc::InvokeBody) -> Option<&serde_json::Value> {
     let tauri::ipc::InvokeBody::Json(payload) = body else {
         return None;
@@ -533,7 +537,17 @@ pub(crate) async fn save_campaign_cv_draft_export(
 ) -> Result<ExportReceipt, Error> {
     let path = root(&app)?;
     let reviews = state.inner().clone();
-    local(move || draft_order::save_file(&reviews, &path, input)).await
+    local(move || {
+        #[cfg(all(target_os = "linux", feature = "cv-inspection-workspace"))]
+        {
+            draft_order::save_file_with_published_owner(&reviews, &path, input)
+        }
+        #[cfg(not(all(target_os = "linux", feature = "cv-inspection-workspace")))]
+        {
+            draft_order::save_file(&reviews, &path, input)
+        }
+    })
+    .await
 }
 
 #[tauri::command]

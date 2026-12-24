@@ -60,3 +60,10 @@
 - [ ] **T012** Review [the packet and draft comparison](contracts/compare-a-packet-cv-with-the-current-draft.md) independently, then join the two original readers while preserving both command sets and their tests.
 - [ ] **T013** Start with failing tests for the original operation, current publication, stable draft and earlier packet. Implement the passive comparison in the shared reader and verify selection, interruption, ownership and return through both entries.
 - [ ] **T014** Run [the comparison matrix](acceptance.md#compare-the-chosen-cv-with-the-latest-saved-revision) against the exact product revision and verify the stored originals independently.
+
+## Identify the selected vacancy before reviewing its documents
+
+- [ ] Obtain independent specification approval for the [selected vacancy caption](contracts/packet-document-identity.md#identify-the-selected-vacancy-before-reviewing-its-documents) before editing the picker.
+- [ ] Add failing mounted controls using the actual selected Campaign and retained Panta paths in `src/campaign-packet-row.test.ts` or its focused companions. Check individual caption semantics, exact action description and name, separate adoption confirmation, current and retired ownership, delayed responses, focus and Back.
+- [ ] Implement the separate caption and current action ownership in `src/campaign-packet-picker.ts`, using existing focus-context and styling conventions. Keep the native decision, actual packet and separate return paths unchanged.
+- [ ] Qualify the actual picker in compact and regular desktop comparisons and the [installed original-CV qualification](../inspect-saved-campaign-cv/contracts/read-the-original-word-in-the-installed-workspace.md#prove-the-selected-publication-before-opening-the-packet). Obtain independent functional and interaction evidence on the assembled candidate.

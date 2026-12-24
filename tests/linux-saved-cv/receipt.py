@@ -1,0 +1,238 @@
+"""Publish only validated fixed outcomes, counts and build identities."""
+
+import json
+from pathlib import Path
+import re
+import sys
+
+from case_results import CASES as PARENT_CASES
+from visit_progress import STEPS as VISIT_STEPS, last_progress
+
+
+ORIGINAL_SCHEMA = "linux-saved-cv-v1"
+PUBLICATION_SCHEMA = "linux-saved-cv-v2"
+NATIVE_CHOICE_SCHEMA = "linux-saved-cv-v3"
+PUBLISHED_SAVE_SCHEMA = "linux-saved-cv-v4"
+INSPECTION_SCHEMA = "linux-saved-cv-v5"
+RESERVATION_SCHEMA = "linux-saved-cv-v6"
+SCHEMA = "linux-saved-cv-v7"
+PUBLICATION_EXPECTED = {
+    "ordinaryCases": 59, "ordinaryActors": 122, "ordinaryColdReads": 59,
+    "ordinaryInterruptions": 42, "ordinaryColdConfirmed": 9,
+    "ordinaryMoves": 21, "ordinarySyncBoundaries": 269,
+}
+NATIVE_CHOICE_EXPECTED = {
+    "nativeChoiceCases": 3, "nativeChoiceActors": 4, "nativePreparations": 3,
+    "nativeDeclines": 1, "nativeCompetitionRefusals": 1,
+    "nativePublications": 1, "nativeColdConfirmed": 1,
+}
+PUBLISHED_SAVE_EXPECTED = {
+    "publishedSaveCases": 2, "publishedSaveActors": 8, "publishedSavePreparations": 2,
+    "publishedSavePublications": 2, "publishedSavePublicationColdReads": 2,
+    "publishedSaveIssues": 2, "publishedSaveColdReads": 2,
+    "publishedSaveQualifiedClaims": 6, "publishedSaveOrdinaryClaims": 2,
+}
+INSPECTION_EXPECTED = {
+    "inspectionCases": 2, "inspectionActors": 4, "inspectionPreparations": 6,
+    "inspectionCancellations": 2, "inspectionWithdrawals": 2, "inspectionStaleRefusals": 4,
+    "inspectionGenerations": 2, "inspectionSuppressedReplies": 1, "inspectionReplayRefusals": 1,
+    "inspectionSettledPrepareRefusals": 2, "inspectionColdActors": 2,
+    "inspectionInitialChecks": 2, "inspectionHistoricalChecks": 6, "inspectionUnwitnessedRefusals": 4,
+}
+RESERVATION_EXPECTED = {
+    "reservationCases": 4, "reservationActors": 14, "reservationWriterActors": 6,
+    "reservationWriterBaselines": 2, "reservationWriterFirstRefusals": 2,
+    "reservationWriterGuardFirstBlocks": 2, "reservationWriterAfterRelease": 2,
+    "reservationPeerRefusals": 2, "reservationConfirmed": 2, "reservationColdReads": 4,
+    "reservationEmptyReads": 4,
+    "reservationOriginalLockChecks": 4, "reservationUnpublishedRows": 2,
+}
+LATER_SAVE_EXPECTED = {
+    "laterSaveCases": 8, "laterSaveWriterActors": 12, "laterSaveColdActors": 24,
+    "laterSaveReservationActors": 28, "laterSavePreparations": 12,
+    "laterSaveDraftBaselines": 2, "laterSavePublishedBaselines": 2,
+    "laterSaveWriterFirstMaterialsRefusals": 2, "laterSaveWriterFirstOwnerRefusals": 2,
+    "laterSaveGuardFirstDraftBlocks": 2, "laterSaveGuardFirstFallbackBlocks": 2,
+    "laterSaveDraftClaims": 6, "laterSavePublishedClaims": 6,
+    "laterSaveAfterRelease": 4, "laterSavePeerRefusals": 4,
+    "laterSaveColdReads": 24, "laterSaveEmptyReads": 8, "laterSaveReservationColdReads": 8,
+    "laterSaveUnpublishedRows": 4, "laterSaveOriginalLockChecks": 8,
+}
+RESERVATION_REFUSALS = {"RESERVATION_ACTOR", "RESERVATION_SEQUENCE", "RESERVATION_RECORDS",
+                        "RESERVATION_COUNTS", "RESERVATION_LOCK"}
+INSPECTION_REFUSALS = {"INSPECTION_ACTOR", "INSPECTION_SEQUENCE", "INSPECTION_RECORDS", "INSPECTION_COUNTS"}
+PUBLISHED_SAVE_REFUSALS = {"PUBLISHED_SAVE_ACTOR", "PUBLISHED_SAVE_SEQUENCE", "PUBLISHED_SAVE_RECORDS",
+                           "PUBLISHED_SAVE_COUNTS"}
+PUBLICATION_REFUSALS = {
+    "ORDINARY_GATE", "ORDINARY_ACTOR", "ORDINARY_SEQUENCE", "ORDINARY_RECORDS", "ORDINARY_MOVE",
+    "ORDINARY_CATALOGUE", "ORDINARY_STATE", "ORDINARY_RETIREMENT", "ORDINARY_COUNTS",
+}
+REFUSALS = {
+    "NONE", "ISOLATION", "IMAGE", "PARENT", "ACTOR", "SEQUENCE", "DISK", "COUNTS", "LIMIT", "INCOMPLETE",
+    "CANDIDATE", "CONTROLS", "BUILD", "ARTIFACT", "STAGE", "CREDENTIALS", "NSS", "NATIVE_HANDLES",
+    "OBSERVATION", "CLEANUP", "REPORT",
+    "NAMESPACE_CREATE", "NAMESPACE_ENTRY", "STAGED_SCOPE", "RUNTIME_LAYOUT", "MOUNT_RUNTIME",
+    "MOUNT_PROC", "MOUNT_PRIVATE", "DEVICE_SETUP", "ACCOUNT_SETUP", "PRIVILEGE_DROP",
+    "LIMIT_SETUP", "FIXED_CHROOT", "FIXED_SETPRIV", "FIXED_ENV", "FIXED_PYTHON",
+    "ACCOUNT_BOOTSTRAP", "NATIVE_IMPORT", "OBSERVER_IMPORT",
+    "PYTHON_START", "NATIVE_EXEC", "OBSERVER_EXEC", "RUNTIME_ACCESS", "RUNTIME_MISSING",
+    "NATIVE_NAMESPACES", "NATIVE_MOUNTS", "NATIVE_NETWORK", "NATIVE_PATHS", "NSS_CONFIGURATION",
+    "OBSERVER_CREDENTIALS", "OBSERVER_PATHS", "OBSERVER_ACCOUNT", "OBSERVER_NETWORK",
+    "OBSERVER_EMPTY", "OBSERVER_NAMESPACES",
+}
+CASE_NAMES = {"SETUP", "COMPLETE", *(case.rsplit("::", 1)[1] for case in PARENT_CASES)}
+COUNTS = (
+    "parents", "actors", "successfulWorkspaces", "controlledClaims",
+    "ordinaryClaims", "interruptionWorkspaces", "coldReads",
+)
+IDENTITY = {"schema", "outcome", "case", "refusal", "executableSha256"}
+PUBLICATION_COUNTS = (*COUNTS, *PUBLICATION_EXPECTED)
+NATIVE_CHOICE_COUNTS = (*PUBLICATION_COUNTS, *NATIVE_CHOICE_EXPECTED)
+PUBLISHED_SAVE_COUNTS = (*NATIVE_CHOICE_COUNTS, *PUBLISHED_SAVE_EXPECTED)
+INSPECTION_COUNTS = (*PUBLISHED_SAVE_COUNTS, *INSPECTION_EXPECTED)
+RESERVATION_COUNTS = (*INSPECTION_COUNTS, *RESERVATION_EXPECTED)
+CURRENT_COUNTS = (*RESERVATION_COUNTS, *LATER_SAVE_EXPECTED)
+
+
+def unique_fields(pairs):
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError("duplicate observation field")
+        obj[key] = value
+    return obj
+
+
+def digest(value, digits):
+    if len(value) == digits and re.fullmatch(r"[0-9a-f]+", value):
+        return value
+    return None
+
+
+def fallback(phase, executable):
+    return {
+        "schema": SCHEMA, "outcome": "INCOMPLETE", "case": "SETUP",
+        "refusal": phase if phase in REFUSALS - {"NONE"} else "REPORT",
+        "executableSha256": executable, **dict.fromkeys(CURRENT_COUNTS, 0),
+    }
+
+
+def observed(path: Path, executable):
+    with path.open("rb") as file:
+        data = file.read(4097)
+    if len(data) > 4096:
+        raise ValueError("excessive observation report")
+    result = json.loads(data, object_pairs_hook=unique_fields)
+    if not isinstance(result, dict) or result.get("schema") not in (SCHEMA, RESERVATION_SCHEMA, INSPECTION_SCHEMA, PUBLISHED_SAVE_SCHEMA, NATIVE_CHOICE_SCHEMA, PUBLICATION_SCHEMA, ORIGINAL_SCHEMA):
+        raise ValueError("unrecognized observation schema")
+    current = result["schema"] == SCHEMA
+    reservation = result["schema"] in (SCHEMA, RESERVATION_SCHEMA)
+    inspection = reservation or result["schema"] == INSPECTION_SCHEMA
+    published_save = inspection or result["schema"] == PUBLISHED_SAVE_SCHEMA
+    native_choice = published_save or result["schema"] == NATIVE_CHOICE_SCHEMA
+    publication = native_choice or result["schema"] == PUBLICATION_SCHEMA
+    counts = CURRENT_COUNTS if current else RESERVATION_COUNTS if reservation else INSPECTION_COUNTS if inspection else PUBLISHED_SAVE_COUNTS if published_save else NATIVE_CHOICE_COUNTS if native_choice else PUBLICATION_COUNTS if publication else COUNTS
+    cases = CASE_NAMES | {"ORDINARY_PUBLICATION"} if publication else CASE_NAMES
+    refusals = REFUSALS | PUBLICATION_REFUSALS if publication else REFUSALS
+    if published_save:
+        cases = cases | {"PUBLISHED_SAVE"}
+        refusals = refusals | PUBLISHED_SAVE_REFUSALS
+    if inspection:
+        cases = cases | {"INSPECTION"}
+        refusals = refusals | INSPECTION_REFUSALS
+    if reservation:
+        cases = cases | {"FIRST_RESERVATION"}
+        refusals = refusals | RESERVATION_REFUSALS
+    if current:
+        cases = cases | {"LATER_WORD_SAVE"}
+    if (
+        set(result) != IDENTITY | set(counts)
+        or result["executableSha256"] != executable or executable is None
+        or result["case"] not in cases or result["refusal"] not in refusals
+        or any(type(result[key]) is not int or not 0 <= result[key] <= 10000 for key in counts)
+    ):
+        raise ValueError("unexpected observation report")
+    if result["outcome"] == "PASS":
+        expected = {
+            "parents": 8, "actors": 107, "coldReads": 51,
+            "successfulWorkspaces": 2, "controlledClaims": 6,
+            "ordinaryClaims": 2, "interruptionWorkspaces": 12,
+        }
+        if publication:
+            expected.update(PUBLICATION_EXPECTED)
+        if native_choice:
+            expected.update(NATIVE_CHOICE_EXPECTED)
+        if published_save:
+            expected.update(PUBLISHED_SAVE_EXPECTED)
+        if inspection:
+            expected.update(INSPECTION_EXPECTED)
+        if reservation:
+            # Each order and writer route needs its own positively settled original.
+            multiple = 6 if current else 2
+            expected.update({key: count * multiple for key, count in PUBLISHED_SAVE_EXPECTED.items()})
+            expected.update({key: count * multiple for key, count in INSPECTION_EXPECTED.items()})
+            expected.update(RESERVATION_EXPECTED)
+        if current:
+            expected.update(LATER_SAVE_EXPECTED)
+        if (
+            result["case"] != "COMPLETE" or result["refusal"] != "NONE"
+            or any(result[k] != expected[k] for k in expected)
+        ):
+            raise ValueError("incomplete independent observations")
+    elif result["outcome"] != "INCOMPLETE" or result["refusal"] == "NONE":
+        raise ValueError("unrecognized observation outcome")
+    return result
+
+
+def primary_result(raw, executable, phase, status):
+    result = fallback(phase, executable)
+    if phase == "OBSERVATION":
+        try:
+            result = observed(Path(raw), executable)
+            if result["schema"] != SCHEMA:
+                raise ValueError("historical observation cannot qualify this build")
+            if result["outcome"] == "PASS" and status != "0":
+                result = fallback("INCOMPLETE", executable)
+        except (ValueError, KeyError, TypeError, OSError):
+            result = fallback("REPORT", executable)
+    return result
+
+
+def supervised_result(result, executable, phase, trace, cleanup):
+    # The progress stream is a diagnostic only, never actor evidence. It may
+    # exist only once the observer could have started in the private scope.
+    last = last_progress(Path(trace), executable) if trace is not None and phase in (
+        "OBSERVATION", "LIMIT", "REPORT", "OBSERVER_EXEC", "PRIVILEGE_DROP") else None
+    if cleanup not in ("confirmed", "unconfirmed"):
+        cleanup = "unconfirmed"
+    if result["outcome"] == "PASS":
+        if last != VISIT_STEPS[-1]:
+            result = fallback("REPORT", executable)
+        elif cleanup != "confirmed":
+            result = fallback("CLEANUP", executable)
+        else:
+            return result
+    # No provisional counter from any interrupted visit qualifies a case.
+    # Keep the primary closed refusal separately from namespace/log retirement.
+    return {**fallback("REPORT", executable), "refusal": result["refusal"], "cleanup": cleanup,
+            "progress": None if last is None else {"phase": last[0], "ordinal": last[1]}}
+
+
+def main():
+    if len(sys.argv) != 9:
+        return 2
+    raw, candidate, tree, executable, phase, status, trace, cleanup = sys.argv[1:]
+    executable = digest(executable, 64)
+    candidate = digest(candidate, 40)
+    tree = digest(tree, 40)
+    result = primary_result(raw, executable, phase, status)
+    if result["outcome"] == "PASS" and (candidate is None or tree is None):
+        result = fallback("CANDIDATE", executable)
+    result = supervised_result(result, executable, phase, trace if candidate and tree else None, cleanup)
+    result.update(workflow="Checks", candidate=candidate, tree=tree)
+    print(json.dumps(result, sort_keys=True, separators=(",", ":")))
+    return 0 if result["outcome"] == "PASS" else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

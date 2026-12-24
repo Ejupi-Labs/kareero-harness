@@ -12,6 +12,8 @@ import {
   type DecisionRequest,
   type DisplayPage,
   type DisplayTextEvidence,
+  type EvidenceKey,
+  type TextEvidence,
   type Finding,
   type InspectionService,
   type PageCheck,
@@ -27,17 +29,32 @@ import {
   type UnresolvedReason,
 } from './saved-cv-inspection-contract';
 
-interface InspectionOptions {
+interface DocumentReturn {
   binding: SavedBinding;
+  returnFocus: () => HTMLElement | null;
+  returnHeading: () => HTMLElement | null;
+  onBack: () => void;
+}
+
+export interface SavedPageSource {
+  readOnly: { request: AdmissionRequest; evidence: EvidenceKey; textEvidence: TextEvidence };
+  service: Pick<InspectionService, 'check' | 'readPage' | 'readText'>;
+}
+
+type PageOptions = DocumentReturn & SavedPageSource & {
+  pendingAdmission?: never;
+  refusedAdmission?: never;
+  makeId?: never;
+};
+
+interface InspectionOptions extends DocumentReturn {
+  readOnly?: never;
   service: InspectionService;
   /** A submitted intent recovered by the entry adapter for this exact saved binding. */
   pendingAdmission?: AdmissionRequest;
   /** A definite admission refusal retained by the entry adapter until an exact Check resolves it. */
   refusedAdmission?: AdmissionRefusal;
   makeId: () => string;
-  returnFocus: () => HTMLElement | null;
-  returnHeading: () => HTMLElement | null;
-  onBack: () => void;
 }
 
 interface ConcernDraft {
@@ -282,13 +299,30 @@ function matchesDecisionProgress(decision: Decision, current: AttemptReadback): 
 }
 
 export function mountSavedCvInspection(host: HTMLElement, options: InspectionOptions) {
-  const { service, makeId } = options;
+  return mountDocument(host, options);
+}
+
+/** Viewing an earlier export exposes no admission or review handle. */
+export function mountSavedCvPages(host: HTMLElement, options: PageOptions) {
+  const { dispose } = mountDocument(host, options);
+  return { dispose };
+}
+
+function mountDocument(host: HTMLElement, options: InspectionOptions | PageOptions) {
+  const { service } = options;
+  const readOnly = options.readOnly && structuredClone(options.readOnly);
+  const writer = options.readOnly ? null : options.service;
+  function makeId() {
+    if (!options.makeId) throw new Error('Viewing saved pages cannot start an operation.');
+    return options.makeId();
+  }
   const binding = structuredClone(options.binding);
   const doc = host.ownerDocument;
   const scope = `saved-cv-inspection-${++viewCount}`;
   const panel = doc.createElement('section');
   const heading = doc.createElement('h1');
-  heading.textContent = 'Inspect exported CV';
+  heading.textContent = readOnly ? 'Saved CV pages' : 'Inspect exported CV';
+  if (readOnly) panel.className = 'saved-cv-pages';
   heading.id = `${scope}-heading`;
   heading.tabIndex = -1;
   panel.setAttribute('aria-labelledby', heading.id);
@@ -300,7 +334,9 @@ export function mountSavedCvInspection(host: HTMLElement, options: InspectionOpt
   const body = doc.createElement('div');
   const metadata = doc.createElement('p');
   metadata.textContent = `${binding.filename} · Version ${binding.fileVersionId}`;
-  panel.append(heading, metadata, status, navigation, body);
+  panel.append(heading, metadata);
+  if (readOnly) paragraph(panel, 'Viewing these pages does not record a review.');
+  panel.append(status, navigation, body);
   host.replaceChildren(panel);
   if (canMoveFocus()) heading.focus();
 
@@ -505,7 +541,7 @@ export function mountSavedCvInspection(host: HTMLElement, options: InspectionOpt
       const id = control.dataset.inspectionControl!;
       const waitsForPage = id === 'previous' || id === 'next' || control.dataset.opensPage === 'true'
         || id.startsWith('credit-') || results.includes(id);
-      if ((waitsForPage && (readingPage || working)) || (working && nativeActions.includes(id))
+      if ((readOnly && readingPage && id !== 'back') || (waitsForPage && (readingPage || working)) || (working && nativeActions.includes(id))
         || (id === 'check-decision' && checkingDecision)) {
         control.setAttribute('aria-disabled', 'true');
       } else {
@@ -581,6 +617,29 @@ export function mountSavedCvInspection(host: HTMLElement, options: InspectionOpt
     coverageProgress = null;
     if (!attempt) pagePresentation = null;
     body.replaceChildren();
+    if (readOnly) {
+      if (attempt) renderPages(attempt, openPageText);
+    } else {
+      renderInspection(openPageText);
+    }
+    if (presentation && scroll && pagePresentation === presentation && presentation.viewport.isConnected) {
+      presentation.viewport.scrollLeft = scroll.left;
+      presentation.viewport.scrollTop = scroll.top;
+    }
+    updateControlAvailability();
+    const activeAfter = doc.activeElement;
+    // Removing a focused descendant can clear DOM focus during an otherwise active render.
+    if (restore && panel.isConnected && windowAtRender === windowFocusChanges
+      && (!activeAfter || activeAfter === doc.body || activeAfter === active)) {
+      const replacement = previousFocus ? bodyControl(previousFocus, previousEvidence) : undefined;
+      focusFirst(replacement, bodyControl(focusFallback, fallbackEvidence), checkControl, heading);
+    }
+    if (range && pagePresentation === presentation && range.anchor.isConnected) {
+      selection?.setBaseAndExtent(range.anchor, range.anchorOffset, range.focus, range.focusOffset);
+    }
+  }
+
+  function renderInspection(openPageText: Map<string | undefined, unknown>) {
     const reviewAction = doc.createElement('div');
     const draftActions = doc.createElement('div');
     const updateConcernControls = () => renderConcernControls(reviewAction, draftActions);
@@ -654,26 +713,11 @@ export function mountSavedCvInspection(host: HTMLElement, options: InspectionOpt
     }
     body.append(draftActions);
     updateConcernControls();
-    if (presentation && scroll && pagePresentation === presentation && presentation.viewport.isConnected) {
-      presentation.viewport.scrollLeft = scroll.left;
-      presentation.viewport.scrollTop = scroll.top;
-    }
     if (attempt) button(body, 'editor', 'Return to editor', () => void returnToEditor());
     if (decisionMessage) paragraph(body, decisionMessage);
     if (pendingDecision) {
       paragraph(body, `Check decision ${pendingDecision.operationId} for attempt ${pendingDecision.evidence.attemptId}.`);
       button(body, 'check-decision', 'Check review decision', () => void checkDecision());
-    }
-    updateControlAvailability();
-    const activeAfter = doc.activeElement;
-    // Removing a focused descendant can clear DOM focus during an otherwise active render.
-    if (restore && panel.isConnected && windowAtRender === windowFocusChanges
-      && (!activeAfter || activeAfter === doc.body || activeAfter === active)) {
-      const replacement = previousFocus ? bodyControl(previousFocus, previousEvidence) : undefined;
-      focusFirst(replacement, bodyControl(focusFallback, fallbackEvidence), checkControl, heading);
-    }
-    if (range && pagePresentation === presentation && range.anchor.isConnected) {
-      selection?.setBaseAndExtent(range.anchor, range.anchorOffset, range.focus, range.focusOffset);
     }
   }
 
@@ -752,6 +796,10 @@ export function mountSavedCvInspection(host: HTMLElement, options: InspectionOpt
         : `${decision.reviewer.name} kept review incomplete for version ${decision.request.binding.fileVersionId}.`;
       paragraph(body, `${historical ? 'Historical decision. ' : ''}${result} ${decision.reviewer.time}`);
     }
+    renderPages(current, openPageText);
+  }
+
+  function renderPages(current: AttemptReadback, openPageText: Map<string | undefined, unknown>) {
     const set = current.pages;
     if (!set) {
       pagePresentation = null;
@@ -773,7 +821,7 @@ export function mountSavedCvInspection(host: HTMLElement, options: InspectionOpt
     }
     const ordinal = displayedPage?.key.ordinal ?? 0;
     const navigationOrdinal = displayedPage?.key.ordinal ?? (readingPage ? resumePage(set, current.position)?.key.ordinal : 0);
-    if (ordinal) paragraph(section, `Page ${ordinal} of ${set.pages.length}`);
+    if (ordinal) paragraph(section, `Page ${ordinal} of ${set.pages.length}`).dataset.pageCounter = '';
     const page = displayedPage;
     if (pagePresentation?.page !== page) {
       pagePresentation = null;
@@ -1319,7 +1367,7 @@ export function mountSavedCvInspection(host: HTMLElement, options: InspectionOpt
   // Both actions use the same readback handling. Native code guards each action against
   // changes to the controlling attempt in another view.
   async function submitAdmission(request: AdmissionRequest, continuation?: AdmissionContinuation) {
-    if (disposed || working || pendingDecision || !same(binding, request.binding)
+    if (!writer || disposed || working || pendingDecision || !same(binding, request.binding)
       || (continuation ? reservationState !== 'continuable' || !same(retainedReservation, continuation) : admissionHeld)) return;
     if (!continuation) {
       retainedReservation = null;
@@ -1332,8 +1380,8 @@ export function mountSavedCvInspection(host: HTMLElement, options: InspectionOpt
     announce(submitted.intent.action === 'retry' ? 'Requesting Retry…' : 'Requesting inspection…');
     try {
       const result = continuation
-        ? await service.continueAdmission(structuredClone(continuation))
-        : await service.admit(submitted);
+        ? await writer.continueAdmission(structuredClone(continuation))
+        : await writer.admit(submitted);
       if (!stillActive(ticket)) return;
       if (result.outcome === 'refused' && same(result, { outcome: 'refused', reason: result.reason })
         && Object.hasOwn(reasons, result.reason)) {
@@ -1436,7 +1484,9 @@ export function mountSavedCvInspection(host: HTMLElement, options: InspectionOpt
       const ordinal = position.page.ordinal;
       // Releasing a speculative image wait does not cancel its native reply.
       const pending = directional ? directionalPageReads.get(ordinal) : undefined;
-      const read = pending ?? Promise.resolve().then(() => service.readPage(binding, position)).catch(() => null);
+      const read = pending ?? Promise.resolve().then(() => signal.aborted ? null
+        : readOnly ? service.readPage(structuredClone(binding), structuredClone(position))
+          : service.readPage(binding, position)).catch(() => null);
       if (directional && !pending) {
         directionalPageReads.set(ordinal, read);
         void read.then(() => {
@@ -1593,10 +1643,79 @@ export function mountSavedCvInspection(host: HTMLElement, options: InspectionOpt
     }
   }
 
+  function unavailablePages() {
+    if (disposed || !readOnly) return;
+    cancelPageReads();
+    attempt = null;
+    displayedPage = null;
+    readingPage = false;
+    render();
+    announce('These saved pages could not be verified. Choose Return to saved document to check the file again.');
+  }
+
+  async function openSavedPages() {
+    if (!readOnly) return;
+    const signal = beginPageRead();
+    const timeout = setTimeout(unavailablePages, pageEvidenceTimeout);
+    const stop = () => clearTimeout(timeout);
+    signal.addEventListener('abort', stop, { once: true });
+    announce('Checking the saved pages for this Word version…');
+    try {
+      if (!same(binding, readOnly.request.binding)) return unavailablePages();
+      const result = await service.check({ kind: 'original_operation', request: structuredClone(readOnly.request) });
+      if (signal.aborted) return;
+      if (result.outcome !== 'confirmed') return unavailablePages();
+      const saved = structuredClone(result.attempt);
+      if (!acceptable(saved) || !same(saved.request, readOnly.request) || saved.stage !== 'pages_ready'
+        || saved.status.kind !== 'finished' || saved.configurationCurrent !== true || saved.evidenceCurrent !== true
+        || saved.textEvidenceCurrent !== true || !saved.textEvidence || !saved.pages
+        || !same(saved.pages.key, readOnly.evidence) || !same(saved.textEvidence, readOnly.textEvidence)) {
+        return unavailablePages();
+      }
+      const text = await service.readText(structuredClone(binding), structuredClone(saved.textEvidence));
+      if (signal.aborted) return;
+      if (!text || typeof text.orderedText !== 'string' || !same(text.evidence, saved.textEvidence)) return unavailablePages();
+      attempt = saved;
+    } catch { if (!signal.aborted) unavailablePages(); return; }
+    finally { stop(); signal.removeEventListener('abort', stop); }
+    // Reading a previous export is independent of the reviewer's saved position.
+    await showSavedPage(1);
+  }
+
+  async function showSavedPage(ordinal: number) {
+    const set = attempt?.pages;
+    if (!readOnly || !set || readingPage || !set.pages[ordinal - 1]) return;
+    const signal = beginPageRead();
+    readingPage = true;
+    displayedPage = null;
+    // Leave the active navigation button in place while retiring the old page.
+    if (pagePresentation) {
+      // The image and its ordered text follow the page controls.
+      const viewport = pagePresentation.viewport;
+      while (viewport.nextSibling) viewport.nextSibling.remove();
+      viewport.remove();
+    }
+    pagePresentation = null;
+    body.querySelector('[data-page-counter]')?.remove();
+    updateControlAvailability();
+    announce(`Reading page ${ordinal} of ${set.pages.length}…`);
+    try {
+      const result = await readPage(set, set.pages[ordinal - 1], signal, performance.now() + pageEvidenceTimeout);
+      if (signal.aborted) return;
+      if (!result?.display?.image || typeof result.display.text !== 'string') return unavailablePages();
+      displayedPage = result.display;
+      readingPage = false;
+      zoom = 100;
+      render(ordinal === set.pages.length ? 'previous' : 'next');
+      announce(`Page ${ordinal} of ${set.pages.length}.`);
+    } catch { if (!signal.aborted) unavailablePages(); }
+  }
+
   async function selectPage(ordinal: number, step: -1 | 0 | 1, finding: Finding | null = null) {
     const current = attempt;
     const set = current?.pages;
     if (!current || !set || ordinal < 1 || ordinal > set.pages.length || readingPage || working) return;
+    if (readOnly) return showSavedPage(ordinal);
     if (uncertainPosition && same(current.request, uncertainPosition.request)
       && same(set.key, uncertainPosition.position.evidence)) {
       announceInspection('Check this inspection to read back the original page position Save.');
@@ -1652,10 +1771,11 @@ export function mountSavedCvInspection(host: HTMLElement, options: InspectionOpt
   }
 
   async function saveVisit(current: AttemptReadback, set: PageSet, intent: PositionIntent) {
+    if (!writer) return;
     const canReserve = () => !intent.canceled && samePositionScope(attempt, current);
     if (!canReserve()) return;
     const { position } = intent;
-    const reservation = await reservePosition(doc, service, binding, intent, canReserve);
+    const reservation = await reservePosition(doc, writer, binding, intent, canReserve);
     if (reservation?.outcome === 'refused' || intent.canceled) forgetLocalVisit(doc, intent);
     let reply: PositionWrite | null = reservation?.outcome === 'refused' || reservation?.outcome === 'unconfirmed'
       ? reservation : null;
@@ -1666,7 +1786,7 @@ export function mountSavedCvInspection(host: HTMLElement, options: InspectionOpt
         lastReservedPosition = { position, positionRevision: order.revision };
       }
       if (confirmedPosition && order.revision <= confirmedPosition.positionRevision) return;
-      try { reply = await service.savePosition(binding, position, order); } catch { reply = null; }
+      try { reply = await writer.savePosition(binding, position, order); } catch { reply = null; }
       if (same(reply, { outcome: 'saved', position, order }) && samePositionScope(attempt, current)) {
         forgetLocalVisit(doc, intent);
         if (!confirmedPosition || order.revision > confirmedPosition.positionRevision) {
@@ -1696,7 +1816,7 @@ export function mountSavedCvInspection(host: HTMLElement, options: InspectionOpt
   }
 
   async function credit(check: PageCheck, evidence: ResumePosition['evidence']) {
-    if (working || disposed || !attempt || !currentVisualEvidence()
+    if (!writer || working || disposed || !attempt || !currentVisualEvidence()
       || attempt.decision?.request.disposition.kind === 'reviewed'
       || !same({ page: check.page, evidence }, displayedPosition())) return;
     const current = attempt;
@@ -1704,7 +1824,7 @@ export function mountSavedCvInspection(host: HTMLElement, options: InspectionOpt
     setWorking(true);
     announceInspection(`Recording ${pageCheckNames[check.kind]} for page ${check.page.ordinal}…`);
     try {
-      const result = await service.recordCheck(binding, evidence, check);
+      const result = await writer.recordCheck(binding, evidence, check);
       if (!stillActive(ticket)) return;
       if (result.outcome === 'confirmed' && acceptable(result.attempt)
         && same(current.request, result.attempt.request) && same(current.pages, result.attempt.pages)) {
@@ -1730,7 +1850,7 @@ export function mountSavedCvInspection(host: HTMLElement, options: InspectionOpt
   }
 
   async function submitDecision(disposition: DecisionRequest['disposition'], draft?: ConcernDraft) {
-    if (working || disposed || admissionHeld || !attempt?.pages || !currentVisualEvidence() || pendingDecision
+    if (!writer || working || disposed || admissionHeld || !attempt?.pages || !currentVisualEvidence() || pendingDecision
       || attempt.decision?.request.disposition.kind === 'reviewed'
       || (disposition.kind === 'reviewed' && !canReview())) return;
     const request: DecisionRequest = {
@@ -1742,15 +1862,15 @@ export function mountSavedCvInspection(host: HTMLElement, options: InspectionOpt
     decisionPages = attempt.pages;
     observedSettlement = null;
     render('check-decision');
-    await readDecision(request, () => service.decide(request));
+    await readDecision(request, () => writer.decide(request));
   }
 
   async function checkDecision() {
     const request = pendingDecision;
-    if (!request || disposed || checkingDecision) return;
+    if (!writer || !request || disposed || checkingDecision) return;
     checkingDecision = true;
     try {
-      await readDecision(request, () => service.checkDecision(request));
+      await readDecision(request, () => writer.checkDecision(request));
     } finally {
       checkingDecision = false;
       if (!disposed) updateControlAvailability();
@@ -1820,20 +1940,21 @@ export function mountSavedCvInspection(host: HTMLElement, options: InspectionOpt
   }
 
   async function returnToEditor() {
-    if (disposed || working) return;
+    if (!writer || disposed || working) return;
     const ticket = ++operationTicket;
     setWorking(true);
     announce('Opening the original opportunity in the editor…');
     let result: 'opened' | 'unavailable';
-    try { result = await service.returnToEditor(binding.opportunity); } catch { result = 'unavailable'; }
+    try { result = await writer.returnToEditor(binding.opportunity); } catch { result = 'unavailable'; }
     if (!stillActive(ticket)) return;
     setWorking(false);
     if (result === 'unavailable') announce('The original opportunity is unavailable in the editor. Return to the saved document or continue inspecting.');
   }
 
-  button(navigation, 'back', 'Return to saved document', leave);
-  const checkControl = button(navigation, 'check', 'Check inspection', control => void check(control));
+  const back = button(navigation, 'back', 'Return to saved document', leave);
+  const checkControl = readOnly ? back : button(navigation, 'check', 'Check inspection', control => void check(control));
   render();
-  void check();
+  if (readOnly) void openSavedPages();
+  else void check();
   return { dispose, submitAdmission: (request: AdmissionRequest) => submitAdmission(request) };
 }

@@ -25,6 +25,8 @@ pub mod career_history_drafts;
 mod companion_delivery_commands;
 mod controlled_portal;
 mod cv_order_feedback;
+#[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
+pub mod cv_workspace_request;
 mod desktop_accessibility;
 mod direction_comparison;
 mod draft_commands;
@@ -84,15 +86,23 @@ mod vacancy_store;
 
 // The native ordering tests exercise the same state engine as the isolated
 // inspection target, with the real profile custody and Materials writers.
+#[cfg(any(
+    all(test, unix),
+    all(target_os = "linux", feature = "cv-inspection-workspace")
+))]
+use saved_cv_inspection::contract;
 #[cfg(all(test, unix))]
-use saved_cv_inspection::{contract, plain_content};
+use saved_cv_inspection::plain_content;
 #[cfg(all(test, unix))]
 #[path = "saved_cv_inspection/tests/fault_controls.rs"]
 mod fault_controls;
 #[cfg(all(test, unix))]
 #[path = "saved_cv_inspection/ordered_content.rs"]
 mod ordered_content;
-#[cfg(all(test, unix))]
+#[cfg(any(
+    all(test, unix),
+    all(target_os = "linux", feature = "cv-inspection-workspace")
+))]
 #[path = "saved_cv_inspection/state.rs"]
 mod state;
 
@@ -299,6 +309,48 @@ pub fn local_letter_counter_link_available() -> bool {
     campaign_materials::local_letter_disclosure::native_counter::link_available()
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn packaging_names_only_the_compiled_linux_variant() {
+    assert_eq!(linux_package_variant(false, false), Some("default"));
+    assert_eq!(linux_package_variant(true, false), Some("counter"));
+    assert_eq!(
+        linux_package_variant(false, true),
+        Some("cv-inspection-workspace")
+    );
+    assert_eq!(linux_package_variant(true, true), None);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn verifying_the_package_cannot_request_workspace_creation() {
+    let identity = std::ffi::OsString::from("--check-linux-package");
+    let launch = std::ffi::OsString::from("--prepare-cv-inspection-workspace");
+    assert_eq!(
+        linux_package_diagnostic([launch.clone()].into_iter(), None),
+        None
+    );
+    assert_eq!(
+        linux_package_diagnostic([identity.clone(), launch].into_iter(), None),
+        Some(2)
+    );
+    let disagree: fn() -> bool = || !cfg!(kareero_local_letter_counter);
+    assert_eq!(
+        linux_package_diagnostic([identity].into_iter(), Some(disagree)),
+        Some(1)
+    );
+}
+
+#[cfg(target_os = "linux")]
+fn linux_package_variant(counter: bool, cv_workspace: bool) -> Option<&'static str> {
+    match (counter, cv_workspace) {
+        (false, false) => Some("default"),
+        (true, false) => Some("counter"),
+        (false, true) => Some("cv-inspection-workspace"),
+        (true, true) => None,
+    }
+}
+
 /// Report the native build identity used by the Linux distribution builder.
 #[cfg(target_os = "linux")]
 pub fn linux_package_diagnostic(
@@ -316,7 +368,10 @@ pub fn linux_package_diagnostic(
         return Some(1);
     }
     let revision = option_env!("KAREERO_LINUX_PACKAGE_REVISION").unwrap_or("unpackaged");
-    let variant = if enabled { "counter" } else { "default" };
+    let Some(variant) = linux_package_variant(enabled, cfg!(feature = "cv-inspection-workspace"))
+    else {
+        return Some(1);
+    };
     println!("{revision} {variant}");
     Some(0)
 }
@@ -330,12 +385,21 @@ pub fn run() {
             applicant_reviews,
         )),
     );
+    #[cfg(all(target_os = "linux", feature = "cv-inspection-workspace"))]
+    let builder = builder.manage(Arc::new(
+        campaign_materials_commands::inspection::Offers::default(),
+    ));
     builder
         .manage(Arc::new(saved_goal_entries::Entries::default()))
         .on_page_load(|view, payload| {
             if payload.event() == tauri::webview::PageLoadEvent::Started {
                 view.state::<Arc<saved_goal_entries::Entries>>()
                     .teardown(view.label());
+                #[cfg(all(target_os = "linux", feature = "cv-inspection-workspace"))]
+                if view.label() == "main" {
+                    view.state::<Arc<campaign_materials_commands::inspection::Offers>>()
+                        .retire();
+                }
             }
         })
         .on_window_event(|window, event| {
@@ -343,6 +407,12 @@ pub fn run() {
                 window
                     .state::<Arc<saved_goal_entries::Entries>>()
                     .teardown(window.label());
+                #[cfg(all(target_os = "linux", feature = "cv-inspection-workspace"))]
+                if window.label() == "main" {
+                    window
+                        .state::<Arc<campaign_materials_commands::inspection::Offers>>()
+                        .retire();
+                }
                 if window.label() == "main"
                     && let Some(reviews) =
                         window.try_state::<applicant_enrollment_review::ApplicantSetupReviews>()
@@ -368,8 +438,12 @@ pub fn run() {
             app.manage(Arc::new(SearchService::new(
                 app.path().app_local_data_dir()?,
             )));
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-                .title("Kareero")
+            let main = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()));
+            #[cfg(all(target_os = "linux", feature = "cv-inspection-workspace"))]
+            let main = main.initialization_script(
+                "Object.defineProperty(window,'__KAREERO_CV_INSPECTION_RECORDS__',{value:true});",
+            );
+            main.title("Kareero")
                 .inner_size(960.0, 700.0)
                 .min_inner_size(600.0, 480.0)
                 .on_page_load(|window, page| {
@@ -442,6 +516,10 @@ pub fn run() {
             campaign_materials_commands::read_campaign_cv_draft,
             campaign_materials_commands::read_saved_campaign_cv_binding,
             campaign_materials_commands::compare_saved_campaign_cv_text,
+            #[cfg(all(target_os = "linux", feature = "cv-inspection-workspace"))]
+            campaign_materials_commands::inspection::check_saved_campaign_cv_inspection,
+            #[cfg(all(target_os = "linux", feature = "cv-inspection-workspace"))]
+            campaign_materials_commands::inspection::setup_saved_campaign_cv_inspection,
             campaign_materials_commands::take_over_campaign_cv_draft,
             campaign_materials_commands::read_campaign_cv_save_recovery,
             campaign_materials_commands::stage_campaign_cv_order_save,
@@ -503,6 +581,8 @@ pub fn run() {
             draft_commands::confirm_goal_draft,
             draft_commands::decline_goal_draft,
             saved_goal_entries::open_saved_goal_entry,
+            #[cfg(all(target_os = "linux", feature = "cv-inspection-workspace"))]
+            saved_goal_entries::move_saved_materials_entry,
             saved_goal_entries::suspend_person_agent_view,
             saved_goal_entries::enter_person_agent,
             retained_entries::enter_agent_panta_search,

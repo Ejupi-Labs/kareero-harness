@@ -150,6 +150,48 @@ impl Reference {
         }
     }
 
+    #[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
+    fn with_original_entry<T>(&self, action: impl FnOnce(SavedCvEntry<'_>) -> T) -> T {
+        let anchor;
+        let entry = match self {
+            Self::DraftReceipt { receipt, .. } => SavedCvEntry::Receipt(receipt),
+            Self::MaterialReceipt {
+                goal_id,
+                operation,
+                document,
+            }
+            | Self::History {
+                goal_id,
+                operation,
+                document,
+            } => {
+                anchor = HistoryAnchor {
+                    goal_id: *goal_id,
+                    review: operation.clone(),
+                };
+                SavedCvEntry::History {
+                    anchor: &anchor,
+                    document,
+                }
+            }
+        };
+        action(entry)
+    }
+
+    #[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
+    fn original(
+        &self,
+        owner: &crate::applicant_enrollment_bootstrap::linux::anchor::workspace_birth::MaterialsOwner<'_>,
+    ) -> Result<HistoricalSavedCv, Reason> {
+        let saved = self
+            .with_original_entry(|entry| super::original_export::verify(owner, entry))
+            .map_err(|_| Reason::Evidence)?;
+        if saved.version.binding().opportunity.goal_id != self.goal().to_string() {
+            return Err(Reason::Evidence);
+        }
+        Ok(saved)
+    }
+
     fn resolve(&self, root: &Path, include_content: bool) -> Result<HistoricalSavedCv, Reason> {
         let anchor;
         let entry = match self {
@@ -227,6 +269,64 @@ impl Lookup {
         Reference::parse(input).map(Self)
     }
 
+    #[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
+    pub(crate) fn goal_id(&self) -> Uuid {
+        self.0.goal()
+    }
+    #[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
+    pub(crate) fn reference_identity(&self) -> Result<String, Reason> {
+        serde_json::to_vec(&self.0)
+            .map(|bytes| crate::saved_cv_inspection::contract::sha256(&bytes))
+            .map_err(|_| Reason::Reference)
+    }
+
+    #[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
+    pub(crate) fn observe_original(
+        &self,
+        owner: &crate::applicant_enrollment_bootstrap::linux::anchor::workspace_birth::MaterialsOwner<'_>,
+    ) -> Result<OriginalObservation, Reason> {
+        use std::{
+            fs::OpenOptions,
+            os::{fd::AsRawFd, unix::fs::OpenOptionsExt},
+        };
+        let root = owner.workspace();
+        let sources = SOURCES
+            .into_iter()
+            .map(|(leaf, private)| {
+                let witness =
+                    StoreFile::bind(root, leaf, private).map_err(|_| Reason::Workspace)?;
+                let original = OpenOptions::new()
+                    .read(true)
+                    .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
+                    .open(format!(
+                        "/proc/self/fd/{}/{leaf}",
+                        owner.directory().as_raw_fd()
+                    ))
+                    .map_err(|_| Reason::Workspace)?;
+                if !witness
+                    .matches_handle(&original)
+                    .map_err(|_| Reason::Workspace)?
+                {
+                    return Err(Reason::Workspace);
+                }
+                owner
+                    .observe_materials_original(&original, false)
+                    .map_err(|_| Reason::Workspace)?;
+                Ok(witness)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        verify_sources(root, &sources)?;
+        let goal = read_goal(root, &self.0)?;
+        let saved = self.0.original(owner)?;
+        verify_sources(root, &sources)?;
+        Ok(OriginalObservation {
+            reference: serde_json::to_value(&self.0).map_err(|_| Reason::Reference)?,
+            sources,
+            goal,
+            saved,
+        })
+    }
+
     pub(crate) fn read(self, root: &Path) -> Readback {
         match self.observe(root) {
             Ok(observation) => observation.finish(),
@@ -277,6 +377,74 @@ impl Lookup {
             goal,
             saved,
         })
+    }
+}
+
+#[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
+pub(crate) struct OriginalObservation {
+    reference: Value,
+    sources: Vec<StoreFile>,
+    goal: Goal,
+    saved: HistoricalSavedCv,
+}
+
+#[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
+impl OriginalObservation {
+    pub(crate) fn version(&self) -> &crate::saved_cv_inspection::contract::VerifiedSavedVersion {
+        &self.saved.version
+    }
+
+    pub(crate) fn physical_current(
+        &self,
+        owner: &crate::applicant_enrollment_bootstrap::linux::anchor::workspace_birth::MaterialsOwner<'_>,
+    ) -> Result<(), Reason> {
+        owner.recheck().map_err(|_| Reason::Workspace)?;
+        verify_sources(owner.workspace(), &self.sources)
+    }
+
+    /// Re-open the complete original before custody. Only the exact retained
+    /// Materials claim and physical witnesses survive into the reservation.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn prepare_first_reservation(
+        &self,
+        owner: &crate::applicant_enrollment_bootstrap::linux::anchor::workspace_birth::MaterialsOwner<'_>,
+    ) -> Result<super::original_export::reservation_guard::FirstReservationProof, Reason> {
+        use super::original_export::reservation_guard::FirstReservationProof;
+        let reference = Reference::parse(&self.reference)?;
+        let root = owner.workspace();
+        self.physical_current(owner)?;
+        let (proof, saved) = reference
+            .with_original_entry(|entry| FirstReservationProof::open(owner, entry))
+            .map_err(|_| Reason::Evidence)?;
+        if saved.version.binding() != self.saved.version.binding()
+            || saved.token != self.saved.token
+            || saved.adoption != self.saved.adoption
+            || saved.content != self.saved.content
+            || read_goal(root, &reference)? != self.goal
+        {
+            return Err(Reason::Evidence);
+        }
+        self.physical_current(owner)?;
+        Ok(proof)
+    }
+
+    pub(crate) fn recheck(
+        &self,
+        owner: &crate::applicant_enrollment_bootstrap::linux::anchor::workspace_birth::MaterialsOwner<'_>,
+    ) -> Result<(), Reason> {
+        let reference = Reference::parse(&self.reference)?;
+        let root = owner.workspace();
+        verify_sources(root, &self.sources)?;
+        let saved = reference.original(owner)?;
+        if saved.token != self.saved.token
+            || saved.version.binding() != self.saved.version.binding()
+            || saved.adoption != self.saved.adoption
+            || saved.content != self.saved.content
+            || read_goal(root, &reference)? != self.goal
+        {
+            return Err(Reason::Evidence);
+        }
+        verify_sources(root, &self.sources)
     }
 }
 

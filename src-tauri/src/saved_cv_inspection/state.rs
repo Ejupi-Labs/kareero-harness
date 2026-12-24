@@ -1,14 +1,17 @@
 //! Versioned, app-local inspection records and serialized explicit mutations.
 use super::contract::*;
-use super::ordered_content::{VerifiedPageCoverage, coverage_commitment};
-use crate::store_file::{StoreFile, directory_exists};
+#[cfg(test)]
+use super::ordered_content::VerifiedPageCoverage;
+#[cfg(test)]
+use crate::store_file::StoreFile;
+use crate::store_file::directory_exists;
 use serde::{Deserialize, Serialize};
+use std::{collections::HashSet, fs, io::ErrorKind, path::PathBuf, sync::Arc};
+#[cfg(test)]
 use std::{
-    collections::HashSet,
-    fs::{self, File, OpenOptions},
-    io::{ErrorKind, Read, Write},
-    path::{Path, PathBuf},
-    sync::Arc,
+    fs::{File, OpenOptions},
+    io::{Read, Write},
+    path::Path,
 };
 use uuid::Uuid;
 
@@ -21,18 +24,21 @@ const RECORD_LIMIT: u64 = 16 * 1024 * 1024;
 type Failure = UnresolvedReason;
 type Result<T> = std::result::Result<T, Failure>;
 
+#[cfg(test)]
 #[derive(Debug, Eq, PartialEq)]
 enum ChangeFailure {
     Refused(Failure),
     Unconfirmed(Failure),
 }
 
+#[cfg(test)]
 impl From<Failure> for ChangeFailure {
     fn from(reason: Failure) -> Self {
         Self::Refused(reason)
     }
 }
 
+#[cfg(test)]
 impl ChangeFailure {
     fn reason(self) -> Failure {
         match self {
@@ -48,6 +54,7 @@ pub trait ArtifactAccess {
     /// Read-only native verification of current availability for the exact frozen release.
     fn configuration_available(&self, configuration: &str) -> bool;
     /// The controlled worker checks its terminal fence at the snapshot's publication boundary.
+    #[cfg(test)]
     fn before_publication(&self) -> Result<()> {
         Ok(())
     }
@@ -91,12 +98,14 @@ impl SnapshotReadback {
     }
 }
 
+#[cfg(test)]
 struct InspectionLock {
     held: InspectionFileLock,
     owner: StoreFile,
     nonce: Option<Uuid>,
 }
 
+#[cfg(test)]
 impl InspectionLock {
     fn witness(&self) -> Result<Option<AdmissionLockWitness>> {
         let file = self
@@ -115,6 +124,18 @@ impl InspectionLock {
             self.nonce = Some(nonce);
         }
         self.witness()?.ok_or(Failure::InspectionStateUnreadable)
+    }
+}
+
+// The setup-only product route accepts only an independently pristine child.
+// A physical inspection lock is an unexpected effect, so it remains held.
+#[cfg(not(test))]
+enum InspectionLock {}
+
+#[cfg(not(test))]
+impl InspectionLock {
+    fn witness(&self) -> Result<Option<AdmissionLockWitness>> {
+        match *self {}
     }
 }
 
@@ -167,6 +188,7 @@ struct PendingPosition {
     artifact_refused: bool,
 }
 
+#[cfg(test)]
 impl PendingPosition {
     fn retired(&self) -> bool {
         self.artifact_refused || self.owner.as_ref().is_some_and(PositionOwner::exited)
@@ -191,6 +213,7 @@ struct PositionOwner {
     start_ticks: u64,
 }
 
+#[cfg(test)]
 impl PositionOwner {
     #[cfg(target_os = "linux")]
     fn current() -> Option<Self> {
@@ -348,6 +371,7 @@ impl Attempt {
             })
     }
 
+    #[cfg(test)]
     fn reviewed(&self) -> bool {
         self.decision()
             .is_some_and(|decision| decision.request.disposition == Disposition::Reviewed {})
@@ -602,6 +626,7 @@ impl Record {
         })
     }
 
+    #[cfg(test)]
     fn attempt_mut(&mut self, id: &str) -> Result<&mut Attempt> {
         self.attempts
             .iter_mut()
@@ -609,6 +634,7 @@ impl Record {
             .ok_or(Failure::OperationUnobserved)
     }
 
+    #[cfg(test)]
     fn position_attempt(
         &mut self,
         position: &ResumePosition,
@@ -718,14 +744,15 @@ impl InspectionStore {
         }
     }
 
-    fn require_unused(&self, binding: &SavedBinding, snapshot_present: bool) -> Result<()> {
+    fn require_unused(&self, binding: &SavedBinding, _snapshot_present: bool) -> Result<()> {
         match self
             .provenance
             .as_ref()
             .map(|source| source.history(binding))
         {
             Some(AdmissionHistory::VerifiedUnusedStore) => Ok(()),
-            Some(AdmissionHistory::VerifiedUnusedBinding) if snapshot_present => Ok(()),
+            #[cfg(test)]
+            Some(AdmissionHistory::VerifiedUnusedBinding) if _snapshot_present => Ok(()),
             _ => Err(Failure::InspectionStateUnreadable),
         }
     }
@@ -939,6 +966,7 @@ impl InspectionStore {
         }
     }
 
+    #[cfg(test)]
     fn bind_lock(
         &self,
         create_for: Option<&SavedBinding>,
@@ -997,12 +1025,26 @@ impl InspectionStore {
         Ok(Some(lock))
     }
 
+    #[cfg(not(test))]
+    fn bind_lock(
+        &self,
+        create_for: Option<&SavedBinding>,
+        passive: bool,
+    ) -> Result<Option<InspectionLock>> {
+        if create_for.is_none() && passive && self.lock_absent() {
+            Ok(None)
+        } else {
+            Err(Failure::InspectionStateUnreadable)
+        }
+    }
+
     fn lock_absent(&self) -> bool {
         matches!(directory_exists(&self.root), Ok(true))
             && fs::symlink_metadata(self.root.join(LOCK_FILE))
                 .is_err_and(|error| error.kind() == ErrorKind::NotFound)
     }
 
+    #[cfg(test)]
     fn load_snapshot(&self) -> Result<Option<Snapshot>> {
         self.read_snapshot()?.into_snapshot()
     }
@@ -1034,6 +1076,7 @@ impl InspectionStore {
 
     // Both leaves are read through the owned-file guard. The admission witness is immutable.
     // Reading it last prevents a partially published first admission from proving absence.
+    #[cfg(test)]
     fn read_leaf(&self, leaf: &str, limit: u64) -> Result<Option<Vec<u8>>> {
         let unavailable = Failure::InspectionStateUnreadable;
         let path = self.root.join(leaf);
@@ -1058,6 +1101,17 @@ impl InspectionStore {
         Ok(Some(bytes))
     }
 
+    #[cfg(not(test))]
+    fn read_leaf(&self, leaf: &str, _limit: u64) -> Result<Option<Vec<u8>>> {
+        // This increment has no artifact or prior-attempt authority. Existing state
+        // is preserved and held instead of opening a snapshot on a weaker proof.
+        match fs::symlink_metadata(self.root.join(leaf)) {
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+            _ => Err(Failure::InspectionStateUnreadable),
+        }
+    }
+
+    #[cfg(test)]
     fn save(
         &self,
         snapshot: &Snapshot,
@@ -1144,6 +1198,7 @@ impl InspectionStore {
             .map_err(ChangeFailure::Unconfirmed)
     }
 
+    #[cfg(test)]
     fn sync_published_snapshot(&self) -> Result<()> {
         #[cfg(test)]
         if self.fail_published_snapshot_sync {
@@ -1152,6 +1207,7 @@ impl InspectionStore {
         self.sync_directory()
     }
 
+    #[cfg(test)]
     fn sync_directory(&self) -> Result<()> {
         #[cfg(unix)]
         File::open(&self.root)
@@ -1160,6 +1216,7 @@ impl InspectionStore {
         Ok(())
     }
 
+    #[cfg(test)]
     fn change<T>(
         &self,
         verified: &VerifiedSavedVersion,
@@ -1172,6 +1229,7 @@ impl InspectionStore {
         .map_err(ChangeFailure::reason)
     }
 
+    #[cfg(test)]
     fn change_checked<T>(
         &self,
         verified: &VerifiedSavedVersion,
@@ -1189,6 +1247,7 @@ impl InspectionStore {
         .map_err(ChangeFailure::reason)
     }
 
+    #[cfg(test)]
     fn change_with_publication<T>(
         &self,
         verified: &VerifiedSavedVersion,
@@ -1209,6 +1268,7 @@ impl InspectionStore {
 
     // The local lock orders the snapshot and the independent profile reservation. Keep it
     // through publication, and never hold a source-store read when entering this guard.
+    #[cfg(test)]
     fn change_at_publication<T>(
         &self,
         verified: &VerifiedSavedVersion,
@@ -1589,6 +1649,7 @@ impl InspectionStore {
         read().unwrap_or_else(|reason| AdmissionReadback::Unconfirmed { reason })
     }
 
+    #[cfg(test)]
     pub fn admit(
         &self,
         verified: &VerifiedSavedVersion,
@@ -1600,6 +1661,7 @@ impl InspectionStore {
     }
 
     /// Revalidate the exact reservation returned by Check for a separate Continue action.
+    #[cfg(test)]
     pub fn continue_admission(
         &self,
         verified: &VerifiedSavedVersion,
@@ -1615,6 +1677,7 @@ impl InspectionStore {
         )
     }
 
+    #[cfg(test)]
     fn admit_request(
         &self,
         verified: &VerifiedSavedVersion,
@@ -1765,6 +1828,7 @@ impl InspectionStore {
 
     /// The caller must receive this durable permit before invoking conversion. A lost
     /// acknowledgement is uncertain launch status and leaves the attempt fenced from replay launch.
+    #[cfg(test)]
     pub fn claim_launch(
         &self,
         verified: &VerifiedSavedVersion,
@@ -1794,6 +1858,7 @@ impl InspectionStore {
     }
 
     #[cfg(all(test, target_os = "linux", target_arch = "aarch64"))]
+    #[cfg(test)]
     pub(crate) fn refuse_unclaimed_launch(
         &self,
         verified: &VerifiedSavedVersion,
@@ -1821,6 +1886,7 @@ impl InspectionStore {
         })
     }
 
+    #[cfg(test)]
     pub fn end_attempt(
         &self,
         verified: &VerifiedSavedVersion,
@@ -1838,6 +1904,7 @@ impl InspectionStore {
         })
     }
 
+    #[cfg(test)]
     pub fn confirm_cleanup(
         &self,
         verified: &VerifiedSavedVersion,
@@ -1861,6 +1928,7 @@ impl InspectionStore {
         })
     }
 
+    #[cfg(test)]
     pub fn publish_text(
         &self,
         fresh_original: &VerifiedSavedVersion,
@@ -1870,6 +1938,7 @@ impl InspectionStore {
         self.publish_text_checked(fresh_original, staged_digest, text, || Ok(()))
     }
 
+    #[cfg(test)]
     pub(crate) fn publish_text_checked(
         &self,
         fresh_original: &VerifiedSavedVersion,
@@ -1899,6 +1968,7 @@ impl InspectionStore {
         )
     }
 
+    #[cfg(test)]
     pub fn publish_pages(
         &self,
         fresh_original: &VerifiedSavedVersion,
@@ -1955,6 +2025,7 @@ impl InspectionStore {
 
     /// Order an explicit visit without changing the last confirmed reading position.
     /// An earlier local visit or positive retirement evidence can release a pending order.
+    #[cfg(test)]
     pub fn reserve_position(
         &self,
         verified: &VerifiedSavedVersion,
@@ -2049,6 +2120,7 @@ impl InspectionStore {
         }
     }
 
+    #[cfg(test)]
     pub fn view_page(
         &self,
         verified: &VerifiedSavedVersion,
@@ -2124,6 +2196,7 @@ impl InspectionStore {
         }
     }
 
+    #[cfg(test)]
     pub fn record_check(
         &self,
         verified: &VerifiedSavedVersion,
@@ -2144,6 +2217,7 @@ impl InspectionStore {
         })
     }
 
+    #[cfg(test)]
     pub fn record_finding(
         &self,
         verified: &VerifiedSavedVersion,
@@ -2156,6 +2230,7 @@ impl InspectionStore {
         })
     }
 
+    #[cfg(test)]
     fn update_progress(
         &self,
         verified: &VerifiedSavedVersion,
@@ -2175,6 +2250,7 @@ impl InspectionStore {
         })
     }
 
+    #[cfg(test)]
     pub fn begin_decision(
         &self,
         verified: &VerifiedSavedVersion,
@@ -2244,6 +2320,7 @@ impl InspectionStore {
         write().unwrap_or_else(|reason| DecisionReadback::Unconfirmed { reason })
     }
 
+    #[cfg(test)]
     pub fn settle_decision(
         &self,
         verified: &VerifiedSavedVersion,
@@ -2312,6 +2389,7 @@ impl InspectionStore {
         write().unwrap_or_else(|reason| DecisionReadback::Unconfirmed { reason })
     }
 
+    #[cfg(test)]
     pub fn check_decision(
         &self,
         verified: &VerifiedSavedVersion,
@@ -2331,6 +2409,7 @@ impl InspectionStore {
     }
 }
 
+#[cfg(test)]
 fn open_owned(path: &Path, write: bool, create: bool) -> std::io::Result<File> {
     let mut options = OpenOptions::new();
     options.read(true).write(write).create_new(create);
@@ -2349,6 +2428,7 @@ fn open_owned(path: &Path, write: bool, create: bool) -> std::io::Result<File> {
     options.open(path)
 }
 
+#[cfg(test)]
 fn current_pages<'a>(
     attempt: &'a Attempt,
     binding: &SavedBinding,
@@ -2369,12 +2449,14 @@ fn current_pages<'a>(
         .ok_or(Failure::EvidenceUnconfirmed)
 }
 
+#[cfg(test)]
 fn next_revision(revision: u32) -> Result<u32> {
     revision
         .checked_add(1)
         .ok_or(Failure::InspectionStateUnreadable)
 }
 
+#[cfg(test)]
 fn update_finding(findings: &mut Vec<Finding>, finding: Finding) {
     if let Some(existing) = findings.iter_mut().find(|item| item.id == finding.id) {
         *existing = finding;
@@ -2383,6 +2465,7 @@ fn update_finding(findings: &mut Vec<Finding>, finding: Finding) {
     }
 }
 
+#[cfg(test)]
 fn validate_decision_scope(
     verified: &VerifiedSavedVersion,
     request: &DecisionRequest,
@@ -2396,6 +2479,7 @@ fn validate_decision_scope(
     Ok(())
 }
 
+#[cfg(test)]
 fn exact_decision<'a>(
     record: &'a Record,
     request: &DecisionRequest,

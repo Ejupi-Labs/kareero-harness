@@ -1,8 +1,8 @@
 //! Ordered comparison for the independently decoded output of a supported generated DOCX.
 use super::{
     contract::{
-        Hash, PageKey, PageSet, ReviewKey, Reviewer, SavedBinding, VerifiedSavedVersion, sha256,
-        valid_hash, valid_id,
+        Hash, PageKey, PageSet, ReviewKey, Reviewer, SavedBinding, VerifiedSavedVersion,
+        coverage_commitment, sha256, valid_hash, valid_id,
     },
     plain_content::{self, ContentError, TextIssue, canonical},
 };
@@ -501,10 +501,6 @@ impl VerifiedPageCoverage {
     pub fn confirms(&self, binding: &SavedBinding, pages: &PageSet) -> bool {
         self.0 == coverage_commitment(binding, pages)
     }
-}
-
-pub(super) fn coverage_commitment(binding: &SavedBinding, pages: &PageSet) -> Hash {
-    evidence_digest(&(evidence_digest(binding), pages))
 }
 
 pub fn page_manifest_digest(pages: &PageSet) -> Hash {

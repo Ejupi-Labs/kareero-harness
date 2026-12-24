@@ -26,6 +26,51 @@ export type TextComparison =
 export type Entry = 'history' | 'material_receipt' | { receipt: ExportReceipt; view: DraftView };
 type Reference = { kind: 'draft_receipt'; goalId: string; receipt: ExportReceipt }
   | { kind: 'history' | 'material_receipt'; goalId: string; operation: MaterialOperation; document: DocumentProof };
+type SetupInput = { action: 'prepare'; reference: Reference }
+  | { action: 'confirm' | 'cancel'; reference: Reference; confirmationId: string };
+export type InspectionUnavailable = 'reference_unavailable' | 'workspace_unavailable' | 'original_save_unavailable' | 'inspection_unavailable';
+type InspectionUnconfirmed = { state: 'unconfirmed'; reason: InspectionUnavailable };
+export type InspectionRecordRead = { state: 'setup_available' | 'uninspected'; binding: SavedBinding } | InspectionUnconfirmed;
+export type InspectionPreparation = { state: 'prepared'; binding: SavedBinding; workspace: string; confirmationId: string } | InspectionUnconfirmed;
+export type InspectionSetupResult = { state: 'setup_complete'; binding: SavedBinding; confirmationId: string }
+  | { state: 'cancelled'; confirmationId: string } | InspectionUnconfirmed;
+
+declare global {
+  interface Window { __KAREERO_CV_INSPECTION_RECORDS__?: boolean }
+}
+const inspectionSetups = new WeakMap<Window, { record: RecordOfSave; retire(): void }>();
+const inspectionUnavailable: InspectionUnconfirmed = { state: 'unconfirmed', reason: 'inspection_unavailable' };
+const checkInspection = 'check_saved_campaign_cv_inspection';
+const setupInspection = 'setup_saved_campaign_cv_inspection';
+
+const inspectionNavigation = new WeakMap<Window, () => Promise<boolean>>();
+export function bindInspectionNavigation(win: Window, ready: () => Promise<boolean>): () => void {
+  inspectionNavigation.set(win, ready);
+  return () => { if (inspectionNavigation.get(win) === ready) inspectionNavigation.delete(win); };
+}
+async function navigationReady(): Promise<boolean> {
+  const win = inspectionWindow();
+  if (!win) return false;
+  const ready = inspectionNavigation.get(win);
+  return !ready || await ready();
+}
+
+function inspectionWindow() {
+  return typeof window !== 'undefined' && window.__KAREERO_CV_INSPECTION_RECORDS__ === true ? window : undefined;
+}
+
+function inspectionFailure(response: unknown): InspectionUnconfirmed {
+  if (keys(response, 'state', 'reason') && response.state === 'unconfirmed' &&
+    (response.reason === 'reference_unavailable' || response.reason === 'workspace_unavailable' ||
+      response.reason === 'original_save_unavailable' || response.reason === 'inspection_unavailable')) {
+    return { state: 'unconfirmed', reason: response.reason };
+  }
+  return inspectionUnavailable;
+}
+
+function preparedToken(response: unknown): string | undefined {
+  return object(response) && response.state === 'prepared' && isGoalId(response.confirmationId) ? response.confirmationId : undefined;
+}
 type Unavailable = 'reference_unavailable' | 'evidence_unavailable' | 'workspace_unavailable';
 export type FileRead = { state: 'confirmed'; binding: SavedBinding }
   | { state: 'unconfirmed'; reason: Unavailable };
@@ -200,7 +245,11 @@ export class SavedCvReceipts {
 
   hold(id: string) {
     const known = this.records.get(id);
-    if (known) { known.held = true; known.revision++; }
+    if (known) {
+      known.held = true; known.revision++;
+      const owner = typeof window !== 'undefined' && inspectionSetups.get(window);
+      if (owner && owner.record === known) owner.retire();
+    }
     return false;
   }
 
@@ -252,14 +301,61 @@ export class SavedCvReceipts {
       : { kind: 'draft_receipt', goalId: this.goalId, receipt: entry.receipt };
     const input = structuredClone(reference);
     const current = () => this.records.get(id) === record && !record.held;
-    let proof: { binding: SavedBinding; revision: number } | undefined;
+    type Proof = { binding: SavedBinding; revision: number };
+    let proof: Proof | undefined;
     let fileRead: AbortController | undefined;
     let comparing: AbortSignal | undefined;
-    const retire = () => { proof = undefined; fileRead?.abort(); };
+    type Consent = { proof: Proof; window: Window; controller: AbortController; token?: string; retire(): void };
+    let setupAvailable: Proof | undefined;
+    let inspecting: AbortController | undefined;
+    let consent: Consent | undefined;
+    const inspectionCurrent = (original: Proof | undefined, owned: () => boolean) =>
+      !!inspectionWindow() && !!original && proof === original && original.binding.lineage.kind === 'draft' &&
+      original.revision === record.revision && current() && owned();
+    const cancelToken = async (confirmationId: string, signal = new AbortController().signal): Promise<InspectionSetupResult> => {
+      const response = await this.request(setupInspection, { action: 'cancel', reference: input, confirmationId }, signal);
+      return exact(response, { state: 'cancelled', confirmationId })
+        ? { state: 'cancelled', confirmationId } : inspectionFailure(response);
+    };
+    const discardPrepared = (response: unknown) => {
+      const token = preparedToken(response);
+      if (token) void cancelToken(token);
+    };
+    function releaseConsent(ready: Consent) {
+      if (consent === ready) consent = undefined;
+      if (inspectionSetups.get(ready.window)?.retire === ready.retire) inspectionSetups.delete(ready.window);
+    }
+    const retire = () => {
+      proof = undefined; fileRead?.abort(); setupAvailable = undefined;
+      const previous = inspecting; inspecting = undefined;
+      previous?.abort(); consent?.retire();
+    };
+    const currentDraftBinding = () => entry === 'history' && !!proof && proof.revision === record.revision &&
+      current() && proof.binding.lineage.kind === 'draft' ? structuredClone(proof.binding) : undefined;
+    const draftReady = () => !!currentDraftBinding() && !inspecting && !consent &&
+      !(comparing && !comparing.aborted) && !(typeof window !== 'undefined' && inspectionSetups.has(window));
     return {
       document: record.document,
       language: record.retained.language,
+      currentDraftBinding,
+      draftReady,
+      recheckCurrentDraft: async (owned: () => boolean, signal: AbortSignal): Promise<FileRead | { state: 'superseded' }> => {
+        // Unlike read(), this never withdraws an outstanding inspection consent.
+        // An owned disconfirmation retires the earlier proof; a later decision
+        // that supersedes this read keeps its own original evidence intact.
+        const original = proof;
+        const active = () => !!original && proof === original && draftReady() && owned() && !signal.aborted;
+        if (!active()) return { state: 'superseded' };
+        const result = readResult(await this.request('read_saved_campaign_cv_binding', input, signal), record);
+        if (!active()) return { state: 'superseded' };
+        if (result.state === 'confirmed' && exact(result.binding, original!.binding)) {
+          return { state: 'confirmed', binding: structuredClone(result.binding) };
+        }
+        retire();
+        return result.state === 'unconfirmed' ? result : unavailable;
+      },
       canCompare: () => proof?.revision === record.revision && current(),
+      canInspect: () => inspectionCurrent(proof, () => true),
       retire,
       read: async (owned: () => boolean): Promise<FileRead> => {
         retire();
@@ -292,19 +388,96 @@ export class SavedCvReceipts {
         } catch { retire(); return textUnavailable; }
         finally { if (comparing === signal) comparing = undefined; }
       },
+      checkInspection: async (owned: () => boolean): Promise<InspectionRecordRead> => {
+        const original = proof;
+        if (!original || !inspectionCurrent(original, owned) || inspecting || consent) return inspectionUnavailable;
+        setupAvailable = undefined;
+        const controller = new AbortController();
+        inspecting = controller;
+        try {
+          if (!await navigationReady() || !inspectionCurrent(original, owned) || controller.signal.aborted) return inspectionUnavailable;
+          const response = await this.request(checkInspection, input, controller.signal);
+          if (controller.signal.aborted || !inspectionCurrent(original, owned)) return inspectionUnavailable;
+          if (keys(response, 'state', 'binding') && (response.state === 'setup_available' || response.state === 'uninspected') &&
+            exact(response.binding, original.binding)) {
+            if (response.state === 'setup_available') setupAvailable = original;
+            return { state: response.state, binding: structuredClone(original.binding) };
+          }
+          return inspectionFailure(response);
+        } finally { if (inspecting === controller) inspecting = undefined; }
+      },
+      prepareInspection: async (owned: () => boolean): Promise<InspectionPreparation> => {
+        const original = proof, win = inspectionWindow();
+        if (!original || !win || setupAvailable !== original || !inspectionCurrent(original, owned) || inspecting || consent) return inspectionUnavailable;
+        inspectionSetups.get(win)?.retire();
+        setupAvailable = undefined;
+        const controller = new AbortController();
+        const ready: Consent = { proof: original, window: win, controller, retire: () => {
+          releaseConsent(ready);
+          controller.abort();
+          if (ready.token) { const token = ready.token; ready.token = undefined; void cancelToken(token); }
+        } };
+        consent = ready; inspecting = controller;
+        inspectionSetups.set(win, { record, retire: ready.retire });
+        const active = () => consent === ready && !controller.signal.aborted && inspectionCurrent(original, owned);
+        try {
+          if (!await navigationReady() || !active()) { ready.retire(); return inspectionUnavailable; }
+          const response = await this.request(setupInspection, { action: 'prepare', reference: input }, controller.signal, discardPrepared);
+          const token = preparedToken(response);
+          if (active() && token && keys(response, 'state', 'workspace', 'confirmationId', 'binding') &&
+            exact(response.binding, original.binding) && typeof response.workspace === 'string' &&
+            !!response.workspace.trim() && encoder.encode(response.workspace).length <= 4096 &&
+            !/[\p{Cc}\p{Cs}]/u.test(response.workspace)) {
+            ready.token = token;
+            return { state: 'prepared', confirmationId: token, workspace: response.workspace, binding: structuredClone(original.binding) };
+          }
+          discardPrepared(response);
+          const wasActive = active();
+          releaseConsent(ready);
+          return wasActive ? inspectionFailure(response) : inspectionUnavailable;
+        } finally { if (inspecting === controller) inspecting = undefined; }
+      },
+      finishInspection: async (action: 'confirm' | 'cancel', confirmationId: string, owned: () => boolean): Promise<InspectionSetupResult> => {
+        const ready = consent;
+        if (!ready || inspecting || ready.token !== confirmationId) return inspectionUnavailable;
+        if (!inspectionCurrent(ready.proof, owned)) { ready.retire(); return inspectionUnavailable; }
+        ready.token = undefined;
+        releaseConsent(ready);
+        const controller = new AbortController();
+        inspecting = controller;
+        try {
+          if (action === 'cancel') {
+            const result = await cancelToken(confirmationId, controller.signal);
+            return !controller.signal.aborted && inspectionCurrent(ready.proof, owned) ? result : inspectionUnavailable;
+          }
+          if (!await navigationReady() || !inspectionCurrent(ready.proof, owned) || controller.signal.aborted) {
+            void cancelToken(confirmationId);
+            return inspectionUnavailable;
+          }
+          const response = await this.request(setupInspection, { action: 'confirm', reference: input, confirmationId }, controller.signal);
+          if (controller.signal.aborted || !inspectionCurrent(ready.proof, owned)) return inspectionUnavailable;
+          return exact(response, { state: 'setup_complete', binding: ready.proof.binding, confirmationId })
+            ? { state: 'setup_complete', binding: structuredClone(ready.proof.binding), confirmationId }
+            : inspectionFailure(response);
+        } finally { if (inspecting === controller) inspecting = undefined; }
+      },
     };
   }
 
-  private async request(command: string, input: Reference, signal: AbortSignal): Promise<unknown> {
+  private async request(command: string, input: Reference | SetupInput, signal: AbortSignal,
+    late?: (response: unknown) => void): Promise<unknown> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let cancel: () => void = () => {};
+    let expired = false;
     try {
       const deadline = new Promise<null>(resolve => {
-        cancel = () => resolve(null);
+        cancel = () => { expired = true; resolve(null); };
         timer = setTimeout(cancel, this.deadlineMs);
         signal.addEventListener('abort', cancel, { once: true });
       });
-      return await Promise.race([this.invoke(command, { input: structuredClone(input) }), deadline]);
+      const native = this.invoke(command, { input: structuredClone(input) });
+      if (late) void native.then(response => { if (expired) late(response); }).catch(() => {});
+      return await Promise.race([native, deadline]);
     } catch { return null; }
     finally { clearTimeout(timer); signal.removeEventListener('abort', cancel); }
   }

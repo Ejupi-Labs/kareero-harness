@@ -403,3 +403,86 @@ fn the_feature_can_recheck_the_original_goals_file_at_its_own_final_admission() 
     assert!(!admitted.get());
     assert_eq!(std::fs::read(goals).unwrap(), original);
 }
+
+#[test]
+fn saved_material_navigation_keeps_the_original_goal_and_revokes_prior_handles() {
+    use crate::saved_goal_entries::MaterialsStep;
+    let f = Fixture::new();
+    let entries = Entries::default();
+    let direct = f.open(&entries, None);
+    let step = |handle, movement| {
+        Uuid::parse_str(&entries.move_materials(&f.caller, handle, movement).unwrap()).unwrap()
+    };
+    let history = step(direct, MaterialsStep::OpenHistory);
+    assert!(entries.get(&f.caller, direct).is_err());
+    assert!(entries.inspection_owner(&f.caller, f.goal).is_some());
+    assert!(
+        entries
+            .move_materials(&f.caller, history, MaterialsStep::OpenDocuments)
+            .is_err()
+    );
+    let direct = step(history, MaterialsStep::ReturnToGoal);
+    let agent = Uuid::parse_str(
+        &entries
+            .transition(&f.caller, direct, Move::OpenAgent, |root, goal| {
+                crate::goal_agent::original_person_session(root, &goal.to_string())
+                    .map(|_| ())
+                    .map_err(|_| Unavailable)
+            })
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(entries.inspection_owner(&f.caller, f.goal).is_none());
+    let discovery = step(agent, MaterialsStep::OpenDiscovery);
+    assert!(entries.inspection_owner(&f.caller, f.goal).is_none());
+    let documents = step(discovery, MaterialsStep::OpenDocuments);
+    let owner = entries.inspection_owner(&f.caller, f.goal).unwrap();
+    assert!(owner.current(&entries));
+    let discovery = step(documents, MaterialsStep::ReturnToDiscovery);
+    assert!(!owner.current(&entries));
+    let documents = step(discovery, MaterialsStep::OpenDocuments);
+    let history = step(documents, MaterialsStep::OpenHistory);
+    let direct = step(history, MaterialsStep::ReturnToGoal);
+    let wrong = Caller {
+        window: "other".into(),
+        profile: f.caller.profile.clone(),
+    };
+    assert!(
+        entries
+            .move_materials(&wrong, direct, MaterialsStep::OpenHistory)
+            .is_err()
+    );
+    entries.teardown("main");
+    assert!(
+        entries
+            .move_materials(&f.caller, direct, MaterialsStep::OpenHistory)
+            .is_err()
+    );
+}
+
+#[test]
+fn one_current_materials_step_never_accepts_an_extra_navigation_request() {
+    use crate::saved_goal_entries::{MaterialsStep, materials_step};
+    use serde_json::json;
+    use tauri::ipc::InvokeBody;
+
+    let handle = Uuid::new_v4();
+    let input = json!({"entry":handle, "step":"open_history"});
+    let read = |value| materials_step(&InvokeBody::Json(value));
+    let (actual, step) = read(json!({"input":input})).unwrap();
+    assert_eq!(actual, handle);
+    assert!(matches!(step, MaterialsStep::OpenHistory));
+    for malformed in [
+        json!({"input":input, "step":"open_documents"}),
+        json!({"input":{"entry":handle,"step":"open_history","goalId":Uuid::new_v4()}}),
+        json!({"input":{"entry":handle,"step":"open_settings"}}),
+        json!({"input":{"entry":handle.simple().to_string(),"step":"open_history"}}),
+        json!({"input":{"entry":Uuid::nil(),"step":"open_history"}}),
+        json!({"input":[handle,"open_history"]}),
+        json!({"input":null}),
+        input,
+    ] {
+        assert!(read(malformed).is_err());
+    }
+    assert!(materials_step(&InvokeBody::Raw(vec![])).is_err());
+}

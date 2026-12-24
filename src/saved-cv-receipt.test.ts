@@ -1,15 +1,17 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
 import { createNativeCampaignReviewedMaterial } from './native-campaign-reviewed-material';
-import { savedCvReceiptControl, watchCvFileReader } from './saved-cv-receipt-view';
+import { savedCvReceiptControl, watchCvFileReader, type ReadSavedCvPages } from './saved-cv-receipt-view';
 import { SavedCvReceipts } from './saved-cv-receipt';
 import { mountGoalMaterialHistory } from './goal-material-history';
+import { mountApp } from './main';
 import { draftContext, draftFixture, fixtureId } from './campaign-cv-draft.test-fixture';
 import { dragSurface, moveMarker, sectionSequence } from './campaign-cv-section-drag.test-fixture';
 import { activateCv, flushRestore as flush, openSectionRestoreRoute, sectionRestoreFixture } from './campaign-cv-restore.test-fixture';
 import type { MaterialReview } from './campaign-reviewed-material';
-import type { DraftView, ExportReceipt } from './campaign-cv-draft';
-import type { SavedBinding } from './saved-cv-inspection-contract';
+import type { DraftView, ExportReceipt, OrderSave } from './campaign-cv-draft';
+import type { AttemptReadback, DisplayPage, PageSet, SavedBinding } from './saved-cv-inspection-contract';
+import type { SavedPageSource } from './saved-cv-inspection-view';
 import type { Invoke } from './local-goals';
 
 const command = 'read_saved_campaign_cv_binding';
@@ -33,6 +35,7 @@ const mounted: Array<{ dispose(): void }> = [];
 afterEach(() => {
   mounted.splice(0).forEach(view => view.dispose());
   document.getSelection()?.removeAllRanges(); document.body.replaceChildren();
+  Reflect.deleteProperty(window, '__KAREERO_CV_INSPECTION_RECORDS__');
   document.documentElement.scrollTop = 0; localStorage.clear(); vi.restoreAllMocks();
   vi.useRealTimers();
 });
@@ -3754,6 +3757,203 @@ const comparisonPaths = [
   ...contexts.flatMap(source => (['save', 'check'] as const).map(kind => ({ source, kind }))),
 ];
 
+const checkInspection = 'check_saved_campaign_cv_inspection';
+const setupInspection = 'setup_saved_campaign_cv_inspection';
+const checkRecord = 'Check inspection record';
+const setUpRecords = 'Set up inspection records';
+const confirmationId = fixtureId(971);
+const workspaceLocation = '/synthetic/workspace/com.ejupilabs.kareero';
+
+function inspectionReceipt(source: typeof contexts[number], kind: 'history' | 'material_receipt' | 'draft_receipt',
+  handler: Invoke, options: { enabled?: unknown; legacy?: boolean; deadline?: number } = {}) {
+  Object.defineProperty(window, '__KAREERO_CV_INSPECTION_RECORDS__', { configurable: true, value: options.enabled ?? true });
+  const data = fixture(source), row = options.legacy ? data.original : data.restored;
+  const file = options.legacy ? data.result(row) : data.result(row, data.after);
+  const immediate = { receipt: receiptFor(data.after, row), view: data.after };
+  const entry = kind === 'draft_receipt' ? immediate : kind;
+  const reference = kind === 'draft_receipt' ? { kind, goalId, receipt: immediate.receipt }
+    : { kind, goalId, operation: row.operation, document: row.document };
+  const call = vi.fn<Invoke>(async (name, args) => name === command ? file : handler(name, args));
+  const store = new SavedCvReceipts(goalId, call, options.deadline);
+  expect(store.observe(row, kind === 'draft_receipt' ? immediate : undefined)).toBe(true);
+  const receipt = savedCvReceiptControl(document, store.select(row, entry)!, () => true);
+  document.body.append(receipt.panel);
+  mounted.push({ dispose: receipt.close });
+  return { ...data, row, file, reference, call, receipt, host: receipt.panel };
+}
+
+it.each(contexts.flatMap(source => (['history', 'material_receipt', 'draft_receipt'] as const).map(kind => ({ source, kind }))))(
+  'checks and sets up the exact $source $kind only through three separate native actions', async ({ source, kind }) => {
+    let response: unknown;
+    const entry = inspectionReceipt(source, kind, async () => response);
+    const { host, receipt, file, call, reference, row } = entry;
+    expect(button(host, checkRecord)).toBeUndefined();
+    await click(receipt.action);
+    expect(call.mock.calls).toEqual([[command, { input: reference }]]);
+    const check = button(host, checkRecord)!;
+    expect(check.getAttribute('aria-label')).toContain(row.document!.fileVersionId);
+    expect(check.getAttribute('aria-label')).toContain(row.document!.filename);
+    expect(button(host, setUpRecords)).toBeUndefined();
+    expect(button(host, 'Compare saved text')).toBeDefined();
+    response = { state: 'setup_available', binding: file.binding };
+    await click(check);
+    expect(call.mock.calls.at(-1)).toEqual([checkInspection, { input: reference }]);
+    expect(host.textContent).toContain('Setup available');
+    expect(host.textContent).toContain('Inspection records have not been set up for this workspace.');
+    expect(button(host, 'Confirm setup')).toBeUndefined();
+    response = { state: 'prepared', workspace: workspaceLocation, confirmationId, binding: file.binding };
+    await click(button(host, setUpRecords));
+    expect(call.mock.calls.at(-1)).toEqual([setupInspection, { input: { action: 'prepare', reference } }]);
+    expect(host.textContent).toContain(workspaceLocation);
+    expect(host.textContent).toContain(row.document!.fileVersionId);
+    expect(host.textContent).toContain('Page inspection is unavailable.');
+    expect(button(host, 'Cancel')).toBeDefined();
+    response = { state: 'setup_complete', binding: file.binding, confirmationId };
+    await click(button(host, 'Confirm setup'));
+    expect(call.mock.calls.at(-1)).toEqual([setupInspection, { input: { action: 'confirm', reference, confirmationId } }]);
+    expect(host.textContent).toContain('Inspection records were set up');
+    expect(host.textContent).not.toContain('Uninspected');
+    expect(button(host, 'Confirm setup')).toBeUndefined();
+    expect(call).toHaveBeenCalledTimes(4);
+    response = { state: 'uninspected', binding: file.binding };
+    await click(button(host, checkRecord));
+    expect(host.textContent).toContain('No inspection attempt is recorded for this version.');
+    expect(button(host, setUpRecords)).toBeUndefined();
+    expect(button(host, 'Compare saved text')).toBeDefined();
+    expect(host.textContent).not.toMatch(/Start inspection|Mark reviewed/u);
+  });
+
+it.each([{ enabled: false }, { enabled: 'true' }, { legacy: true }])('keeps ordinary file operations for %j', async options => {
+  const entry = inspectionReceipt('Campaign', 'history', async () => { throw Error('unexpected inspection'); }, options);
+  await click(entry.receipt.action);
+  expect(button(entry.host, checkRecord)).toBeUndefined();
+  expect(button(entry.host, 'Compare saved text')).toBeDefined();
+  expect(entry.call).toHaveBeenCalledTimes(1);
+});
+
+it.each(['reference_unavailable', 'workspace_unavailable', 'original_save_unavailable', 'inspection_unavailable', 'wrong file', 'extra field'])(
+  'never offers setup on an unconfirmed inspection result with %s', async fault => {
+    let response: unknown;
+    const entry = inspectionReceipt('Panta', 'history', async () => response);
+    const binding = structuredClone(entry.file.binding);
+    if (fault === 'wrong file') binding.fileVersionId = entry.original.document!.fileVersionId;
+    response = fault === 'wrong file' ? { state: 'setup_available', binding }
+      : fault === 'extra field' ? { state: 'setup_available', binding, token: 'unexpected' }
+      : { state: 'unconfirmed', reason: fault };
+    await click(entry.receipt.action); await click(button(entry.host, checkRecord));
+    expect(entry.host.textContent).toContain('The inspection record for this version could not be confirmed.');
+    expect(button(entry.host, setUpRecords)).toBeUndefined();
+    expect(button(entry.host, checkRecord)).toBeDefined();
+    expect(button(entry.host, 'Compare saved text')).toBeDefined();
+  });
+
+it.each(['cancel', 'close', 'timeout', 'mismatched reply'] as const)(
+  'withdraws the exact native setup token after %s without another preparation or confirmation', async ending => {
+    const pending = delayed();
+    let response: unknown;
+    const entry = inspectionReceipt('Panta', 'material_receipt', async (name, args) => {
+      if (name === checkInspection) return response;
+      const input = args?.input as { action: string };
+      if (input.action === 'prepare') return pending.response;
+      expect(input.action).toBe('cancel');
+      return { state: 'cancelled', confirmationId };
+    });
+    response = { state: 'setup_available', binding: entry.file.binding };
+    await click(entry.receipt.action); await click(button(entry.host, checkRecord));
+    if (ending === 'timeout') vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    await click(button(entry.host, setUpRecords));
+    if (ending === 'close') entry.receipt.close();
+    if (ending === 'timeout') await vi.advanceTimersByTimeAsync(10_000);
+    const binding = structuredClone(entry.file.binding);
+    if (ending === 'mismatched reply') binding.fileVersionId = entry.original.document!.fileVersionId;
+    pending.deliver({ state: 'prepared', workspace: workspaceLocation, confirmationId, binding }); await flush();
+    if (ending === 'cancel') await click(button(entry.host, 'Cancel'));
+    expect(entry.call.mock.calls.filter(([name]) => name === setupInspection)).toEqual([
+      [setupInspection, { input: { action: 'prepare', reference: entry.reference } }],
+      [setupInspection, { input: { action: 'cancel', reference: entry.reference, confirmationId } }],
+    ]);
+    expect(button(entry.host, 'Confirm setup')).toBeUndefined();
+    if (ending !== 'close') expect(button(entry.host, checkRecord)).toBeDefined();
+  });
+
+it('retains the later reader and prevents a held Return from becoming setup consent', async () => {
+  const pending = delayed();
+  let response: unknown;
+  const entry = inspectionReceipt('Campaign', 'history', async name => name === checkInspection ? pending.response : response);
+  await click(entry.receipt.action); await click(button(entry.host, checkRecord));
+  const later = document.body.appendChild(document.createElement('input'));
+  later.value = 'Synthetic look-up'; later.focus(); later.setSelectionRange(2, 8, 'backward');
+  document.documentElement.scrollTop = 67; document.dispatchEvent(new Event('scroll'));
+  pending.deliver({ state: 'setup_available', binding: entry.file.binding }); await flush();
+  expect(document.activeElement).toBe(later);
+  expect([later.selectionStart, later.selectionEnd, later.selectionDirection]).toEqual([2, 8, 'backward']);
+  expect(document.documentElement.scrollTop).toBe(67);
+  response = { state: 'prepared', workspace: workspaceLocation, confirmationId, binding: entry.file.binding };
+  const setup = button(entry.host, setUpRecords)!;
+  setup.focus(); setup.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }));
+  setup.click(); await flush();
+  const confirm = button(entry.host, 'Confirm setup')!;
+  confirm.focus();
+  const held = new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', repeat: true, bubbles: true, cancelable: true });
+  confirm.dispatchEvent(held);
+  expect(held.defaultPrevented).toBe(true);
+  expect(entry.call).toHaveBeenCalledTimes(3);
+  confirm.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true }));
+});
+
+it('holds a lost confirmation reply and requires a separate Check without replay or inferred cancellation', async () => {
+  const pending = delayed();
+  let binding: SavedBinding, checked = 0;
+  const entry = inspectionReceipt('Campaign', 'draft_receipt', async (name, args) => {
+    if (name === checkInspection) return { state: ++checked === 1 ? 'setup_available' : 'uninspected', binding };
+    const action = (args?.input as { action: string }).action;
+    if (action === 'prepare') return { state: 'prepared', confirmationId, workspace: workspaceLocation, binding };
+    expect(action).toBe('confirm');
+    return pending.response;
+  });
+  binding = entry.file.binding;
+  await click(entry.receipt.action); await click(button(entry.host, checkRecord)); await click(button(entry.host, setUpRecords));
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  await click(button(entry.host, 'Confirm setup'));
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(entry.host.textContent).toContain('Setup could not be confirmed');
+  expect(button(entry.host, 'Confirm setup')).toBeUndefined();
+  expect(entry.call).toHaveBeenCalledTimes(4);
+  await click(button(entry.host, checkRecord));
+  pending.deliver({ state: 'setup_complete', binding, confirmationId }); await flush();
+  expect(entry.host.textContent).toContain('Uninspected');
+  expect(entry.host.textContent).not.toContain('Inspection records were set up');
+  expect(entry.call).toHaveBeenCalledTimes(5);
+});
+
+it('retires the preceding setup consent when another exact file prepares', async () => {
+  let firstBinding: SavedBinding, secondBinding: SavedBinding;
+  const secondId = fixtureId(972);
+  const first = inspectionReceipt('Campaign', 'history', async (name, args) => {
+    if (name === checkInspection) return { state: 'setup_available', binding: firstBinding };
+    const action = (args?.input as { action: string }).action;
+    if (action === 'prepare') return { state: 'prepared', confirmationId, workspace: workspaceLocation, binding: firstBinding };
+    expect(action).toBe('cancel');
+    return { state: 'cancelled', confirmationId };
+  });
+  const second = inspectionReceipt('Panta', 'material_receipt', async (name, args) => {
+    if (name === checkInspection) return { state: 'setup_available', binding: secondBinding };
+    const action = (args?.input as { action: string }).action;
+    if (action === 'prepare') return { state: 'prepared', confirmationId: secondId, workspace: workspaceLocation, binding: secondBinding };
+    expect(action).toBe('confirm');
+    return { state: 'setup_complete', confirmationId: secondId, binding: secondBinding };
+  });
+  firstBinding = first.file.binding; secondBinding = second.file.binding;
+  await click(first.receipt.action); await click(button(first.host, checkRecord)); await click(button(first.host, setUpRecords));
+  await click(second.receipt.action); await click(button(second.host, checkRecord)); await click(button(second.host, setUpRecords));
+  expect(first.call.mock.calls.at(-1)).toEqual([setupInspection, { input: { action: 'cancel', reference: first.reference, confirmationId } }]);
+  await click(button(first.host, 'Confirm setup'));
+  expect(first.host.textContent).toContain('Setup could not be confirmed');
+  expect(first.call).toHaveBeenCalledTimes(4);
+  await click(button(second.host, 'Confirm setup'));
+  expect(second.call.mock.calls.at(-1)).toEqual([setupInspection, { input: { action: 'confirm', reference: second.reference, confirmationId: secondId } }]);
+});
+
 it.each(comparisonPaths)('compares only the confirmed $source $kind receipt and reads every occurrence', async path => {
   const reply = delayed(), compare = vi.fn(() => reply.response);
   const own = fixture(path.source);
@@ -4077,3 +4277,698 @@ it.each([false, true])('returns using the settled proof when Back interrupts sel
       expect(button(entry.host, 'Compare saved text')).toBeDefined();
     }
   });
+
+const openCurrentDraft = 'Open current CV draft';
+const returnToHistory = 'Back to document review history';
+
+function historyDraftJourney(source: typeof contexts[number], shell = false, paged = false, readSavedPages?: ReadSavedCvPages) {
+  const data = fixture(source), { context, publication } = data;
+  const revision = (ordinal: number, order?: DraftView['head']['order'], parent: DraftView['head'] | null = null) => {
+    const view = draftFixture(context, publication.identity, ordinal, order, parent);
+    view.binding.scope.publication = structuredClone(publication);
+    view.review.draft.eligibility.observationRevision = structuredClone(publication);
+    return view;
+  };
+  const first = revision(1), exported = revision(2, [...first.head.order].reverse(), first.head);
+  const current = revision(3, first.head.order, exported.head);
+  function saved(view: DraftView, version: number, duplicateOf: string | null = null): MaterialReview {
+    return structuredClone({ ...view.review, state: 'saved', document: { fileVersionId: fixtureId(version),
+      filename: 'CV variant.docx', interpretation: 'document', format: 'docx', byteLength: 3015,
+      contentDigest: view.review.contentDigest, duplicateOf, parentVersionId: null } });
+  }
+  const earlier = saved(exported, 970), peer = saved(current, 971, earlier.document!.fileVersionId);
+  const proof = data.result(earlier, exported), peerProof = data.result(peer, current);
+  const candidate = { version: 1, status: 'candidate', goalId, assessmentId: context.assessmentId,
+    title: earlier.draft.source.listingTitle, organization: null, officialIdentity: publication.identity, candidateDigest: 'a'.repeat(64),
+    ...(source === 'Campaign' ? { campaignId: context.campaignId } : { sourceKind: 'panta_local', contextId: context.pantaContextId,
+      vacancyId: context.selection.vacancyId, selection: context.selection, eligibility: earlier.draft.eligibility }) };
+  const state = { binding: proof as unknown, view: current as DraftView | null, candidate: candidate as unknown,
+    waitForInspection: undefined as Promise<unknown> | undefined,
+    text: matchingText(earlier, proof.binding) as unknown, afterRead: undefined as (() => void) | undefined,
+    waitForDraft: undefined as Promise<unknown> | undefined, waitForBinding: undefined as Promise<unknown> | undefined,
+    waitForRefresh: undefined as Promise<unknown> | undefined,
+    catalogRows: [peer, earlier], catalogCursor: null as string | null, waitForPage: undefined as Promise<unknown> | undefined,
+    recoveryFirst: { saves: [], nextBefore: null } as { saves: OrderSave[]; nextBefore: string | null },
+    waitForRecovery: undefined as Promise<unknown> | undefined, waitForCheck: undefined as Promise<unknown> | undefined, setup: false };
+  if (paged) {
+    const fillers = Array.from({ length: 18 }, (_, i) => {
+      const row = structuredClone(current.review);
+      row.operation.operationId = row.draft.request.operationId = fixtureId(240 - i);
+      return row;
+    });
+    state.catalogRows.push(...fillers);
+    state.catalogCursor = fillers.at(-1)!.operation.operationId;
+  }
+  const host = document.body.appendChild(document.createElement('main'));
+  const call = vi.fn<Invoke>(async (name, args) => {
+    const input = args?.input as Record<string, unknown>;
+    if (name === 'list_campaign_materials') {
+      if (!input.before && !input.operationId && state.waitForRefresh) return state.waitForRefresh;
+      if (input.before && state.waitForPage) return state.waitForPage;
+      return structuredClone({ reviews: input.operationId ? state.catalogRows.filter(row => row.operation.operationId === input.operationId) : state.catalogRows,
+        nextBefore: input.operationId ? null : state.catalogCursor });
+    }
+    if (name === compareCommand) {
+      state.afterRead?.();
+      return structuredClone(state.text);
+    }
+    if (name === command) return state.waitForBinding ?? structuredClone((input.operation as MaterialReview['operation']).operationId === earlier.operation.operationId ? state.binding : peerProof);
+    if (name === 'read_campaign_cv_save_recovery') return input.before ? state.waitForRecovery : structuredClone(state.recoveryFirst);
+    if (name === 'check_campaign_cv_order_save') return state.waitForCheck;
+    if (name === 'read_campaign_cv_draft') {
+      return state.waitForDraft ?? structuredClone(state.view);
+    }
+    if (name === 'manage_goal_packet_candidate') return structuredClone(state.candidate);
+    if (state.setup && name === 'check_saved_campaign_cv_inspection') return state.waitForInspection ?? { state: 'setup_available', binding: proof.binding };
+    if (state.setup && name === 'setup_saved_campaign_cv_inspection') {
+      if (input.action === 'prepare') return { state: 'prepared', binding: proof.binding, workspace: 'Synthetic local workspace', confirmationId: fixtureId(972) };
+      if (input.action === 'cancel') return { state: 'cancelled', confirmationId: input.confirmationId };
+    }
+    throw Error('Unexpected native operation ' + name);
+  });
+  const exit = vi.fn();
+  if (shell) {
+    const goal = { id: goalId, title: 'Review my application', aim: null, createdAt: '2026-12-01T10:20:30Z' };
+    mounted.push(mountApp(host, { entrance: false, careerDocumentsInvoke: call,
+      adapter: { today: async () => ({ ok: true, value: goal }), get: async () => ({ ok: true, value: goal }),
+        listSavedGoals: async () => ({ ok: true, value: { goals: [], nextGoalId: null } }),
+        create: async () => { throw Error('Unexpected goal write'); } } }));
+  } else mounted.push(mountGoalMaterialHistory(host, goalId, exit, call, undefined, { readSavedPages }));
+  async function showEarlier() {
+    await flush();
+    if (shell) {
+      await click(host.querySelector<HTMLButtonElement>('[data-action="open-recent"]') ?? undefined);
+      await click(host.querySelector<HTMLButtonElement>('[data-action="open-material-history"]') ?? undefined);
+    }
+    const row = [...host.querySelectorAll<HTMLButtonElement>('[data-review-binding]')]
+      .find(button => button.textContent?.includes(earlier.document!.fileVersionId));
+    await click(row);
+  }
+  async function inspectEarlier() {
+    await showEarlier();
+    expect(button(host, openCurrentDraft)).toBeUndefined();
+    await click(button(host, inspect));
+  }
+  return { host, call, exit, state, earlier, peer, proof, current, context, publication, inspectEarlier, showEarlier };
+}
+
+const compareToday = 'Compare with current draft';
+const viewSavedPages = 'View saved pages';
+const returnToSavedFile = 'Return to saved document';
+const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jX1sAAAAASUVORK5CYII=';
+
+function savedPageFixture(binding: SavedBinding) {
+  const digest = (digit: string) => digit.repeat(64);
+  const request = { operationId: fixtureId(986), binding: structuredClone(binding), intent: { action: 'start' as const } };
+  const key = { attemptId: fixtureId(987), outputDigest: digest('1'), pageSetDigest: digest('2'),
+    comparisonDigest: digest('3'), coverageDigest: digest('4') };
+  const component = { name: 'Synthetic testing component', version: '1', artifactDigest: digest('5') };
+  const pages: PageSet = {
+    key, textMatches: true, coverageComplete: true,
+    render: { configurationDigest: digest('6'), renderer: component, decoder: component, decoderLibrary: component,
+      effectiveFonts: [], outputFormat: 'pdf' },
+    pages: [
+      { key: { ordinal: 1, imageDigest: digest('7'), textDigest: digest('8') }, width: 1, height: 1 },
+      { key: { ordinal: 2, imageDigest: digest('7'), textDigest: digest('9') }, width: 1, height: 1 },
+    ],
+  };
+  const textEvidence = { attemptId: key.attemptId, inputDigest: binding.contentDigest, outputDigest: key.outputDigest,
+    orderedTextDigest: digest('a'), comparisonDigest: key.comparisonDigest, matches: true };
+  const text = ['Synthetic earlier Word first page', 'Synthetic earlier Word final page'];
+  const attempt: AttemptReadback = { request, attemptId: key.attemptId, requestedConfiguration: pages.render.configurationDigest,
+    configurationCurrent: true, reservationDigest: null, stage: 'pages_ready', status: { kind: 'finished' }, retryEligible: false,
+    textEvidence, textEvidenceCurrent: true, pages, position: null, positionRevision: 0, checks: [], findings: [],
+    settlementRevision: 0, evidenceCurrent: true, decision: null, pendingDecision: null, decisionRecovery: null };
+  const check = vi.fn<SavedPageSource['service']['check']>().mockResolvedValue({ outcome: 'confirmed', attempt });
+  const readText = vi.fn<SavedPageSource['service']['readText']>().mockResolvedValue({ evidence: textEvidence, orderedText: text.join('\n') });
+  const readPage = vi.fn<SavedPageSource['service']['readPage']>(async (_, position): Promise<DisplayPage> => ({
+    ...pages.pages[position.page.ordinal - 1], evidence: key, imageData: png, text: text[position.page.ordinal - 1],
+  }));
+  const source: SavedPageSource = { readOnly: { request, evidence: key, textEvidence }, service: { check, readText, readPage } };
+  return { source, check, readText, readPage, text };
+}
+
+function settleSyntheticPageImage() {
+  const assign = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src')!.set!;
+  vi.spyOn(HTMLImageElement.prototype, 'src', 'set').mockImplementation(function (this: HTMLImageElement, source) {
+    assign.call(this, source);
+    if (source !== png) return;
+    queueMicrotask(() => {
+      Object.defineProperties(this, { naturalWidth: { value: 1 }, naturalHeight: { value: 1 } });
+      this.dispatchEvent(new Event('load'));
+    });
+  });
+}
+
+it.each(contexts)('views saved pages from the confirmed %s Word receipt and returns to the exact action', async source => {
+  settleSyntheticPageImage();
+  let evidence!: ReturnType<typeof savedPageFixture>;
+  const read = vi.fn<ReadSavedCvPages>(async binding => (evidence = savedPageFixture(binding)).source);
+  const view = historyDraftJourney(source, false, false, read);
+  const { host, call, earlier, peer } = view;
+  await view.showEarlier();
+  expect(button(host, viewSavedPages)).toBeUndefined();
+  expect(read).not.toHaveBeenCalled();
+  await click(button(host, inspect));
+  const origin = button(host, viewSavedPages)!;
+  expect(origin.getAttribute('aria-label')).toBe(`${viewSavedPages} · ${earlier.document!.filename} · Version ${earlier.document!.fileVersionId}`);
+  const draft = button(host, openCurrentDraft)!;
+  const before = call.mock.calls.length;
+  await click(origin);
+  await vi.waitFor(() => expect(host.querySelector('.saved-cv-pages pre')?.textContent).toBe(evidence.text[0]));
+  const pages = host.querySelector<HTMLElement>('.saved-cv-pages')!;
+  expect(pages.textContent).toContain(earlier.document!.fileVersionId);
+  expect(pages.textContent).not.toContain(peer.document!.fileVersionId);
+  expect(read).toHaveBeenCalledExactlyOnceWith(view.proof.binding, expect.any(AbortSignal));
+  expect(evidence.check).toHaveBeenCalledExactlyOnceWith({ kind: 'original_operation', request: evidence.source.readOnly.request });
+  expect(evidence.readText).toHaveBeenCalledExactlyOnceWith(view.proof.binding, evidence.source.readOnly.textEvidence);
+  expect(pages.querySelector('img')?.alt).toBe('Saved CV page 1 of 2');
+  expect(pages.textContent).not.toMatch(/Start inspection|Save position|Record.*review/);
+  const next = button(pages, 'Next page')!;
+  next.focus(); next.click();
+  expect(pages.querySelector('img, pre')).toBeNull();
+  await vi.waitFor(() => expect(pages.querySelector('pre')?.textContent).toBe(evidence.text[1]));
+  await click(button(pages, returnToSavedFile));
+  expect(button(host, viewSavedPages)).toBe(origin);
+  expect(button(host, openCurrentDraft)).toBe(draft);
+  expect(document.activeElement).toBe(origin);
+  expect(read.mock.calls[0][1].aborted).toBe(true);
+  expect(host.querySelector('.saved-cv-pages')).toBeNull();
+  expect(call.mock.calls.slice(before)).toEqual([]);
+  await click(draft);
+  await vi.waitFor(() => expect(host.querySelector('[data-cv-focus="heading"]')).toBeTruthy());
+});
+
+it.each(['return', 'another receipt'] as const)('discards a late saved Word source after %s', async departure => {
+  const pending = delayed();
+  const read = vi.fn<ReadSavedCvPages>(async () => await pending.response as SavedPageSource);
+  const view = historyDraftJourney('Campaign', false, false, read);
+  const { host, peer } = view;
+  await view.inspectEarlier();
+  const origin = button(host, viewSavedPages)!;
+  await click(origin);
+  expect(host.textContent).toContain('Checking the saved pages');
+  origin.click();
+  expect(read).toHaveBeenCalledTimes(1);
+  if (departure === 'return') {
+    await click(button(host, returnToSavedFile));
+    expect(document.activeElement).toBe(origin);
+  } else {
+    await click([...host.querySelectorAll<HTMLButtonElement>('[data-review-binding]')]
+      .find(row => row.textContent?.includes(peer.document!.fileVersionId)));
+    await click(button(host, inspect));
+    expect(button(host, viewSavedPages)).not.toBe(origin);
+  }
+  const focus = document.activeElement;
+  expect(read.mock.calls[0][1].aborted).toBe(true);
+  const evidence = savedPageFixture(view.proof.binding);
+  pending.deliver(evidence.source);
+  await flush();
+  expect(evidence.check).not.toHaveBeenCalled();
+  expect(host.querySelector('.saved-cv-pages')).toBeNull();
+  expect(document.activeElement).toBe(focus);
+});
+
+it.each(['missing', 'crossed file'] as const)('keeps the original Word receipt available when saved pages evidence is %s', async problem => {
+  const read = vi.fn<ReadSavedCvPages>(async binding => problem === 'missing' ? null
+    : savedPageFixture({ ...binding, fileVersionId: fixtureId(993) }).source);
+  const view = historyDraftJourney('Panta', false, false, read);
+  await view.inspectEarlier();
+  const origin = button(view.host, viewSavedPages)!;
+  await click(origin);
+  await vi.waitFor(() => expect(view.host.textContent).toMatch(/saved pages could not be verified/i));
+  expect(view.host.querySelector('.saved-cv-pages img, .saved-cv-pages pre')).toBeNull();
+  await click(button(view.host, returnToSavedFile));
+  expect(document.activeElement).toBe(origin);
+  expect(view.host.querySelector('[data-saved-cv-result]')?.textContent).toContain('File confirmed');
+});
+
+it('keeps saved Word pages off without an explicit History reader', async () => {
+  const view = historyDraftJourney('Campaign');
+  await view.inspectEarlier();
+  expect(button(view.host, viewSavedPages)).toBeUndefined();
+  expect(button(view.host, compareToday)).toBeTruthy();
+  expect(button(view.host, openCurrentDraft)).toBeTruthy();
+});
+
+it.each(contexts)('compares the earlier Word text to the saved current %s CV before editing', async source => {
+  const view = historyDraftJourney(source);
+  const { host, call, earlier, current } = view;
+  await view.showEarlier();
+  expect(button(host, compareToday)).toBeUndefined();
+  await click(button(host, inspect));
+  const compare = button(host, compareToday)!;
+  expect(compare.getAttribute('aria-label')).toContain(earlier.document!.fileVersionId);
+  expect(compare.getAttribute('aria-expanded')).toBe('false');
+  await click(compare); await flush();
+  const result = host.querySelector<HTMLElement>('[data-draft-comparison]')!;
+  expect(result).toBeTruthy();
+  expect(compare.getAttribute('aria-expanded')).toBe('true');
+  expect(result.textContent).toContain(earlier.document!.filename);
+  expect(result.textContent).toContain(earlier.document!.fileVersionId);
+  expect(result.textContent).toContain('Revision 3');
+  expect(result.textContent).toContain('Order changed');
+  expect(result.textContent).toContain('Saved Word');
+  expect(result.textContent).toContain('Current draft');
+  expect(result.textContent).not.toContain('Wording changed');
+  expect(result.textContent).not.toContain(view.peer.document!.fileVersionId);
+  expect(document.activeElement).toBe(result);
+  expect(host.querySelector('[data-cv-focus="heading"]')).toBeNull();
+  expect(call.mock.calls.filter(([name]) => name === compareCommand)).toEqual([
+    [compareCommand, { input: { kind: 'history', goalId, operation: earlier.operation, document: earlier.document } }],
+  ]);
+  expect(call.mock.calls.filter(([name]) => name === 'read_campaign_cv_draft')).toHaveLength(2);
+  expect(call.mock.calls.filter(([name]) => name === command)).toHaveLength(3);
+  expect(call.mock.calls.every(([name]) => ['list_campaign_materials', command, compareCommand,
+    'read_campaign_cv_draft', 'manage_goal_packet_candidate'].includes(name))).toBe(true);
+  await click(button(host, 'Close comparison'));
+  expect(document.activeElement).toBe(compare);
+  expect(button(host, compareToday)).toBe(compare);
+  expect(host.querySelector('[data-draft-comparison]')).toBeNull();
+  expect(host.textContent).toContain('File confirmed');
+  const later = draftFixture(view.context, view.publication.identity, 4, [...current.head.order].reverse(), current.head);
+  later.binding.scope.publication = structuredClone(view.publication);
+  later.review.draft.eligibility.observationRevision = structuredClone(view.publication);
+  view.state.view = later;
+  await click(button(host, openCurrentDraft)); await flush();
+  expect(host.querySelector('[data-cv-focus="heading"]')).toBeTruthy();
+  expect(host.textContent).toContain('Revision 4');
+  expect(call.mock.calls.filter(([name]) => name === 'read_campaign_cv_draft')).toHaveLength(3);
+});
+
+it.each(['older file', 'other vacancy', 'missing draft', 'unsupported Word', 'head changed', 'file changed'] as const)(
+  'withholds a current draft comparison for %s', async problem => {
+    const view = historyDraftJourney('Panta');
+    await view.inspectEarlier();
+    const { host, state, call } = view;
+    if (problem === 'older file') state.binding = { ...view.proof,
+      binding: { ...view.proof.binding, fileVersionId: view.peer.document!.fileVersionId } };
+    if (problem === 'other vacancy') state.candidate = { ...state.candidate as object, vacancyId: fixtureId(874) };
+    if (problem === 'missing draft') state.view = null;
+    if (problem === 'unsupported Word') state.text = { state: 'unavailable', reason: 'unsupported_document' };
+    if (problem === 'head changed') state.afterRead = () => {
+      const newer = draftFixture(view.context, view.publication.identity, 4, [...view.current.head.order].reverse(), view.current.head);
+      newer.binding.scope.publication = structuredClone(view.publication);
+      newer.review.draft.eligibility.observationRevision = structuredClone(view.publication);
+      state.view = newer;
+    };
+    if (problem === 'file changed') state.afterRead = () => { state.binding = null; };
+    await click(button(host, compareToday)); await flush();
+    expect(host.querySelector('[data-compared-section], [data-cv-focus="heading"]')).toBeNull();
+    expect(host.textContent).not.toContain('Order changed');
+    expect(host.textContent).not.toContain('Same wording and order');
+    if (problem === 'older file' || problem === 'file changed') {
+      expect(host.textContent).toContain('Unconfirmed');
+      expect(button(host, openCurrentDraft)).toBeUndefined();
+      expect(button(host, compareToday)).toBeUndefined();
+    } else {
+      expect(host.textContent).toMatch(/could not compare|cannot compare/i);
+      expect(button(host, openCurrentDraft)).toBeTruthy();
+    }
+    expect(call.mock.calls.some(([name]) => /(^stage_|^save_|^setup_|^take_over_)/.test(name))).toBe(false);
+  });
+
+it.each(['cancel', 'different review', 'later input', 'later scroll'] as const)(
+  'respects %s during a current draft comparison without issuing a second write or opening an editor', async movement => {
+    const view = historyDraftJourney('Campaign');
+    await view.inspectEarlier();
+    const { host, state, call } = view;
+    const pending = delayed(); state.waitForDraft = pending.response;
+    const control = button(host, compareToday)!;
+    await click(control);
+    expect(button(host, 'Cancel comparison')).toBe(control);
+    const input = host.querySelector<HTMLInputElement>('input')!;
+    if (movement === 'cancel') await click(control);
+    if (movement === 'different review') {
+      await click([...host.querySelectorAll<HTMLButtonElement>('[data-review-binding]')]
+        .find(row => row.textContent?.includes(view.peer.document!.fileVersionId)));
+    }
+    if (movement === 'later input') {
+      input.focus(); input.value = 'Reading another file'; input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.setSelectionRange(2, 6, 'backward');
+    }
+    if (movement === 'later scroll') {
+      document.documentElement.scrollTop = 73; document.dispatchEvent(new Event('scroll'));
+    }
+    const focus = document.activeElement;
+    pending.deliver(view.current); await flush(); await flush();
+    expect(host.querySelector('[data-cv-focus="heading"],[data-compared-section]')).toBeNull();
+    expect(document.activeElement).toBe(focus);
+    expect(call.mock.calls.filter(([name]) => name === 'read_campaign_cv_draft')).toHaveLength(1);
+    if (movement === 'later input') expect([input.value, input.selectionStart, input.selectionEnd, input.selectionDirection])
+      .toEqual(['Reading another file', 2, 6, 'backward']);
+    if (movement === 'later scroll') expect(document.documentElement.scrollTop).toBe(73);
+    if (movement === 'cancel') {
+      expect(button(host, compareToday)).toBe(control);
+      state.waitForDraft = undefined;
+      await click(control); await flush();
+      expect(host.querySelector('[data-compared-section]')).toBeTruthy();
+    }
+  });
+
+it('preserves selected progress in a current draft comparison until the person releases it', async () => {
+  const view = historyDraftJourney('Campaign');
+  await view.inspectEarlier();
+  const pending = delayed(); view.state.waitForDraft = pending.response;
+  await click(button(view.host, compareToday));
+  const progress = view.host.querySelector<HTMLElement>('[data-draft-comparison] [role=status]')!;
+  const text = progress.firstChild!, selection = document.getSelection()!;
+  selection.setBaseAndExtent(text, 12, text, 2);
+  document.dispatchEvent(new Event('selectionchange'));
+  pending.deliver(view.current); await flush(); await flush();
+  expect(progress.isConnected).toBe(true);
+  expect(selection.anchorNode).toBe(text);
+  expect(selection.anchorOffset).toBe(12);
+  selection.removeAllRanges(); document.dispatchEvent(new Event('selectionchange'));
+  await flush();
+  expect(button(view.host, compareToday)).toBeTruthy();
+  expect(view.host.querySelector('[data-draft-comparison]')).toBeNull();
+});
+
+it.each(['Cancel comparison', openCurrentDraft, 'Compare saved text'])(
+  'keeps a press started on %s from becoming a fresh action after a current draft comparison settles', async label => {
+    const view = historyDraftJourney('Panta');
+    await view.inspectEarlier();
+    const pending = delayed(); view.state.waitForDraft = pending.response;
+    await click(button(view.host, compareToday));
+    const action = button(view.host, label)!;
+    press(action, 'pointerdown');
+    pending.deliver(view.current); await flush(); await flush();
+    press(action, 'pointerup'); await flush();
+    const beforeClick = view.call.mock.calls.length;
+    action.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
+    await flush(); await flush();
+    expect(view.call.mock.calls).toHaveLength(beforeClick);
+    expect(view.host.querySelector('[data-cv-focus="heading"]')).toBeNull();
+    expect(button(view.host, compareToday)).toBeTruthy();
+  });
+
+it('preserves the pending inspection result through a current draft comparison attempt', async () => {
+  const view = historyDraftJourney('Campaign');
+  window.__KAREERO_CV_INSPECTION_RECORDS__ = true;
+  view.state.setup = true;
+  await view.inspectEarlier();
+  const pending = delayed(); view.state.waitForInspection = pending.response;
+  const check = button(view.host, 'Check inspection record')!;
+  await click(check);
+  const progress = view.host.querySelector<HTMLElement>('[data-saved-cv-inspection-result]')!;
+  const text = progress.firstChild!, selection = document.getSelection()!;
+  selection.setBaseAndExtent(text, 12, text, 2);
+  document.dispatchEvent(new Event('selectionchange'));
+  pending.deliver({ state: 'setup_available', binding: view.proof.binding }); await flush();
+  const before = view.call.mock.calls.length;
+  // A non-pointer activation can leave this selection in place. Explicitly
+  // focusing the action would itself move the selection in the browser.
+  button(view.host, compareToday)!.click(); await flush();
+  expect(view.call.mock.calls).toHaveLength(before);
+  expect(selection.anchorNode).toBe(text);
+  selection.removeAllRanges(); document.dispatchEvent(new Event('selectionchange')); await flush();
+  expect(check.getAttribute('aria-disabled')).not.toBe('true');
+  expect(button(view.host, 'Set up inspection records')).toBeTruthy();
+  await click(button(view.host, compareToday)); await flush();
+  expect(view.host.querySelector('[data-compared-section]')).toBeTruthy();
+});
+
+it('keeps inspection consent intact while declining a current draft comparison', async () => {
+  const view = historyDraftJourney('Campaign');
+  window.__KAREERO_CV_INSPECTION_RECORDS__ = true;
+  view.state.setup = true;
+  await view.inspectEarlier();
+  await click(button(view.host, 'Check inspection record'));
+  await click(button(view.host, 'Set up inspection records'));
+  const confirm = button(view.host, 'Confirm setup');
+  const before = view.call.mock.calls.length;
+  await click(button(view.host, compareToday));
+  expect(view.call.mock.calls).toHaveLength(before);
+  expect(button(view.host, 'Confirm setup')).toBe(confirm);
+  expect(view.host.textContent).toContain('Finish that decision');
+  await click(button(view.host, 'Cancel'));
+  await click(button(view.host, compareToday)); await flush();
+  expect(view.host.querySelector('[data-compared-section]')).toBeTruthy();
+});
+
+it.each(contexts)('opens the current %s draft from an exact earlier Word version and returns to the same History action', async source => {
+  const view = historyDraftJourney(source);
+  const { host, call, earlier, peer, current, context } = view;
+  await view.inspectEarlier();
+  const query = host.querySelector<HTMLInputElement>('input')!;
+  query.value = earlier.operation.operationId;
+  query.dispatchEvent(new Event('input', { bubbles: true }));
+  const original = button(host, openCurrentDraft)!;
+  expect(original).toBeTruthy();
+  expect(original.closest('section')?.textContent).toContain(earlier.document!.fileVersionId);
+  expect(original.closest('section')?.textContent).not.toContain(peer.document!.fileVersionId);
+  const initialReads = call.mock.calls.filter(([name]) => name === command).length;
+  expect(initialReads).toBe(1);
+  if (source === 'Campaign') {
+    original.focus(); original.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Enter', code: 'Enter' }));
+    original.click(); original.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: 'Enter', code: 'Enter' })); await flush();
+  } else {
+    original.focus(); original.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 3, isPrimary: true, button: 0 }));
+    original.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 3, isPrimary: true, button: 0 })); original.click(); await flush();
+  }
+  expect(call.mock.calls.filter(([name]) => name === command)).toEqual([
+    [command, { input: { kind: 'history', goalId, operation: earlier.operation, document: earlier.document } }],
+    [command, { input: { kind: 'history', goalId, operation: earlier.operation, document: earlier.document } }],
+  ]);
+  expect(call.mock.calls.some(([name, args]) => name === 'read_campaign_cv_draft' &&
+    expect.objectContaining({ context, draftId: current.binding.draftId, review: earlier.operation }).asymmetricMatch(args?.input))).toBe(true);
+  expect(call.mock.calls.some(([name, args]) => name === 'manage_goal_packet_candidate' &&
+    expect.objectContaining({ action: source === 'Campaign' ? 'get' : 'get_panta', goalId,
+      assessmentId: context.assessmentId, ...(source === 'Campaign' ? { campaignId: context.campaignId } : { contextId: context.pantaContextId }) })
+      .asymmetricMatch(args?.input))).toBe(true);
+  expect(host.querySelector('[data-cv-focus="heading"]')?.textContent).toBe('Campaign CV draft');
+  expect(host.textContent).toContain('Revision 3');
+  expect(host.textContent).toContain(earlier.document!.fileVersionId);
+  expect(host.querySelector('[data-cv-focus="heading"]')).toBe(document.activeElement);
+  // Mounting does not move, stage or save anything. A separate local edit uses the real editor.
+  expect(call.mock.calls.every(([name]) => ['list_campaign_materials', command, 'read_campaign_cv_draft', 'manage_goal_packet_candidate'].includes(name))).toBe(true);
+  const move = host.querySelector<HTMLButtonElement>(`[data-cv-focus="down-${current.head.order[0].id}"]`)!;
+  await click(move);
+  expect(host.textContent).toContain('Unsaved order');
+  expect(call.mock.calls.some(([name]) => /(^stage_|^save_|^take_over_)/.test(name))).toBe(false);
+  await click(button(host, returnToHistory));
+  expect(host.querySelector('[data-cv-focus="heading"]')).toBeNull();
+  expect(host.querySelector('input')).toBe(query);
+  expect(query.value).toBe(earlier.operation.operationId);
+  expect(document.activeElement).toBe(original);
+  expect(host.textContent).toContain(earlier.document!.fileVersionId);
+  expect(view.exit).not.toHaveBeenCalled();
+});
+
+it.each(['legacy', 'unconfirmed'] as const)('does not offer the current draft from an initial %s file result', async mode => {
+  const view = historyDraftJourney('Campaign');
+  view.state.binding = mode === 'legacy' ? { ...view.proof, binding: { ...view.proof.binding,
+    lineage: { kind: 'legacy', proof: 'generic_save_under_v2' } } } : { state: 'unconfirmed', reason: 'evidence_unavailable' };
+  await view.inspectEarlier();
+  expect(button(view.host, openCurrentDraft)).toBeUndefined();
+  expect(view.call.mock.calls.filter(([name]) => name === 'read_campaign_cv_draft')).toHaveLength(0);
+});
+
+it.each(['original binding', 'root', 'publication', 'draft ID', 'unavailable draft', 'ineligible assessment', 'different Campaign', 'Panta selection'] as const)(
+  'refuses a current draft handoff when the %s changed after file confirmation', async changed => {
+    const view = historyDraftJourney(changed === 'Panta selection' ? 'Panta' : 'Campaign');
+    await view.inspectEarlier();
+    const draft = structuredClone(view.current);
+    const candidate = structuredClone(view.state.candidate) as Record<string, unknown>;
+    if (changed === 'original binding') view.state.binding = { state: 'unconfirmed', reason: 'reference_unavailable' };
+    if (changed === 'root') draft.root = { ...draft.root, operationId: fixtureId(983) };
+    if (changed === 'publication') draft.binding.scope.publication.verificationId = fixtureId(982);
+    if (changed === 'draft ID') draft.binding.draftId = fixtureId(981);
+    view.state.view = changed === 'unavailable draft' ? null : draft;
+    if (changed === 'ineligible assessment') candidate.status = 'adoption_required';
+    if (changed === 'different Campaign') candidate.campaignId = fixtureId(980);
+    if (changed === 'Panta selection') candidate.selection = { ...view.context.selection, revision: 'f'.repeat(64) };
+    view.state.candidate = candidate;
+    await click(button(view.host, openCurrentDraft));
+    expect(view.host.querySelector('[data-cv-focus="heading"]')).toBeNull();
+    expect(view.host.textContent).toMatch(/current CV draft could not be opened/i);
+    await click(button(view.host, 'Back to goal'));
+    expect(view.exit).toHaveBeenCalledOnce();
+    expect(view.call.mock.calls.some(([name, args]) => /(^stage_|^save_|^take_over_)/.test(name) ||
+      name === 'manage_goal_packet_candidate' && ['adopt', 'adopt_panta'].includes((args?.input as {action: string}).action))).toBe(false);
+  });
+
+it.each(['later input', 'later scroll', 'different History review', 'departure'] as const)(
+  'does not let a delayed current draft replace %s', async movement => {
+    const view = historyDraftJourney('Panta');
+    await view.inspectEarlier();
+    const pending = delayed(); view.state.waitForDraft = pending.response;
+    const action = button(view.host, openCurrentDraft)!;
+    const entry = action.closest('.saved-cv-draft-entry')!;
+    expect(entry.querySelector('[aria-live], [role=status], [role=alert]')).toBeNull();
+    action.focus(); action.click(); action.click(); await flush();
+    expect(entry.querySelector('[role=status]')?.textContent).toContain('Checking the original Word version');
+    expect(view.call.mock.calls.filter(([name]) => name === 'read_campaign_cv_draft')).toHaveLength(1);
+    const input = view.host.querySelector<HTMLInputElement>('input')!;
+    if (movement === 'later input') {
+      input.focus(); input.value = 'Later review'; input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.setSelectionRange(2, 6, 'backward');
+    } else if (movement === 'later scroll') {
+      document.documentElement.scrollTop = 73; document.dispatchEvent(new Event('scroll'));
+      document.documentElement.scrollTop = 0; document.dispatchEvent(new Event('scroll'));
+    } else if (movement === 'different History review') {
+      await click([...view.host.querySelectorAll<HTMLButtonElement>('[data-review-binding]')]
+        .find(button => button.textContent?.includes(view.peer.document!.fileVersionId)));
+    } else await click(button(view.host, 'Back to goal'));
+    const focus = document.activeElement;
+    pending.deliver(view.current); await flush();
+    expect(view.host.querySelector('[data-cv-focus="heading"]')).toBeNull();
+    expect(document.activeElement).toBe(focus);
+    if (movement === 'later input') {
+      expect([input.value, input.selectionStart, input.selectionEnd, input.selectionDirection]).toEqual(['Later review', 2, 6, 'backward']);
+      view.state.waitForDraft = undefined;
+      await click(button(view.host, openCurrentDraft));
+      expect(view.host.querySelector('[data-cv-focus="heading"]')).toBeTruthy();
+    }
+    if (movement === 'different History review') {
+      const calls = view.call.mock.calls.length;
+      action.click(); await flush();
+      expect(view.call.mock.calls).toHaveLength(calls);
+    }
+  });
+
+
+it('keeps the existing inspection setup decision while declining the current draft handoff', async () => {
+  const view = historyDraftJourney('Campaign');
+  window.__KAREERO_CV_INSPECTION_RECORDS__ = true;
+  view.state.setup = true;
+  await view.inspectEarlier();
+  await click(button(view.host, 'Check inspection record'));
+  await click(button(view.host, 'Set up inspection records'));
+  const confirmation = button(view.host, 'Confirm setup')!;
+  expect(confirmation).toBeTruthy();
+  const calls = view.call.mock.calls.length;
+  await click(button(view.host, openCurrentDraft));
+  expect(view.call.mock.calls).toHaveLength(calls);
+  expect(button(view.host, 'Confirm setup')).toBe(confirmation);
+  expect(view.host.textContent).toContain('Finish that decision');
+  expect(view.host.querySelector('[data-cv-focus="heading"]')).toBeNull();
+  await click(button(view.host, 'Cancel'));
+  await click(button(view.host, openCurrentDraft));
+  expect(view.host.querySelector('[data-cv-focus="heading"]')).toBeTruthy();
+});
+
+it('retains a deliberate local CV edit through the real goal History Back and reentry', async () => {
+  const view = historyDraftJourney('Campaign', true);
+  await view.inspectEarlier();
+  const origin = button(view.host, openCurrentDraft)!;
+  await click(origin);
+  const first = view.current.head.order[0].id;
+  await click(view.host.querySelector<HTMLButtonElement>(`[data-cv-focus="down-${first}"]`) ?? undefined);
+  expect(view.host.textContent).toContain('Unsaved order');
+  await click(button(view.host, returnToHistory));
+  expect(document.activeElement).toBe(origin);
+  await click(origin);
+  expect(view.host.textContent).toContain('Unsaved order');
+  const headings = [...view.host.querySelectorAll<HTMLElement>('.campaign-cv-sections h3')];
+  expect(headings[1].dataset.cvFocus).toBe(`section-${first}`);
+  expect(view.call.mock.calls.some(([name]) => /(^stage_|^save_|^take_over_)/.test(name))).toBe(false);
+});
+
+
+it.each(contexts)('opens a known %s draft after replacing a pending History refresh with an explicit row choice', async source => {
+  const view = historyDraftJourney(source);
+  await view.inspectEarlier();
+  const refresh = delayed();
+  view.state.waitForRefresh = refresh.response;
+  await click(button(view.host, 'Refresh history'));
+  expect(view.host.textContent).toContain('Reading document reviews…');
+  await view.inspectEarlier();
+  expect(view.host.textContent).not.toContain('Reading document reviews…');
+  const origin = button(view.host, openCurrentDraft)!;
+  await click(origin);
+  expect(view.host.querySelector('[data-cv-focus="heading"]')?.textContent).toBe('Campaign CV draft');
+  refresh.deliver({ reviews: [], nextBefore: null });
+  await flush();
+  expect(view.host.querySelector('[data-cv-focus="heading"]')).toBe(document.activeElement);
+  await click(button(view.host, returnToHistory));
+  expect(document.activeElement).toBe(origin);
+  expect(view.host.textContent).toContain(view.earlier.document!.fileVersionId);
+  expect(view.host.textContent).not.toContain('Reading document reviews…');
+  expect(view.call.mock.calls.filter(([name]) => name === 'read_campaign_cv_draft')).toHaveLength(1);
+});
+
+it.each(['More reviews', 'Check this save', 'More CV saves'] as const)(
+  'keeps %s retry-ready when the current draft cannot replace an outstanding History read', async action => {
+    const view = historyDraftJourney('Campaign', false, action === 'More reviews');
+    const pending = delayed();
+    const recovery = (id: number): OrderSave => ({ request: { binding: view.current.binding, requestId: fixtureId(id),
+      parent: view.current.head.operation, order: view.current.head.order, intent: { kind: 'reorder' } },
+      payloadDigest: 'e'.repeat(64), outcome: { state: 'pending' } });
+    const first = recovery(990);
+    if (action === 'More reviews') {
+      view.state.waitForPage = pending.response;
+    } else if (action === 'Check this save') {
+      view.state.recoveryFirst = { saves: [first], nextBefore: null };
+      view.state.waitForCheck = pending.response;
+    } else {
+      const saves = Array.from({ length: 12 }, (_, i) => recovery(990 - i));
+      view.state.recoveryFirst = { saves, nextBefore: saves.at(-1)!.request.requestId };
+      view.state.waitForRecovery = pending.response;
+    }
+    await view.inspectEarlier();
+    if (action !== 'More reviews') await click(button(view.host, 'Recover CV save'));
+    const busy = button(view.host, action)!;
+    await click(busy);
+    expect(busy.getAttribute('aria-disabled')).toBe('true');
+    if (action === 'More reviews') expect(view.call.mock.calls.at(-1)).toEqual([
+      'list_campaign_materials', { input: { goalId, before: view.state.catalogCursor } },
+    ]);
+    await click(button(view.host, inspect));
+    await click(button(view.host, openCurrentDraft));
+    expect(view.host.querySelector('[data-cv-focus="heading"]')).toBeNull();
+    expect(view.call.mock.calls.filter(([name]) => name === 'read_campaign_cv_draft')).toHaveLength(0);
+    if (action === 'More reviews') pending.deliver({ reviews: [], nextBefore: null });
+    else if (action === 'Check this save') pending.deliver({ binding: first.request.binding, requestId: first.request.requestId,
+      observation: 'observed', save: { ...first, outcome: { state: 'unchanged', revision: view.current.head } }, advisory: null });
+    else pending.deliver({ saves: [recovery(978)], nextBefore: null });
+    await flush();
+    expect(!busy.isConnected || busy.getAttribute('aria-disabled') !== 'true').toBe(true);
+    expect(view.host.textContent).not.toMatch(/Reading document reviews…|Checking the retained save…|Reading retained CV saves…/);
+    const origin = button(view.host, openCurrentDraft)!;
+    await click(origin);
+    await click(button(view.host, returnToHistory));
+    expect(document.activeElement).toBe(origin);
+    expect(!busy.isConnected || busy.getAttribute('aria-disabled') !== 'true').toBe(true);
+  });
+
+it('retires only an owned negative original read during the current draft handoff', async () => {
+  const view = historyDraftJourney('Campaign');
+  await view.inspectEarlier();
+  view.state.binding = { state: 'unconfirmed', reason: 'reference_unavailable' };
+  await click(button(view.host, openCurrentDraft));
+  expect(view.host.querySelector('[data-saved-cv-result]')?.textContent).toMatch(/Unconfirmed/);
+  expect(button(view.host, openCurrentDraft)).toBeUndefined();
+  expect(button(view.host, 'Compare saved text')).toBeUndefined();
+  expect(view.call.mock.calls.filter(([name]) => name === 'read_campaign_cv_draft')).toHaveLength(0);
+  const back = view.host.querySelector<HTMLButtonElement>('[data-saved-cv-receipt] > button')!;
+  expect(document.activeElement).toBe(back);
+  view.state.binding = view.proof;
+  await click(back); await click(button(view.host, inspect));
+  view.state.view = null;
+  await click(button(view.host, openCurrentDraft));
+  expect(view.host.querySelector('[data-saved-cv-result]')?.textContent).toContain('File confirmed');
+  expect(button(view.host, openCurrentDraft)).toBeTruthy();
+  expect(view.host.textContent).toMatch(/current CV draft could not be opened/i);
+});
+
+it('does not withdraw a later prepared inspection setup when an earlier original recheck is negative', async () => {
+  const view = historyDraftJourney('Panta');
+  window.__KAREERO_CV_INSPECTION_RECORDS__ = true;
+  view.state.setup = true;
+  await view.inspectEarlier();
+  const pending = delayed(); view.state.waitForBinding = pending.response;
+  await click(button(view.host, openCurrentDraft));
+  await click(button(view.host, 'Check inspection record'));
+  await click(button(view.host, 'Set up inspection records'));
+  const confirmation = button(view.host, 'Confirm setup')!;
+  expect(confirmation).toBeTruthy();
+  const calls = view.call.mock.calls.length;
+  pending.deliver({ state: 'unconfirmed', reason: 'reference_unavailable' }); await flush();
+  expect(view.call.mock.calls).toHaveLength(calls);
+  expect(button(view.host, 'Confirm setup')).toBe(confirmation);
+  expect(view.host.querySelector('[data-saved-cv-result]')?.textContent).toContain('File confirmed');
+  expect(view.host.querySelector('[data-cv-focus="heading"]')).toBeNull();
+  expect(button(view.host, openCurrentDraft)).toBeTruthy();
+});

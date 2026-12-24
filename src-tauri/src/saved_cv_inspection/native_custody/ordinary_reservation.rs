@@ -1,0 +1,498 @@
+//! Disposable authority for a single first reservation in the actual settled child.
+use super::*;
+use crate::{
+    applicant_enrollment_bootstrap::linux::anchor::workspace_birth::MaterialsOwner,
+    campaign_materials::draft_order::original_export::reservation_guard::FirstReservationProof,
+    saved_cv_inspection::contract::{
+        AdmissionLockWitness, INSPECTION_LOCK_FILE, ReservationPhase, ReservationResult, valid_id,
+    },
+    store_file::Witness,
+};
+use std::os::unix::fs::FileExt;
+
+const LOCK: &CStr = c"saved-cv-inspection.lock";
+
+struct Child<'a> {
+    workspace: &'a File,
+    path: &'a Path,
+    parent: ObjectWitness,
+    directory: &'a File,
+    provision: &'a File,
+    expected: &'a ChildWitnesses,
+    profile: super::super::InspectionProfile,
+    watch: Watch,
+    live: &'a dyn Fn() -> bool,
+    lost: Cell<bool>,
+    lock_changes: Cell<bool>,
+    ledger_changes: Cell<bool>,
+    journal_open: Cell<bool>,
+}
+
+impl Child<'_> {
+    fn current(&self) -> Result<()> {
+        require(!self.lost.get() && (self.live)())?;
+        let result = (|| {
+            workspace_current(self.workspace, self.path, &self.parent)?;
+            require(original(self.directory, true)? == self.expected.child)?;
+            require(original(self.provision, false)? == self.expected.provision)?;
+            named(self.workspace, CHILD_NAME, &self.expected.child, true)?;
+            named(
+                self.directory,
+                PROVISION_NAME,
+                &self.expected.provision,
+                false,
+            )?;
+            named(self.directory, LEDGER_NAME, &self.expected.ledger, false)?;
+            require(manifest(self.provision)? == self.profile.record)?;
+            let events = |mask, cookie, name: &[u8]| {
+                if cookie != 0 {
+                    return false;
+                }
+                if name == LOCK.to_bytes() && self.lock_changes.get() {
+                    return matches!(
+                        mask,
+                        libc::IN_CREATE | libc::IN_MODIFY | libc::IN_CLOSE_WRITE
+                    );
+                }
+                if !self.ledger_changes.get() {
+                    return false;
+                }
+                if name == LEDGER_NAME.to_bytes() {
+                    return matches!(mask, libc::IN_MODIFY | libc::IN_CLOSE_WRITE);
+                }
+                if name != JOURNAL {
+                    return false;
+                }
+                match mask {
+                    libc::IN_CREATE if !self.journal_open.get() => self.journal_open.set(true),
+                    libc::IN_DELETE if self.journal_open.get() => self.journal_open.set(false),
+                    libc::IN_MODIFY | libc::IN_CLOSE_WRITE | libc::IN_ATTRIB
+                        if self.journal_open.get() => {}
+                    _ => return false,
+                }
+                true
+            };
+            self.watch.drain(events)?;
+            let root = self.profile.root();
+            let lock = !super::super::leaf_absent(root, INSPECTION_LOCK_FILE);
+            let journal = !super::super::leaf_absent(root, std::str::from_utf8(JOURNAL).checked()?);
+            require(journal == self.journal_open.get())?;
+            let mut leaves = vec![LEAF, PROVISION];
+            if lock {
+                leaves.push(INSPECTION_LOCK_FILE);
+            }
+            if journal && self.ledger_changes.get() {
+                leaves.push(std::str::from_utf8(JOURNAL).checked()?);
+            }
+            exact_names(self.directory, &leaves)?;
+            require((self.live)())
+        })();
+        if result.is_err() {
+            self.lost.set(true);
+        }
+        result
+    }
+}
+
+fn manifest(file: &File) -> Result<ProvisionRecord> {
+    let mut bytes = vec![0; 1025];
+    let length = file.read_at(&mut bytes, 0).checked()?;
+    bytes.truncate(length);
+    require(length <= 1024)?;
+    let record: ProvisionRecord = serde_json::from_slice(&bytes).checked()?;
+    require(serde_json::to_vec(&record).checked()? == bytes)?;
+    Ok(record)
+}
+
+fn with_child<T>(
+    workspace: &File,
+    path: &Path,
+    generation: Uuid,
+    expected: &ChildWitnesses,
+    current: &dyn Fn() -> bool,
+    action: impl FnOnce(&Child<'_>) -> Result<T>,
+) -> Result<T> {
+    require(current() && v4(generation))?;
+    let parent = original(workspace, true)?;
+    let root = path.join(CHILD);
+    let directory = open_at(workspace, CHILD_NAME, DIRECTORY).checked()?;
+    with_file(directory, |directory| {
+        let watch = Watch::new(directory)?;
+        (|| {
+            let provision = open_at(directory, PROVISION_NAME, libc::O_RDONLY).checked()?;
+            with_file(provision, |provision| {
+                let record = manifest(provision)?;
+                let named_provision = StoreFile::bind(&root, PROVISION, true).checked()?;
+                let named_ledger = StoreFile::bind(&root, LEAF, true).checked()?;
+                let ledger = open_at(directory, LEDGER_NAME, libc::O_PATH).checked()?;
+                with_file(ledger, |ledger| {
+                    require(
+                        original(ledger, false)? == expected.ledger
+                            && record.version == VERSION
+                            && record.generation == generation
+                            && named_provision.matches_handle(provision).checked()?
+                            && named_provision.witness().checked()? == record.provision
+                            && named_ledger.matches_handle(ledger).checked()?
+                            && named_ledger.witness().checked()? == record.ledger
+                            && record.provision.0 == record.ledger.0,
+                    )
+                })?;
+                // The exact ledger's name and parent watches stay live. Close
+                // this O_PATH descriptor before the actual SQLite pager is
+                // entered: the kernel reservation probe must see its usable
+                // data descriptor, not this observation-only descriptor.
+                let child = Child {
+                    workspace,
+                    path,
+                    parent,
+                    directory,
+                    provision,
+                    expected,
+                    profile: super::super::InspectionProfile { root, record },
+                    watch,
+                    live: current,
+                    lost: Cell::new(false),
+                    lock_changes: Cell::new(false),
+                    ledger_changes: Cell::new(false),
+                    journal_open: Cell::new(false),
+                };
+                let result = child.current().and_then(|_| action(&child));
+                let checked = child.current();
+                let closed = child.watch.close();
+                result.and_then(|value| {
+                    checked?;
+                    closed?;
+                    Ok(value)
+                })
+            })
+        })()
+    })
+}
+
+fn nonce(file: &File) -> Result<Uuid> {
+    let mut bytes = [0; 17];
+    require(file.read_at(&mut bytes, 0).checked()? == 16)?;
+    let nonce = Uuid::from_slice(&bytes[..16]).checked()?;
+    require(v4(nonce))?;
+    Ok(nonce)
+}
+
+fn lock_identity(child: &Child<'_>, file: &File) -> Result<Witness> {
+    let named = StoreFile::bind(child.profile.root(), INSPECTION_LOCK_FILE, true).checked()?;
+    require(named.matches_handle(file).checked()?)?;
+    let witness = named.witness().checked()?;
+    require(witness.0 == child.profile.record.ledger.0)?;
+    Ok(witness)
+}
+
+fn held_flock(file: &File) -> bool {
+    // The FLOCK record belongs to this open file description, not another
+    // process that could have acquired the same filename after a loss.
+    let pid = std::process::id().to_string();
+    fs::read_to_string(format!("/proc/self/fdinfo/{}", file.as_raw_fd())).is_ok_and(|info| {
+        info.lines()
+            .filter(|line| line.starts_with("lock:"))
+            .any(|line| {
+                let fields: Vec<_> = line.split_whitespace().collect();
+                fields.len() == 9
+                    && fields[2..6] == ["FLOCK", "ADVISORY", "WRITE", &pid]
+                    && fields[7..] == ["0", "EOF"]
+            })
+    })
+}
+
+fn with_lock<T>(
+    child: &Child<'_>,
+    action: impl FnOnce(AdmissionLockWitness, &dyn Fn() -> bool) -> Result<T>,
+) -> Result<T> {
+    child.current()?;
+    let absent = super::super::leaf_absent(child.profile.root(), INSPECTION_LOCK_FILE);
+    child.lock_changes.set(absent);
+    // An existing nonce needs only read access. Opening a competing lock
+    // write-capable would emit CLOSE_WRITE when its failed flock is closed,
+    // falsely poisoning the real winner's continuity watch.
+    let flags = if absent {
+        libc::O_RDWR | libc::O_CREAT | libc::O_EXCL
+    } else {
+        libc::O_RDONLY
+    };
+    let mut file = open_at(child.directory, LOCK, flags).checked()?;
+    let outcome = (|| {
+        let identity = lock_identity(child, &file)?;
+        file.try_lock().checked()?;
+        require(held_flock(&file))?;
+        if absent {
+            require(file.metadata().checked()?.len() == 0)?;
+            file.write_all(Uuid::new_v4().as_bytes()).checked()?;
+            file.sync_all().checked()?;
+            child.directory.sync_all().checked()?;
+        }
+        let witness = AdmissionLockWitness {
+            file: identity,
+            nonce: nonce(&file)?,
+        };
+        child.current()?;
+        child.lock_changes.set(false);
+        let current = || {
+            child.current().is_ok()
+                && lock_identity(child, &file) == Ok(identity)
+                && nonce(&file) == Ok(witness.nonce)
+                && held_flock(&file)
+        };
+        require(current())?;
+        let value = action(witness, &current);
+        let checked = current();
+        let released = file.unlock().checked();
+        require(checked)?;
+        released?;
+        value
+    })();
+    // Closing a write-capable guard emits CLOSE_WRITE without changing bytes.
+    let checked = child.current();
+    let closed = close(file);
+    let watch = child.watch.drain(|mask, cookie, name| {
+        cookie == 0 && name == LOCK.to_bytes() && mask == libc::IN_CLOSE_WRITE
+    });
+    child.lock_changes.set(false);
+    let final_check = child.current();
+    outcome.and_then(|value| {
+        checked?;
+        closed?;
+        watch?;
+        final_check?;
+        Ok(value)
+    })
+}
+
+fn exact_custody(
+    child: &Child<'_>,
+    binding: &SavedBinding,
+    operation: &str,
+) -> Result<AdmissionCustody> {
+    use super::super::{latest_for_file, ledger_state, read_entry, reservation_store};
+    require(valid_id(operation))?;
+    let mut bound = child.profile.connect(false)?;
+    let outcome = (|| {
+        let tx = bound.db.transaction().checked()?;
+        require(career_document_db::original_handle(&tx))?;
+        let state = ledger_state(&tx, &child.profile.record)?;
+        require(state.count <= 1)?;
+        let current_lock = |witness: AdmissionLockWitness| -> Result<()> {
+            with_file(
+                open_at(child.directory, LOCK, libc::O_RDONLY).checked()?,
+                |lock| {
+                    require(
+                        lock_identity(child, lock)? == witness.file
+                            && nonce(lock)? == witness.nonce,
+                    )
+                },
+            )
+        };
+        if let Some(store) = state.store {
+            current_lock(store.lock)?;
+        } else if !super::super::leaf_absent(child.profile.root(), INSPECTION_LOCK_FILE) {
+            with_file(
+                open_at(child.directory, LOCK, libc::O_RDONLY).checked()?,
+                |lock| {
+                    lock_identity(child, lock)?;
+                    nonce(lock)?;
+                    Ok(())
+                },
+            )?;
+        }
+        // The one retained row must still be the original unpublished first
+        // reservation even when the requested operation or binding differs.
+        if state.count == 1 {
+            let first: String = tx
+                .query_row(
+                    "SELECT first_operation FROM inspection_profile WHERE singleton=1",
+                    [],
+                    |row| row.get(0),
+                )
+                .checked()?;
+            let first = read_entry(
+                &tx,
+                "ordinal=1 AND operation=?1",
+                &first,
+                &child.profile.record,
+            )?
+            .ok_or(CustodyUnavailable)?;
+            require(
+                first.proof.is_none()
+                    && first.value.phase == ReservationPhase::Unpublished
+                    && first.value.reservation.first_snapshot
+                    && Some(reservation_store(&first.value.reservation)) == state.store,
+            )?;
+        }
+        let entry = read_entry(&tx, "operation=?1", operation, &child.profile.record)?;
+        let latest = latest_for_file(&tx, &binding.file_version_id, &child.profile.record, &state)?;
+        if let Some(latest) = &latest {
+            require(&latest.value.reservation.request.binding == binding)?;
+        }
+        let result = AdmissionCustody {
+            store: state.store,
+            operation: entry.map(|entry| entry.value),
+            latest_for_binding: latest.map(|entry| entry.value),
+        };
+        require(career_document_db::original_handle(&tx) && child.current().is_ok())?;
+        tx.commit().checked()?;
+        child.profile.check_provision(&bound)?;
+        Ok(result)
+    })();
+    let closed = bound.db.close().checked();
+    outcome.and_then(|value| {
+        closed?;
+        child.current()?;
+        Ok(value)
+    })
+}
+
+pub(crate) fn read_first_child(
+    owner: &MaterialsOwner<'_>,
+    expected: &ChildWitnesses,
+    generation: Uuid,
+    saved: &VerifiedSavedVersion,
+    operation: &str,
+    current: &dyn Fn() -> bool,
+) -> Result<AdmissionCustody> {
+    with_child(
+        owner.directory(),
+        owner.workspace(),
+        generation,
+        expected,
+        current,
+        |child| exact_custody(child, saved.binding(), operation),
+    )
+}
+
+fn commit_first(
+    child: &Child<'_>,
+    saved: &VerifiedSavedVersion,
+    reservation: &AdmissionReservation,
+    intact: &dyn Fn() -> bool,
+    boundary: &dyn Fn(&str),
+) -> ReservationResult {
+    use super::super::{ledger_state, read_entry, reservation_store, valid_reservation};
+    use ReservationResult::*;
+    if !intact() || !valid_reservation(reservation, &child.profile.record) {
+        return Refused;
+    }
+    let supplier = child.profile.supplier(saved, None);
+    child.ledger_changes.set(true);
+    let result = (|| {
+        let Ok(mut bound) = child.profile.reservation_connection(true) else {
+            return Refused;
+        };
+        let result = (|| {
+            let Ok(tx) = bound
+                .db
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+            else {
+                return Refused;
+            };
+            let reserved = || {
+                intact()
+                    && child.current().is_ok()
+                    && career_document_db::check_binding(&bound.witness, child.profile.root(), LEAF)
+                        .is_ok()
+                    && career_document_db::original_handle(&tx)
+                    && career_document_db::reserved_byte_held(child.profile.record.ledger.1)
+                    && !tx.is_autocommit()
+            };
+            if !reserved()
+                || !ledger_state(&tx, &child.profile.record)
+                    .is_ok_and(|state| state.count == 0 && state.store.is_none())
+                || supplier.reserve_record(&tx, reservation) != Ok(true)
+            {
+                return if tx.rollback().is_ok() {
+                    Refused
+                } else {
+                    Uncertain
+                };
+            }
+            let exact = ledger_state(&tx, &child.profile.record).is_ok_and(|state| {
+                state.count == 1
+                    && state.store == Some(reservation_store(reservation))
+                    && read_entry(
+                        &tx,
+                        "ordinal=1 AND operation=?1",
+                        &reservation.request.operation_id,
+                        &child.profile.record,
+                    )
+                    .is_ok_and(|entry| {
+                        entry.is_some_and(|entry| {
+                            entry.proof.is_none()
+                                && entry.value.phase == ReservationPhase::Unpublished
+                                && &entry.value.reservation == reservation
+                        })
+                    })
+            });
+            boundary("reservation-before-commit");
+            if !exact || !reserved() {
+                return if tx.rollback().is_ok() {
+                    Refused
+                } else {
+                    Uncertain
+                };
+            }
+            if tx.commit().is_err() {
+                return Uncertain;
+            }
+            boundary("reservation-after-commit");
+            if !intact()
+                || child.current().is_err()
+                || child.profile.check_provision(&bound).is_err()
+                || !career_document_db::original_handle(&bound.db)
+            {
+                Uncertain
+            } else {
+                Confirmed
+            }
+        })();
+        let closed = bound.db.close().is_ok();
+        if !closed || !intact() || child.current().is_err() {
+            Uncertain
+        } else {
+            result
+        }
+    })();
+    child.ledger_changes.set(false);
+    if child.current().is_err() || !intact() {
+        Uncertain
+    } else {
+        result
+    }
+}
+
+pub(crate) fn reserve_first_child(
+    owner: &MaterialsOwner<'_>,
+    (expected, generation): (&ChildWitnesses, Uuid),
+    saved: &VerifiedSavedVersion,
+    proof: &FirstReservationProof,
+    current: &dyn Fn() -> bool,
+    proposal: impl FnOnce(&SavedBinding, AdmissionLockWitness) -> AdmissionReservation,
+    boundary: &dyn Fn(&str),
+) -> ReservationResult {
+    use ReservationResult::*;
+    let entered = Cell::new(false);
+    let result = with_child(
+        owner.directory(),
+        owner.workspace(),
+        generation,
+        expected,
+        current,
+        |child| {
+            with_lock(child, |lock, live| {
+                let reservation = proposal(saved.binding(), lock);
+                if reservation.lock != lock || reservation.request.binding != *saved.binding() {
+                    return Ok(Refused);
+                }
+                Ok(proof.reserve(owner, &reservation, live, |intact| {
+                    entered.set(true);
+                    commit_first(child, saved, &reservation, intact, boundary)
+                }))
+            })
+        },
+    );
+    result.unwrap_or_else(|_| if entered.get() { Uncertain } else { Refused })
+}

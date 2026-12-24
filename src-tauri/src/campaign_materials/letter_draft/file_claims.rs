@@ -279,6 +279,8 @@ fn write_before_commit<T>(
     action: impl FnOnce(&Connection, &StoreFile) -> Result<(T, Option<i64>), Error>,
     validate: impl FnOnce(&Connection, &StoreFile, &T) -> Result<(), Error>,
 ) -> Result<T, Error> {
+    #[cfg(all(test, target_os = "linux"))]
+    draft_order::tests::reservation_writer_point(root, "letter-file-open", None);
     let mut bound = career_document_db::open_existing_writer(
         root,
         campaign_materials::FILE,
@@ -286,10 +288,14 @@ fn write_before_commit<T>(
     )
     .map_err(|_| Error::StoreUnavailable)?
     .ok_or(Error::ReviewUnavailable)?;
+    #[cfg(all(test, target_os = "linux"))]
+    draft_order::tests::reservation_writer_point(root, "letter-file-begin", None);
     let tx = bound
         .db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|_| Error::StoreUnavailable)?;
+    #[cfg(all(test, target_os = "linux"))]
+    draft_order::tests::reservation_writer_point(root, "letter-file-begin", Some(&tx));
     storage_schema::recognize(&tx)?;
     let (result, expiry) = action(&tx, &bound.witness)?;
     career_document_db::check_binding(&bound.witness, root, bound.leaf)

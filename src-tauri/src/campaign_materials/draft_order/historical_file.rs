@@ -63,10 +63,11 @@ pub(super) struct SavedContent {
     pub(super) review: RetainedReview,
 }
 
-struct ClaimedDraft {
-    input: ExportInput,
+#[derive(Eq, PartialEq)]
+pub(super) struct ClaimedDraft {
+    pub(super) input: ExportInput,
     ancestry: Ancestry,
-    material: Stored,
+    pub(super) material: Stored,
 }
 
 pub(crate) fn read_historical_saved_cv(
@@ -81,6 +82,16 @@ pub(super) fn read_saved_cv(
     entry: SavedCvEntry<'_>,
     include_content: bool,
 ) -> std::result::Result<HistoricalSavedCv, HistoricalFileError> {
+    read_saved_cv_with_claim(root, entry, include_content).map(|(saved, _)| saved)
+}
+
+/// The ordinary original proof retains the same Materials claim that the
+/// generated-document and historical-selection checks used.
+pub(super) fn read_saved_cv_with_claim(
+    root: &Path,
+    entry: SavedCvEntry<'_>,
+    include_content: bool,
+) -> std::result::Result<(HistoricalSavedCv, ClaimedDraft), HistoricalFileError> {
     use HistoricalFileError::*;
 
     let (review, document) = match entry {
@@ -108,22 +119,7 @@ pub(super) fn read_saved_cv(
                 draft_for_history(db, anchor)?.ok_or(Error::ReviewUnavailable)?
             }
         };
-        let input = ExportInput {
-            scope: draft.scope.clone(),
-            draft_id: draft.id,
-            revision: review.clone(),
-        };
-        let revision = draft.exact_revision(db, review)?;
-        let material = ancestor_material(db, &revision)?;
-        if !confirmed_file_claim(db, &input, &material)? {
-            return Ok(None);
-        }
-        let ancestry = saved_ancestry(db, &draft, revision, &material)?;
-        Ok(Some(ClaimedDraft {
-            input,
-            ancestry,
-            material,
-        }))
+        claimed_draft(db, &draft, review)
     })
     .map_err(|_| MaterialUnavailable)?
     .ok_or(MaterialUnavailable)?
@@ -250,12 +246,48 @@ pub(super) fn read_saved_cv(
         bytes: retained_bytes,
         review: super::super::retained_cv_text(&claimed.material.draft, review),
     });
-    Ok(HistoricalSavedCv {
-        version,
-        adoption,
-        token: claimed.material.token,
-        content,
-    })
+    Ok((
+        HistoricalSavedCv {
+            version,
+            adoption,
+            token: claimed.material.token.clone(),
+            content,
+        },
+        claimed,
+    ))
+}
+
+fn claimed_draft(
+    db: &Connection,
+    draft: &RetainedDraft,
+    review: &Operation,
+) -> Result<Option<ClaimedDraft>, Error> {
+    let input = ExportInput {
+        scope: draft.scope.clone(),
+        draft_id: draft.id,
+        revision: review.clone(),
+    };
+    let revision = draft.exact_revision(db, review)?;
+    let material = ancestor_material(db, &revision)?;
+    if !confirmed_file_claim(db, &input, &material)? {
+        return Ok(None);
+    }
+    let ancestry = saved_ancestry(db, draft, revision, &material)?;
+    Ok(Some(ClaimedDraft {
+        input,
+        ancestry,
+        material,
+    }))
+}
+
+#[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) fn claimed_in_snapshot(
+    db: &Connection,
+    input: &ExportInput,
+) -> Result<Option<ClaimedDraft>, Error> {
+    let draft = RetainedDraft::exact(db, &input.scope, input.draft_id)?;
+    claimed_draft(db, &draft, &input.revision)
 }
 
 fn review_key(review: &Operation) -> ReviewKey {
@@ -265,6 +297,7 @@ fn review_key(review: &Operation) -> ReviewKey {
     }
 }
 
+#[derive(Eq, PartialEq)]
 struct Ancestry {
     chain: Vec<DraftRevision>,
     /// The exported revision can deliberately omit a fact used for the assessment.

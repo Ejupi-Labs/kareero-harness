@@ -1,19 +1,25 @@
 //! Independent native reservation authority for one positively provisioned profile generation.
+#[cfg(test)]
 use super::contract::*;
-#[cfg(target_os = "linux")]
+#[cfg(all(test, target_os = "linux"))]
 use crate::campaign_materials::historical_inspection::OriginalMaterials;
+use crate::store_file::Witness;
+#[cfg(test)]
 use crate::{
     campaign_materials::{
         draft_order::{SavedCvEntry, read_historical_saved_cv},
         historical_inspection::LegacySaveProof,
     },
     career_document_db::{self, BoundDatabase, StoreKind},
-    store_file::{ProfileLifecycle, StoreFile, Witness},
+    store_file::{ProfileLifecycle, StoreFile},
 };
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::Connection;
+#[cfg(test)]
+use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
-#[cfg(unix)]
+#[cfg(all(test, unix))]
 use std::sync::Arc;
+#[cfg(test)]
 use std::{
     fs::{self, File, OpenOptions},
     io::{ErrorKind, Read, Write},
@@ -26,7 +32,9 @@ const LEAF: &str = "saved-cv-inspection-custody.sqlite3";
 const PROVISION: &str = "saved-cv-inspection-provision.json";
 const APPLICATION: i64 = 0x4b434943;
 const VERSION: i64 = 1;
+#[cfg(test)]
 const MAX_RECORD_BYTES: usize = 8 * 1024;
+#[cfg(test)]
 const MAX_RESERVATIONS: i64 = 4096;
 const PROFILE_SCHEMA: &str = "CREATE TABLE inspection_profile(singleton INTEGER PRIMARY KEY CHECK(singleton=1),generation TEXT NOT NULL,reservations INTEGER NOT NULL CHECK(reservations>=0),first_operation TEXT) STRICT";
 const RESERVATION_SCHEMA: &str = "CREATE TABLE inspection_reservations(ordinal INTEGER PRIMARY KEY,operation TEXT NOT NULL UNIQUE,file_version TEXT NOT NULL,attempt TEXT NOT NULL UNIQUE,payload TEXT NOT NULL,digest TEXT NOT NULL,phase INTEGER NOT NULL CHECK(phase IN (0,1,2))) STRICT";
@@ -58,6 +66,7 @@ struct ProvisionRecord {
 
 /// The profile owner must retain this generation independently for cold recovery.
 /// Opening an existing app directory or an absent custody leaf supplies no provisioning authority.
+#[cfg(test)]
 #[derive(Clone)]
 pub(crate) struct InspectionProfile {
     root: PathBuf,
@@ -65,17 +74,18 @@ pub(crate) struct InspectionProfile {
 }
 
 /// A held physical-profile gate acquired with independent writer authority.
+#[cfg(test)]
 pub(crate) struct FirstInspectionGuard(ProfileLifecycle);
 
 /// Independent evidence that all possible Materials upgrades for this physical
 /// profile and generation participate in the ordering protocol. Registration
 /// alone cannot provide this evidence. Production has no issuer yet.
-#[cfg(unix)]
+#[cfg(all(test, unix))]
 pub(crate) struct FirstInspectionAuthority {
     profile: ProvisionRecord,
 }
 
-#[cfg(unix)]
+#[cfg(all(test, unix))]
 impl FirstInspectionAuthority {
     #[cfg(test)]
     pub(crate) fn for_controlled_writers(profile: &InspectionProfile) -> Self {
@@ -94,6 +104,7 @@ impl FirstInspectionAuthority {
     }
 }
 
+#[cfg(test)]
 impl InspectionProfile {
     /// A native provisioning boundary for a genuinely new directory. No existing directory,
     /// including an empty one or an interrupted earlier provision, can use this entry again.
@@ -340,6 +351,7 @@ impl InspectionProfile {
     }
 }
 
+#[cfg(test)]
 #[derive(Clone)]
 pub(crate) struct NativeInspectionCustody {
     profile: InspectionProfile,
@@ -350,6 +362,7 @@ pub(crate) struct NativeInspectionCustody {
     original: Weak<OriginalMaterials>,
 }
 
+#[cfg(test)]
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct DurableReservation {
@@ -358,11 +371,13 @@ struct DurableReservation {
     legacy: Option<LegacySaveProof>,
 }
 
+#[cfg(test)]
 struct Entry {
     value: ReservedAdmission,
     proof: Option<LegacySaveProof>,
 }
 
+#[cfg(test)]
 struct LedgerState {
     count: i64,
     store: Option<AdmissionStoreCustody>,
@@ -393,6 +408,7 @@ fn verify_schema(db: &Connection) -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
 fn ledger_state(db: &Connection, profile: &ProvisionRecord) -> Result<LedgerState> {
     verify_schema(db)?;
     let (generation, count, first): (String, i64, Option<String>) = db.query_row(
@@ -424,6 +440,7 @@ fn ledger_state(db: &Connection, profile: &ProvisionRecord) -> Result<LedgerStat
     Ok(LedgerState { count, store })
 }
 
+#[cfg(test)]
 fn read_entry(
     db: &Connection,
     predicate: &str,
@@ -474,6 +491,7 @@ fn read_entry(
     }))
 }
 
+#[cfg(test)]
 fn reservation_store(reservation: &AdmissionReservation) -> AdmissionStoreCustody {
     AdmissionStoreCustody {
         lock: reservation.lock,
@@ -481,6 +499,7 @@ fn reservation_store(reservation: &AdmissionReservation) -> AdmissionStoreCustod
     }
 }
 
+#[cfg(test)]
 fn latest_for_file(
     db: &Connection,
     file: &str,
@@ -501,6 +520,7 @@ fn v4(id: Uuid) -> bool {
     id.get_version_num() == 4 && id.get_variant() == uuid::Variant::RFC4122
 }
 
+#[cfg(test)]
 fn valid_reservation(r: &AdmissionReservation, profile: &ProvisionRecord) -> bool {
     r.request.valid()
         && valid_id(&r.attempt_id)
@@ -514,6 +534,7 @@ fn valid_reservation(r: &AdmissionReservation, profile: &ProvisionRecord) -> boo
             .is_none_or(|id| id != &r.attempt_id && !r.first_snapshot)
 }
 
+#[cfg(test)]
 fn proof_matches(
     binding: &SavedBinding,
     proof: Option<&LegacySaveProof>,
@@ -531,6 +552,7 @@ fn proof_matches(
     }
 }
 
+#[cfg(test)]
 fn new_private_file(path: &Path) -> Result<File> {
     let mut options = OpenOptions::new();
     options.read(true).write(true).create_new(true);
@@ -542,6 +564,7 @@ fn new_private_file(path: &Path) -> Result<File> {
     options.open(path).checked()
 }
 
+#[cfg(test)]
 fn read_private(root: &Path, leaf: &str, max: u64) -> Result<(Vec<u8>, Witness)> {
     let owner = StoreFile::bind(root, leaf, true).checked()?;
     let mut options = OpenOptions::new();
@@ -569,6 +592,7 @@ fn read_private(root: &Path, leaf: &str, max: u64) -> Result<(Vec<u8>, Witness)>
     Ok((bytes, owner.witness().checked()?))
 }
 
+#[cfg(test)]
 fn sync_directory(path: &Path) -> Result<()> {
     #[cfg(unix)]
     File::open(path)
@@ -579,10 +603,12 @@ fn sync_directory(path: &Path) -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
 fn leaf_absent(root: &Path, leaf: &str) -> bool {
     fs::symlink_metadata(root.join(leaf)).is_err_and(|e| e.kind() == ErrorKind::NotFound)
 }
 
+#[cfg(test)]
 impl NativeInspectionCustody {
     fn commit_reservation(
         &self,
@@ -790,6 +816,7 @@ impl NativeInspectionCustody {
     }
 }
 
+#[cfg(test)]
 impl AdmissionProvenance for NativeInspectionCustody {
     fn history(&self, binding: &SavedBinding) -> AdmissionHistory {
         if binding != &self.binding {
@@ -1153,3 +1180,15 @@ mod tests {
         );
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "native_custody/ordinary_tests.rs"]
+mod ordinary_tests;
+
+#[cfg(target_os = "linux")]
+#[path = "native_custody/ordinary.rs"]
+mod ordinary;
+#[cfg(target_os = "linux")]
+pub(crate) use ordinary::{ChildWitnesses, check_settled_child, create_reserved_child};
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use ordinary::{read_first_child, reserve_first_child};
