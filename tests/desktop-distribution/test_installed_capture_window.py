@@ -1,0 +1,417 @@
+"""Pure controls for the additional installed captured-document journey."""
+
+import importlib.util
+from pathlib import Path
+import sys
+import tempfile
+import types
+import unittest
+from unittest.mock import Mock, call, patch
+
+from installed_inbox_check import SEARCH_STEPS
+from test_installed_inbox_window import (
+    CheckFailure, FIRST, SECOND, controls, record, require, window as inbox_window,
+)
+
+
+def load_window():
+    driver = types.ModuleType("installed_desktop_window")
+    driver.BUTTONS = ("push button", "button")
+    driver.ENTRIES = ("entry", "text")
+    driver.DISCLOSURES = driver.BUTTONS + ("summary", "section")
+    driver.SELECTS = ("combo box", "list box")
+    driver.VISIBLE_TEXT_ROLES = {"heading", "paragraph", "label", "text", "status bar"}
+    driver.controls, driver.require = controls, require
+    driver.in_view = lambda node, viewport: "SHOWING" in node["states"]
+    driver.text_values = lambda node: {node["name"], node["text"]} - {""}
+    driver.visible_text = lambda rows, viewport: " ".join(
+        row["name"] for row in rows if "SHOWING" in row["states"])
+    receipts = types.ModuleType("installed_inbox_receipts")
+    receipts.A, receipts.B = FIRST, SECOND
+    receipts.Receipt = receipts.Receiver = object
+    receipts.GOAL, receipts.OTHER_GOAL = "Laboratory research", "Field studies"
+    fixtures = types.ModuleType("installed_capture_records")
+    fixtures.CONTRIBUTION = "I catalogued four sample trays."
+    fixtures.SOURCE = "Training register"
+    fixtures.MOTIVATION = "I want to bring my careful sample handling to this role."
+    fixtures.LATER_SEARCH = "laboratoire"
+    fixtures.CapturePacketSnapshot = types.SimpleNamespace
+    dependencies = {"installed_desktop_window": driver, "installed_inbox_receipts": receipts,
+                    "installed_capture_records": fixtures, "installed_inbox_window": inbox_window}
+    with patch.dict(sys.modules, dependencies):
+        spec = importlib.util.spec_from_file_location("installed_capture_window",
+            Path(__file__).with_name("installed_capture_window.py"))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    return module
+
+
+capture = load_window()
+TIME = "2026-04-20T08:31:45.123456Z"
+REVIEW_TIME = "2026-04-20T08:31:44.983Z"
+
+
+class CapturedWindowControls(unittest.TestCase):
+    def test_direct_packet_action_requires_the_public_posting_and_exact_receipt(self):
+        def name(posting, receipt):
+            return (f"Prepare or reopen CV and letter for {SECOND.title}, from your browser, "
+                    f"Lever public posting · {posting} · Apr 20, 2026, 8:30 AM UTC · Reference {receipt}")
+
+        action = capture.direct_packet_action(SECOND)
+        self.assertIsNotNone(action.fullmatch(name(SECOND.posting_id, SECOND.receipt_id)))
+        for crossed in (name(SECOND.posting_id, FIRST.receipt_id),
+                        name(FIRST.posting_id, SECOND.receipt_id),
+                        name(SECOND.posting_id, SECOND.receipt_id) + " extra"):
+            self.assertIsNone(action.fullmatch(crossed))
+        self.assertIsNone(action.fullmatch(name(SECOND.posting_id, SECOND.receipt_id)
+                                           .replace("Prepare or reopen CV and letter", "Assess for this goal")))
+
+    def test_documents_must_show_the_contribution_in_each_named_document_and_the_letter_motivation(self):
+        rows = [record("Evidence used in this version", role="heading"),
+                record(capture.CONTRIBUTION, role="paragraph"),
+                record("CV", role="heading"),
+                record(capture.CONTRIBUTION, role="paragraph"),
+                record("Cover letter", role="heading"),
+                record(capture.MOTIVATION, role="paragraph"),
+                record(capture.CONTRIBUTION, role="paragraph")]
+        expected = {"cv-contribution", "letter-contribution", "letter-motivation"}
+        self.assertEqual(capture.document_marks(rows, None), expected)
+        clipped = dict(rows[6], states={"VISIBLE"})
+        self.assertEqual(capture.document_marks(rows[:6] + [clipped], None), expected - {"letter-contribution"})
+        self.assertEqual(capture.document_marks(rows[:5] + [rows[6]], None), expected - {"letter-motivation"})
+        self.assertEqual(capture.document_marks(rows[:3] + rows[4:], None), expected - {"cv-contribution"})
+        self.assertEqual(capture.document_marks(rows[:5] + [record("Saved versions", role="heading"),
+                                                             rows[5], rows[6]], None), {"cv-contribution"})
+
+    def test_packet_time_uses_the_saved_time_from_the_visible_version_not_the_review_time(self):
+        version = record(f"Saved {TIME} · evidence reviewed {REVIEW_TIME}", role="paragraph")
+        rows = [version, record(REVIEW_TIME, role="paragraph"),
+                record(f"Latest · {REVIEW_TIME}", role="paragraph")]
+        self.assertEqual(capture.saved_packet_times(rows, None), {TIME})
+        self.assertEqual(capture.saved_packet_times([dict(version, states={"VISIBLE"})], None), set())
+
+    def test_history_requires_one_explicit_original_version_and_its_own_saved_date(self):
+        open_version = record("Open saved version 1")
+        exact = [open_version, record(f"Latest · {TIME}", role="text")]
+        self.assertTrue(capture.original_history(exact))
+        for rows in ([open_version, open_version], [open_version, record("Open saved version 2")],
+                     [record("Open saved version 2")], [record("Start a new version")],
+                     [open_version, record("Open saved version 0")],
+                     [open_version, record("Open saved version 2", states={"VISIBLE"})]):
+            self.assertFalse(capture.original_history(rows))
+
+    def test_review_and_save_click_only_the_original_packet_actions(self):
+        driver, mark = Mock(), Mock()
+        driver.focus.return_value = {"text": capture.CONTRIBUTION}
+        with patch.multiple(capture, packet_identity=Mock(), read_packet=Mock(),
+                            packet_time=Mock(return_value=TIME)):
+            self.assertEqual(capture.prepare_packet(driver, FIRST, SECOND, mark), TIME)
+            self.assertEqual([item.args[0] for item in driver.click.call_args_list][1:],
+                             ["Review CV and cover letter", "Save reviewed version", "Back to listing"])
+            self.assertIsNotNone(driver.click.call_args_list[0].args[0].fullmatch(
+                f"Prepare or reopen CV and letter for {SECOND.title}, from your browser, "
+                f"Lever public posting · {SECOND.posting_id} · Apr 20, 2026, 8:30 AM UTC · Reference {SECOND.receipt_id}"))
+            driver.type.assert_called_once_with("Why are you applying?", capture.MOTIVATION, "capture-packet-motivation")
+            self.assertEqual([item.args[0] for item in driver.toggle.call_args_list], [
+                "Include " + capture.CONTRIBUTION, "I approve this motivation for the letter",
+                "I confirm my revised wording matches this fact"])
+            self.assertEqual(mark.call_args_list, [call(step) for step in (
+                "packet-opened", "packet-wording-approved", "packet-reviewed", "packet-saved", "packet-returned")])
+
+    def test_visible_destinations_match_both_files_in_one_export_directory(self):
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            folder = root / "application-exports" / "packet-sample" / "Version 1"
+            folder.mkdir(parents=True)
+            cv, letter = folder / "CV.docx", folder / "Cover letter.docx"
+            cv.touch()
+            with self.assertRaises(CheckFailure):
+                capture.export_confirmation(root)
+            letter.touch()
+            self.assertEqual(capture.export_confirmation(root),
+                             f"Files saved on this device. CV: {cv} · Cover letter: {letter}")
+            (folder.parent.parent / "packet-another").mkdir()
+            with self.assertRaises(CheckFailure):
+                capture.export_confirmation(root)
+
+    def test_cold_packet_refuses_different_saved_time_before_export_and_restores_agent_focus(self):
+        for actual_time in (TIME, REVIEW_TIME):
+            driver, mark = Mock(), Mock()
+            driver.snapshot.return_value = [record("Open saved version 1")]
+            with patch.multiple(capture, expect_unselected_packet=Mock(), packet_identity=Mock(),
+                                export_confirmation=Mock(return_value="exact destinations"),
+                                read_packet=Mock(), packet_time=Mock(return_value=actual_time)):
+                if actual_time != TIME:
+                    with self.assertRaises(CheckFailure):
+                        capture.reopen_packet(driver, FIRST, SECOND, TIME, mark)
+                    self.assertNotIn("Export Word documents", [item.args[0] for item in driver.click.call_args_list])
+                    mark.assert_not_called()
+                else:
+                    self.assertEqual(capture.reopen_packet(driver, FIRST, SECOND, TIME, mark), TIME)
+                    self.assertEqual([item.args[0] for item in driver.click.call_args_list], [
+                        "Prepare or reopen CV and letter", "Open saved version 1",
+                        "Export Word documents", "Back to agent session"])
+                    driver.observe.assert_any_call("exact destinations", reason="capture-packet-export")
+                    driver.return_focus.assert_called_once_with("Prepare or reopen CV and letter")
+                    self.assertEqual(mark.call_args_list, [call(step) for step in (
+                        "original-packet-reopened", "word-export-confirmed", "packet-returned-to-agent")])
+
+    def test_first_window_is_direct_only_and_cold_window_enters_exact_agent_selection(self):
+        driver, receiver = Mock(), object()
+        mark = Mock()
+        with patch.multiple(capture, confirm_fact=Mock(), create_goal=Mock(),
+                deliver_and_link=Mock(side_effect=[FIRST, SECOND]), earlier_goal=Mock(),
+                save_direct_assessment=Mock(return_value=TIME), prepare_packet=Mock(return_value=REVIEW_TIME),
+                agent_open=Mock(), select_for_agent=Mock(), later_goal_empty=Mock(),
+                reopen_saved_assessment=Mock(return_value=TIME), reopen_packet=Mock(return_value=REVIEW_TIME)):
+            result = capture.prepare(driver, receiver, mark)
+            self.assertEqual(result, (FIRST, SECOND, TIME, REVIEW_TIME))
+            capture.confirm_fact.assert_called_once_with(driver)
+            self.assertEqual(capture.create_goal.call_count, 2)
+            capture.save_direct_assessment.assert_called_once_with(driver, FIRST, SECOND)
+            capture.prepare_packet.assert_called_once_with(driver, FIRST, SECOND, mark)
+            capture.agent_open.assert_not_called()
+            capture.select_for_agent.assert_not_called()
+            mark.reset_mock()
+            self.assertEqual(capture.reopen(driver, FIRST, SECOND, TIME, REVIEW_TIME, mark), (TIME, REVIEW_TIME))
+            capture.later_goal_empty.assert_called_once_with(driver)
+            capture.agent_open.assert_called_once_with(driver)
+            capture.select_for_agent.assert_called_once_with(driver, FIRST, SECOND)
+            capture.reopen_saved_assessment.assert_called_once_with(driver, FIRST, SECOND, TIME)
+            capture.reopen_packet.assert_called_once_with(driver, FIRST, SECOND, REVIEW_TIME, mark)
+            capture.prepare_packet.assert_called_once()
+            capture.save_direct_assessment.assert_called_once()
+
+
+FILES = (("CV.docx", 1402, "a" * 64), ("Cover letter.docx", 2051, "b" * 64))
+VACANCY = f"browser:{SECOND.receipt_id}:{SECOND.operation_id}:{SECOND.digest}"
+ORIGINAL = types.SimpleNamespace(selected_vacancy=VACANCY, packet_version=1,
+    packet_operation="123e4567-e89b-42d3-a456-426614174021", packet_time=TIME,
+    cv=(("title", "Curriculum vitae"), ("body", "Accents & <sample>")),
+    letter=(("title", "Application for this job"), ("body", "A different <motivation> & reason")))
+
+
+def attachment_tree():
+    def heading(value):
+        return record(value, role="heading")
+
+    def paragraph(value):
+        return record(value, role="paragraph")
+
+    def summary(value="SHA-256", **kwargs):
+        return record(value, role="unknown", **kwargs)
+
+    return [heading("Review Word attachments"), heading("CV.docx"), paragraph("1,402 bytes"),
+            summary(states={"VISIBLE", "SHOWING", "ENABLED", "SENSITIVE", "FOCUSABLE"}),
+            paragraph(FILES[0][2]), heading(ORIGINAL.cv[0][1]), paragraph(ORIGINAL.cv[1][1]),
+            heading("Cover letter.docx"), paragraph("2 051 bytes"),
+            summary(states={"VISIBLE", "SHOWING", "ENABLED", "SENSITIVE", "FOCUSABLE", "FOCUSED"}),
+            paragraph(FILES[1][2]), heading(ORIGINAL.letter[0][1]), paragraph(ORIGINAL.letter[1][1]),
+            record("Continue to Gmail in Agent")]
+
+
+class CapturedAttachmentControls(unittest.TestCase):
+    def test_attachment_comparison_associates_ordered_full_words_and_bytes_with_each_name(self):
+        rows = attachment_tree()
+        all_marks = {(name, label) for name, _, _ in FILES for label in ("name", "size", "digest", 0, 1)}
+        self.assertEqual(capture.attachment_observations(rows, None, ORIGINAL, FILES), all_marks)
+        clipped = list(rows)
+        clipped[6] = dict(clipped[6], states={"VISIBLE"})
+        self.assertEqual(capture.attachment_observations(clipped, None, ORIGINAL, FILES),
+                         all_marks - {("CV.docx", 1)})
+        for left, right in ((2, 8), (4, 10), (6, 12), (5, 6), (1, 7)):
+            changed = list(rows)
+            changed[left], changed[right] = changed[right], changed[left]
+            with self.assertRaises(CheckFailure):
+                capture.attachment_observations(changed, None, ORIGINAL, FILES)
+        for index, value in ((2, "1,403 bytes"), (4, "a" * 63), (6, "Accents & sample"),
+                             (10, "B" * 64), (8, "20,51 bytes")):
+            changed = list(rows)
+            changed[index] = dict(changed[index], name=value)
+            with self.assertRaises(CheckFailure):
+                capture.attachment_observations(changed, None, ORIGINAL, FILES)
+        with self.assertRaises(CheckFailure):
+            capture.attachment_observations(rows[:7] + [record("Extra text", role="paragraph")] + rows[7:],
+                                            None, ORIGINAL, FILES)
+
+    def test_repeated_digest_summary_is_bound_to_its_own_file_section(self):
+        rows = attachment_tree()
+        self.assertIs(capture.attachment_digest_control(rows, "CV.docx"), rows[3])
+        self.assertIs(capture.attachment_digest_control(rows, "Cover letter.docx"), rows[9])
+        hidden = list(rows)
+        hidden[3] = dict(rows[3], states={"VISIBLE", "ENABLED", "SENSITIVE"})
+        with self.assertRaises(CheckFailure):
+            capture.attachment_digest_control(hidden, "CV.docx")
+        with self.assertRaises(CheckFailure):
+            capture.attachment_digest_control(rows[:4] + [rows[3]] + rows[4:], "CV.docx")
+        fallback = list(rows)
+        fallback[3] = dict(rows[3], name="", text="\ufffcSHA-256")
+        self.assertIs(capture.attachment_digest_control(fallback, "CV.docx"), fallback[3])
+
+    def test_attachment_journey_calls_the_exact_saved_controls_and_one_confirmation(self):
+        second = types.SimpleNamespace(**vars(SECOND), vacancy_id=VACANCY)
+        driver, mark = Mock(), Mock()
+        with patch.multiple(capture, earlier_goal=Mock(), agent_open=Mock(), expect_unselected_packet=Mock(),
+                            open_saved_attachment_version=Mock(), packet_identity=Mock(),
+                            read_attachment_pair=Mock(), read_session_offer=Mock(),
+                            read_confirmed_session=Mock(), verify_no_account=Mock()):
+            capture.review_attachments(driver, FIRST, second, ORIGINAL, FILES, mark)
+            capture.earlier_goal.assert_called_once_with(driver)
+            capture.agent_open.assert_called_once_with(driver)
+            capture.expect_unselected_packet.assert_called_once_with(driver, FIRST, second, "capture-agent-selection")
+            capture.open_saved_attachment_version.assert_called_once_with(driver, FIRST, second, ORIGINAL)
+            capture.read_attachment_pair.assert_called_once_with(driver, ORIGINAL, FILES)
+            capture.read_session_offer.assert_called_once_with(driver, second, ORIGINAL)
+            capture.read_confirmed_session.assert_called_once_with(driver, second, ORIGINAL, FILES)
+            capture.verify_no_account.assert_called_once_with(driver)
+            self.assertEqual([item.args[0] for item in driver.click.call_args_list], [
+                "Review Word attachments", "Continue to Gmail in Agent", "Use these reviewed documents"])
+            self.assertEqual(mark.call_args_list, [call(step) for step in capture.ATTACHMENT_STEPS])
+            driver.click.reset_mock()
+            mark.reset_mock()
+            with self.assertRaises(CheckFailure):
+                capture.review_attachments(driver, FIRST, second, ORIGINAL, tuple(reversed(FILES)), mark)
+            driver.click.assert_not_called()
+            mark.assert_not_called()
+
+    def test_saved_search_requires_the_exact_new_query_and_two_distinct_matching_controls(self):
+        inspect = inbox_window.agent_inspect
+        rows = [record('Search terms for saved vacancies', role='entry', text='laboratoire'),
+                record('Results for · laboratoire', role='paragraph'),
+                record('2 saved vacancies matched.', role='heading'),
+                record(inspect(FIRST)), record(inspect(SECOND))]
+        self.assertTrue(capture.search_results_ready(rows, FIRST, SECOND))
+        for invalid in (rows[:-1], rows + [rows[-1]], rows + [record(inspect(FIRST) + ' extra')],
+                        [dict(rows[0], text='Technicienne'), *rows[1:]],
+                        [rows[0], dict(rows[1], name='Results for · Technicienne'), *rows[2:]],
+                        [*rows[:3], dict(rows[3], name=inspect(SECOND)), rows[4]],
+                        [*rows[:-1], dict(rows[-1], states={'VISIBLE'})],
+                        rows + [record('Selected outside these results', role='heading')]):
+            self.assertFalse(capture.search_results_ready(invalid, FIRST, SECOND))
+
+    def test_listing_read_is_bound_to_the_inspected_reference_despite_the_other_agent_selection(self):
+        first = types.SimpleNamespace(**vars(FIRST), observed_at=TIME)
+        second = types.SimpleNamespace(**vars(SECOND), observed_at=TIME)
+        rows = [record('Opportunities', role='heading'), record(first.title, role='heading'),
+                record('Reference ' + first.receipt_id, role='paragraph'),
+                record('Saved listing loaded.', role='paragraph'), record('Back to saved results'),
+                record(capture.saved_search_packet_action(first)), record('Listing details', role='heading'),
+                record('The job description was not captured.', role='paragraph')]
+        for label, value in (('Goal', capture.GOAL), ('Employer', 'Not captured'), ('Source', 'Lever public posting'),
+                             ('Original listing', first.url), ('Public posting ID', first.posting_id),
+                             ('Read in the browser', first.observed_at)):
+            rows.extend([record(label, role='paragraph'), record(value, role='paragraph')])
+        rows += [record('Assessment for the selected vacancy', role='heading'),
+                 record('Reference ' + second.receipt_id, role='paragraph')]
+        exact = capture.search_listing_marks(rows, None, first, second)
+        self.assertIn(('Original listing', 'value'), exact)
+        self.assertIn(('Public posting ID', 'value'), exact)
+        self.assertIn(('heading', 'Reference ' + first.receipt_id), exact)
+        for key in ('Original listing', 'Public posting ID'):
+            index = next(i for i, item in enumerate(rows) if item['name'] == key)
+            broken = rows[:index + 1] + rows[index + 2:]
+            with self.assertRaises(CheckFailure):
+                capture.search_listing_marks(broken, None, first, second)
+        for broken in ([dict(item, name=second.url) if item['name'] == first.url else item for item in rows],
+                       [dict(item, name='Reference ' + second.receipt_id) if item['name'] == 'Reference ' + first.receipt_id else item for item in rows],
+                       [dict(item, name=capture.saved_search_packet_action(second)) if item['name'] == capture.saved_search_packet_action(first) else item for item in rows]):
+            with self.assertRaises(CheckFailure):
+                capture.search_listing_marks(broken, None, first, second)
+
+    def test_saved_search_visits_the_other_listing_first_and_returns_without_any_selection_or_export(self):
+        second = types.SimpleNamespace(**vars(SECOND), vacancy_id=VACANCY)
+        for fail in (None, inbox_window.agent_inspect(FIRST), 'Review Word attachments'):
+            with self.subTest(fail=fail):
+                driver, mark = Mock(), Mock()
+                driver.snapshot.return_value = [record('Open saved version 1')]
+                if fail is not None:
+                    def check_focus(name, *_):
+                        if name == fail:
+                            raise CheckFailure('saved-search-focus')
+                    driver.focused_in_view.side_effect = check_focus
+                with patch.multiple(capture, earlier_goal=Mock(), read_search_listing=Mock(),
+                                    search_results_ready=Mock(return_value=True), packet_identity=Mock(), read_packet=Mock(),
+                                    packet_time=Mock(return_value=TIME), read_attachment_pair=Mock(), verify_search_selection=Mock()):
+                    if fail is None:
+                        capture.review_saved_search(driver, FIRST, second, ORIGINAL, FILES, mark)
+                        self.assertEqual(mark.call_args_list, [call(step) for step in SEARCH_STEPS])
+                        capture.read_attachment_pair.assert_called_once_with(driver, ORIGINAL, FILES)
+                        self.assertEqual([entry.args[1] for entry in capture.read_search_listing.call_args_list], [FIRST, second, second])
+                    else:
+                        with self.assertRaises(CheckFailure):
+                            capture.review_saved_search(driver, FIRST, second, ORIGINAL, FILES, mark)
+                        self.assertNotEqual(mark.call_count, len(SEARCH_STEPS))
+                    actions = ['Search saved vacancies', 'Search saved vacancies', inbox_window.agent_inspect(FIRST),
+                               'Back to saved results', inbox_window.agent_inspect(second), capture.saved_search_packet_action(second),
+                               'Open saved version 1', 'Review Word attachments', 'Back to saved version', 'Back to listing',
+                               'Back to saved results', 'Back to goal']
+                    clicked = [entry.args[0] for entry in driver.click.call_args_list]
+                    self.assertEqual(clicked, actions[:len(clicked)])
+                    if fail is None:
+                        self.assertEqual(clicked, actions)
+                    driver.type.assert_called_once_with('Search terms for saved vacancies', 'laboratoire', 'saved-search-query')
+
+    def test_only_the_additional_mode_continues_after_no_account(self):
+        second = types.SimpleNamespace(**vars(SECOND), vacancy_id=VACANCY)
+        driver, mark = Mock(), Mock()
+        for handback in (False, True):
+            with self.subTest(handback=handback), patch.multiple(capture, earlier_goal=Mock(), agent_open=Mock(),
+                    expect_unselected_packet=Mock(), open_saved_attachment_version=Mock(), packet_identity=Mock(),
+                    read_attachment_pair=Mock(), read_session_offer=Mock(), read_confirmed_session=Mock(),
+                    verify_no_account=Mock(), return_to_saved_pair=Mock()):
+                parent = Mock()
+                parent.attach_mock(capture.verify_no_account, 'no_account')
+                parent.attach_mock(capture.return_to_saved_pair, 'handback')
+                capture.review_attachments(driver, FIRST, second, ORIGINAL, FILES, mark, handback=handback)
+                self.assertEqual(parent.mock_calls, [call.no_account(driver)] +
+                    ([call.handback(driver, FIRST, second, ORIGINAL, FILES, mark)] if handback else []))
+
+    def test_handback_checks_focus_before_navigation_and_reads_the_original_pair_again(self):
+        second = types.SimpleNamespace(**vars(SECOND), vacancy_id=VACANCY)
+        driver, mark = Mock(), Mock()
+        driver.snapshot.return_value = []
+        with patch.multiple(capture, packet_identity=Mock(), packet_time=Mock(return_value=ORIGINAL.packet_time),
+                            read_attachment_pair=Mock()):
+            capture.return_to_saved_pair(driver, FIRST, second, ORIGINAL, FILES, mark)
+            self.assertEqual([item.args[0] for item in driver.click.call_args_list],
+                             ["Review Word attachments", "Back to saved version"])
+            driver.key.assert_called_once_with("Return", "attachment-handback-focus")
+            self.assertLess(driver.method_calls.index(call.focused_in_view("Return to saved documents", capture.BUTTONS,
+                "attachment-handback-focus")), driver.method_calls.index(call.key("Return", "attachment-handback-focus")))
+            self.assertLess(driver.method_calls.index(call.focused_in_view("Review Word attachments", capture.BUTTONS,
+                "attachment-handback-focus")), driver.method_calls.index(call.click("Review Word attachments", "attachment-handback-pair")))
+            capture.read_attachment_pair.assert_called_once_with(driver, ORIGINAL, FILES)
+            self.assertEqual(mark.call_args_list, [call(step) for step in capture.HANDBACK_STEPS])
+            driver.reset_mock()
+            mark.reset_mock()
+            driver.focused_in_view.side_effect = CheckFailure("attachment-handback-focus")
+            with self.assertRaises(CheckFailure):
+                capture.return_to_saved_pair(driver, FIRST, second, ORIGINAL, FILES, mark)
+            driver.key.assert_not_called()
+            driver.click.assert_not_called()
+            mark.assert_not_called()
+            driver.focused_in_view.side_effect = None
+            capture.packet_time.return_value = "another saved time"
+            with self.assertRaisesRegex(CheckFailure, "attachment-handback-version"):
+                capture.return_to_saved_pair(driver, FIRST, second, ORIGINAL, FILES, mark)
+            driver.click.assert_not_called()
+
+    def test_requires_the_connections_action_in_the_document_review(self):
+        from unittest.mock import Mock
+        window = Mock()
+        window.snapshot.return_value = [record("Open Connections"), record("Go to Connections")]
+        capture.verify_no_account(window)
+        window.expect.assert_called_once_with("Go to Connections", reason="attachment-no-account")
+
+    def test_no_account_rejects_any_visible_compose_controls_even_if_disabled(self):
+        base = [record("Open Connections"), record("Return to saved documents")]
+        self.assertTrue(capture.no_mail_form(base))
+        for name, role in (("Gmail account", "combo box"), ("Recipient email", "entry"),
+                           ("Subject", "entry"), ("Message", "text"), ("Review application", "push button"),
+                           ("Write your email", "heading")):
+            self.assertFalse(capture.no_mail_form(base + [record(name, role=role, states={"VISIBLE"})]))
+        self.assertTrue(capture.no_mail_form(base + [record("Recipient email", role="entry", states=set())]))
+
+
+if __name__ == "__main__":
+    unittest.main()

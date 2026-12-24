@@ -6,7 +6,7 @@ import { personalReportChanges } from './personal-report-changes';
 import { isGoalId, waitForNativeResponse, type Invoke } from './local-goals';
 import type { SavedGoalFeatureEntry } from './retained-search-entry';
 
-import { calendarDate, channelLabels, checkedCampaignEmail, checkedHistoryPage, samePosting, validReport,
+import { calendarDate, channelLabels, checkedCampaignEmail, checkedCampaignHistoryReplies, checkedHistoryPage, samePosting, validReport,
   type ApplicantReport, type Channel, type HistoryPage, type PostingReference, type ReportRequest } from './prior-application-history-page';
 
 export type { ApplicantReport, PostingReference } from './prior-application-history-page';
@@ -388,6 +388,8 @@ export function mountPriorApplicationHistory(
         mountPersonalReportHistory(section, title, leave, posting, entry, personal, personalReportChanges(call, posting),
           page, lifetime.signal, currentPosting, campaignEmailHistory ? {
             read: async child => checkedCampaignEmail(await call('read_prior_campaign_email', { input: { entry: child } }), posting),
+            readReplies: async (child, reference) => checkedCampaignHistoryReplies(
+              await call('read_prior_campaign_replies', { input: { entry: child } }), posting, reference),
             withdraw: withdrawPersonalHistory,
           } : undefined);
       }

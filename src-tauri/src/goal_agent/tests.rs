@@ -1,5 +1,8 @@
 use super::delivery::{Account, Envelope, Lookup, MailResult};
 use super::*;
+mod captured_packet_attachments;
+mod employer_replies;
+mod employer_reply_journey;
 #[cfg(target_os = "linux")]
 mod expiring_batch_transport;
 #[path = "network_mail_journey.rs"]
@@ -13,6 +16,10 @@ use crate::{
     profile_facts::{ConfirmationInput, ConfirmationResult, ProfileFact, normalize},
     vacancies::{Lead, SavedVacancy, Source},
     vacancy_store::VacancyStore,
+};
+#[cfg(target_os = "linux")]
+pub(crate) use employer_reply_journey::{
+    expected_campaign_responses, record_original_campaign_responses,
 };
 pub(crate) use network_mail_journey::submit_mail as network_mail_attempt;
 pub(crate) use network_mail_journey::{saved_mail_applications, submit_observed_mail};
@@ -191,6 +198,7 @@ impl Fixture {
 
 #[derive(Default)]
 struct FakeMail {
+    accounts: AtomicUsize,
     sends: AtomicUsize,
     response: Mutex<Option<MailResult>>,
     checked: Mutex<Option<MailResult>>,
@@ -198,6 +206,7 @@ struct FakeMail {
 }
 impl Mail for FakeMail {
     fn account(&self, id: &str, generation: &str) -> Result<Account> {
+        self.accounts.fetch_add(1, Ordering::SeqCst);
         if id != "synthetic-account" || generation != "original-generation" {
             return Err(AgentError::new("account_unavailable"));
         }

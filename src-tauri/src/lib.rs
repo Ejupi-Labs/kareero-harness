@@ -519,6 +519,7 @@ pub fn run() {
             provider_connection_actions::list_provider_models,
             employer_exclusion::get_employer_exclusion_access,
             goal_agent::get_goal_agent_session,
+            goal_agent::get_captured_packet_attachments,
             goal_agent::get_goal_agent_choices,
             goal_agent::update_goal_agent_session,
             goal_agent::run_goal_agent_turn,
@@ -559,6 +560,8 @@ pub fn run() {
             saved_goal_entries::read_prior_application_history,
             #[cfg(target_os = "linux")]
             saved_goal_entries::read_prior_campaign_email,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::read_prior_campaign_replies,
             saved_goal_entries::read_previous_application_report_saves,
             saved_goal_entries::offer_prior_application_report,
             saved_goal_entries::read_personal_application_reports,
@@ -654,6 +657,7 @@ pub fn run() {
             packet_commands::preview_application_packet,
             packet_commands::save_application_packet,
             packet_commands::check_application_packet_save,
+            packet_commands::close_unfinished_packet_save,
             packet_commands::get_application_packet,
             packet_commands::export_application_packet,
             listing_review::get_pending_browser_listing,

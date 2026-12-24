@@ -1,4 +1,4 @@
 [[permission]]
 identifier = "allow-read-prior-campaign-email"
-description = "Read the Campaign email attempt for the current saved posting in Application history."
-commands.allow = ["read_prior_campaign_email"]
+description = "Read the Campaign email attempt and its recorded employer replies for the current saved posting in Application history."
+commands.allow = ["read_prior_campaign_email", "read_prior_campaign_replies"]

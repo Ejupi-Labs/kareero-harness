@@ -3,7 +3,7 @@ use crate::{
         self as actions, ActionState, ApplicationForm, ApplicationPreview, ApplicationSummary,
         PacketMaterial, ReviewedAction,
     },
-    application_packet::VersionId,
+    application_packet::{self, VersionId},
     controlled_portal::ControlledPortal,
     packet_export,
     portal_checkpoint::{self, Action, Failure, View},
@@ -62,8 +62,11 @@ pub(crate) fn review_packet(
     version: VersionId,
     form: ApplicationForm,
 ) -> Result<ReviewedAction> {
-    let portal = ControlledPortal::open(dir)?;
+    application_packet::require_delivery_packet(dir, &version).map_err(|e| e.code)?;
     let d = packet_export::version_documents(dir, &version).map_err(|e| e.code)?;
+    application_packet::validate_delivery_packet_identity(&version, &d.version)
+        .map_err(|e| e.code)?;
+    let portal = ControlledPortal::open(dir)?;
     let reviewed = d.version.reviewed;
     let evidence = reviewed.source;
     let source = evidence
@@ -136,6 +139,9 @@ pub(crate) async fn approve_application_review(
         }) {
             return Err("stale_review");
         }
+        let packet =
+            actions::require_reviewed_packet(&dir, &slot.as_ref().ok_or("stale_review")?.preview)?;
+        application_packet::validate_delivery_source(&dir, &packet).map_err(|error| error.code)?;
         slot.take().ok_or("stale_review")?
     };
     let portal = ControlledPortal::open(&dir)?;
@@ -158,11 +164,13 @@ pub(crate) async fn resume_application_send(
     input: Approval,
 ) -> Result<ApplicationSummary> {
     let dir = directory(&app)?;
-    let portal = ControlledPortal::open(&dir)?;
     let action = actions::approved(&dir, &input.attempt_id, &input.preview_id)?;
     if action.payload_sha256() != input.payload_sha256 {
         return Err("stale_review");
     }
+    let packet = actions::require_approved_packet(&dir, &action)?;
+    application_packet::validate_delivery_source(&dir, &packet).map_err(|error| error.code)?;
+    let portal = ControlledPortal::open(&dir)?;
     actions::dispatch(&dir, &action, &portal).await
 }
 #[tauri::command]
@@ -192,8 +200,9 @@ pub(crate) async fn retry_application_send(
     input: Retry,
 ) -> Result<ApplicationSummary> {
     let dir = directory(&app)?;
-    let portal = ControlledPortal::open(&dir)?;
     let row = actions::stored_review(&dir, &input.attempt_id, &input.preview_id)?;
+    actions::require_retry_packet(&dir, &input.attempt_id, &input.preview_id, input.generation)?;
+    let portal = ControlledPortal::open(&dir)?;
     if row.destination_id != portal.destination_id() || row.destination != portal.destination() {
         return Err("portal_changed");
     }
@@ -219,6 +228,10 @@ pub(crate) async fn review_portal_checkpoint(
 ) -> std::result::Result<View, Failure> {
     let dir = directory(&app).map_err(|_| Failure::StatusUnavailable)?;
     let approval = actions::approved(&dir, &input.attempt_id, &input.preview_id)
+        .map_err(|_| Failure::ApprovalMismatch)?;
+    let packet =
+        actions::require_approved_packet(&dir, &approval).map_err(|_| Failure::ApprovalMismatch)?;
+    application_packet::validate_delivery_source(&dir, &packet)
         .map_err(|_| Failure::ApprovalMismatch)?;
     let portal = ControlledPortal::open(&dir).map_err(|_| Failure::StatusUnavailable)?;
     portal_checkpoint::approved_portal_checkpoint(&dir, &approval, &portal, input.action).await

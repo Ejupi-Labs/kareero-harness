@@ -9,7 +9,12 @@ use super::{
     types::*,
 };
 use crate::mail_request_observer::{DispatchOutcome, Operation};
-use crate::{campaign, campaign_document_packet, vacancy_assessment::EvidenceSource};
+use crate::{
+    application_packet::{self, VersionId},
+    campaign, campaign_document_packet,
+    packet_export::VersionDocuments,
+    vacancy_assessment::EvidenceSource,
+};
 use provider_connections::{
     gmail,
     gmail_handoff::{BeforeHandoffExpiry, HandoffClock},
@@ -405,7 +410,11 @@ impl Materials {
 
 fn legacy_materials(root: &Path, goal: &str, vacancy: &str, operation: &str) -> Result<Materials> {
     let docs = tools::documents(root, goal, vacancy, operation)?;
-    Ok(Materials {
+    Ok(legacy_materials_from_documents(operation, docs))
+}
+
+fn legacy_materials_from_documents(operation: &str, docs: VersionDocuments) -> Materials {
+    Materials {
         claim: MaterialClaim::default(),
         source: docs.version.reviewed.source,
         operation: operation.into(),
@@ -419,7 +428,17 @@ fn legacy_materials(root: &Path, goal: &str, vacancy: &str, operation: &str) -> 
             })
             .collect(),
         campaign_mail: None,
-    })
+    }
+}
+
+pub(super) fn captured_attachment_receipts(docs: VersionDocuments) -> CapturedPacketAttachments {
+    let packet = docs.version.clone();
+    let attachments =
+        legacy_materials_from_documents(&packet.operation.operation_id, docs).attachments();
+    CapturedPacketAttachments {
+        packet,
+        attachments,
+    }
 }
 
 fn campaign_materials(
@@ -518,13 +537,6 @@ pub(super) fn review(
     let recipient = address(draft.recipient)?;
     let subject = text(draft.subject, 180, false, false)?;
     let body = text(draft.body, 4000, false, true)?;
-    let account = mail.account(
-        &text(draft.account_id, 160, false, false)?,
-        &text(draft.account_generation, 240, false, false)?,
-    )?;
-    if account.id != draft.account_id || account.generation != draft.account_generation {
-        return Err(AgentError::new("account_changed"));
-    }
     let docs = if let Some(packet) = draft.campaign_packet {
         if draft.panta_packet.is_some() {
             return Err(AgentError::new("stale_packet"));
@@ -547,6 +559,8 @@ pub(super) fn review(
             .packet
             .as_ref()
             .ok_or(AgentError::new("packet_not_found"))?;
+        application_packet::require_delivery_vacancy(&packet.vacancy_id)
+            .map_err(tools::vacancy_error)?;
         let operation = packet
             .operation_id
             .as_deref()
@@ -555,6 +569,14 @@ pub(super) fn review(
     };
     docs.check_transport(&body)?;
     let source = &docs.source;
+    let posting_identity = tools::posting_identity(source)?;
+    let account = mail.account(
+        &text(draft.account_id, 160, false, false)?,
+        &text(draft.account_generation, 240, false, false)?,
+    )?;
+    if account.id != draft.account_id || account.generation != draft.account_generation {
+        return Err(AgentError::new("account_changed"));
+    }
     let review = ApplicationReview {
         account_id: account.id,
         account_label: text(&account.label, 200, false, false)?,
@@ -565,7 +587,7 @@ pub(super) fn review(
         body,
         vacancy_id: source.vacancy_id.clone(),
         vacancy_title: source.listing_title.clone(),
-        posting_identity: tools::posting_identity(source)?,
+        posting_identity,
         packet_operation_id: docs.operation.clone(),
         packet_version: docs.version,
         attachments: docs.attachments(),
@@ -650,7 +672,8 @@ fn validate_review_with_account(
     if review_digest(review)? != app.review_digest {
         return Err(unavailable());
     }
-    let account = resolve(review)?;
+    application_packet::require_delivery_vacancy(&review.vacancy_id)
+        .map_err(tools::vacancy_error)?;
     let docs = if let Some(binding) = &review.campaign_mail {
         campaign_materials(root, goal, &binding.packet, &review.recipient)?
     } else {
@@ -666,7 +689,73 @@ fn validate_review_with_account(
     {
         return Err(AgentError::new("stale_packet"));
     }
-    Ok((account, docs))
+    Ok((resolve(review)?, docs))
+}
+
+// Receipt recovery needs the frozen, scope-bound packet identity. Current source
+// or attachment changes cannot disprove a historical delivery.
+fn verify_stored_packet(root: &Path, goal: &str, app: &Application) -> Result<()> {
+    let review = &app.review;
+    if review_digest(review)? != app.review_digest {
+        return Err(unavailable());
+    }
+    application_packet::require_delivery_vacancy(&review.vacancy_id)
+        .map_err(tools::vacancy_error)?;
+    let stale = || AgentError::new("stale_packet");
+    if let Some(binding) = &review.campaign_mail {
+        let goal_id = uuid::Uuid::parse_str(goal).map_err(|_| stale())?;
+        let (receipt, belongs) = match &binding.packet {
+            MailPacketBinding::Campaign(packet) => {
+                let receipt = campaign_document_packet::check(root, &packet.operation)
+                    .map_err(|_| stale())?
+                    .ok_or_else(stale)?;
+                let belongs = receipt.belongs_to(goal_id, packet.campaign_id, packet.assessment_id);
+                (receipt, belongs)
+            }
+            MailPacketBinding::Panta(packet) => {
+                let receipt = campaign_document_packet::check(root, &packet.operation)
+                    .map_err(|_| stale())?
+                    .ok_or_else(stale)?;
+                let belongs =
+                    receipt.belongs_to_panta(goal_id, packet.context_id, packet.assessment_id);
+                (receipt, belongs)
+            }
+        };
+        if !belongs {
+            return Err(stale());
+        }
+        let source = receipt.source();
+        application_packet::require_delivery_evidence(source).map_err(tools::vacancy_error)?;
+        application_packet::require_delivery_vacancy(&receipt.selection().vacancy_id)
+            .map_err(tools::vacancy_error)?;
+        if source.goal_id != goal
+            || receipt.selection().vacancy_id != review.vacancy_id
+            || source.vacancy_id != review.vacancy_id
+            || review.packet_operation_id != receipt.operation.packet_version_id.to_string()
+            || review.packet_version != 1
+            || source
+                .official_source
+                .as_ref()
+                .is_none_or(|official| official.verification_id != binding.verification_id)
+            || tools::posting_identity(source)? != review.posting_identity
+        {
+            return Err(stale());
+        }
+    } else {
+        let id = VersionId {
+            goal_id: goal.into(),
+            vacancy_id: review.vacancy_id.clone(),
+            operation_id: review.packet_operation_id.clone(),
+        };
+        let packet =
+            application_packet::require_delivery_packet(root, &id).map_err(tools::vacancy_error)?;
+        if packet.version != review.packet_version
+            || tools::posting_identity(&packet.reviewed.source)? != review.posting_identity
+        {
+            return Err(stale());
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn approve(
@@ -1036,6 +1125,7 @@ pub(super) async fn reconcile(
         if app.status != DeliveryStatus::Uncertain {
             return Err(AgentError::new("delivery_not_uncertain"));
         }
+        verify_stored_packet(root, &input.goal_id, app)?;
         let account = bound_account(&app.review, mail)?;
         let attempt_id = app.attempt_id.clone().ok_or_else(unavailable)?;
         Ok(Lookup {
@@ -1101,6 +1191,20 @@ pub(super) async fn batch(
     let store = Store::new(root);
     if let Some(session) = store.replay(input.request(), "batch", &input)? {
         return Ok(session);
+    }
+    if !(1..=5).contains(&input.applications.len()) {
+        return Err(AgentError::new("invalid_batch"));
+    }
+    let mut before = store.read(&input.goal_id)?;
+    if before.revision != input.expected_revision {
+        return Err(AgentError::stale(before.revision));
+    }
+    for item in &input.applications {
+        let app = before.application(&item.application_id)?;
+        if app.status != DeliveryStatus::Review || app.review_digest != item.review_digest {
+            return Err(AgentError::new("review_changed"));
+        }
+        verify_stored_packet(root, &input.goal_id, app)?;
     }
     if !mail.expiring_ready() {
         return Err(AgentError::new("mail_authority_unavailable"));
@@ -1174,7 +1278,18 @@ pub(super) async fn batch(
             status = BatchStatus::Stopped;
             break;
         }
-        let account = reviewed_account(&selected.review);
+        let account = match validate_review_with_account(root, &input.goal_id, selected, |review| {
+            Ok(reviewed_account(review))
+        }) {
+            Ok((account, _)) => account,
+            Err(error) if matches!(error.code, "store_unavailable" | "write_outcome_unknown") => {
+                return Err(error);
+            }
+            Err(_) => {
+                status = BatchStatus::Stopped;
+                break;
+            }
+        };
         let Ok(verified) = verify_expiring(mail, &account).await else {
             status = BatchStatus::Stopped;
             break;

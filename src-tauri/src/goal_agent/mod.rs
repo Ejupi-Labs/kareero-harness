@@ -5,6 +5,7 @@ pub mod companion_delivery;
 mod delivery;
 #[cfg(all(test, target_os = "linux", feature = "protected-employer-discovery"))]
 pub(crate) use delivery::protected_application as controlled_campaign;
+mod employer_replies;
 pub(crate) mod gmail_mandate;
 pub(crate) mod history;
 mod history_storage;
@@ -254,7 +255,7 @@ fn snapshot(mut session: Session, root: &Path, live: &LiveOperations) -> Session
 
 fn update(root: &Path, mail: &impl Mail, input: UpdateInput) -> Result<Session> {
     use UpdateAction::*;
-    let change = Store::new(root).apply(input.request(), "update", &input, |_, session| {
+    let action = |tx: &rusqlite::Transaction<'_>, session: &mut Session| {
         let (kind, detail) = match &input.action {
             SaveContext { note } => {
                 session.context.note = text(note, 2000, true, true)?;
@@ -364,9 +365,28 @@ fn update(root: &Path, mail: &impl Mail, input: UpdateInput) -> Result<Session> 
                 delivery::followup(session, application_id, note, reminder_on.clone())?;
                 ("followup_saved", "Kareero saved the local follow-up.")
             }
+            RecordEmployerReply { .. } => {
+                employer_replies::record(tx, session, &input)?;
+                (
+                    "employer_reply_recorded",
+                    "The person saved a local employer response.",
+                )
+            }
         };
         session.event(kind, detail)
-    })?;
+    };
+    let store = Store::new(root);
+    let report = matches!(&input.action, RecordEmployerReply { .. });
+    let change = if report {
+        // An accepted attempt necessarily lives in an existing store. Refusal
+        // on a never-created goal doesn't initialize a new database.
+        store.apply_existing(input.request(), "update", &input, action)
+    } else {
+        store.apply(input.request(), "update", &input, action)
+    }?;
+    if report {
+        employer_replies::confirms_request(&change.session, &input)?;
+    }
     Ok(change.session)
 }
 
@@ -479,6 +499,80 @@ async fn local<T: Send + 'static>(work: impl FnOnce() -> Result<T> + Send + 'sta
     tauri::async_runtime::spawn_blocking(work)
         .await
         .map_err(|_| unavailable())?
+}
+
+fn captured_packet_attachments(
+    root: &Path,
+    input: CapturedPacketAttachmentsInput,
+) -> Result<CapturedPacketAttachments> {
+    captured_packet_attachments_checked(root, input, || {})
+}
+
+fn captured_packet_attachments_checked(
+    root: &Path,
+    input: CapturedPacketAttachmentsInput,
+    after_read: impl FnOnce(),
+) -> Result<CapturedPacketAttachments> {
+    let operation = &input.operation;
+    if input.version == 0
+        || operation.digest.len() != 64
+        || !operation
+            .digest
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return Err(AgentError::new("validation"));
+    }
+    tools::goal(root, &operation.goal_id)?;
+    if !operation.vacancy_id.starts_with("browser:") {
+        return Err(AgentError::new("invalid_selection"));
+    }
+    let docs = tools::documents(
+        root,
+        &operation.goal_id,
+        &operation.vacancy_id,
+        &operation.operation_id,
+    )?;
+    if docs.version.operation != *operation || docs.version.version != input.version {
+        return Err(AgentError::new("stale_packet"));
+    }
+    let reviewed = &docs.version.reviewed;
+    if reviewed.source.provider != "Browser"
+        || reviewed.source.browser_observation.is_none()
+        || reviewed.source.reference_state != "attached"
+    {
+        return Err(AgentError::new("invalid_selection"));
+    }
+    if reviewed.draft.facts.len() != reviewed.facts.len()
+        || reviewed
+            .draft
+            .facts
+            .iter()
+            .zip(&reviewed.facts)
+            .any(|(wording, fact)| wording.id != fact.id || wording.revision != fact.revision)
+    {
+        return Err(AgentError::new("stale_fact"));
+    }
+    let result = delivery::captured_attachment_receipts(docs);
+    if result
+        .attachments
+        .iter()
+        .any(|file| file.bytes == 0 || file.bytes as u64 > 9_007_199_254_740_991)
+    {
+        return Err(unavailable());
+    }
+    after_read();
+    tools::recheck_documents(root, &result.packet)?;
+    Ok(result)
+}
+
+#[tauri::command]
+pub(crate) async fn get_captured_packet_attachments(
+    app: AppHandle,
+    input: CapturedPacketAttachmentsInput,
+) -> Result<CapturedPacketAttachments> {
+    let root = directory(&app)?;
+    local(move || captured_packet_attachments(&root, input)).await
 }
 
 #[tauri::command]
