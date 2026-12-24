@@ -37,7 +37,7 @@ use employer_search::{Admission, Discovery};
 use employer_search::{EmployerDecisions, EmployerMatch};
 #[cfg(test)]
 #[path = "public_opening_employer_search_tests.rs"]
-mod employer_search_tests;
+pub(crate) mod employer_search_tests;
 #[cfg(test)]
 #[path = "public_opening_employer_settlement_tests.rs"]
 mod employer_settlement_tests;

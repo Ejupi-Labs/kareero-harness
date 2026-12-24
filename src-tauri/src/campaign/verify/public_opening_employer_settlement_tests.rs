@@ -20,15 +20,19 @@ const PAGE: &str = "https://careers.example.org/jobs/hardware-engineer";
 const COLD_ROOT: &str = "KAREERO_VERIFIED_EMPLOYER_OPENING_FIXTURE_ROOT";
 
 fn board(root: &Path) -> (Receiver, thread::JoinHandle<()>) {
-    board_job(root, 42, PAGE)
+    board_job(root, 42, PAGE, "Alder Works", "Hardware engineer")
 }
 
 pub(super) fn board_job(
     root: &Path,
     posting: u32,
     page: &str,
+    publisher: &str,
+    title: &str,
 ) -> (Receiver, thread::JoinHandle<()>) {
     let page = page.to_owned();
+    let publisher = publisher.to_owned();
+    let title = title.to_owned();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let receiver = Receiver::configure(
@@ -57,7 +61,7 @@ pub(super) fn board_job(
         }
         drop(reader);
         let body = json!({
-            "id": posting, "title": "Hardware engineer", "company_name": "Alder Works",
+            "id": posting, "title": title, "company_name": publisher,
             "content": "<h2>Requirements</h2><p>Design mechanical parts.</p>", "absolute_url": page,
         })
         .to_string();
