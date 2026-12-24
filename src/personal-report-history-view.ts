@@ -3,6 +3,8 @@ import { focusWorkspaceControl } from './workspace-focus';
 import { reconcilesPersonalReports, type personalApplicationReports, type PersonalOriginal, type PersonalReports } from './personal-application-reports';
 import { calendarDate, channelLabels, type ApplicantReport, type Channel, type PostingReference, type ReportRequest } from './prior-application-history-page';
 import type { OriginalReportReceipt } from './previous-report-saves';
+import { samePersonalRevision, type ReportChangeAction, type ReportChangeRequest, type ReportChangeReceipt,
+  type ReportChanges, type ReportRevision } from './personal-report-changes';
 import type { SavedGoalFeatureEntry } from './retained-search-entry';
 
 type ReportPort = ReturnType<typeof personalApplicationReports>;
@@ -12,9 +14,22 @@ type Form = {
   offer: string | null; request?: ReportRequest; completed: boolean;
 };
 
+type ReportCard = {
+  node: HTMLElement; current: HTMLElement; report: ApplicantReport; original: Committed;
+  actions: HTMLElement; panel: HTMLElement; correct: HTMLButtonElement; withdraw: HTMLButtonElement; review: HTMLButtonElement;
+};
+type ChangeDraft = {
+  card: ReportCard; previous: ApplicantReport; original: OriginalReportReceipt; action: ReportChangeAction;
+  invoking: HTMLButtonElement; node: HTMLFormElement; channel?: HTMLSelectElement; date?: HTMLInputElement;
+  save: HTMLButtonElement; cancel: HTMLButtonElement; check: HTMLButtonElement; notice: HTMLElement;
+  offer: string | null; chain: ReportRevision[]; request?: ReportChangeRequest;
+  phase: 'preparing' | 'ready' | 'held' | 'saving' | 'uncertain' | 'confirmed'; noticeVersion: number;
+};
+type Inspection = { card: ReportCard; invoking: HTMLButtonElement; node: HTMLElement };
+
 /** The ordinary personal section has one list of receipts and one deliberate reporting action. */
 export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElement, leave: HTMLButtonElement,
-  posting: PostingReference, entry: SavedGoalFeatureEntry<'prior_application_history'>, port: ReportPort,
+  posting: PostingReference, entry: SavedGoalFeatureEntry<'prior_application_history'>, port: ReportPort, changes: ReportChanges,
   initial: PersonalReports, signal: AbortSignal, currentPosting: () => Promise<boolean>) {
   const doc = section.ownerDocument;
   const live = () => !signal.aborted && section.isConnected;
@@ -70,7 +85,11 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
   let unlisted: OriginalReportReceipt | null = null;
   let permitted = initial.newReport === 'offered';
   const used = new Set(initial.originals.map(original => original.requestId));
-  const entries = new Map<string, { node: HTMLElement; current: HTMLElement; report: ApplicantReport }>();
+  const entries = new Map<string, ReportCard>();
+  const changeOffers = new Map<string, string>();
+  let edit: ChangeDraft | null = null;
+  let inspection: Inspection | null = null;
+  let changeBlocked = false;
   const pending = new Map<string, { node: HTMLElement; check: HTMLButtonElement; notice: HTMLElement }>();
   let statusVersion = 0;
   function announce(message: string) {
@@ -155,26 +174,55 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
     return Object.freeze({ requestId: original.requestId, reportedChannel: original.reportedChannel!, applicationDate: original.applicationDate! });
   }
   const unavailableAction = make('p', 'Recording a prior application is unavailable.');
+  const recordHelp = make('p', 'Record an application you sent outside Kareero. This saves a personal record on this device.');
+  recordHelp.id = 'personal-history-record-help';
   const record = button('Record a prior application', () => { void openForm(); });
   record.className = 'button button-primary';
+  record.setAttribute('aria-describedby', recordHelp.id);
+  recordSlot.append(recordHelp);
+  function changeLocked() { return !!(edit || inspection || changeBlocked); }
+  function canInspect() { return !busy && !edit && !inspection && (!form || form.completed) && !unlisted; }
+  function canChange() {
+    return canInspect() && !changeBlocked && view.originals.every(original => original.state === 'committed_original');
+  }
+  function allowedToRecord() { return permitted && !busy && !changeLocked() && (!form || form.completed); }
+  function setAvailable(control: HTMLButtonElement, enabled: boolean) {
+    if (enabled) control.removeAttribute('aria-disabled');
+    else control.setAttribute('aria-disabled', 'true');
+  }
+  function renderCardActions(card: ReportCard) {
+    const sync = (control: HTMLButtonElement, shown: boolean, enabled: boolean) => {
+      if (shown) {
+        if (!control.isConnected) card.actions.append(control);
+        setAvailable(control, enabled);
+      } else if (control.isConnected) {
+        if (doc.activeElement === control) {
+          setAvailable(control, false);
+        } else control.remove();
+      }
+    };
+    sync(card.correct, !card.report.withdrawn, canChange());
+    sync(card.withdraw, !card.report.withdrawn, canChange());
+    sync(card.review, card.report.revision! > 1, canInspect());
+  }
   function renderAction() {
-    for (const [id, card] of pending) {
-      if (busy || unlisted?.requestId === id) card.check.setAttribute('aria-disabled', 'true');
-      else card.check.removeAttribute('aria-disabled');
-    }
-    const allowed = permitted && !busy && (!form || form.completed);
+    for (const [id, card] of pending) setAvailable(card.check, !busy && !changeLocked() && unlisted?.requestId !== id);
+    for (const card of entries.values()) renderCardActions(card);
+    const allowed = allowedToRecord();
     if (allowed) {
-      record.removeAttribute('aria-disabled'); record.disabled = false;
+      setAvailable(record, true); record.disabled = false;
       if (!record.isConnected) recordSlot.append(record);
-    } else if (record.isConnected) {
-      if (doc.activeElement === record) record.setAttribute('aria-disabled', 'true');
-      else record.remove();
+    } else {
+      if (record.isConnected) {
+        if (doc.activeElement === record) setAvailable(record, false);
+        else record.remove();
+      }
     }
-    if (!allowed && !busy && !form && !unlisted && pending.size === 0 && view.originals.length < 20) {
+    if (!allowed && !busy && !changeLocked() && !form && !unlisted && pending.size === 0 && view.originals.length < 20) {
       if (!unavailableAction.isConnected) recordSlot.append(unavailableAction);
     } else unavailableAction.remove();
   }
-  record.addEventListener('blur', () => { if (!permitted || busy || (form && !form.completed)) record.remove(); });
+  record.addEventListener('blur', () => { if (!allowedToRecord()) record.remove(); });
 
   function renderCounts() {
     const committed = view.originals.filter(original => original.state === 'committed_original').length + (unlisted ? 1 : 0);
@@ -202,12 +250,28 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
         node.id = 'application-history-report-' + report.reportId;
         node.tabIndex = -1;
         const current = make('div');
-        node.append(make('h3', `Save ${original.saveNumber}`), current, originalDetails(original.receipt));
+        const heading = make('h3', `Save ${original.saveNumber}`);
+        heading.id = 'personal-history-save-' + report.reportId;
+        node.setAttribute('aria-labelledby', heading.id);
+        const actions = make('div', '', 'actions personal-history-change-actions');
+        const panel = make('div');
+        const card: ReportCard = { node, current, report, original, actions, panel,
+          correct: button('Correct report', () => { void openChange(card, 'correct'); }),
+          withdraw: button('Withdraw report', () => { void openChange(card, 'withdraw'); }),
+          review: button('Review changes', () => { void openChanges(card); }),
+        };
+        for (const control of [card.correct, card.withdraw, card.review]) {
+          control.setAttribute('aria-label', `${control.textContent} · Save ${original.saveNumber}`);
+          control.setAttribute('aria-describedby', 'application-history-posting ' + heading.id);
+          control.addEventListener('blur', () => renderCardActions(card));
+        }
+        node.append(heading, current, originalDetails(original.receipt), actions, panel);
         currentFields(current, report);
-        item = { node, current, report }; entries.set(report.reportId, item);
-      } else if (JSON.stringify(item.report) !== JSON.stringify(report)) {
+        item = card; entries.set(report.reportId, card);
+      } else if (!samePersonalRevision(item.report, report)) {
         currentFields(item.current, report); item.report = report;
       }
+      renderCardActions(item);
       if (item.node !== nextNode) listing.insertBefore(item.node, nextNode);
       nextNode = item.node.nextSibling;
     }
@@ -241,25 +305,28 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
   }
   renderHistory(); renderAction();
 
-  async function refresh(receipt?: OriginalReportReceipt) {
+  async function refresh(receipt?: OriginalReportReceipt, accept?: (next: PersonalReports) => Promise<boolean>, stillCurrent = live) {
     const affected = [list, pendingSlot, provisional];
     let next: PersonalReports | null = null;
+    let accepted = false;
     for (;;) {
-      if (!live()) return false;
+      if (!live() || !stillCurrent()) return false;
       let reading = selectionIn(affected);
       const observe = () => { if (selectionIn(affected)) reading = true; };
       doc.addEventListener('selectionchange', observe, { signal });
       try {
         next = await native(child => port.read(child));
+        if (!live() || !stillCurrent()) return false;
+        accepted = !!next && reconcilesPersonalReports(view, next, receipt) && (!accept || await accept(next));
         observe();
-        if (!live()) return false;
+        if (!live() || !stillCurrent()) return false;
         if (await waitOutside(affected)) reading = true;
       } finally { doc.removeEventListener('selectionchange', observe); }
       if (!reading) break;
       // Even if selection was released while the native reply was arriving,
       // the next publication must come from a fresh read of this same child.
     }
-    if (!live() || !next || !reconcilesPersonalReports(view, next, receipt)) return false;
+    if (!live() || !stillCurrent() || !next || !accepted) return false;
     view = next;
     if (receipt) unlisted = null;
     for (const original of next.originals) used.add(original.requestId);
@@ -275,7 +342,7 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
   }
 
   async function openForm() {
-    if (!live() || busy || !permitted || (form && !form.completed)) return;
+    if (!live() || !allowedToRecord()) return;
     if (form) form.node.remove();
     const node = make('form', '', 'prior-application-report personal-history-form');
     const channelLabel = make('label', 'Reported channel');
@@ -318,7 +385,7 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
   }
 
   async function submit(request: ReportRequest, control: HTMLButtonElement, saving: boolean, pendingNotice?: HTMLElement) {
-    if (!live() || busy || control.getAttribute('aria-disabled') === 'true') return;
+    if (!live() || busy || changeLocked() || control.getAttribute('aria-disabled') === 'true') return;
     const heldForm = form && (form.save === control || form.check === control) ? form : null;
     busy = true; permitted = false; renderAction();
     control.setAttribute('aria-disabled', 'true');
@@ -386,5 +453,259 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
       reconcileMessage.textContent = 'The report is saved, but the history could not be refreshed. Return to the shortlist and reopen this posting.';
     }
     renderAction();
+  }
+
+  function sameChain(previous: ReportRevision[], next: ReportRevision[]) {
+    return previous.length <= next.length && previous.every((row, i) => row.requestId === next[i].requestId &&
+      row.action === next[i].action && samePersonalRevision(row.report, next[i].report));
+  }
+  function rememberChain(chain: ReportRevision[]) { for (const row of chain) used.add(row.requestId); }
+  function returnFocus(card: ReportCard, invoking: HTMLButtonElement, owns: boolean) {
+    if (!owns || !live() || doc.getSelection()?.toString()) return;
+    focusWorkspaceControl(invoking.isConnected && invoking.getAttribute('aria-disabled') !== 'true' ? invoking : card.node, card.node);
+  }
+  function closeEdit(draft: ChangeDraft) {
+    if (edit !== draft || busy || draft.phase === 'uncertain') return;
+    const owns = draft.card.panel.contains(doc.activeElement);
+    if (!changeBlocked || draft.phase !== 'confirmed') {
+      edit = null; draft.card.panel.replaceChildren(); renderAction();
+      if (changeBlocked) announce('History is unavailable. Return to the shortlist and reopen this posting.');
+      else if (draft.phase === 'confirmed') announce('');
+    }
+    returnFocus(draft.card, draft.invoking, owns);
+  }
+  function draftCurrent(draft: ChangeDraft) { return live() && edit === draft; }
+  function changeNotice(draft: ChangeDraft, message: string) {
+    const version = ++draft.noticeVersion;
+    if (!selectionIn([draft.notice])) draft.notice.textContent = message;
+    else void waitOutside([draft.notice]).then(() => {
+      if (draftCurrent(draft) && draft.noticeVersion === version) draft.notice.textContent = message;
+    });
+  }
+  function postingContext() {
+    return make('p', [posting.title, posting.organization ?? 'Employer unknown', posting.goalTitle, posting.sourceUrl].join(' · '),
+      'personal-history-change-context');
+  }
+  function updateChangeAction(draft: ChangeDraft) {
+    const { channel, date, previous } = draft;
+    const changed = draft.action === 'withdraw' || (!!channel && !!date && Object.hasOwn(channelLabels, channel.value) &&
+      date.validity.valid && (!date.value || calendarDate(date.value)) &&
+      (channel.value !== previous.reportedChannel || (date.value || null) !== previous.applicationDate));
+    setAvailable(draft.save, draft.phase === 'ready' && !!draft.offer && changed);
+  }
+  function holdChange(draft: ChangeDraft, message = 'Change unavailable. Review the current report before making another choice.') {
+    if (!draftCurrent(draft)) return;
+    draft.phase = 'held'; draft.offer = null;
+    draft.node.removeAttribute('aria-busy');
+    if (draft.channel) draft.channel.disabled = false;
+    if (draft.date) draft.date.readOnly = false;
+    draft.cancel.hidden = false; draft.cancel.disabled = false;
+    updateChangeAction(draft);
+    changeNotice(draft, message);
+    renderAction();
+  }
+  async function openChange(card: ReportCard, action: ReportChangeAction) {
+    if (!live() || !canChange() || card.report.withdrawn) return;
+    const invoking = action === 'correct' ? card.correct : card.withdraw;
+    const node = make('form', '', 'personal-history-change-form prior-application-report');
+    const title = make('h4', `${action === 'correct' ? 'Correct report' : 'Withdraw report'} · Save ${card.original.saveNumber}`);
+    title.id = 'personal-change-' + card.report.reportId;
+    node.setAttribute('aria-labelledby', title.id);
+    node.setAttribute('aria-busy', 'true'); node.append(title, postingContext());
+    const previous = structuredClone(card.report);
+    let channel: HTMLSelectElement | undefined, date: HTMLInputElement | undefined;
+    if (action === 'correct') {
+      const channelLabel = make('label', 'Reported channel'); channel = make('select');
+      for (const [value, name] of Object.entries(channelLabels)) {
+        const option = make('option', name); option.value = value; channel.append(option);
+      }
+      channel.value = previous.reportedChannel; channelLabel.append(channel);
+      const dateLabel = make('label', 'Application date if known'); date = make('input'); date.type = 'date';
+      date.value = previous.applicationDate ?? ''; dateLabel.append(date);
+      node.append(channelLabel, dateLabel);
+    } else {
+      const details = make('div', '', 'personal-history-change-confirmation');
+      details.append(make('p', 'This changes only your personal record on this device. It does not withdraw the actual application.'),
+        make('p', 'If you reported the wrong posting, record the application separately on the intended job.'));
+      const values: [string, string][] = [['Reported channel', channelLabels[previous.reportedChannel]],
+        ['Application date', previous.applicationDate ?? 'Unknown'], ['Report saved', previous.savedAt]];
+      if (previous.revision! > 1) values.push(['Revision', String(previous.revision)], ['Last report change', previous.changedAt!]);
+      fields(details, values);
+      node.append(details);
+    }
+    const notice = make('p', 'Checking the original report…', 'personal-history-change-notice');
+    notice.setAttribute('role', 'status');
+    const save = make('button', action === 'correct' ? 'Save correction' : 'Confirm withdrawal', 'button button-primary');
+    save.type = 'submit'; setAvailable(save, false);
+    const draft: ChangeDraft = { card, invoking, node, previous, original: card.original.receipt, action, channel, date, save,
+      notice, cancel: button('Cancel', () => closeEdit(draft)), check: button('Check this change', () => { void submitChange(draft, false); }),
+      offer: null, chain: [], phase: 'preparing', noticeVersion: 0 };
+    draft.check.hidden = true;
+    const controls = make('div', '', 'actions form-actions'); controls.append(save, draft.check, draft.cancel);
+    node.append(notice, controls); card.panel.append(node); edit = draft;
+    node.onsubmit = event => { event.preventDefault(); void submitChange(draft, true); };
+    channel?.addEventListener('input', () => updateChangeAction(draft));
+    channel?.addEventListener('change', () => updateChangeAction(draft));
+    date?.addEventListener('input', () => updateChangeAction(draft));
+    date?.addEventListener('change', () => updateChangeAction(draft));
+    if (doc.activeElement === invoking && !doc.getSelection()?.toString()) {
+      if (channel) focusWorkspaceControl(channel, node);
+      else { title.tabIndex = -1; focusWorkspaceControl(title, node); }
+    }
+    renderAction();
+    const verified = await refresh(undefined, undefined, () => draftCurrent(draft));
+    if (!draftCurrent(draft)) return;
+    if (!verified || !samePersonalRevision(card.report, previous) || view.originals.some(row => row.state !== 'committed_original')) {
+      if (!verified) { changeBlocked = true; permitted = false; }
+      holdChange(draft); return;
+    }
+    const history = await native(child => changes.read(child, draft.original, previous));
+    if (!draftCurrent(draft)) return;
+    if (!history?.changeAllowed) { holdChange(draft); return; }
+    draft.chain = history.entries; rememberChain(history.entries);
+    const offer = await native(child => changes.offer(child, draft.original, previous, action));
+    if (!draftCurrent(draft)) return;
+    const scope = JSON.stringify([previous.reportId, previous.revision, action]);
+    if (!offer || used.has(offer) || (changeOffers.has(offer) && changeOffers.get(offer) !== scope)) {
+      holdChange(draft); return;
+    }
+    changeOffers.set(offer, scope);
+    draft.offer = offer; draft.phase = 'ready'; node.removeAttribute('aria-busy'); changeNotice(draft, '');
+    updateChangeAction(draft);
+  }
+
+  function freezeChange(draft: ChangeDraft): ReportChangeRequest {
+    const target = { requestId: draft.offer!, reportId: draft.previous.reportId, originalRequestId: draft.original.requestId,
+      expectedRevision: draft.previous.revision! };
+    const request: ReportChangeRequest = draft.action === 'withdraw' ? { ...target, action: 'withdraw' } :
+      { ...target, action: 'correct', reportedChannel: draft.channel!.value as Channel, applicationDate: draft.date!.value || null };
+    return Object.freeze(request);
+  }
+  async function submitChange(draft: ChangeDraft, saving: boolean) {
+    if (!draftCurrent(draft) || busy) return;
+    if (saving) updateChangeAction(draft);
+    if (saving
+      ? draft.phase !== 'ready' || draft.save.getAttribute('aria-disabled') === 'true'
+      : draft.phase !== 'uncertain' || !draft.request || draft.check.getAttribute('aria-disabled') === 'true') return;
+    const request = saving ? freezeChange(draft) : draft.request!;
+    const control = saving ? draft.save : draft.check;
+    busy = true; draft.phase = 'saving'; draft.node.setAttribute('aria-busy', 'true');
+    setAvailable(draft.save, false); setAvailable(draft.check, false); draft.cancel.disabled = true;
+    if (draft.channel) draft.channel.disabled = true;
+    if (draft.date) draft.date.readOnly = true;
+    renderAction();
+    const intent = watchIntent();
+    changeNotice(draft, saving ? 'Saving the change…' : 'Checking this change…');
+    if (saving) {
+      const refreshed = await refresh(undefined, undefined, () => draftCurrent(draft));
+      const history = refreshed && samePersonalRevision(draft.card.report, draft.previous) && view.originals.every(row => row.state === 'committed_original')
+        ? await native(child => changes.read(child, draft.original, draft.previous)) : null;
+      if (!draftCurrent(draft)) { intent.stop(); return; }
+      if (!history?.changeAllowed || !sameChain(draft.chain, history.entries) || history.entries.length !== draft.chain.length || used.has(request.requestId)) {
+        intent.stop(); busy = false;
+        if (!refreshed) { changeBlocked = true; permitted = false; }
+        holdChange(draft); return;
+      }
+      draft.request = request; used.add(request.requestId);
+    }
+    const reply = await native(child => saving ? changes.save(child, draft.original, draft.previous, request)
+      : changes.check(child, draft.original, draft.previous, request));
+    if (!draftCurrent(draft)) { intent.stop(); return; }
+    const uncertain = () => {
+      intent.stop(); busy = false; draft.phase = 'uncertain'; draft.node.removeAttribute('aria-busy');
+      draft.check.hidden = false; draft.cancel.hidden = true; setAvailable(draft.check, true);
+      changeNotice(draft, 'Couldn’t confirm this change. Check this change.'); renderAction();
+    };
+    if (reply?.kind !== 'committed_change') { uncertain(); return; }
+    const deferred = await waitOutside([draft.notice, draft.node]);
+    if (!draftCurrent(draft)) { intent.stop(); return; }
+    if (deferred && !await currentPosting()) { if (draftCurrent(draft)) uncertain(); else intent.stop(); return; }
+    if (!draftCurrent(draft)) { intent.stop(); return; }
+    const owns = intent.current() && doc.hasFocus() && doc.activeElement === control && !doc.getSelection()?.toString();
+    intent.stop(); draft.phase = 'confirmed'; draft.node.removeAttribute('aria-busy'); changeNotice(draft, '');
+    const message = reply.action === 'correct' ? 'Report corrected' : 'Report withdrawn';
+    const result = make('section', '', 'personal-history-change-result');
+    const heading = make('h4', message); heading.tabIndex = -1;
+    const receipt = reply.report;
+    const details = make('div');
+    fields(details, [['Reported channel', channelLabels[receipt.reportedChannel]], ['Application date', receipt.applicationDate ?? 'Unknown'],
+      ['Report saved', receipt.savedAt], ['Change recorded', receipt.changedAt!], ['Revision', String(receipt.revision)], ['Change request', reply.requestId]]);
+    const messageSlot = make('p');
+    const back = button('Back to report', () => closeEdit(draft)); back.disabled = true;
+    result.append(heading, details, messageSlot, back); draft.card.panel.append(result);
+    if (owns) { announce(''); focusWorkspaceControl(heading, result); }
+    else announce(message);
+    if (!draft.node.contains(doc.activeElement) && !selectionIn([draft.node])) draft.node.remove();
+    else { draft.cancel.hidden = true; setAvailable(draft.check, false); }
+    const reconciled = await refresh(undefined, next => confirmChangeInHistory(next, draft, reply), () => draftCurrent(draft));
+    if (!draftCurrent(draft)) return;
+    busy = false; back.disabled = false;
+    if (!reconciled) {
+      changeBlocked = true; permitted = false;
+      messageSlot.textContent = 'The change was saved, but the history could not be refreshed. Return to the shortlist and reopen this posting.';
+    } else {
+      details.replaceChildren(); fields(details, [['Change recorded', receipt.changedAt!], ['Revision', String(receipt.revision)], ['Change request', reply.requestId]]);
+    }
+    renderAction();
+  }
+  async function confirmChangeInHistory(next: PersonalReports, draft: ChangeDraft, receipt: ReportChangeReceipt) {
+    const current = next.reports.find(report => report.reportId === draft.previous.reportId);
+    if (!current || current.revision! < receipt.report.revision!) return false;
+    const history = await native(child => changes.read(child, draft.original, current));
+    if (!history || !sameChain(draft.chain, history.entries)) return false;
+    const recorded = history.entries[receipt.report.revision! - 1];
+    if (!recorded || recorded.requestId !== receipt.requestId || recorded.action !== (receipt.action === 'correct' ? 'corrected' : 'withdrawn') ||
+      !samePersonalRevision(recorded.report, receipt.report)) return false;
+    rememberChain(history.entries); return true;
+  }
+
+  async function openChanges(card: ReportCard) {
+    if (!live() || !canInspect() || card.report.revision === 1) return;
+    const node = make('section', '', 'personal-history-changes');
+    const heading = make('h4', `Changes to Save ${card.original.saveNumber}`); heading.tabIndex = -1;
+    heading.id = 'personal-changes-' + card.report.reportId; node.setAttribute('aria-labelledby', heading.id);
+    const content = make('div');
+    const notice = make('p', 'Reading the original report and its changes…'); notice.setAttribute('role', 'status');
+    const visit = { card, invoking: card.review, node };
+    const back = button('Back to report', () => {
+      if (inspection !== visit) return;
+      const owns = node.contains(doc.activeElement); inspection = null; node.remove(); renderAction(); returnFocus(card, visit.invoking, owns);
+    });
+    node.append(heading, postingContext(), notice, content, back); card.panel.append(node); inspection = visit;
+    if (doc.activeElement === card.review && !doc.getSelection()?.toString()) focusWorkspaceControl(heading, node);
+    renderAction();
+    const active = () => live() && inspection === visit;
+    const fresh = await refresh(undefined, undefined, active);
+    if (!active()) return;
+    let history: Awaited<ReturnType<ReportChanges['read']>> = null;
+    for (;;) {
+      let reading = selectionIn([notice, content]);
+      const observe = () => { if (selectionIn([notice, content])) reading = true; };
+      doc.addEventListener('selectionchange', observe, { signal });
+      try {
+        history = fresh ? await native(child => changes.read(child, card.original.receipt, card.report)) : null;
+        if (!active()) return;
+        observe();
+        if (await waitOutside([notice, content])) reading = true;
+      } finally { doc.removeEventListener('selectionchange', observe); }
+      if (!active()) return;
+      if (!reading) break;
+      // The next publication must come from a fresh read of the held original.
+      const current = await currentPosting();
+      if (!active()) return;
+      if (!current) { history = null; break; }
+    }
+    if (!history) { notice.textContent = 'Change history is unavailable. Return to the shortlist and reopen this posting.'; return; }
+    rememberChain(history.entries);
+    const actions = { recorded: 'Recorded', corrected: 'Corrected', withdrawn: 'Withdrawn' };
+    for (const revision of history.entries) {
+      const report = revision.report;
+      const row = make('section', '', 'personal-history-revision');
+      row.append(make('h5', `Revision ${report.revision} · ${actions[revision.action]}`));
+      fields(row, [['Reported channel', channelLabels[report.reportedChannel]], ['Application date', report.applicationDate ?? 'Unknown'],
+        ['Report saved', report.savedAt], ['Recorded at', report.changedAt!], ['Request', revision.requestId]]);
+      content.append(row);
+    }
+    notice.textContent = '';
   }
 }
