@@ -29,6 +29,7 @@ use serde_json::json;
 use time::OffsetDateTime;
 
 mod cold_replay;
+mod deferred_application;
 mod queued_application;
 
 const PAGE: &str = "https://rail.example/teams/rail/jobs/engineer";
