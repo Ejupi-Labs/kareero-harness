@@ -33,7 +33,7 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
     for (const [label, value] of values) list.append(make('dt', label), make('dd', value));
     parent.append(list); return list;
   }
-  const ownedTitle = doc.activeElement === title && !doc.getSelection()?.toString();
+  const originalFocus = doc.activeElement === title ? title : doc.activeElement === leave ? leave : null;
   section.classList.add('personal-application-history');
   const header = make('header', '', 'personal-history-header');
   header.append(title, leave);
@@ -48,7 +48,8 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
   const resultTitle = make('h2');
   resultTitle.tabIndex = -1; resultTitle.hidden = true;
   const provisional = make('div');
-  result.append(resultTitle, provisional);
+  const reconcileMessage = make('p', '', 'personal-history-reconcile');
+  result.append(resultTitle, provisional, reconcileMessage);
   const pendingSlot = make('div', '', 'personal-history-pending');
   const status = make('p', '', 'personal-history-status');
   status.setAttribute('role', 'status');
@@ -61,7 +62,7 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
   const attempts = make('p', 'Applications sent through Kareero are unavailable.', 'personal-history-attempts');
   section.replaceChildren(header, identity, action, list, attempts);
   section.removeAttribute('aria-busy');
-  if (ownedTitle) title.focus({ preventScroll: true });
+  if (originalFocus && !doc.getSelection()?.toString()) originalFocus.focus({ preventScroll: true });
 
   let view = initial;
   let form: Form | null = null;
@@ -242,7 +243,7 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
 
   async function refresh(receipt?: OriginalReportReceipt) {
     const affected = [list, pendingSlot, provisional];
-    let next: PersonalReports | null;
+    let next: PersonalReports | null = null;
     for (;;) {
       if (!live()) return false;
       let reading = selectionIn(affected);
@@ -369,9 +370,11 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
     unlisted = reply;
     if (!selectionIn([counts])) renderCounts();
     resultTitle.textContent = 'Application report saved'; resultTitle.hidden = false;
+    reconcileMessage.textContent = '';
     provisional.replaceChildren(); currentFields(provisional, reply.report); provisional.append(originalDetails(reply));
-    if (focusResult) { announce(''); focusWorkspaceControl(resultTitle, result); if (heldForm) heldForm.node.remove(); }
+    if (focusResult) { announce(''); focusWorkspaceControl(resultTitle, result); }
     else announce('Application report saved');
+    if (heldForm && !heldForm.node.contains(doc.activeElement) && !selectionIn([heldForm.node])) heldForm.node.remove();
     if (pendingNotice && !selectionIn([pendingNotice])) pendingNotice.textContent = 'Application report saved';
     const refreshed = await refresh(reply);
     if (!live()) return;
@@ -380,7 +383,7 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
       permitted = false;
       if (!selectionIn([counts])) renderCounts();
       else void waitOutside([counts]).then(() => { if (live()) renderCounts(); });
-      announce('The report is saved, but the history could not be refreshed. Return to the shortlist and reopen this posting.');
+      reconcileMessage.textContent = 'The report is saved, but the history could not be refreshed. Return to the shortlist and reopen this posting.';
     }
     renderAction();
   }

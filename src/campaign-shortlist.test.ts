@@ -1390,6 +1390,40 @@ it('checks only the chosen outstanding original and retargets the remaining live
   app.dispose();
 });
 
+it('keeps focus on Back when the first independently verified personal view opens', async () => {
+  const f = personalHistory();
+  const read = f.read.getMockImplementation()!;
+  let release!: () => void;
+  f.read.mockImplementationOnce(async index => { await new Promise<void>(resolve => { release = resolve; }); return read(index); });
+  const app = await f.mountDefaultTransport();
+  f.historyAction(0).click();
+  await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+  const back = f.control('Back to Campaign shortlist'); back.focus();
+  release();
+  await vi.waitFor(() => expect(f.host.querySelector('.personal-application-history')).toBeTruthy());
+  expect(document.activeElement).toBe(back);
+  expect(f.writes).not.toHaveBeenCalled();
+  app.dispose();
+});
+
+it('retains the entered channel and date when a delayed personal offer becomes available', async () => {
+  const f = personalHistory();
+  const issue = f.offer.getMockImplementation()!;
+  let release!: () => void;
+  f.offer.mockImplementationOnce(async (...args) => { await new Promise<void>(resolve => { release = resolve; }); return issue(...args); });
+  const app = await f.mountDefaultTransport();
+  await f.open(0); f.control('Record a prior application').click();
+  await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+  const channel = f.host.querySelector('select')!;
+  const date = f.host.querySelector<HTMLInputElement>('input[type=date]')!;
+  channel.value = 'email'; channel.dispatchEvent(new Event('change', { bubbles: true }));
+  date.value = '2024-02-29'; date.focus(); date.dispatchEvent(new Event('input', { bubbles: true }));
+  release();
+  await vi.waitFor(() => expect(f.control('Save application report').hasAttribute('aria-disabled')).toBe(false));
+  expect(channel.value).toBe('email'); expect(date.value).toBe('2024-02-29'); expect(document.activeElement).toBe(date);
+  expect(f.writes).not.toHaveBeenCalled(); app.dispose();
+});
+
 it('preserves later focus while a complete personal read is held after the exact receipt', async () => {
   const f = personalHistory();
   const read = f.read.getMockImplementation()!;
