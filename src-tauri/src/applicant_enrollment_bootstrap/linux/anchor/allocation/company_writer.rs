@@ -111,6 +111,12 @@ pub(crate) fn write_company_follow<T>(
                     (ready, Some(created))
                 }
                 ShelfAttestation::NeverUsed { namespace } => {
+                    // A previous migration can qualify the namespace for a
+                    // later explicit Follow. It cannot replay the earlier
+                    // frozen request that stopped after migration.
+                    if registry.chain()?.started_for(follow)? {
+                        return Err(Unconfirmed);
+                    }
                     let empty = EmptyNamespace::observe(&guard, namespace_name(namespace)?)?;
                     let (ready, created) = provision(&mut registry, &guard, empty, follow)?;
                     (ready, Some(created))

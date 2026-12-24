@@ -81,6 +81,16 @@ impl Lifecycle {
         self.next(Event::MigrationSettled, |_| Ok(()))
     }
 
+    pub(in super::super) fn started_for(
+        &self,
+        follow: &ConfirmedFollow,
+    ) -> Result<bool, Unconfirmed> {
+        let start = &self.frames.first().ok_or(Unconfirmed)?.0;
+        let namespace = Uuid::from_bytes(start.namespace.0);
+        let migration = Uuid::from_bytes(start.migration_operation.0);
+        Ok(follow.migration_digest(namespace, migration)? == start.migration_intent.0)
+    }
+
     pub(in super::super) fn start_provisioning(
         &self,
         follow: &ConfirmedFollow,
