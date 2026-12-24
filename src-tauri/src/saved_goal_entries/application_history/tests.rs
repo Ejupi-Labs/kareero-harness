@@ -9,6 +9,7 @@ use std::{
 };
 
 mod accepted_campaign_mail;
+mod report_response_input;
 mod report_revisions_visit;
 pub(crate) use accepted_campaign_mail::{
     AcceptedCampaignMailEvidence, read_accepted_campaign_mail, write_accepted_campaign_mail,

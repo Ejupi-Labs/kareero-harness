@@ -13,7 +13,7 @@ mod input {
     use super::*;
     use serde::{Deserializer, de::Error};
 
-    fn child<'de, D: Deserializer<'de>>(data: D) -> Result<Uuid, D::Error> {
+    pub(in super::super) fn child<'de, D: Deserializer<'de>>(data: D) -> Result<Uuid, D::Error> {
         let id = Uuid::deserialize(data)?;
         if id.is_nil() {
             return Err(D::Error::custom("Missing History entry"));
@@ -21,14 +21,16 @@ mod input {
         Ok(id)
     }
 
-    fn original<'de, D: Deserializer<'de>>(data: D) -> Result<ReportIdentity, D::Error> {
+    pub(in super::super) fn original<'de, D: Deserializer<'de>>(
+        data: D,
+    ) -> Result<ReportIdentity, D::Error> {
         let id = ReportIdentity::deserialize(data)?;
         id.validate()
             .map_err(|_| D::Error::custom("Missing original application"))?;
         Ok(id)
     }
 
-    fn revision<'de, D: Deserializer<'de>>(data: D) -> Result<i64, D::Error> {
+    pub(in super::super) fn revision<'de, D: Deserializer<'de>>(data: D) -> Result<i64, D::Error> {
         let value = i64::deserialize(data)?;
         if !(1..=9_007_199_254_740_991).contains(&value) {
             return Err(D::Error::custom("Invalid application revision"));
@@ -100,6 +102,8 @@ mod input {
 
 #[cfg(target_os = "linux")]
 pub(crate) use input::{ChangeOfferInput, ChangeRequestInput, ReadChangesInput};
+#[cfg(target_os = "linux")]
+pub(super) use input::{child, original, revision};
 
 #[cfg(not(target_os = "linux"))]
 pub(crate) type ReadChangesInput = serde_json::Value;
@@ -128,7 +132,7 @@ pub(super) fn with_reviewed_pair(
 }
 
 #[cfg(target_os = "linux")]
-fn recording_settled(
+pub(super) fn recording_settled(
     held: &HeldSavedGoal<'_>,
     posting: &OwnedPosting,
     original: &OriginalPosting,
