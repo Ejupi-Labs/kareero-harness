@@ -80,13 +80,15 @@ class VisitControls(unittest.TestCase):
             self.assertIn('tests/desktop-distribution/' + source, visit.WORD_CONTROL_SOURCES)
 
     def test_pre_packet_activation_refusals_do_not_escape_file_binding(self):
-        from installed_word_copy_window import PRE_PACKET_REASONS
+        from installed_word_copy_window import LIBRARY_REASONS, PRE_PACKET_REASONS
 
         self.assertEqual(len(PRE_PACKET_REASONS), 12)
+        self.assertEqual(LIBRARY_REASONS, {'word-copy-library-' + phase for phase in
+                                         ('heading', 'file', 'checkbox', 'selection', 'role', 'cv')})
         for word_copy in (False, True):
             mode = 'word-copy' if word_copy else None
             pins = SimpleNamespace(variant=mode, fields=lambda: {'syntheticPin': 'a' * 64})
-            for reason in PRE_PACKET_REASONS:
+            for reason in PRE_PACKET_REASONS | LIBRARY_REASONS:
                 progress = visit.Progress(mode)
                 bound = progress.expected.index('campaign-file-bound') + 1
                 for length in (bound - 1, bound, bound + 1):

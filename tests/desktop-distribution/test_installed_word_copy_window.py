@@ -186,6 +186,75 @@ class PacketWindow(unittest.TestCase):
                 with self.assertRaises(actor.CopyFailure):
                     actor.library_choice(tree, FILE)
 
+    def test_reports_the_exact_library_file_and_checkbox_boundaries(self):
+        for fault, phase in (
+            ('foreign heading', 'heading'), ('wrong version', 'file'), ('foreign checkbox', 'checkbox'),
+            ('crossed label', 'checkbox'), ('additional checked file', 'selection'), ('foreign role', 'role'),
+        ):
+            with self.subTest(fault=fault):
+                tree = library()
+                tree[3]['native_role'] = tree[3]['role'] = 'label'
+                if fault == 'foreign heading':
+                    tree[1]['parent'] = tree[1]['actual_parent'] = None
+                if fault == 'wrong version':
+                    tree[3]['name'] = tree[3]['name'].replace(VERSION, PACKET)
+                if fault == 'foreign checkbox':
+                    tree[4]['parent'] = tree[4]['actual_parent'] = None
+                if fault == 'crossed label':
+                    tree.append(row('unrelated', 'library', 'label', 'Other file'))
+                    tree[4]['label_ids'] = ('unrelated',)
+                if fault == 'additional checked file':
+                    tree.append(row('other', 'library', 'check box', 'Other file',
+                                    states=actor.cv.AVAILABLE | {'CHECKED'}))
+                if fault == 'foreign role':
+                    tree[-1]['parent'] = tree[-1]['actual_parent'] = None
+                with self.assertRaisesRegex(actor.CopyFailure, '^word-copy-library-' + phase + '$'):
+                    actor.library_choice(tree, FILE)
+
+    def test_down_requires_the_focused_placeholder_and_confirms_cv_on_the_same_role(self):
+        def stage(focus, checked=False, value=None, role_id='role'):
+            tree = library()
+            tree[3]['native_role'] = tree[3]['role'] = 'label'
+            if checked:
+                tree[4]['states'].add('CHECKED')
+                tree[6]['id'] = role_id
+                tree[6]['text'] = value or ''
+            else:
+                tree.pop()
+            if focus:
+                next(item for item in tree if item['id'] == focus)['states'].add('FOCUSED')
+            return tree
+
+        for fault in ('none', 'missing-placeholder', 'changed-role', 'focus-left', 'conflicting-cv'):
+            with self.subTest(fault=fault):
+                initial = stage(None)
+                targeted = stage('choice')
+                checked = stage('choice', True, 'Choose a role')
+                before = stage('role', True, '' if fault == 'missing-placeholder' else 'Choose a role')
+                after = stage('choice' if fault == 'focus-left' else 'new-role' if fault == 'changed-role' else 'role',
+                              True, 'CV', role_id='new-role' if fault == 'changed-role' else 'role')
+                if fault == 'conflicting-cv':
+                    after[-1]['selection'] = {'Other document'}
+                journey = Mock()
+                journey.snapshot.side_effect = [(tree, (0, 0, 100, 100))
+                                                for tree in (initial, targeted, checked, before, after)]
+                with (patch.object(actor, 'command') as command,
+                      patch.object(actor, 'activate_pre_packet') as review):
+                    if fault == 'none':
+                        actor.pick_document(journey, FILE)
+                        review.assert_called_once()
+                    else:
+                        phase = 'role' if fault == 'missing-placeholder' else 'cv'
+                        with self.assertRaisesRegex(actor.CopyFailure, '^word-copy-library-' + phase + '$'):
+                            actor.pick_document(journey, FILE)
+                        review.assert_not_called()
+                    if fault == 'missing-placeholder':
+                        command.assert_not_called()
+                    else:
+                        command.assert_called_once_with('xdotool', 'key', '--clearmodifiers', 'Down',
+                                                        reason='campaign-input')
+                    self.assertEqual([call.args for call in journey.key.call_args_list], [('space',)])
+
     def test_cancel_is_verified_before_the_only_explicit_copy(self):
         packet = SimpleNamespace(document=FILE, packet_id=PACKET)
         folder = Path('/synthetic/home/word-copy')
