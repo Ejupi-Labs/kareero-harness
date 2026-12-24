@@ -167,9 +167,100 @@ fn separate_process_uses_the_previously_recorded_pair() {
         }
         "cold-empty" => assert_eq!(count(&pair), Ok(0)),
         "cold-one" => assert_eq!(count(&pair), Ok(1)),
+        "cold-original-follow" => original_index_is_readable(&pair),
         "cold-held" => assert_eq!(count(&pair), Err(PrivateStoreUnavailable)),
         _ => panic!("unsupported child action"),
     }
+}
+
+const FOLLOW_TABLE: &str = "CREATE TABLE followed_company_follow_outcomes (association BLOB NOT NULL, outcome TEXT NOT NULL) STRICT";
+const SAVE_FOLLOW: &str = "INSERT INTO followed_company_follow_outcomes VALUES (X'01','saved')";
+const REBUILD_FOLLOWS: &str = "REINDEX main.followed_company_one_original_save";
+
+fn maintenance_denied(rows: &PreparedRows<'_>) {
+    assert_eq!(
+        rows.execute(REBUILD_FOLLOWS, [])
+            .unwrap_err()
+            .sqlite_error_code(),
+        Some(ErrorCode::AuthorizationForStatementDenied),
+    );
+}
+
+fn original_index_is_readable(pair: &HeldPair) {
+    read_prepared_pair(pair.pair(), &Current, |rows| {
+        assert!(rows.create_original_follow_index().is_err());
+        maintenance_denied(rows);
+        let definition: String = rows.query_row(
+            "SELECT sql FROM sqlite_schema WHERE type='index' AND name='followed_company_one_original_save'",
+            [], |row| row.get(0),
+        )?;
+        assert_eq!(definition, "CREATE UNIQUE INDEX followed_company_one_original_save ON followed_company_follow_outcomes (association) WHERE outcome = 'saved'");
+        let counts: (u32, u32) = rows.query_row(
+            "SELECT count(*),sum(outcome='saved') FROM followed_company_follow_outcomes",
+            [], |row| Ok((row.get(0)?,row.get(1)?)),
+        )?;
+        assert_eq!(counts, (2,1));
+        assert!(rows.execute(SAVE_FOLLOW, []).is_err());
+        Ok(())
+    }).unwrap();
+}
+
+#[test]
+fn the_original_follow_constraint_is_created_only_by_its_guarded_writer() {
+    let (_temp, original) = pristine();
+    assert_eq!(
+        write_prepared_pair(original.pair(), &Current, |rows| {
+            rows.execute(FOLLOW_TABLE, [])?;
+            Ok(())
+        }),
+        PreparedPairResult::CommittedCandidate(())
+    );
+    let rollback = write_prepared_pair(original.pair(), &Current, |rows| {
+        // Calling the ordinary SQL interface with the identical text cannot
+        // supply the scoped internal index-fill authorization.
+        assert_eq!(
+            rows.execute(PreparedRows::ORIGINAL_FOLLOW_INDEX, [])
+                .unwrap_err()
+                .sqlite_error_code(),
+            Some(ErrorCode::AuthorizationForStatementDenied)
+        );
+        rows.create_original_follow_index()?;
+        maintenance_denied(rows);
+        rows.execute(SAVE_FOLLOW, [])?;
+        Err::<(), _>(PrivateStoreUnavailable)
+    });
+    assert_eq!(rollback, PreparedPairResult::RolledBack);
+    let committed = write_prepared_pair(original.pair(), &Current, |rows| {
+        let objects: u32 =
+            rows.query_row("SELECT count(*) FROM sqlite_schema", [], |row| row.get(0))?;
+        assert_eq!(objects, 1);
+        rows.create_original_follow_index()?;
+        maintenance_denied(rows);
+        assert!(rows.create_original_follow_index().is_err());
+        maintenance_denied(rows);
+        rows.execute(SAVE_FOLLOW, [])?;
+        assert_eq!(
+            rows.execute(SAVE_FOLLOW, [])
+                .unwrap_err()
+                .sqlite_error_code(),
+            Some(ErrorCode::ConstraintViolation)
+        );
+        rows.execute(
+            "INSERT INTO followed_company_follow_outcomes VALUES (X'01','already_followed')",
+            [],
+        )?;
+        Ok(())
+    });
+    assert_eq!(committed, PreparedPairResult::CommittedCandidate(()));
+    child(&original, "cold-original-follow", 0);
+    let again = write_prepared_pair(original.pair(), &Current, |rows| {
+        maintenance_denied(rows);
+        assert!(rows.create_original_follow_index().is_err());
+        maintenance_denied(rows);
+        Err::<(), _>(PrivateStoreUnavailable)
+    });
+    assert!(!matches!(again, PreparedPairResult::CommittedCandidate(())));
+    child(&original, "cold-original-follow", 0);
 }
 
 #[test]
