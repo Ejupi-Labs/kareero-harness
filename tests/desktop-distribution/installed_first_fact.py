@@ -1,5 +1,7 @@
 """Observe an unchanged application and its first career fact through the real keyboard."""
 
+import re
+
 from installed_form_reader import FIRST_FACT_READER_FAILURES, form_observation
 from installed_packet_question import field_candidates, field_choices, owns_keyboard
 
@@ -38,10 +40,10 @@ def expected_documents(title, contribution, motivation):
              ('body', contribution), ('body', 'Thank you for considering my application.'), ('body', NAME), ('body', CONTACT)))
 
 
-def exact_field(rows, label, roles, require):
+def exact_field(rows, label, roles, require, reason="first-fact-values"):
     candidates = field_candidates(rows, label)
     choices = field_choices(rows, label, roles)
-    require(len(candidates) == len(choices) == 1 and choices[0] is candidates[0], "first-fact-values")
+    require(len(candidates) == len(choices) == 1 and choices[0] is candidates[0], reason)
     return choices[0]
 
 
@@ -76,22 +78,30 @@ def require_initial_include(rows, contribution, viewport, require):
     return target
 
 
-def empty_application(window, require, *, returned=False):
+def empty_application(window, require, *, returned=False, check_answers=False, reason="first-fact-empty"):
     expected = RESUME if returned else ADD
     window.observe('What experience supports this application?', RETAINED if returned else GUIDANCE,
-                   reason='first-fact-empty')
+                   reason=reason)
     if returned:
         window.observe(EMPTY_RETURN, reason='first-fact-return')
-    window.expect(expected, reason='first-fact-empty')
+    window.expect(expected, reason=reason)
     with form_observation(window, diagnostic="first-fact-return-empty-reader" if returned else None):
         rows = window.snapshot()
-        approval = exact_field(rows, APPROVAL, CHECKBOXES, require)
+        approval = exact_field(rows, APPROVAL, CHECKBOXES, require, reason if check_answers else "first-fact-values")
         checked_controls = [row for row in rows if row['role'] == 'check box' and 'VISIBLE' in row['states']]
         actions = [row['name'] for row in rows if row['role'] in ('push button', 'button')
                    and row['name'] in (ADD, RESUME, 'Review fact save')
                    and {'VISIBLE', 'ENABLED', 'SENSITIVE'} <= row['states']]
         require(checked_controls == [approval] and not include_choices(rows) and actions == [expected],
-                'first-fact-empty')
+                reason)
+        if check_answers:
+            for label in (NAME_QUESTION, CONTACT_QUESTION, MOTIVATION_QUESTION):
+                require(exact_field(rows, label, ENTRIES, require, reason)['text'] == '', reason)
+            unavailable = re.compile(r"Open saved version [0-9]+|Start a new version|Save reviewed version|"
+                                     r"Check this save|Retry the same save|Export Word documents|Saved versions")
+            require('CHECKED' not in approval['states'] and not any(
+                row['role'] in ('push button', 'button', 'heading') and 'VISIBLE' in row['states']
+                and unavailable.fullmatch(row['name']) for row in rows), reason)
 
 
 def field_value(window, label, value, reason, require):

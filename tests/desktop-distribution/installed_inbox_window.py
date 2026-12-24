@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 
 from installed_desktop_window import (
-    BUTTONS, DISCLOSURES, SELECTS, controls, normalize, require, text_values, visible_text,
+    BUTTONS, DISCLOSURES, SELECTS, controls, in_view, normalize, require, text_values, visible_text,
 )
 from installed_inbox_receipts import A, B, CRITERION, GOAL, OTHER_GOAL, TITLE, Receipt, Receiver
 
@@ -116,7 +116,22 @@ def later_goal_empty(window):
     window.expect("Browser inbox", reason=reason)
 
 
-def deliver_and_link(window, receiver: Receiver, posting, other: Receipt | None = None):
+def linked_focus(window, name, reason):
+    """Observe an unchanged native focus arrival without navigating to it."""
+    def ready(rows):
+        candidates = [row for row in rows if row["role"] in BUTTONS and "VISIBLE" in row["states"]
+                      and (row["name"] == name if isinstance(name, str) else name.fullmatch(row["name"]))]
+        focused = [row for row in rows if "FOCUSED" in row["states"]
+                   and ("FOCUSABLE" in row["states"] or row["role"] in BUTTONS)
+                   and row["role"] not in ("scroll pane", "document web")]
+        return (len(candidates) == len(focused) == 1 and focused[0] is candidates[0]
+                and controls(rows, name, BUTTONS) == candidates and in_view(candidates[0], window.client()))
+
+    window.wait(ready, reason, seconds=2)
+
+
+def deliver_and_link(window, receiver: Receiver, posting, other: Receipt | None = None, *,
+                     choose_earlier=False, stop_at_confirmation=False):
     receipt = receiver.admit(posting)
     receiver.check(receipt, "MATCHING_CURRENT")
     reason = "inbox-review"
@@ -132,7 +147,7 @@ def deliver_and_link(window, receiver: Receiver, posting, other: Receipt | None 
     window.click("Choose a goal", reason)
     window.observe("Choose the goal this listing belongs to. 2 goals shown.", reason=reason)
     picker = window.focus("Saved goal", SELECTS, reason)
-    if GOAL not in picker.get("selected", ()):
+    if choose_earlier or GOAL not in picker.get("selected", ()):
         # The two distinct titles are displayed newest first. The deliberate
         # End choice must still be confirmed as the earlier goal before Link.
         window.key("End", reason)
@@ -140,16 +155,19 @@ def deliver_and_link(window, receiver: Receiver, posting, other: Receipt | None 
     link = window.focus("Link to selected goal", BUTTONS, reason)
     require(link_description(link) and destination_matches(window.snapshot()), reason)
     window.key("Return", reason)
-    check = named_result("Check assignment", UNCERTAIN)
+    check = "Check assignment " + UNCERTAIN if choose_earlier else named_result("Check assignment", UNCERTAIN)
     rows = window.wait(lambda tree: confirmed_link(tree) or controls(tree, check, BUTTONS), reason)
+    if choose_earlier and confirmed_link(rows):
+        require(not controls(rows, check, BUTTONS), reason)
     if not confirmed_link(rows):
         # Resolve the original uncertain link once. An unresolved check or a
         # proposed Retry is a held verification, with no second assignment.
         window.click(check, reason)
         window.wait(confirmed_link, reason)
     receiver.check(receipt, "EMPTY")
-    window.click(named_result("Back", LINKED), reason)
-    window.return_focus("Browser inbox")
+    if not stop_at_confirmation:
+        window.click(named_result("Back", LINKED), reason)
+        window.return_focus("Browser inbox")
     return receipt
 
 
