@@ -73,7 +73,9 @@ fn the_approved_page_stays_with_its_own_job_without_exposing_a_second_source() {
     let ordinary = ReviewedObservation::from_source(observed.clone()).unwrap();
     let public = serde_json::to_value(CompanySourcePreview::from(observed.clone())).unwrap();
     let (retained, preview) = review_selected_page((observed.clone(), job)).unwrap();
-    assert!(retained != ordinary);
+    let controlled = cfg!(feature = "verified-employer-openings");
+    assert_eq!(retained.opening().is_some(), controlled);
+    assert_eq!(retained != ordinary, controlled);
     assert_eq!(serde_json::to_value(&preview).unwrap(), public);
     assert!(!public.to_string().contains("greenhouse.io"));
     let (plain, preview) = review_selected_page((observed, None)).unwrap();
