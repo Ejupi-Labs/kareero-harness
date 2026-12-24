@@ -134,11 +134,20 @@ PICKER_FOCUS = "firefox-file-picker-focus"
 PICKER_LOCATION = "firefox-file-picker-location"
 PICKER_READBACK = "firefox-file-picker-readback"
 PICKER_DISMISSAL = "firefox-file-picker-dismissal"
+PICKER_DISMISSAL_OWNER = PICKER_DISMISSAL + "-owner"
 LOCATION_NAMES = {"", "Location", "Location:"}
 
 
 class PickerIncomplete(CheckFailure):
     """An incomplete observation may be repeated under the same X ownership."""
+
+
+class PickerReadFailed(CheckFailure):
+    """A dismissal observation was interrupted before yielding a response."""
+
+
+class PickerWindowRetired(Exception):
+    """The X server reported BadWindow for the exact retiring transient."""
 
 
 class FirefoxTreeIncomplete(CheckFailure):
@@ -152,8 +161,8 @@ def same_name(actual, expected):
     return actual == expected if isinstance(expected, str) else expected.fullmatch(actual) is not None
 
 
-def window_rows(reason="firefox-window-identity"):
-    output = input_command("wmctrl", "-lp", reason=reason)
+def window_rows(reason="firefox-window-identity", *, read=None):
+    output = (input_command if read is None else read)("wmctrl", "-lp", reason=reason)
     rows = []
     for line in output.splitlines():
         parts = line.split(None, 3)
@@ -178,13 +187,18 @@ def picker_window_row(rows, main):
 
 
 def picker_properties(properties, reported_pid, pid, main):
+    require(reported_pid == str(pid), PICKER_OWNER)
+    return picker_window_properties(properties, pid, main)
+
+
+def picker_window_properties(properties, pid, main, reason=PICKER_OWNER):
     owners = re.findall(r"^_NET_WM_PID\(CARDINAL\) = (\d+)$", properties, re.M)
     parents = re.findall(r"^WM_TRANSIENT_FOR\(WINDOW\): window id # (0x[0-9a-fA-F]+)$", properties, re.M)
     types = re.findall(r"^_NET_WM_WINDOW_TYPE\(ATOM\) = (.+)$", properties, re.M)
-    require(owners == [str(pid)] and reported_pid == str(pid) and len(parents) == len(types) == 1
-            and int(parents[0], 16) == int(main, 16), PICKER_OWNER)
+    require(owners == [str(pid)] and len(parents) == len(types) == 1
+            and int(parents[0], 16) == int(main, 16), reason)
     atoms = {atom.strip() for atom in types[0].split(",")}
-    require("_NET_WM_WINDOW_TYPE_DIALOG" in atoms and "_NET_WM_WINDOW_TYPE_NORMAL" not in atoms, PICKER_OWNER)
+    require("_NET_WM_WINDOW_TYPE_DIALOG" in atoms and "_NET_WM_WINDOW_TYPE_NORMAL" not in atoms, reason)
     captions = []
     for prop in ("_NET_WM_NAME", "WM_NAME"):
         lines = [line for line in properties.splitlines() if line.startswith(prop)]
@@ -257,9 +271,13 @@ def bound_window_caption(captions):
 def bound_caption(root, inner, observations):
     titles = [bound_window_caption(captions) for captions in observations]
     require(len(titles) == 2 and titles[0] == titles[1], CAPTION_CHANGED)
+    return bound_accessible_caption(root, inner, titles[0])
+
+
+def bound_accessible_caption(root, inner, window_title):
     outer = root.get("caption", root["name"])
     require(outer, CAPTION_MISSING)
-    require(outer == titles[0], CAPTION_OUTER_CONFLICT)
+    require(outer == window_title, CAPTION_OUTER_CONFLICT)
     name = inner.get("caption", inner["name"])
     require(name not in FILE_TITLES or name == outer, CAPTION_INNER)
     return outer
@@ -1005,7 +1023,7 @@ def intersects(row, viewport):
     return x < left + window_width and y < top + window_height and x + width > left and y + height > top
 
 
-def accessible_picker(rows, captions, viewport, identity=None, *, bound_titles=None):
+def accessible_picker(rows, captions, viewport, identity=None, *, bound_titles=None, dismissing_title=None):
     native_rows = native(rows)
     windows = [row for row in native_rows if row["role"] in ("dialog", "file chooser")]
     visible = [row for row in native_rows if VISIBLE <= row["states"] and row["role"] != "document web"]
@@ -1059,13 +1077,15 @@ def accessible_picker(rows, captions, viewport, identity=None, *, bound_titles=N
     unapproved = any(title and title not in FILE_TITLES for title in (*captions, outer_title))
     bound = bound_identity(identity) or (bound_titles is not None and nested and unapproved)
     if bound:
-        require(nested and bound_titles is not None and "ACTIVE" in root["states"] and "ACTIVE" not in inner["states"],
+        require(nested and (bound_titles is not None or dismissing_title is not None)
+                and "ACTIVE" in root["states"] and "ACTIVE" not in inner["states"],
                 PICKER_SHAPE)
         complete_ancestry(rows, [root, *subtree])
         applications = [row for row in rows if row["role"] == "application"]
         require(len(applications) == 1 and applications[0].get("owner") is not None
                 and all(row.get("owner") == applications[0]["owner"] for row in (root, *subtree)), PICKER_OWNER)
-        title = bound_caption(root, inner, bound_titles)
+        title = (bound_accessible_caption(root, inner, dismissing_title) if dismissing_title is not None
+                 else bound_caption(root, inner, bound_titles))
         root = {**root, "bound_load": True}
     else:
         title = picker_caption(root, inner, captions)
@@ -3130,6 +3150,7 @@ class FirefoxSession:
         self.observations = []
         self.presentation_title = None
         self.load_binding = None
+        self.dismissed_picker = None
         self.waiting_for_picker = False
         self.listed_candidate = None
         self.listed_title = None
@@ -3221,8 +3242,8 @@ class FirefoxSession:
         except FirefoxTreeIncomplete:
             return []
 
-    def window_viewport(self, target, reason):
-        info = input_command("xwininfo", "-id", target, reason=reason)
+    def window_viewport(self, target, reason, *, read=None):
+        info = (input_command if read is None else read)("xwininfo", "-id", target, reason=reason)
         patterns = (r"Absolute upper-left X:\s+(-?\d+)", r"Absolute upper-left Y:\s+(-?\d+)",
                     r"Width:\s+(\d+)", r"Height:\s+(\d+)")
         values = [re.search(pattern, info) for pattern in patterns]
@@ -3306,8 +3327,12 @@ class FirefoxSession:
         self.wait(load_button, "firefox-addon-load", seconds=35)
         self.activate_load()
         self.load_file()
+        self.confirm_loaded_addon()
+        self.mark("firefox-paired-addon-loaded")
 
+    def confirm_loaded_addon(self):
         def loaded(rows):
+            self.require_dismissed_picker()
             page = within(rows, "document web", DEBUG)
             viewport = self.viewport()
             if not control(page, "Temporary Extensions (1)", BUTTONS, viewport, "firefox-addon-load"):
@@ -3316,6 +3341,7 @@ class FirefoxSession:
                                                        "description value", "table cell"})
             return ADDON in values and "listing-inbox@kareero.org" in values
 
+        self.require_dismissed_picker()
         self.wait(loaded, "firefox-addon-load", seconds=20)
         rows, viewport, browser_caption = self.debugger_snapshot()
         context, page = debugger_page(rows, viewport, browser_caption, 1)
@@ -3323,7 +3349,7 @@ class FirefoxSession:
         values = visible_values(page, viewport, {"section", "label", "text", "static", "paragraph", "heading",
                                                    "description value", "table cell"})
         require(ADDON in values and "listing-inbox@kareero.org" in values, "firefox-addon-load")
-        self.mark("firefox-paired-addon-loaded")
+        self.require_dismissed_picker()
 
     def load_principal(self):
         return (self.window, self.process.pid, self.generation, self.firefox)
@@ -3507,66 +3533,143 @@ class FirefoxSession:
     def wait_for_dismissal(self, target, identity):
         deadline = time.monotonic() + 15
         main, xid = int(self.window, 16), int(target, 16)
+        absent = retired = False
+
+        def read(*argv, reason=PICKER_DISMISSAL):
+            return self.dismissal_command(deadline, target, *argv, reason=reason)
+
+        def inventory():
+            nonlocal absent
+            browser, candidate = self.dismissal_inventory(target, identity, read)
+            require(not absent or candidate is None, PICKER_DISMISSAL)
+            absent = candidate is None
+            return browser, candidate
+
+        def focus(command):
+            value = read("xdotool", command).strip()
+            require(re.fullmatch(r"[0-9]{1,10}", value) is not None, PICKER_DISMISSAL)
+            current = int(value)
+            require(current in (main, xid, 0, 1), PICKER_DISMISSAL)
+            return current
+
         while time.monotonic() < deadline:
-            candidate = picker_window_row(self.owned_windows(PICKER_DISMISSAL), self.window)
-            if candidate is None:
-                if self.x_focus(PICKER_DISMISSAL) == (main, main):
-                    try:
-                        self.active()
-                    except CheckFailure:
-                        raise CheckFailure(PICKER_DISMISSAL) from None
-                    require(self.x_focus(PICKER_DISMISSAL) == (main, main), PICKER_DISMISSAL)
-                    self.owned_generation(PICKER_DISMISSAL)
-                    return
+            browser, candidate = inventory()
+            started_absent = absent
+            observed_picker = True
+            try:
+                # Validate each reply before the next native command can lose
+                # the original window. A successful foreign focus is terminal.
+                active = focus("getactivewindow")
+                focused = focus("getwindowfocus")
+                if candidate is not None:
+                    captions = self.dismissal_picker_properties(target, candidate[4], identity, retired, read)
+                    if (active, focused) == (xid, xid):
+                        observed_picker = self.observe_dismissing_picker(target, identity, browser[4], captions, read)
+            except PickerWindowRetired:
+                retired = True
+            except PickerReadFailed as failed:
+                # Only a newly confirmed absence permits another passive
+                # sample after a read interruption. Never repeat an unknown
+                # failure while the old window remains registered.
+                if started_absent:
+                    raise
+                inventory()
+                require(absent, failed.reason)
             else:
-                require(candidate[0] == target, PICKER_DISMISSAL)
-                if bound_identity(identity):
-                    require(candidate[4], CAPTION_MISSING)
-                    require(candidate[4] == identity[1], CAPTION_CHANGED)
-                elif candidate[4]:
-                    require(approved_caption(candidate[4]) == identity[1], CAPTION_CHANGED)
-                focus = self.x_focus(PICKER_DISMISSAL)
-                require(set(focus) <= {main, xid}, PICKER_DISMISSAL)
-                if focus == (xid, xid):
-                    try:
-                        self.observe_picker(target, identity, until=deadline)
-                    except CheckFailure as failed:
-                        # The expected dismissal may cross an accessibility
-                        # read. Preserve any observed title disagreement and
-                        # allow other interruptions only after positive absence.
-                        if failed.reason.startswith(PICKER_CAPTION):
-                            raise
-                        require(picker_window_row(self.owned_windows(PICKER_DISMISSAL), self.window) is None,
-                                failed.reason)
-                elif bound_identity(identity):
-                    self.check_bound_dismissal_title(target, candidate[4], identity)
+                inventory()
+                if started_absent and (active, focused) == (main, main):
+                    if (focus("getactivewindow"), focus("getwindowfocus")) == (main, main):
+                        self.owned_generation(PICKER_DISMISSAL)
+                        require(time.monotonic() < deadline, PICKER_DISMISSAL)
+                        self.dismissed_picker = target, identity
+                        return
+                # Zero and PointerRoot carry no keyboard ownership. Neither
+                # they nor lost AT-SPI content can stand in for retirement.
+                require((active not in (0, 1) and focused not in (0, 1) and observed_picker)
+                        or absent or retired, PICKER_DISMISSAL)
+            if retired and not absent:
+                inventory()
             time.sleep(0.1)
         raise CheckFailure(PICKER_DISMISSAL)
 
-    def check_bound_dismissal_title(self, target, title, identity):
-        # Focus can return to the main browser before the transient vanishes.
-        # Keep checking its raw X title and principal while it remains listed.
+    def dismissal_command(self, deadline, target, *argv, reason=PICKER_DISMISSAL):
+        remaining = deadline - time.monotonic()
+        require(remaining > 0, reason)
         try:
-            properties = input_command("xprop", "-id", target, "_NET_WM_PID", "_NET_WM_WINDOW_TYPE", "WM_TRANSIENT_FOR",
-                                       "_NET_WM_NAME", "WM_NAME", reason=PICKER_DISMISSAL)
-            reported = input_command("xdotool", "getwindowpid", target, reason=PICKER_DISMISSAL).strip()
-            captions = picker_properties(properties, reported, self.process.pid, self.window)
-        except CheckFailure as failed:
-            if failed.reason.startswith(PICKER_CAPTION):
-                raise
-            require(picker_window_row(self.owned_windows(PICKER_DISMISSAL), self.window) is None, failed.reason)
-            return
-        current = picker_window_row(self.owned_windows(PICKER_DISMISSAL), self.window)
-        if current is None:
-            # The last readable properties can still contradict the pinned
-            # title; a later disappearance does not erase that evidence.
-            raw = raw_x_caption(captions)
+            completed = subprocess.run(argv, capture_output=True, check=True, timeout=min(8, remaining))
+        except subprocess.CalledProcessError as failed:
+            # A partially successful query can already contain contradictory
+            # facts. Losing the window cannot resolve such a response.
+            if failed.stdout:
+                raise CheckFailure(reason) from None
+            if argv[:3] == ("xprop", "-id", target):
+                stderr = (failed.stderr or b"").decode(errors="replace")
+                errors = re.findall(r"^X Error of failed request:\s*(.+)$", stderr, re.M)
+                ids = re.findall(r"^\s*Resource id in failed request:\s*(0x[0-9a-fA-F]+)$", stderr, re.M)
+                if errors == ["BadWindow (invalid Window parameter)"] and len(ids) == 1 \
+                        and int(ids[0], 16) == int(target, 16):
+                    raise PickerWindowRetired() from None
+            raise PickerReadFailed(reason) from None
+        except subprocess.TimeoutExpired as failed:
+            if failed.stdout:
+                raise CheckFailure(reason) from None
+            raise PickerReadFailed(reason) from None
+        except (OSError, subprocess.SubprocessError):
+            raise PickerReadFailed(reason) from None
+        return completed.stdout.decode(errors="replace")
+
+    def dismissal_inventory(self, target, identity, read=None):
+        self.owned_generation(PICKER_DISMISSAL)
+        rows = window_rows(PICKER_DISMISSAL, read=read)
+        by_window = {int(row[0], 16): row for row in rows}
+        require(len(by_window) == len(rows), PICKER_DISMISSAL)
+        browser = by_window.get(int(self.window, 16))
+        candidate = by_window.get(int(target, 16))
+        owner = str(self.process.pid)
+        require(browser is not None and browser[2] == owner and browser[4].endswith("Mozilla Firefox")
+                and (self.load_binding is None or browser[4] == self.load_binding[2]), PICKER_DISMISSAL)
+        require(all(row[2] != owner or row is browser or row is candidate for row in rows), PICKER_DISMISSAL)
+        if candidate is not None:
+            require(candidate[2] == owner, PICKER_DISMISSAL)
+            title = candidate[4]
+            if bound_identity(identity):
+                require(title, CAPTION_MISSING)
+                require(title == identity[1], CAPTION_CHANGED)
+            elif title:
+                require(approved_caption(title) == identity[1], CAPTION_CHANGED)
+        return browser, candidate
+
+    def dismissal_picker_properties(self, target, listed_title, identity, retired, read):
+        properties = read("xprop", "-id", target, "_NET_WM_PID", "_NET_WM_WINDOW_TYPE", "WM_TRANSIENT_FOR",
+                          "_NET_WM_NAME", "WM_NAME")
+        require(not retired, PICKER_DISMISSAL)
+        captions = picker_window_properties(properties, self.process.pid, self.window, PICKER_DISMISSAL_OWNER)
+        raw = raw_x_caption(captions)
+        if bound_identity(identity):
             require(raw is not None, CAPTION_MISSING)
-            require(raw == title == identity[1], CAPTION_WINDOW_CONFLICT)
-            return
-        require(current[0] == target, PICKER_DISMISSAL)
-        raw = bound_window_caption((*captions, title, current[4]))
-        require(raw == identity[1], CAPTION_CHANGED)
+            require(raw == listed_title == identity[1], CAPTION_WINDOW_CONFLICT)
+        elif raw is not None:
+            require(approved_caption(raw) == identity[1], CAPTION_CHANGED)
+        reported = read("xdotool", "getwindowpid", target).strip()
+        require(reported == str(self.process.pid), PICKER_DISMISSAL_OWNER)
+        return (*captions, listed_title)
+
+    def observe_dismissing_picker(self, target, identity, browser_caption, captions, read):
+        viewport = self.window_viewport(target, PICKER_DISMISSAL, read=read)
+        rows = firefox_tree(self.process.pid, chooser_only=True, browser_caption=browser_caption)
+        self.current_load_binding(rows, browser_caption)
+        if not any(row["role"] in ("dialog", "file chooser") for row in native(rows)):
+            return False
+        chooser = accessible_picker(rows, captions, viewport, identity,
+                                    dismissing_title=identity[1] if bound_identity(identity) else None)
+        require_picker(chooser, identity)
+        return True
+
+    def require_dismissed_picker(self):
+        require(self.dismissed_picker is not None, PICKER_DISMISSAL)
+        target, identity = self.dismissed_picker
+        _, candidate = self.dismissal_inventory(target, identity)
+        require(candidate is None, PICKER_DISMISSAL)
 
     def load_file(self):
         stage = "presentation"
