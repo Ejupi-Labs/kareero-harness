@@ -14,6 +14,7 @@ SOURCE = 'Verified source: greenhouse · synthetic · Posting reference: 42'
 FILE = SimpleNamespace(filename='CV variant.docx', version=VERSION, digest='a' * 64, size=375,
                        operation='123e4567-e89b-42d3-a456-000000000024')
 IDENTITY = ('greenhouse', 'synthetic', '42')
+ORIGINAL_REVIEW = 'c' * 64
 
 
 def row(key, parent, role, value='', *, states=None, labels=(), descriptions=()):
@@ -44,6 +45,29 @@ def library():
         row('label', 'file', 'label', 'Use as'),
         row('role', 'file', 'combo box', f'Use as {FILE.filename} · DOCX Version {VERSION}', labels=('label', 'caption')),
     ]
+
+
+def reader(packet, *, expanded=False, focused='confirmed'):
+    tree = [
+        row('reader', None, 'section'), row('heading', 'reader', 'heading', 'Original saved CV'),
+        row('member', 'reader', 'paragraph', f'{FILE.filename} · Version {FILE.version}'),
+        row('details', 'reader', 'section'),
+        row('summary', 'details', 'toggle button', 'File and review details'),
+        row('confirmed', 'reader', 'paragraph', actor.CONFIRMED),
+        row('button', 'reader', 'push button', actor.COPY),
+    ]
+    if expanded:
+        tree[5:5] = [row('packet', 'details', 'paragraph', f'Packet version {PACKET} · Word SHA-256 {FILE.digest}'),
+                     row('review', 'details', 'paragraph',
+                         f'Confirmed Word file · {FILE.size} bytes · Original review {FILE.operation} · '
+                         f'Review SHA-256 {ORIGINAL_REVIEW} · Packet review SHA-256 {packet.review_digest}')]
+    next(item for item in tree if item['id'] == focused)['states'].add('FOCUSED')
+    return tree
+
+
+def saved_cv_packet():
+    return SimpleNamespace(packet_id=PACKET, review_digest='b' * 64,
+                           original_review_digest=ORIGINAL_REVIEW, document=FILE)
 
 
 class PacketWindow(unittest.TestCase):
@@ -115,20 +139,101 @@ class PacketWindow(unittest.TestCase):
         self.assertEqual([call.args[-1] for call in chooser.call_args_list], ['cancel'])
 
     def test_confirmed_reader_binds_packet_review_digest_before_copy(self):
-        packet = SimpleNamespace(packet_id=PACKET, review_digest='b' * 64, document=FILE)
-        tree = [
-            row('reader', None, 'section'), row('heading', 'reader', 'heading', 'Original saved CV'),
-            row('member', 'reader', 'paragraph', f'{FILE.filename} · Version {FILE.version}'),
-            row('packet', 'reader', 'paragraph', f'Packet version {PACKET} · Word SHA-256 {FILE.digest}'),
-            row('review', 'reader', 'paragraph', f'Confirmed Word file · {FILE.size} bytes · Original review {FILE.operation} · '
-                f'Review SHA-256 {"c" * 64} · Packet review SHA-256 {packet.review_digest}'),
-            row('confirmed', 'reader', 'paragraph', actor.CONFIRMED),
-            row('button', 'reader', 'push button', actor.COPY),
-        ]
-        self.assertEqual(actor.original_reader(tree, packet)['id'], 'button')
-        packet.review_digest = 'd' * 64
+        packet = saved_cv_packet()
+        expanded = reader(packet, expanded=True, focused='summary')
+        self.assertIsNone(actor.original_reader(reader(packet), packet))
+        self.assertEqual(actor.original_reader(expanded, packet)['id'], 'button')
+        for field in ('review_digest', 'original_review_digest'):
+            with self.subTest(field=field), self.assertRaises(actor.CopyFailure):
+                actor.original_reader(expanded, SimpleNamespace(**{**vars(packet), field: 'd' * 64}))
+
+        hidden = reader(packet, expanded=True, focused='summary')
+        next(item for item in hidden if item['id'] == 'review')['states'].discard('VISIBLE')
+        self.assertIsNone(actor.original_reader(hidden, packet))
+        misplaced = reader(packet, expanded=True, focused='summary')
+        wrong_branch = next(item for item in misplaced if item['id'] == 'review')
+        wrong_branch['parent'] = wrong_branch['actual_parent'] = 'reader'
         with self.assertRaises(actor.CopyFailure):
-            actor.original_reader(tree, packet)
+            actor.original_reader(misplaced, packet)
+
+    def test_reader_expands_the_scoped_details_once_before_copy(self):
+        packet = saved_cv_packet()
+        for focused in ('summary', 'confirmed'):
+            with self.subTest(focus_after_expansion=focused):
+                journey = Mock()
+                expanded = False
+                actions = []
+
+                def activate(label, *args, selector, **kwargs):
+                    nonlocal expanded
+                    if label == actor.cv.action_label('Read saved CV', VERSION):
+                        self.assertEqual(selector(card(saved=True))[0]['id'], 'action')
+                    elif label == 'File and review details':
+                        self.assertFalse(expanded)
+                        self.assertTrue(kwargs['reverse'])
+                        self.assertEqual(selector(reader(packet))[0]['id'], 'summary')
+                        expanded = True
+                    else:
+                        self.assertTrue(expanded)
+                        self.assertEqual(label, actor.COPY)
+                        self.assertEqual(selector(reader(packet, expanded=True, focused=focused))[0]['id'], 'button')
+                    actions.append(label)
+
+                journey.activate.side_effect = activate
+                def snapshot():
+                    if not actions:
+                        tree = card(saved=True)
+                    elif expanded:
+                        tree = reader(packet, expanded=True, focused=focused)
+                    else:
+                        tree = reader(packet)
+                    return tree, (0, 0, 800, 600)
+
+                journey.snapshot.side_effect = snapshot
+                actor.open_copy_panel(journey, packet, IDENTITY)
+                self.assertEqual(actions, [actor.cv.action_label('Read saved CV', VERSION),
+                                           'File and review details', actor.COPY])
+
+    def test_reader_refuses_unowned_or_preexpanded_details_before_keyboard_activation(self):
+        packet = saved_cv_packet()
+        for defect in ('focus', 'duplicate', 'outside', 'preexpanded', 'plain text', 'substituted'):
+            with self.subTest(defect=defect):
+                initial = reader(packet, expanded=defect == 'preexpanded',
+                                 focused='button' if defect == 'focus' else 'confirmed')
+                summary = next(item for item in initial if item['id'] == 'summary')
+                if defect == 'duplicate':
+                    initial.append(row('other-summary', 'reader', 'toggle button', 'File and review details'))
+                elif defect == 'outside':
+                    summary['parent'] = summary['actual_parent'] = None
+                elif defect == 'plain text':
+                    summary['role'] = summary['native_role'] = 'paragraph'
+                journey = Mock()
+                journey.snapshot.side_effect = [(card(saved=True), ()), (initial, ())]
+                actions = []
+
+                def activate(label, *args, selector, **kwargs):
+                    if defect == 'substituted' and label == 'File and review details':
+                        changed = reader(packet)
+                        next(item for item in changed if item['id'] == 'summary')['id'] = 'replaced-summary'
+                        selector(changed)
+                    actions.append(label)
+
+                journey.activate.side_effect = activate
+                with self.assertRaises(actor.CopyFailure):
+                    actor.open_copy_panel(journey, packet, IDENTITY)
+                self.assertEqual(actions, [actor.cv.action_label('Read saved CV', VERSION)])
+
+    def test_expanded_wrong_original_review_receives_no_copy_input(self):
+        packet = saved_cv_packet()
+        journey = Mock()
+        expanded = reader(packet, expanded=True, focused='summary')
+        details = next(item for item in expanded if item['id'] == 'review')
+        details['name'] = details['name'].replace(ORIGINAL_REVIEW, 'd' * 64)
+        journey.snapshot.side_effect = [(card(saved=True), ()), (reader(packet), ()), (expanded, ())]
+        with self.assertRaises(actor.CopyFailure):
+            actor.open_copy_panel(journey, packet, IDENTITY)
+        self.assertEqual([call.args[0] for call in journey.activate.call_args_list],
+                         [actor.cv.action_label('Read saved CV', VERSION), 'File and review details'])
 
     def test_restart_rejects_another_assessment_without_input(self):
         packet = SimpleNamespace(goal_id='goal', campaign_id='campaign', assessment_id='original',
@@ -140,3 +245,22 @@ class PacketWindow(unittest.TestCase):
         with self.assertRaises(actor.CopyFailure):
             actor.check_after_restart(journey, source, packet, Path('/synthetic/home/word-copy'))
         self.assertEqual(journey.mock_calls, [])
+
+    def test_restart_uses_the_same_confirmed_reader_before_checking_the_copy(self):
+        packet = saved_cv_packet()
+        packet.goal_id, packet.campaign_id, packet.assessment_id = 'goal', 'campaign', 'assessment'
+        packet.vacancy_id, packet.verification_id = 'vacancy', 'verification'
+        scope = {'context': {'campaignId': 'campaign', 'assessmentId': 'assessment',
+                             'selection': {'goalId': 'goal', 'vacancyId': 'vacancy'}},
+                 'publication': {'verificationId': 'verification', 'title': actor.cv.ROLE,
+                                 'identity': dict(zip(('authority', 'tenant', 'postingId'), IDENTITY))}}
+        timeline = []
+        journey = Mock()
+        folder = Path('/synthetic/home/word-copy')
+        with (patch.object(actor.cv, 'open_goal'), patch.object(actor, 'activate'),
+              patch.object(actor, 'open_copy_panel', side_effect=lambda *args: timeline.append('reader')) as open_reader,
+              patch.object(actor, 'use_chooser', side_effect=lambda *args: timeline.append('check')) as choose):
+            actor.check_after_restart(journey, scope, packet, folder)
+        open_reader.assert_called_once_with(journey, packet, IDENTITY)
+        choose.assert_called_once_with(journey, packet, folder, 'check')
+        self.assertEqual(timeline, ['reader', 'check'])

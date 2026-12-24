@@ -21,7 +21,8 @@ class WordCopyVisitControls(unittest.TestCase):
         self.inputs, self.file = object(), object()
         self.scope, self.source = {'scope': 'original'}, {'source': 'original'}
         self.packet = visit.records.PacketEvidence('packet', 'review', 'goal', 'campaign', 'assessment',
-                                                   'vacancy', 'verification', object(), (('packet-file', 'original'),))
+                                                   'vacancy', 'verification', 'original-review', object(),
+                                                   (('packet-file', 'original'),))
         self.empty = visit.records.FolderEvidence(('original parent',), ('empty directory',))
         self.saved = visit.records.FolderEvidence(self.empty.parent, ('saved directory',), ('packet directory',),
                                                       ('original file',), b'original word bytes')

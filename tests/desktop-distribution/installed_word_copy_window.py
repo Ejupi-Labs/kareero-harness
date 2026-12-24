@@ -18,6 +18,8 @@ VISIBLE = {'VISIBLE'}
 READY = cv.AVAILABLE - {'SHOWING'}
 TEXT = cv.VALUES | {'list item', 'status', 'status bar'}
 COPY = 'Save a Word copy…'
+DETAILS = 'File and review details'
+DISCLOSURES = {*cv.BUTTON_ROLES, 'toggle button', 'disclosure triangle'}
 SAVE = 'Choose folder and save'
 CHECK = 'Check saved copy'
 CONFIRMED = 'Original saved CV confirmed. Compare saved text checks the Word paragraphs against your original review.'
@@ -271,23 +273,79 @@ def save_packet(journey, file):
     return reviewed.packet_id
 
 
-def original_reader(tree, packet):
+def confirmed_reader(tree, packet):
     document = packet.document
     if not has(tree, 'Original saved CV', {'heading'}):
         return None
     _, scope = section(tree, 'Original saved CV', 'reader')
-    leaf(tree, f'{document.filename} · Version {document.version}', 'reader', scope)
-    leaf(tree, f'Packet version {packet.packet_id} · Word SHA-256 {document.digest}', 'reader', scope)
     if not has(scope, CONFIRMED):
         require(not has(scope, 'Read saved CV again', set(cv.BUTTON_ROLES)), 'reader')
         return None
-    pattern = re.compile(
-        f'Confirmed Word file · {document.size} bytes · Original review {re.escape(document.operation)} · '
-        f'Review SHA-256 [0-9a-f]{{64}} · Packet review SHA-256 {re.escape(packet.review_digest)}')
-    evidence = {value for row in scope if VISIBLE <= row['states']
-                for value in cv.values(row) if pattern.fullmatch(value)}
-    leaf(tree, unique(evidence, 'reader'), 'reader', scope)
+    leaf(tree, f'{document.filename} · Version {document.version}', 'reader', scope)
+    return scope, leaf(tree, CONFIRMED, 'reader', scope)
+
+
+def details_control(tree, scope):
+    caption = leaf(tree, DETAILS, 'reader', scope, roles=TEXT | DISCLOSURES)
+    index = cv.index_nodes(tree)
+    lineage = {caption['id'], *cv.ancestors(index, caption)}
+    control = unique((row for row in scope if row['id'] in lineage and row['native_role'] in DISCLOSURES
+                      and cv.values(row) in (set(), {DETAILS}) and READY <= row['states']), 'reader')
+    owner = index.get(control['parent'])
+    require(owner is not None, 'reader')
+    return control, cv.children(tree, owner)
+
+
+def visible_details(scope):
+    # These prefixes identify evidence rows only. A matching complete line is
+    # required before the copy control can receive input.
+    return {value for row in scope if VISIBLE <= row['states'] for value in cv.values(row)
+            if value.startswith('Confirmed Word file ·')
+            or value.startswith('Packet version ') and ' · Word SHA-256 ' in value}
+
+
+def original_reader(tree, packet, binding=None):
+    reader = confirmed_reader(tree, packet)
+    if reader is None:
+        return None
+    scope, _ = reader
+    summary, details = details_control(tree, scope)
+    require(binding is None or cv.control_binding(tree, summary) == binding, 'reader')
+    document = packet.document
+    require(DIGEST.fullmatch(document.digest) and DIGEST.fullmatch(packet.review_digest)
+            and DIGEST.fullmatch(packet.original_review_digest), 'reader')
+    expected = {f'Packet version {packet.packet_id} · Word SHA-256 {document.digest}',
+                f'Confirmed Word file · {document.size} bytes · Original review {document.operation} · '
+                f'Review SHA-256 {packet.original_review_digest} · Packet review SHA-256 {packet.review_digest}'}
+    observed = visible_details(scope)
+    require(observed <= expected and observed == visible_details(details), 'reader')
+    if observed != expected:
+        return None
+    for value in expected:
+        leaf(tree, value, 'reader', details)
     return button(scope, COPY, 'reader')
+
+
+def expand_reader_details(journey, packet):
+    tree, _, (scope, status) = wait(journey, lambda tree: confirmed_reader(tree, packet), 'reader')
+    focused = cv.focus_leaf(tree)
+    index = cv.index_nodes(tree)
+    require(focused in scope and cv.values(focused) == {CONFIRMED}
+            and (focused == status or focused['id'] in cv.ancestors(index, status)), 'reader')
+    summary, _ = details_control(tree, scope)
+    binding = cv.control_binding(tree, summary)
+
+    def closed_summary(tree):
+        reader = confirmed_reader(tree, packet)
+        require(reader is not None, 'reader')
+        scope, _ = reader
+        current, _ = details_control(tree, scope)
+        require(cv.control_binding(tree, current) == binding and not visible_details(scope), 'reader')
+        return [current]
+
+    closed_summary(tree)
+    journey.activate(DETAILS, selector=closed_summary, reverse=True, verified=True)
+    return binding
 
 
 def copy_panel(tree, packet):
@@ -309,7 +367,8 @@ def open_copy_panel(journey, packet, identity=('greenhouse', 'synthetic', '42'))
         return card.action if card else None
 
     activate(journey, cv.action_label('Read saved CV', packet.document.version), reader_entry, 'reader')
-    activate(journey, COPY, lambda tree: original_reader(tree, packet), 'reader')
+    binding = expand_reader_details(journey, packet)
+    activate(journey, COPY, lambda tree: original_reader(tree, packet, binding), 'reader')
 
 
 def use_chooser(journey, packet, folder, action):

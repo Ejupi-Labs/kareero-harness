@@ -32,6 +32,7 @@ class PacketEvidence:
     assessment_id: str
     vacancy_id: str
     verification_id: str
+    original_review_digest: str
     document: cv.observe.Document = field(repr=False)
     records: tuple = field(repr=False)
 
@@ -101,6 +102,10 @@ def read_packet(workspace, inputs, scope, source, file, packet_id):
         reread = cv.read_file(workspace, inputs, scope, source, document.version, document.size,
                               later=file.later_revision is not None)
         cv.require(reread == file, PACKET_FAILURE)
+        original_review = reread.lineage['review']
+        cv.require(cv.fields(original_review, ('operationId', 'reviewDigest'))
+                   and original_review['operationId'] == document.operation
+                   and cv.digest_text(original_review['reviewDigest']), PACKET_FAILURE)
         with cv.observe.reader(workspace.root / PACKET_DB, 0x4b434450) as db:
             cv.saved.exact_schema(db, 1, PACKET_SCHEMA)
             [(operation, goal, review, state, raw)] = cv.observe.rows(db,
@@ -116,7 +121,7 @@ def read_packet(workspace, inputs, scope, source, file, packet_id):
         cv.require(workspace.snapshot() == inventory, PACKET_FAILURE)
         return PacketEvidence(packet_id, review, goal, expected['campaignId'], expected['assessmentId'],
                               expected['selection']['vacancyId'], scope['publication']['verificationId'],
-                              reread.document, tuple(sorted(inventory.items())))
+                              original_review['reviewDigest'], reread.document, tuple(sorted(inventory.items())))
     except (cv.observe.Refusal, OSError, sqlite3.Error, KeyError, TypeError, ValueError, AttributeError):
         raise cv.observe.Refusal(PACKET_FAILURE) from None
 

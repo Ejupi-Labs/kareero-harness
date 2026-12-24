@@ -36,7 +36,8 @@ class WordCopyRecords(unittest.TestCase):
         self.workspace = SimpleNamespace(home=self.home, root=root, config=config, uid=os.getuid())
         self.document = copy.cv.observe.Document(ORIGINAL, TOK, VERSION, 'CV variant.docx', 'docx', 'document',
             copy.cv.observe.digest(CONTENT), len(CONTENT), CONTENT, None, None)
-        self.file = copy.cv.FileEvidence(self.document, {}, {}, None)
+        self.file = copy.cv.FileEvidence(self.document,
+            {'review': {'operationId': ORIGINAL, 'reviewDigest': 'e' * 64}}, {}, None)
         self.inputs = copy.cv.Inputs(GOAL, ())
         self.scope = copy.cv.source_scope(source(), GOAL, 600)
         origin = self.scope['publication']
@@ -90,6 +91,7 @@ class WordCopyRecords(unittest.TestCase):
         self.assertEqual((found.packet_id, found.goal_id, found.campaign_id, found.assessment_id),
                          (PACKET, GOAL, CAMPAIGN, ASSESSMENT))
         self.assertEqual(found.document, self.document)
+        self.assertEqual(found.original_review_digest, 'e' * 64)
         self.assertEqual(found.review_digest, copy.cv.observe.digest(copy.cv.records.canonical(self.record)))
 
     def test_refuses_unrelated_or_unsettled_packet_and_unverified_original(self):
