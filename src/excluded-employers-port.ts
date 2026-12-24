@@ -47,7 +47,7 @@ export type ExclusionOutcome =
 type HeldReview = { status: 'unavailable' };
 type ReadyReview = { status: 'ready'; owner: ExclusionOwner; original: ExclusionSelector<'original'> };
 
-type SavedEmployerReview = ReadyReview & {
+type SavedEmployerReview = ReadyReview & Coverage & {
   employer: VerifiedEmployer;
   review: ExclusionSelector<'exclusion-review'>;
 };

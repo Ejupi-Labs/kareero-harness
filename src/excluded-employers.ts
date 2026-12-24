@@ -1,4 +1,5 @@
 import './excluded-employers.css';
+import { isSavedReviewCoverage } from './excluded-employers-native-validation';
 import { escapeHtml } from './workspace-controls';
 import { waitForNativeResponse } from './local-goals';
 import { focusWorkspaceControl } from './workspace-focus';
@@ -34,6 +35,19 @@ function scopeName(scope: ExclusionScope, owner: ExclusionOwner) {
 
 function coverageText(scopes: readonly ExclusionScope[], owner: ExclusionOwner) {
   return scopes.map(scope => scopeName(scope, owner)).join(' and ') || 'None';
+}
+
+function reviewCoverage(scopes: readonly ExclusionScope[], owner: ExclusionOwner, id: string) {
+  const active = scopes.length
+    ? `<ul>${scopes.map(scope => `<li>${escapeHtml(scopeName(scope, owner))}</li>`).join('')}</ul>`
+    : '<p>No active exclusions for this employer apply to this goal.</p>';
+  return `<section class="excluded-coverage" data-exclusion-coverage aria-labelledby="${id}">
+    <h3 id="${id}">Active exclusions</h3>
+    <p class="supporting">Read when this review opened.</p>
+    ${active}
+    <p>If both scopes are active, reinstating one leaves the other in effect.</p>
+    ${scopes.length === 2 ? '<p>Open Excluded employers from Opportunities to review existing decisions.</p>' : ''}
+  </section>`;
 }
 
 function facts(entries: readonly (readonly [string, string])[], id?: string) {
@@ -159,13 +173,13 @@ function showHeading(host: HTMLElement) {
   focusWorkspaceControl(heading, host);
 }
 
-function beginReview(host: HTMLElement, title: string, view: ReturnType<typeof viewIn>, back: () => void) {
+function beginReview(host: HTMLElement, title: string, view: ReturnType<typeof viewIn>, back: () => void, backLabel = 'Cancel') {
   host.classList.add('excluded-employer-panel');
   host.innerHTML = `<section aria-label="${title}">
     <h2 tabindex="-1">${title}</h2>
     <div data-exclusion-facts></div>
     <div class="actions">
-      ${button('Cancel', 'back')}
+      ${button(backLabel, 'back')}
       ${button('Confirm exclusion', 'confirm', true)}
       ${button('Check original decision', 'check')}
     </div>
@@ -237,7 +251,7 @@ function wireConfirmation(
     originalScope = scope;
     options.freezeScope?.();
     options.onConfirm?.();
-    leave.textContent = options.backLabel;
+    if (leave.textContent !== options.backLabel) leave.textContent = options.backLabel;
     updateScope();
     void run(scope, false);
   });
@@ -275,6 +289,7 @@ export function mountSavedEmployerExclusion({ opener, panel, source, evidence, p
     const view = viewIn(panel, current, entry.signal);
     review = view;
     if (source) source.hidden = true;
+    const backLabel = 'Back to saved company';
     const controls = beginReview(panel, 'Review exclusion', view, () => {
       if (!view.active()) return;
       closeReview();
@@ -283,41 +298,49 @@ export function mountSavedEmployerExclusion({ opener, panel, source, evidence, p
         trigger.closest('.actions')?.querySelector<HTMLElement>('[data-exclusion-return]')?.removeAttribute('hidden');
       }
       focusWorkspaceControl(trigger, opener);
-    });
+    }, backLabel);
+    const unavailable = '<p>Review unavailable. Active exclusions could not be confirmed. Return to the saved company to read its evidence.</p>';
     try {
       const result = await port.reviewSavedEmployer(evidence, view.signal);
       if (!view.active()) return;
-      if (result.status !== 'ready' || !sameEmployer(identified, result.employer)) {
-        controls.publish('<p>Review unavailable. Return to the saved company to read its evidence.</p>');
+      if (result.status !== 'ready' || !sameEmployer(identified, result.employer)
+        || !isSavedReviewCoverage(result.applicableCoverage)) {
+        controls.publish(unavailable);
         return;
       }
+      const coverage = [...result.applicableCoverage];
+      const choices = [
+        { scope: 'this-goal', label: 'This goal', detail: result.owner.goal },
+        { scope: 'all-goals', label: 'All my goals', detail: `Applies to current and future goals for ${result.owner.applicant}.` },
+      ] as const;
       controls.details.innerHTML = `${employerFacts(result.employer)}${ownerFacts(result.owner, controls.ownerSummaryId)}
+        ${reviewCoverage(coverage, result.owner, `${controls.ownerSummaryId}-coverage`)}
         <fieldset class="excluded-scopes">
           <legend>Exclusion scope</legend>
-          <label><input type="radio" name="excluded-employer-scope" value="this-goal">
-            <span><strong>This goal</strong><span>${escapeHtml(result.owner.goal)}</span></span></label>
-          <label><input type="radio" name="excluded-employer-scope" value="all-goals">
-            <span><strong>All my goals</strong><span>Applies to current and future goals for ${escapeHtml(result.owner.applicant)}.</span></span></label>
+          ${choices.map(({ scope, label, detail }) => {
+            const active = coverage.includes(scope);
+            return `<label><input type="radio" name="excluded-employer-scope" value="${scope}"${active ? ' disabled' : ''}>
+              <span><strong>${label}</strong><span>${escapeHtml(detail)}</span>${active ? '<span>Already active</span>' : ''}</span></label>`;
+          }).join('')}
         </fieldset>`;
-      const choices = Array.from(controls.details.querySelectorAll<HTMLInputElement>('input'));
+      controls.publish('');
+      if (coverage.length === 2) return;
       const scopes = controls.details.querySelector<HTMLFieldSetElement>('fieldset')!;
-      let selected: ExclusionScope | null = null;
+      const available = choices.filter(({ scope }) => !coverage.includes(scope)).map(({ scope }) => ({
+        scope, input: scopes.querySelector<HTMLInputElement>(`input[value="${scope}"]`)!,
+      }));
       const updateScope = wireConfirmation(controls, view, {
-        kind: 'exclusion', owner: result.owner, employer: result.employer, scope: () => selected,
+        kind: 'exclusion', owner: result.owner, employer: result.employer,
+        scope: () => available.find(({ scope, input }) => input.checked && !input.disabled && input.value === scope)?.scope ?? null,
         freezeScope: () => { scopes.disabled = true; },
         confirm: scope => port.confirmExclusion(result.review, scope, view.signal),
         check: () => port.checkOriginal(result.original, view.signal),
         onConfirm: () => { checkedOut = true; },
-        backLabel: 'Back to saved company',
+        backLabel,
       });
-      for (const choice of choices) choice.addEventListener('change', () => {
-        if (!choice.checked || checkedOut) return;
-        selected = choice.value === 'this-goal' ? 'this-goal' : 'all-goals';
-        updateScope();
-      }, { signal: view.signal });
-      controls.publish('');
+      scopes.addEventListener('change', updateScope, { signal: view.signal });
     } catch {
-      if (view.active()) controls.publish('<p>Review unavailable. Return to the saved company to read its evidence.</p>');
+      if (view.active()) controls.publish(unavailable);
     }
   }
 
