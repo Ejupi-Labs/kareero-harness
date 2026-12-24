@@ -379,10 +379,16 @@ it('rejects non-v4 tickets, compromised echoes, invalid letter indexes, and leak
   const input = { reference, letterIndex: null, action: 'save' as const };
   const call = vi.fn<Invoke>();
   const service = createNativeSavedPacketCvService(call).wordCopy!;
+  const members = reference.packet.binding.members;
+  const otherIndex = members.findIndex((member, index) => member.role === 'cv' && index !== reference.memberIndex);
+  expect(otherIndex).toBeGreaterThanOrEqual(0);
+  expect(members[otherIndex].filename).toBe(members[reference.memberIndex].filename);
+  expect(members[otherIndex].fileVersionId).not.toBe(members[reference.memberIndex].fileVersionId);
+  const otherCv = { ...reference, memberIndex: otherIndex };
   for (const payload of [
     { state: 'ready', reference, letterIndex: 0 },
     { state: 'ready', reference, letterIndex: 1, path: '/private' },
-    { state: 'ready', reference: { ...reference, memberIndex: 2 }, letterIndex: 1 },
+    { state: 'ready', reference: otherCv, letterIndex: 1 },
   ]) {
     call.mockResolvedValue(payload);
     expect(await service.review(confirmed)).toEqual({ state: 'unavailable' });
@@ -390,6 +396,7 @@ it('rejects non-v4 tickets, compromised echoes, invalid letter indexes, and leak
   for (const payload of [
     { state: 'chosen', ...input, ticket: ticket.replace('-41bb-', '-51bb-') },
     { state: 'chosen', ...input, ticket, letterIndex: 1 },
+    { state: 'chosen', ...input, ticket, reference: otherCv },
     { state: 'chosen', ...input, ticket, directory: '/private' },
     { state: 'chosen', reference, ticket, action: 'save' },
     { state: 'cancelled', path: '/private' },
@@ -399,6 +406,7 @@ it('rejects non-v4 tickets, compromised echoes, invalid letter indexes, and leak
   }
   for (const payload of [
     { state: 'saved', ...input, action: 'check' },
+    { state: 'saved', ...input, reference: otherCv },
     { state: 'matches', ...input },
     { state: 'saved', ...input, path: '/private' },
     { state: 'unavailable', reason: 'native failure' },
