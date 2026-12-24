@@ -411,3 +411,83 @@ fn read_reports_from_the_actual_selected_goal_in_a_new_process() {
     println!("\nKAREERO_REPORT_PROGRESS reader complete");
     println!("\nKAREERO_PERSONAL_APPLICATION_CHECK reader originals=2 namesakes=1");
 }
+
+fn with_original_report_handoff(
+    visit: impl FnOnce(&Path, &Path, &crate::saved_goal_entries::OrdinaryReportEvidence),
+) {
+    use std::os::unix::fs::{FileExt, OpenOptionsExt};
+    let (location, config) =
+        isolated_application_paths().expect("marked isolated Linux account case");
+    let case = PathBuf::from(std::env::var_os("KAREERO_ACCOUNT_REVIEW_CASE").unwrap());
+    let receipt_path = case.join(ORDINARY_RECEIPTS);
+    let open = || {
+        fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(&receipt_path)
+            .unwrap()
+    };
+    let identity = |file: &File| {
+        let metadata = file.metadata().unwrap();
+        assert!(
+            metadata.is_file()
+                && metadata.uid() == unsafe { libc::geteuid() }
+                && metadata.nlink() == 1
+                && metadata.mode() & 0o7777 == 0o600
+                && (1..=64 * 1024).contains(&metadata.len())
+        );
+        (
+            metadata.dev(),
+            metadata.ino(),
+            metadata.len(),
+            metadata.mtime(),
+            metadata.mtime_nsec(),
+            metadata.ctime(),
+            metadata.ctime_nsec(),
+        )
+    };
+    let bytes = |file: &File| {
+        let before = identity(file);
+        let mut contents = vec![0; usize::try_from(before.2).unwrap()];
+        file.read_exact_at(&mut contents, 0).unwrap();
+        assert!(identity(file) == before);
+        contents
+    };
+    let original = open();
+    let witness = identity(&original);
+    let body = bytes(&original);
+    let evidence = serde_json::from_slice(&body)
+        .unwrap_or_else(|_| panic!("original report handoff is malformed"));
+    assert!(identity(&original) == witness);
+    let named = open();
+    assert!(identity(&named) == witness && bytes(&named) == body);
+    assert!(fs::read(location.join("old-saved-item")).unwrap() == b"synthetic existing saved item");
+    visit(&location, &config, &evidence);
+    let reopened = open();
+    assert!(identity(&original) == witness && identity(&reopened) == witness);
+    assert!(bytes(&original) == body && bytes(&reopened) == body);
+    assert!(identity(&original) == witness && identity(&reopened) == witness);
+    assert!(fs::read(location.join("old-saved-item")).unwrap() == b"synthetic existing saved item");
+}
+
+#[test]
+#[ignore = "launched after the original writer and reader retire"]
+fn change_one_report_on_the_actual_selected_goal() {
+    with_original_report_handoff(|profile, config, evidence| {
+        println!("\nKAREERO_REPORT_PROGRESS editor handoff");
+        crate::saved_goal_entries::change_ordinary_reports(profile, config, evidence);
+    });
+    println!("\nKAREERO_REPORT_PROGRESS editor complete");
+    println!("\nKAREERO_PERSONAL_APPLICATION_CHECK editor originals=2 revisions=3 namesakes=1");
+}
+
+#[test]
+#[ignore = "launched in a fresh process after the original report editor retires"]
+fn read_the_original_and_its_changes_in_a_new_process() {
+    with_original_report_handoff(|profile, config, evidence| {
+        println!("\nKAREERO_REPORT_PROGRESS verifier handoff");
+        crate::saved_goal_entries::verify_ordinary_report_changes(profile, config, evidence);
+    });
+    println!("\nKAREERO_REPORT_PROGRESS verifier complete");
+    println!("\nKAREERO_PERSONAL_APPLICATION_CHECK verifier originals=2 revisions=3 namesakes=1");
+}

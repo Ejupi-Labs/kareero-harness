@@ -8,6 +8,9 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
+mod report_revisions_visit;
+pub(crate) use report_revisions_visit::{change_ordinary_reports, verify_ordinary_report_changes};
+
 struct ControlledApplicant {
     original: File,
     selection: ApplicantSelection,
