@@ -311,8 +311,36 @@ impl NoteVisit<'_> {
     }
 }
 
-/// Only the controlled integration host registers this private local path.
-#[cfg_attr(test, tauri::command)]
+/// Ordinary Direct can use only the verified company currently in view.
+/// No historical selector or mutation reaches an issuer through this command.
+#[tauri::command]
+pub(crate) fn visit_company_note<R: tauri::Runtime>(
+    window: WebviewWindow<R>,
+    state: State<'_, Arc<Entries>>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<Value, FollowedCompanyShelfError> {
+    use FollowedCompanyShelfError::{StaleParent, Unavailable as Held};
+    let caller = Caller::from_window(&window).map_err(|_| StaleParent)?;
+    let action: NoteAction =
+        company_shelf::company_envelope(window.label(), request.body()).map_err(|_| Held)?;
+    if action.location() != Location::Company {
+        return Err(Held);
+    }
+    let entry = action.entry();
+    let result = visit_note(&window, &state, &caller, action);
+    // Retire text on a lost parent even if the operation completed. A live
+    // child can still check an uncertain result without repeating its write.
+    if Caller::from_window(&window).map_err(|_| StaleParent)? != caller
+        || state.current_company_child(&caller, entry).is_err()
+    {
+        return Err(StaleParent);
+    }
+    result.map_err(|_| Held)
+}
+
+/// Only the controlled integration host registers both company and history actions.
+#[cfg(test)]
+#[tauri::command]
 pub(crate) fn visit_private_experience<R: tauri::Runtime>(
     window: WebviewWindow<R>,
     state: State<'_, Arc<Entries>>,
@@ -321,15 +349,24 @@ pub(crate) fn visit_private_experience<R: tauri::Runtime>(
     let caller = Caller::from_window(&window)?;
     let action: NoteAction =
         company_shelf::company_envelope(window.label(), request.body()).map_err(|_| Unavailable)?;
+    visit_note(&window, &state, &caller, action)
+}
+
+fn visit_note<R: tauri::Runtime>(
+    window: &WebviewWindow<R>,
+    state: &Entries,
+    caller: &Caller,
+    action: NoteAction,
+) -> Result<Value, Unavailable> {
     let review = match &action {
         NoteAction::OpenCompany { entry, evidence } => {
-            Some(state.selected_employer(&window, *entry, *evidence)?)
+            Some(state.selected_employer(window, *entry, *evidence)?)
         }
         _ => None,
     };
-    if caller != Caller::from_window(&window)? {
+    if caller != &Caller::from_window(window)? {
         return Err(Unavailable);
     }
-    let issuer = applicant_issuer(&window, action.purpose()).ok_or(Unavailable)?;
-    state.visit_employer(&caller, issuer.as_ref(), VisitAction::Note(action), review)
+    let issuer = applicant_issuer(window, action.purpose()).ok_or(Unavailable)?;
+    state.visit_employer(caller, issuer.as_ref(), VisitAction::Note(action), review)
 }

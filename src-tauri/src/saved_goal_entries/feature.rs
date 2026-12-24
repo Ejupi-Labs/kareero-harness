@@ -16,11 +16,13 @@ pub(crate) use company_follow::{
 #[cfg(target_os = "linux")]
 mod company_records;
 #[cfg(target_os = "linux")]
-// The integrated visitor is controlled until all policy consumers are ready.
+// Exclusion decisions and historical note access remain controlled.
 #[allow(dead_code)]
 mod employer_decisions;
 #[cfg(target_os = "linux")]
 pub(crate) use company_records::*;
+#[cfg(target_os = "linux")]
+pub(crate) use employer_decisions::experience::*;
 mod company_shelf;
 pub(crate) use company_shelf::*;
 #[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]

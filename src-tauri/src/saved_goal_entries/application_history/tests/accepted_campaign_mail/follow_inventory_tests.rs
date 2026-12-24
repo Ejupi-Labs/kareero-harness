@@ -1,4 +1,6 @@
-use super::{NativeRecords, first_follow_inventory, original_writing_root};
+use super::{
+    NativeRecords, first_follow_inventory, original_writing_root, second_follow_inventory,
+};
 
 const REGISTRY: &str = "profile/applicant-registry-12233445566748899aabbccddeeff001";
 const WRITING: &str = "profile/applicant-registry-12233445566748899aabbccddeeff001/applicant-writing-12233445566748899aabbccddeeff002";
@@ -108,4 +110,29 @@ fn follow_can_add_only_the_native_pair_under_the_original_writing_root() {
     let mut wrong_mode = after;
     wrong_mode.get_mut(&directory).unwrap().2 = libc::S_IFDIR | 0o755;
     assert!(!first_follow_inventory(&before, &wrong_mode, WRITING));
+}
+
+#[test]
+fn the_second_follow_appends_to_the_same_company_pair_only() {
+    let before = followed(&inventory(), WRITING);
+    let main = format!("{WRITING}/{NAMESPACE}/{MAIN}");
+    let journal = format!("{WRITING}/{NAMESPACE}/{JOURNAL}");
+    let mut after = before.clone();
+    after.get_mut(&main).unwrap().3 = "c".repeat(64);
+    after.get_mut(&journal).unwrap().3 = "d".repeat(64);
+    assert!(second_follow_inventory(&before, &after, WRITING));
+    assert!(!second_follow_inventory(&before, &before, WRITING));
+    assert!(!second_follow_inventory(&before, &after, REGISTRY));
+
+    let mut replaced = after.clone();
+    replaced.get_mut(&journal).unwrap().1 += 1;
+    assert!(!second_follow_inventory(&before, &replaced, WRITING));
+
+    let mut unrelated = after.clone();
+    unrelated.get_mut("profile/goal-agent.sqlite3").unwrap().3 = "e".repeat(64);
+    assert!(!second_follow_inventory(&before, &unrelated, WRITING));
+
+    let mut extra = after;
+    extra.insert(format!("{main}-wal"), before[&journal].clone());
+    assert!(!second_follow_inventory(&before, &extra, WRITING));
 }

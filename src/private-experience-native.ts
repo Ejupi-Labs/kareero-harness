@@ -60,6 +60,22 @@ export function createPrivateExperiencePort(
   location: Location,
   admitsHistory: (selector: string, entry: string) => boolean = () => false,
 ): PrivateExperiencePort {
+  return createNotePort(invoke, useEntry, location, admitsHistory);
+}
+
+export function createCompanyNotePort(
+  invoke: Invoke, useEntry: UseEntry, document: Document, onOwnerLoss: () => void,
+): PrivateExperiencePort {
+  return createNotePort(invoke, useEntry, 'company', () => false, { document, onOwnerLoss });
+}
+
+function createNotePort(
+  invoke: Invoke,
+  useEntry: UseEntry,
+  location: Location,
+  admitsHistory: (selector: string, entry: string) => boolean,
+  ordinary?: { document: Document; onOwnerLoss: () => void },
+): PrivateExperiencePort {
   const editors = new Map<string, Editor>();
   const issued = new Set<string>();
 
@@ -78,14 +94,29 @@ export function createPrivateExperiencePort(
 
   function send(request: Request, view: AbortSignal, admit: (entry: string) => boolean) {
     // Cancel dispatch too if the route lookup finishes only after its deadline.
-    let allowed = true;
+    const document = ordinary?.document;
+    let allowed = !document?.hidden;
+    const visibilityChanged = () => { if (document?.hidden) allowed = false; };
+    document?.addEventListener('visibilitychange', visibilityChanged);
+    const current = () => allowed && !view.aborted && !document?.hidden;
     const pending = Promise.resolve().then(() => useEntry(async entry => {
-      if (!allowed || view.aborted || !isSelector(entry) || !admit(entry)) return null;
-      const received = await invoke('visit_private_experience', { input: { entry, ...request } });
+      if (!current() || !isSelector(entry) || !admit(entry)) return null;
+      const command = ordinary ? 'visit_company_note' : 'visit_private_experience';
+      let received: unknown;
+      try {
+        received = await invoke(command, { input: { entry, ...request } });
+      } catch (error) {
+        if (error === 'stale_parent' && ordinary && !view.aborted) ordinary.onOwnerLoss();
+        return null;
+      }
+      if (!current()) return null;
       const value = projectReply(request, received);
       return value ? { entry, value } : null;
     }));
-    return awaitReply(pending, view).finally(() => { allowed = false; });
+    return awaitReply(pending, view).then(reply => current() ? reply : null).finally(() => {
+      allowed = false;
+      document?.removeEventListener('visibilitychange', visibilityChanged);
+    });
   }
 
   async function mutate(action: Mutation, editor: string, view: AbortSignal, text?: string): Promise<NoteResult> {

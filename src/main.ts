@@ -39,6 +39,7 @@ import { companyEntryUnavailable, companyOpeningStatus, companyRecordsUnavailabl
 import { createFollowedCompaniesNative } from './native-followed-companies';
 import { mountFollowedCompanies } from './followed-companies';
 import { createOpenApplicationNative } from './open-application-native';
+import { createCompanyNotePort } from './private-experience-native';
 import { mountExcludedEmployers, type ExcludedEmployersPort, type SavedEmployerExclusionPort } from './excluded-employers';
 import { mountCampaignShortlist, type ReadCampaignShortlist } from './campaign-shortlist';
 import { createApplicationFollowup } from './application-followup';
@@ -153,6 +154,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     __KAREERO_COMPANY_SOURCE_CHECK__?: unknown;
     __KAREERO_COMPANY_WEBSITE__?: unknown;
     __KAREERO_OPEN_APPLICATION__?: unknown;
+    __KAREERO_PRIVATE_COMPANY_NOTE__?: unknown;
   }) | null;
   const officialCompanyChecks = options.officialCompanyChecks ??
     (hostWindow?.__KAREERO_COMPANY_SOURCE_CHECK__ === 1 && isTauri());
@@ -160,6 +162,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     (hostWindow?.__KAREERO_COMPANY_WEBSITE__ === 1 && isTauri());
   const openApplicationInvoke = options.openApplicationInvoke ??
     (hostWindow?.__KAREERO_OPEN_APPLICATION__ === 1 && isTauri() ? invoke : undefined);
+  const privateCompanyNotes = hostWindow?.__KAREERO_PRIVATE_COMPANY_NOTE__ === 1 && isTauri();
   const campaignEmailHistory = options.campaignEmailHistory ??
     (hostWindow?.__KAREERO_CAMPAIGN_EMAIL_HISTORY__ === 1 && isTauri());
   // The host marker advertises the command. Applicant authority is verified by native reads.
@@ -1003,6 +1006,9 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       const native = createFollowedCompaniesNative(child, options.retainedInvoke, retireVisit,
         officialCompanyChecks, officialCompanyWebsites, !!openApplicationInvoke);
       const openApplication = openApplicationInvoke && createOpenApplicationNative(child, openApplicationInvoke, retireVisit);
+      const companyNote = privateCompanyNotes
+        ? createCompanyNotePort(options.retainedInvoke ?? invoke, work => child.useCurrent(work), doc, retireVisit)
+        : undefined;
       void native.readShelf().then(result => {
         if (!currentCompanyVisit()) return;
         if (!result) { showStatus(heldStatus); return; }
@@ -1012,7 +1018,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         const workspace = content.querySelector<HTMLElement>('[data-followed-companies-workspace]');
         if (workspace && currentCompanyVisit()) {
           companyWorkspace = mountFollowedCompanies(workspace, result, native, page.goal.title, currentCompanyVisit,
-            options.employerExclusion?.forSavedCompany(child), openApplication);
+            options.employerExclusion?.forSavedCompany(child), openApplication, companyNote);
         }
       }, () => showStatus(heldStatus));
     });
