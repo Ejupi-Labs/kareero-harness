@@ -14,7 +14,7 @@ fn posting() -> PostingReference {
 }
 
 #[test]
-fn original_campaign_email_has_only_uncertain_or_proved_empty_shapes() {
+fn original_campaign_email_preserves_uncertain_and_proved_empty_shapes() {
     let reference = Uuid::new_v4().to_string();
     let preview = posting().title;
     let posting_json = serde_json::to_value(posting()).unwrap();
@@ -78,4 +78,37 @@ fn original_campaign_email_has_only_uncertain_or_proved_empty_shapes() {
         serde_json::from_value::<EntryInput>(json!({"entry":reference,"posting":posting_json}))
             .is_err()
     );
+}
+
+#[test]
+fn accepted_campaign_email_exposes_only_the_original_public_cues() {
+    let reference = Uuid::new_v4().to_string();
+    let preview = posting().title;
+    let body = original_campaign_email_body(
+        posting(),
+        OriginalCampaignMail::Accepted {
+            reference: reference.clone(),
+            preview: preview.clone(),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap(),
+        json!({
+            "status":"accepted", "posting":posting(), "reference":reference, "preview":preview,
+        })
+    );
+
+    for (reference, preview) in [
+        (reference, "The namesake posting".to_owned()),
+        (Uuid::nil().to_string(), preview),
+    ] {
+        assert!(
+            original_campaign_email_body(
+                posting(),
+                OriginalCampaignMail::Accepted { reference, preview },
+            )
+            .is_err()
+        );
+    }
 }
