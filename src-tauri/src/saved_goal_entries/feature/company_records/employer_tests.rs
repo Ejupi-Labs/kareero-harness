@@ -397,13 +397,11 @@ impl Entries {
                 from_history(&broader["note"])["text"],
                 "I spoke with the team again."
             );
-            assert!(
-            private(json!({
+            let unrelated = private(json!({
                 "entry":fresh, "action":"remove", "editor":edited["editor"], "location":"history",
                 "text":"unrelated",
-            }))
-            .is_null()
-        );
+            }));
+            assert!(unrelated.is_null());
             let removed = private(json!({
                 "entry":fresh, "action":"remove", "editor":edited["editor"], "location":"history",
             }));

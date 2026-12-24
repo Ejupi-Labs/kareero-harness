@@ -330,13 +330,19 @@ def failed_case_capture(case, output):
     start, finish, result = lines.index(header), summaries[1], lines.index(results[0])
     require(re.fullmatch(r"test result: FAILED\. 0 passed; 1 failed; 0 ignored; 0 measured; "
                          r"[0-9]+ filtered out; finished in [0-9]+(?:\.[0-9]+)?s", results[0]))
-    require([line for line in lines[:start] if line] == ["running 1 test", failed, "failures:"]
+    prefix = [line for line in lines[:start] if line]
+    # The pinned libtest prints two empty success headings with --show-output.
+    if case == SELECTED_EMPLOYER or case in EMPLOYER_TRANSACTION_CASES:
+        require("successes:" not in "\n".join(lines[start:]))
+        if prefix == ["running 1 test", failed, "successes:", "successes:", "failures:"]:
+            prefix = ["running 1 test", failed, "failures:"]
+    require(prefix == ["running 1 test", failed, "failures:"]
             and lines.index(failed) < summaries[0] < start < finish < result
             and [line.strip() for line in lines[finish + 1:result] if line.strip()] == [selector]
             and not any(lines[result + 1:]))
     require(not any(signal in line for line in lines for signal in CHECK_SIGNALS))
     if case == SELECTED_EMPLOYER:
-        reserved = ("EMPLOYER_RESTART_ORIGINALS", "EMPLOYER_RESTART_READ_COMPLETE", "successes:")
+        reserved = ("EMPLOYER_RESTART_ORIGINALS", "EMPLOYER_RESTART_READ_COMPLETE")
         require(not any(marker in line for line in lines for marker in reserved))
     return lines, start, finish
 
