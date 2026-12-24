@@ -3198,3 +3198,145 @@ it.each([
   expect(document.activeElement).toBe(expected ? companyButton(expected) : document.body);
   expect(requests()).toHaveLength(2);
 });
+
+it('keeps the ordinary company note separate when preparing and saving an introduction', async () => {
+  enableCompanyNotes();
+  vi.stubGlobal('__KAREERO_OPEN_APPLICATION__', 1);
+  const privateText = 'My private sentence about that prior interview.';
+  const edit = 'Another private sentence only for my own note.';
+  const introduction = 'I would like to help the rail team with scheduling.';
+  const cv = provided(460);
+  const requestId = id(461);
+  const opens = [id(462), id(463)];
+  let openCount = 0;
+  const call = vi.fn<Invoke>(async (command, args) => {
+    if (command === 'read_followed_companies_shelf') return { status: 'available', companies: [railCompany] };
+    if (command === 'read_followed_company') return beforeOfficialCheck;
+    if (command === 'visit_company_note') {
+      const input = args?.input as { action: string };
+      if (input.action === 'open-company') return { status: 'ready', editor: opens[openCount++], text: privateText };
+      if (input.action === 'save') return { status: 'not-confirmed' };
+    }
+    return nativeCompanyRoute(command);
+  });
+  const outward = vi.fn<Invoke>(async (command, args) => {
+    expect(command).toBe('visit_open_application');
+    const request = args?.request as { operation: string };
+    if (request.operation === 'prepare') return { status: 'ready', requestId, head: 0, documents: [cv] };
+    if (request.operation === 'save') return { status: 'saved', revision: 1, savedAt: 1_700_000_101 };
+    throw new Error('Unexpected open application operation');
+  });
+  vi.stubGlobal('__TAURI_INTERNALS__', {
+    invoke: (command: string, args?: Record<string, unknown>) =>
+      command === 'visit_open_application' ? outward(command, args) : call(command, args),
+  });
+  await openCompanyDetail(call, railCompany, false);
+  await vi.waitFor(() => expect(companyButton('Open private note')).toBeTruthy());
+  pressPrivateNote('Open private note');
+  await vi.waitFor(() => expect(root.querySelector('.private-experience-text')?.textContent).toBe(privateText));
+  pressPrivateNote('Edit note');
+  companyField<HTMLTextAreaElement>('Your private note', edit);
+  clickCompany('Prepare an open application');
+  expect(outward).not.toHaveBeenCalled();
+  expect(root.textContent).toContain('Discard your unsaved note changes?');
+  pressPrivateNote('Keep editing');
+  const noteField = root.querySelector<HTMLTextAreaElement>('.private-experience textarea');
+  expect(noteField?.value).toBe(edit);
+  expect(document.activeElement).toBe(noteField);
+  pressPrivateNote('Cancel');
+  pressPrivateNote('Discard changes');
+  clickCompany('Prepare an open application');
+  const panel = root.querySelector<HTMLElement>('[data-open-application]')!;
+  const select = await vi.waitFor(() => {
+    const field = panel.querySelector('select')!;
+    expect(field.closest('[hidden]')).toBeNull();
+    return field;
+  });
+  expect(root.textContent).not.toContain(privateText);
+  expect(panel.querySelector('textarea')?.value).toBe('');
+  expect(select.value).toBe('');
+  expect(document.activeElement).toBe(panel.querySelector('[data-open-stage="editing"] h4'));
+  select.value = cv.fileVersionId;
+  select.dispatchEvent(new Event('change', { bubbles: true }));
+  companyField<HTMLTextAreaElement>('Your introduction', introduction);
+  clickCompany('Review draft');
+  pressPrivateNote('Open private note');
+  await vi.waitFor(() => expect(root.querySelector('.private-experience-text')?.textContent).toBe(privateText));
+  pressPrivateNote('Edit note');
+  companyField<HTMLTextAreaElement>('Your private note', edit);
+  clickCompany('Save draft');
+  expect(outward).toHaveBeenCalledTimes(1);
+  pressPrivateNote('Keep editing');
+  pressPrivateNote('Save note');
+  await vi.waitFor(() => expect(companyButton('Check')).toBeTruthy());
+  clickCompany('Save draft');
+  expect(outward).toHaveBeenCalledTimes(1);
+  expect(root.textContent).toContain('Leave without checking this note change?');
+  pressPrivateNote('Stay here');
+  expect(document.activeElement).toBe(companyButton('Check'));
+  clickCompany('Save draft');
+  pressPrivateNote('Leave without checking');
+  expect(panel.querySelector('textarea')?.value).toBe(introduction);
+  expect(select.value).toBe(cv.fileVersionId);
+  expect(panel.textContent).not.toContain(privateText);
+  expect(panel.textContent).not.toContain(edit);
+  expect(panel.textContent).not.toContain(beforeOfficialCheck.reason);
+  clickCompany('Save draft');
+  await vi.waitFor(() => expect(panel.textContent).toContain('Saved on this device. Nothing sent.'));
+  const scope = { entry: id(3), evidence: beforeOfficialCheck.evidence };
+  expect(outward.mock.calls).toEqual([
+    ['visit_open_application', { request: { operation: 'prepare', ...scope } }],
+    ['visit_open_application', { request: {
+      operation: 'save', ...scope, requestId, fileVersionId: cv.fileVersionId, introduction,
+    } }],
+  ]);
+  expect(call.mock.calls.filter(([name]) => name === 'visit_company_note')).toEqual([
+    ['visit_company_note', { input: { ...scope, action: 'open-company' } }],
+    ['visit_company_note', { input: { ...scope, action: 'open-company' } }],
+    ['visit_company_note', { input: { entry: scope.entry, action: 'save', editor: opens[1], location: 'company', text: edit } }],
+  ]);
+});
+
+it('cancels the original private read when preparing an introduction and allows an explicit reopen', async () => {
+  enableCompanyNotes();
+  vi.stubGlobal('__KAREERO_OPEN_APPLICATION__', 1);
+  const late = deferred<unknown>();
+  const earlierText = 'Private text belonging to the aborted request.';
+  const reopenedText = 'Private text read deliberately after preparing.';
+  let reads = 0;
+  const call = vi.fn<Invoke>(async command => {
+    if (command === 'read_followed_companies_shelf') return { status: 'available', companies: [railCompany] };
+    if (command === 'read_followed_company') return beforeOfficialCheck;
+    if (command === 'visit_company_note') {
+      return ++reads === 1 ? late.promise : { status: 'ready', editor: id(465), text: reopenedText };
+    }
+    return nativeCompanyRoute(command);
+  });
+  const outward = vi.fn<Invoke>().mockResolvedValue({
+    status: 'ready', requestId: id(467), head: 0, documents: [provided(466)],
+  });
+  vi.stubGlobal('__TAURI_INTERNALS__', {
+    invoke: (command: string, args?: Record<string, unknown>) =>
+      command === 'visit_open_application' ? outward(command, args) : call(command, args),
+  });
+  await openCompanyDetail(call, railCompany, false);
+  await vi.waitFor(() => expect(companyButton('Open private note')).toBeTruthy());
+  const pending = pressPrivateNote('Open private note');
+  await vi.waitFor(() => expect(reads).toBe(1));
+  clickCompany('Prepare an open application');
+  const heading = root.querySelector<HTMLElement>('[data-open-stage="editing"] h4')!;
+  await vi.waitFor(() => expect(document.activeElement).toBe(heading));
+  expect(pending.isConnected).toBe(false);
+  late.resolve({ status: 'ready', editor: id(464), text: earlierText });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(root.textContent).not.toContain(earlierText);
+  expect(document.activeElement).toBe(heading);
+  expect(reads).toBe(1);
+  pressPrivateNote('Open private note');
+  await vi.waitFor(() => expect(root.querySelector('.private-experience-text')?.textContent).toBe(reopenedText));
+  expect(root.querySelector('[data-open-application]')?.textContent).not.toContain(reopenedText);
+  expect(reads).toBe(2);
+  expect(outward.mock.calls).toEqual([['visit_open_application', {
+    request: { operation: 'prepare', entry: id(3), evidence: beforeOfficialCheck.evidence },
+  }]]);
+});

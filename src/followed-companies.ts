@@ -610,21 +610,27 @@ export function mountFollowedCompanies(
         detailSignal.addEventListener('abort', retireExclusion, { once: true });
       }
       const notePort = companyNote ?? exclusionPort?.privateExperience;
+      let resetNote: (() => void) | undefined;
       if (notePort && verified) {
         const noteRoot = doc.createElement('div');
         noteRoot.className = 'company-private-note';
         find('reason').closest('.company-reason')!.after(noteRoot);
-        const openedNote = mountPrivateExperience({
-          root: noteRoot, target: { kind: 'company', evidence: value.evidence },
-          employer: identity, port: notePort, current: admits,
-          ordinary: companyNote ? {
-            captureFocus: trigger => focusLease(trigger, detailSignal, true),
-            protectActivation: (controls, noteSignal) => protectActivationKeys(controls, noteSignal, true),
-          } : undefined,
-        });
-        privateNote = openedNote;
+        let openedNote: ReturnType<typeof mountPrivateExperience> | undefined;
+        resetNote = () => {
+          openedNote?.dispose();
+          openedNote = mountPrivateExperience({
+            root: noteRoot, target: { kind: 'company', evidence: value.evidence },
+            employer: identity, port: notePort, current: admits,
+            ordinary: companyNote ? {
+              captureFocus: trigger => focusLease(trigger, detailSignal, true),
+              protectActivation: (controls, noteSignal) => protectActivationKeys(controls, noteSignal, true),
+            } : undefined,
+          });
+          privateNote = openedNote;
+        };
+        resetNote();
         detailSignal.addEventListener('abort', () => {
-          openedNote.dispose();
+          openedNote?.dispose();
           if (privateNote === openedNote) privateNote = undefined;
         }, { once: true });
       }
@@ -810,6 +816,11 @@ export function mountFollowedCompanies(
             undefined, historical ? 'h6' : 'h5'),
           focusLease: target => focusLease(target, detailSignal, true),
           protect: controls => protectActivationKeys(controls, detailSignal, true),
+          onPrepare() {
+            if (privateNote?.mayLeave() === false) return false;
+            resetNote?.();
+            return true;
+          },
           onSave() {
             if (!admits() || sourceReadPending || privateNote?.mayLeave() === false) return false;
             sourceRetired = true;

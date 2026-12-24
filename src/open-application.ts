@@ -16,6 +16,7 @@ type Options = {
   signal: AbortSignal;
   current(): boolean;
   canPrepare(): boolean;
+  onPrepare(): boolean;
   onSave(): boolean;
   focusLease(trigger: HTMLElement): FocusLease;
   protect(controls: ReadonlySet<EventTarget>): void;
@@ -178,7 +179,7 @@ export function mountOpenApplication(options: Options) {
   }
 
   command('prepare', async trigger => {
-    if (busy || initialHold || invalidated || stage !== 'home' || !options.canPrepare()) return;
+    if (busy || initialHold || invalidated || stage !== 'home' || !options.canPrepare() || !options.onPrepare()) return;
     trigger.focus({ preventScroll: true });
     const lease = options.focusLease(trigger);
     busy = true;
