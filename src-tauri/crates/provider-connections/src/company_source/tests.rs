@@ -1,0 +1,354 @@
+use super::*;
+use serde_json::json;
+use std::{cell::RefCell, future::ready, net::SocketAddr};
+
+const PAGE: &str = "https://alder.example/teams/rail/careers?language=en#applications";
+const FINAL: &str = "https://alder.example/teams/rail/careers?language=en";
+const OFFICIAL: &str = "https://alder.example/teams/rail";
+const NAME: &str = "Alder Works";
+
+fn organization() -> serde_json::Value {
+    json!({
+        "@context": "https://schema.org",
+        "@type": "Organization",
+        "@id": "https://alder.example/teams/rail#organization",
+        "name": NAME,
+        "url": OFFICIAL,
+        "identifier": {"@type": "PropertyValue", "propertyID": "Trade register", "value": "Synthetic 47"}
+    })
+}
+
+fn html(organization: &serde_json::Value, heading: &str, content: &str) -> String {
+    format!(
+        r#"<html><head><script type="application/ld+json">{organization}</script></head>
+        <body><main>{heading}{content}</main></body></html>"#
+    )
+}
+
+fn page(content: &str) -> String {
+    html(&organization(), "<h1>Alder Works</h1>", content)
+}
+
+fn parse(body: &str) -> Result<CompanyObservation, ReadError> {
+    parse_page(body.as_bytes(), PAGE, &Url::parse(FINAL).unwrap(), 1)
+}
+
+fn peer() -> SocketAddr {
+    "8.8.8.8:443".parse().unwrap()
+}
+
+fn reply(status: u16, location: Option<&str>, body: impl Into<Vec<u8>>) -> PageReply {
+    PageReply {
+        peer: peer(),
+        status,
+        location: location.map(str::to_owned),
+        content_type: Some("text/html; charset=utf-8".into()),
+        body: body.into(),
+    }
+}
+
+#[test]
+fn attributes_the_visible_identity_and_publisher_date_to_the_selected_page() {
+    let source = json!({
+        "@context": "https://schema.org",
+        "@graph": [
+            organization(),
+            {"@type": "WebPage", "url": FINAL, "publisher": {"@id": "https://alder.example/teams/rail#organization"},
+             "datePublished": "2026-03-01"}
+        ]
+    });
+    let body = html(
+        &source,
+        "<h1>Alder <span>Works</span></h1>",
+        "<p>We build rail equipment.</p>",
+    );
+    let found = parse(&body).unwrap();
+    assert_eq!(found.source_url, PAGE);
+    assert_eq!(found.final_url, FINAL);
+    assert_eq!(found.publisher, NAME);
+    assert_eq!(found.publisher_date.as_deref(), Some("2026-03-01"));
+    assert_eq!(found.observed_at, 1);
+    assert_eq!(found.source_proof.name, NAME);
+    assert_eq!(found.source_proof.official_domain, "alder.example");
+    assert_eq!(found.source_proof.qualifier.as_deref(), Some("/teams/rail"));
+    assert_eq!(found.source_proof.source_authority, OFFICIAL);
+    assert_eq!(
+        found.source_proof.organization_identifier.as_deref(),
+        Some("Trade register: Synthetic 47")
+    );
+    assert!(found.excerpt.contains("Alder Works"));
+    assert!(!found.excerpt.contains("<span>"));
+    assert_eq!(
+        found.source_body_digest,
+        <[u8; 32]>::from(Sha256::digest(body))
+    );
+    assert!(found.channel.is_none());
+}
+
+#[test]
+fn refuses_hidden_unrelated_conflicting_or_unbound_organization_evidence() {
+    let mut cross_origin = organization();
+    cross_origin["url"] = json!("https://other.example/teams/rail");
+    let mut sibling = organization();
+    sibling["url"] = json!("https://alder.example/teams/railing");
+    let mut other = organization();
+    other["name"] = json!("Other Works");
+    other["@id"] = json!("https://alder.example/teams/rail#other");
+    let conflict = json!({"@context":"https://schema.org","@graph":[organization(),other]});
+    let wrong_publisher = json!({"@context":"https://schema.org","@graph":[organization(),{
+        "@type":"WebPage","url":FINAL,"publisher":{"@id":"https://other.example/#publisher"}
+    }]});
+    let nested = json!({"@context":"https://schema.org","@type":"JobPosting","hiringOrganization":organization()});
+    for body in [
+        html(
+            &organization(),
+            "<h1 hidden>Alder Works</h1>",
+            "<p>Alder Works recruits.</p>",
+        ),
+        html(
+            &organization(),
+            "<div style='display: none'><h1>Alder Works</h1></div>",
+            "",
+        ),
+        html(
+            &organization(),
+            "<template><h1>Alder Works</h1></template>",
+            "",
+        ),
+        html(
+            &organization(),
+            "<h1>Unrelated Works</h1>",
+            "<p>Alder Works works with us.</p>",
+        ),
+        html(&cross_origin, "<h1>Alder Works</h1>", ""),
+        html(&sibling, "<h1>Alder Works</h1>", ""),
+        html(&conflict, "<h1>Alder Works</h1>", ""),
+        html(&wrong_publisher, "<h1>Alder Works</h1>", ""),
+        html(&nested, "<h1>Alder Works</h1>", ""),
+    ] {
+        assert!(matches!(parse(&body), Err(ReadError::Unattributable)));
+    }
+}
+
+#[test]
+fn retains_the_exact_affirmative_unsolicited_passage_and_destination() {
+    for (markup, destination, scope, excerpt) in [
+        (
+            "<p>Send your unsolicited application to <a href='mailto:careers@alder.example'>careers@alder.example</a> with your CV.</p>",
+            "mailto:careers@alder.example",
+            "unsolicited application",
+            "Send your unsolicited application to careers@alder.example with your CV.",
+        ),
+        (
+            "<p>Invia la tua candidatura spontanea <a href='/teams/rail/candidature'>con il tuo CV</a>.</p>",
+            "https://alder.example/teams/rail/candidature",
+            "candidatura spontanea",
+            "Invia la tua candidatura spontanea con il tuo CV.",
+        ),
+        (
+            "<p>Envoyez votre candidature spontanée à jobs@alder.example avec votre CV.</p>",
+            "mailto:jobs@alder.example",
+            "candidature spontanée",
+            "Envoyez votre candidature spontanée à jobs@alder.example avec votre CV.",
+        ),
+    ] {
+        let found = parse(&page(markup)).unwrap();
+        let channel = found.channel.unwrap();
+        assert_eq!(channel.destination, destination);
+        assert_eq!(channel.scope, scope);
+        assert_eq!(channel.instructions, excerpt);
+        assert_eq!(channel.excerpt, excerpt);
+        assert!(found.excerpt.contains(excerpt));
+    }
+}
+
+#[test]
+fn leaves_the_channel_unknown_for_generic_uncertain_detached_or_competing_directions() {
+    for markup in [
+        "<p>Contact us at jobs@alder.example.</p>",
+        "<p>Send your application for this vacancy to jobs@alder.example.</p>",
+        "<p>Do not send unsolicited applications to jobs@alder.example.</p>",
+        "<p>Send your unsolicited application to jobs@alder.example if invited.</p>",
+        "<p>Non inviare candidature spontanee a jobs@alder.example.</p>",
+        "<p>Nous n’acceptons pas les candidatures spontanées. jobs@alder.example.</p>",
+        "<p>We welcome unsolicited applications.</p><p>General enquiries: jobs@alder.example.</p>",
+        "<p>Send your unsolicited application to jobs@alder.example or cv@alder.example.</p>",
+        "<p>Send your unsolicited application to jobs@alder.example.</p><p>Submit your speculative application to cv@alder.example.</p>",
+        "<p>Send your unsolicited application to <a hidden href='mailto:jobs@alder.example'>jobs</a>.</p>",
+        "<p>Send your unsolicited application at <a href='https://127.0.0.1/apply'>our form</a>.</p>",
+        "<p>Send your unsolicited application to <a href='mailto:jobs@alder.example?bcc=other@alder.example'>HR</a>.</p>",
+    ] {
+        assert!(parse(&page(markup)).unwrap().channel.is_none(), "{markup}");
+    }
+}
+
+#[tokio::test]
+async fn resolves_and_verifies_each_same_origin_hop_under_one_budget() {
+    let resolved = RefCell::new(Vec::new());
+    let sent = RefCell::new(Vec::new());
+    let landing = page("<p>We build rail equipment.</p>");
+    let result = read_with(
+        PAGE,
+        Instant::now() + Duration::from_secs(8),
+        |host| {
+            resolved.borrow_mut().push(host);
+            ready(Ok(vec![peer()]))
+        },
+        |url, addresses, remaining| {
+            assert_eq!(addresses, vec![peer()]);
+            let next = sent.borrow().len();
+            sent.borrow_mut().push((url.to_string(), remaining));
+            ready(Ok(match next {
+                0 => reply(302, Some("/teams/rail/one"), b"a".to_vec()),
+                1 => reply(307, Some("/teams/rail/two"), b"bc".to_vec()),
+                2 => reply(308, Some("/teams/rail/careers?language=en"), b"d".to_vec()),
+                _ => reply(200, None, landing.as_bytes().to_vec()),
+            }))
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(resolved.into_inner(), vec!["alder.example"; 4]);
+    assert_eq!(
+        sent.into_inner(),
+        vec![
+            (FINAL.into(), MAX_BODY_BYTES),
+            (
+                "https://alder.example/teams/rail/one".into(),
+                MAX_BODY_BYTES - 1
+            ),
+            (
+                "https://alder.example/teams/rail/two".into(),
+                MAX_BODY_BYTES - 3
+            ),
+            (FINAL.into(), MAX_BODY_BYTES - 4),
+        ]
+    );
+    assert_eq!(
+        (result.source_url.as_str(), result.final_url.as_str()),
+        (PAGE, FINAL)
+    );
+}
+
+#[tokio::test]
+async fn refuses_forbidden_targets_and_peers_without_following_or_retrying() {
+    for url in [
+        "http://alder.example/jobs",
+        "https://person:token@alder.example/jobs",
+        "https://127.0.0.1/jobs",
+        "https://service.internal/jobs",
+        "https://alder.example:8443/jobs",
+    ] {
+        let result = read_with(
+            url,
+            Instant::now() + Duration::from_secs(8),
+            |_| -> std::future::Ready<Result<Vec<SocketAddr>, ReadError>> {
+                panic!("no resolution")
+            },
+            |_, _, _| -> std::future::Ready<Result<PageReply, ReadError>> { panic!("no request") },
+        )
+        .await;
+        assert!(matches!(result, Err(ReadError::Refused)));
+    }
+    for addresses in [
+        vec![peer(), "127.0.0.1:443".parse().unwrap()],
+        vec![peer(), "[::1]:443".parse().unwrap()],
+    ] {
+        let result = read_with(
+            PAGE,
+            Instant::now() + Duration::from_secs(8),
+            |_| ready(Ok(addresses.clone())),
+            |_, _, _| -> std::future::Ready<Result<PageReply, ReadError>> { panic!("no request") },
+        )
+        .await;
+        assert!(matches!(result, Err(ReadError::Refused)));
+    }
+    for (location, actual_peer) in [
+        ("https://other.example/path", peer()),
+        ("//127.0.0.1/path", peer()),
+        ("/teams/rail/careers", "8.8.4.4:443".parse().unwrap()),
+    ] {
+        let mut requests = 0;
+        let result = read_with(
+            PAGE,
+            Instant::now() + Duration::from_secs(8),
+            |_| ready(Ok(vec![peer()])),
+            |_, _, _| {
+                requests += 1;
+                let mut response = reply(302, Some(location), Vec::new());
+                response.peer = actual_peer;
+                ready(Ok(response))
+            },
+        )
+        .await;
+        assert!(matches!(result, Err(ReadError::Refused)));
+        assert_eq!(requests, 1);
+    }
+}
+
+#[tokio::test]
+async fn refuses_exhausted_redirect_bytes_time_and_unsupported_content_without_retrying() {
+    for case in ["redirects", "bytes", "content", "timeout"] {
+        let mut requests = 0;
+        let result = read_with(
+            PAGE,
+            if case == "timeout" {
+                Instant::now()
+            } else {
+                Instant::now() + Duration::from_secs(8)
+            },
+            |_| ready(Ok(vec![peer()])),
+            |_, _, remaining| {
+                requests += 1;
+                ready(Ok(match case {
+                    "bytes" if requests == 1 => reply(
+                        302,
+                        Some("/teams/rail/next"),
+                        vec![b' '; MAX_BODY_BYTES - 1],
+                    ),
+                    "bytes" => {
+                        assert_eq!(remaining, 1);
+                        reply(200, None, b"too much".to_vec())
+                    }
+                    "content" => PageReply {
+                        content_type: Some("application/json".into()),
+                        ..reply(200, None, Vec::new())
+                    },
+                    _ => reply(302, Some("/teams/rail/next"), Vec::new()),
+                }))
+            },
+        )
+        .await;
+        match case {
+            "redirects" => {
+                assert_eq!(requests, 4);
+                assert!(matches!(result, Err(ReadError::Refused)));
+            }
+            "bytes" => {
+                assert_eq!(requests, 2);
+                assert!(matches!(result, Err(ReadError::UnsupportedContent)));
+            }
+            "content" => {
+                assert_eq!(requests, 1);
+                assert!(matches!(result, Err(ReadError::UnsupportedContent)));
+            }
+            _ => {
+                assert_eq!(requests, 0);
+                assert!(matches!(result, Err(ReadError::Timeout)));
+            }
+        }
+    }
+}
+
+#[test]
+fn constructs_only_the_public_get_with_no_private_headers() {
+    let url = checked_url(PAGE).unwrap();
+    let client = source_client("alder.example", &[peer()]).unwrap();
+    let request = source_request(&client, url).unwrap();
+    assert_eq!(request.method(), reqwest::Method::GET);
+    assert_eq!(request.url().as_str(), FINAL);
+    assert!(request.body().is_none());
+    let actual: std::collections::BTreeSet<_> =
+        request.headers().keys().map(|name| name.as_str()).collect();
+    assert_eq!(actual, ["accept", "accept-encoding"].into_iter().collect());
+}
