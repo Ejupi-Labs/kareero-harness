@@ -13,7 +13,11 @@ export type SavedPacketCvReference = {
   memberIndex: number;
   entry: { goalId: string; campaignId: string; vacancyId: string };
 };
-export type SavedPacketCvReview = MaterialReview & { document: SavedDocument };
+type PacketSections = { draftId: string; root: MaterialReview['operation'] };
+export type SavedPacketCvReview = MaterialReview & {
+  document: SavedDocument;
+  draft: MaterialReview['draft'] & { packetSections?: PacketSections };
+};
 export type ConfirmedPacketCv = { state: 'confirmed'; reference: SavedPacketCvReference; review: SavedPacketCvReview };
 export type ComparedPacketParagraph = { style: 'title' | 'body'; text: string; source: Paragraph['provenance']; equivalent: boolean };
 export type PacketCvFailure = { state: 'unavailable'; reason: 'reference_unavailable' | 'packet_unconfirmed' |
@@ -109,13 +113,22 @@ function validOriginal(value: unknown, reference: SavedPacketCvReference): value
       !isGoalId(value.operation.operationId) || !digest(value.operation.reviewDigest) || !digest(value.contentDigest) ||
       !(value.document.duplicateOf === null || isGoalId(value.document.duplicateOf)) ||
       !closed(value.draft, ['request', 'eligibility', 'source', 'facts', 'paragraphs'],
-        reference.packet.binding.localPreparation === 'edited_cv' ? ['authoredWording'] : []) ||
+        reference.packet.binding.localPreparation === 'edited_cv' ? ['authoredWording', 'packetSections'] : []) ||
       !closed(value.draft.request, ['campaignId', 'assessmentId', 'selection', 'kind', 'language', 'facts', 'narrative'], ['operationId']) ||
       value.draft.request.kind !== 'cv' || !evidenceFields(value.draft.eligibility, value.draft.source)) return false;
   const binding = reference.packet.binding, member = binding.members[reference.memberIndex];
   const request = value.draft.request, document = value.document;
-  // A local packet may also contain an unedited CV. Only an actual authored
-  // review can add wording, and its root must be a different operation.
+  // Another CV in the same local packet can have an ordinary origin.
+  if ('packetSections' in value.draft) {
+    const sections = value.draft.packetSections;
+    const overlay = value.draft.authoredWording;
+    if (!keys(sections, 'draftId', 'root') || !isGoalId(sections.draftId) ||
+        !keys(sections.root, 'operationId', 'reviewDigest') || !isGoalId(sections.root.operationId) ||
+        !digest(sections.root.reviewDigest) || sections.root.operationId === value.operation.operationId ||
+        request.operationId !== value.operation.operationId ||
+        (overlay !== undefined && (!object(overlay) || overlay.draftId !== sections.draftId ||
+          !exactSavedPacketValue(overlay.root, sections.root)))) return false;
+  }
   if ('authoredWording' in value.draft) {
     const wording = value.draft.authoredWording;
     if (!object(wording) || !keys(wording.root, 'operationId', 'reviewDigest') ||
@@ -233,6 +246,18 @@ async function currentCandidate(call: Call, { context, publication }: Comparison
       exactSavedPacketValue(reply.officialIdentity, publication.identity) && digest(reply.candidateDigest)) return reply;
 }
 
+// The draft editor retains omitted paragraphs for restoration. Compare only
+// the packet's visible portion of a fully validated head at the same revision.
+function packetViewOf(review: MaterialReview) {
+  const { sectionMembership, authoredWording, ...included } = review.draft;
+  if (!sectionMembership) return review;
+  const { draftId, root } = sectionMembership;
+  const edits = authoredWording?.edits.filter(({ anchor }) => included.facts.some(fact =>
+    fact.id === anchor.factId && fact.revision === anchor.factRevision));
+  return { ...review, draft: { ...included, packetSections: { draftId, root },
+    ...(edits?.length ? { authoredWording: { ...authoredWording, edits } } : {}) } };
+}
+
 function validComparisonDraft(view: DraftView, scope: DraftScope, original: ConfirmedPacketCv): boolean {
   const { context: { campaignId, assessmentId, selection }, publication } = scope;
   const validReview = (review: MaterialReview) =>
@@ -251,8 +276,10 @@ function validComparisonDraft(view: DraftView, scope: DraftScope, original: Conf
       !keys(view.requests, 'saves', 'nextBefore') || !validReview(view.review) ||
       !validDraftView(view, scope.context, validReview) ||
       (view.review.draft.sectionMembership === undefined && !validDraftSaveHistory(view, view.requests.saves))) return false;
-  const authored = original.review.draft.authoredWording;
-  if (authored && (authored.draftId !== view.binding.draftId || !exactSavedPacketValue(authored.root, view.root))) return false;
+  const { packetSections, authoredWording } = original.review.draft;
+  const source = packetSections ?? authoredWording;
+  if (source && (source.draftId !== view.binding.draftId || !exactSavedPacketValue(source.root, view.root))) return false;
+  if (packetSections && !view.review.draft.sectionMembership) return false;
   const operation = original.review.operation;
   const known = [view.root, view.head.operation, view.head.parent, view.previous?.operation, view.previous?.parent,
     ...view.requests.saves.flatMap(({ request, outcome }) => [request.parent,
@@ -261,7 +288,7 @@ function validComparisonDraft(view: DraftView, scope: DraftScope, original: Conf
   // Long histories may not include the earlier revision in this bounded response.
   // The exact native lookup remains the authority for that original operation.
   if ((!retained.length && view.head.ordinal <= 3) || retained.some(item => !exactSavedPacketValue(item, operation))) return false;
-  return view.head.operation.operationId !== operation.operationId || exactSavedPacketValue(view.review, original.review);
+  return view.head.operation.operationId !== operation.operationId || exactSavedPacketValue(packetViewOf(view.review), original.review);
 }
 
 async function compareDraftWithPacket(original: ConfirmedPacketCv, current: () => boolean, call: Call,
@@ -373,7 +400,10 @@ function packetInspection(goalId: string, call: Call, read: SavedPacketCvService
         signal.addEventListener('abort', selection.retire, { once: true });
         try {
           const saved = await selection.read(active);
-          if (saved.state === 'confirmed' && active() && selection.canInspect()) {
+          const source = before.review.draft.packetSections;
+          if (saved.state === 'confirmed' && active() && selection.canInspect() &&
+              (!source || (saved.binding.lineage.kind === 'draft' && saved.binding.lineage.draftId === source.draftId &&
+                exactSavedPacketValue(saved.binding.lineage.root, source.root)))) {
             state = (await selection.checkInspection(active)).state;
           }
         } catch { state = 'unconfirmed'; }

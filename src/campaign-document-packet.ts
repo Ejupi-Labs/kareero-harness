@@ -317,7 +317,7 @@ export function createCampaignPacket(options: Options) {
       const card = doc.createElement('section'); const title = doc.createElement('h2'); title.tabIndex = -1; title.dataset.packetFocus = 'review'; title.textContent = review.state === 'saved' ? 'Saved packet' : 'Review your packet'; card.append(title);
       if (review.binding.localPreparation === 'edited_cv') {
         const scope = doc.createElement('p');
-        scope.textContent = 'Local preparation only. This packet includes a CV with edited wording. You can save and read it here. Sending is unavailable.';
+        scope.textContent = 'Local preparation only. This CV has changes to its wording or sections. You can save and read the packet here. Sending is unavailable.';
         card.append(scope);
       }
       const packetId = doc.createElement('p');
