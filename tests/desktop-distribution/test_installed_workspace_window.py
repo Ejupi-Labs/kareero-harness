@@ -297,12 +297,50 @@ class EmbeddedTodayTraversal(unittest.TestCase):
                                   RELATION_LABELLED_BY=1, RELATION_DESCRIBED_BY=2,
                                   **{'STATE_' + flag: flag for flag in flags})
 
-    def rows(self, today=True, interactive=False):
+    def rows(self, today=True, interactive=False, stage=False):
         repository = SimpleNamespace(GLib=SimpleNamespace(Error=RuntimeError))
         with patch.dict(sys.modules, {'pyatspi': self.at, 'gi': SimpleNamespace(repository=repository),
                                      'gi.repository': repository}), \
              patch.object(desktop, 'belongs', side_effect=lambda pid, owner: pid in (owner, owner + 1)):
-            return desktop.accessible_rows(OWNER, today=today, interactive=interactive)
+            return desktop.accessible_rows(OWNER, today=today, interactive=interactive,
+                                           interactive_diagnostics=stage)
+
+    def test_incomplete_draft_attributes_keep_the_first_unreadable_field_private(self):
+        def lost(*args):
+            raise RuntimeError('private value')
+
+        for stage, name in ((True, 'draft'), ('review', 'review'), ('save', 'save')):
+            for field, change in (
+                    ('count', lambda row: setattr(row, 'children', [None] * (desktop.MAX_NODES + 1))),
+                    ('role', lambda row: setattr(row, 'getRoleName', lost)),
+                    ('name', lambda row: setattr(row, 'name', 'x' * (desktop.MAX_TEXT + 1))),
+                    ('text', lambda row: setattr(row, 'queryText', lambda: SimpleNamespace(
+                        characterCount=1, getText=lost))),
+                    ('description', lambda row: setattr(row, 'description', 15)),
+                    ('state', lambda row: setattr(row, 'getState', lost))):
+                with self.subTest(stage=name, field=field):
+                    self.setUp()
+                    change(self.pane.children[-1])
+                    label = f'campaign-draft-tree-attributes-{name}-{field}'
+                    with self.assertRaisesRegex(desktop.WindowFailure, '^' + label + '$'):
+                        self.rows(interactive=True, stage=stage)
+                    with self.assertRaisesRegex(desktop.WindowFailure, '^today-tree$'):
+                        self.rows(interactive=True)
+
+    def test_no_arbitrary_stage_or_exception_can_enter_the_draft_receipt(self):
+        self.pane.children[-1].queryText = lambda: SimpleNamespace(characterCount=1, getText=lambda *_: None)
+        with self.assertRaisesRegex(desktop.WindowFailure, '^campaign-draft-tree-attributes$'):
+            self.rows(interactive=True, stage='synthetic-private-caption')
+        self.assertIn('campaign-draft-tree-attributes', desktop.POST_DRAFT_TREE_REASONS)
+        self.assertNotIn('campaign-draft-tree-attributes-private-name', desktop.POST_DRAFT_TREE_REASONS)
+
+    def test_complete_native_acquisition_receives_the_exact_arrival_phase(self):
+        app = desktop.Window(Mock(pid=OWNER), 'generation', Path('/synthetic/bin/kareero'),
+                             Path('/synthetic/program/kareero'), 'a' * 64, (), Mock())
+        app.active, app.viewport = Mock(), Mock(return_value=VIEW)
+        with patch.object(desktop, 'accessible_rows', return_value=[]) as traversal:
+            app.snapshot(today=True, interactive=True, interactive_diagnostics='save')
+            traversal.assert_called_once_with(OWNER, today=True, interactive=True, interactive_diagnostics='save')
 
     def test_interactive_capture_keeps_the_owned_layout_active_state(self):
         layout = AccessibleHandle('filler', OWNER, self.frame, flags={'ACTIVE', *VISIBLE})
