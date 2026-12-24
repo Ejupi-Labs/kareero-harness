@@ -162,6 +162,24 @@ class PublicationReceiptTests(unittest.TestCase):
                 self.assertTrue(all(observed[key] == 0 for key in receipt.CURRENT_COUNTS))
         self.assertEqual(self.publish_supervised(self.complete, wire(), cleanup="unconfirmed")[1]["refusal"], "CLEANUP")
 
+    def test_missing_reorder_in_an_older_progress_reader_cannot_qualify_the_current_receipt(self):
+        import visit_progress
+        older = STEPS[:REORDER] + STEPS[-1:]
+        with patch.object(receipt, "VISIT_STEPS", older), patch.object(visit_progress, "STEPS", older):
+            status, result = self.publish_supervised(self.complete, wire(older))
+        self.assertEqual((status, result["outcome"], result["refusal"]), (1, "INCOMPLETE", "REPORT"))
+        self.assertTrue(all(result[key] == 0 for key in receipt.CURRENT_COUNTS))
+
+    def test_missing_writer_attestation_can_report_only_a_zero_evidence_setup_refusal(self):
+        empty = dict(self.complete, outcome="INCOMPLETE", case="SETUP", refusal="IMAGE",
+                     earlierWriterSha256="", currentWriterSha256="")
+        for key, value in empty.items():
+            if type(value) is int:
+                empty[key] = 0
+        self.assertEqual(self.publish_supervised(empty, b"", status=1)[1]["refusal"], "IMAGE")
+        for changed in ({"case": "REORDER"}, {"parents": 1}, {"earlierWriterSha256": EARLIER}):
+            self.assertEqual(self.publish_supervised(dict(empty, **changed), b"", status=1)[1]["refusal"], "REPORT")
+
     def test_publication_requires_the_supervised_entry_point(self):
         self.path.write_text(json.dumps(self.complete))
         argv = ["receipt.py", str(self.path), "a" * 40, "b" * 40, "e" * 64, "OBSERVATION", "0"]
