@@ -2827,6 +2827,56 @@ class FirefoxPopupControls(unittest.TestCase):
         self.extension_structure(rows)
         return session, baseline, rows
 
+    def anonymous_paired_stock_permission(self, *, nested):
+        session, baseline, rows = self.paired_stock_permission()
+        question = rows[2]
+        scope = [item for item in rows if firefox.descends(item, question)]
+        outer = dict(question, name="", permission_attributes="complete-unmarked")
+        outer.pop("permission_marks")
+        rows[2] = outer
+        if nested:
+            inner = dict(question, role="panel", native_path="/nested-question", path=(*outer["path"], 0),
+                         ancestors=(*outer["ancestors"], ("notification", "")))
+            inner.update(permission_attributes="complete-marked")
+            rows.append(inner)
+            parent = (*inner["ancestors"], ("panel", inner["name"]))
+        else:
+            parent = (*outer["ancestors"], ("notification", ""))
+        for item in scope:
+            suffix = item["path"][len(question["path"]):]
+            item["path"] = (*outer["path"], *((0,) if nested else ()), *suffix)
+            item["ancestors"] = (*parent, *item["ancestors"][len(question["path"]):])
+            item.update(permission_marks_complete=True, permission_attributes="complete-unmarked")
+        self.extension_structure(rows)
+        return session, baseline, rows
+
+    def test_anonymous_paired_panel_admits_each_complete_native_stock_shape(self):
+        for nested in (True, False):
+            with self.subTest(nested=nested):
+                session, baseline, rows = self.anonymous_paired_stock_permission(nested=nested)
+                with patch.object(firefox, "input_command") as send:
+                    state, offer = session.observe_permission(rows)
+                    self.assertEqual(state, "live")
+                    self.assertEqual(offer.target["native_path"], "/notification/6")
+                    self.assertEqual(offer.target["permission_marks"], {"inner-button"})
+                    self.assertEqual(offer.notification, firefox.native_identity(rows[2]))
+                    session.permission_prior = offer
+                    session.permission_click_started = session.permission_click_completed = True
+                    session.permission_snapshot.return_value = baseline
+                    self.assertEqual(session.observe_permission(baseline), ("absent", None))
+                send.assert_not_called()
+
+    def test_native_stock_reader_keeps_descendant_markers_under_anonymous_notification(self):
+        states = {"VISIBLE", "SHOWING"}
+        host = native_node("panel", "", states)
+        host.getAttributes.return_value = ["tag:moz-button", "class:popup-notification-primary-button"]
+        panel = native_node("notification", "", states, (host,))
+        panel.getAttributes.return_value = []
+        with self.acquired_permissions(self.permission_desktop(panel)):
+            rows = {item["native_path"]: item for item in firefox.firefox_tree(PID)}
+        self.assertEqual(rows[host.path]["permission_marks"], {"button-host", "allow"})
+        self.assertTrue(rows[host.path]["permission_marks_complete"])
+
     def test_distinct_stock_question_can_coexist_with_the_proven_empty_notification(self):
         session, baseline, rows = self.paired_stock_permission()
         self.assertEqual(firefox.permission_offer(rows, VIEW, PID, detailed=True)[0],
