@@ -2,10 +2,12 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { mountCampaignCvDraft } from './campaign-cv-draft-editor';
 import { draftContext, draftFixture, fixtureId } from './campaign-cv-draft.test-fixture';
-import { activateCv, cvControl, flushRestore } from './campaign-cv-restore.test-fixture';
+import { activateCv, cvControl, flushRestore, renderedSections } from './campaign-cv-restore.test-fixture';
 import { validHistoricalMaterial } from './campaign-reviewed-material';
-import type { CvDraftService, DraftView, Result } from './campaign-cv-draft';
+import type { CvDraftService, DraftView, ExportReceipt, Result } from './campaign-cv-draft';
 import type { CvLayout, CvLayoutPreview } from './campaign-cv-layout';
+import type { SavedDocument } from './career-documents';
+import type { MaterialReview } from './campaign-reviewed-material';
 
 const receipt = (view: DraftView, layout: CvLayout, token = 'a'): Result<CvLayoutPreview> => ({
   ok: true, value: structuredClone({
@@ -23,17 +25,18 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function openEditor(initial = structuredClone(draftFixture())) {
+function openEditor(initial = structuredClone(draftFixture()), overrides: Partial<CvDraftService> = {},
+  documentIsValid: (value: SavedDocument, review: MaterialReview) => boolean = () => false) {
   const host = document.body.appendChild(document.createElement('main'));
   const previewLayout = vi.fn<NonNullable<CvDraftService['previewLayout']>>(async (view, layout) => receipt(view, layout));
   const other = vi.fn(async () => ({ ok: false as const, reason: 'Unexpected operation' }));
   const service: CvDraftService = {
     read: other, takeover: other, stage: other, save: other, check: other,
-    history: other, presentFile: other, saveFile: other, checkFile: other, previewLayout,
+    history: other, presentFile: other, saveFile: other, checkFile: other, previewLayout, ...overrides,
   };
   const editor = mountCampaignCvDraft(host, { initial, service, makeId: () => fixtureId(912), onBack: vi.fn(),
     reviewIsValid: value => validHistoricalMaterial(value, draftContext.selection.goalId),
-    documentIsValid: () => false });
+    documentIsValid });
   const dispose = () => { editor.dispose(); closers.delete(dispose); };
   closers.add(dispose);
   const panel = () => host.querySelector<HTMLElement>('.campaign-cv-comparison')!;
@@ -58,7 +61,7 @@ function openEditor(initial = structuredClone(draftFixture())) {
   };
   const generate = () => button('Preview layout').click();
   const back = () => { const control = button('Back to CV'); control.focus(); control.click(); };
-  return { host, opener, open, initial, panel, show, widths, placement, choose, generate, back, previewLayout, other, dispose };
+  return { host, opener, open, initial, panel, show, widths, placement, choose, generate, back, previewLayout, other, dispose, editor };
 }
 
 function pending() {
@@ -201,4 +204,95 @@ it('keeps unsaved movement and unresolved recovery ahead of comparison', () => {
   other.opener()?.click();
   expect(other.panel()).toBeNull();
   expect(other.previewLayout).not.toHaveBeenCalled();
+});
+
+function retainedReceipt(view: DraftView): ExportReceipt {
+  return { binding: view.binding, revision: view.head.operation,
+    origin: { kind: 'generated', review: view.head.operation },
+    document: { fileVersionId: fixtureId(851), filename: 'CV.docx', format: 'docx', interpretation: 'document',
+      byteLength: 2310, contentDigest: view.review.contentDigest, parentVersionId: null, duplicateOf: null } };
+}
+
+it('withholds layout comparison after a same-head refresh of an unresolved original, until the exact file is checked', async () => {
+  const original = draftFixture();
+  const initial = structuredClone(original);
+  initial.review.state = 'save_pending';
+  // The initial history conflicts with the displayed saved revision. Refresh
+  // can resolve that conflict without independently settling the Word file.
+  initial.requests.saves.push({ request: { binding: initial.binding, requestId: fixtureId(888), parent: initial.root,
+    order: initial.head.order, intent: { kind: 'reorder' } }, payloadDigest: 'c'.repeat(64),
+    outcome: { state: 'unchanged', revision: { ...initial.head, savedAt: '2026-12-01T10:00:00.000Z' } } });
+  const saved = retainedReceipt(original);
+  const read = vi.fn<CvDraftService['read']>(async () => ({ ok: true, value: structuredClone(original) }));
+  const checkFile = vi.fn<CvDraftService['checkFile']>(async () => ({ ok: true, value: saved }));
+  const f = openEditor(initial, { read, checkFile }, value => JSON.stringify(value) === JSON.stringify(saved.document));
+  expect(f.opener().getAttribute('aria-disabled')).toBe('true');
+  const firstOpener = f.opener();
+  activateCv(f.host, 'refresh'); await flushRestore();
+  expect(read).toHaveBeenCalledExactlyOnceWith(original.binding.scope.context, original.binding.draftId);
+  expect(cvControl(f.host, 'refresh')).toBeNull();
+  firstOpener.click(); f.opener().click();
+  expect(f.panel()).toBeNull();
+  expect(f.opener().getAttribute('aria-disabled')).toBe('true');
+  expect(f.host.textContent).toMatch(/Check the earlier (?:file )?save|Check the earlier file/i);
+  expect(cvControl(f.host, 'present-file')).toBeNull();
+  expect(cvControl(f.host, 'save-file')).toBeNull();
+  expect(f.previewLayout).not.toHaveBeenCalled();
+  activateCv(f.host, 'file-check'); await flushRestore();
+  expect(checkFile).toHaveBeenCalledExactlyOnceWith({ binding: original.binding, revision: original.head.operation });
+  expect(f.editor.confirmedFileReceipt()).toEqual(saved);
+  expect(document.activeElement).toBe(cvControl(f.host, 'file-saved'));
+  f.open(); f.show('Graphical'); f.generate(); await flushRestore(); f.back();
+  expect(f.previewLayout).toHaveBeenCalledTimes(1);
+  expect(document.activeElement).toBe(f.opener());
+  expect(cvControl(f.host, 'file-saved').textContent).toContain(saved.document.fileVersionId);
+  expect(f.other).not.toHaveBeenCalled();
+});
+
+it('keeps an independent local order and wording while a retained Check is delayed', async () => {
+  const initial = draftFixture(); initial.review.state = 'save_pending';
+  const saved = retainedReceipt(initial);
+  let release!: (value: Result<ExportReceipt>) => void;
+  const delayed = new Promise<Result<ExportReceipt>>(resolve => { release = resolve; });
+  const checkFile = vi.fn<CvDraftService['checkFile']>(async () => ({ ok: true, value: saved }));
+  checkFile.mockReturnValueOnce(delayed);
+  const unrelated = vi.fn(async () => ({ ok: false as const, reason: 'Unexpected wording write' }));
+  const wording = { review: unrelated, stage: unrelated, check: unrelated, commit: unrelated, latest: unrelated };
+  const f = openEditor(initial, { checkFile, wording }, value => JSON.stringify(value) === JSON.stringify(saved.document));
+  const compare = f.opener();
+  activateCv(f.host, 'file-check'); await flushRestore();
+  compare.click();
+  expect(f.panel()).toBeNull();
+  const first = initial.head.order[0];
+  activateCv(f.host, 'down-' + first.id);
+  const moved = renderedSections(f.host);
+  expect(moved).not.toEqual(initial.head.order.map(ref => ref.id));
+  activateCv(f.host, `edit-wording-${first.id}-${first.revision}-1`);
+  const field = f.host.querySelector<HTMLTextAreaElement>('.campaign-cv-wording-host textarea')!;
+  field.value = 'Checked every new stock entry.';
+  field.dispatchEvent(new Event('input', { bubbles: true }));
+  field.focus(); field.setSelectionRange(2, 9, 'backward');
+  compare.click(); release({ ok: true, value: saved }); await flushRestore();
+  expect(f.panel()).toBeNull();
+  expect(document.activeElement).toBe(field);
+  expect(field.value).toBe('Checked every new stock entry.');
+  expect([field.selectionStart, field.selectionEnd, field.selectionDirection]).toEqual([2, 9, 'backward']);
+  expect(f.editor.confirmedFileReceipt()).toBeNull();
+  const cancel = [...f.host.querySelectorAll('button')].find(button => button.textContent === 'Cancel edit')!;
+  cancel.focus(); cancel.click();
+  const discard = [...f.host.querySelectorAll('button')].find(button => button.textContent === 'Discard unsaved wording')!;
+  discard.focus(); discard.click(); await flushRestore();
+  expect(renderedSections(f.host)).toEqual(moved);
+  expect(f.opener().getAttribute('aria-disabled')).toBe('true');
+  activateCv(f.host, 'undo');
+  expect(renderedSections(f.host)).toEqual(initial.head.order.map(ref => ref.id));
+  f.opener().click(); expect(f.panel()).toBeNull();
+  activateCv(f.host, 'file-check'); await flushRestore();
+  expect(checkFile).toHaveBeenCalledTimes(2);
+  expect(f.editor.confirmedFileReceipt()).toEqual(saved);
+  f.open(); f.back();
+  expect(document.activeElement).toBe(f.opener());
+  expect(f.previewLayout).not.toHaveBeenCalled();
+  expect(unrelated).not.toHaveBeenCalled();
+  expect(f.other).not.toHaveBeenCalled();
 });
