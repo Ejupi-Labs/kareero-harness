@@ -5,6 +5,7 @@ pub mod actions;
 pub mod ats_posting;
 #[cfg(feature = "campaign-network-fixture")]
 pub mod campaign_fixture;
+pub mod company_source;
 pub mod config;
 pub mod copilot;
 pub mod discovery;
