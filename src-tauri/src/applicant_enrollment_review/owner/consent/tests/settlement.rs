@@ -1210,6 +1210,7 @@ fn a_completed_predecessor_lends_the_first_selection_on_a_new_process_without_ch
     );
 }
 
+mod company_shelf;
 mod original_preparation;
 mod personal_opening;
 mod personal_opening_restart;

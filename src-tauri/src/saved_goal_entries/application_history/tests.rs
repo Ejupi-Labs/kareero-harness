@@ -608,6 +608,23 @@ fn unrelated_report_state(profile: &Path, config: &Path) -> BTreeMap<String, Str
     result
 }
 
+pub(crate) fn accept_company_extension_in_report_fixture(
+    profile: &Path,
+    config: &Path,
+    evidence: &mut OrdinaryReportEvidence,
+) {
+    let after = unrelated_report_state(profile, config);
+    assert!(evidence.unrelated.keys().eq(after.keys()));
+    for (name, original) in &evidence.unrelated {
+        let extension_file = name == "config/applicant-enrollment/applicant-preparation.log"
+            || (name.starts_with("profile/")
+                && (name.ends_with("/applicant-registry.sqlite3")
+                    || name.ends_with("/applicant-registry.sqlite3-journal")));
+        assert!(extension_file || after.get(name) == Some(original));
+    }
+    evidence.unrelated = after;
+}
+
 pub(crate) fn write_ordinary_reports(profile: &Path, config: &Path) -> OrdinaryReportEvidence {
     use crate::prior_application_history::ReportRequest;
     let (goal, [row, namesake_row]) = crate::campaign::save_personal_report_occurrences(profile);
