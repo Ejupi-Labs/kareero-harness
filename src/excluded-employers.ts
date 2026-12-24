@@ -56,13 +56,13 @@ function time(value: string) {
     : 'Date unavailable';
 }
 
-function decisionFacts(decision: ExclusionDecision, owner: ExclusionOwner) {
+function decisionFacts(decision: ExclusionDecision, owner: ExclusionOwner, showActive = true) {
   return `<dl class="excluded-facts">
     <div><dt>Scope</dt><dd>${escapeHtml(scopeName(decision.scope, owner))}</dd></div>
     <div><dt>Decision date</dt><dd>${time(decision.committedAt)}</dd></div>
     ${decision.state === 'closed'
       ? `<div><dt>Closed</dt><dd>${time(decision.closedAt)}</dd></div>`
-      : '<div><dt>State</dt><dd>Active</dd></div>'}
+      : showActive ? '<div><dt>State</dt><dd>Active</dd></div>' : ''}
   </dl>`;
 }
 
@@ -139,7 +139,7 @@ function outcomeMarkup(outcome: ExclusionOutcome, owner: ExclusionOwner, showCov
     reinstated: 'Reinstatement saved.',
   }[outcome.status];
   return `<p><strong>${message}</strong></p>
-    ${employerFacts(outcome.decision.employer)}${decisionFacts(outcome.decision, owner)}
+    ${employerFacts(outcome.decision.employer)}${decisionFacts(outcome.decision, owner, showCoverage)}
     ${showCoverage ? `<p>Applicable exclusions at readback · ${escapeHtml(coverageText(outcome.applicableCoverage, owner))}</p>` : ''}`;
 }
 
