@@ -3862,15 +3862,19 @@ class FirefoxPopupControls(unittest.TestCase):
                 children = question.getChildAtIndex.side_effect
                 acquisitions = deque((True, False, True, True))
 
-                def child(index):
-                    if index == 0 and not acquisitions.popleft():
-                        return None
-                    return children(index)
+                def incomplete_child(index):
+                    return None if index == 0 else children(index)
 
                 with self.permission_clock() as elapsed, \
                         self.materialized_permission_session(question, pregrant=True) as session, \
                         patch.object(firefox, "input_command") as send:
-                    question.getChildAtIndex.side_effect = child
+                    acquire_desktop = firefox.pyatspi.Registry.getDesktop.side_effect
+
+                    def acquire(index):
+                        question.getChildAtIndex.side_effect = children if acquisitions.popleft() else incomplete_child
+                        return acquire_desktop(index)
+
+                    firefox.pyatspi.Registry.getDesktop.side_effect = acquire
                     with self.failure(firefox.PERMISSION_EVIDENCE):
                         session.wait_permission_offer(1)
                     self.assertEqual(list(acquisitions), [True, True])
