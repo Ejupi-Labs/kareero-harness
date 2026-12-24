@@ -132,6 +132,12 @@ FIREFOX_PERMISSION_MENU_REFUSALS = frozenset(FIREFOX_PERMISSION_MENU_PREFIX + de
     "attributes", "tag", "class", "ownership", "role", "name", "placement", "duplicate", "changed",
     "visible", "showing", "state", "description", "interface", "children", "text", "action",
 ))
+FIREFOX_PERMISSION_MENU_ACTION_DIAGNOSTICS = frozenset(
+    f"{FIREFOX_PERMISSION_MENU_PREFIX}action-{fault}-{placement}"
+    for fault in ("interface-read", "count-read", "count-malformed", "count-changed", "inherited", "other",
+                  "multiple", "single-metadata")
+    for placement in ("placed", "unproved")
+)
 FIREFOX_PAIRED_DIAGNOSTIC = "firefox-permission-offer-paired-diagnostic"
 FIREFOX_QUESTION_ATTRIBUTES = frozenset({
     "unreadable", "malformed", "duplicate", "complete-unmarked", "complete-marked",
@@ -606,6 +612,12 @@ def new_receipt(pins, *, documents=False, attachments=False, first_fact_attachme
     return result
 
 
+def firefox_pregrant_diagnostic(reason, observations, permission_return):
+    return (observations[-1:] == ['firefox-listing-reviewed'] and permission_return is None
+            and isinstance(reason, str)
+            and (reason in FIREFOX_PERMISSION_MENU_ACTION_DIAGNOSTICS or paired_diagnostic_reason(reason)))
+
+
 def checked_result(data, pins, status, *, documents=False, attachments=False, first_fact_attachments=False,
                    first_fact_attachment_handback=False, firefox_assets=None):
     options = dict(documents=documents, attachments=attachments, first_fact_attachments=first_fact_attachments,
@@ -673,10 +685,10 @@ def checked_result(data, pins, status, *, documents=False, attachments=False, fi
         return None
     if data['outcome'] == 'PASS':
         return data if steps == list(required) and data['reason'] == 'complete' else None
-    paired_diagnostic = (firefox_assets is not None and steps[-1:] == ['firefox-listing-reviewed']
-                         and paired_diagnostic_reason(data['reason']))
+    pregrant_diagnostic = (firefox_assets is not None
+                           and firefox_pregrant_diagnostic(data['reason'], steps, data['permissionReturn']))
     if (data['outcome'] == 'FAIL' and isinstance(data['reason'], str)
-            and (data['reason'] in failures or paired_diagnostic)
+            and (data['reason'] in failures or pregrant_diagnostic)
             and len(steps) < len(required)
             and (data['reason'] not in FIRST_FACT_READER_FAILURES or steps[-1:] == ['fact-draft-entered'])
             and (data['reason'] not in CLOSE_FAILURES or steps[-1:] in (
@@ -924,10 +936,10 @@ def main():
         prove_route(args, pins, receipt)
     except CheckFailure as failed:
         reason = failed.reason
-        paired_diagnostic = (options['firefox_assets'] is not None
-                             and receipt['observations'][-1:] == ['firefox-listing-reviewed']
-                             and paired_diagnostic_reason(reason))
-        receipt['reason'] = reason if isinstance(reason, str) and (reason in failures or paired_diagnostic) else 'unexpected-failure'
+        pregrant_diagnostic = (options['firefox_assets'] is not None and
+                               firefox_pregrant_diagnostic(reason, receipt['observations'], receipt['permissionReturn']))
+        receipt['reason'] = (reason if isinstance(reason, str) and (reason in failures or pregrant_diagnostic)
+                             else 'unexpected-failure')
     except Exception:
         receipt['reason'] = 'unexpected-failure'
     try:
