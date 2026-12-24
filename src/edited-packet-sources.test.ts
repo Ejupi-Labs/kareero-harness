@@ -20,7 +20,7 @@ function editedPacket() {
   const { draft } = review;
   const fact = draft.facts[0];
   const anchor = { factId: fact.id, factRevision: fact.revision, emittedOrdinal: 2 };
-  draft.authoredWording = { version: '1', draftId: id(209), root: data.records[0].operation,
+  draft.authoredWording = { version: '1', draftId: id(501), root: data.records[0].operation,
     edits: [{ anchor, text: change, confirmedSourceDigest: 'a'.repeat(64), originalTextSha256: 'b'.repeat(64) }] };
   fact.contribution = draft.request.facts[0].wording = confirmation;
   const source = draft.paragraphs[2].provenance;
@@ -30,10 +30,13 @@ function editedPacket() {
   return data;
 }
 
-it.each(['Direct', 'Agent'] as const)('reads both versions of one edited contribution from %s without enabling contact', async path => {
+it.each([['Direct', false], ['Agent', false], ['Agent', true]] as const)(
+  'reads both versions of one edited contribution from %s with inspection records %s', async (path, enabled) => {
   const data = editedPacket();
-  const f = mountSavedPacketFixture(disposals, { enabled: false, data });
+  const f = mountSavedPacketFixture(disposals, { enabled, data });
   await f.open(path);
+  if (enabled) expect(f.button('Check inspection record')).toBeTruthy();
+  else expect(f.button('Check inspection record')).toBeUndefined();
   expect(f.root.textContent).toContain('Local preparation only');
   expect(f.button('Review application channels')).toBeUndefined();
   expect(f.button('Use packet for Gmail review')).toBeUndefined();

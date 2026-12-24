@@ -135,7 +135,10 @@ export function mountSavedPacketFixture(disposals: Array<() => void>, {
     await vi.waitFor(() => expect(button('Compare saved text'), 'Compare saved text after reading the exact CV').toBeTruthy());
     if (path === 'Agent') {
       expect(retained).toHaveBeenCalledWith('enter_person_agent', { input: { entry: id(510) } });
-      expect(retained).toHaveBeenCalledWith('move_saved_materials_entry', { input: { entry: id(511), step: 'open_documents' } });
+      const transfers = retained.mock.calls.filter(([name]) => name === 'move_saved_materials_entry');
+      expect(transfers).toEqual(enabled ? [
+        ['move_saved_materials_entry', { input: { entry: id(511), step: 'open_documents' } }],
+      ] : []);
     }
   }
   const commands = () => call.mock.calls.filter(([name]) => [packetRead, receiptRead, checkRecord, compareText].includes(name));
