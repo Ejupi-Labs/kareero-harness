@@ -158,7 +158,10 @@ describe('finishing an interrupted personal report in History', () => {
         pointerType: 'mouse', pointerId: 5, button: 0, isPrimary: true }));
     }
     function pointerClick() {
-      return action.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0, detail: 1 }));
+      const click = label === 'Retry this report' ?
+        new PointerEvent('click', { bubbles: true, cancelable: true, pointerType: 'mouse', pointerId: 5, button: 0, detail: 1 }) :
+        new MouseEvent('click', { bubbles: true, cancelable: true, button: 0, detail: 1 });
+      return action.dispatchEvent(click);
     }
 
     if (input === 'Space') expect(keyboard('keydown')).toBe(false);
@@ -175,7 +178,8 @@ describe('finishing an interrupted personal report in History', () => {
       expect(keyboard('keydown')).toBe(true);
       expect(keyboard('keyup')).toBe(true);
       action.click();
-    } else {
+    } else if (label === 'Retry this report') action.click();
+    else {
       pointer('pointerdown');
       pointer('pointerup');
       expect(pointerClick()).toBe(true);
