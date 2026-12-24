@@ -140,8 +140,8 @@ class AssessmentChecks(unittest.TestCase):
         self.assertEqual(len(COMMANDS), 13)
         self.assertEqual(len(SETUP), 4)
         self.assertEqual(len(COEXISTENCE), 2)
-        self.assertEqual(len(CASES), 56)
-        self.assertEqual(len(set(CASES.values())), 56)
+        self.assertEqual(len(CASES), 58)
+        self.assertEqual(len(set(CASES.values())), 58)
         self.assertEqual(set(CHECKS), set(CASES))
         for case in (*SETUP, *COEXISTENCE, *COMMANDS, "writing-return"):
             lines = [] if case == "writing-return" else ["WRITING_CURRENT_PERSON_FIXTURE_ENTERED"]
@@ -320,9 +320,11 @@ class AssessmentChecks(unittest.TestCase):
                         raise CheckFailed()
 
                 with patch.object(driver, "CASES", checks), patch.object(driver, "prove_case", side_effect=prove), \
-                     patch.object(driver, "prove_report_return") as report, patch("builtins.print") as printed:
+                     patch.object(driver, "prove_report_return") as report, \
+                     patch.object(driver, "prove_accepted_mail_return") as accepted, patch("builtins.print") as printed:
                     with self.assertRaises(CheckFailed):
                         driver.prove_all_cases(home, Path("tests"))
+                accepted.assert_not_called()
                 printed.assert_any_call("Checking", first, flush=True)
                 self.assertFalse(any(args.args == (CHECKS[first],) for args in printed.call_args_list))
                 if dirty:
@@ -334,6 +336,42 @@ class AssessmentChecks(unittest.TestCase):
                     report.assert_called_once_with(home, Path("tests"))
                     for case in driver.REPORT_RETURN:
                         printed.assert_any_call(CHECKS[case], flush=True)
+
+    def test_complete_registered_proof_runs_both_history_restarts_once_in_order(self):
+        for failure in (None, "report", "mail"):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as name:
+                home = Path(name)
+                binary = home.parent / "assessment-tests"
+                order = []
+                standalone = [case for case in CASES if case not in (*driver.REPORT_RETURN, *driver.ACCEPTED_RETURN)]
+
+                def prove(path, chosen, case):
+                    self.assertEqual((path, chosen), (home, binary))
+                    order.append(case)
+
+                def restart(path, chosen, family):
+                    self.assertEqual((path, chosen), (home, binary))
+                    order.append(family)
+                    if family == failure:
+                        raise CheckFailed()
+
+                with patch.object(driver, "prove_case", side_effect=prove), \
+                        patch.object(driver, "prove_report_return", side_effect=lambda *args: restart(*args, "report")), \
+                        patch.object(driver, "prove_accepted_mail_return", side_effect=lambda *args: restart(*args, "mail")), \
+                        patch("builtins.print") as published:
+                    if failure is None:
+                        driver.prove_all_cases(home, binary)
+                    else:
+                        with self.assertRaises(CheckFailed):
+                            driver.prove_all_cases(home, binary)
+                self.assertEqual(order, [*standalone, "report", *([] if failure == "report" else ["mail"])])
+                signals = [arguments.args[0] for arguments in published.call_args_list if len(arguments.args) == 1]
+                restarts = [signal for signal in signals if signal in
+                            {CHECKS[case] for case in (*driver.REPORT_RETURN, *driver.ACCEPTED_RETURN)}]
+                expected = () if failure == "report" else driver.REPORT_RETURN
+                if failure is None:
+                    expected = (*expected, *driver.ACCEPTED_RETURN)
+                self.assertEqual(restarts, [CHECKS[case] for case in expected])
 
     def test_company_setup_must_reach_each_committed_step_under_the_original_applicant(self):
         owner = "applicant_enrollment_review::owner::consent::tests::settlement::company_shelf::writer::"
@@ -419,7 +457,7 @@ class AssessmentChecks(unittest.TestCase):
         with patch.object(driver.subprocess, "run") as run:
             for case, selector in CASES.items():
                 with self.subTest(case=case):
-                    flags = ["--ignored"] if case in driver.REPORT_RETURN else []
+                    flags = ["--ignored"] if case in (*driver.REPORT_RETURN, *driver.ACCEPTED_RETURN) else []
                     inventory = ["--list", *flags, "--exact", selector]
                     visit = [selector, *flags, "--exact", "--show-output", "--test-threads=1"]
                     for arguments, limit in (
@@ -685,6 +723,104 @@ class AssessmentChecks(unittest.TestCase):
                         with self.assertRaises(CheckFailed):
                             driver.prove_report_return(Path(home), Path("tests"))
                         if fault == "no receipt":
+                            self.assertEqual(len(visits), 1)
+                self.assertFalse(any(Path(home).iterdir()))
+
+    def accepted_mail(self):
+        names = ("goal", "campaign", "assessment", "namesakeAssessment", "attempt", "reportId",
+                 "reportRequest", "withdrawalRequest")
+        return {**{key: str(uuid4()) for key in names}, "stateDigest": "c" * 64}
+
+    def test_mail_acceptance_needs_one_exact_completion_from_each_isolated_role(self):
+        owner = ("applicant_enrollment_review::owner::consent::tests::settlement::"
+                 "personal_reports::accepted_campaign_mail::")
+        self.assertEqual(driver.ACCEPTED_RETURN, ("mail-writer", "mail-reader"))
+        for case, name in zip(driver.ACCEPTED_RETURN, (
+            "save_the_accepted_campaign_email_from_the_selected_goal",
+            "read_the_accepted_campaign_email_in_a_new_process",
+        )):
+            self.assertEqual(CASES[case], owner + name)
+            signal = "KAREERO_ACCEPTED_CAMPAIGN_MAIL_CHECK " + case.split("-")[1] + " originals=1 namesakes=1"
+            self.assertEqual(CHECKS[case], signal)
+            good = self.result(case)
+            check_output(case, good)
+            for bad in (good.replace(signal, ""), good + signal, good.replace(signal, CHECKS["report-writer"]),
+                        good.replace(" stdout ----", " other ----"), good.replace("0 ignored", "1 ignored"),
+                        good + "test another_case ... ok\n", good + "\n---- another stdout ----\n",
+                        good.replace(signal, signal + "\nKAREERO_REPORT_PROGRESS writer enrollment")):
+                with self.assertRaises(CheckFailed):
+                    check_output(case, bad)
+
+    def test_mail_handoff_has_only_distinct_public_ids_and_the_private_state_digest(self):
+        with tempfile.TemporaryDirectory() as name:
+            path = Path(name) / "accepted-campaign-mail-evidence.json"
+            record = self.accepted_mail()
+            path.write_text(json.dumps(record))
+            path.chmod(0o600)
+            driver.check_accepted_mail_record(path)
+            for change in ({"attempt": record["reportId"]}, {"campaign": "00000000-0000-0000-0000-000000000000"},
+                           {"attempt": "9135645E-14E4-4A56-AE70-7E2BB3614DF2"}, {"reportRequest": "broken"},
+                           {"namesakeAssessment": record["assessment"]}, {"stateDigest": "x" * 64},
+                           {"providerRef": "synthetic"}, {"receipt": None}):
+                path.write_text(json.dumps({**record, **change}))
+                with self.assertRaises(CheckFailed):
+                    driver.check_accepted_mail_record(path)
+            path.write_text(json.dumps(record) + " " * 4096)
+            with self.assertRaises(CheckFailed):
+                driver.check_accepted_mail_record(path)
+
+    def test_mail_reader_requires_an_exited_writer_and_the_same_private_handoff(self):
+        for fault in ("none", "no evidence", "changed digest", "replaced file", "wrong evidence",
+                      "earlier report file", "writer failed", "reader failed", "reader timeout"):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as home:
+                visits = []
+                record = self.accepted_mail()
+
+                def invoke(binary, root, env, args):
+                    self.assertEqual(env["KAREERO_ACCOUNT_REVIEW_CASE"], str(root))
+                    self.assertNotIn("KAREERO_PRIOR_APPLICATION_FIXTURE", env)
+                    if "--list" in args:
+                        self.assertEqual(args, ["--list", "--ignored", "--exact", args[-1]])
+                        return args[-1] + ": test\n"
+                    role = driver.ACCEPTED_RETURN[len(visits)]
+                    self.assertEqual(args, [CASES[role], "--ignored", "--exact", "--show-output", "--test-threads=1"])
+                    visits.append(root)
+                    path = root / "accepted-campaign-mail-evidence.json"
+                    if role == "mail-writer":
+                        if fault == "writer failed":
+                            raise subprocess.CalledProcessError(101, args, output="private provider details")
+                        if fault == "earlier report file":
+                            (root / driver.REPORT_EVIDENCE).write_text("{}")
+                        if fault != "no evidence":
+                            path.write_text(json.dumps(self.reports() if fault == "wrong evidence" else record))
+                            path.chmod(0o600)
+                    else:
+                        self.assertEqual(visits[0], root)
+                        self.assertEqual(json.loads(path.read_text()), record)
+                        if fault == "changed digest":
+                            path.write_text(json.dumps({**record, "stateDigest": "a" * 64}))
+                        if fault == "replaced file":
+                            path.unlink()
+                            path.write_text(json.dumps(record))
+                            path.chmod(0o600)
+                        if fault == "reader failed":
+                            return self.result(role).replace(CHECKS[role], "")
+                        if fault == "reader timeout":
+                            raise subprocess.TimeoutExpired(args, 120, output="private path")
+                    return self.result(role)
+
+                with patch.object(driver, "invoke", side_effect=invoke), patch("builtins.print") as announced:
+                    if fault == "none":
+                        driver.prove_accepted_mail_return(Path(home), Path("tests"))
+                        self.assertEqual(len(visits), 2)
+                        announced.assert_not_called()
+                    else:
+                        with self.assertRaises(CheckFailed):
+                            driver.prove_accepted_mail_return(Path(home), Path("tests"))
+                        self.assertEqual(announced.call_count, 1)
+                        self.assertRegex(announced.call_args.args[0],
+                                         r"^Accepted Campaign email restart (writer|reader) (handoff|observation) failed$")
+                        if fault in ("no evidence", "wrong evidence", "writer failed", "earlier report file"):
                             self.assertEqual(len(visits), 1)
                 self.assertFalse(any(Path(home).iterdir()))
 

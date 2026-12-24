@@ -9,10 +9,12 @@ use crate::{
 };
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use application_history::tests::{
-    OrdinaryReportEvidence, accept_company_extension_in_report_fixture, change_ordinary_reports,
-    read_ordinary_reports, verify_ordinary_report_changes, with_fixture_history_child,
-    with_fixture_navigation_during_save, with_fixture_reopened_history, with_fixture_report_form,
-    with_fixture_selected_posting, write_ordinary_reports,
+    AcceptedCampaignMailEvidence, OrdinaryReportEvidence,
+    accept_company_extension_in_report_fixture, change_ordinary_reports,
+    read_accepted_campaign_mail, read_ordinary_reports, verify_ordinary_report_changes,
+    with_fixture_history_child, with_fixture_navigation_during_save, with_fixture_reopened_history,
+    with_fixture_report_form, with_fixture_selected_posting, write_accepted_campaign_mail,
+    write_ordinary_reports,
 };
 pub(crate) use application_history::*;
 use goal::OriginalGoal;

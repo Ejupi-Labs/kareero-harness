@@ -281,6 +281,7 @@ impl OriginalAttemptHistorySource for ControlledHistory<'_> {
                         }])
                     }
                     OriginalCampaignMail::ProvedEmpty => OriginalAttemptRows::ProvedEmpty,
+                    OriginalCampaignMail::Accepted { .. } => return Err(prior_unavailable()),
                 };
                 let selected = SelectedOriginalAttempts::from_original(held, posting, rows)
                     .map_err(|_| prior_unavailable())?;
@@ -327,7 +328,7 @@ impl OriginalAttemptHistorySource for ControlledHistory<'_> {
     }
 }
 
-fn copy_for_change(source: &Path, destination: &Path, case: Case) {
+fn copy_fixture_profile(source: &Path, destination: &Path) {
     fs::create_dir(destination).unwrap();
     fs::set_permissions(destination, fs::Permissions::from_mode(0o700)).unwrap();
     fs::create_dir(destination.join("writing")).unwrap();
@@ -338,8 +339,24 @@ fn copy_for_change(source: &Path, destination: &Path, case: Case) {
         "goal-vacancies.sqlite3",
         "goals.sqlite3",
     ] {
-        fs::copy(source.join(name), destination.join(name)).unwrap();
+        let mut original = File::options()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(source.join(name))
+            .unwrap();
+        assert!(original.metadata().unwrap().is_file());
+        let mut copy = File::options()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(destination.join(name))
+            .unwrap();
+        std::io::copy(&mut original, &mut copy).unwrap();
     }
+}
+
+fn copy_for_change(source: &Path, destination: &Path, case: Case) {
+    copy_fixture_profile(source, destination);
     let packet = destination.join(FILE);
     match case {
         Case::HistoryMoved | Case::Restored | Case::Replaced => {
@@ -611,6 +628,137 @@ fn refuses_inconsistent_selection_and_incomplete_originals() {
 
 #[test]
 #[ignore = "requires a copy of the original controlled Campaign attempts"]
+fn incomplete_campaign_settlement_cannot_publish_an_accepted_receipt() {
+    let source = input("saved-official-occurrences.json");
+    let applicant = &source["first"];
+    let original = input("terminal.json");
+    assert_eq!(original["status"], "uncertain");
+    assert!(original["receipt"].is_null());
+    let attempt = original["attemptId"].as_str().unwrap();
+    let goal = applicant["goal"].as_str().unwrap();
+    let source_profile = root().join("profiles/matched");
+    let original_files = [HISTORY, FILE].map(|leaf| fs::read(source_profile.join(leaf)).unwrap());
+    let require_uncertain = |profile: &Path| {
+        with_fixture_history_child(profile, applicant, 0, |held, posting, _, _| {
+            super::original_history::with_saved_campaign_mail(held, posting, |mail, current| {
+                let OriginalCampaignMail::Uncertain { reference, .. } = mail else {
+                    panic!("the unchanged original was not uncertain");
+                };
+                assert_eq!(reference, attempt);
+                current()
+            })
+        })
+        .unwrap()
+        .unwrap();
+    };
+    require_uncertain(&source_profile);
+    let receipt = |id: &str, reference: &str, settled: &str| json!({"attemptId":id,"providerRef":reference,"settledAt":settled});
+    let recorded = "2026-02-01T10:34:27.431Z";
+    let valid = receipt(attempt, "synthetic-provider-reference", recorded);
+    let mark_settled = "UPDATE submission_sources SET settled=1 WHERE attempt=?1";
+    let cases = [
+        ("missing receipt", "sent", Value::Null, Some(mark_settled)),
+        (
+            "wrong attempt",
+            "sent",
+            receipt(
+                &Uuid::new_v4().to_string(),
+                "synthetic-provider-reference",
+                recorded,
+            ),
+            Some(mark_settled),
+        ),
+        (
+            "space-padded reference",
+            "sent",
+            receipt(attempt, " padded ", recorded),
+            Some(mark_settled),
+        ),
+        (
+            "oversized reference",
+            "sent",
+            receipt(attempt, &"x".repeat(257), recorded),
+            Some(mark_settled),
+        ),
+        (
+            "invalid timestamp",
+            "sent",
+            receipt(attempt, "synthetic-provider-reference", "yesterday"),
+            Some(mark_settled),
+        ),
+        (
+            "non-UTC timestamp",
+            "sent",
+            receipt(
+                attempt,
+                "synthetic-provider-reference",
+                "2026-02-01T11:34:27.431+01:00",
+            ),
+            Some(mark_settled),
+        ),
+        (
+            "uncertain with a receipt",
+            "uncertain",
+            valid.clone(),
+            Some(mark_settled),
+        ),
+        ("unsettled reservation", "sent", valid.clone(), None),
+        (
+            "missing reservation",
+            "sent",
+            valid.clone(),
+            Some("DELETE FROM submission_sources WHERE attempt=?1"),
+        ),
+        (
+            "wrong reservation URL",
+            "sent",
+            valid.clone(),
+            Some(
+                "UPDATE submission_sources SET settled=1,url_key=printf('%064d',0) WHERE attempt=?1",
+            ),
+        ),
+    ];
+    for (name, status, receipt, reservation) in cases {
+        let scratch = tempfile::tempdir_in(root().join("scratch")).unwrap();
+        let profile = scratch.path().join("subject");
+        copy_fixture_profile(&source_profile, &profile);
+        require_uncertain(&profile);
+        let path = profile.join(HISTORY);
+        let db = Connection::open_with_flags(
+            &path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+        .unwrap();
+        assert_eq!(
+            db.execute(
+                "UPDATE sessions SET state=json_set(state,'$.applications[0].status',?1,'$.applications[0].receipt',json(?2)) WHERE goal_id=?3",
+                rusqlite::params![status, receipt.to_string(), goal],
+            )
+            .unwrap(),
+            1
+        );
+        if let Some(sql) = reservation {
+            assert_eq!(db.execute(sql, [attempt]).unwrap(), 1);
+        }
+        db.close().unwrap();
+        let before = fs::read(&path).unwrap();
+        let result = with_fixture_history_child(&profile, applicant, 0, |held, posting, _, _| {
+            super::original_history::with_saved_campaign_mail(held, posting, |_, _| {
+                panic!("a disputed {name} reached the Campaign mail publisher")
+            })
+        })
+        .unwrap();
+        assert!(result.is_err(), "a disputed {name} was available");
+        assert!(fs::read(&path).unwrap() == before);
+    }
+    require_uncertain(&source_profile);
+    for (leaf, before) in [HISTORY, FILE].into_iter().zip(original_files) {
+        assert!(fs::read(source_profile.join(leaf)).unwrap() == before);
+    }
+}
+
+#[test]
+#[ignore = "requires a copy of the original controlled Campaign attempts"]
 fn the_packet_owner_cannot_make_history_wait() {
     // The test thread can never deadlock on the earlier blocking lock.
     // Success requires returning while the ordinary guard is still held.
@@ -705,6 +853,7 @@ mod saved_vacancy {
                             }])
                         }
                         OriginalCampaignMail::ProvedEmpty => OriginalAttemptRows::ProvedEmpty,
+                        OriginalCampaignMail::Accepted { .. } => return Err(Unavailable),
                     };
                     let rows = SelectedOriginalAttempts::from_original(held, posting, rows)?;
                     let check = || {

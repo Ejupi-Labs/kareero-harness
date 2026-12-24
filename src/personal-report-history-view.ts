@@ -48,7 +48,7 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
     const control = make('button', text, 'button button-secondary');
     control.type = 'button'; control.onclick = run; return control;
   };
-  function fields(parent: HTMLElement, values: readonly [string, string][]) {
+  function fields(parent: HTMLElement | DocumentFragment, values: readonly [string, string][]) {
     const list = make('dl', '', 'vacancy-facts');
     for (const [label, value] of values) list.append(make('dt', label), make('dd', value));
     parent.append(list); return list;
@@ -194,10 +194,15 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
       if (!live()) return;
       if (wasReading) continue;
 
-      if (answer?.status === 'uncertain') {
-        result.replaceChildren(make('p', 'Delivery uncertain'));
-        fields(result, [['Attempt reference', answer.reference], ['Reviewed vacancy', answer.preview]]);
-        result.append(make('p', 'No confirmed delivery receipt'));
+      if (answer?.status === 'accepted' || answer?.status === 'uncertain') {
+        const accepted = answer.status === 'accepted';
+        const content = doc.createDocumentFragment();
+        content.append(make('p', accepted ? 'Accepted by the mail service' : 'Delivery uncertain'));
+        fields(content, [['Attempt reference', answer.reference], ['Reviewed vacancy', answer.preview]]);
+        content.append(make('p', accepted
+          ? 'The mail service accepted this email for sending. This does not confirm that the employer received or read it.'
+          : 'No confirmed delivery receipt'));
+        result.replaceChildren(content);
       } else {
         result.replaceChildren(make('p', answer?.status === 'proved_empty'
           ? 'No Campaign email attempt recorded for this posting.'

@@ -491,3 +491,5 @@ fn read_the_original_and_its_changes_in_a_new_process() {
     println!("\nKAREERO_REPORT_PROGRESS verifier complete");
     println!("\nKAREERO_PERSONAL_APPLICATION_CHECK verifier originals=2 revisions=3 namesakes=1");
 }
+
+mod accepted_campaign_mail;

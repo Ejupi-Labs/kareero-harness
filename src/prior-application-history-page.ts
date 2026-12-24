@@ -19,7 +19,7 @@ export function samePosting(raw: unknown, expected: PostingReference): boolean {
 }
 
 export type CampaignEmailResult = { status: 'proved_empty' }
-  | { status: 'uncertain'; reference: string; preview: string };
+  | { status: 'accepted' | 'uncertain'; reference: string; preview: string };
 
 function exactFields(value: unknown, fields: readonly string[]): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value) &&
@@ -31,11 +31,16 @@ export function checkedCampaignEmail(raw: unknown, posting: PostingReference): C
   const row = raw as Record<string, unknown>;
   if (!exactFields(row.posting, ['goalTitle', 'title', 'organization', 'sourceUrl']) || !samePosting(row.posting, posting)) return null;
   if (row.status === 'proved_empty' && exactFields(row, ['status', 'posting'])) return { status: 'proved_empty' };
-  if (row.status !== 'uncertain' || !exactFields(row, ['status', 'posting', 'reference', 'preview', 'receipt']) ||
-      !isGoalId(row.reference) || row.receipt !== null || typeof row.preview !== 'string' ||
+  if (row.status !== 'accepted' && row.status !== 'uncertain') return null;
+  const fields = ['status', 'posting', 'reference', 'preview'];
+  if (row.status === 'uncertain') {
+    if (row.receipt !== null) return null;
+    fields.push('receipt');
+  }
+  if (!exactFields(row, fields) || !isGoalId(row.reference) || typeof row.preview !== 'string' ||
       row.preview !== posting.title || !row.preview.length || row.preview.length > 800 ||
       [...row.preview].length > 400 || /[\p{Cc}\p{Cs}]/u.test(row.preview)) return null;
-  return { status: 'uncertain', reference: row.reference, preview: row.preview };
+  return { status: row.status, reference: row.reference, preview: row.preview };
 }
 
 export function calendarDate(value: string) {
