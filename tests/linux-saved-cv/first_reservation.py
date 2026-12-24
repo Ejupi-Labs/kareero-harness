@@ -111,9 +111,11 @@ class ReservationActor(publication.Actor):
     actor_counter = "reservationActors"
 
     def __init__(self, run, case, mode):
-        require(mode in ('refuse', 'reserve', 'race-lose', 'cold', 'empty', 'unresolved', 'force-loss'),
-                "RESERVATION_SEQUENCE")
+        require(mode in ('refuse', 'reserve', 'reserve-withheld', 'race-lose', 'cold', 'empty',
+                         'lock-without-proof', 'unresolved', 'force-loss'), "RESERVATION_SEQUENCE")
         super().__init__(run, case, mode, ())
+        self.mode = mode
+        self.point = None
         self.command = ('--ignored', '--exact', RESERVATION_SELECTOR, '--nocapture', '--test-threads=1', '--format', 'pretty')
         self.test_prefix = f'test {RESERVATION_SELECTOR} ... '
         self.activity = self
@@ -130,6 +132,7 @@ class ReservationActor(publication.Actor):
     def paused(self, point, digest=None):
         self.marker(f'INSPECTION {point} {digest or "-"}')
         self.attest()
+        self.point = point
 
     def materials(self, outcome):
         require(outcome in ('HELD', 'REFUSED'), 'RESERVATION_SEQUENCE')
@@ -148,6 +151,13 @@ class ReservationActor(publication.Actor):
         self.reply()
         self.marker('FIRST RESERVATION COMPLETE')
         require(self.completed_process(), 'RESERVATION_ACTOR')
+
+    def finish_interrupted(self, retired):
+        require(retired, 'ORDINARY_RETIREMENT')
+        require(self.mode == 'reserve-withheld' and self.point in (
+            'reservation-before-commit', 'reservation-after-commit', 'reservation-before-reply'),
+            'RESERVATION_SEQUENCE')
+        self.point = None
 
 
 class WriterActor(publication.Actor):
@@ -337,6 +347,12 @@ def prepared_original(run, case, route, journey):
     return initial, materials_rows(case), chosen, generation
 
 
+def empty_reader_mode(inventory):
+    """Distinguish a pristine store from an empty ledger with a retained lock."""
+    require(JOURNAL not in inventory)
+    return 'lock-without-proof' if LOCK in inventory else 'empty'
+
+
 def settle_case(run, case, final):
     run.report['reservationCases'] += 1
     case.last = final
@@ -389,11 +405,12 @@ def writer_first(run, case, route, journey):
                                         **writer_source_closes(route, 'after-held')})
     run.no_actors()
     require(ledger(case, confirmed_baseline, generation) is None)
+    mode = empty_reader_mode(confirmed_baseline)
     for _ in range(2):
-        with publication.Movement(case.root / publication.DATA) as movement, ReservationActor(run, case, 'empty') as reader:
+        with publication.Movement(case.root / publication.DATA) as movement, ReservationActor(run, case, mode) as reader:
             movement.watch_passive(case.root, confirmed_baseline)
             reader.reply()
-            reader.paused('reservation-empty')
+            reader.paused('reservation-' + mode)
             case.unchanged(confirmed_baseline)
             movement.quiet()
             reader.finish()

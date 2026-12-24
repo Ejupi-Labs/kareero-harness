@@ -187,13 +187,13 @@ def reserve_against_writer(run, case, movement, writer, route, staged, pending, 
 
 def cold_custody(run, case, final, materials, documents, bindings, draft, route, generation, proof, reservation):
     chosen = bindings[0] if reservation is not None else None
-    mode = 'cold' if chosen is not None else 'empty'
+    mode = 'cold' if chosen is not None else first.empty_reader_mode(final)
     for _ in range(2):
         with publication.Movement(case.root / publication.DATA) as movement, ReservationActor(run, case, mode) as reader:
             movement.watch_passive(case.root, final)
             reader.reply()
             if chosen is None:
-                reader.paused('reservation-empty')
+                reader.paused('reservation-' + mode)
             else:
                 reader.payload('reservation-cold', observe.digest(records.canonical(chosen)), proof)
             movement.quiet()
