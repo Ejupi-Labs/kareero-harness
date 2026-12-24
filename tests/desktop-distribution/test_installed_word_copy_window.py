@@ -83,6 +83,10 @@ class PacketWindow(unittest.TestCase):
                 tree = library()
                 if fault == 'missing label':
                     tree[-1]['label_ids'] = ('label',)
+                if fault == 'empty labels':
+                    tree[-1]['label_ids'] = ()
+                if fault == 'ambiguous labels':
+                    tree[-1]['label_ids'] = ('label', 'caption', 'label')
                 if fault == 'wrong version':
                     tree[3]['name'] = tree[3]['name'].replace(VERSION, PACKET)
                 if fault == 'additional selection':
