@@ -389,3 +389,50 @@ pub(crate) fn visit_employer_decisions<R: tauri::Runtime>(
     let issuer = applicant_issuer(&window, action.purpose()).ok_or(Unavailable)?;
     state.visit_employer(&caller, issuer.as_ref(), action, review)
 }
+
+#[cfg(test)]
+mod submission_reply_tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn only_a_current_proven_writer_refusal_is_disclosed() {
+        let called = Cell::new(0);
+        let retire = || {
+            called.set(called.get() + 1);
+            true
+        };
+        assert_eq!(
+            submission_reply(Err(Unconfirmed), &|| true, Some(retire)).unwrap(),
+            json!({"status":"refused"})
+        );
+        assert_eq!(called.get(), 1);
+        assert_eq!(
+            submission_reply(Ok(CheckOutcome::Unconfirmed), &|| true, Some(retire)).unwrap(),
+            json!({"status":"not-confirmed"})
+        );
+        assert_eq!(
+            submission_reply(Err(Unconfirmed), &|| true, None::<fn() -> bool>).unwrap(),
+            json!({"status":"not-confirmed"})
+        );
+        assert_eq!(
+            submission_reply(Err(Unconfirmed), &|| true, Some(|| false)).unwrap(),
+            json!({"status":"not-confirmed"})
+        );
+        assert!(submission_reply(Err(Unconfirmed), &|| false, Some(retire)).is_err());
+        assert_eq!(called.get(), 1);
+
+        let live = Cell::new(true);
+        assert!(
+            submission_reply(
+                Err(Unconfirmed),
+                &|| live.get(),
+                Some(|| {
+                    live.set(false);
+                    true
+                }),
+            )
+            .is_err()
+        );
+    }
+}

@@ -372,3 +372,152 @@ fn pending_originals_allow_exact_checks_without_an_empty_decision_list() {
         original.as_bytes()
     );
 }
+
+#[test]
+fn refusal_consumes_only_the_exact_unretained_exclusion_claim() {
+    let account = account();
+    let now = Instant::now();
+    let review = ExclusionReviewKey(Uuid::new_v4());
+    let other_review = ExclusionReviewKey(Uuid::new_v4());
+    let frozen = request(account, DecisionScopeChoice::ThisGoal);
+    let unrelated = request(account, DecisionScopeChoice::AllGoals);
+    let mut views = Views::default();
+    let original = views.reserve_original(account, now).unwrap();
+    let other = views.reserve_original(account, now).unwrap();
+    let confirmation = views
+        .claim_confirmation(
+            account,
+            original,
+            label(),
+            frozen.as_bytes(),
+            now,
+            Some(review),
+        )
+        .unwrap();
+    let other_confirmation = views
+        .claim_confirmation(
+            account,
+            other,
+            label(),
+            unrelated.as_bytes(),
+            now,
+            Some(other_review),
+        )
+        .unwrap();
+
+    assert!(!views.refuse_unretained_exclusion(
+        account,
+        other_review,
+        &confirmation,
+        frozen.as_bytes(),
+        now
+    ));
+    assert!(!views.refuse_unretained_exclusion(
+        account,
+        review,
+        &other_confirmation,
+        unrelated.as_bytes(),
+        now
+    ));
+    assert!(!views.refuse_unretained_exclusion(
+        account,
+        review,
+        &confirmation,
+        unrelated.as_bytes(),
+        now
+    ));
+    let stale = Account {
+        selection: Uuid::new_v4(),
+        ..account
+    };
+    assert!(!views.refuse_unretained_exclusion(
+        stale,
+        review,
+        &confirmation,
+        frozen.as_bytes(),
+        now
+    ));
+    assert!(!views.refuse_unretained_exclusion(
+        account,
+        review,
+        &confirmation,
+        frozen.as_bytes(),
+        now + LIFETIME
+    ));
+
+    assert!(views.refuse_unretained_exclusion(
+        account,
+        review,
+        &confirmation,
+        frozen.as_bytes(),
+        now
+    ));
+    assert!(!views.refuse_unretained_exclusion(
+        account,
+        review,
+        &confirmation,
+        frozen.as_bytes(),
+        now
+    ));
+    assert!(!views.retain_original(account, &confirmation, frozen.as_bytes(), now));
+    assert!(views.original(account, original, now).is_err());
+    assert!(views.retain_original(account, &other_confirmation, unrelated.as_bytes(), now));
+    assert_eq!(
+        views.original(account, other, now).unwrap(),
+        unrelated.as_bytes()
+    );
+}
+
+#[test]
+fn retained_or_unproved_claims_cannot_release_an_exclusion_refusal() {
+    let account = account();
+    let now = Instant::now();
+    let review = ExclusionReviewKey(Uuid::new_v4());
+    let frozen = request(account, DecisionScopeChoice::ThisGoal);
+    let mut views = Views::default();
+    let original = views.reserve_original(account, now).unwrap();
+    let mut confirmation = views
+        .claim_confirmation(
+            account,
+            original,
+            label(),
+            frozen.as_bytes(),
+            now,
+            Some(review),
+        )
+        .unwrap();
+
+    let expiry = confirmation.expires;
+    confirmation.expires += Duration::from_secs(1);
+    assert!(!views.refuse_unretained_exclusion(
+        account,
+        review,
+        &confirmation,
+        frozen.as_bytes(),
+        now
+    ));
+    confirmation.expires = expiry;
+    let claimed = Arc::clone(&confirmation.bytes);
+    confirmation.bytes = Arc::from(frozen.as_bytes());
+    assert!(!views.refuse_unretained_exclusion(
+        account,
+        review,
+        &confirmation,
+        frozen.as_bytes(),
+        now
+    ));
+    confirmation.bytes = claimed;
+
+    assert!(views.retain_original(account, &confirmation, frozen.as_bytes(), now));
+    assert!(!views.refuse_unretained_exclusion(
+        account,
+        review,
+        &confirmation,
+        frozen.as_bytes(),
+        now
+    ));
+    assert_eq!(
+        views.original(account, original, now).unwrap(),
+        frozen.as_bytes()
+    );
+}
