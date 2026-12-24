@@ -253,3 +253,18 @@ fn perform(
         _ => Err(Unconfirmed),
     }
 }
+
+#[cfg(test)]
+pub(in super::super) fn exercise_first_writer_with_rejected_review(
+    owner: &HeldWritingOwner<'_>,
+    entry: Entry,
+    pair: &Pair<'_>,
+    custody: &Custody<'_>,
+    decision: &DeliberateDecision<'_>,
+) -> Result<CheckOutcome, Unconfirmed> {
+    let account = account(owner, custody, entry, StoreAvailability::Fresh)?;
+    let mut requests = custody.open_requests()?;
+    perform(pair, custody, &mut requests, account, decision, || {
+        panic!("a mismatched review reached the decision clock")
+    })
+}
