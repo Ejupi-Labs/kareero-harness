@@ -1,5 +1,6 @@
 import './agent-employer-replies.css';
-import { validReplyDay, validReplyNote, type EmployerReply, type ReplyDraft } from './employer-reply';
+import { formatReplyRecordingTime, replyResponseLabels as responseLabels, validReplyDay, validReplyNote,
+  type EmployerReply, type ReplyDraft } from './employer-reply';
 import type { AgentApplication } from './local-agent-session';
 import { trimUnicodeWhitespace } from './unicode-whitespace';
 import { focusWorkspaceControl } from './workspace-focus';
@@ -12,15 +13,6 @@ export type ReplyPanelState = {
   canRetry: boolean;
   confirmedId?: string;
 };
-
-const responseLabels: Record<ReplyDraft['response'], string> = {
-  reply: 'Reply',
-  interview: 'Interview invitation',
-  offer: 'Offer',
-  rejection: 'Rejection',
-};
-
-const recordingTime = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'long' });
 
 export function createReplyPanel(
   doc: Document, item: AgentApplication, actions: { save(values: ReplyDraft): void; check(): void; retry(): void },
@@ -168,7 +160,7 @@ export function createReplyPanel(
     const type = el('p', responseLabels[report.response], 'agent-reply-type');
     const dates = el('dl', undefined, 'agent-reply-dates');
     addFact(dates, 'Received on', report.receivedOn === null ? 'Unknown' : time(report.receivedOn));
-    addFact(dates, 'Recorded', time(report.recordedAt, recordingTime.format(new Date(report.recordedAt))));
+    addFact(dates, 'Recorded', time(report.recordedAt, formatReplyRecordingTime(report.recordedAt)));
     row.append(type, dates);
     if (report.note) row.append(el('p', report.note, 'agent-reply-note'));
     return row;

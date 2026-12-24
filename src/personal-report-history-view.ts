@@ -1,8 +1,9 @@
 import { waitForNativeResponse } from './local-goals';
 import { focusWorkspaceControl } from './workspace-focus';
+import { mountCampaignHistoryReplies } from './campaign-history-replies';
 import { reconcilesPersonalReports, sameReportRequest, type personalApplicationReports, type PersonalOriginal,
   type PersonalReports, type ReportResult } from './personal-application-reports';
-import { calendarDate, channelLabels, type ApplicantReport, type CampaignEmailResult, type Channel,
+import { calendarDate, channelLabels, type ApplicantReport, type CampaignEmailResult, type CampaignHistoryReply, type Channel,
   type PostingReference, type ReportRequest } from './prior-application-history-page';
 import type { OriginalReportReceipt } from './previous-report-saves';
 import { samePersonalRevision, type ReportChangeAction, type ReportChangeRequest, type ReportChangeReceipt,
@@ -12,6 +13,7 @@ import type { SavedGoalFeatureEntry } from './retained-search-entry';
 type ReportPort = ReturnType<typeof personalApplicationReports>;
 type CampaignEmailPort = {
   read(child: string): Promise<CampaignEmailResult | null>;
+  readReplies(child: string, reference: string): Promise<CampaignHistoryReply[] | null>;
   withdraw(): void;
 };
 type Committed = Extract<PersonalOriginal, { state: 'committed_original' }>;
@@ -286,13 +288,23 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
 
       if (answer?.status === 'accepted' || answer?.status === 'uncertain') {
         const accepted = answer.status === 'accepted';
+        const reference = answer.reference;
         const content = doc.createDocumentFragment();
         content.append(make('p', accepted ? 'Accepted by the mail service' : 'Delivery uncertain'));
-        fields(content, [['Attempt reference', answer.reference], ['Reviewed vacancy', answer.preview]]);
+        fields(content, [['Attempt reference', reference], ['Reviewed vacancy', answer.preview]]);
         content.append(make('p', accepted
           ? 'The mail service accepted this email for sending. This does not confirm that the employer received or read it.'
           : 'No confirmed delivery receipt'));
         result.replaceChildren(content);
+        if (accepted) {
+          const employerReplies = make('div', '', 'campaign-replies-disclosure');
+          result.after(employerReplies);
+          mountCampaignHistoryReplies(employerReplies, reference, {
+            read: () => native(child => email.readReplies(child, reference)),
+            currentPosting,
+            withdraw: email.withdraw,
+          }, signal);
+        }
       } else {
         result.replaceChildren(make('p', answer?.status === 'proved_empty'
           ? 'No Campaign email attempt recorded for this posting.'
