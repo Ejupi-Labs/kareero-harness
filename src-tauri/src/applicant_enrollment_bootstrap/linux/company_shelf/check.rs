@@ -272,6 +272,7 @@ impl ReleasedFollowRetry {
 /// row. No SQL, label, request ID or selected goal can come from the webview.
 pub(crate) enum CompanyRead<'a> {
     Detail(&'a follow::SavedCompany),
+    Employer(&'a follow::SavedCompany),
     History(&'a follow::SavedCompany, &'a follow::CompanyObservation),
     Original(&'a follow::SavedCompany),
     Result(&'a follow::FollowReceipt),
@@ -280,6 +281,7 @@ pub(crate) enum CompanyRead<'a> {
 #[derive(Eq, PartialEq)]
 pub(crate) enum CompanyAnswer {
     Detail(Box<follow::CompanyDetail>),
+    Employer(Box<(follow::SourceEvidence, follow::VerifiedEmployerEvidence)>),
     History(Vec<follow::CompanyObservation>),
     Original(Box<follow::SavedCompany>),
 }
@@ -298,6 +300,9 @@ impl CompanyRead<'_> {
             Self::Detail(saved) => Ok(CompanyAnswer::Detail(Box::new(follow::read_company(
                 rows, ready, goal, saved,
             )?))),
+            Self::Employer(saved) => Ok(CompanyAnswer::Employer(Box::new(
+                follow::read_verified_employer(rows, ready, goal, saved)?,
+            ))),
             Self::History(saved, after) => Ok(CompanyAnswer::History(
                 follow::read_company_history(rows, ready, goal, saved, Some(after))?,
             )),
