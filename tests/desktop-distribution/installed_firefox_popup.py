@@ -16,7 +16,7 @@ from installed_desktop_window import (
     group_gone, in_view, input_command, normalize, owned_descendants, process_start, relations,
 )
 from installed_inbox_check import (CheckFailure, FIREFOX_EMPTY_NATIVE_REASONS, FIREFOX_PENDING_OFFER,
-                                   FIREFOX_PREOPEN, FIREFOX_STEPS, require)
+                                   FIREFOX_PREOPEN, FIREFOX_PREOPEN_NATIVE_DETAILS, FIREFOX_STEPS, require)
 
 
 URL = "http://127.0.0.1:18669/jobs/kareero-fixture-synthetic-research-associate-1"
@@ -1823,7 +1823,8 @@ class FirefoxSession:
             elif disputed_permission_window(chrome, context):
                 detail = "context"
             else:
-                detail = "surface"
+                detail = (FIREFOX_PREOPEN_NATIVE_DETAILS.get(failed.reason, "surface")
+                          if isinstance(failed.reason, str) else "surface")
             raise CheckFailure(preopen_reason(phase, detail)) from None
         return context, proof
 

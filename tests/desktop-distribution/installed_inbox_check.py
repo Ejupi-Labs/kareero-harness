@@ -120,9 +120,23 @@ FIREFOX_FIXTURE_NATIVE = frozenset("firefox-fixture-native-" + detail for detail
     "caption", "context", "permission",
 ))
 FIREFOX_PREOPEN_PHASES = ("first", "second", "toolbar", "menu")
+# Only native-only reasons already issued by before_native_permission may
+# retain their detail before the extension opens. Popup predicates belong to
+# the later reviewed-listing phase; action has its existing precedence.
+FIREFOX_PREOPEN_NATIVE_DETAILS = {
+    **{f"firefox-permission-before-{detail}": detail for detail in (
+        "empty-name", "empty-description", "empty-child-count", "empty-child-count-changed",
+        "empty-interface-inventory", "empty-interactive-interface", "empty-text-count",
+        "empty-text-value", "empty-read", "empty-visibility", "empty-focus", "empty-geometry",
+        "empty-presentation-name", "empty-presentation-text", "empty-presentation-description",
+        "inactive", "incomplete", "empty-unconfirmed", "other-content", "partial-wording", "partial-choices",
+    )},
+    "firefox-permission-offer-ambiguous": "offer-ambiguous",
+    "firefox-permission-evidence": "evidence",
+}
 FIREFOX_PREOPEN_DETAILS = (
     "acquisition", "popup", "context", "permission-fragments", "surface", "action", "baseline",
-    "caption-changed",
+    "caption-changed", *FIREFOX_PREOPEN_NATIVE_DETAILS.values(),
 )
 FIREFOX_PREOPEN_CHANGES = (
     "registration-changed", "object-changed", "traversal-changed",

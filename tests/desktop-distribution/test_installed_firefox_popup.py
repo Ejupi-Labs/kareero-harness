@@ -1256,6 +1256,7 @@ class FirefoxPopupControls(unittest.TestCase):
                 ("firefox-permission-before-empty-presentation-name", "empty-presentation-name"),
                 (firefox.PERMISSION_EVIDENCE, "evidence"),
                 ("private native value", "surface"),
+                ([], "surface"),
                 ("firefox-permission-before-popup-title", "surface")):
             with self.subTest(source=source):
                 rows = self.delegated_notification(False)
