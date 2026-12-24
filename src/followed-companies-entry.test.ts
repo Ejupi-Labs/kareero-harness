@@ -1944,3 +1944,111 @@ it('keeps an explicit local read after the official check deadline and ignores i
     vi.useRealTimers();
   }
 });
+
+it.each(['displaced valid reread', 'failed reread'] as const)(
+  'requires a fresh local history cursor after a %s', async refresh => {
+    const displaced = refresh === 'displaced valid reread';
+    const passive = deferred<unknown>();
+    const olderPage = deferred<unknown>();
+    const firstCursor = id(40), overtakingCursor = id(41), recoveredCursor = id(42);
+    const earlierRows = Array.from({ length: 20 }, (_, index) => ({
+      ...source, observedAt: source.observedAt - index - 1, excerpt: `Saved earlier observation ${index + 1}.`,
+    }));
+    const first = { ...beforeOfficialCheck, history: earlierRows, more: firstCursor };
+    const superseding = { ...afterOfficialCheck, history: earlierRows, more: overtakingCursor };
+    const reopened = { ...superseding, evidence: id(43), more: recoveredCursor };
+    let reads = 0;
+    const call = vi.fn<Invoke>(async (command, args) => {
+      switch (command) {
+        case 'read_followed_companies_shelf': return { status: 'available', companies: [railCompany] };
+        case 'read_followed_company': {
+          reads++;
+          if (reads === 1) return first;
+          if (reads === 2) return passive.promise;
+          return reopened;
+        }
+        case 'check_company_official_source': return { status: 'changed' };
+        case 'retire_company_evidence': return null;
+        case 'read_followed_company_history': {
+          const { after } = args!.input as { after: string };
+          if (after === firstCursor && displaced) return olderPage.promise;
+          if (after === recoveredCursor) return {
+            history: [{ ...source, observedAt: source.observedAt - 30, excerpt: 'Next page from the refreshed detail.' }],
+            more: null,
+          };
+          throw new Error('The previous history cursor is obsolete');
+        }
+        default: return nativeCompanyRoute(command);
+      }
+    });
+    await openCompanyDetail(call);
+    await vi.waitFor(() => expect(companyButton('Check official source')).toBeTruthy());
+    const previousHistory = root.querySelector<HTMLDetailsElement>('[data-company-history]')!;
+    previousHistory.open = true;
+    const previousMore = companyButton('Load earlier observations');
+    const pageRequests = () => call.mock.calls.filter(([name]) => name === 'read_followed_company_history');
+    if (displaced) {
+      previousMore.click();
+      await vi.waitFor(() => expect(pageRequests()).toHaveLength(1));
+    }
+
+    const official = companyButton('Check official source');
+    official.focus();
+    official.click();
+    await vi.waitFor(() => expect(reads).toBe(2));
+    expect(previousMore.getAttribute('aria-disabled')).toBe('true');
+    const olderQuote = previousHistory.querySelector('blockquote')!;
+    const laterFocus = previousHistory.querySelector('summary')!;
+    const selection = document.getSelection()!;
+    if (displaced) {
+      laterFocus.focus();
+      const range = document.createRange();
+      range.selectNodeContents(olderQuote);
+      selection.removeAllRanges();
+      selection.addRange(range);
+      document.dispatchEvent(new Event('selectionchange'));
+    }
+    passive.resolve(displaced ? superseding : null);
+    const recoveryLabel = displaced ? 'View saved result' : 'Read saved evidence';
+    try {
+      await vi.waitFor(() => expect(companyButton(recoveryLabel).getAttribute('aria-disabled')).not.toBe('true'));
+      expect(previousHistory.isConnected && previousHistory.open).toBe(true);
+      expect(previousHistory.querySelector('blockquote')).toBe(olderQuote);
+      expect(previousHistory.textContent).toContain(`Use ${recoveryLabel}`);
+      if (displaced) {
+        expect(document.activeElement).toBe(laterFocus);
+        expect(selection.toString()).toBe(earlierRows[0].excerpt);
+        olderPage.resolve({
+          history: [{ ...source, observedAt: source.observedAt - 25, excerpt: 'Late page from the previous cursor.' }],
+          more: null,
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+      }
+      previousMore.click();
+      expect(previousHistory.textContent).not.toContain('Late page from the previous cursor.');
+      expect(previousMore.getAttribute('aria-disabled')).toBe('true');
+      expect(pageRequests()).toHaveLength(displaced ? 1 : 0);
+      expect(reads).toBe(2);
+    } finally {
+      selection.removeAllRanges();
+    }
+
+    const recovery = companyButton(recoveryLabel);
+    recovery.focus();
+    recovery.click();
+    await vi.waitFor(() => expect(root.querySelector('[data-company-current-source]')?.textContent)
+      .toContain(currentSource.excerpt));
+    const currentHistory = root.querySelector<HTMLDetailsElement>('[data-company-history]')!;
+    expect(currentHistory.open).toBe(true);
+    const currentMore = companyButton('Load earlier observations');
+    expect(document.activeElement).toBe(currentMore);
+    currentMore.click();
+    await vi.waitFor(() => expect(currentHistory.textContent).toContain('Next page from the refreshed detail.'));
+    expect(pageRequests().at(-1)).toEqual([
+      'read_followed_company_history', { input: { entry: id(3), company: railCompany.company, after: recoveredCursor } },
+    ]);
+    expect(call.mock.calls.filter(([name]) => name === 'check_company_official_source')).toHaveLength(1);
+    expect(reads).toBe(3);
+  },
+);

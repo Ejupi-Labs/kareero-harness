@@ -67,6 +67,8 @@ function historyItems(history: CompanySource[]) {
   return history.map((source) => `<li>${sourceEvidence(source, 'Earlier official source')}</li>`).join('');
 }
 
+type EarlierPaging = { kind: 'ready' | 'loading'; after: string } | { kind: 'complete' | 'retained' };
+
 function evidenceChanged(a: CompanySource, b: CompanySource) {
   return !sameLabel(a, b) || a.publisher !== b.publisher || a.sourceUrl !== b.sourceUrl
     || a.finalUrl !== b.finalUrl || a.observedAt !== b.observedAt || a.publisherDate !== b.publisherDate
@@ -425,7 +427,7 @@ export function mountFollowedCompanies(
       return result;
     }
 
-    function showDetail(value: CompanyDetails) {
+    function showDetail(value: CompanyDetails, historyOpen = false) {
       rendered?.abort();
       rendered = new AbortController();
       const detailSignal = rendered.signal;
@@ -445,7 +447,7 @@ export function mountFollowedCompanies(
           ${sourceEvidence(value.current, 'Official source')}
         </div>
 
-        ${historicalOriginal || value.history.length || value.more ? `<details class="company-disclosure company-history" data-company-history>
+        ${historicalOriginal || value.history.length || value.more ? `<details class="company-disclosure company-history" data-company-history${historyOpen ? ' open' : ''}>
           <summary>Earlier observations</summary>
           ${historicalOriginal ? sourceEvidence(value.original, 'Original reviewed source') : ''}
           <ol data-company-history-items>${historyItems(otherHistory(value.history))}</ol>
@@ -468,6 +470,19 @@ export function mountFollowedCompanies(
       let resolution: CompanySourceCheck | undefined;
       let refreshing = false;
       const keptSource = find('kept-source');
+      const history = host.querySelector<HTMLDetailsElement>('[data-company-history]');
+      const historyNote = history?.querySelector<HTMLElement>('[data-company-history-note]');
+      const historyControl = history?.querySelector<HTMLButtonElement>('[data-company-action="history"]');
+      let paging: EarlierPaging = value.more ? { kind: 'ready', after: value.more } : { kind: 'complete' };
+
+      function retainHistory() {
+        // A new detail selection can replace the cursor before it produces a
+        // reply. Keep existing rows, but neither use nor append that cursor.
+        if (paging.kind !== 'ready' && paging.kind !== 'loading') return;
+        paging = { kind: 'retained' };
+        if (historyControl) disable(historyControl, true);
+        if (historyNote) historyNote.textContent = 'Reading a fresh saved detail. Earlier observations already shown remain available.';
+      }
       const offerRead = (result: CompanySourceCheck) => {
         resolution = result;
         readSaved.textContent = result.status === 'unconfirmed' ? 'Read saved evidence' : 'View saved result';
@@ -477,11 +492,15 @@ export function mountFollowedCompanies(
         keptSource.textContent = result.status === 'unavailable' || result.status === 'wrong_publisher'
           ? 'The dated evidence still shown is the last successful observation.'
           : 'The dated evidence still shown is from before this check.';
+        if (paging.kind === 'retained' && historyNote) {
+          historyNote.textContent = `Use ${readSaved.textContent} to continue loading earlier observations.`;
+        }
       };
 
-      async function reread(focus: ReturnType<typeof focusLease>, attempted: CompanySourceCheck) {
+      async function reread(focus: ReturnType<typeof focusLease>, attempted: CompanySourceCheck, deliberate = false) {
         refreshing = true;
         disable(readSaved, true);
+        retainHistory();
         retireEvidence();
         const latest = await readDetail();
         const canUpdate = focus.owns();
@@ -510,8 +529,17 @@ export function mountFollowedCompanies(
         sourceNotice.textContent = attempted.status === 'unconfirmed'
           ? `Showing saved evidence for ${identity}. The earlier check remains unconfirmed.`
           : `${sourceCheckCopy[attempted.status]} ${identity}.`;
-        showDetail(latest);
-        control('check-official').focus({ preventScroll: true });
+        const wasHistoryOpen = history?.open ?? false;
+        showDetail(latest, wasHistoryOpen);
+        if (deliberate) {
+          const earlier = wasHistoryOpen ? host.querySelector<HTMLDetailsElement>('[data-company-history]') : null;
+          const more = earlier?.querySelector<HTMLButtonElement>('[data-company-action="history"]:not([hidden])');
+          const destination = more ?? earlier?.querySelector<HTMLElement>('summary')
+            ?? host.querySelector<HTMLElement>('#company-detail-heading');
+          destination?.focus({ preventScroll: true });
+        } else {
+          control('check-official').focus({ preventScroll: true });
+        }
       }
 
       listen('check-official', detailSignal, trigger => {
@@ -534,7 +562,7 @@ export function mountFollowedCompanies(
       });
       const readSaved = listen('read-saved', detailSignal, trigger => {
         if (!resolution || refreshing) return;
-        void reread(focusLease(trigger, detailSignal), resolution);
+        void reread(focusLease(trigger, detailSignal), resolution, true);
       });
       listen('check-saved', detailSignal, trigger => {
         disable(trigger, true);
@@ -548,36 +576,34 @@ export function mountFollowedCompanies(
             : 'Could not confirm the original follow.';
         });
       });
-      if (historicalOriginal || value.history.length || value.more) {
-        let cursor = value.more;
+      if (history && historyNote) {
         listen('history', detailSignal, trigger => {
-          if (!cursor) return;
-          const originalCursor = cursor;
+          if (paging.kind !== 'ready') return;
+          const pending = { kind: 'loading', after: paging.after } as const;
+          paging = pending;
           disable(trigger, true);
-          const status = find('history-note');
-          status.textContent = 'Reading earlier observations…';
-          void native.history(company.company, originalCursor).then(page => {
-            if (!stillReading()) return;
+          historyNote.textContent = 'Reading earlier observations…';
+          const unavailable = () => {
+            if (!stillReading() || paging !== pending) return;
+            paging = { kind: 'ready', after: pending.after };
             disable(trigger, false);
-            if (!page) {
-              status.textContent = 'Earlier observations are unavailable.';
-              return;
-            }
-            cursor = page.more;
+            historyNote.textContent = 'Earlier observations are unavailable.';
+          };
+          void native.history(company.company, pending.after).then(page => {
+            if (!stillReading() || paging !== pending) return;
+            if (!page) { unavailable(); return; }
+            paging = page.more ? { kind: 'ready', after: page.more } : { kind: 'complete' };
+            disable(trigger, false);
             find('history-items').insertAdjacentHTML('beforeend', historyItems(otherHistory(page.history)));
-            status.textContent = cursor ? 'Earlier observations loaded.' : 'All saved observations are shown.';
-            if (!cursor) {
+            historyNote.textContent = page.more ? 'Earlier observations loaded.' : 'All saved observations are shown.';
+            if (!page.more) {
               if (doc.activeElement === trigger) {
-                status.tabIndex = -1;
-                status.focus({ preventScroll: true });
+                historyNote.tabIndex = -1;
+                historyNote.focus({ preventScroll: true });
               }
               trigger.hidden = true;
             }
-          }, () => {
-            if (!stillReading()) return;
-            disable(trigger, false);
-            status.textContent = 'Earlier observations are unavailable.';
-          });
+          }, unavailable);
         });
       }
     }
