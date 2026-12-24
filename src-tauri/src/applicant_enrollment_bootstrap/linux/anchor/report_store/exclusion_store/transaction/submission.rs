@@ -73,12 +73,13 @@ pub(super) fn run(
                 custody,
                 &requests,
                 account,
-                |rows, held, history, recovery| {
+                |rows, held, ledger, recovery| {
                     if recovery == Recovery::Pending {
                         return Err(Unconfirmed);
                     }
                     check_review(Some(rows), held, &decision)?;
-                    let settlement = (recovery == Recovery::CommittedPending).then_some(history);
+                    let settlement =
+                        (recovery == Recovery::CommittedPending).then(|| ledger.into_history());
                     Ok((held.account, settlement))
                 },
             )?,
@@ -223,12 +224,9 @@ fn perform(
         custody,
         requests,
         observed,
-        |rows, held, history, recovery| {
-            Ok((
-                history,
-                recovery,
-                project_check(rows, held, requests, bytes)?,
-            ))
+        |_, held, ledger, recovery| {
+            let receipt = project_check(&ledger, held, requests, bytes)?;
+            Ok((ledger.into_history(), recovery, receipt))
         },
     )?;
     match (&result, recovery, receipt) {

@@ -26,13 +26,8 @@ fn employer() -> ProposalEmployer {
     }
 }
 
-fn history(ledger: Ledger) -> LedgerHistory {
-    LedgerHistory {
-        head: LedgerHead::of(Some(&ledger)),
-        previous: None,
-        latest_request: None,
-        ledger: Some(ledger),
-    }
+fn policy(account: Account, ledger: &Ledger) -> PolicyLedger<'_> {
+    PolicyLedger { account, ledger }
 }
 
 fn opened(ledger: &mut Ledger, account: Account, company: Uuid, scope: Scope) -> DecisionId {
@@ -74,12 +69,12 @@ fn operation(ledger: &mut Ledger, account: Account, company: Uuid, scope: Scope,
 
 fn issue(
     account: Account,
-    history: Option<&LedgerHistory>,
+    history: Option<&Ledger>,
     employer: ProposalEmployer,
 ) -> NativeResult<ApplicationStamp> {
     project_application(
         account,
-        history,
+        history.map(|ledger| policy(account, ledger)),
         employer,
         id(11),
         id(12),
@@ -89,13 +84,13 @@ fn issue(
 
 fn check(
     account: Account,
-    history: Option<&LedgerHistory>,
+    history: Option<&Ledger>,
     employer: ProposalEmployer,
     stamp: Option<&ApplicationStamp>,
 ) -> ApplicationDecision {
     project_application(
         account,
-        history,
+        history.map(|ledger| policy(account, ledger)),
         employer,
         id(11),
         id(12),
@@ -190,7 +185,7 @@ fn exact_stamp_remains_readable_after_new_selection_and_rejects_substituted_evid
         .unwrap_or(ApplicationDecision::Held);
         assert_eq!(result, ApplicationDecision::Held);
     }
-    assert!(issue(later, Some(&history(Ledger::default())), employer).is_err());
+    assert!(issue(later, Some(&Ledger::default()), employer).is_err());
 }
 
 #[test]
@@ -207,49 +202,52 @@ fn complete_settled_intervals_distinguish_active_closed_and_unrelated_coverage()
         employer.company,
         Scope::Goal(GoalId(id(80))),
     );
-    let mut observed = history(ledger);
     assert_eq!(
-        check(established, Some(&observed), employer, Some(&older)),
+        check(established, Some(&ledger), employer, Some(&older)),
         ApplicationDecision::Clear
     );
-    let ledger = observed.ledger.as_mut().unwrap();
     let local = Scope::Goal(established.custody().entry.goal.goal);
-    let goal_decision = opened(ledger, established, employer.company, local);
-    let all_decision = opened(ledger, established, employer.company, Scope::ApplicantWide);
+    let goal_decision = opened(&mut ledger, established, employer.company, local);
+    let all_decision = opened(
+        &mut ledger,
+        established,
+        employer.company,
+        Scope::ApplicantWide,
+    );
     assert_eq!(
-        check(established, Some(&observed), employer, Some(&older)),
+        check(established, Some(&ledger), employer, Some(&older)),
         ApplicationDecision::Excluded
     );
     assert_eq!(
-        check(established, Some(&observed), employer, None),
+        check(established, Some(&ledger), employer, None),
         ApplicationDecision::Held
     );
-    assert!(issue(established, Some(&observed), employer).is_err());
+    assert!(issue(established, Some(&ledger), employer).is_err());
     operation(
-        observed.ledger.as_mut().unwrap(),
+        &mut ledger,
         established,
         employer.company,
         Scope::ApplicantWide,
         Outcome::Reinstated(all_decision),
     );
     assert_eq!(
-        check(established, Some(&observed), employer, Some(&older)),
+        check(established, Some(&ledger), employer, Some(&older)),
         ApplicationDecision::Excluded
     );
     operation(
-        observed.ledger.as_mut().unwrap(),
+        &mut ledger,
         established,
         employer.company,
         local,
         Outcome::Reinstated(goal_decision),
     );
     assert_eq!(
-        check(established, Some(&observed), employer, Some(&older)),
+        check(established, Some(&ledger), employer, Some(&older)),
         ApplicationDecision::FreshProposalRequired
     );
     let current = project_application(
         established,
-        Some(&observed),
+        Some(policy(established, &ledger)),
         employer,
         id(81),
         id(82),
@@ -258,7 +256,11 @@ fn complete_settled_intervals_distinguish_active_closed_and_unrelated_coverage()
     .unwrap()
     .unwrap();
     for (account, history, expected) in [
-        (established, Some(&observed), ApplicationDecision::Clear),
+        (
+            established,
+            Some(policy(established, &ledger)),
+            ApplicationDecision::Clear,
+        ),
         (fresh, None, ApplicationDecision::Held),
     ] {
         let actual = project_application(
@@ -290,13 +292,11 @@ fn revisions_before_the_complete_floor_hold_even_after_all_intervals_close() {
         local,
         Outcome::Reinstated(first),
     );
-    let mut observed = history(ledger);
-    let at_floor = issue(established, Some(&observed), employer).unwrap();
-    let ledger = observed.ledger.as_mut().unwrap();
+    let at_floor = issue(established, Some(&ledger), employer).unwrap();
     for _ in 0..MAX_INTERVALS {
-        let next = opened(ledger, established, employer.company, local);
+        let next = opened(&mut ledger, established, employer.company, local);
         operation(
-            ledger,
+            &mut ledger,
             established,
             employer.company,
             local,
@@ -304,11 +304,11 @@ fn revisions_before_the_complete_floor_hold_even_after_all_intervals_close() {
         );
     }
     assert_eq!(
-        check(established, Some(&observed), employer, Some(&too_old)),
+        check(established, Some(&ledger), employer, Some(&too_old)),
         ApplicationDecision::Held
     );
     assert_eq!(
-        check(established, Some(&observed), employer, Some(&at_floor)),
+        check(established, Some(&ledger), employer, Some(&at_floor)),
         ApplicationDecision::FreshProposalRequired
     );
 }

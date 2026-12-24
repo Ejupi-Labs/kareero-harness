@@ -142,28 +142,43 @@ impl LedgerHead {
     }
 }
 
-/// A verified snapshot of the exact operation chain. A predecessor qualifies
+/// Settlement evidence from the exact operation chain. A predecessor qualifies
 /// a pending operation only when the latest receipt matches its retained bytes.
 pub(crate) struct LedgerHistory {
     pub head: LedgerHead,
     pub previous: Option<LedgerHead>,
     latest_request: Option<Vec<u8>>,
-    #[cfg(feature = "protected-employer-discovery")]
-    ledger: Option<Ledger>,
 }
 
 impl LedgerHistory {
     pub(crate) fn is_successor_of(&self, previous: LedgerHead, bytes: &[u8]) -> bool {
         self.previous == Some(previous) && self.latest_request.as_deref() == Some(bytes)
     }
+}
 
-    /// Evaluate an already qualified destination against the same loaded policy.
-    #[cfg(feature = "protected-employer-discovery")]
-    pub(crate) fn discovery_excludes(&self, account: Account, company: Uuid) -> NativeResult<bool> {
+/// The complete policy can only be borrowed while the checked read still holds it.
+#[cfg(feature = "protected-employer-discovery")]
+#[derive(Clone, Copy)]
+pub(crate) struct PolicyLedger<'a> {
+    account: Account,
+    ledger: &'a Ledger,
+}
+
+#[cfg(feature = "protected-employer-discovery")]
+impl<'a> PolicyLedger<'a> {
+    fn for_account(self, account: Account) -> NativeResult<&'a Ledger> {
+        (self.account == account
+            && account.availability == StoreAvailability::Established
+            && !self.ledger.requests.is_empty())
+        .then_some(self.ledger)
+        .ok_or(DecisionUnavailable)
+    }
+
+    pub(crate) fn excludes(self, account: Account, company: Uuid) -> NativeResult<bool> {
         if company.is_nil() {
             return Err(DecisionUnavailable);
         }
-        let ledger = self.ledger.as_ref().ok_or(DecisionUnavailable)?;
+        let ledger = self.for_account(account)?;
         let destination = account.custody().entry.goal;
         let (all_goals, this_goal) = ledger.active_scopes(
             DecisionScope {
@@ -176,19 +191,94 @@ impl LedgerHistory {
         Ok(all_goals || this_goal)
     }
 
-    #[cfg(feature = "protected-employer-discovery")]
-    pub(crate) fn discovery_revision(&self) -> NativeResult<u64> {
-        self.ledger
-            .as_ref()
-            .map(|ledger| ledger.revision)
-            .ok_or(DecisionUnavailable)
+    pub(crate) fn revision(self) -> NativeResult<u64> {
+        Ok(self.for_account(self.account)?.revision)
     }
 }
 
-pub(crate) fn history(
-    rows: &PreparedRows<'_>,
+/// One validated ledger and its original read transaction, scoped to the exact
+/// account. Only the settlement evidence can leave the read.
+pub(crate) struct PassiveLedger<'read, 'db> {
+    rows: &'read PreparedRows<'db>,
+    account: Account,
+    history: LedgerHistory,
+    ledger: Option<Ledger>,
+}
+
+impl PassiveLedger<'_, '_> {
+    pub(crate) fn history(&self) -> &LedgerHistory {
+        &self.history
+    }
+
+    pub(crate) fn into_history(self) -> LedgerHistory {
+        self.history
+    }
+
+    #[cfg(feature = "protected-employer-discovery")]
+    pub(crate) fn policy(&self) -> Option<PolicyLedger<'_>> {
+        self.ledger.as_ref().map(|ledger| PolicyLedger {
+            account: self.account,
+            ledger,
+        })
+    }
+
+    fn require_account(&self, owner: &(impl HeldAccount + ?Sized)) -> NativeResult<()> {
+        (held_account(owner)? == self.account)
+            .then_some(())
+            .ok_or(DecisionUnavailable)
+    }
+
+    fn authorize(
+        &self,
+        owner: &(impl HeldAccount + ?Sized),
+        intent: Option<(Intent, &[u8])>,
+    ) -> NativeResult<Custody> {
+        let current = revalidate(owner, self.account, intent)?;
+        (current == self.account)
+            .then(|| current.custody())
+            .ok_or(DecisionUnavailable)
+    }
+
+    pub(crate) fn check_original(
+        &self,
+        owner: &(impl HeldAccount + ?Sized),
+        bytes: &[u8],
+    ) -> NativeResult<Option<Receipt>> {
+        self.require_account(owner)?;
+        let request = readable_request(bytes, self.account)?;
+        let authorize = || self.authorize(owner, Some((Intent::RetainedOriginal, bytes)));
+        let custody = authorize()?;
+        let result = match &self.ledger {
+            Some(ledger) => ledger.recovery(self.rows, &request, custody.entry)?,
+            None => Check::Unconfirmed,
+        };
+        project_receipt(result, authorize()?)
+    }
+
+    pub(crate) fn shelf(
+        &self,
+        owner: &(impl HeldAccount + ?Sized),
+        cursor: Option<&ShelfCursor>,
+    ) -> NativeResult<Shelf> {
+        self.require_account(owner)?;
+        let shelf = project_shelf(
+            self.rows,
+            self.account.custody(),
+            self.ledger.as_ref(),
+            cursor,
+        )?;
+        self.authorize(owner, None)?;
+        Ok(shelf)
+    }
+}
+
+pub(crate) fn passive_ledger<'read, 'db>(
+    rows: &'read PreparedRows<'db>,
     owner: &(impl HeldAccount + ?Sized),
-) -> NativeResult<LedgerHistory> {
+) -> NativeResult<PassiveLedger<'read, 'db>> {
+    if !passive(rows)? {
+        return Err(DecisionUnavailable);
+    }
     let account = held_account(owner)?;
     let ledger = load(rows, account.custody())?;
     let head = LedgerHead::of(ledger.as_ref());
@@ -200,14 +290,27 @@ pub(crate) fn history(
     let latest_request = latest
         .map(|fact| request_bytes(&read_record(rows, fact)?.request))
         .transpose()?;
-    revalidate(owner, account, None)?;
-    Ok(LedgerHistory {
-        head,
-        previous,
-        latest_request,
-        #[cfg(feature = "protected-employer-discovery")]
+    if revalidate(owner, account, None)? != account {
+        return Err(DecisionUnavailable);
+    }
+    Ok(PassiveLedger {
+        rows,
+        account,
+        history: LedgerHistory {
+            head,
+            previous,
+            latest_request,
+        },
         ledger,
     })
+}
+
+#[cfg(test)]
+pub(crate) fn history(
+    rows: &PreparedRows<'_>,
+    owner: &(impl HeldAccount + ?Sized),
+) -> NativeResult<LedgerHistory> {
+    Ok(passive_ledger(rows, owner)?.into_history())
 }
 
 pub(crate) struct SubmittedDecision {
@@ -294,38 +397,22 @@ pub(crate) fn inspect_original(bytes: &[u8], account: Account) -> NativeResult<R
     })
 }
 
+#[cfg(test)]
 pub(crate) fn check_original(
     rows: &PreparedRows<'_>,
     owner: &(impl HeldAccount + ?Sized),
     bytes: &[u8],
 ) -> NativeResult<Option<Receipt>> {
-    if !passive(rows)? {
-        return Err(DecisionUnavailable);
-    }
-    let account = held_account(owner)?;
-    let request = readable_request(bytes, account)?;
-    let authorize = || revalidate(owner, account, Some((Intent::RetainedOriginal, bytes)));
-    let custody = authorize()?.custody();
-    let result = match load(rows, custody)? {
-        Some(ledger) => ledger.recovery(rows, &request, custody.entry)?,
-        None => Check::Unconfirmed,
-    };
-    project_receipt(result, authorize()?.custody())
+    passive_ledger(rows, owner)?.check_original(owner, bytes)
 }
 
+#[cfg(test)]
 pub(crate) fn shelf(
     rows: &PreparedRows<'_>,
     owner: &(impl HeldAccount + ?Sized),
     cursor: Option<&ShelfCursor>,
 ) -> NativeResult<Shelf> {
-    if !passive(rows)? {
-        return Err(DecisionUnavailable);
-    }
-    let account = held_account(owner)?;
-    let custody = account.custody();
-    let shelf = project_shelf(rows, custody, load(rows, custody)?, cursor)?;
-    revalidate(owner, account, None)?;
-    Ok(shelf)
+    passive_ledger(rows, owner)?.shelf(owner, cursor)
 }
 
 /// Internal comparison for an independently verified employer in one passive

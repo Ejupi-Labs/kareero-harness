@@ -6,7 +6,7 @@ use super::{
 use crate::employer_exclusion::native_decisions::{
     Account, DecisionRow, FrozenRequest, Intent, Receipt, ShelfCursor, StoreAvailability,
     VerifiedEmployerEvidence,
-    prepared::{self, HeldAccount, LedgerHead, LedgerHistory, RequestFacts},
+    prepared::{self, HeldAccount, LedgerHead, PassiveLedger, RequestFacts},
 };
 use private_sqlite::{
     PreparedPairResult, PreparedRows, PrivateStoreUnavailable, read_prepared_pair,
@@ -172,7 +172,7 @@ fn read_verified<T>(
     project: impl FnOnce(
         &PreparedRows<'_>,
         &Authority<'_>,
-        LedgerHistory,
+        PassiveLedger<'_, '_>,
         Recovery,
     ) -> Result<T, Unconfirmed>,
 ) -> Result<T, Unconfirmed> {
@@ -183,21 +183,21 @@ fn read_verified<T>(
             requests: Some(requests),
             review: None,
         };
-        let history = match prepared::history(rows, &held) {
-            Ok(history) => history,
+        let ledger = match prepared::passive_ledger(rows, &held) {
+            Ok(ledger) => ledger,
             Err(_) if requests.settled_head() == LedgerHead::empty() => {
                 // A first provision can close or lose its first operation.
                 // Qualify either exact state under the very same passive snapshot.
                 held.account.availability = StoreAvailability::Fresh;
-                prepared::history(rows, &held).map_err(|_| PrivateStoreUnavailable)?
+                prepared::passive_ledger(rows, &held).map_err(|_| PrivateStoreUnavailable)?
             }
             Err(_) => return Err(PrivateStoreUnavailable),
         };
         let recovery = requests
-            .qualify(&history)
+            .qualify(ledger.history())
             .map_err(|_| PrivateStoreUnavailable)?;
         let projection =
-            project(rows, &held, history, recovery).map_err(|_| PrivateStoreUnavailable)?;
+            project(rows, &held, ledger, recovery).map_err(|_| PrivateStoreUnavailable)?;
         held.current()
             .map(|_| projection)
             .ok_or(PrivateStoreUnavailable)
@@ -282,7 +282,7 @@ fn with_policy_history<T>(
     entry: Entry,
     live: &dyn Fn() -> bool,
     visit: impl FnOnce(
-        Option<(&PreparedRows<'_>, LedgerHistory, Recovery)>,
+        Option<(&PreparedRows<'_>, PassiveLedger<'_, '_>, Recovery)>,
         &Authority<'_>,
     ) -> Result<T, Unconfirmed>,
 ) -> Result<T, Unconfirmed> {
@@ -304,11 +304,11 @@ fn with_policy_history<T>(
                 custody,
                 requests,
                 account,
-                |rows, held, history, recovery| {
+                |rows, held, ledger, recovery| {
                     if recovery == Recovery::Pending {
                         return Err(Unconfirmed);
                     }
-                    visit(Some((rows, history, recovery)), held)
+                    visit(Some((rows, ledger, recovery)), held)
                 },
             );
         };
@@ -358,14 +358,14 @@ pub(crate) fn check(
                 CheckOutcome::Unconfirmed
             });
         }
-        read_verified(pair, custody, requests, account, |rows, held, _, _| {
-            project_check(rows, held, requests, bytes)
+        read_verified(pair, custody, requests, account, |_, held, ledger, _| {
+            project_check(&ledger, held, requests, bytes)
         })
     })
 }
 
 fn project_check(
-    rows: &PreparedRows<'_>,
+    ledger: &PassiveLedger<'_, '_>,
     held: &Authority<'_>,
     requests: &Requests<'_>,
     bytes: &[u8],
@@ -373,8 +373,9 @@ fn project_check(
     let Some(original) = requests.find(held.account, bytes)? else {
         return Ok(CheckOutcome::Unconfirmed);
     };
-    let receipt =
-        prepared::check_original(rows, held, original.bytes()).map_err(|_| Unconfirmed)?;
+    let receipt = ledger
+        .check_original(held, original.bytes())
+        .map_err(|_| Unconfirmed)?;
     match receipt {
         Some(receipt) if !original.rolled_back() => {
             let opening = requests
