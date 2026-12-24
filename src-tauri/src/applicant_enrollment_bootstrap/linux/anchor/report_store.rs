@@ -604,35 +604,51 @@ pub(crate) fn with_existing_scoped<T>(
         let result = visit(None, &custody)?;
         return custody.current().then_some(result).ok_or(Unconfirmed);
     }
-    let Phase::Complete { .. } = &record.identity.phase else {
+    let Phase::Complete {
+        main: original_main,
+        journal: original_journal,
+        ..
+    } = &record.identity.phase
+    else {
         return Err(Unconfirmed);
     };
     // The main pin cannot release SQLite POSIX locks when other checked names
     // are opened or closed during a held operation.
     let main = open_child(owner.directory, MAIN, libc::O_PATH)?;
-    let journal = open_child(owner.directory, JOURNAL, libc::O_RDONLY | libc::O_NONBLOCK)?;
-    let write_journal = if matches!(owner.access, WritingAccess::Write) {
-        Some(open_child(
-            owner.directory,
-            JOURNAL,
-            libc::O_RDWR | libc::O_NONBLOCK,
-        )?)
-    } else {
-        None
-    };
+    let journal_pin = open_child(owner.directory, JOURNAL, libc::O_PATH)?;
+    if !matches(&main, false, original_main) || !matches(&journal_pin, false, original_journal) {
+        return Err(Unconfirmed);
+    }
     let originals = OriginalContinuity::new()?;
     originals.observe(&main, false)?;
-    originals.observe(&journal, false)?;
-    let content = if write_journal.is_some() {
+    originals.observe(&journal_pin, false)?;
+    let writing = matches!(owner.access, WritingAccess::Write);
+    let content = if writing {
         let proof = PreparedRegistryContent::new()?;
         proof.watch(&main)?;
-        proof.watch(&journal)?;
+        proof.watch(&journal_pin)?;
         Contents::Writing(proof)
     } else {
         let proof = OriginalContinuity::new()?;
         proof.observe(&main, true)?;
-        proof.observe(&journal, true)?;
+        proof.observe(&journal_pin, true)?;
         Contents::Passive(proof)
+    };
+    if !live() || !record.current() || !names.current() || !originals.current() {
+        return Err(Unconfirmed);
+    }
+    // Reopen only the verified regular journal. The prepared pager requires
+    // ordinary descriptors with the access mode of the held owner.
+    let journal = File::open(descriptor_path(&journal_pin))?;
+    let write_journal = if writing {
+        Some(
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(descriptor_path(&journal_pin))?,
+        )
+    } else {
+        None
     };
     let pair = ReportPair {
         owner,
