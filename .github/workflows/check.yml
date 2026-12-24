@@ -58,10 +58,10 @@ jobs:
           test "$(id -u)" != 0
           driver=tests/desktop-distribution/applicant_assessment_check.py
           python3 -ISB -m unittest discover -s tests/desktop-distribution -p test_applicant_assessment_check.py
-          binary="$(cargo test --manifest-path src-tauri/Cargo.toml --workspace --locked --no-run --message-format=json |
+          binary="$(cargo test --manifest-path src-tauri/Cargo.toml --workspace --locked --no-run --message-format=json-render-diagnostics |
             python3 -ISB "$driver" select)"
           discovery_binary="$(cargo test --manifest-path src-tauri/Cargo.toml --locked --lib \
-            --features protected-employer-discovery --no-run --message-format=json |
+            --features protected-employer-discovery --no-run --message-format=json-render-diagnostics |
             python3 -ISB "$driver" select protected-employer-discovery)"
           test "$binary" != "$discovery_binary"
 
