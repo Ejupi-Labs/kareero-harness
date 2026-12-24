@@ -1221,6 +1221,8 @@ def stock_permission_wording(scope, reject):
 
 
 def stock_permission_buttons(scope, reject):
+    if any(has_permission_mark(row, "deny") and has_permission_mark(row, "allow") for row in scope):
+        reject("duplicates")
     result, witnesses = [], []
     for label, mark in zip(PERMISSION_ACTIONS, ("deny", "allow"), strict=True):
         choices = [row for row in scope if row["role"] in BUTTONS and label in caption_values(row)]
@@ -1231,6 +1233,9 @@ def stock_permission_buttons(scope, reject):
             if len(wrappers) != 1:
                 reject("duplicates")
             wrapper = wrappers[0]
+            words = caption_values(wrapper)
+            if words and words != {label}:
+                reject("wording-conflict")
             direct = [row for row in choices if picker_descendant(row, wrapper)]
             if len(direct) > 1 or any(row is not wrapper and row not in direct for row in choices):
                 reject("duplicates")
