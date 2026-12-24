@@ -70,6 +70,15 @@ it('refuses the sole local CV if its included facts lost all traces of the exclu
   expect(call.mock.calls.map(([command]) => command)).toEqual([read]);
 });
 
+it('does not use a different uploaded CV as proof of the local edit', async () => {
+  const { confirmed } = savedPacketCvFixture();
+  const { binding } = confirmed.reference.packet;
+  binding.localPreparation = 'edited_cv';
+  binding.members[0].filename = 'Other resume.pdf';
+  const service = createNativeSavedPacketCvService(async () => structuredClone(confirmed));
+  expect(await service.read(confirmed.reference)).toEqual({ state: 'unavailable', reason: 'review_unconfirmed' });
+});
+
 it('shows a restored contribution only on the current side after choosing to compare', async () => {
   const { original, matched, service } = packetAfterSectionChange('before', 'after');
   expect(await service.compareDraft!(original, () => true)).toMatchObject({
