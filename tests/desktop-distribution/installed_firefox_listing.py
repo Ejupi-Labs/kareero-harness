@@ -1,5 +1,6 @@
 """Verify the same deferred Odoo receipt across closed desktop visits."""
 
+from dataclasses import dataclass
 import re
 
 from installed_inbox_receipts import (
@@ -13,6 +14,12 @@ ADDRESS = SITE + '/jobs/kareero-fixture-synthetic-research-associate-1'
 TITLE = 'Research Associate, Materials'
 EMPLOYER = 'Linden Field Lab'
 EXCERPT = 'Study sample materials. Record observations in a shared notebook. This is a fictional local listing.'
+
+
+@dataclass(frozen=True)
+class ObservedListing:
+    receipt_id: str
+    records_sha256: str
 
 
 def capture(read_at):
@@ -45,7 +52,7 @@ def observed_inbox(db, read_at, goal):
             == [(receipt, payload, goal)], 'firefox-assignment')
     # The operation includes the digest, receipt and committed exchange.
     # Only the independently checked goal assignment can change on return.
-    return sha(canonical(operations))
+    return ObservedListing(receipt, sha(canonical(operations)))
 
 
 def cold_listing(root, goals=None, read_at=None, *, linked=False):

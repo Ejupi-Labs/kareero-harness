@@ -100,7 +100,7 @@ DOCUMENT_STEPS = (*STEPS[:6], *PREPARE_STEPS, 'first-window-closed', 'first-reco
                   'second-window', *REOPEN_STEPS, 'second-window-closed',
                   'original-records-and-word-pair-verified', 'scope-retired')
 
-FIREFOX_SCHEMA = 'installed-firefox-listing-v1'
+FIREFOX_SCHEMA = 'installed-firefox-listing-v2'
 FIREFOX_STEPS = (
     "firefox-opened", "firefox-paired-addon-loaded", "firefox-fixture-opened",
     "firefox-unread-preview", "firefox-listing-reviewed", "firefox-native-grant-observed",
@@ -362,17 +362,25 @@ FIREFOX_FAILURES = {
     "firefox-retirement",
 }
 
+FIREFOX_PREPARE_STAGES = {
+    'firefox-prepare-focus': 'linked-to-earlier-goal',
+    'firefox-original-editor': 'firefox-prepare-focused',
+    'firefox-original-editor-reader-unavailable': 'firefox-prepare-focused',
+    'firefox-original-editor-reader-retirement': 'firefox-prepare-focused',
+    'firefox-listing-return': 'firefox-original-editor-opened',
+}
 FIREFOX_VISIT = (
     'ordinary-account', 'installed-package', 'empty-workspace', 'firefox-assets-verified',
     'first-window', 'two-goals-created', 'first-window-closed', 'fresh-goals-verified',
     'native-pairing-verified', 'fixture-ready', 'second-window',
     *FIREFOX_STEPS[:-1], 'waiting-item-reviewed', 'deferred-with-focus', 'second-window-closed',
     'first-records-verified', 'third-window', 'pending-after-restart', 'linked-to-earlier-goal',
+    'firefox-prepare-focused', 'firefox-original-editor-opened', 'firefox-listing-returned',
     'third-window-closed', 'only-owner-changed', 'fourth-window', 'newer-goal-empty',
     'original-listing-reopened', 'fourth-window-closed', 'original-records-unchanged',
     FIREFOX_STEPS[-1], 'fixture-retired', 'pairing-removed', 'scope-retired',
 )
-FIREFOX_FAILURES.update(FAILURES | {
+FIREFOX_FAILURES.update(FAILURES | set(FIREFOX_PREPARE_STAGES) | {
     'firefox-assets', 'firefox-native-conflict', 'firefox-pairing-cleanup',
     'firefox-capture-time', 'firefox-operation', 'firefox-exchange', 'firefox-assignment',
     'firefox-goal-identity', 'firefox-side-effect', 'firefox-existing-listing',
@@ -747,6 +755,7 @@ def checked_result(data, pins, status, *, documents=False, attachments=False, fi
             and (data['reason'] in failures or pregrant_diagnostic)
             and len(steps) < len(required)
             and (data['reason'] not in LINKED_PREPARE_STAGES or steps[-1:] == [LINKED_PREPARE_STAGES[data['reason']]])
+            and (data['reason'] not in FIREFOX_PREPARE_STAGES or steps[-1:] == [FIREFOX_PREPARE_STAGES[data['reason']]])
             and (data['reason'] not in FIRST_FACT_READER_FAILURES or steps[-1:] == ['fact-draft-entered'])
             and (data['reason'] not in CLOSE_FAILURES or steps[-1:] in (
                 ['packet-returned'], ['packet-returned-to-agent'], ['attachment-handback-returned'],
