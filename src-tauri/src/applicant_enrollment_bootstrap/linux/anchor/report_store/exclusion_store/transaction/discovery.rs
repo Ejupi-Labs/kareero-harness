@@ -13,7 +13,7 @@ pub(crate) fn with_discovery_policy<T>(
     entry: Entry,
     live: &dyn Fn() -> bool,
     employers: impl IntoIterator<Item = Uuid>,
-    visit: impl FnOnce(DiscoveryPolicy) -> Result<T, Unconfirmed>,
+    visit: impl FnOnce(DiscoveryPolicy, &dyn Fn() -> bool) -> Result<T, Unconfirmed>,
 ) -> Result<T, Unconfirmed> {
     if !matches!(owner.access, WritingAccess::Read) {
         return Err(Unconfirmed);
@@ -49,10 +49,23 @@ pub(crate) fn with_discovery_policy<T>(
             }
             _ => return Err(Unconfirmed),
         }
-        let result = visit(DiscoveryPolicy {
-            binding: digest.finalize().into(),
-            excluded,
-        })?;
+        let current = || {
+            held.custody.inner.discovery_current()
+                && held.requests.is_none_or(Requests::discovery_current)
+        };
+        if !current() {
+            return Err(Unconfirmed);
+        }
+        let result = visit(
+            DiscoveryPolicy {
+                binding: digest.finalize().into(),
+                excluded,
+            },
+            &current,
+        )?;
+        if !current() {
+            return Err(Unconfirmed);
+        }
         held.current()
             .filter(|current| *current == account)
             .ok_or(Unconfirmed)?;

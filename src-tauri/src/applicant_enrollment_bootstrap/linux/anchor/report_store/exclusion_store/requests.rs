@@ -564,6 +564,17 @@ impl<'a> Requests<'a> {
         self.state.position.tip
     }
 
+    #[cfg(feature = "protected-employer-discovery")]
+    pub(super) fn discovery_current(&self) -> bool {
+        !self.disputed
+            && self.objects.current()
+            && self.contents.current()
+            && self
+                .file
+                .metadata()
+                .is_ok_and(|info| info.len() == self.size as u64)
+    }
+
     pub(crate) fn pending(&self) -> Option<&OriginalRequest> {
         self.current()
             .then_some(self.state.pending.as_ref())

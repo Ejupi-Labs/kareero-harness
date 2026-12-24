@@ -137,6 +137,132 @@ fn a_general_applicant_visitor_cannot_supply_a_private_assessment_action() {
         .unwrap();
 }
 
+#[cfg(feature = "protected-employer-discovery")]
+#[test]
+fn protected_assessment_purposes_separate_the_passive_read_and_publication() {
+    use crate::{
+        applicant_enrollment_bootstrap::linux::anchor::FirstApplicantAuthority,
+        applicant_enrollment_review::local_letter_test_owner,
+    };
+    use std::{io::Error, os::fd::AsRawFd};
+    let Some(fixture) = local_letter_test_owner::initialized() else {
+        return;
+    };
+    let issuer = FirstApplicantAuthority::new(fixture.config.clone());
+    let caller = Caller {
+        window: "main".into(),
+        profile: fixture.root,
+    };
+    let goal = Uuid::new_v4();
+    GoalStore::new(&caller.profile)
+        .create_goal(CreateGoalInput {
+            id: goal.to_string(),
+            title: "Synthetic protected assessment".into(),
+            aim: None,
+        })
+        .unwrap();
+    let entries = Entries::default();
+    let parent = entries.begin_open().unwrap();
+    entries
+        .accept_goal_with_applicant(&caller, parent, goal, Some(&issuer))
+        .unwrap();
+    let feature = SavedGoalFeature::VerifiedOpenings;
+    let child = entries
+        .change_feature(&caller, parent, feature, false, &issuer)
+        .unwrap();
+    for (purpose, reads_decisions, has_receipt_root) in [
+        (ApplicantPurpose::Feature(feature), false, false),
+        (ApplicantPurpose::OpeningFacts, true, false),
+        (ApplicantPurpose::OpeningReview, true, false),
+        (ApplicantPurpose::OpeningRetire, false, false),
+        (ApplicantPurpose::OpeningHistory, false, true),
+    ] {
+        entries
+            .with_feature_purpose_for(&caller, child, feature, purpose, &issuer, |held| {
+                assert_eq!(held.assessment_root().is_ok(), has_receipt_root);
+                assert_eq!(
+                    held.with_current_employer_decisions(|_, current| current())
+                        .is_ok(),
+                    reads_decisions
+                );
+                assert!(
+                    held.with_assessment_publication(|_| -> Result<(), Unavailable> {
+                        panic!("a passive purpose entered publication")
+                    })
+                    .is_err()
+                );
+                Ok(())
+            })
+            .unwrap();
+    }
+    let decision_owner = fixture
+        .config
+        .join("applicant-enrollment/employer-exclusions.owner");
+    let displaced = decision_owner.with_extension("displaced");
+    for has_policy in [true, false] {
+        if !has_policy {
+            std::fs::rename(&decision_owner, &displaced).unwrap();
+        }
+        entries
+            .with_feature_purpose_for(
+                &caller,
+                child,
+                feature,
+                ApplicantPurpose::OpeningCommit,
+                &issuer,
+                |held| {
+                    assert!(held.assessment_root().is_ok());
+                    assert!(
+                        held.with_employer_decisions(|_| -> Result<(), Unavailable> {
+                            panic!("commit entered the shared lender")
+                        })
+                        .is_err()
+                    );
+                    held.with_assessment_publication(|publication| {
+                        assert!(publication.current());
+                        let competing = File::open(format!(
+                            "/proc/self/fd/{}",
+                            publication.directory().as_raw_fd()
+                        ))
+                        .unwrap();
+                        assert_ne!(
+                            unsafe {
+                                libc::flock(competing.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB)
+                            },
+                            0
+                        );
+                        assert_eq!(
+                            Error::last_os_error().raw_os_error(),
+                            Some(libc::EWOULDBLOCK)
+                        );
+                        assert!(publication.matches(
+                            held.applicant.applicant_id,
+                            held.applicant.enrollment_generation,
+                            goal
+                        ));
+                        assert!(!publication.matches(
+                            held.applicant.applicant_id,
+                            held.applicant.enrollment_generation,
+                            Uuid::new_v4()
+                        ));
+                        assert_eq!(
+                            publication.directory().metadata().unwrap().ino(),
+                            held.assessment_root()?.metadata().unwrap().ino()
+                        );
+                        assert_eq!(
+                            publication.with_decisions(|_, current| current()).is_ok(),
+                            has_policy
+                        );
+                        assert!(publication.current());
+                        Ok(())
+                    })
+                },
+            )
+            .unwrap();
+    }
+    std::fs::rename(displaced, decision_owner).unwrap();
+}
+
 #[test]
 fn goal_and_person_agent_issue_only_their_typed_children_and_restore_a_fresh_matching_parent() {
     let f = Fixture::new();
