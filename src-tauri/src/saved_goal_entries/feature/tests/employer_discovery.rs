@@ -28,6 +28,8 @@ use serde_json::Value;
 use serde_json::json;
 use time::OffsetDateTime;
 
+mod cold_replay;
+
 const PAGE: &str = "https://rail.example/teams/rail/jobs/engineer";
 const BOARD: &str = "https://boards.greenhouse.io/synthetic/jobs/42";
 const OTHER_PAGE: &str = "https://rail.example/teams/signal/jobs/engineer";
