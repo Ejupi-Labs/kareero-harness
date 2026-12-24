@@ -20,9 +20,14 @@ const PAGE: &str = "https://careers.example.org/jobs/hardware-engineer";
 const COLD_ROOT: &str = "KAREERO_VERIFIED_EMPLOYER_OPENING_FIXTURE_ROOT";
 
 fn board(root: &Path) -> (Receiver, thread::JoinHandle<()>) {
+    board_job(root, 42, PAGE)
+}
+
+pub(super) fn board_job(root: &Path, posting: u32, page: &str) -> (Receiver, thread::JoinHandle<()>) {
+    let page = page.to_owned();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
-    let receiver = Receiver::configure(&root.join("synthetic-provider.sqlite3"), port).unwrap();
+    let receiver = Receiver::configure(&root.join(format!("synthetic-provider-{posting}.sqlite3")), port).unwrap();
     let received = thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
         stream
@@ -31,7 +36,7 @@ fn board(root: &Path) -> (Receiver, thread::JoinHandle<()>) {
         let mut reader = BufReader::new(&stream);
         let mut line = String::new();
         reader.read_line(&mut line).unwrap();
-        assert_eq!(line, "GET /v1/boards/synthetic/jobs/42 HTTP/1.1\r\n");
+        assert_eq!(line, format!("GET /v1/boards/synthetic/jobs/{posting} HTTP/1.1\r\n"));
         loop {
             line.clear();
             assert_ne!(reader.read_line(&mut line).unwrap(), 0);
@@ -41,8 +46,8 @@ fn board(root: &Path) -> (Receiver, thread::JoinHandle<()>) {
         }
         drop(reader);
         let body = json!({
-            "id": 42, "title": "Hardware engineer", "company_name": "Alder Works",
-            "content": "<h2>Requirements</h2><p>Design mechanical parts.</p>", "absolute_url": PAGE,
+            "id": posting, "title": "Hardware engineer", "company_name": "Alder Works",
+            "content": "<h2>Requirements</h2><p>Design mechanical parts.</p>", "absolute_url": page,
         })
         .to_string();
         write!(

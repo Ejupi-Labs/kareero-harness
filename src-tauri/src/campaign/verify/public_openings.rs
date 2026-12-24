@@ -33,6 +33,9 @@ mod case_fold;
 #[cfg(test)]
 #[path = "public_opening_employer_settlement_tests.rs"]
 mod employer_settlement_tests;
+#[cfg(test)]
+#[path = "public_opening_employer_search_tests.rs"]
+mod employer_search_tests;
 #[cfg(target_os = "linux")]
 #[path = "public_opening_entry.rs"]
 pub(crate) mod entry;

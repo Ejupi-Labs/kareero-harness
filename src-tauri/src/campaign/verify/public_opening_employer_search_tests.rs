@@ -44,7 +44,7 @@ fn settle(root: &Path, goal: Uuid, posting: u32) {
         root,
         selected,
         || NOW,
-        |request| async {
+        |request| async move {
             let RouteRequest::Greenhouse(request) = request else { panic!("unexpected adapter") };
             let (outcome, page) = receiver.verify_posting_with_page(request).await;
             assert!(page.is_some());

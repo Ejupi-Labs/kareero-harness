@@ -118,7 +118,11 @@ impl Receiver {
         &self,
         request: VerifyRequest,
     ) -> (VerifyOutcome, Option<ReportedPage>) {
-        if request.source_url != SOURCE {
+        // One full page of excluded jobs, a full eligible page, a final result
+        // and a job still awaiting confirmation. Only this loopback fixture expands.
+        if !(42..=83).any(|posting| {
+            request.source_url == format!("https://boards.greenhouse.io/synthetic/jobs/{posting}")
+        }) {
             return (VerifyOutcome::Refused, None);
         }
         greenhouse::verify_page_over_loopback(&request, self.port).await
