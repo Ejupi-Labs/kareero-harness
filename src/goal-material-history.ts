@@ -8,6 +8,8 @@ import type { GraphicalReview } from './campaign-cv-graphical-file';
 import type { GraphicalFileReference } from './campaign-cv-graphical-action';
 import type { CvDraftWorkspace } from './campaign-cv-draft';
 import { graphicalHistoryDetail, graphicalRowKey, historyPosition, isGraphicalItem, paintGraphicalChoice, sameGraphicalVersion, type GraphicalItem } from './goal-graphical-history';
+import { createSavedCvPairs } from './saved-cv-pair';
+import { attachSavedCvPair } from './saved-cv-pair-view';
 import { attachSavedFileReader } from './saved-graphical-contents';
 import { resumeGraphicalDraft } from './graphical-cv-history-editor';
 import './goal-graphical-history.css';
@@ -37,7 +39,8 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
   const graphRows = new Map<string, GraphicalItem>();
   let deferredItems: readonly DocumentHistoryItem[] = [];
   let openedGraphical: { review: GraphicalReview; view: ReturnType<typeof graphicalHistoryDetail>; held: boolean;
-    fileReader?: ReturnType<typeof attachSavedFileReader> } | undefined;
+    fileReader?: ReturnType<typeof attachSavedFileReader>;
+    comparison?: ReturnType<typeof attachSavedCvPair> } | undefined;
   let editor: { target: HTMLElement; dispose(): void } | undefined;
   const receipts = new SavedCvReceipts(goalId, call);
   const heldFiles = new Set<string>();
@@ -47,6 +50,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
   // A refresh replaces the visible pages. Keep the first section identity even when its row moves off the page.
   const sectionIdentities = new Map<string, UnavailableSectionReview>();
   const drafts = createNativeCvDraftService(call);
+  const pairs = drafts.graphicalFile && createSavedCvPairs(call, goalId, receipts, drafts.graphicalFile.readContents);
   const letter = initialLetter && structuredClone(initialLetter);
   const knownLetterFiles = new Map<string, LetterHistoryAnchor>();
   if (letter?.file || letter?.recordedFile) knownLetterFiles.set(letter.original.operationId, letter);
@@ -221,9 +225,23 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
     }
   }
 
+  function dismissFileReaders() {
+    openedGraphical?.fileReader?.dismiss();
+    openedGraphical?.comparison?.clear();
+  }
+
+  function updateComparison() {
+    const current = openedGraphical;
+    if (!current?.comparison || !pairs) return;
+    const { operation, composition } = current.review;
+    const blocked = current.held || [operation, composition.root, composition.revision]
+      .some(reference => pairs.held(reference.operationId));
+    current.comparison.availability(blocked, more.hasAttribute('aria-disabled'));
+  }
+
   function claimRecoveryIntent() {
     cvDetail?.receipt?.close();
-    openedGraphical?.fileReader?.dismiss();
+    dismissFileReaders();
     pendingSectionRead = undefined;
     retainedStatusSelection?.abort();
     reviewRead++;
@@ -440,6 +458,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
   function holdFile(id: string) {
     receipts.hold(id);
     if (!receipts.last(id)) return;
+    pairs?.hold(id);
     heldFiles.add(id);
     const control = rowControl(id), row = unavailable.get(id) ?? rows.get(id);
     if (control && row) paintChoice(control, row);
@@ -447,7 +466,12 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
   }
 
   function checkOriginal(id: string, value?: MaterialReview | null) {
+    if (value) {
+      if (value.membershipRoot) pairs?.observe(value.membershipRoot);
+      pairs?.observe(value);
+    }
     if (receipts.checkOriginal(id, value)) return true;
+    pairs?.hold(id);
     if (cvDetail?.id === id) cvDetail.receipt?.action.setAttribute('aria-disabled', 'true');
     return false;
   }
@@ -492,7 +516,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
 
   async function loadPage(before: string | null) {
     cvDetail?.receipt?.close();
-    openedGraphical?.fileReader?.dismiss();
+    dismissFileReaders();
     const current = ++catalogRead;
     deferredItems = [];
     retainedPageSelection?.abort();
@@ -500,6 +524,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
     if (before === null && pendingSectionRead === reviewRead) claimRecoveryIntent();
     const position = readingPosition();
     more.setAttribute('aria-disabled', 'true');
+    updateComparison();
     catalogMessage.textContent = 'Reading document reviews…';
     const result = await readDocumentHistoryPage(call, goalId, before);
     if (!currentHost() || current !== catalogRead) return;
@@ -507,6 +532,8 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
     if (result.outcome === 'available') {
       for (const item of result.value.items) {
         const id = historyPosition(item);
+        if ('graphical' in item) pairs?.observeGraphical(item.graphical);
+        else if (!('review' in item)) pairs?.hold(id);
         checkGraphicalIdentity(item);
         if (!checkOriginal(id, 'review' in item ? item.review : null)) refused.push(id);
       }
@@ -570,7 +597,10 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
           if ('review' in item) {
             rows.set(id, item.review);
             reconcileLetterChoice(item.review);
-            if (!letterChoices.has(id) && !receipts.observe(item.review)) heldFiles.add(id);
+            if (!letterChoices.has(id) && !receipts.observe(item.review)) {
+              heldFiles.add(id);
+              pairs?.hold(id);
+            }
             else {
               if (fileRefusal?.id === id && fileRefusal.message === reviewMessage.textContent && receipts.last(id)) {
                 fileRefusal = undefined;
@@ -584,7 +614,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
                 displayed.review = item.review;
               }
             }
-          } else { unavailable.set(id, item.unavailable); receipts.hold(id); }
+          } else { unavailable.set(id, item.unavailable); receipts.hold(id); pairs?.hold(id); }
           if (reader && focusedReview === reviewChoice(row).binding && reader.parentElement instanceof HTMLLIElement) {
             retained = reader.parentElement;
             paintChoice(reader, row);
@@ -602,6 +632,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
           for (const element of [...list.children]) if (element !== retained) element.remove();
           retained.before(...elements.slice(0, position)); retained.after(...elements.slice(position + 1));
         } else list.replaceChildren(...elements);
+        updateComparison();
         if (cvDetail) showFile(cvDetail.id);
         const moreHadFocus = focused === more;
         cursor = nextBefore;
@@ -626,6 +657,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
       for (const id of rows.keys()) holdFile(id);
       if (cvDetail && !rows.has(cvDetail.id)) holdFile(cvDetail.id);
     }
+    updateComparison();
     catalogMessage.textContent = before ? 'Older document reviews are unavailable. Try More reviews again.'
       : 'Document review history is unavailable. You can refresh to try again.';
     if (cvDetail && !selection && position.unchanged()) revealSavedCvControl(refresh);
@@ -635,6 +667,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
     reviewMessage.textContent = 'Could not verify this graphical CV. Refresh History or check the original review again.';
     if (openedGraphical?.review.operation.operationId === id) {
       openedGraphical.held = true;
+      updateComparison();
       openedGraphical.fileReader?.hold();
       openedGraphical.view.notice.textContent = 'Current confirmation unavailable. The earlier review is shown below.';
       openedGraphical.view.edit.setAttribute('aria-disabled', 'true');
@@ -761,8 +794,9 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
     displayedReview = ticket;
     cvDetail = undefined; displayed = null;
     openedGraphical = { review: next, view, held: false };
-    if (next.state === 'saved' && drafts.graphicalFile) {
-      openedGraphical.fileReader = attachSavedFileReader(view, next, drafts.graphicalFile.readContents, () => {
+    if (next.state === 'saved' && drafts.graphicalFile && pairs) {
+      pairs.observeGraphical(next);
+      function startFileRead() {
         const present = () => currentHost() && !editor && detail.contains(view.panel) &&
           openedGraphical?.view === view && !openedGraphical.held;
         if (!present() || view.edit.hasAttribute('aria-disabled')) return;
@@ -772,7 +806,10 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
           current: () => generation === reviewRead && present(),
           canReveal: () => position.unchanged() && !doc.hidden,
         };
-      });
+      }
+      openedGraphical.comparison = attachSavedCvPair(view, next, pairs.read, startFileRead);
+      openedGraphical.fileReader = attachSavedFileReader(view, next, drafts.graphicalFile.readContents, startFileRead);
+      updateComparison();
     }
     detail.replaceChildren(view.panel);
     view.check.onclick = () => {
@@ -797,7 +834,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
         trigger, lookup, exactGraphical.graphical);
     }
     cvDetail?.receipt?.close();
-    openedGraphical?.fileReader?.dismiss();
+    dismissFileReaders();
     retainedStatusSelection?.abort();
     if (letterAnnouncement.textContent) writeStatus(letterAnnouncement, '');
     const current = ++reviewRead;
@@ -824,6 +861,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
       retainedPageSelection?.abort();
       pendingRefresh = undefined;
       more.removeAttribute('aria-disabled');
+      updateComparison();
       reportCatalogSize();
     }
     const stillCurrent = () => currentHost() && current === reviewRead &&
@@ -861,6 +899,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
       }
     }
     const refused = !checkOriginal(id, found);
+    updateComparison();
     const laterText = laterTextInteraction() || selectedStatus(statusMessage);
     const letterRead = !!exact;
     const release = (checkingCv || (!letterRead && laterText)) && textInteraction.waitForRelease(statusMessage);
@@ -1119,7 +1158,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
   else if (initialGraphical?.goalId === goalId) void openGraphical({ ...initialGraphical }, heading);
   return { dispose() {
     disposed = true;
-    openedGraphical?.fileReader?.dismiss();
+    dismissFileReaders();
     editor?.dispose(); editor?.target.remove(); editor = undefined;
     retainedPageSelection?.abort(); retainedStatusSelection?.abort();
     for (const pending of progress.values()) pending.waiting?.abort();

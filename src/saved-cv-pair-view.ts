@@ -36,6 +36,9 @@ export function attachSavedCvPair(
   const trigger = button('Compare saved CV files');
   trigger.setAttribute('aria-expanded', 'false');
   actions.prepend(trigger);
+  const unavailable = text('p', 'These saved versions could not be verified together. Reopen History to check the original records.');
+  unavailable.hidden = true;
+  notice.before(unavailable);
   let request: AbortController | undefined;
   let reader: HTMLElement | undefined;
   let image: HTMLImageElement | undefined;
@@ -75,7 +78,21 @@ export function attachSavedCvPair(
     ownNotice = undefined;
   }
 
+  function availability(held: boolean, loading: boolean) {
+    if (held || loading) {
+      const ownedFocus = reader?.contains(doc.activeElement);
+      clear();
+      trigger.setAttribute('aria-disabled', 'true');
+      if (ownedFocus && view.check.isConnected) {
+        view.check.focus({ preventScroll: true });
+        revealWorkspaceControl(view.check);
+      }
+    } else if (!waiting) trigger.removeAttribute('aria-disabled');
+    unavailable.hidden = !held;
+  }
+
   function close() {
+    if (!reader || !panel.contains(reader)) return;
     clear();
     trigger.focus({ preventScroll: true });
     revealWorkspaceControl(trigger);
@@ -121,7 +138,10 @@ export function attachSavedCvPair(
     words.className = 'saved-cv-pair-text';
     let selected: 'Plain' | 'Graphical' | undefined;
     function select(layout: 'Plain' | 'Graphical') {
-      if (layout === selected) return;
+      if (layout === selected || (selected && reader !== section)) return;
+      const selection = doc.getSelection();
+      if (selected && selection && !selection.isCollapsed && selection.rangeCount &&
+          selection.getRangeAt(0).intersectsNode(words)) return;
       selected = layout;
       const isPlain = layout === 'Plain';
       plain.setAttribute('aria-pressed', String(isPlain));
@@ -140,7 +160,7 @@ export function attachSavedCvPair(
     plain.onclick = () => select('Plain');
     graphical.onclick = () => select('Graphical');
     select('Plain');
-    section.append(header, status, identities,
+    section.append(header, status, text('p', 'Only the saved wording was checked. Page layout and recruiting software compatibility are unverified. This does not approve the CV for use.'), identities,
       text('p', 'Shared source revision ' + file.composition.revision.operationId +
         ' · ' + pair.plain.paragraphs.length + ' paragraphs'),
       switcher, heading, photoStatus, photoFrame, words);
@@ -164,6 +184,7 @@ export function attachSavedCvPair(
   async function open() {
     if (trigger.getAttribute('aria-disabled') === 'true') return;
     if (reader) { close(); return; }
+    if (doc.getSelection()?.isCollapsed === false) return;
     const visit = begin();
     if (!visit) return;
     const owner = doc.activeElement;
@@ -223,5 +244,5 @@ export function attachSavedCvPair(
   }
 
   trigger.addEventListener('click', () => { void open(); });
-  return { trigger, clear };
+  return { trigger, clear, availability };
 }
