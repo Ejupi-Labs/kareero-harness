@@ -45,11 +45,16 @@ pub(crate) enum DiscoveryMatch {
 /// build it and it carries no writer, renderer fields or underlying guards.
 pub(crate) struct DiscoveryEvidence {
     binding: String,
+    destination: Uuid,
     companies: DiscoveryCompanies,
     excluded: BTreeSet<Uuid>,
 }
 
 impl DiscoveryEvidence {
+    pub(crate) fn destination(&self) -> Uuid {
+        self.destination
+    }
+
     pub(crate) fn binding(&self) -> &str {
         &self.binding
     }
@@ -343,6 +348,7 @@ impl<'a> DiscoveryDestination<'a> {
                             .finalize();
                         let evidence = DiscoveryEvidence {
                             binding: format!("{binding:x}"),
+                            destination: self.entry.goal,
                             companies,
                             excluded: policy.excluded,
                         };

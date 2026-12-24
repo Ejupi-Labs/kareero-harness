@@ -35,6 +35,10 @@ pub(crate) use verify::public_openings::entry::{
     ComputedPublicRead, add_public_read_fixture_opening, complete_read, public_read_fixture,
     public_read_fixture_bytes, read_error,
 };
+#[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
+pub(crate) use verify::public_openings::reviewed_application::{
+    ReviewedApplication, with_reviewed_application,
+};
 pub(crate) mod worker;
 
 use crate::vacancy_assessment;
