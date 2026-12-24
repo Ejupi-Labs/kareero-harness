@@ -514,6 +514,60 @@ describe('Save the two reviewed Word files locally', () => {
     return f;
   }
 
+  it.each(['goal', 'agent'] as const)('puts Copy and the selectable path before leaving the %s review', async origin => {
+    const f = fixture(origin, origin === 'agent');
+    f.mount(); await settle(); await f.openVersion(2); await f.press(reviewLabel);
+    const save = f.button(saveBoth)!;
+    const back = f.button(backLabel)!;
+    const next = f.button(continueLabel);
+    const otherChoices = next ? [next, back] : [back];
+    expect(!!next).toBe(origin === 'agent');
+    const order = () => [...f.host.querySelectorAll<HTMLElement>('button, a[href], textarea, input, select, summary, [tabindex]')]
+      .filter(el => el.tabIndex >= 0 && !el.matches(':disabled') && !el.closest('[hidden], [inert], [aria-hidden=true]'));
+    const afterSave = () => order().slice(order().indexOf(save) + 1);
+    expect(order()).toContain(save);
+    expect(afterSave().slice(0, otherChoices.length)).toEqual(otherChoices);
+    let finish!: (value: unknown) => void;
+    f.exported(() => new Promise(resolve => { finish = resolve; }));
+    await f.press(saveBoth);
+    expect(afterSave().slice(0, otherChoices.length)).toEqual(otherChoices);
+    const longFolder = '/Local/Interviews/Research teams/' + 'Library and field notes/'.repeat(8)
+      + 'application-exports/packet-Ab12Cd34/Version 2';
+    finish({ ...request.input, attachments: valid.attachments, folder: longFolder });
+    await settle();
+    const copy = f.button(copyPath)!;
+    const path = f.host.querySelector<HTMLTextAreaElement>('.packet-attachment-location textarea')!;
+    expect(document.activeElement).toBe(save);
+    expect(save.getAttribute('aria-disabled')).toBe('true');
+    const route = [save, copy, path, ...otherChoices];
+    expect(order().slice(order().indexOf(save), order().indexOf(save) + route.length)).toEqual(route);
+    for (const control of route) expect(control.tabIndex).toBe(0);
+    expect(path.readOnly).toBe(true);
+    expect(path.value).toBe(longFolder);
+    path.focus(); path.select();
+    expect([path.selectionStart, path.selectionEnd]).toEqual([0, longFolder.length]);
+    expect(f.inputs(exportCommand)).toHaveLength(1);
+    expect(f.continuation).not.toHaveBeenCalled();
+    await f.press(backLabel);
+    expect(document.activeElement).toBe(f.button(reviewLabel));
+    expect(f.host.textContent).not.toContain(longFolder);
+  });
+
+  it('keeps a later keyboard choice while the export finishes', async () => {
+    const f = await opened();
+    let finish!: (value: unknown) => void;
+    f.exported(() => new Promise(resolve => { finish = resolve; }));
+    await f.press(saveBoth);
+    const back = f.button(backLabel)!;
+    back.focus();
+    finish({ ...request.input, attachments: valid.attachments, folder });
+    await settle();
+    expect(f.button(backLabel)).toBe(back);
+    expect(document.activeElement).toBe(back);
+    expect(f.inputs(exportCommand)).toHaveLength(1);
+    expect(f.continuation).not.toHaveBeenCalled();
+  });
+
   it('rechecks once, exports once and preserves the review and later focus without copying automatically', async () => {
     const f = await opened();
     const clipboard = vi.fn().mockResolvedValue(undefined);
