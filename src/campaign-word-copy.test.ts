@@ -319,6 +319,59 @@ it.each(['review', 'chooser', 'finish'] as const)('settles a retained panel whil
   if (stage === 'finish') expect(f.root.textContent).toContain('Word copy saved');
 });
 
+it('makes a lost source review unavailable and ignores a late approval', async () => {
+  enable();
+  const data = savedPacketCvFixture(), reference = data.confirmed.reference;
+  let release!: (reply: unknown) => void;
+  const wordCopy = vi.fn<Invoke>(() => new Promise(resolve => { release = resolve; }));
+  const f = mountSavedPacketFixture(disposals, { data, wordCopy });
+  await f.open();
+  const opener = f.button(offer)!;
+  vi.useFakeTimers();
+  opener.focus();
+  opener.click();
+  expect(f.root.textContent).toContain('Checking the original Word files');
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(f.root.textContent).toContain('The original Word files could not be verified');
+  release({ state: 'ready', reference, letterIndex: 1 });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.root.textContent).toContain('The original Word files could not be verified');
+  expect(f.button(check)?.getAttribute('aria-disabled')).toBe('true');
+  expect(f.button(save)?.getAttribute('aria-disabled')).toBe('true');
+  expect(wordCopy.mock.calls.map(([command]) => command)).toEqual([review]);
+});
+
+it.each(['visibility loss then return', 'native parent blur'] as const)(
+  'checks chooser ownership after %s before the native response', async handoff => {
+    enable();
+    const data = savedPacketCvFixture(), reference = data.confirmed.reference;
+    let chooseFolder!: (result: unknown) => void;
+    const wordCopy = vi.fn<Invoke>(async command => {
+      if (command === review) return { state: 'ready', reference, letterIndex: null };
+      if (command === choose) return new Promise(resolve => { chooseFolder = resolve; });
+      return { state: 'saved', reference, letterIndex: null, action: 'save' };
+    });
+    const f = mountSavedPacketFixture(disposals, { data, wordCopy });
+    await f.open();
+    await f.press(offer);
+    const control = await f.press(save);
+    if (handoff === 'visibility loss then return') {
+      const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+      try { document.dispatchEvent(new Event('visibilitychange')); }
+      finally { hidden.mockRestore(); }
+      document.dispatchEvent(new Event('visibilitychange'));
+    } else {
+      window.dispatchEvent(new Event('blur'));
+      window.dispatchEvent(new Event('focus'));
+    }
+    chooseFolder({ state: 'chosen', reference, letterIndex: null, action: 'save', ticket });
+    await vi.waitFor(() => expect(f.root.textContent).toContain(handoff === 'native parent blur'
+      ? 'Word copy saved' : 'Folder choice ended'));
+    expect(wordCopy.mock.calls.map(([command]) => command)).toEqual(handoff === 'native parent blur'
+      ? [review, choose, finish] : [review, choose]);
+    expect(document.activeElement).toBe(control);
+  });
+
 it('rejects non-v4 tickets, compromised echoes, invalid letter indexes, and leaked native metadata', async () => {
   enable();
   const { confirmed } = savedPacketCvFixture(), reference = confirmed.reference;
