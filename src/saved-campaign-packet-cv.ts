@@ -329,6 +329,8 @@ export function mountSavedPacketCvReader(options: ReaderOptions) {
         inspectionStatus.textContent = 'Setup available. Set up inspection records from the saved CV receipt or Document review history.';
       } else if (result.state === 'uninspected') {
         inspectionStatus.textContent = 'Uninspected. No inspection record has been used for this saved Word file.';
+      } else if (result.state === 'reserved') {
+        inspectionStatus.textContent = 'Inspection reserved for this version. No saved pages were confirmed.';
       } else if (result.state === 'unconfirmed') unconfirmed();
     }).catch(() => { if (finish(request)) unconfirmed(); });
   }

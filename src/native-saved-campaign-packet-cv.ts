@@ -6,7 +6,7 @@ import { compareSavedSections, type SectionComparison } from './saved-cv-section
 import { isGoalId } from './local-goals';
 import { trimUnicodeWhitespace } from './unicode-whitespace';
 import type { SavedDocument } from './career-documents';
-import { SavedCvReceipts, savedCvInspectionEnabled, savedCvInspectionNavigationReady } from './saved-cv-receipt';
+import { SavedCvReceipts, savedCvInspectionEnabled, savedCvInspectionNavigationReady, type InspectionRecordRead } from './saved-cv-receipt';
 
 export type SavedPacketCvReference = {
   packet: PacketReceipt;
@@ -27,7 +27,7 @@ export type PacketDraftComparison =
   | { state: 'ready'; revision: number; sections: Exclude<SectionComparison, { kind: 'unavailable' }> }
   | { state: PacketDraftComparisonPhase | 'no_draft' | 'unsupported' | 'superseded' };
 type PacketDraftComparisonControl = { signal: AbortSignal; phase(state: PacketDraftComparisonPhase): void };
-export type PacketCvInspection = { state: 'setup_available' | 'uninspected' | 'unconfirmed' | 'superseded' } | PacketCvFailure;
+export type PacketCvInspection = { state: InspectionRecordRead['state'] | 'superseded' } | PacketCvFailure;
 type CheckPacketCvInspection = (original: ConfirmedPacketCv, owned: () => boolean, signal: AbortSignal) => Promise<PacketCvInspection>;
 export type SavedPacketCvService = {
   read(reference: SavedPacketCvReference): Promise<PacketCvRead>;
@@ -366,7 +366,7 @@ function packetInspection(goalId: string, call: Call, read: SavedPacketCvService
     if (before.state !== 'confirmed') return before;
     if (!exactSavedPacketValue(before, frozen)) return failure('review_unconfirmed');
 
-    let state: 'setup_available' | 'uninspected' | 'unconfirmed' = 'unconfirmed';
+    let state: InspectionRecordRead['state'] = 'unconfirmed';
     if (await savedCvInspectionNavigationReady() && active() && receipts.observe(before.review)) {
       const selection = receipts.select(before.review, 'material_receipt');
       if (selection) {
