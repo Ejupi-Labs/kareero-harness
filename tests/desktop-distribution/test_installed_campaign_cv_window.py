@@ -624,6 +624,7 @@ class KeyboardEvidence(unittest.TestCase):
                     nodes['goal-title']['name'] = 'Another saved goal'
                 elif changed == 'borrowed-goal':
                     nodes['goal-header'].update(parent='document', actual_parent='document')
+                    rows.insert(rows.index(nodes['section']), dict(row('empty-header', 'workspace', 'section'), pid=84))
                 else:
                     nodes['actions']['states'].discard('VISIBLE')
                 with self.assertRaisesRegex(cv.WindowFailure, '^campaign-shortlist-' + reason + '$'):
