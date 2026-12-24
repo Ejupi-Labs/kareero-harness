@@ -1657,7 +1657,7 @@ class FirefoxPopupControls(unittest.TestCase):
         self.assertEqual([call.args[0]["native_path"] for call in session.click.call_args_list],
                          ["/extensions", "/extension-action"])
         self.assertEqual(session.permission_snapshot.call_count, 8)
-        self.assertEqual(session.x_focus.call_count, 3)
+        self.assertEqual(session.x_focus.call_count, 5)
 
     def test_popup_wait_refuses_a_lost_original_even_if_a_later_popup_restores_it(self):
         for problem in ("tab", "notice", "tree", "notice action", "frame", "other sibling", "menu action"):
@@ -1690,6 +1690,19 @@ class FirefoxPopupControls(unittest.TestCase):
                 self.assertEqual(session.click.call_count, 2)
                 self.assertIsNone(session.preopen_popup)
                 self.assertFalse(session.permission_request_started)
+
+    def test_popup_wait_refuses_focus_loss_even_if_the_popup_would_restore_it(self):
+        baseline = self.extension_menu_surface("before")
+        menu = self.extension_menu_surface("menu")
+        popup = self.extension_menu_surface("popup")
+        session = self.extension_menu_session(baseline, baseline, menu, menu, baseline, popup)
+        focused = (int(MAIN, 16), int(MAIN, 16))
+        session.x_focus.side_effect = [focused, focused, (17, 17), focused]
+        with self.permission_clock(), self.failure("firefox-permission-preopen-popup-context"):
+            session.open_popup()
+        self.assertEqual(session.permission_snapshot.call_count, 6)
+        self.assertEqual(session.click.call_count, 2)
+        self.assertIsNone(session.preopen_popup)
 
     def test_popup_wait_cannot_reopen_a_departed_menu_before_the_popup(self):
         baseline = self.extension_menu_surface("before")

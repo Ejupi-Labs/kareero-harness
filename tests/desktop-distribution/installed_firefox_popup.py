@@ -1437,6 +1437,7 @@ class FirefoxSession:
         self.preopen_popup = None
         self.preopen_toolbar_clicked = False
         self.preopen_addon_clicked = False
+        self.preopen_menu_departed = False
         self.empty_notification = None
         self.permission_prior = None
         self.permission_click_started = False
@@ -2165,30 +2166,48 @@ class FirefoxSession:
     def prove_opened_popup(self, rows, menu):
         phase = "popup"
         root, _ = popup(rows)
-        if root is None:
-            # Waiting for the extension's first presentation grants no input.
-            self.preopen_native_surface(rows, phase)
-            return None
-        surface = self.preopen_native_surface(rows, phase, popup_present=True)
+        surface = self.preopen_native_surface(rows, phase, popup_present=root is not None)
         reason = preopen_reason(phase, "traversal-changed")
         require(same_notification_transition(self.preopen_notification, surface),
                 preopen_reason(phase, preopen_difference(self.preopen_notification, surface)))
         tree = native_menu_tree(rows, surface[0], self.process.pid, reason)
         chrome = native(rows)
+        action_reason = preopen_reason(phase, "action")
+        prior_controls = {menu.heading[0][1:], menu.action[0][1:]}
+        controls_departed = not any((address, owner) in prior_controls and visible
+                                    for _, (address, owner, _), visible in tree.nodes)
+        if root is None:
+            # Every intervening observation must preserve the original browser
+            # and notification. Only the exact menu or its proven departure is
+            # an admissible wait. A later restoration cannot clear a refusal.
+            if tree == menu.tree:
+                require(not self.preopen_menu_departed, reason)
+                for expected in (menu.heading, menu.action):
+                    matches = [row for row in chrome if native_identity(row) == expected[0]]
+                    require(len(matches) == 1 and menu_row_proof(matches[0]) == expected, action_reason)
+            else:
+                require(same_transition(menu.tree, tree, {menu.branch})
+                        and retained_notification(surface, tree, {menu.branch}), reason)
+                require(not any(identity == menu.branch and visible for _, identity, visible in tree.nodes)
+                        and controls_departed, action_reason)
+                self.preopen_menu_departed = True
+            self.preopen_focus(preopen_reason(phase, "context"))
+            return None
         require(root.get("owner") == self.process.pid and in_view(root, self.viewport()),
                 preopen_reason(phase, "popup"))
-        # The menu heading and activation must depart before this popup can be
-        # attributed to the actual selected action.
-        require(not any(VISIBLE <= row["states"] and
+        # Departed wording alone cannot retire a reused native action. The
+        # original heading and activation must also cease showing by identity.
+        require(controls_departed and not any(VISIBLE <= row["states"] and
                         ((row["role"] in ("heading", "label", "section") and value(row) == "Extensions")
                          or (row["role"] in BUTTON_ROLES and site_access_action(row))) for row in chrome),
-                preopen_reason(phase, "action"))
+                action_reason)
         _, branch = presented_branch(menu.tree, tree, (root["path"],), self.process.pid, reason,
                                      roles=MENU_BRANCH_ROLES | {"document web", "internal frame"})
         require(not any(identity == menu.branch and visible and root["path"][:len(path)] != path
                         for path, identity, visible in tree.nodes), reason)
         require(same_transition(menu.tree, tree, {menu.branch, branch})
                 and retained_notification(surface, tree, {menu.branch, branch}), reason)
+        self.preopen_focus(preopen_reason(phase, "context"))
         return surface, tree, native_identity(root)
 
     def preopen_focus(self, reason):
