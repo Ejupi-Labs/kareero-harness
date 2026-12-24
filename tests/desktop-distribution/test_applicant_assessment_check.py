@@ -197,6 +197,104 @@ class AssessmentChecks(unittest.TestCase):
             with self.assertRaises(CheckFailed):
                 check_output("two-goals", self.result("two-goals") + signal)
 
+    def test_company_failure_observation_only_reports_known_order_and_panic_location(self):
+        existing = "company-existing"
+        source = "src/saved_goal_entries/application_history/tests.rs"
+        markers = progress("report-writer")[2:4]
+        known = f"thread '{CASES[existing]}' (401) panicked at {source}:552:10:"
+        failed = self.failed_report(existing, [*markers, known])
+        self.assertEqual(driver.company_failure_evidence(existing, failed),
+                         (("writer", "applicant"), ("report-fixture", 552)))
+        self.assertEqual(driver.company_failure_evidence(existing, failed.replace(source, "src-tauri/" + source)),
+                         (("writer", "applicant"), ("report-fixture", 552)))
+
+        for line in (known.replace(source, "/private/" + source),
+                     known.replace(":552:", ":999999:"),
+                     known.replace(":552:", ":00552:"),
+                     known.replace("401", "401 private"),
+                     known.replace(CASES[existing], CASES["company-reader"]),
+                     known + " /private/panic",
+                     known + "\n" + known):
+            with self.subTest(line=line):
+                bad = self.failed_report(existing, [*markers, line])
+                self.assertEqual(driver.company_failure_evidence(existing, bad), (("writer", "applicant"), None))
+
+        for bad in (self.failed_report(existing, list(reversed(markers))),
+                    self.failed_report(existing, [*markers, progress("report-reader")[1]]),
+                    self.failed_report(existing, [*markers, "KAREERO_REPORT_PROGRESS writer history /private"]),
+                    failed + "\n" + markers[-1],
+                    failed.replace("running 1 test", "running 2 tests"),
+                    failed.replace("1 failed", "0 failed"),
+                    failed.replace(" stdout ----", " other ----"),
+                    self.failed_report(existing, [*markers, CHECKS[existing], known]),
+                    self.result(existing)):
+            with self.subTest(envelope=bad[:100]):
+                self.assertEqual(driver.company_failure_evidence(existing, bad), (None, None))
+        self.assertEqual(driver.company_failure_evidence("company-reader", self.failed_report("company-reader", [known])),
+                         (None, None))
+
+    def test_company_case_emits_fixed_native_failure_after_disposing_the_case(self):
+        case = "company-existing"
+        source = "src/saved_goal_entries/application_history/tests.rs"
+        failure = self.failed_report(case, [
+            *progress("report-writer")[2:4],
+            f"thread '{CASES[case]}' panicked at {source}:552:10:",
+            "private records /account/home",
+        ])
+        with tempfile.TemporaryDirectory() as name:
+            home = Path(name)
+            roots = []
+
+            def invoke(binary, root, env, args):
+                if "--list" in args:
+                    return CASES[case] + ": test\\n"
+                roots.append(root)
+                raise subprocess.CalledProcessError(101, ["/private/binary"], output=failure)
+
+            with patch.object(driver, "invoke", side_effect=invoke), patch("builtins.print") as printed:
+                with self.assertRaises(CheckFailed):
+                    driver.prove_case(home, Path("tests"), case)
+            self.assertEqual(len(roots), 1)
+            self.assertFalse(roots[0].exists())
+            self.assertEqual(list(home.iterdir()), [])
+            printed.assert_called_once_with(
+                "Company assessment company-existing native failed last writer applicant panic report-fixture line 552",
+                flush=True,
+            )
+
+    def test_company_failure_cannot_credit_completion_and_other_cases_still_use_an_empty_home(self):
+        for dirty in (False, True):
+            with self.subTest(dirty=dirty), tempfile.TemporaryDirectory() as name:
+                home = Path(name)
+                observed = []
+                first, second = "company-existing", "company-reader"
+                checks = {case: CASES[case] for case in (first, second, "two-goals", *driver.REPORT_RETURN)}
+
+                def prove(path, binary, case):
+                    self.assertEqual(path, home)
+                    self.assertEqual(list(path.iterdir()), [])
+                    observed.append(case)
+                    if case == first:
+                        if dirty:
+                            (home / "unretired").mkdir()
+                        raise CheckFailed()
+
+                with patch.object(driver, "CASES", checks), patch.object(driver, "prove_case", side_effect=prove), \
+                     patch.object(driver, "prove_report_return") as report, patch("builtins.print") as printed:
+                    with self.assertRaises(CheckFailed):
+                        driver.prove_all_cases(home, Path("tests"))
+                printed.assert_any_call("Checking", first, flush=True)
+                self.assertFalse(any(args.args == (CHECKS[first],) for args in printed.call_args_list))
+                if dirty:
+                    self.assertEqual(observed, [first])
+                    report.assert_not_called()
+                else:
+                    self.assertEqual(observed, [first, second, "two-goals"])
+                    printed.assert_any_call(CHECKS[second], flush=True)
+                    report.assert_called_once_with(home, Path("tests"))
+                    for case in driver.REPORT_RETURN:
+                        printed.assert_any_call(CHECKS[case], flush=True)
+
     def test_company_setup_must_reach_each_committed_step_under_the_original_applicant(self):
         owner = "applicant_enrollment_review::owner::consent::tests::settlement::company_shelf::writer::"
         cases = (
