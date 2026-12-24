@@ -3677,6 +3677,7 @@ class FirefoxPopupControls(unittest.TestCase):
                 values += ["tag:moz-button", f"class:popup-notification-{side}-button"]
             if "inner-button" in marks:
                 values += ["tag:button", "id:main-button"]
+                native.get_interfaces.return_value = ["Accessible", "Component", "Action"]
                 native.queryAction.return_value.nActions = 1
                 native.queryAction.return_value.getName.return_value = "press"
             native.getAttributes.return_value = values
@@ -3834,21 +3835,23 @@ class FirefoxPopupControls(unittest.TestCase):
                 complete = ["count", ("name", 0)] if action == "delegated" else ["count"]
                 self.assertEqual(reads, complete * 8)
 
-    def permission_question_with_readable_inner_actions(self):
+    def permission_question_with_readable_inner_actions(self, *, nested=True):
         menu = self.permission_menu_node(role="popup menu")
         menu.queryAction.return_value.nActions = 1
         menu.queryAction.return_value.getName.return_value = "clickAncestor"
-        question = self.permission_question_with_menu(menu, nested=True)
-        panel = question.getChildAtIndex(0)
+        question = self.permission_question_with_menu(menu, nested=nested)
+        panel = question.getChildAtIndex(0) if nested else question
         hosts = [panel.getChildAtIndex(index) for index in range(panel.childCount)
                  if "tag:moz-button" in panel.getChildAtIndex(index).getAttributes()]
         deny, allow = [host.getChildAtIndex(0) for host in hosts]
         return question, deny, allow
 
     def test_the_same_two_inner_names_can_finish_one_passive_offer(self):
-        for initially_empty in ((), ("Allow",), ("Deny", "Allow")):
-            with self.subTest(initially_empty=initially_empty):
-                question, deny, allow = self.permission_question_with_readable_inner_actions()
+        cases = ((), ("Allow",), ("Deny", "Allow"))
+        for nested, initially_empty in [(nested, names) for nested in (True, False) for names in cases]:
+            with self.subTest(nested=nested, initially_empty=initially_empty):
+                question, deny, allow = self.permission_question_with_readable_inner_actions(nested=nested)
+                allow.get_interfaces.return_value += ["org.a11y.atspi.Text"]
                 choices = {"Deny": deny, "Allow": allow}
                 for label in initially_empty:
                     choices[label].name = ""
@@ -3872,10 +3875,88 @@ class FirefoxPopupControls(unittest.TestCase):
                     self.assertEqual(samples[-2:], ["live", "live"])
                     self.assertNotIn("live", samples[:-2])
                     self.assertEqual(offer.target["native_path"], allow.path)
+                    self.assertEqual(offer.pair.panel == offer.notification, not nested)
                     self.assertEqual(elapsed, [0.12 * (len(initially_empty) + 1)])
                     self.assertFalse(session.permission_click_started)
                     send.assert_not_called()
                 for choice in choices.values():
+                    choice.queryAction.return_value.doAction.assert_not_called()
+                deny.queryText.assert_not_called()
+                allow.queryText.return_value.getText.assert_called_with(0, 0)
+
+    def test_unreadable_inner_choice_text_is_terminal_while_a_name_is_pending(self):
+        for fault in ("inventory", "query", "value", "malformed"):
+            with self.subTest(fault=fault):
+                question, _, allow = self.permission_question_with_readable_inner_actions(nested=False)
+                allow.name = ""
+                allow.get_interfaces.return_value += ["Text"]
+                content = allow.queryText.return_value
+
+                def break_text():
+                    error = RuntimeError("Synthetic private native text read failure")
+                    if fault == "inventory":
+                        allow.get_interfaces.side_effect = error
+                    elif fault == "query":
+                        allow.queryText.side_effect = error
+                    elif fault == "value":
+                        content.getText.side_effect = error
+                    else:
+                        content.getText.return_value = None
+
+                with self.permission_clock() as elapsed, \
+                        self.materialized_permission_session(question, pregrant=True) as session, \
+                        patch.object(firefox, "input_command") as send:
+                    observe = session.observe_permission
+                    samples = []
+
+                    def observe_then_change_text():
+                        result = observe()
+                        samples.append(result[0])
+                        if len(samples) == 1:
+                            break_text()
+                        else:
+                            allow.name = "Allow"
+                        return result
+
+                    reason = "firefox-permission-offer-choice-witness"
+                    with patch.object(session, "observe_permission", side_effect=observe_then_change_text), \
+                            self.failure(reason):
+                        session.wait_permission_offer(1)
+                    self.assertEqual(samples, [firefox.PERMISSION_NAMES_PENDING, reason])
+                    self.assertEqual(elapsed, [0.12])
+                    self.assertFalse(session.permission_click_started)
+                    send.assert_not_called()
+                allow.queryAction.return_value.doAction.assert_not_called()
+
+    def test_inner_choice_text_must_be_readable_and_unchanged_at_the_pointer(self):
+        witness = "firefox-permission-offer-choice-witness"
+        for fault, reason in (("read", witness), ("missing", firefox.PERMISSION_OFFER_CHANGED)):
+            with self.subTest(fault=fault):
+                question, deny, allow = self.permission_question_with_readable_inner_actions()
+                deny.get_interfaces.return_value += ["Text"]
+                content = deny.queryText.return_value
+                with self.permission_clock(), self.materialized_permission_session(question, pregrant=True) as session:
+                    offer = session.wait_permission_offer(1)
+                    session.mark("firefox-native-grant-observed")
+                    session.permission_prior = offer
+                    x, y, width, height = offer.target["rect"]
+                    center = str(x + width // 2), str(y + height // 2)
+
+                    def point(*args, **_kwargs):
+                        if args[1] == "mousemove":
+                            if fault == "read":
+                                content.getText.side_effect = RuntimeError("Synthetic private native text failure")
+                            else:
+                                deny.get_interfaces.return_value.remove("Text")
+                        return f"X={center[0]}\nY={center[1]}\n"
+
+                    with patch.object(firefox, "input_command", side_effect=point) as send, self.failure(reason):
+                        session.click_permission_offer(offer, 10)
+                    self.assertEqual([invocation.args for invocation in send.call_args_list],
+                                     [("xdotool", "mousemove", *center)])
+                    self.assertFalse(session.permission_click_started)
+                    self.assertFalse(session.permission_click_completed)
+                for choice in (deny, allow):
                     choice.queryAction.return_value.doAction.assert_not_called()
 
     def test_missing_inner_names_do_not_allow_recovery_from_a_contradictory_sample(self):
