@@ -1070,6 +1070,68 @@ mod tests {
     use super::*;
 
     #[test]
+    fn local_edited_cv_scope_is_optional_exact_and_digest_bound() {
+        let goal = Uuid::new_v4().to_string();
+        let vacancy = "a".repeat(64);
+        let ordinary = serde_json::json!({
+            "campaignId": Uuid::new_v4(),
+            "assessmentId": Uuid::new_v4(),
+            "eligibility": {},
+            "selection": {"goalId": goal, "vacancyId": vacancy, "postingIndex": 0, "revision": "b".repeat(64)},
+            "source": {
+                "goalId": goal, "goalTitle": "Synthetic goal", "vacancyId": vacancy,
+                "listingId": "synthetic", "listingTitle": "Synthetic posting", "provider": "synthetic",
+                "postingIndex": 0, "source": null, "observedAt": "2025-01-01T00:00:00Z",
+                "lastCheckedAt": null, "referenceState": "available", "advertisedType": null
+            },
+            "members": [{
+                "role": "cv", "fileVersionId": Uuid::new_v4(), "filename": "CV variant.docx",
+                "contentDigest": "c".repeat(64)
+            }]
+        });
+        let plain: Binding = serde_json::from_value(ordinary.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&plain).unwrap(), ordinary);
+
+        let mut marked = ordinary.clone();
+        marked["localPreparation"] = serde_json::json!("edited_cv");
+        let edited: Binding = serde_json::from_value(marked.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&edited).unwrap(), marked);
+        assert_ne!(digest(&edited).unwrap(), digest(&plain).unwrap());
+
+        let decode = |binding: &Binding| {
+            let operation = Operation {
+                packet_version_id: Uuid::new_v4(),
+                review_digest: digest(binding).unwrap(),
+            };
+            decode_packet(
+                &operation,
+                &goal,
+                &operation.review_digest,
+                "saved",
+                Some(&serde_json::to_string(binding).unwrap()),
+            )
+        };
+        assert_eq!(decode(&edited).unwrap().binding, edited);
+        for misplaced in ["panta", "letter"] {
+            let mut invalid = marked.clone();
+            if misplaced == "panta" {
+                invalid.as_object_mut().unwrap().remove("campaignId");
+                invalid["pantaContextId"] = serde_json::json!(Uuid::new_v4());
+            } else {
+                invalid["members"][0]["role"] = serde_json::json!("cover_letter");
+            }
+            if let Ok(binding) = serde_json::from_value::<Binding>(invalid) {
+                assert!(decode(&binding).is_err());
+            }
+        }
+        for invalid in [Value::Null, serde_json::json!("unknown"), serde_json::json!(true)] {
+            let mut wrong = ordinary.clone();
+            wrong["localPreparation"] = invalid;
+            assert!(serde_json::from_value::<Binding>(wrong).is_err());
+        }
+    }
+
+    #[test]
     fn cold_goal_discovery_child() {
         let Some(root) = std::env::var_os("KAREERO_PACKET_TEST_ROOT") else {
             return;
