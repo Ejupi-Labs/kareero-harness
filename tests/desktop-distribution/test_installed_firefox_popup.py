@@ -1,5 +1,6 @@
 """Synthetic refusal controls for the native Firefox UI observer."""
 
+from collections import deque
 from contextlib import contextmanager
 import importlib.util
 from itertools import chain, repeat
@@ -7,7 +8,7 @@ from pathlib import Path
 import sys
 import types
 import unittest
-from unittest.mock import Mock, PropertyMock, patch
+from unittest.mock import Mock, PropertyMock, call, patch
 
 from installed_inbox_check import CheckFailure, FIREFOX_FAILURES, require
 
@@ -187,6 +188,81 @@ def native_node(role, name, states, children=(), owner=PID):
     node.get_process_id.return_value = owner
     node.path = f"/synthetic/{role.replace(' ', '_')}/{id(node)}"
     return node
+
+
+class PopupEvents:
+    def __init__(self):
+        self.callback = None
+        self.registered = set()
+        self.create = Mock(side_effect=self.create_listener)
+        self.listener = Mock()
+        self.listener.register_with_app.side_effect = self.register
+        self.listener.deregister.side_effect = self.deregister
+        self.fail_registration = None
+        self.fail_teardown = None
+        self.jobs = deque()
+        self.waiting = deque()
+        self.wake = None
+        self.busy = False
+
+    def create_listener(self, callback, user_data):
+        assert user_data is None
+        self.callback = callback
+        return self.listener
+
+    def register(self, kind, properties, registration):
+        assert properties is None
+        self.registered.add(kind)
+        return kind != self.fail_registration
+
+    def deregister(self, kind):
+        self.registered.remove(kind)
+        if not self.registered:
+            self.callback = None
+        return kind != self.fail_teardown
+
+    def emit(self, event):
+        assert self.callback is not None
+        self.callback(event, None)
+
+    def iteration(self, block):
+        if self.jobs:
+            self.jobs.popleft()()
+            return True
+        if self.busy:
+            return True
+        if block:
+            if self.waiting:
+                self.waiting.popleft()()
+                return True
+            assert self.wake is not None
+            milliseconds, callback = self.wake
+            firefox.time.sleep(milliseconds / 1000)
+            callback()
+            return True
+        return False
+
+    def timeout(self, milliseconds):
+        def attach(context):
+            assert context is self
+            self.wake = milliseconds, timer.set_callback.call_args.args[0]
+            return 1
+
+        timer = Mock()
+        timer.attach.side_effect = attach
+        timer.destroy.side_effect = lambda: setattr(self, "wake", None)
+        return timer
+
+    @staticmethod
+    def event(registration, *, kind="document:load-complete", address="/extension-popup",
+              owner=PID, title=firefox.POPUP, role="document web", detail=1):
+        target = native_node(role, title, {"VISIBLE", "SHOWING"}, owner=owner)
+        target.path = address
+        target.getApplication.return_value = registration
+        parent = native_node("panel", "", {"VISIBLE", "SHOWING"}, owner=owner)
+        parent.getApplication.return_value = registration
+        source = parent if kind == "object:children-changed:add" else target
+        return types.SimpleNamespace(type=kind, source=source, any_data=target, detail1=detail)
 
 
 class FirefoxPopupControls(unittest.TestCase):
@@ -1315,6 +1391,7 @@ class FirefoxPopupControls(unittest.TestCase):
                     self.assertFalse(session.send_started)
                     session.grant.assert_not_called()
                     session.key.assert_not_called()
+                    self.assert_popup_listener_retired(session)
 
     def test_popup_distinguishes_the_independent_containing_frame_checks(self):
         for problem in ("frame", "frame-owner"):
@@ -2192,14 +2269,147 @@ class FirefoxPopupControls(unittest.TestCase):
                                               for item in firefox.native(rows) if item is frame or
                                               firefox.descends(item, frame)))
 
-    def extension_menu_session(self, baseline, *later):
+    def extension_menu_session(self, baseline, *later, present=True):
         session = self.empty_notification_session(baseline)
         session.fixture_selected = types.MethodType(firefox.FirefoxSession.fixture_selected, session)
         session.x_focus = Mock(return_value=(int(MAIN, 16), int(MAIN, 16)))
         session.permission_snapshot.side_effect = chain([baseline, baseline], later, repeat(later[-1]))
-        session.click = Mock()
         session.capture_empty_notification_baseline()
+        events = PopupEvents()
+        session.popup_events = events
+        popup_loop = patch.object(firefox, "popup_event_loop", return_value=(events, events.timeout, events.create),
+                                  create=True)
+        popup_loop.start()
+        self.addCleanup(popup_loop.stop)
+        self.addCleanup(registry.stop)
+
+        def click(target, _):
+            if present and target["native_path"] == "/extension-action":
+                events.emit(events.event(session.preopen_notification[0][0]))
+
+        session.click = Mock(side_effect=click)
         return session
+
+    def assert_popup_listener_retired(self, session, *, clicks=2):
+        events = session.popup_events
+        events.create.assert_called_once()
+        admitted = events.listener.register_with_app.call_args_list
+        expected = list(firefox.POPUP_DOCUMENT_EVENTS)
+        if events.fail_registration is not None:
+            expected = expected[:expected.index(events.fail_registration) + 1]
+        self.assertEqual(admitted, [call(kind, None, session.preopen_notification[0][0]) for kind in expected])
+        self.assertEqual(events.listener.deregister.call_args_list, [call(kind) for kind in expected])
+        self.assertEqual(events.registered, set())
+        self.assertIsNone(events.callback)
+        self.assertIsNone(events.wake)
+        paths = [call.args[0]["native_path"] for call in session.click.call_args_list]
+        self.assertEqual(paths, ["/extensions", "/extension-action"][:clicks])
+        self.assertFalse(session.permission_request_started)
+        self.assertFalse(session.send_started)
+
+    def test_scoped_listener_binds_immediate_deferred_and_preloaded_document_presentation(self):
+        for kind in ("document:load-complete", "object:children-changed:add", "object:state-changed:showing"):
+            with self.subTest(kind=kind):
+                baseline = self.extension_menu_surface("before")
+                menu = self.extension_menu_surface("menu")
+                popup = self.extension_menu_surface("popup")
+                if kind == "object:state-changed:showing":
+                    popup[6]["native_path"] = "/extensions-menu"
+                    self.extension_structure(popup)
+                    hidden = ((0, 0, 2, 2), "/extension-popup", PID, "document web", False)
+                    menu[1]["native_tree"] = tuple(sorted((*menu[1]["native_tree"], hidden)))
+                session = self.extension_menu_session(baseline, baseline, menu, menu, popup, present=False)
+                events = session.popup_events
+                event = events.event(session.preopen_notification[0][0], kind=kind)
+
+                def register(*args):
+                    self.assertEqual(session.permission_snapshot.call_count, 4)
+                    return events.register(*args)
+
+                def click(target, _):
+                    if target["native_path"] == "/extension-action":
+                        self.assertEqual(session.permission_snapshot.call_count, 5)
+                        if kind == "document:load-complete":
+                            events.emit(event)
+                        elif kind == "object:children-changed:add":
+                            events.waiting.append(lambda: events.emit(event))
+                        else:
+                            events.jobs.append(lambda: events.emit(event))
+
+                events.listener.register_with_app.side_effect = register
+                session.click.side_effect = click
+                with self.permission_clock():
+                    self.assertTrue(session.open_popup())
+                self.assertEqual(session.preopen_popup[2][1:], ("/extension-popup", PID))
+                self.assertEqual(session.permission_snapshot.call_count, 6)
+                self.assert_popup_listener_retired(session)
+
+    def test_stale_unrelated_missing_or_wrong_document_events_never_authorize_input(self):
+        for problem in ("stale", "unrelated", "geometry", "hidden", "missing", "address",
+                        "owner", "registration", "two documents", "busy", "event flood", "expired"):
+            with self.subTest(problem=problem):
+                baseline = self.extension_menu_surface("before")
+                menu = self.extension_menu_surface("menu")
+                popup = self.extension_menu_surface("popup")
+                session = self.extension_menu_session(baseline, baseline, menu, menu, popup, present=False)
+                events = session.popup_events
+                registration = session.preopen_notification[0][0]
+                matching = events.event(registration)
+                if problem == "stale":
+                    events.jobs.append(lambda: events.emit(matching))
+
+                def click(target, _):
+                    if target["native_path"] != "/extension-action":
+                        return
+                    if problem == "busy":
+                        events.busy = True
+                    if problem == "event flood":
+                        for _ in range(firefox.POPUP_EVENT_LIMIT + 1):
+                            events.emit(matching)
+                    if problem == "expired":
+                        firefox.time.sleep(15)
+                        events.emit(matching)
+                    if problem == "two documents":
+                        events.emit(matching)
+                    candidates = {
+                        "unrelated": events.event(registration, title="Another document"),
+                        "geometry": events.event(registration, kind="object:bounds-changed", role="panel"),
+                        "hidden": events.event(registration, kind="object:state-changed:showing", detail=0),
+                        "address": events.event(registration, address="/another-popup"),
+                        "owner": events.event(registration, owner=PID + 1),
+                        "registration": events.event(object()),
+                        "two documents": events.event(registration, address="/another-popup"),
+                    }
+                    if problem in candidates:
+                        events.emit(candidates[problem])
+
+                session.click.side_effect = click
+                with self.permission_clock(), self.assertRaises(CheckFailure) as refused:
+                    session.open_popup()
+                self.assertIn(refused.exception.reason, FIREFOX_FAILURES)
+                self.assertIsNone(session.preopen_popup)
+                self.assertEqual(session.permission_snapshot.call_count, 6 if problem == "address" else 5)
+                self.assert_popup_listener_retired(session)
+
+    def test_listener_failure_or_stale_busy_queue_refuses_before_permission_and_send(self):
+        for problem in ("register", "drain", "unregister"):
+            with self.subTest(problem=problem):
+                baseline = self.extension_menu_surface("before")
+                menu = self.extension_menu_surface("menu")
+                popup = self.extension_menu_surface("popup")
+                session = self.extension_menu_session(baseline, baseline, menu, menu, popup)
+                events = session.popup_events
+                if problem == "register":
+                    events.fail_registration = firefox.POPUP_DOCUMENT_EVENTS[1]
+                elif problem == "drain":
+                    events.busy = True
+                else:
+                    events.fail_teardown = firefox.POPUP_DOCUMENT_EVENTS[0]
+                with self.permission_clock(), self.assertRaises(CheckFailure) as refused:
+                    session.open_popup()
+                self.assertIn(refused.exception.reason, FIREFOX_FAILURES)
+                self.assertIsNone(session.preopen_popup)
+                self.assert_popup_listener_retired(session, clicks=2 if problem == "unregister" else 1)
 
     def test_menu_sibling_insertion_and_popup_replacement_allow_one_exact_action_each(self):
         baseline = self.extension_menu_surface("before")
@@ -2265,17 +2475,28 @@ class FirefoxPopupControls(unittest.TestCase):
                 session.open_popup()
             self.assertEqual([call.args[0]["native_path"] for call in session.click.call_args_list], ["/extensions"])
 
-    def test_popup_wait_retains_the_exact_menu_or_observes_its_departure(self):
+    def test_popup_wait_requires_a_document_before_the_first_traversal(self):
         baseline = self.extension_menu_surface("before")
         menu = self.extension_menu_surface("menu")
         popup = self.extension_menu_surface("popup")
-        session = self.extension_menu_session(baseline, baseline, menu, menu, menu, baseline, popup)
+        session = self.extension_menu_session(baseline, baseline, menu, menu, popup, present=False)
+        events = session.popup_events
+        original = session.preopen_notification[0][0]
+
+        def delayed():
+            self.assertEqual(session.permission_snapshot.call_count, 5)
+            events.emit(events.event(original))
+
+        def click(target, _):
+            if target["native_path"] == "/extension-action":
+                events.jobs.append(lambda: events.emit(events.event(original, title="Another document")))
+                events.jobs.append(delayed)
+
+        session.click.side_effect = click
         with self.permission_clock():
             self.assertTrue(session.open_popup())
-        self.assertEqual([call.args[0]["native_path"] for call in session.click.call_args_list],
-                         ["/extensions", "/extension-action"])
-        self.assertEqual(session.permission_snapshot.call_count, 8)
-        self.assertEqual(session.x_focus.call_count, 6)
+        self.assertEqual(session.permission_snapshot.call_count, 6)
+        self.assert_popup_listener_retired(session)
 
     def test_popup_wait_refuses_a_lost_original_even_if_a_later_popup_restores_it(self):
         for problem in ("tab", "notice", "tree", "notice action", "frame", "other sibling", "menu action"):
@@ -2321,17 +2542,33 @@ class FirefoxPopupControls(unittest.TestCase):
         self.assertEqual(session.permission_snapshot.call_count, 6)
         self.assertEqual(session.click.call_count, 2)
         self.assertIsNone(session.preopen_popup)
+        self.assert_popup_listener_retired(session)
 
-    def test_popup_wait_cannot_reopen_a_departed_menu_before_the_popup(self):
+    def test_popup_event_does_not_authorize_an_incomplete_first_proof_or_a_retry(self):
         baseline = self.extension_menu_surface("before")
         menu = self.extension_menu_surface("menu")
         popup = self.extension_menu_surface("popup")
-        session = self.extension_menu_session(baseline, baseline, menu, menu, baseline, menu, popup)
-        with self.permission_clock(), self.assertRaises(CheckFailure):
-            session.open_popup()
-        self.assertEqual(session.permission_snapshot.call_count, 7)
-        self.assertEqual(session.click.call_count, 2)
-        self.assertIsNone(session.preopen_popup)
+        for problem in ("missing tree", "menu remains", "menu departed", "competing registration", "two documents"):
+            with self.subTest(problem=problem):
+                first = self.extension_menu_surface("popup")
+                if problem == "missing tree":
+                    first = []
+                elif problem == "menu remains":
+                    first = menu
+                elif problem == "menu departed":
+                    first = baseline
+                elif problem == "competing registration":
+                    first[0]["registration"] = object()
+                else:
+                    root = self.native_menu_row(first, "/extension-popup")
+                    first.append(dict(root, path=(0, 0, 2, 1), native_path="/other-popup"))
+                    self.extension_structure(first)
+                session = self.extension_menu_session(baseline, baseline, menu, menu, first, popup)
+                with self.permission_clock(), self.assertRaises(CheckFailure):
+                    session.open_popup()
+                self.assertEqual(session.permission_snapshot.call_count, 6)
+                self.assertIsNone(session.preopen_popup)
+                self.assert_popup_listener_retired(session)
 
     def test_popup_refuses_renamed_prior_menu_objects_or_lost_firefox_focus(self):
         for problem in ("heading", "action", "focus"):

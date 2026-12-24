@@ -1,6 +1,7 @@
 """Observe one installed Firefox delivery using native UI and physical input."""
 
 from collections import namedtuple
+from contextlib import contextmanager
 from datetime import datetime
 import os
 from pathlib import Path
@@ -2523,6 +2524,146 @@ def prove_menu_popup(tree, chrome, menu, root, viewport, pid, reason):
     return branch
 
 
+POPUP_DOCUMENT_EVENTS = (
+    "object:children-changed:add",
+    "object:state-changed:showing",
+    "object:state-changed:visible",
+    "document:load-complete",
+)
+POPUP_EVENT_LIMIT = 128
+POPUP_EVENT_ERRORS = (*ACCESS_ERRORS, AttributeError, ImportError, TypeError)
+
+
+def popup_event_loop():
+    from gi.repository import Atspi, GLib
+
+    return GLib.MainContext.default(), GLib.timeout_source_new, Atspi.EventListener.new
+
+
+class PopupPresentation:
+    """Keep only the native identity from the original application after activation."""
+
+    def __init__(self, registration, pid):
+        self.registration = registration
+        self.pid = pid
+        self.armed = False
+        self.document = None
+        self.failure = None
+        self.deliveries = 0
+
+    @contextmanager
+    def listen(self):
+        reason = preopen_reason("popup", "acquisition")
+        listener = None
+        attempted = []
+        completed = False
+        try:
+            try:
+                self.context, self.timeout, create_listener = popup_event_loop()
+                listener = create_listener(self.observe, None)
+                require(listener is not None, reason)
+                # The pyatspi compatibility wrapper discards the admission result.
+                for kind in POPUP_DOCUMENT_EVENTS:
+                    attempted.append(kind)
+                    require(listener.register_with_app(kind, None, self.registration), reason)
+            except POPUP_EVENT_ERRORS:
+                raise CheckFailure(reason) from None
+            yield
+            completed = True
+        finally:
+            self.armed = False
+            self.registration = self.context = self.timeout = self.document = None
+            retired = True
+            for kind in attempted:
+                try:
+                    if not listener.deregister(kind):
+                        retired = False
+                except POPUP_EVENT_ERRORS:
+                    retired = False
+            if completed:
+                require(retired, reason)
+
+    def observe(self, event, _):
+        self.deliveries += 1
+        if self.deliveries > POPUP_EVENT_LIMIT:
+            self.failure = "acquisition"
+        if not self.armed or self.failure is not None:
+            return
+        try:
+            kind = event.type
+            if kind not in POPUP_DOCUMENT_EVENTS:
+                return
+            if kind in ("object:state-changed:showing", "object:state-changed:visible") and event.detail1 != 1:
+                return
+            source = event.source
+            node = event.any_data if kind == "object:children-changed:add" else source
+            if node is None:
+                return
+            if (source.getApplication() != self.registration
+                    or node is not source and node.getApplication() != self.registration):
+                self.failure = "registration-changed"
+                return
+            if node.getRoleName() != "document web" or node.name != POPUP:
+                return
+            address, owner = node.path, node.get_process_id()
+            if type(owner) is not int or owner != self.pid:
+                self.failure = "registration-changed"
+            elif (not isinstance(address, str) or not address.startswith("/")
+                  or self.document is not None and self.document != (address, owner)):
+                self.failure = "popup"
+            else:
+                self.document = address, owner
+        except POPUP_EVENT_ERRORS:
+            self.failure = "acquisition"
+
+    def dispatch(self, block):
+        try:
+            return self.context.iteration(block)
+        except POPUP_EVENT_ERRORS:
+            raise CheckFailure(preopen_reason("popup", "acquisition")) from None
+
+    def check(self, deadline):
+        require(self.failure is None, preopen_reason("popup", self.failure or "acquisition"))
+        require(time.monotonic() < deadline, preopen_reason("popup", "popup"))
+
+    def drain_before_click(self, deadline):
+        for _ in range(POPUP_EVENT_LIMIT):
+            self.check(deadline)
+            if not self.dispatch(False):
+                self.deliveries = 0
+                return
+        raise CheckFailure(preopen_reason("popup", "acquisition"))
+
+    def wait(self, deadline):
+        self.check(deadline)
+        reason = preopen_reason("popup", "acquisition")
+        timer = None
+        completed = False
+        try:
+            try:
+                milliseconds = int(max(0, deadline - time.monotonic()) * 1000) + 1
+                timer = self.timeout(milliseconds)
+                timer.set_callback(lambda *_: False)
+                require(timer.attach(self.context), reason)
+            except POPUP_EVENT_ERRORS:
+                raise CheckFailure(reason) from None
+            for _ in range(POPUP_EVENT_LIMIT):
+                self.check(deadline)
+                if not self.dispatch(self.document is None):
+                    require(self.document is not None, reason)
+                    self.check(deadline)
+                    completed = True
+                    return
+            raise CheckFailure(reason)
+        finally:
+            if timer is not None:
+                try:
+                    timer.destroy()
+                except POPUP_EVENT_ERRORS:
+                    if completed:
+                        raise CheckFailure(reason) from None
+
+
 def retained_notification(surface, tree, branches):
     _, notice = surface
     if notice is None:
@@ -3441,19 +3582,26 @@ class FirefoxSession:
             return self.prove_menu(rows, assembly)
 
         choice, _ = self.wait_menu(menu, assembly, reason, deadline)
-        current = self.permission_snapshot()
-        require(current, reason("acquisition"))
-        reopened = menu(current)
-        require(reopened is not None and reopened[0] == choice, preopen_reason("menu", "reacquired"))
-        self.preopen_focus(reason("context"))
-        require(time.monotonic() < deadline, reason("reacquired"))
-        self.preopen_addon_clicked = True
-        self.click(reopened[1], "firefox-toolbar")
-        try:
-            self.preopen_popup = self.wait(lambda rows: self.prove_opened_popup(rows, choice), "firefox-toolbar",
-                                           interrupt_on_missing=True)
-        except FirefoxTreeIncomplete:
-            raise CheckFailure(preopen_reason("popup", "acquisition")) from None
+        presentation = PopupPresentation(self.preopen_notification[0][0], self.process.pid)
+        with presentation.listen():
+            current = self.permission_snapshot()
+            require(current, reason("acquisition"))
+            reopened = menu(current)
+            require(reopened is not None and reopened[0] == choice, reason("reacquired"))
+            presentation.drain_before_click(deadline)
+            self.preopen_focus(reason("context"))
+            require(time.monotonic() < deadline, reason("reacquired"))
+            popup_deadline = time.monotonic() + 15
+            self.preopen_addon_clicked = presentation.armed = True
+            self.click(reopened[1], "firefox-toolbar")
+            presentation.wait(popup_deadline)
+            rows = self.permission_snapshot()
+            require(rows, preopen_reason("popup", "acquisition"))
+            proved = self.prove_opened_popup(rows, choice)
+            presentation.check(popup_deadline)
+            require(proved is not None and proved[2][1:] == presentation.document, preopen_reason("popup", "popup"))
+        require(time.monotonic() < popup_deadline, preopen_reason("popup", "popup"))
+        self.preopen_popup = proved
         return True
 
     def require_no_permission_offer(self, raw):
