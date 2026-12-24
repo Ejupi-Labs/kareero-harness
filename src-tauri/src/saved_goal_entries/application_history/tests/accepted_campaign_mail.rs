@@ -69,6 +69,23 @@ impl MailVisit {
             .read_original_campaign_email(&self.caller, self.child, &self.authority)
     }
 
+    fn replies(&self, child: Uuid) -> Result<String, Unavailable> {
+        self.entries
+            .read_original_campaign_replies(&self.caller, child, &self.authority)
+    }
+
+    fn assert_replies(&self, posting: &Value, attempt: Uuid, expected: Value) {
+        let wire = self
+            .replies(self.child)
+            .expect("read the original Campaign replies");
+        let body: Value =
+            serde_json::from_str(&wire).unwrap_or_else(|_| panic!("malformed employer replies"));
+        assert!(
+            body == json!({"posting":posting,"reference":attempt,"replies":expected}),
+            "only the exact responses to this accepted email belong in Direct"
+        );
+    }
+
     fn assert_accepted(&self, posting: &Value, attempt: Uuid) {
         let body = self.mail().expect("reopen the exact accepted original");
         let body: Value =
@@ -93,8 +110,12 @@ impl MailVisit {
         let projection = self.personal(other, read_personal_report);
         assert_empty_namesake(original, &projection);
         assert!(
-            self.mail().is_err(),
+            self.mail().is_err() && self.replies(self.child).is_err(),
             "retired History child retained authority"
+        );
+        assert!(
+            self.replies(other).is_err(),
+            "a namesake has no accepted email"
         );
         assert_campaign_email(
             &self.entries,
@@ -103,6 +124,65 @@ impl MailVisit {
             other,
             &projection["posting"],
             None,
+        );
+    }
+
+    fn assert_agent_handoff(&self, evidence: &AcceptedCampaignMailEvidence, expected: &Value) {
+        let direct = self
+            .entries
+            .return_to_saved_goal(&self.caller, self.child, &self.authority)
+            .unwrap();
+        let (agent, snapshot) = self
+            .entries
+            .open_person_agent(&self.caller, direct, Some(&self.authority), |root, goal| {
+                crate::goal_agent::original_person_session(root, &goal.to_string())
+                    .map_err(|_| Unavailable)
+            })
+            .unwrap();
+        let agent = Uuid::parse_str(&agent).unwrap();
+        let snapshot = crate::goal_agent::present_person_session(
+            snapshot,
+            &self.caller.profile,
+            &crate::goal_agent::LiveOperations::default(),
+        );
+        assert!(self.entries.get(&self.caller, direct).is_err());
+        assert!(
+            matches!(self.entries.get(&self.caller, agent).unwrap().route,
+            Route::Agent { session } if session == agent)
+        );
+        assert!(snapshot.goal_id == evidence.goal.to_string());
+        let state = serde_json::to_value(snapshot).unwrap();
+        let attempt = json!(evidence.attempt);
+        let accepted: Vec<_> = state["applications"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["receipt"]["attemptId"] == attempt)
+            .collect();
+        let [application] = accepted.as_slice() else {
+            panic!("expected exactly the original accepted attempt");
+        };
+        let packet = &application["review"]["campaignMail"]["packet"];
+        assert!(
+            application["status"] == "sent"
+                && packet["campaignId"] == json!(evidence.campaign)
+                && packet["assessmentId"] == json!(evidence.assessment),
+            "Agent did not carry the original accepted Campaign application"
+        );
+        let reports: Vec<_> = state["reportedReplies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .rev()
+            .filter(|row| row["attemptId"] == attempt && row["applicationId"] == application["id"])
+            .map(|row| {
+                json!({"revision":row["revision"],"response":row["response"],"receivedOn":row["receivedOn"],
+                       "note":row["note"],"recordedAt":row["recordedAt"]})
+            })
+            .collect();
+        assert!(
+            json!(reports) == *expected,
+            "Agent did not carry the original accepted application's replies"
         );
     }
 }
@@ -155,6 +235,21 @@ pub(crate) fn write_accepted_campaign_mail(
     assert!(empty["kind"] == "available" && empty["reports"] == json!([]));
     let posting = &empty["posting"];
     visit.assert_accepted(posting, attempt);
+    let before_read = native_state(profile, config);
+    visit.assert_replies(posting, attempt, json!([]));
+    assert!(native_state(profile, config) == before_read);
+    drop(visit);
+
+    let goal_id = goal.to_string();
+    crate::goal_agent::tests::record_original_campaign_responses(profile, &goal_id, attempt);
+    let expected =
+        crate::goal_agent::tests::expected_campaign_responses(profile, &goal_id, attempt);
+    let retained = native_state(profile, config);
+    let visit = MailVisit::open(profile, config, goal, original);
+    assert!(visit.personal(visit.child, read_personal_report) == empty);
+    visit.assert_accepted(posting, attempt);
+    visit.assert_replies(posting, attempt, expected.clone());
+    assert!(native_state(profile, config) == retained);
     let unchanged_by_reporting = unrelated_report_state(profile, config);
 
     let offer = visit.personal(visit.child, offer_personal_report);
@@ -192,6 +287,7 @@ pub(crate) fn write_accepted_campaign_mail(
     );
     let state_digest = native_state(profile, config);
     visit.assert_accepted(posting, attempt);
+    visit.assert_replies(posting, attempt, expected);
     visit.assert_namesake(namesake, posting);
     assert!(native_state(profile, config) == state_digest);
     AcceptedCampaignMailEvidence {
@@ -267,10 +363,16 @@ pub(crate) fn read_accepted_campaign_mail(
     };
     check_withdrawal();
     crate::campaign_document_packet::while_enrolled_packet_is_busy(profile, || {
-        assert!(visit.mail().is_err());
+        assert!(visit.mail().is_err() && visit.replies(visit.child).is_err());
         check_withdrawal();
     });
     visit.assert_accepted(posting, evidence.attempt);
+    let expected = crate::goal_agent::tests::expected_campaign_responses(
+        profile,
+        &evidence.goal.to_string(),
+        evidence.attempt,
+    );
+    visit.assert_replies(posting, evidence.attempt, expected.clone());
     visit.assert_namesake(
         ShortlistRow {
             campaign_id: evidence.campaign,
@@ -278,6 +380,16 @@ pub(crate) fn read_accepted_campaign_mail(
         },
         posting,
     );
+    MailVisit::open(
+        profile,
+        config,
+        evidence.goal,
+        ShortlistRow {
+            campaign_id: evidence.campaign,
+            assessment_id: evidence.assessment,
+        },
+    )
+    .assert_agent_handoff(evidence, &expected);
     assert!(
         native_state(profile, config) == evidence.state_digest,
         "original records changed in cold read"

@@ -1,0 +1,9 @@
+[[permission]]
+identifier = "allow-prior-application-report-responses"
+description = "Read, offer, save and check a response on a personal report in the current Direct History child."
+commands.allow = [
+    "read_prior_application_report_responses",
+    "offer_prior_application_report_response",
+    "save_prior_application_report_response",
+    "check_prior_application_report_response",
+]

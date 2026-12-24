@@ -1,0 +1,19 @@
+# Read the replies on the application I selected
+
+[Return to an accepted application](return-to-accepted-application-from-search.md) · [Report an employer reply](record-employer-replies.md) · [Application history](https://github.com/Ejupi-Labs/kareero-harness/issues/67)
+
+At 600 × 480 the jump from a saved listing to an earlier application can leave the identical job title alone at the bottom of the window. A person looking for an earlier interview note has to scroll past the reviewed message evidence and attachment details just to find out which application they opened.
+
+## Recognize the chosen application
+
+- Leave the saved results, ordinary closed job and its single document action alone. Only after an explicit history visit, distinguish several accepted sends with the subject, recipient and readable acceptance date. Retain the sending account, reviewed version and provider reference. Use the existing saved-time presentation and the original timestamp. Prefer short lines and separate the identifying words from supporting details. Two accepted identities whose visible information coincides must still be distinguishable. Use the exact attempt to break any tie. Never use presentation text as an identifier.
+- Land on the existing focused heading of the chosen card. Bring the heading and a compact identity into view together when they fit, including at the bottom of a long session. Put the recipient and subject near the title. Give the heading the same context for assistive technology and keep its existing Gmail status description. Show enough to distinguish a repeated send to the same recipient. When the complete context cannot fit keep focus visible first and put the identifying words immediately after it. Keep longer content reachable through vertical scrolling.
+- Keep the existing, exact Back to listing history or Back to listing action. Provide a separate **Go to employer replies** action for this visit only, at the same chosen card. Use a single existing reply section. Focus its heading and show the reported-by-you attribution and first available report or empty or unavailable status when there is room. Give the person a direct keyboard path back from the replies to the selected application and the same listing choice. Reading must not open the recorder, save a note, change the selected vacancy, launch another search, send a message, infer delivery or contact a service.
+
+## Keep the visit bound to its original acceptance
+
+Use the active history visit and its already verified full receipt for navigation within the card. Require the exact live card, reply heading and controls. A stale, withdrawn or disconnected action must never act on another record. Respect a closed visit, removed acceptance, changing projection, new source or goal and occupied actions. If the panel cannot be identified, keep the known application and its existing exit operable. Keep the report history, draft, follow-up, document evidence, existing pending actions, entered work and earlier return rules. Never construct new application or report data from DOM text. Preserve the existing passive source and session checks on entry and exit.
+
+## Verify the journey
+
+Use tests first for two sends to one saved source, a same-title neighbor, a receipt tie, exact focus and identity, return with a retained draft, withdrawal, prior controls, no reports and unavailable evidence. Compare the earlier and revised production renderer with a bounded synthetic local session. Search from Today, inspect, edit, return, open the older choice, reach its reported interview and come back to that choice and the original result. Exercise Tab and Return plus pointer activation, 600 × 480 and 960 × 700, ordinary light and doubled dark text, vertical reach, horizontal fit, focus and reading position. Keep the native, speech and real-provider limits explicit.

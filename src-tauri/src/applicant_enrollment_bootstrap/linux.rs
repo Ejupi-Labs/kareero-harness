@@ -15,6 +15,9 @@ use std::{
 };
 
 pub(crate) mod anchor;
+pub(crate) mod company_consent;
+pub(crate) mod company_lifecycle;
+pub(crate) mod company_shelf;
 mod registry;
 #[cfg(test)]
 pub(crate) mod binding_fault {
@@ -409,16 +412,24 @@ fn history(control: &mut File) -> Result<Vec<Record>, Unconfirmed> {
     let mut records = Vec::new();
     let mut tail = bytes.as_slice();
     while !tail.is_empty() {
-        let header = tail.get(..36).ok_or(Unconfirmed)?;
-        let length = u32::from_le_bytes(header[..4].try_into().map_err(|_| Unconfirmed)?) as usize;
-        let payload = tail.get(36..36 + length).ok_or(Unconfirmed)?;
-        if records.len() >= 8 || header[4..] != Sha256::digest(payload)[..] {
+        if records.len() >= 8 {
             return Err(Unconfirmed);
         }
+        let (payload, rest) = read_frame(tail)?;
         records.push(serde_json::from_slice(payload).map_err(|_| Unconfirmed)?);
-        tail = &tail[36 + length..];
+        tail = rest;
     }
     Ok(records)
+}
+
+fn read_frame(bytes: &[u8]) -> Result<(&[u8], &[u8]), Unconfirmed> {
+    let header = bytes.get(..36).ok_or(Unconfirmed)?;
+    let length = u32::from_le_bytes(header[..4].try_into().map_err(|_| Unconfirmed)?) as usize;
+    let (payload, rest) = bytes[36..].split_at_checked(length).ok_or(Unconfirmed)?;
+    if header[4..] != Sha256::digest(payload)[..] {
+        return Err(Unconfirmed);
+    }
+    Ok((payload, rest))
 }
 
 fn create_leaf<G: HeldPreparation + ?Sized>(

@@ -15,6 +15,10 @@ mod report_changes;
 pub(crate) use report_changes::*;
 mod report_recovery;
 pub(crate) use report_recovery::*;
+#[cfg(target_os = "linux")]
+mod report_responses;
+#[cfg(target_os = "linux")]
+pub(crate) use report_responses::*;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -190,6 +194,32 @@ impl Entries {
                     &|| held.check_current().is_ok(),
                     |pair, custody| {
                         crate::prior_application_history::read_campaign_email_page(
+                            pair.as_ref().map(report_store::ReportPair::read),
+                            custody,
+                            held,
+                            posting,
+                        )
+                        .map_err(|_| Unconfirmed)
+                    },
+                )
+            })
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn read_original_campaign_replies(
+        &self,
+        caller: &Caller,
+        child: Uuid,
+        issuer: &dyn ApplicantAuthority,
+    ) -> Result<String, Unavailable> {
+        self.with_original_history_authority(caller, child, issuer, |held, posting, _, selected| {
+            with_report_owner(selected, WritingAccess::Read, |owner| {
+                report_store::with_existing_scoped(
+                    owner,
+                    &|| held.check_current().is_ok(),
+                    |pair, custody| {
+                        crate::prior_application_history::read_campaign_replies_page(
                             pair.as_ref().map(report_store::ReportPair::read),
                             custody,
                             held,
@@ -491,6 +521,24 @@ pub(crate) fn read_prior_campaign_email(
         applicant_issuer(&window, ApplicantPurpose::PriorApplicationHistory).ok_or(Unavailable)?;
     state
         .read_original_campaign_email(
+            &Caller::from_window(&window)?,
+            handle(input)?,
+            issuer.as_ref(),
+        )
+        .map(tauri::ipc::Response::new)
+}
+
+#[cfg(target_os = "linux")]
+#[tauri::command]
+pub(crate) fn read_prior_campaign_replies(
+    window: WebviewWindow,
+    state: State<'_, Arc<Entries>>,
+    input: EntryInput,
+) -> Result<tauri::ipc::Response, Unavailable> {
+    let issuer =
+        applicant_issuer(&window, ApplicantPurpose::PriorApplicationHistory).ok_or(Unavailable)?;
+    state
+        .read_original_campaign_replies(
             &Caller::from_window(&window)?,
             handle(input)?,
             issuer.as_ref(),

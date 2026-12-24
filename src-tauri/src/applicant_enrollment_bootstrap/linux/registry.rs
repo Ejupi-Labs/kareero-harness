@@ -2,6 +2,7 @@
 use super::{
     ApplicantContext, ControlOrigin, ObjectWitness, ReviewedPreparation, Unconfirmed,
     anchor::{ExpectedDirectoryCreation, settlement::OriginalEnrollment},
+    company_lifecycle::{CompanyContext, Lifecycle, RegistryTransition, ShelfAttestation},
     descriptor_path, open_child,
 };
 use crate::applicant_enrollment_commands::EnrollmentReceipt;
@@ -31,6 +32,7 @@ pub(super) struct ReturningEnrollment {
     pub(super) active: EnrollmentReceipt,
     pub(super) active_child: Uuid,
     pub(super) active_root: ObjectWitness,
+    pub(super) company: ShelfAttestation,
 }
 
 /// The physical preparation owner provides these already admitted objects.
@@ -111,7 +113,7 @@ impl CreatedWritingNamespace {
 }
 
 impl OriginalRegistryPair<'_> {
-    fn identity(&self) -> Result<[u8; 32], Unconfirmed> {
+    pub(super) fn identity(&self) -> Result<[u8; 32], Unconfirmed> {
         let native_objects = (
             "kareero-applicant-registry-original-v1",
             self.control,
@@ -137,6 +139,48 @@ impl OriginalRegistryPair<'_> {
             },
             journal: self.journal.as_fd(),
         }
+    }
+
+    pub(super) fn write_company_transition(
+        &self,
+        custody: &impl PreparedPairCustody,
+        journal: &File,
+        chain: &Lifecycle,
+        transition: RegistryTransition,
+    ) -> Result<(), Unconfirmed> {
+        let scope = self.identity()?;
+        if ObjectWitness::original(journal, false)? != ObjectWitness::original(self.journal, false)?
+        {
+            return Err(Unconfirmed);
+        }
+        let writable = PreparedPair {
+            journal: journal.as_fd(),
+            ..self.prepared()
+        };
+        let changed = write_prepared_pair(writable, custody, |rows| {
+            let extended = schema::require_reader_schema(rows, &scope)?;
+            if extended == matches!(transition, RegistryTransition::Migrate) {
+                return Err(PrivateStoreUnavailable);
+            }
+            transition.apply(chain, rows, || {
+                rows.execute(schema::COMPANY_EXTENSION, [])?;
+                Ok(())
+            })?;
+            if !schema::require_reader_schema(rows, &scope)? {
+                return Err(PrivateStoreUnavailable);
+            }
+            Ok(())
+        });
+        if !matches!(changed, PreparedPairResult::CommittedCandidate(())) {
+            return Err(Unconfirmed);
+        }
+        read_prepared_pair(self.prepared(), custody, |rows| {
+            if !schema::require_reader_schema(rows, &scope)? {
+                return Err(PrivateStoreUnavailable);
+            }
+            transition.require_target(chain, rows)
+        })
+        .map_err(|_| Unconfirmed)
     }
 
     /// Use only after the native owner has rejoined a prepared, never
@@ -349,7 +393,9 @@ impl OriginalRegistryPair<'_> {
         reserved_child: Uuid,
         child: &File,
     ) -> Result<EnrollmentReceipt, PrivateStoreUnavailable> {
-        self.read_receipt(custody, original, reserved_child, child, |_, _| Ok(()))
+        self.read_receipt(custody, original, reserved_child, child, false, |_, _| {
+            Ok(())
+        })
     }
 
     fn read_receipt(
@@ -358,6 +404,7 @@ impl OriginalRegistryPair<'_> {
         original: &OwnedOperation<'_>,
         reserved_child: Uuid,
         child: &File,
+        compatible_reader: bool,
         verify: impl FnOnce(
             &private_sqlite::PreparedRows<'_>,
             &EnrollmentReceipt,
@@ -369,7 +416,11 @@ impl OriginalRegistryPair<'_> {
                 .map_err(|_| PrivateStoreUnavailable)?;
         let witness = serde_json::to_vec(&writing.original).map_err(|_| PrivateStoreUnavailable)?;
         read_prepared_pair(self.prepared(), &writing, |rows| {
-            schema::require_original_schema(rows, &scope)?;
+            if compatible_reader {
+                schema::require_reader_schema(rows, &scope)?;
+            } else {
+                schema::require_original_schema(rows, &scope)?;
+            }
             let receipt = selection::read_receipt(rows, original, &witness)?;
             verify(rows, &receipt)?;
             Ok(receipt)
@@ -384,9 +435,15 @@ impl OriginalRegistryPair<'_> {
         child: &File,
         cues: (&str, &str),
     ) -> Result<EnrollmentReceipt, PrivateStoreUnavailable> {
-        self.read_receipt(custody, original, reserved_child, child, |rows, receipt| {
-            let matches: bool = rows.query_row(
-                "SELECT EXISTS (
+        self.read_receipt(
+            custody,
+            original,
+            reserved_child,
+            child,
+            true,
+            |rows, receipt| {
+                let matches: bool = rows.query_row(
+                    "SELECT EXISTS (
                     SELECT 1 FROM applicant_bindings AS binding
                     JOIN applicant_receipts AS receipt
                         ON receipt.applicant = binding.applicant
@@ -396,21 +453,22 @@ impl OriginalRegistryPair<'_> {
                         AND binding.display_name = ?2 COLLATE BINARY
                         AND binding.local_cue = ?3 COLLATE BINARY
                 )",
-                rusqlite::params![receipt.operation_id.as_bytes().as_slice(), cues.0, cues.1],
-                |row| row.get(0),
-            )?;
-            if !matches {
-                return Err(PrivateStoreUnavailable);
-            }
-            binding::require_current_selection(
-                rows,
-                &ApplicantContext::Existing {
-                    applicant: *receipt.applicant_id.as_bytes(),
-                    enrollment: *receipt.enrollment_generation.as_bytes(),
-                    selection: *receipt.selection_generation.as_bytes(),
-                },
-            )
-        })
+                    rusqlite::params![receipt.operation_id.as_bytes().as_slice(), cues.0, cues.1],
+                    |row| row.get(0),
+                )?;
+                if !matches {
+                    return Err(PrivateStoreUnavailable);
+                }
+                binding::require_current_selection(
+                    rows,
+                    &ApplicantContext::Existing {
+                        applicant: *receipt.applicant_id.as_bytes(),
+                        enrollment: *receipt.enrollment_generation.as_bytes(),
+                        selection: *receipt.selection_generation.as_bytes(),
+                    },
+                )
+            },
+        )
     }
 
     pub(super) fn read_returning_enrollment(
@@ -420,6 +478,7 @@ impl OriginalRegistryPair<'_> {
         evidence: &OriginalEnrollment,
         watch: impl Fn(&File) -> Result<(), Unconfirmed>,
         first_only: bool,
+        company: Option<CompanyContext<'_>>,
     ) -> Result<ReturningEnrollment, PrivateStoreUnavailable> {
         let scope = self.identity().map_err(|_| PrivateStoreUnavailable)?;
         let child = self
@@ -447,7 +506,7 @@ impl OriginalRegistryPair<'_> {
         let data_parent =
             ObjectWitness::original(self.parent, true).map_err(|_| PrivateStoreUnavailable)?;
         read_prepared_pair(self.prepared(), &writing, |rows| {
-            schema::require_original_schema(rows, &scope)?;
+            let extended = schema::require_reader_schema(rows, &scope)?;
             intent::require_created_original(
                 rows,
                 operation.owner,
@@ -505,6 +564,9 @@ impl OriginalRegistryPair<'_> {
                 active,
                 active_child,
                 active_root,
+                company: company.map_or(ShelfAttestation::Unavailable, |context| {
+                    context.reconcile(rows, extended, evidence, scope)
+                }),
             })
         })
     }

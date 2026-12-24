@@ -715,6 +715,7 @@ mod tests {
             advertised_type: None,
             browser_observation: None,
             official_source: None,
+            manual_observation: None,
         }
     }
 
@@ -1241,6 +1242,7 @@ mod tests {
                     content_sha256: "b".repeat(64),
                     text_sha256: "c".repeat(64),
                 }),
+                manual_observation: None,
             };
             if contact_only {
                 claim_portal(root, &source("tenant-a", "42"), &Uuid::new_v4().to_string()).unwrap();

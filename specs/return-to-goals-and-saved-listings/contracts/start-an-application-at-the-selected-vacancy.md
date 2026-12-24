@@ -1,0 +1,21 @@
+# Start an application at the selected vacancy
+
+This extends [the preparation and return journey](carry-a-saved-listing-to-preparation.md) for FR-012 and SC-008. The person has already chosen a result and wants to work on that exact job.
+
+## What changes on screen
+
+At 600 × 480 an ordinary short title fits at the top of a saved inspection. The old view emphasized leaving the page. A person had to pass the entire record, including long technical references, to reach either preparation action. After leaving a draft with the keyboard, the browser engine could also leave focus on Back to saved results while the intended action remained below the window.
+
+- In a verified personal inspection, put the existing CV and letter action first among preparation actions, followed by the separate assessment. Make the document action the one primary action. Keep the existing words, source-specific accessible names and stable action identities. Give Back to saved results a quieter treatment while keeping it easy to reach in both directions. The reading and keyboard order follow the visible order.
+- Place the actions directly with the vacancy title, its saved source and date, before the full original record. Keep the full goal, posting reference, entered text or captured evidence available on that same page. Never substitute a similar title or conceal a missing source. Distinguish same-title results with the original exact source identity when their ordinary caption is identical. Preserve the existing read-only inspection until the right evidence arrives. A failed, inconsistent or stale read offers no preparation.
+- Use the existing theme, wrapping and focus geometry. At 600 × 480 and 960 × 700 with ordinary text, the normal short-title case exposes the document action and its label on arrival without first scrolling through evidence. At doubled text or with long content, allow natural vertical scrolling with legible action labels, no sideways scrolling, no clipping and the complete focused action in view when it fits. The primary action must not appear twice.
+
+## Return to work
+
+After a deliberate Back from a local assessment or application, restore the same still-current inspection and initiating action, including its visible focus. For Browser, re-read the exact saved source first. A transient control may let the person leave during that check. The application's own reveal, removal of a tall editor, native scrolling to the new document bounds and the resulting delayed scroll notification must not by themselves take ownership away from the original return. Preserve the previous vertical line when possible, with the whole focus ring inside the window.
+
+A later user action during the check wins, including changed focus, typing, copy or selection, scrolling by wheel, keys, touch, assistive command or scrollbar, window exit and a second deliberate Back. Do not ignore arbitrary scroll changes or rely on a timeout to restore focus. Retire stale controls and delayed reads. Leave the existing unavailable outcome and safe results-heading fallback for a changed or missing original. Restore the query, row and position when the person returns again to results. Keep manual and Browser records distinct. Preserve active answers and the separate Agent selection and mail decisions. No additional read of an employer site, account, model request, application attempt or file write follows inspection or Back.
+
+## Check the journey
+
+Exercise mounted real actions for manual and Browser, loading and unavailable states, same-title neighbors, a cached and a delayed return after the editor changes height, moved focus, reading changes and Back during the check. Cover keyboard and pointer access. Run type checks, build and the rehearsal from Today through saved search with an actual browser engine. Compare both sizes, light and dark, ordinary and doubled text. Type a name and a motivation, attempt a disabled search, leave with Return, verify the exact preparation action and then return to the same result and goal. Check the original reference and focus after return. Record any limits on visual, assistive, native and installed coverage separately. Retain the distinct accepted history and reply path when integrating it.

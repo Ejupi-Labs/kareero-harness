@@ -5,6 +5,21 @@ use std::{cell::Cell, fs::File, path::Path, sync::Arc};
 use tauri::{Manager, State, WebviewWindow};
 use uuid::Uuid;
 
+#[cfg(target_os = "linux")]
+mod company_follow;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use company_follow::tests::assert_direct_company_follow;
+#[cfg(target_os = "linux")]
+pub(crate) use company_follow::{
+    CompanyChannelPreview, CompanyReviewPreview, CompanySourcePreview, CompanyVisit,
+};
+#[cfg(target_os = "linux")]
+mod company_records;
+#[cfg(target_os = "linux")]
+pub(crate) use company_records::*;
+mod company_shelf;
+pub(crate) use company_shelf::*;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct ApplicantSelection {
     pub(crate) applicant_id: Uuid,
@@ -22,6 +37,17 @@ pub(crate) trait HeldApplicantSelection {
     }
     #[cfg(target_os = "linux")]
     fn assessment_writing_root(&self) -> Option<&File> {
+        None
+    }
+    /// Lend the original company root only for the existing-only shelf read.
+    #[cfg(target_os = "linux")]
+    fn company_writing_root(&self) -> Option<&CompanyWritingRoot<'_>> {
+        None
+    }
+    #[cfg(target_os = "linux")]
+    fn company_review_owner(
+        &self,
+    ) -> Option<&crate::applicant_enrollment_bootstrap::linux::company_consent::OwnerBinding> {
         None
     }
     /// Lend the independently held writing owner for exactly the History purpose.
@@ -86,6 +112,12 @@ pub(crate) enum ApplicantPurpose {
     OpeningCommit,
     #[cfg(target_os = "linux")]
     OpeningHistory,
+    #[cfg(target_os = "linux")]
+    CompanyShelf,
+    #[cfg(target_os = "linux")]
+    CompanyReview,
+    #[cfg(target_os = "linux")]
+    CompanyFollowCheck,
     PriorApplicationHistory,
 }
 
@@ -111,7 +143,14 @@ pub(crate) trait ApplicantAuthority: Send + Sync {
     ) -> Result<(), Unavailable> {
         // The default visitor only has a selection, never an assessment grant.
         #[cfg(target_os = "linux")]
-        if purpose.personal_opening() {
+        if purpose.personal_opening()
+            || matches!(
+                purpose,
+                ApplicantPurpose::CompanyShelf
+                    | ApplicantPurpose::CompanyReview
+                    | ApplicantPurpose::CompanyFollowCheck
+            )
+        {
             return Err(Unavailable);
         }
         if !self.permits(purpose) {
@@ -133,8 +172,8 @@ impl ApplicantPurpose {
 
 pub(crate) struct SavedGoalApplicantIssuer(pub(crate) Arc<dyn ApplicantAuthority>);
 
-pub(super) fn applicant_issuer(
-    window: &WebviewWindow,
+pub(super) fn applicant_issuer<R: tauri::Runtime>(
+    window: &WebviewWindow<R>,
     purpose: ApplicantPurpose,
 ) -> Option<Arc<dyn ApplicantAuthority>> {
     if window.label() != "main" {
@@ -410,7 +449,7 @@ impl Entries {
                 }
                 let (value, change) = outcome?;
                 if let Some((handle, route)) = change {
-                    entry.retire_personal_review();
+                    entry.retire_entry_reviews();
                     entry.handle = handle;
                     entry.route = route;
                     changed = Some(handle);
@@ -437,7 +476,7 @@ impl Entries {
             .as_mut()
             .filter(|entry| entry.handle == handle && entry.caller == *caller)
         {
-            entry.retire_personal_review();
+            entry.retire_entry_reviews();
             entry.applicant = None;
         }
         Ok(())
@@ -619,7 +658,7 @@ impl Entries {
             entry.handle == handle && entry.caller == *caller
                 && matches!(entry.route, Route::Feature(child) if child.feature == SavedGoalFeature::VerifiedOpenings)
         }) {
-            entry.retire_personal_review();
+            entry.retire_entry_reviews();
             entry.applicant = None;
         }
         Ok(())
@@ -887,7 +926,8 @@ pub(crate) async fn return_from_followed_companies(
 mod tests;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use tests::{
-    PersonalOpeningEvidence, assert_first_public_routes, assert_personal_opening_cycle,
+    PersonalOpeningEvidence, assert_company_shelf_fresh_child, assert_company_shelf_wire,
+    assert_first_public_routes, assert_personal_opening_cycle,
     assert_personal_opening_directory_capacity, with_first_public_reply_fixture,
     write_personal_opening_cycle,
 };

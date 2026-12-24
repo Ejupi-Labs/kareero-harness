@@ -9,6 +9,7 @@ use std::{
 };
 
 mod accepted_campaign_mail;
+mod report_response_input;
 mod report_revisions_visit;
 pub(crate) use accepted_campaign_mail::{
     AcceptedCampaignMailEvidence, read_accepted_campaign_mail, write_accepted_campaign_mail,
@@ -730,6 +731,23 @@ fn unrelated_report_state(profile: &Path, config: &Path) -> BTreeMap<String, Str
     walk(profile, profile, "profile", &mut result);
     walk(config, config, "config", &mut result);
     result
+}
+
+pub(crate) fn accept_company_extension_in_report_fixture(
+    profile: &Path,
+    config: &Path,
+    evidence: &mut OrdinaryReportEvidence,
+) {
+    let after = unrelated_report_state(profile, config);
+    assert!(evidence.unrelated.keys().eq(after.keys()));
+    for (name, original) in &evidence.unrelated {
+        let extension_file = name == "config/applicant-enrollment/applicant-preparation.log"
+            || (name.starts_with("profile/")
+                && (name.ends_with("/applicant-registry.sqlite3")
+                    || name.ends_with("/applicant-registry.sqlite3-journal")));
+        assert!(extension_file || after.get(name) == Some(original));
+    }
+    evidence.unrelated = after;
 }
 
 fn assert_campaign_email(

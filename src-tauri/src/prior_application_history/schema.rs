@@ -106,6 +106,42 @@ const INVOCATION_FENCES: &str = "CREATE TABLE report_invocation_fences (
             AND child IS NOT NULL AND length(child)=16))
 ) STRICT";
 
+// The first deliberate append installs this table in that same transaction.
+// An existing report may have admissions and invocation fences, or neither.
+// Never infer another extension from the number of tables alone.
+const RESPONSES: &str = "CREATE TABLE report_responses (
+    report BLOB NOT NULL CHECK (length(report)=16),
+    sequence INTEGER NOT NULL CHECK (sequence BETWEEN 1 AND 512),
+    request BLOB NOT NULL UNIQUE CHECK (length(request)=16),
+    first_revision INTEGER NOT NULL DEFAULT 1 CHECK (first_revision=1),
+    original_request BLOB NOT NULL CHECK (length(original_request)=16),
+    revision INTEGER NOT NULL CHECK (revision BETWEEN 1 AND 256),
+    response TEXT NOT NULL CHECK (response IN ('reply','interview','offer','rejection')),
+    received_on TEXT CHECK (received_on IS NULL OR length(received_on)=10),
+    note TEXT NOT NULL CHECK (length(CAST(note AS BLOB))<=8000),
+    recorded_at INTEGER NOT NULL CHECK (recorded_at>=0),
+    intent_digest BLOB NOT NULL CHECK (length(intent_digest)=32),
+    PRIMARY KEY (report,sequence),
+    FOREIGN KEY (report,first_revision,original_request)
+        REFERENCES report_revisions(report,revision,request),
+    FOREIGN KEY (report,revision) REFERENCES report_revisions(report,revision)
+) STRICT";
+
+pub(super) fn has_responses(rows: &PreparedRows<'_>) -> Result<bool, PrivateStoreUnavailable> {
+    Ok(rows.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='report_responses' AND type='table')",
+        [],
+        |row| row.get(0),
+    )?)
+}
+
+pub(super) fn enable_responses(rows: &PreparedRows<'_>) -> Result<(), PrivateStoreUnavailable> {
+    if !has_responses(rows)? {
+        rows.execute(RESPONSES, [])?;
+    }
+    Ok(())
+}
+
 const TABLES: [(&str, &str); 4] = [
     ("report_store", FORMAT),
     ("applicant_reports", REPORTS),
@@ -147,27 +183,29 @@ pub(super) fn validate_layout(
         [],
         |r| r.get(0),
     )?;
-    let base_count = TABLES.len() as i64;
-    if actual == base_count + 1 || actual == base_count + 2 {
-        let exact = rows.query_row(
-            "SELECT sql=?1 FROM sqlite_schema WHERE name='report_admissions' AND type='table'",
-            [ADMISSIONS],
-            |r| r.get::<_, bool>(0),
-        )?;
-        if !exact {
-            return Err(PrivateStoreUnavailable);
-        }
-        if actual == base_count + 2 {
+    let admissions = has_admissions(rows)?;
+    let fences = has_invocation_fences(rows)?;
+    let responses = has_responses(rows)?;
+    let optional = [
+        ("report_admissions", ADMISSIONS, admissions),
+        ("report_invocation_fences", INVOCATION_FENCES, fences),
+        ("report_responses", RESPONSES, responses),
+    ];
+    let mut expected = TABLES.len() as i64;
+    for (name, definition, present) in optional {
+        if present {
             let exact = rows.query_row(
-                "SELECT sql=?1 FROM sqlite_schema WHERE name='report_invocation_fences' AND type='table'",
-                [INVOCATION_FENCES],
+                "SELECT sql=?2 FROM sqlite_schema WHERE name=?1 AND type='table'",
+                params![name, definition],
                 |r| r.get::<_, bool>(0),
             )?;
             if !exact {
                 return Err(PrivateStoreUnavailable);
             }
+            expected += 1;
         }
-    } else if actual != base_count {
+    }
+    if actual != expected || (fences && !admissions) {
         return Err(PrivateStoreUnavailable);
     }
     for (name, definition) in TABLES {

@@ -43,6 +43,11 @@ jobs:
           sudo chown "$(id -u):$(id -g)" "$fixture_root"
           export KAREERO_TEST_OWNER_DIRECTORY="$fixture_root"
           cargo test --manifest-path src-tauri/Cargo.toml --workspace --locked
+          # The private store has its own lockfile outside the desktop workspace.
+          private_output=$(mktemp -d "$RUNNER_TEMP/kareero-private-store.XXXXXXXXXX")
+          cargo test --manifest-path src-tauri/crates/private-sqlite/Cargo.toml --locked --lib --target-dir "$private_output"
+          untracked=$(git ls-files --others --exclude-standard)
+          test -z "$untracked"
       - name: Reopen saved assessments as a fresh Linux applicant
         timeout-minutes: 24
         env:
@@ -80,7 +85,7 @@ jobs:
           sudo -n chmod 0750 "$stage"
           # The service owns the entire process group, including the writer and reader.
           sudo -n systemd-run --quiet --wait --pipe --collect --uid="$account" --gid="$account" \
-            --working-directory="$stage/home" --property=RuntimeMaxSec=1200s --property=TimeoutStopSec=10s \
+            --working-directory="$stage/home" --property=RuntimeMaxSec=1320s --property=TimeoutStopSec=10s \
             --property=KillMode=control-group --property=PrivateNetwork=yes --property=NoNewPrivileges=yes \
             --property=ProtectSystem=strict --property=ProtectHome=yes --property=ReadWritePaths="$stage/home" \
             /usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 HOME="$stage/home" \

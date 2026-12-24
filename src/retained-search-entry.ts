@@ -53,6 +53,15 @@ export class RetainedSearchEntry {
     return session && this.state === 'current' ? { ok: true, value: session } : ordinary;
   }
 
+  /** A posting-specific transfer consumes only its issued retained snapshot. */
+  async takeRetainedAgentSession(): Promise<AgentSnapshot | null> {
+    const opening = this.firstSession;
+    this.firstSession = undefined;
+    if (this.state !== 'current' || this.featureParent !== 'person_agent' || !opening) return null;
+    const session = await opening;
+    return this.state === 'current' ? session : null;
+  }
+
   private async releaseHandle(entry: string) {
     try { await this.call('leave_saved_goal_entry', { input: { entry } }); }
     catch { /* The host may already have retired this exact generation. */ }
@@ -82,10 +91,10 @@ export class RetainedSearchEntry {
         const value = await this.call(command, { input: { entry } });
         if (command !== 'enter_person_agent' && isGoalId(value)) return { entry: value, session: null };
         if (command === 'enter_person_agent' && typeof value === 'object' && value !== null && 'entry' in value
-          && isGoalId(value.entry) && 'session' in value && isAgentSnapshot(value.session, this.goalId)) {
+          && isGoalId(value.entry) && value.entry !== entry && 'session' in value && isAgentSnapshot(value.session, this.goalId)) {
           return { entry: value.entry, session: value.session };
         }
-        if (typeof value === 'object' && value !== null && 'entry' in value && isGoalId(value.entry)) {
+        if (typeof value === 'object' && value !== null && 'entry' in value && isGoalId(value.entry) && value.entry !== entry) {
           void this.releaseHandle(value.entry);
         }
       } catch { /* Preserve ordinary navigation when retained access is unavailable. */ }

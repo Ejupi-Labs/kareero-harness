@@ -68,7 +68,7 @@ fn ordinary_file(path: &Path) -> Result<fs::File, InboxError> {
 fn inbox_header(header: &[u8; 100]) -> Result<(), InboxError> {
     if &header[..16] != b"SQLite format 3\0"
         || header[18..20] != [1, 1]
-        || header[60..64] != 1i32.to_be_bytes()
+        || (header[60..64] != 1i32.to_be_bytes() && header[60..64] != 2i32.to_be_bytes())
         || header[68..72] != 1263095384i32.to_be_bytes()
     {
         return Err(InboxError::Unavailable);

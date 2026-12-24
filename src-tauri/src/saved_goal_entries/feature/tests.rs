@@ -95,6 +95,204 @@ impl Fixture {
     }
 }
 
+struct AgentCapture<'a, F> {
+    applicant: &'a FixtureApplicant,
+    release: F,
+}
+
+impl<F: Fn() -> Result<(), Unavailable> + Send + Sync> ApplicantAuthority for AgentCapture<'_, F> {
+    fn permits(&self, purpose: ApplicantPurpose) -> bool {
+        purpose == ApplicantPurpose::Capture
+    }
+
+    fn retire_on_loss(&self) -> bool {
+        true
+    }
+
+    fn with_hold(
+        &self,
+        profile: &Path,
+        goal: Uuid,
+        visit: &mut dyn FnMut(&dyn HeldApplicantSelection) -> Result<(), Unavailable>,
+    ) -> Result<(), Unavailable> {
+        self.applicant.with_hold(profile, goal, visit)?;
+        (self.release)()
+    }
+}
+
+fn original_agent_session(
+    root: &Path,
+    goal: Uuid,
+) -> Result<crate::goal_agent::PersonSession, Unavailable> {
+    crate::goal_agent::original_person_session(root, &goal.to_string()).map_err(|_| Unavailable)
+}
+
+#[test]
+fn a_bound_direct_agent_open_requires_the_original_applicant_before_reading() {
+    let f = Fixture::new();
+    let entries = Entries::default();
+    let direct = f.open(&entries, Some(&f.authority));
+    let issuer = AgentCapture {
+        applicant: &f.authority,
+        release: || Ok(()),
+    };
+    assert!(
+        entries
+            .open_person_agent(&f.caller, direct, None, |_, _| panic!(
+                "unbound fallback ran"
+            ))
+            .is_err()
+    );
+    f.authority.available.store(false, Ordering::Release);
+    assert!(
+        entries
+            .open_person_agent(&f.caller, direct, Some(&issuer), |_, _| panic!(
+                "lost applicant reached Agent"
+            ))
+            .is_err()
+    );
+    let retained = entries.get(&f.caller, direct).unwrap();
+    assert!(matches!(retained.route, Route::Direct));
+    assert_eq!(retained.applicant, None);
+}
+
+#[test]
+fn losing_the_applicant_during_the_agent_read_withholds_the_one_snapshot() {
+    let f = Fixture::new();
+    let entries = Entries::default();
+    let direct = f.open(&entries, Some(&f.authority));
+    let issuer = AgentCapture {
+        applicant: &f.authority,
+        release: || panic!("a lost applicant reached release"),
+    };
+    let reads = Cell::new(0);
+    let result = entries.open_person_agent(&f.caller, direct, Some(&issuer), |root, goal| {
+        reads.set(reads.get() + 1);
+        let session = original_agent_session(root, goal)?;
+        f.authority.available.store(false, Ordering::Release);
+        Ok(session)
+    });
+    assert!(result.is_err());
+    assert_eq!(reads.get(), 1);
+    let retained = entries.get(&f.caller, direct).unwrap();
+    assert!(matches!(retained.route, Route::Direct));
+    assert_eq!(retained.applicant, None);
+}
+
+#[test]
+fn failing_the_agent_release_retires_only_the_generation_it_issued() {
+    for replacement in [false, true] {
+        let f = Fixture::new();
+        let entries = Entries::default();
+        let direct = f.open(&entries, Some(&f.authority));
+        let issued = Mutex::new(None);
+        let successor = Mutex::new(None);
+        let issuer = AgentCapture {
+            applicant: &f.authority,
+            release: || {
+                let agent = entries.0.lock().unwrap().entry.as_ref().unwrap().handle;
+                assert_ne!(agent, direct);
+                assert!(matches!(entries.get(&f.caller, agent).unwrap().route,
+                    Route::Agent { session } if session == agent));
+                *issued.lock().unwrap() = Some(agent);
+                f.authority.available.store(false, Ordering::Release);
+                if replacement {
+                    *successor.lock().unwrap() = Some(f.open(&entries, None));
+                }
+                Err(Unavailable)
+            },
+        };
+        let reads = Cell::new(0);
+        assert!(
+            entries
+                .open_person_agent(&f.caller, direct, Some(&issuer), |root, goal| {
+                    reads.set(reads.get() + 1);
+                    original_agent_session(root, goal)
+                })
+                .is_err()
+        );
+        assert_eq!(reads.get(), 1);
+        assert!(entries.get(&f.caller, direct).is_err());
+        assert!(
+            entries
+                .get(&f.caller, issued.into_inner().unwrap().unwrap())
+                .is_err()
+        );
+        if let Some(newer) = successor.into_inner().unwrap() {
+            assert!(matches!(
+                entries.get(&f.caller, newer).unwrap().route,
+                Route::Direct
+            ));
+        } else {
+            assert!(entries.0.lock().unwrap().entry.is_none());
+        }
+    }
+}
+
+#[test]
+fn the_original_agent_entry_reads_once_and_ordinary_navigation_does_not_need_capture() {
+    let f = Fixture::new();
+    let entries = Entries::default();
+    let direct = f.open(&entries, Some(&f.authority));
+    let released = AtomicBool::new(false);
+    let issuer = AgentCapture {
+        applicant: &f.authority,
+        release: || {
+            assert!(!released.swap(true, Ordering::AcqRel));
+            Ok(())
+        },
+    };
+    let reads = Cell::new(0);
+    let (agent, snapshot) = entries
+        .open_person_agent(&f.caller, direct, Some(&issuer), |root, goal| {
+            reads.set(reads.get() + 1);
+            original_agent_session(root, goal)
+        })
+        .unwrap();
+    let agent = Uuid::parse_str(&agent).unwrap();
+    assert_ne!(agent, direct);
+    assert!(released.load(Ordering::Acquire));
+    assert_eq!(reads.get(), 1);
+    assert_eq!(snapshot.goal_id, f.goal.to_string());
+    assert!(entries.get(&f.caller, direct).is_err());
+    let opened = entries.get(&f.caller, agent).unwrap();
+    assert!(opened.applicant.is_some());
+    assert!(matches!(opened.route, Route::Agent { session } if session == agent));
+
+    f.authority.available.store(false, Ordering::Release);
+    let mut current = agent;
+    for movement in [Move::OpenSearch, Move::LeaveAgentView] {
+        let episode = Uuid::parse_str(
+            &entries
+                .transition(&f.caller, current, movement, |_, _| {
+                    panic!("leaving Agent read a session")
+                })
+                .unwrap(),
+        )
+        .unwrap();
+        let (resumed, snapshot) = entries
+            .open_person_agent(&f.caller, episode, None, original_agent_session)
+            .unwrap();
+        let resumed = Uuid::parse_str(&resumed).unwrap();
+        assert_eq!(snapshot.goal_id, f.goal.to_string());
+        assert!(
+            matches!(entries.get(&f.caller, resumed).unwrap().route, Route::Agent { session } if session == agent)
+        );
+        current = resumed;
+    }
+    entries.leave(&f.caller, current).unwrap();
+
+    let unbound = f.open(&entries, None);
+    let (ordinary, snapshot) = entries
+        .open_person_agent(&f.caller, unbound, None, original_agent_session)
+        .unwrap();
+    let ordinary = Uuid::parse_str(&ordinary).unwrap();
+    assert_eq!(snapshot.goal_id, f.goal.to_string());
+    let opened = entries.get(&f.caller, ordinary).unwrap();
+    assert_eq!(opened.applicant, None);
+    assert!(matches!(opened.route, Route::Agent { session } if session == ordinary));
+}
+
 #[test]
 fn a_general_applicant_visitor_cannot_supply_a_private_assessment_action() {
     let f = Fixture::new();
@@ -526,12 +724,13 @@ pub(crate) fn assert_first_public_routes(
         assert_eq!(open.entry.as_deref(), Some(parent.to_string().as_str()));
         assert_eq!(root.get(&caller, parent).unwrap().applicant, Some(expected));
         assert!(
-            root.change_feature(
+            root.with_company_shelf_for(
                 &caller,
                 parent,
-                SavedGoalFeature::FollowedCompanies,
-                false,
-                issuer
+                issuer,
+                |_, _, _, _| -> Result<(), Unavailable> {
+                    panic!("a Direct parent entered the company reader without its child")
+                },
             )
             .is_err()
         );
@@ -1161,6 +1360,8 @@ fn a_missing_personal_issuer_retires_only_its_current_verified_opening_child() {
     }
 }
 
+mod company_shelf;
+pub(crate) use company_shelf::{assert_company_shelf_fresh_child, assert_company_shelf_wire};
 mod personal_opening;
 pub(crate) use personal_opening::{
     PersonalOpeningEvidence, assert_personal_opening_cycle,

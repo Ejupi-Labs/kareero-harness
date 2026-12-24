@@ -9,7 +9,8 @@ use crate::{
 };
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use application_history::tests::{
-    AcceptedCampaignMailEvidence, OrdinaryReportEvidence, change_ordinary_reports,
+    AcceptedCampaignMailEvidence, OrdinaryReportEvidence,
+    accept_company_extension_in_report_fixture, change_ordinary_reports,
     read_accepted_campaign_mail, read_ordinary_reports,
     read_the_recovered_personal_report_after_restart,
     resolve_the_interrupted_personal_report_after_restart, retain_the_interrupted_personal_report,
@@ -45,7 +46,9 @@ pub(crate) struct Caller {
 }
 
 impl Caller {
-    pub(crate) fn from_window(window: &WebviewWindow) -> Result<Self, Unavailable> {
+    pub(crate) fn from_window<R: tauri::Runtime>(
+        window: &WebviewWindow<R>,
+    ) -> Result<Self, Unavailable> {
         if window.label() != "main" {
             return Err(Unavailable);
         }
@@ -91,6 +94,8 @@ pub(crate) struct Entry {
     pub(crate) goal: Arc<OriginalGoal>,
     pub(crate) opened: Goal,
     applicant: Option<ApplicantSelection>,
+    #[cfg(target_os = "linux")]
+    company_visit: Arc<Mutex<CompanyVisit>>,
     pub(crate) route: Route,
 }
 struct Current {
@@ -124,7 +129,11 @@ pub(crate) struct EntryInput {
 }
 
 impl Entry {
-    fn retire_personal_review(&self) {
+    fn retire_entry_reviews(&self) {
+        #[cfg(target_os = "linux")]
+        if let Ok(mut visit) = self.company_visit.lock() {
+            *visit = CompanyVisit::default();
+        }
         if matches!(&self.route, Route::Feature(child) if child.is_verified_opening()) {
             crate::campaign::retire_personal_opening_reviews(self.handle);
         }
@@ -137,7 +146,7 @@ impl Entries {
         let mut current = self.0.lock().map_err(|_| Unavailable)?;
         current.opening = Some(handle);
         if let Some(entry) = current.entry.take() {
-            entry.retire_personal_review();
+            entry.retire_entry_reviews();
         }
         Ok(handle)
     }
@@ -178,6 +187,8 @@ impl Entries {
                 applicant: applicant.filter(|selection| {
                     held.and_then(|owner| checked_selection(owner, &goal).ok()) == Some(*selection)
                 }),
+                #[cfg(target_os = "linux")]
+                company_visit: Arc::new(Mutex::new(CompanyVisit::default())),
                 route: Route::Direct,
             });
             Ok(OpenedGoal {
@@ -203,7 +214,7 @@ impl Entries {
                 .as_mut()
                 .filter(|entry| entry.handle == handle)
             {
-                entry.retire_personal_review();
+                entry.retire_entry_reviews();
                 entry.applicant = None;
                 return Ok(OpenedGoal {
                     goal: entry.opened.clone(),
@@ -266,10 +277,47 @@ impl Entries {
             .as_mut()
             .filter(|e| e.handle == handle && e.caller == *caller)
             .ok_or(Unavailable)?;
-        entry.retire_personal_review();
+        entry.retire_entry_reviews();
         entry.handle = next_handle;
         entry.route = next;
         Ok(entry.handle.to_string())
+    }
+
+    fn open_person_agent(
+        &self,
+        caller: &Caller,
+        handle: Uuid,
+        issuer: Option<&dyn ApplicantAuthority>,
+        read_session: impl FnOnce(&Path, Uuid) -> Result<crate::goal_agent::PersonSession, Unavailable>,
+    ) -> Result<(String, crate::goal_agent::PersonSession), Unavailable> {
+        let original = self.get(caller, handle)?;
+        if matches!(original.route, Route::Direct) && original.applicant.is_some() {
+            // A Direct return carrying applicant authority cannot fall back
+            // to an ordinary Agent open after a failed owner check.
+            let issuer = issuer.ok_or(Unavailable)?;
+            let next = Uuid::new_v4();
+            let snapshot = self.with_applicant_route(
+                caller,
+                handle,
+                issuer,
+                ApplicantPurpose::Capture,
+                |entry, _, _, _, _, _| {
+                    if !matches!(entry.route, Route::Direct) {
+                        return Err(Unavailable);
+                    }
+                    let snapshot = read_session(&entry.caller.profile, entry.goal.id)?;
+                    Ok((snapshot, Some((next, Route::Agent { session: next }))))
+                },
+            )?;
+            return Ok((next.to_string(), snapshot));
+        }
+
+        let mut session = None;
+        let entry = self.transition(caller, handle, Move::OpenAgent, |root, goal| {
+            session = Some(read_session(root, goal)?);
+            Ok(())
+        })?;
+        Ok((entry, session.ok_or(Unavailable)?))
     }
 
     pub(crate) fn leave(&self, caller: &Caller, handle: Uuid) -> Result<(), Unavailable> {
@@ -278,7 +326,7 @@ impl Entries {
             .entry
             .take_if(|e| e.caller == *caller && e.handle == handle)
         {
-            entry.retire_personal_review();
+            entry.retire_entry_reviews();
         }
         Ok(())
     }
@@ -288,7 +336,7 @@ impl Entries {
             && let Ok(mut state) = self.0.lock()
         {
             if let Some(entry) = state.entry.take() {
-                entry.retire_personal_review();
+                entry.retire_entry_reviews();
             }
             *state = Current::default();
         }
@@ -373,18 +421,14 @@ pub(crate) async fn enter_person_agent(
 ) -> Result<OpenedPersonAgent, Unavailable> {
     let caller = Caller::from_window(&window)?;
     let handle = handle(input)?;
+    let issuer = applicant_issuer(&window, ApplicantPurpose::Capture);
     let worker_caller = caller.clone();
     let entries = Arc::clone(&state);
     let (entry, session) = tauri::async_runtime::spawn_blocking(move || {
-        let mut session = None;
-        let entry = entries.transition(&worker_caller, handle, Move::OpenAgent, |root, goal| {
-            session = Some(
-                crate::goal_agent::original_person_session(root, &goal.to_string())
-                    .map_err(|_| Unavailable)?,
-            );
-            Ok(())
-        })?;
-        Ok::<_, Unavailable>((entry, session.ok_or(Unavailable)?))
+        entries.open_person_agent(&worker_caller, handle, issuer.as_deref(), |root, goal| {
+            crate::goal_agent::original_person_session(root, &goal.to_string())
+                .map_err(|_| Unavailable)
+        })
     })
     .await
     .map_err(|_| Unavailable)??;

@@ -8,12 +8,31 @@ fn original(
     posting: &OwnedPosting,
     retain_only: bool,
 ) -> (ReportRequest, Value) {
+    on_channel(
+        namespace,
+        held,
+        posting,
+        retain_only,
+        ReportedChannel::Email,
+    )
+}
+
+#[path = "response_tests.rs"]
+mod personal_responses;
+
+fn on_channel(
+    namespace: &FixtureNamespace,
+    held: &HeldSavedGoal<'_>,
+    posting: &OwnedPosting,
+    retain_only: bool,
+    channel: ReportedChannel,
+) -> (ReportRequest, Value) {
     let read = namespace.files(false);
     let write = namespace.files(true);
     let form = OriginalReportForm::default();
     let request = ReportRequest {
         request_id: form.offer(held, posting).unwrap(),
-        reported_channel: ReportedChannel::Email,
+        reported_channel: channel,
         application_date: Some("2028-02-29".into()),
     };
     let ReportAdmission::First(admitted) = form

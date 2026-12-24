@@ -1278,7 +1278,7 @@ it.each(mailOutcomes)('Campaign email in personal History shows the original $ou
   const panel = campaignEmailPanel(f.host), title = panel.querySelector('h2')!;
   expect(title.textContent).toBe('Campaign email');
   expect(panel.getAttribute('aria-labelledby')).toBe(title.id);
-  expect(panel.querySelectorAll('[role="status"]')).toHaveLength(1);
+  expect(panel.querySelectorAll(':scope > [role="status"]')).toHaveLength(1);
   expect(panel.textContent).toContain(campaignEmailReference);
   expect(panel.textContent).toContain(f.reference(0).title);
   const status = panel.querySelector('[role="status"]')!;
@@ -1289,7 +1289,9 @@ it.each(mailOutcomes)('Campaign email in personal History shows the original $ou
   expect(status.textContent).not.toContain('Other application channels');
   for (const other of mailOutcomes) if (other.outcome !== mail.outcome) expect(panel.textContent).not.toContain(other.title);
   expect(panel.textContent).toContain('Other application channels are unavailable in this view.');
-  expect(panel.querySelector('button, a, input, form')).toBeNull();
+  expect(Array.from(panel.querySelectorAll('button, a, input, form'), node => node.textContent))
+    .toEqual(mail.outcome === 'acceptance' ? ['Show employer replies'] : []);
+  expect(f.call.mock.calls.some(([name]) => name === 'read_prior_campaign_replies')).toBe(false);
   const entry = f.call.mock.results[f.call.mock.calls.findIndex(([name]) => name === 'enter_prior_application_history')].value;
   expect(f.call.mock.calls.filter(([name]) => name === 'read_prior_campaign_email'))
     .toEqual([['read_prior_campaign_email', { input: { entry: await entry } }]]);

@@ -39,11 +39,54 @@
 .packet-editor legend { font-weight: 600; max-inline-size: 100%; }
 .packet-editor label { display: block; margin-block: .75rem; }
 .packet-editor label.vacancy-check { display: flex; }
+.packet-editor .packet-question { margin-block: .75rem; min-inline-size: 0; }
+.packet-editor .packet-question > label { margin: 0; min-inline-size: 0; overflow-wrap: anywhere; }
+.packet-editor .packet-question.vacancy-check { display: flex; align-items: center; gap: .6rem; }
+.packet-editor .packet-question.vacancy-check > input { flex: none; }
 .packet-editor textarea, .packet-editor input:not([type=checkbox]) { box-sizing: border-box; display: block; inline-size: 100%; min-inline-size: 0; margin-top: .3rem; padding: .65rem; border: 1px solid var(--border); border-radius: .4rem; background: var(--surface); color: var(--ink); font: inherit; }
 .packet-editor textarea { min-block-size: 4.25rem; resize: vertical; }
 .packet-editor .button { margin: .25rem .4rem .5rem 0; }
 .packet-editor :is(input,textarea,summary):focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
 .packet-editor [role=status]:empty { display: none; }
+.application-first-fact, .application-fact-visit {
+  min-inline-size: 0;
+  max-inline-size: 46rem;
+  overflow-wrap: anywhere;
+}
+.application-first-fact {
+  margin-block: 1.35rem;
+  padding-inline-start: 1rem;
+  border-inline-start: .2rem solid var(--focus);
+}
+.application-first-fact h3, .application-fact-visit > p:first-child { margin-block: 0 .4rem; }
+.application-first-fact p, .application-fact-visit > p + p { margin-block: .35rem .7rem; }
+.application-first-fact .button { max-inline-size: 100%; white-space: normal; margin-inline: 0 .5rem; }
+.application-first-fact [hidden] { display: none; }
+.application-fact-visit > p:first-child { font-weight: 600; }
+.application-fact-visit > div { margin-block-start: 1.25rem; }
+.captured-packet { overflow-wrap: anywhere; }
+.captured-packet > [role=status] { color: var(--ink); font-weight: 600; }
+.packet-listing { margin-block: 1rem; padding-block-end: .9rem; border-block-end: 1px solid var(--border); }
+.packet-listing :is(p, h3) { margin-block: .2rem; }
+.packet-listing h3 { font-size: 1.25rem; line-height: 1.3; }
+.packet-listing > p { font-size: .94rem; color: var(--muted); line-height: 1.5; }
+.packet-listing > p:first-child { font-weight: 600; }
+.packet-listing span { user-select: all; font-variant-numeric: tabular-nums; }
+.packet-listing summary { color: var(--action); padding-block: .5rem; cursor: pointer; }
+.packet-listing details p { white-space: pre-wrap; }
+.packet-history ol { margin: .5rem 0 1rem; padding: 0; list-style: none; }
+.packet-history li { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem 1rem; padding-block: .65rem; }
+.packet-history li + li { border-block-start: 1px solid var(--border); }
+.packet-history li > span { color: var(--muted); font-variant-numeric: tabular-nums; }
+.packet-history strong { display: block; color: var(--ink); }
+.packet-history .button { margin: 0; max-inline-size: 100%; }
+.packet-confirm { flex-basis: 100%; background: var(--soft); padding: .8rem; }
+.packet-confirm p { margin-block: 0 .65rem; }
+.packet-confirm .button { margin: .25rem .4rem .25rem 0; }
+.packet-attachment { padding-block-start: 1rem; border-block-start: 1px solid var(--border); min-inline-size: 0; }
+.packet-attachment :is(h3,h4,p,details) { margin-block: .4rem; overflow-wrap: anywhere; }
+.packet-attachment summary { color: var(--action); cursor: pointer; }
+.packet-attachment-digest { font-variant-numeric: tabular-nums; user-select: all; }
 
 .panta-start .actions { margin-block-start: 1rem; }
 .saved-group .vacancy-saved-row {
@@ -126,6 +169,16 @@
 }
 .personal-history-email { min-inline-size: 0; }
 .personal-history-email .vacancy-facts dd { min-inline-size: 0; overflow-wrap: anywhere; user-select: text; }
+.campaign-replies-disclosure { min-inline-size: 0; }
+.campaign-replies-disclosure > .button { margin-block-start: .55rem; min-block-size: 2.75rem; }
+.campaign-history-replies { margin-block: .85rem 1rem; min-inline-size: 0; overflow-wrap: anywhere; }
+.campaign-history-replies h3 { margin-block-end: .4rem; }
+.campaign-replies-attribution { margin-block: 0 .2rem; font-weight: 650; }
+.campaign-replies-list { margin: .55rem 0 0; padding: 0; list-style: none; }
+.campaign-replies-list li { padding-block: .7rem; }
+.campaign-replies-list li + li { border-block-start: 1px solid var(--border); }
+.campaign-replies-list .vacancy-facts { margin-block: .35rem; }
+.campaign-reply-note { margin-block-start: .45rem; max-inline-size: 70ch; white-space: pre-wrap; user-select: text; }
 .personal-history-other-channels { margin-block-start: .65rem; color: var(--muted); }
 .personal-history-original summary {
   inline-size: fit-content;
@@ -194,3 +247,40 @@
 @media (forced-colors: active) {
   .personal-history-original summary { color: LinkText; text-decoration: underline; }
 }
+
+.personal-response-panel {
+  margin-block-start: .9rem;
+  padding: .8rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: .4rem;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+.personal-response-panel :is(h4, h5, p) { margin: 0; }
+.personal-response-panel > * + * { margin-block-start: .65rem; }
+.personal-response-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: .75rem 1rem;
+}
+.personal-response-form label { min-inline-size: 0; }
+.personal-response-form :is(.personal-response-context, .personal-response-advice, .personal-response-note-field, .actions, .personal-response-notice) {
+  grid-column: 1 / -1;
+}
+.personal-response-form :is(select, input, textarea) {
+  display: block;
+  margin-block-start: .35rem;
+  min-block-size: 2.75rem;
+  inline-size: 100%;
+  min-inline-size: 0;
+  font-weight: 400;
+}
+.personal-response-form textarea { min-block-size: 5.5rem; resize: block; }
+.personal-response-advice, .personal-response-context { color: var(--muted); }
+.personal-response-notice:empty, .personal-response-list:empty { display: none; }
+.personal-response-list { margin: 0; padding: 0; list-style: none; }
+.personal-response-list li + li { margin-block-start: .65rem; padding-block-start: .65rem; border-block-start: 1px solid var(--border); }
+.personal-response-list .button { margin-block: .4rem; }
+.personal-response-result h5:focus-visible { outline: 3px solid var(--focus); outline-offset: .2rem; }
+.personal-response-note { white-space: pre-wrap; overflow-wrap: anywhere; max-inline-size: 70ch; }
+.personal-response-panel [hidden] { display: none; }

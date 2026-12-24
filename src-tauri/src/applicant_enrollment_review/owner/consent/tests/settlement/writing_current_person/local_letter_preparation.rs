@@ -83,6 +83,7 @@ impl Material {
             reference_state: "observed".into(),
             advertised_type: None,
             browser_observation: None,
+            manual_observation: None,
             official_source: Some(OfficialVacancySource {
                 authority: "greenhouse".into(),
                 tenant: "synthetic".into(),

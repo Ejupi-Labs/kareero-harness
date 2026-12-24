@@ -269,6 +269,66 @@ pub(crate) fn read_campaign_email_page(
     )
 }
 
+#[cfg(target_os = "linux")]
+#[derive(Serialize)]
+struct CampaignRepliesPage {
+    posting: PostingReference,
+    reference: String,
+    replies: Vec<crate::goal_agent::campaign_history::CampaignReply>,
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn read_campaign_replies_page(
+    pair: Option<PreparedPair<'_>>,
+    custody: &dyn ReportWritingNamespace,
+    held: &HeldSavedGoal<'_>,
+    posting: &OwnedPosting,
+) -> Result<String, Unavailable> {
+    let scope = HistoryEntryScope::current(held, posting)?;
+    check_owner(held, custody)?;
+    finish_staged_history_read(
+        |staged| {
+            crate::campaign_document_packet::original_history::with_saved_campaign_replies(
+                held,
+                posting,
+                |replies, mail_current| {
+                    let current = || {
+                        mail_current()?;
+                        check_owner(held, custody)?;
+                        if HistoryEntryScope::current(held, posting)? != scope {
+                            return Err(Unavailable);
+                        }
+                        Ok(())
+                    };
+                    *staged = Some(stage_history_projection(
+                        pair,
+                        custody,
+                        held,
+                        posting,
+                        None,
+                        &current,
+                        |rows| {
+                            check_campaign_email_cues(
+                                &rows.posting,
+                                &replies.reference,
+                                &replies.preview,
+                            )?;
+                            serde_json::to_string(&CampaignRepliesPage {
+                                posting: rows.posting,
+                                reference: replies.reference,
+                                replies: replies.replies,
+                            })
+                            .map_err(|_| Unavailable)
+                        },
+                    )?);
+                    Ok(())
+                },
+            )
+        },
+        || check_owner(held, custody).map_err(|_| Unavailable),
+    )
+}
+
 /// Prepare the actual IPC JSON body before releasing either original source.
 /// A later failure from either enclosing owner suppresses the complete reply.
 pub(crate) fn read_application_history_page(

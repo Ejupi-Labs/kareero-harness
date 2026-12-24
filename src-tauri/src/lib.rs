@@ -389,6 +389,16 @@ pub fn run() {
                     r#"
                     if ((window.location.protocol === "tauri:" && window.location.host === "localhost")
                         || ({development} && window.location.origin === "http://127.0.0.1:1420")) {{
+                        Object.defineProperty(window, "__KAREERO_COMPANY_SOURCE_CHECK__", {{
+                            value: 1,
+                            writable: false,
+                            configurable: false
+                        }});
+                        Object.defineProperty(window, "__KAREERO_COMPANY_WEBSITE__", {{
+                            value: 1,
+                            writable: false,
+                            configurable: false
+                        }});
                         Object.defineProperty(window, "__KAREERO_CAMPAIGN_EMAIL_HISTORY__", {{
                             value: 1,
                             writable: false,
@@ -509,6 +519,7 @@ pub fn run() {
             provider_connection_actions::list_provider_models,
             employer_exclusion::get_employer_exclusion_access,
             goal_agent::get_goal_agent_session,
+            goal_agent::get_captured_packet_attachments,
             goal_agent::get_goal_agent_choices,
             goal_agent::update_goal_agent_session,
             goal_agent::run_goal_agent_turn,
@@ -549,6 +560,8 @@ pub fn run() {
             saved_goal_entries::read_prior_application_history,
             #[cfg(target_os = "linux")]
             saved_goal_entries::read_prior_campaign_email,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::read_prior_campaign_replies,
             saved_goal_entries::read_previous_application_report_saves,
             saved_goal_entries::offer_prior_application_report,
             saved_goal_entries::read_personal_application_reports,
@@ -560,9 +573,38 @@ pub fn run() {
             saved_goal_entries::offer_prior_application_report_change,
             saved_goal_entries::save_prior_application_report_change,
             saved_goal_entries::check_prior_application_report_change,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::read_prior_application_report_responses,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::offer_prior_application_report_response,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::save_prior_application_report_response,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::check_prior_application_report_response,
             saved_goal_entries::return_from_personal_application_history,
             saved_goal_entries::return_from_prior_application_history,
             saved_goal_entries::enter_followed_companies,
+            saved_goal_entries::read_followed_companies_shelf,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::read_followed_company,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::read_followed_company_history,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::check_saved_company_follow,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::check_company_follow,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::review_company_source,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::retire_company_review,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::submit_company_follow,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::check_company_official_source,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::open_company_source_website,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::retire_company_evidence,
             saved_goal_entries::return_from_followed_companies,
             retained_entries::list_retained_panta_collections,
             get_goal,
@@ -623,6 +665,7 @@ pub fn run() {
             packet_commands::preview_application_packet,
             packet_commands::save_application_packet,
             packet_commands::check_application_packet_save,
+            packet_commands::close_unfinished_packet_save,
             packet_commands::get_application_packet,
             packet_commands::export_application_packet,
             listing_review::get_pending_browser_listing,

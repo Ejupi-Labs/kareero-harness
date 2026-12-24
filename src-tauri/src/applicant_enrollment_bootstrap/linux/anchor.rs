@@ -17,7 +17,10 @@ mod returning;
 pub(super) mod settlement;
 pub(crate) mod writing_store;
 use crate::applicant_enrollment_commands::EnrollmentReceipt;
+#[cfg(test)]
+pub(crate) use allocation::write_company_follow;
 pub(crate) use allocation::{HeldWritingOwner, PendingWritingOwner, WritingAccess};
+pub(crate) use allocation::{with_original_company_writer, with_original_source_writer};
 use continuity::AbsentReadNames;
 pub(crate) use continuity::OriginalContinuity;
 pub(crate) use continuity::PreparedRegistryContent;
@@ -1051,6 +1054,7 @@ pub(crate) struct PendingNamedReceipt {
     control_names: AbsentReadNames,
     registry_names: AbsentReadNames,
     publication: Option<PublishedSettlementContinuity>,
+    extension_settlement: Option<OriginalContinuity>,
 }
 
 impl PendingNamedReceipt {
@@ -1062,6 +1066,10 @@ impl PendingNamedReceipt {
                 .publication
                 .as_ref()
                 .is_none_or(PublishedSettlementContinuity::current)
+            && self
+                .extension_settlement
+                .as_ref()
+                .is_none_or(OriginalContinuity::current)
             && self.registry.current();
         current.then_some((self.receipt, self.publication.is_some()))
     }
