@@ -159,6 +159,26 @@ class AssessmentChecks(unittest.TestCase):
                 with self.assertRaises(CheckFailed):
                     check_output(case, success + "\n" + signal)
 
+    def test_direct_follow_must_recover_the_same_refusal_and_preserve_the_other_winner(self):
+        case = "company-direct"
+        retry = "KAREERO_COMPANY_SHELF_CHECK exact retry refusal=1 recovered=1"
+        winner = "KAREERO_COMPANY_SHELF_CHECK exact retry winner=1 extra_receipt=0"
+        marker = CHECKS[case]
+        confirmed = "\n".join((retry, winner, marker))
+        simple = self.result(case)
+        success = simple.replace(marker, confirmed)
+        check_output(case, success)
+        for rejected in (simple, success.replace(retry, ""), success.replace(winner, ""),
+                         success.replace(retry, winner).replace(marker, retry),
+                         success.replace(confirmed, "\n".join((winner, retry, marker))),
+                         success.replace("extra_receipt=0", "extra_receipt=1"),
+                         success.replace(retry, retry + "\n" + retry),
+                         retry + "\n" + success.replace(retry, ""), success + "\n" + winner):
+            with self.assertRaises(CheckFailed):
+                check_output(case, rejected)
+        with self.assertRaises(CheckFailed):
+            check_output("company-reader", self.result("company-reader") + "\n" + retry)
+
     def test_company_shelf_reaches_the_registered_owner_and_preserves_earlier_work(self):
         owner = "applicant_enrollment_review::owner::consent::tests::settlement::company_shelf::"
         expected = {
@@ -182,6 +202,10 @@ class AssessmentChecks(unittest.TestCase):
             self.assertEqual(CHECKS[case], signal)
             body = self.result(case)
             output = body.replace(signal, "\n".join([*inner, signal])) if case == "company-existing" else body
+            if case == "company-direct":
+                output = body.replace(signal, "\n".join((
+                    "KAREERO_COMPANY_SHELF_CHECK exact retry refusal=1 recovered=1",
+                    "KAREERO_COMPANY_SHELF_CHECK exact retry winner=1 extra_receipt=0", signal)))
             check_output(case, output)
             omitted = output.replace(signal, "")
             for bad in (omitted, omitted + signal, output + signal, output.replace(signal, CHECKS["two-goals"]),
