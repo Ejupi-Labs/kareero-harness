@@ -644,6 +644,32 @@ pub(crate) async fn read(window: WebviewWindow, child: Uuid, request: Read) -> R
 
 #[cfg(test)]
 #[test]
+fn the_older_of_two_official_observations_can_expire_during_publication() {
+    use std::cell::Cell;
+    for (company, opening) in [(0, 60), (60, 0)] {
+        let clock = Cell::new(86_399);
+        let qualified = Cell::new(86_398);
+        let eligible = |now| {
+            (super::positive_age(now, company) && super::positive_age(now, opening))
+                .then_some(()).ok_or(Unavailable)
+        };
+        assert!(confirm_qualified_second(&qualified, || clock.get(), |now| {
+            eligible(now)?;
+            clock.set(now + 1);
+            Ok(())
+        }).is_err());
+        assert_eq!(qualified.get(), 86_398);
+        assert!(confirm_qualified_second(&qualified, || clock.get(), eligible).is_err());
+        clock.set(86_399);
+        assert!(confirm_qualified_second(&qualified, || clock.get(), eligible).is_ok());
+        assert_eq!(qualified.get(), 86_399);
+        clock.set(-1);
+        assert!(confirm_qualified_second(&qualified, || clock.get(), eligible).is_err());
+    }
+}
+
+#[cfg(test)]
+#[test]
 fn public_read_refusal_preserves_the_existing_typed_wire_only_for_this_role() {
     let public = ApplicantPurpose::Feature(SavedGoalFeature::VerifiedOpenings);
     assert_eq!(
