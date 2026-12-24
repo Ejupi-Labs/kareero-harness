@@ -183,7 +183,7 @@ fn write_original_employer_choices() {
     let fixture =
         OriginalSourceFixture::install_page(source, source, Some("Trade register: Synthetic 47"))
             .expect("marked isolated employer account");
-    install_namesake(&fixture, "https://other-alder.example/works");
+    let namesake = install_namesake(&fixture, "https://other-alder.example/works");
     let issuer = FirstApplicantAuthority::new(fixture.config.clone());
     let saved = fixture.store();
     let control = fixture.config.join("applicant-enrollment");
@@ -192,7 +192,7 @@ fn write_original_employer_choices() {
     let evidence = Entries::prove_original_employer_choice(
         &fixture.location,
         &issuer,
-        fixture.original.goal(),
+        [fixture.receipt, namesake],
         REASON,
         || {
             assert_eq!(fixture.store(), saved);

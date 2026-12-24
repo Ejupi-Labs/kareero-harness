@@ -434,7 +434,7 @@ fn only_the_current_detail_can_update_the_original_official_page() {
     println!("\nKAREERO_COMPANY_SHELF_CHECK source named=1 withdrawn=1");
 }
 
-fn install_namesake(fixture: &OriginalSourceFixture, unsafe_address: &str) {
+fn install_namesake(fixture: &OriginalSourceFixture, unsafe_address: &str) -> FollowReceipt {
     let mut namesake = input(&fixture.initial, fixture.original.goal());
     namesake.observation.source_proof = PROOF.replace("alder.example", "other-alder.example");
     namesake.observation.source_url = unsafe_address.into();
@@ -444,6 +444,7 @@ fn install_namesake(fixture: &OriginalSourceFixture, unsafe_address: &str) {
     let namesake_receipt = submit_follow(&fixture.config, &fixture.location, &namesake).unwrap();
     assert_eq!(namesake_receipt.outcome, FollowOutcome::Saved);
     assert_ne!(namesake_receipt.company, fixture.receipt.company);
+    namesake_receipt
 }
 
 mod employer_restart;

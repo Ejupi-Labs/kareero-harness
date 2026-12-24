@@ -11,12 +11,43 @@ use tauri::{
     webview::InvokeRequest,
 };
 
+#[derive(Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct FollowIdentity {
+    request: Uuid,
+    goal: Uuid,
+    company: Uuid,
+    association: Uuid,
+    observation: Uuid,
+}
+
+impl From<FollowReceipt> for FollowIdentity {
+    fn from(receipt: FollowReceipt) -> Self {
+        assert!(receipt.outcome == FollowOutcome::Saved);
+        Self {
+            request: receipt.request,
+            goal: receipt.goal,
+            company: receipt.company,
+            association: receipt.association,
+            observation: receipt.observation,
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct CompanySubject {
+    handle: Uuid,
+    original: FollowIdentity,
+    label: Value,
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct ColdEvidence {
     goal: Uuid,
-    employer: Uuid,
-    namesake: Uuid,
+    employer: CompanySubject,
+    namesake: CompanySubject,
     owner: Value,
     opening: Value,
     broader: Value,
@@ -76,14 +107,39 @@ fn native_reply(main: &WebviewWindow<MockRuntime>, command: &str, input: Value) 
     .unwrap_or(Value::Null)
 }
 
+fn resolve_company(
+    entries: &Entries,
+    caller: &Caller,
+    child: Uuid,
+    published: &Value,
+) -> CompanySubject {
+    let handle = Uuid::parse_str(published["company"].as_str().unwrap()).unwrap();
+    entries
+        .with_company_records(caller, child, |records| {
+            let row = records.selected(child, handle)?;
+            assert_eq!(
+                serde_json::to_value(row.summary(handle)).unwrap(),
+                *published
+            );
+            Ok(CompanySubject {
+                handle,
+                original: (*row.saved.original_receipt().receipt()).into(),
+                label: serde_json::to_value(row.saved.label()).unwrap(),
+            })
+        })
+        .unwrap()
+}
+
 impl Entries {
     pub(crate) fn prove_original_employer_choice(
         profile: &std::path::Path,
         issuer: &dyn ApplicantAuthority,
-        goal: Uuid,
+        follows: [FollowReceipt; 2],
         private_reason: &str,
         unchanged: impl Fn(),
     ) -> Value {
+        let goal = follows[0].goal;
+        assert_eq!(follows[1].goal, goal);
         let (_app, entries, main, caller) = employer_window(profile);
         let enter = || enter(&entries, &caller, issuer, goal);
         let request = |command: &str, input: Value| {
@@ -110,12 +166,18 @@ impl Entries {
         let companies = request("read_followed_companies_shelf", json!({"entry":entry}));
         let rows = companies["companies"].as_array().unwrap();
         assert_eq!(rows.len(), 2);
-        let choose = |domain| {
+        let subject = |domain| {
             let row = rows
                 .iter()
                 .find(|row| row["officialDomain"] == domain)
                 .unwrap();
-            let company = Uuid::parse_str(row["company"].as_str().unwrap()).unwrap();
+            resolve_company(&entries, &caller, entry, row)
+        };
+        let employer = subject("alder.example");
+        let namesake_subject = subject("other-alder.example");
+        assert!(employer.original == follows[0].into());
+        assert!(namesake_subject.original == follows[1].into());
+        let choose = |company| {
             let key = entries
                 .select_company_detail(&caller, Selected { entry, company })
                 .unwrap();
@@ -123,7 +185,7 @@ impl Entries {
             assert_eq!(detail.evidence, key.evidence);
             key
         };
-        let first = choose("alder.example");
+        let first = choose(employer.handle);
         let review = |evidence: Uuid| {
             visit(json!({"action":"review-exclusion","entry":entry,"evidence":evidence}))
         };
@@ -134,11 +196,11 @@ impl Entries {
         assert_eq!(old["status"], "ready");
         assert_eq!(old["employer"]["officialDomain"], "alder.example");
         assert_eq!(old["owner"], initial["owner"]);
-        let namesake = choose("other-alder.example");
+        let namesake = choose(namesake_subject.handle);
         assert_ne!(namesake.company, first.company);
         assert_ne!(confirm(&old["review"], "this-goal")["status"], "excluded");
         assert_ne!(review(first.evidence)["status"], "ready");
-        let key = choose("alder.example");
+        let key = choose(employer.handle);
         let identified = visit(json!({"entry":entry,"action":"identify","evidence":key.evidence}));
         assert_eq!(identified["status"], "verified");
         assert_eq!(identified["employer"], old["employer"]);
@@ -172,7 +234,7 @@ impl Entries {
         entries
             .finish_official_check(&main, pending, SourceCheckResponse::WrongPublisher)
             .unwrap();
-        let withdrawn = choose("alder.example");
+        let withdrawn = choose(employer.handle);
         assert_ne!(review(withdrawn.evidence)["status"], "ready");
 
         // A fresh Direct entry must recover the original from storage, even
@@ -226,8 +288,8 @@ impl Entries {
             && row.get("selector").is_none()));
         serde_json::to_value(ColdEvidence {
             goal,
-            employer: first.company,
-            namesake: namesake.company,
+            employer,
+            namesake: namesake_subject,
             owner: initial["owner"].clone(),
             opening: result["decision"].clone(),
             broader: wide,
@@ -322,20 +384,35 @@ impl Entries {
             "read_followed_companies_shelf",
             json!({"entry":company_entry}),
         );
-        let companies = companies["companies"].as_array().unwrap();
+        let companies = companies["companies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|published| resolve_company(&entries, &caller, company_entry, published))
+            .collect::<Vec<_>>();
         assert_eq!(companies.len(), 2);
         let selected = companies
             .iter()
-            .find(|row| row["company"] == json!(expected.employer))
+            .find(|row| row.original == expected.employer.original)
             .unwrap();
         let namesake = companies
             .iter()
-            .find(|row| row["company"] == json!(expected.namesake))
+            .find(|row| row.original == expected.namesake.original)
             .unwrap();
-        assert_eq!(selected["name"], namesake["name"]);
-        assert_ne!(selected["officialDomain"], namesake["officialDomain"]);
+        assert_ne!(selected.handle, namesake.handle);
+        for fresh in [selected, namesake] {
+            assert_ne!(fresh.handle, expected.employer.handle);
+            assert_ne!(fresh.handle, expected.namesake.handle);
+        }
+        assert_eq!(selected.label, expected.employer.label);
+        assert_eq!(namesake.label, expected.namesake.label);
+        assert_eq!(selected.label["name"], namesake.label["name"]);
+        assert_ne!(
+            selected.label["officialDomain"],
+            namesake.label["officialDomain"]
+        );
         assert_eq!(
-            selected["officialDomain"],
+            selected.label["officialDomain"],
             expected.opening["employer"]["officialDomain"]
         );
         let key = entries
@@ -343,7 +420,7 @@ impl Entries {
                 &caller,
                 Selected {
                     entry: company_entry,
-                    company: expected.employer,
+                    company: selected.handle,
                 },
             )
             .unwrap();
