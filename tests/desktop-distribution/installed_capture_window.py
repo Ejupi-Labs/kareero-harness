@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 from installed_form_reader import form_observation
-from installed_first_fact import first_fact as exercise_first_fact, observe_document_pair
+from installed_first_fact import empty_application, first_fact as exercise_first_fact, observe_document_pair
 from installed_packet_question import CONTRIBUTION_DETAILS
 import re
 import time
@@ -16,8 +16,8 @@ from installed_desktop_window import (
 )
 from installed_inbox_receipts import A, B, GOAL, OTHER_GOAL, Receipt, Receiver
 from installed_inbox_window import (
-    GROUP, SEARCH, STAMP, agent_inspect, agent_open, create_goal, deliver_and_link, earlier_goal, foreign_receipt_visible,
-    later_goal_empty, reopen_saved_assessment, save_direct_assessment, select_for_agent,
+    GROUP, LINKED, SEARCH, STAMP, agent_inspect, agent_open, create_goal, deliver_and_link, earlier_goal, foreign_receipt_visible,
+    later_goal_empty, linked_focus, reopen_saved_assessment, save_direct_assessment, select_for_agent,
     selected_reference,
 )
 
@@ -132,8 +132,7 @@ def confirm_fact(window):
     window.expect("Browser inbox", reason=reason)
 
 
-def packet_identity(window, chosen: Receipt, other: Receipt, heading):
-    reason = "capture-packet-identity"
+def packet_identity(window, chosen: Receipt, other: Receipt, heading, *, reason="capture-packet-identity"):
     window.observe(heading, GOAL, chosen.title, "Browser", "Captured " + chosen.observed_at,
                    "Receipt " + chosen.receipt_id, reason=reason)
     require(not foreign_receipt_visible(window.snapshot(), other), reason)
@@ -281,18 +280,60 @@ def reopen_packet(window, first: Receipt, second: Receipt, expected_time, mark, 
     return saved_at
 
 
-def prepare(window, receiver: Receiver, mark, *, first_fact=False) -> tuple[Receipt, Receipt, str, str]:
+def linked_editor_ready(rows, other: Receipt):
+    headings = [index for index, row in enumerate(rows) if row["role"] == "heading"
+                and "Application packet" in text_values(row) and "VISIBLE" in row["states"]]
+    if len(headings) != 1 or foreign_receipt_visible(rows, other):
+        return False
+    editor = rows[headings[0]:]
+    return (any(GOAL + " · Browser" in text_values(row) for row in editor if "VISIBLE" in row["states"])
+            and len(controls(editor, "Back to listing", BUTTONS)) == 1
+            and len(controls(editor, "Add a career fact", BUTTONS)) == 1)
+
+
+def read_linked_application(window, first: Receipt, second: Receipt, mark):
+    reason = "linked-prepare-focus"
+    linked_focus(window, "Back " + LINKED, reason)
+    window.key("Shift+Tab", reason)
+    linked_focus(window, PACKET_ACTION, reason)
+    mark("linked-prepare-focused")
+
+    reason = "linked-original-editor"
+    window.key("Return", reason)
+    window.wait(lambda rows: linked_editor_ready(rows, first), reason)
+    packet_identity(window, second, first, "Application packet", reason=reason)
+    empty_application(window, require, check_answers=True, reason=reason)
+    require(linked_editor_ready(window.snapshot(), first), reason)
+    mark("linked-original-editor-opened")
+
+    reason = "linked-listing-return"
+    window.click("Back to listing", reason)
+    linked_focus(window, direct_packet_action(second), reason)
+    mark("linked-listing-returned")
+
+
+def prepare(window, receiver: Receiver, mark, *, first_fact=False, saved_search=False) -> tuple[Receipt, Receipt, str, str]:
+    first_fact = first_fact or saved_search
     if not first_fact:
         confirm_fact(window)
         mark("fact-confirmed")
     create_goal(window, GOAL)
     create_goal(window, OTHER_GOAL)
     mark("goals-saved")
-    first = deliver_and_link(window, receiver, A)
+    if saved_search:
+        first = deliver_and_link(window, receiver, A, choose_earlier=True)
+    else:
+        first = deliver_and_link(window, receiver, A)
     mark("first-capture-linked")
-    second = deliver_and_link(window, receiver, B, first)
+    if saved_search:
+        second = deliver_and_link(window, receiver, B, first, choose_earlier=True, stop_at_confirmation=True)
+    else:
+        second = deliver_and_link(window, receiver, B, first)
     mark("second-capture-linked")
-    earlier_goal(window)
+    if saved_search:
+        read_linked_application(window, first, second, mark)
+    else:
+        earlier_goal(window)
     assessment = save_direct_assessment(window, first, second)
     mark("assessment-saved")
     if first_fact:

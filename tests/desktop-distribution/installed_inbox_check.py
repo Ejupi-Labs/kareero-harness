@@ -127,6 +127,12 @@ FIRST_FACT_ATTACHMENT_STEPS = (*STEPS[:6], *FIRST_FACT_PREPARE, 'first-window-cl
     'third-window', *ATTACHMENT_VISIT, 'third-window-closed', 'original-selection-and-files-verified', 'scope-retired')
 
 
+LINKED_PREPARE_STAGES = {
+    'linked-prepare-focus': 'second-capture-linked',
+    'linked-original-editor': 'linked-prepare-focused',
+    'linked-listing-return': 'linked-original-editor-opened',
+}
+LINKED_PREPARE_STEPS = ('linked-prepare-focused', 'linked-original-editor-opened', 'linked-listing-returned')
 SEARCH_STEPS = (
     'saved-search-goal-reopened', 'saved-search-query-completed', 'saved-search-other-result-matched',
     'saved-search-other-returned', 'saved-search-original-result-matched', 'saved-search-original-packet-reopened',
@@ -151,9 +157,11 @@ CLOSE_FAILURES = {'window-close-timeout', 'window-close-exit', 'window-close-gro
 def contract(documents, attachments, first_fact_attachments=False, first_fact_attachment_handback=False, saved_search=False):
     if saved_search:
         _, handback, failures = contract(False, False, first_fact_attachment_handback=True)
-        steps = (*handback[:-1], 'fourth-window', *SEARCH_STEPS, 'fourth-window-closed',
+        linked = handback.index('second-capture-linked') + 1
+        steps = (*handback[:linked], *LINKED_PREPARE_STEPS, *handback[linked:-1],
+                 'fourth-window', *SEARCH_STEPS, 'fourth-window-closed',
                  'saved-search-records-and-files-verified', 'scope-retired')
-        return 'installed-browser-saved-search-return-v1', steps, failures | SEARCH_FAILURES
+        return 'installed-browser-saved-search-return-v2', steps, failures | SEARCH_FAILURES | set(LINKED_PREPARE_STAGES)
     if first_fact_attachment_handback:
         return (FIRST_FACT_HANDBACK_SCHEMA, FIRST_FACT_HANDBACK_STEPS,
                 (ATTACHMENT_FAILURES | FIRST_FACT_FAILURES | HANDBACK_FAILURES | CLOSE_FAILURES) - {'window-close'})
@@ -387,6 +395,7 @@ def checked_result(data, pins, status, *, documents=False, attachments=False, fi
             return None
     if (data['outcome'] == 'FAIL' and isinstance(data['reason'], str) and data['reason'] in failures
             and len(steps) < len(required)
+            and (data['reason'] not in LINKED_PREPARE_STAGES or steps[-1:] == [LINKED_PREPARE_STAGES[data['reason']]])
             and (data['reason'] not in FIRST_FACT_READER_FAILURES or steps[-1:] == ['fact-draft-entered'])
             and (data['reason'] not in CLOSE_FAILURES or steps[-1:] in (
                 ['packet-returned'], ['packet-returned-to-agent'], ['attachment-handback-returned'],
@@ -426,13 +435,14 @@ def prove_documents(desktop, receiver, workspace, receipt, *, attachments=False,
     observed = receipt['observations']
     handback = first_fact_attachment_handback or saved_search
     options = {'first_fact': True} if first_fact_attachments or handback else {}
+    prepare_options = {**options, 'saved_search': True} if saved_search else options
     close_options = {'qualified': True} if handback else {}
     handback_options = {'handback': True} if handback else {}
     try:
         with desktop.launch() as first_window:
             receipt['viewports'].append(first_window.viewport)
             observed.append('first-window')
-            first, second, assessment, packet = prepare(first_window, receiver, observed.append, **options)
+            first, second, assessment, packet = prepare(first_window, receiver, observed.append, **prepare_options)
             require(first.posting == A and second.posting == B, 'native-admission')
             checks = tuple(receiver.checks)
             require([item.operation_id for item in checks] == [first.operation_id, first.operation_id,

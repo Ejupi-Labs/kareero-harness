@@ -54,8 +54,8 @@ import type { WritingPreferenceAdapter } from './writing-preference-view-contrac
 import { createDirectionComparison } from './compare-directions';
 import type { DirectionAdapter } from './local-directions';
 import { savedTime } from './saved-opportunities';
-import { createBrowserInbox, type BrowserInbox } from './browser-listings';
-import { mountBrowserInbox, mountGoalBrowserListings } from './browser-inbox';
+import { createBrowserInbox, type BrowserInbox, type BrowserListing } from './browser-listings';
+import { followLinkedPreparation, mountBrowserInbox, mountGoalBrowserListings } from './browser-inbox';
 import { isListingEnterModifier, listingEnterKey, type ListingEnterPress } from './listing-decision';
 import { createManualListings, type ManualListings } from './local-manual-listings';
 import { mountGoalManualListings, mountManualListings } from './manual-listings';
@@ -644,7 +644,17 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       return;
     }
     if (route.kind === 'inbox') {
-      if (!inbox) inbox = mountBrowserInbox(content, inboxApi, adapter, leaveListingRoute, takeOpeningPress(active));
+      const page = route;
+      if (!inbox) inbox = mountBrowserInbox(content, inboxApi, adapter, leaveListingRoute, takeOpeningPress(active), {
+        get: id => adapter.get(id),
+        openGoal: (goal, listing) => {
+          if (route !== page) return;
+          const from = page.from?.id === goal.id ? page.from : undefined;
+          const expanded = [...new Set([...(from?.expandedSources ?? []), 'browser-shelf'])];
+          const origin = from?.origin ?? (confirmed?.id === goal.id ? 'confirmed' : recent?.id === goal.id ? 'recent' : 'earlier');
+          void openGoal(goal.id, origin, 'browser-documents', expanded, { linked: { goal, listing } });
+        },
+      });
       return;
     }
     if (route.kind === 'listings') {
@@ -1188,7 +1198,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     if (tool.kind === 'campaign-packet') return mountSessionPacket(content, from, () => back());
     if (tool.kind === 'browser-inbox') return mountBrowserInbox(content, inboxApi, {
       sessionGoalId: from.goal.id, get: id => adapter.get(id),
-    }, () => back(), openingPress);
+    }, () => back(), openingPress, { get: id => adapter.get(id), profile });
 
     const panel = doc.createElement('section');
     panel.className = 'detail';
@@ -1381,7 +1391,11 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   }
 
   async function openGoal(id: string, origin: DetailOrigin, returnFocus?: string, expandedSources?: string[],
-    { restoreHistoryAccess = false, resume }: { restoreHistoryAccess?: boolean; resume?: CapturedAttachments } = {}) {
+    { restoreHistoryAccess = false, resume, linked }: {
+      restoreHistoryAccess?: boolean;
+      resume?: CapturedAttachments;
+      linked?: { goal: Goal; listing: BrowserListing };
+    } = {}) {
     epoch++;
     const owner = epoch;
     refreshAfterToday = false;
@@ -1391,12 +1405,15 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       ? openPersonGoal(id, options.retainedInvoke, restoreHistoryAccess) : undefined;
     route = { kind: 'detail', id, origin, state: 'loading', entry: native?.entry, expandedSources, restoreHistoryAccess };
     render('detail-heading', { top: 0 });
+    const linkedRead = linked && followLinkedPreparation(content);
     const stillReadingHere = reading.capture();
     const openingFocus = focusVersion;
     let result;
     try { result = native ? { ok: true as const, value: await native.goal } : await adapter.get(id); }
     catch (error) { result = { ok: false as const, code: error && typeof error === 'object' && 'code' in error && error.code === 'goal_not_found'
       ? 'goal_not_found' as const : 'store_unavailable' as const }; }
+    const continueToLinked = linkedRead?.current();
+    linkedRead?.stop();
     if (disposed || epoch !== owner || route.kind !== 'detail' || route.id !== id) return;
     const opened = result.ok && result.value.id === id;
     if (result.ok && opened) route = { kind: 'detail', id, origin, state: 'ready', goal: result.value, expandedSources, entry: native?.entry };
@@ -1413,7 +1430,14 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       preserve: !stillHere,
       fallback: returnedFocus ? 'detail-heading' : undefined,
     });
-    if (stillHere && resume && returnedFocus === 'browser-documents') goalListings?.resume(resume);
+    if (stillHere && returnedFocus === 'browser-documents') {
+      if (resume) goalListings?.resume(resume);
+      else if (linked && continueToLinked && result.ok) {
+        if (result.value.createdAt === linked.goal.createdAt && result.value.title === linked.goal.title)
+          goalListings?.prepareLinked(linked.listing);
+        else announce('Kareero could not confirm the linked listing and its goal.');
+      }
+    }
     if (!opened) announce(!result.ok && result.code === 'goal_not_found' ? 'This goal could not be found.'
       : restoreHistoryAccess ? 'Can’t restore application history for this goal right now.' : 'Can’t open this goal right now.');
   }
