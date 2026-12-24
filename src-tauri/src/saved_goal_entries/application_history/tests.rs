@@ -823,3 +823,95 @@ pub(crate) fn read_ordinary_reports(
     );
     println!("\nKAREERO_REPORT_PROGRESS reader unrelated");
 }
+
+#[test]
+fn report_changes_accept_only_a_current_child_and_the_original_record() {
+    use serde_json::{from_value, json};
+    let entry = Uuid::new_v4();
+    let identity = json!({"reportId": Uuid::new_v4(), "originalRequestId": Uuid::new_v4()});
+    let read = json!({"entry": entry, "identity": identity, "afterRevision": null});
+    let offer =
+        json!({"entry":entry, "identity":identity, "expectedRevision":1, "action":"correct"});
+    assert!(from_value::<ReadChangesInput>(read.clone()).is_ok());
+    assert!(from_value::<ChangeOfferInput>(offer.clone()).is_ok());
+    for name in ["entry", "identity", "afterRevision"] {
+        let mut missing = read.clone();
+        missing.as_object_mut().unwrap().remove(name);
+        assert!(from_value::<ReadChangesInput>(missing).is_err());
+    }
+    for bad in [
+        json!(0),
+        json!(-1),
+        json!(1.5),
+        json!(9_007_199_254_740_992_i64),
+    ] {
+        let mut invalid = read.clone();
+        invalid["afterRevision"] = bad.clone();
+        assert!(from_value::<ReadChangesInput>(invalid).is_err());
+        let mut invalid = offer.clone();
+        invalid["expectedRevision"] = bad;
+        assert!(from_value::<ChangeOfferInput>(invalid).is_err());
+    }
+    for name in ["reportId", "originalRequestId"] {
+        let mut invalid = read.clone();
+        invalid["identity"][name] = json!(Uuid::nil());
+        assert!(from_value::<ReadChangesInput>(invalid).is_err());
+    }
+    for name in ["path", "applicant", "posting", "timestamp", "permission"] {
+        let mut invalid = offer.clone();
+        invalid[name] = json!(true);
+        assert!(from_value::<ChangeOfferInput>(invalid).is_err());
+    }
+    let mut invalid = offer.clone();
+    invalid["identity"]["goal"] = json!(Uuid::new_v4());
+    assert!(from_value::<ChangeOfferInput>(invalid).is_err());
+    let mut invalid = offer;
+    invalid["action"] = json!("send");
+    assert!(from_value::<ChangeOfferInput>(invalid).is_err());
+}
+
+#[test]
+fn correction_needs_a_calendar_choice_and_withdrawal_cannot_change_reported_fields() {
+    use serde_json::{from_value, json};
+    let entry = Uuid::new_v4();
+    let request = json!({
+        "action":"correct", "requestId":Uuid::new_v4(), "reportId":Uuid::new_v4(),
+        "originalRequestId":Uuid::new_v4(), "expectedRevision":1,
+        "reportedChannel":"email", "applicationDate":null
+    });
+    let accepted = |request: &Value| {
+        from_value::<ChangeRequestInput>(json!({"entry": entry, "request": request})).is_ok()
+    };
+    assert!(accepted(&request));
+    let mut known = request.clone();
+    known["applicationDate"] = json!("2024-02-29");
+    assert!(accepted(&known));
+    for (name, value) in [
+        ("expectedRevision", json!(0)),
+        ("expectedRevision", json!(9_007_199_254_740_992_i64)),
+        ("applicationDate", json!("2023-02-29")),
+        ("reportedChannel", json!("cancel")),
+        ("requestId", request["originalRequestId"].clone()),
+        ("reportId", json!(Uuid::nil())),
+        ("confirmedBy", json!("renderer")),
+    ] {
+        let mut invalid = request.clone();
+        invalid[name] = value;
+        assert!(!accepted(&invalid));
+    }
+    let mut withdraw = request.clone();
+    withdraw.as_object_mut().unwrap().remove("applicationDate");
+    assert!(!accepted(&withdraw));
+    withdraw["action"] = json!("withdraw");
+    assert!(!accepted(&withdraw));
+    withdraw.as_object_mut().unwrap().remove("reportedChannel");
+    assert!(accepted(&withdraw));
+    withdraw["applicationDate"] = Value::Null;
+    assert!(!accepted(&withdraw));
+    for invalid in [
+        json!({"entry":Uuid::nil(), "request":request}),
+        json!({"entry":entry, "request":request,"posting":{}}),
+    ] {
+        assert!(from_value::<ChangeRequestInput>(invalid).is_err());
+    }
+}
