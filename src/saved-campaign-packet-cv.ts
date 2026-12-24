@@ -283,6 +283,9 @@ export function mountSavedPacketCvReader(options: ReaderOptions) {
     view.append(summary, close);
     if (result.state === 'ready') {
       const { document: file, draft } = confirmed.review;
+      status.textContent = text.childElementCount
+        ? 'Original saved CV confirmed again. The text below is from your earlier check.'
+        : 'Original saved CV confirmed again. Choose Compare saved text to read the Word paragraphs.';
       presentDraftComparison(view, summary, `${file.filename} · Version ${file.fileVersionId}`, result, draft.request.language);
     } else {
       const reason = result.state === 'no_draft' ? 'No saved draft is linked to this CV.'
