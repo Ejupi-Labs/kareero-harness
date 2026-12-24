@@ -176,6 +176,19 @@ pub(in crate::goal_agent) fn write<T>(
         Ok(())
     };
     current()?;
+    let witness =
+        store_file::StoreFile::bind(root, LEGACY_DATABASE, true).map_err(|_| unavailable())?;
+    if !witness
+        .matches_handle(&original)
+        .map_err(|_| unavailable())?
+    {
+        return Err(unavailable());
+    }
+    let mut passive =
+        crate::career_document_db::open_bound_initialized_read(&witness, root, LEGACY_DATABASE)
+            .map_err(|_| unavailable())?;
+    let before = passive.transaction()?;
+    validate(&before, &owner)?;
     let mut db = open_private_database(&root.join(LEGACY_DATABASE), false)
         .map_err(|_| unavailable())?
         .ok_or_else(unavailable)?;
@@ -184,7 +197,88 @@ pub(in crate::goal_agent) fn write<T>(
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     current()?;
     validate(&tx, &owner)?;
+    before.rollback()?;
+    current()?;
     change(tx, &current)
+}
+
+/// Use the original session, request and material owners. The private
+/// proposal and any delivery reservations commit with that same revision.
+pub(in crate::goal_agent) fn apply<T>(
+    root: &Path,
+    request: Request<'_>,
+    hash: [u8; 32],
+    validate_session: impl Fn(&Connection, &Session) -> Result<()>,
+    action: impl FnOnce(&Transaction<'_>, &mut Session) -> Result<(MaterialClaim, T)>,
+    confirm: impl FnOnce(&Transaction<'_>, &Session, &T) -> Result<()>,
+) -> Result<Mutation<T>> {
+    uuid(request.goal)?;
+    uuid(request.id)?;
+    write(root, |tx, current| {
+        let mut session = load(&tx, request.goal)?;
+        validate_session(&tx, &session)?;
+        if replay(&tx, request, &hash)? {
+            current()?;
+            return Ok(Mutation {
+                session,
+                effect: None,
+            });
+        }
+        if session.revision != request.revision {
+            return Err(AgentError::stale(session.revision));
+        }
+        persist(&tx, &mut session)?;
+        tx.execute(
+            "INSERT INTO requests VALUES (?1,?2,?3)",
+            params![request.id, request.goal, hash.as_slice()],
+        )?;
+        let (materials, effect) = action(&tx, &mut session)?;
+        write_state(&tx, &session)?;
+        validate_session(&tx, &session)?;
+        materials.commit(root, || {
+            current()?;
+            confirm(&tx, &session, &effect)?;
+            current()?;
+            tx.commit()
+                .map_err(|_| AgentError::new("write_outcome_unknown"))
+        })?;
+        Ok(Mutation {
+            session,
+            effect: Some(effect),
+        })
+    })
+}
+
+pub(in crate::goal_agent) fn checkpoint(
+    root: &Path,
+    goal: &str,
+    validate_session: impl Fn(&Connection, &Session) -> Result<()>,
+    change: impl FnOnce(&Transaction<'_>, &mut Session) -> Result<()>,
+) -> Result<Session> {
+    uuid(goal)?;
+    write(root, |tx, current| {
+        let mut session = load(&tx, goal)?;
+        validate_session(&tx, &session)?;
+        if session.revision == 0 {
+            return Err(unavailable());
+        }
+        change(&tx, &mut session)?;
+        persist(&tx, &mut session)?;
+        validate_session(&tx, &session)?;
+        current()?;
+        tx.commit()
+            .map_err(|_| AgentError::new("write_outcome_unknown"))?;
+        Ok(session)
+    })
+}
+
+pub(in crate::goal_agent) fn commit_session(
+    tx: Transaction<'_>,
+    state: &mut Session,
+) -> Result<()> {
+    persist(&tx, state)?;
+    tx.commit()
+        .map_err(|_| AgentError::new("write_outcome_unknown"))
 }
 
 #[cfg(test)]
