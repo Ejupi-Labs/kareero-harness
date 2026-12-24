@@ -141,13 +141,21 @@ OPENING_CASES = (
 OPENING_REVIEW = "the_approved_page_stays_with_its_own_job_without_exposing_a_second_source"
 ENROLLED_DISCOVERY = "discovery_joins_the_real_enrolled_company_and_policy_owners"
 DISCOVERY_CONFIRMED = "PROTECTED_EMPLOYER_DISCOVERY_ENROLLED_OWNER_CONFIRMED"
-OPTED_IN_CASES = (*OPENING_CASES, OPENING_REVIEW, ENROLLED_DISCOVERY)
+CAMPAIGN_MARKERS = {
+    "an_original_campaign_approval_cannot_resume_after_reinstatement": "PROTECTED_CAMPAIGN_REVIEW_RETAINED",
+    "an_exclusion_after_claim_keeps_both_reservations_without_contact": "PROTECTED_CAMPAIGN_CONTACT_PREVENTED",
+    "a_later_exclusion_preserves_the_original_application_arrival": "PROTECTED_CAMPAIGN_CONTACT_OBSERVED",
+}
+CAMPAIGN_CASES = tuple(CAMPAIGN_MARKERS)
+OPTED_IN_CASES = (*OPENING_CASES, OPENING_REVIEW, ENROLLED_DISCOVERY, *CAMPAIGN_CASES)
 CASES.update({name: SOURCE_OWNER + "openings::" + name for name in OPENING_CASES})
 CASES[OPENING_REVIEW] = "saved_goal_entries::feature::company_follow::tests::" + OPENING_REVIEW
 CASES[ENROLLED_DISCOVERY] = "saved_goal_entries::feature::tests::employer_discovery::" + ENROLLED_DISCOVERY
 CHECKS.update({name: "KAREERO_COMPANY_WRITE_CHECK " + name for name in OPENING_CASES})
 CHECKS[OPENING_REVIEW] = "KAREERO_COMPANY_WRITE_CHECK verified-opening=1 private=1"
 CHECKS[ENROLLED_DISCOVERY] = DISCOVERY_CONFIRMED
+CASES.update({name: "saved_goal_entries::feature::tests::employer_discovery::deferred_application::" + name for name in CAMPAIGN_CASES})
+CHECKS.update(CAMPAIGN_MARKERS)
 PRIVATE_EXPERIENCE_CASES = (
     "private_experience_first_save_and_editor_revisions_are_independent",
     "private_experience_missing_or_substituted_witness_never_provisions",
@@ -227,6 +235,7 @@ COMPANY_PANIC_SOURCES = {
     "src/saved_goal_entries/feature/company_records/tests.rs": ("company-website", 1024, (NAMED_PAGE,)),
     "src/saved_goal_entries/feature/company_follow/tests.rs": ("company-retry", 1024, ("company-direct", OPENING_REVIEW)),
     "src/saved_goal_entries/feature/tests/employer_discovery.rs": ("employer-discovery", 1024, (ENROLLED_DISCOVERY,)),
+    "src/saved_goal_entries/feature/tests/employer_discovery/deferred_application.rs": ("campaign-application", 1024, CAMPAIGN_CASES),
     COMPANY_FIXTURE_SOURCE + ".rs": ("company-fixture", 512, COMPANY_CASES),
     COMPANY_FIXTURE_SOURCE + "/projection.rs": ("company-projection", 1024, ("company-reader",)),
     "src/saved_goal_entries/feature/tests/company_shelf.rs": ("company-wire", 512, ("company-reader",)),
@@ -243,7 +252,7 @@ CHECK_SIGNALS = ("KAREERO_ACCOUNT_CHECK", "KAREERO_WRITING_CHECK", "KAREERO_LOCA
                  "KAREERO_REPORT_STORAGE_CHECK", "KAREERO_PERSONAL_APPLICATION_CHECK",
                  "KAREERO_EMPLOYER_STORE_CHECK",
                  "KAREERO_COMPANY_SHELF_CHECK", "KAREERO_COMPANY_WRITE_CHECK",
-                 "KAREERO_PRIVATE_EXPERIENCE_CHECK", DISCOVERY_CONFIRMED)
+                 "KAREERO_PRIVATE_EXPERIENCE_CHECK", DISCOVERY_CONFIRMED, *CAMPAIGN_MARKERS.values())
 REPORT_EVIDENCE = "ordinary-report-receipts.json"
 WRITING_EVIDENCE = "writing-direction-restart-evidence.json"
 OLDER_ITEM = b"synthetic existing saved item"
@@ -435,8 +444,9 @@ def check_output(case, output):
     require(len(results) == 1 and results[0].startswith(
         "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; "))
     require(not any("EMPLOYER_CHILD_FAILURE" in line for line in lines))
-    if case != ENROLLED_DISCOVERY:
-        require(not any(DISCOVERY_CONFIRMED in line for line in lines))
+    for role, marker in ((ENROLLED_DISCOVERY, DISCOVERY_CONFIRMED), *CAMPAIGN_MARKERS.items()):
+        if case != role:
+            require(not any(marker in line for line in lines))
     signals = [line for line in lines if line.startswith(CHECK_SIGNALS)]
     if case in LOCAL_LETTER_CASES:
         require(not signals)
