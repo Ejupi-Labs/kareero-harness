@@ -58,12 +58,13 @@ type ReinstatementReview = ReadyReview & {
 };
 
 type ShelfPage = {
-  status: 'available';
   owner: ExclusionOwner;
-  decisions: readonly ExclusionRow[];
   originals: readonly OriginalExclusionOperation[];
   next: ExclusionSelector<'shelf-page'> | null;
-};
+} & (
+  | { status: 'available'; decisions: readonly ExclusionRow[] }
+  | { status: 'unresolved' }
+);
 
 interface OriginalDecisionReader {
   checkOriginal(original: ExclusionSelector<'original'>, view: AbortSignal): Promise<ExclusionOutcome>;

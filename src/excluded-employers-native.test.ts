@@ -150,6 +150,37 @@ it.each([
   expect(await options.forGoal(goal()).readShelf(null, new AbortController().signal)).toEqual({ status: 'unavailable' });
 });
 
+it('accepts only authenticated unresolved shelf pages and checks the exact original passively', async () => {
+  const longGoal = { ...owner, goal: '鉄'.repeat(90) };
+  const page = { status: 'unresolved', owner: longGoal, originals: shelf.originals, next: cursor };
+  const last = { status: 'unresolved', owner: longGoal, originals: [], next: null };
+  const call = vi.fn<Invoke>().mockResolvedValueOnce(page).mockResolvedValueOnce({ status: 'not-confirmed' })
+    .mockResolvedValueOnce(last);
+  const port = createEmployerExclusionOption(call).forGoal(goal());
+  const view = new AbortController().signal;
+  expect(await port.readShelf(null, view)).toEqual(page);
+  expect(await port.checkOriginal(exclusion.original, view)).toEqual({ status: 'not-confirmed' });
+  expect(await port.readShelf(cursor, view)).toEqual(last);
+  expect(call.mock.calls).toEqual([
+    [command, input(goalEntry, 'shelf', { after: null })],
+    [command, input(goalEntry, 'check', { original: exclusion.original })],
+    [command, input(goalEntry, 'shelf', { after: cursor })],
+  ]);
+});
+
+it.each([
+  { status: 'unresolved', owner, originals: shelf.originals, next: null, decisions: [] },
+  { status: 'unresolved', owner, originals: shelf.originals, next: null, pending: true },
+  { status: 'unavailable', owner, originals: shelf.originals, next: null },
+  { status: 'unresolved', owner: { ...owner, goal: '鉄'.repeat(201) }, originals: [], next: null },
+  { status: 'unresolved', owner: { ...owner, account: '鉄'.repeat(90) }, originals: [], next: null },
+  { status: 'unresolved', owner: { ...owner, applicant: '鉄'.repeat(90) }, originals: [], next: null },
+])('holds malformed unresolved shelf projections without disclosing originals', async response => {
+  const call = vi.fn<Invoke>().mockResolvedValue(response);
+  const port = createEmployerExclusionOption(call).forGoal(goal());
+  expect(await port.readShelf(null, new AbortController().signal)).toEqual({ status: 'unavailable' });
+});
+
 it('holds noncanonical entry or evidence selectors and hides results after departing the retained entry', async () => {
   const late = deferred<unknown>();
   const call = vi.fn<Invoke>().mockReturnValue(late.promise);
@@ -211,7 +242,7 @@ it('holds a goal that departs before borrowing and during synchronous request bi
 });
 
 it('mounts the injected native port in the controlled goal and retires a cancelled saved-company review', async () => {
-  const target: Goal = { id: handle(20), title: owner.goal, aim: null, createdAt: active.committedAt };
+  const target: Goal = { id: handle(20), title: owner.goal, aim: null, createdAt: '2026-12-19T13:01:00.000Z' };
   const company = { company: handle(21), name: employer.name, officialDomain: employer.officialDomain, qualifier: employer.officialCue };
   const source = {
     name: company.name, officialDomain: company.officialDomain, qualifier: company.qualifier,
@@ -244,7 +275,7 @@ it('mounts the injected native port in the controlled goal and retires a cancell
     adapter, retainedInvoke: retained, entrance: false, employerExclusion: createEmployerExclusionOption(native),
   }).dispose;
   async function click(selector: string) {
-    await vi.waitFor(() => expect(root.querySelector(selector)).toBeTruthy());
+    await vi.waitFor(() => expect(root.querySelector(selector), selector).toBeTruthy());
     root.querySelector<HTMLButtonElement>(selector)!.click();
   }
   await click('[data-action="open-recent"]');
