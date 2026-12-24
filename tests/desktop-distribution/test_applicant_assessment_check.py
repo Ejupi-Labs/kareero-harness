@@ -623,6 +623,7 @@ class AssessmentChecks(unittest.TestCase):
 
     def test_only_exact_compound_visits_and_the_restart_editor_have_extended_deadlines(self):
         compound_employer_cases = (
+            "deliberate_employer_transaction_reopens_the_original_and_closes_only_its_decision",
             "only_the_selected_company_can_be_excluded_and_restored_under_the_original_goal",
             "discovery_joins_the_real_enrolled_company_and_policy_owners",
             "an_original_campaign_approval_cannot_resume_after_reinstatement",
@@ -662,6 +663,20 @@ class AssessmentChecks(unittest.TestCase):
                     CASES["company-existing"], "--exact", "--show-output", "--test-threads=1",
                 ])
             run.assert_called_once()
+
+    def test_entire_reinstatement_transaction_uses_the_retired_process_group(self):
+        case = "deliberate_employer_transaction_reopens_the_original_and_closes_only_its_decision"
+        selector = ("applicant_enrollment_bootstrap::linux::anchor::report_store::"
+                    "exclusion_store::transaction_tests::" + case)
+        self.assertEqual(CASES[case], selector)
+        arguments = [selector, "--exact", "--show-output", "--test-threads=1"]
+        with patch.object(driver, "employer_visit") as employer, patch.object(driver.subprocess, "run") as run, \
+                patch.object(driver.time, "monotonic", side_effect=[2, 134.25]), patch("builtins.print") as printed:
+            employer.return_value = "result"
+            self.assertEqual(driver.invoke("test-binary", "case", {}, arguments), "result")
+            run.assert_not_called()
+            employer.assert_called_once_with(["test-binary", *arguments], "case", {}, 360)
+            printed.assert_called_once_with(f"Applicant proof elapsed {case} 132.250s", flush=True)
 
     def test_original_employer_visit_retires_nested_reader_before_returning_a_timeout(self):
         visit = [CASES[driver.SELECTED_EMPLOYER], "--exact", "--show-output", "--test-threads=1"]
