@@ -77,6 +77,22 @@ fn display(value: impl Serialize) -> Result<Value, Unavailable> {
     serde_json::to_value(value).map_err(|_| Unavailable)
 }
 
+fn submission_reply(
+    outcome: Result<CheckOutcome, Unconfirmed>,
+    live: &dyn Fn() -> bool,
+    refuse: Option<impl FnOnce() -> bool>,
+) -> Result<Value, Unavailable> {
+    let reply = match outcome {
+        Ok(outcome) => selectors::project_outcome(outcome),
+        Err(_) if refuse.is_some_and(|retire| live() && retire()) => selectors::Outcome::Refused,
+        Err(_) => selectors::project_outcome(CheckOutcome::Unconfirmed),
+    };
+    if !live() {
+        return Err(Unavailable);
+    }
+    display(reply)
+}
+
 fn employer(review: &SavedEmployerReview) -> EmployerLabel {
     EmployerLabel {
         company_name: review.evidence().name.clone(),
@@ -236,12 +252,24 @@ impl Session<'_> {
                 },
             },
             OffsetDateTime::now_utc,
-        )
-        .unwrap_or(CheckOutcome::Unconfirmed);
-        if !live() {
-            return Err(Unavailable);
-        }
-        display(selectors::project_outcome(outcome))
+        );
+        let retire = |review| {
+            self.with_views(|views| {
+                Ok(views.refuse_unretained_exclusion(
+                    self.account,
+                    review,
+                    confirmation,
+                    request.as_bytes(),
+                    Instant::now(),
+                ))
+            })
+            .unwrap_or(false)
+        };
+        let refusal = matches!(policy, store::ReviewedAction::Exclusion(_))
+            .then(|| confirmation.exclusion_review())
+            .flatten()
+            .map(|review| move || retire(review));
+        submission_reply(outcome, &live, refusal)
     }
 }
 
@@ -388,4 +416,51 @@ pub(crate) fn visit_employer_decisions<R: tauri::Runtime>(
     }
     let issuer = applicant_issuer(&window, action.purpose()).ok_or(Unavailable)?;
     state.visit_employer(&caller, issuer.as_ref(), action, review)
+}
+
+#[cfg(test)]
+mod submission_reply_tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn only_a_current_proven_writer_refusal_is_disclosed() {
+        let called = Cell::new(0);
+        let retire = || {
+            called.set(called.get() + 1);
+            true
+        };
+        assert_eq!(
+            submission_reply(Err(Unconfirmed), &|| true, Some(retire)).unwrap(),
+            json!({"status":"refused"})
+        );
+        assert_eq!(called.get(), 1);
+        assert_eq!(
+            submission_reply(Ok(CheckOutcome::Unconfirmed), &|| true, Some(retire)).unwrap(),
+            json!({"status":"not-confirmed"})
+        );
+        assert_eq!(
+            submission_reply(Err(Unconfirmed), &|| true, None::<fn() -> bool>).unwrap(),
+            json!({"status":"not-confirmed"})
+        );
+        assert_eq!(
+            submission_reply(Err(Unconfirmed), &|| true, Some(|| false)).unwrap(),
+            json!({"status":"not-confirmed"})
+        );
+        assert!(submission_reply(Err(Unconfirmed), &|| false, Some(retire)).is_err());
+        assert_eq!(called.get(), 1);
+
+        let live = Cell::new(true);
+        assert!(
+            submission_reply(
+                Err(Unconfirmed),
+                &|| live.get(),
+                Some(|| {
+                    live.set(false);
+                    true
+                }),
+            )
+            .is_err()
+        );
+    }
 }

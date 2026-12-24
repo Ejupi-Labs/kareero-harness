@@ -86,15 +86,15 @@ fn original_check_retains_only_the_one_claimed_request_for_the_live_owner() {
     assert!(views.original(account, key, now).is_err());
     assert!(
         views
-            .claim_confirmation(other, key, label(), first.as_bytes(), now)
+            .claim_confirmation(other, key, label(), first.as_bytes(), now, None)
             .is_err()
     );
     let claim = views
-        .claim_confirmation(account, key, label(), first.as_bytes(), now)
+        .claim_confirmation(account, key, label(), first.as_bytes(), now, None)
         .unwrap();
     assert!(
         views
-            .claim_confirmation(account, key, label(), second.as_bytes(), now)
+            .claim_confirmation(account, key, label(), second.as_bytes(), now, None)
             .is_err()
     );
     assert!(views.original(account, key, now).is_err());
@@ -126,18 +126,18 @@ fn retirement_discards_only_its_original_and_never_resurrects_a_confirmation() {
     let retired = views.reserve_original(account, now).unwrap();
     let keep = views.reserve_original(account, now).unwrap();
     let claim = views
-        .claim_confirmation(account, retired, label(), frozen.as_bytes(), now)
+        .claim_confirmation(account, retired, label(), frozen.as_bytes(), now, None)
         .unwrap();
     assert!(views.retire_original(account, retired, now).is_ok());
     assert!(!views.retain_original(account, &claim, frozen.as_bytes(), now));
     assert!(
         views
-            .claim_confirmation(account, retired, label(), frozen.as_bytes(), now)
+            .claim_confirmation(account, retired, label(), frozen.as_bytes(), now, None)
             .is_err()
     );
     assert!(
         views
-            .claim_confirmation(account, keep, label(), frozen.as_bytes(), now)
+            .claim_confirmation(account, keep, label(), frozen.as_bytes(), now, None)
             .is_ok()
     );
     assert!(
@@ -193,14 +193,14 @@ fn owner_matching_refuses_every_changed_authority_generation_and_store_regressio
     ] {
         assert!(
             views
-                .claim_confirmation(changed, key, label(), frozen.as_bytes(), now)
+                .claim_confirmation(changed, key, label(), frozen.as_bytes(), now, None)
                 .is_err()
         );
         assert!(views.reserve_original(changed, now).is_err());
     }
     assert!(
         views
-            .claim_confirmation(held, key, label(), frozen.as_bytes(), now)
+            .claim_confirmation(held, key, label(), frozen.as_bytes(), now, None)
             .is_ok()
     );
 }
@@ -304,7 +304,7 @@ fn shelf_originals_expire_and_evict_independently_of_the_confirmation_check() {
     let mut views = Views::default();
     let key = views.reserve_original(account, now).unwrap();
     let claim = views
-        .claim_confirmation(account, key, label(), frozen.as_bytes(), now)
+        .claim_confirmation(account, key, label(), frozen.as_bytes(), now, None)
         .unwrap();
     assert!(views.retain_original(account, &claim, frozen.as_bytes(), now));
     let mut first = None;
@@ -370,5 +370,154 @@ fn pending_originals_allow_exact_checks_without_an_empty_decision_list() {
     assert_eq!(
         views.original(account, key, now).unwrap(),
         original.as_bytes()
+    );
+}
+
+#[test]
+fn refusal_consumes_only_the_exact_unretained_exclusion_claim() {
+    let account = account();
+    let now = Instant::now();
+    let review = ExclusionReviewKey(Uuid::new_v4());
+    let other_review = ExclusionReviewKey(Uuid::new_v4());
+    let frozen = request(account, DecisionScopeChoice::ThisGoal);
+    let unrelated = request(account, DecisionScopeChoice::AllGoals);
+    let mut views = Views::default();
+    let original = views.reserve_original(account, now).unwrap();
+    let other = views.reserve_original(account, now).unwrap();
+    let confirmation = views
+        .claim_confirmation(
+            account,
+            original,
+            label(),
+            frozen.as_bytes(),
+            now,
+            Some(review),
+        )
+        .unwrap();
+    let other_confirmation = views
+        .claim_confirmation(
+            account,
+            other,
+            label(),
+            unrelated.as_bytes(),
+            now,
+            Some(other_review),
+        )
+        .unwrap();
+
+    assert!(!views.refuse_unretained_exclusion(
+        account,
+        other_review,
+        &confirmation,
+        frozen.as_bytes(),
+        now
+    ));
+    assert!(!views.refuse_unretained_exclusion(
+        account,
+        review,
+        &other_confirmation,
+        unrelated.as_bytes(),
+        now
+    ));
+    assert!(!views.refuse_unretained_exclusion(
+        account,
+        review,
+        &confirmation,
+        unrelated.as_bytes(),
+        now
+    ));
+    let stale = Account {
+        selection: Uuid::new_v4(),
+        ..account
+    };
+    assert!(!views.refuse_unretained_exclusion(
+        stale,
+        review,
+        &confirmation,
+        frozen.as_bytes(),
+        now
+    ));
+    assert!(!views.refuse_unretained_exclusion(
+        account,
+        review,
+        &confirmation,
+        frozen.as_bytes(),
+        now + LIFETIME
+    ));
+
+    assert!(views.refuse_unretained_exclusion(
+        account,
+        review,
+        &confirmation,
+        frozen.as_bytes(),
+        now
+    ));
+    assert!(!views.refuse_unretained_exclusion(
+        account,
+        review,
+        &confirmation,
+        frozen.as_bytes(),
+        now
+    ));
+    assert!(!views.retain_original(account, &confirmation, frozen.as_bytes(), now));
+    assert!(views.original(account, original, now).is_err());
+    assert!(views.retain_original(account, &other_confirmation, unrelated.as_bytes(), now));
+    assert_eq!(
+        views.original(account, other, now).unwrap(),
+        unrelated.as_bytes()
+    );
+}
+
+#[test]
+fn retained_or_unproved_claims_cannot_release_an_exclusion_refusal() {
+    let account = account();
+    let now = Instant::now();
+    let review = ExclusionReviewKey(Uuid::new_v4());
+    let frozen = request(account, DecisionScopeChoice::ThisGoal);
+    let mut views = Views::default();
+    let original = views.reserve_original(account, now).unwrap();
+    let mut confirmation = views
+        .claim_confirmation(
+            account,
+            original,
+            label(),
+            frozen.as_bytes(),
+            now,
+            Some(review),
+        )
+        .unwrap();
+
+    let expiry = confirmation.expires;
+    confirmation.expires += Duration::from_secs(1);
+    assert!(!views.refuse_unretained_exclusion(
+        account,
+        review,
+        &confirmation,
+        frozen.as_bytes(),
+        now
+    ));
+    confirmation.expires = expiry;
+    let claimed = Arc::clone(&confirmation.bytes);
+    confirmation.bytes = Arc::from(frozen.as_bytes());
+    assert!(!views.refuse_unretained_exclusion(
+        account,
+        review,
+        &confirmation,
+        frozen.as_bytes(),
+        now
+    ));
+    confirmation.bytes = claimed;
+
+    assert!(views.retain_original(account, &confirmation, frozen.as_bytes(), now));
+    assert!(!views.refuse_unretained_exclusion(
+        account,
+        review,
+        &confirmation,
+        frozen.as_bytes(),
+        now
+    ));
+    assert_eq!(
+        views.original(account, original, now).unwrap(),
+        frozen.as_bytes()
     );
 }

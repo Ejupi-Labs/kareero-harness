@@ -270,6 +270,7 @@ impl ShelfPage {
 pub(in super::super) enum Outcome {
     NotConfirmed,
     NotApplied,
+    Refused,
     Excluded {
         decision: Decision,
         applicable_coverage: Vec<Scope>,
