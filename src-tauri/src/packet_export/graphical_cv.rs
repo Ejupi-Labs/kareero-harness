@@ -1,19 +1,22 @@
 //! Editable, photo-free comparison output. All text comes from the materialized
 //! CV. The caller supplies explicit presentation choices for that same ledger.
 use super::{DOC_RELS, ROOT_RELS, TYPES};
-use crate::campaign_materials::{
-    Draft, DraftParagraph, FactChoice, Kind, NarrativeChoice, Provenance,
-};
+#[cfg(test)]
+use crate::campaign_materials::NarrativeChoice;
+use crate::campaign_materials::{Draft, DraftParagraph, FactChoice, Kind, Provenance};
+use serde::{Deserialize, Serialize};
 use std::io::{self, Cursor, Write};
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum ColumnWidths {
     Equal,
     WiderLeft,
     WiderRight,
 }
 
+#[cfg(test)]
 pub(crate) struct Layout<'a> {
     /// Explicit designation of the selected narrative's two leading lines.
     pub name_and_contact: Option<&'a NarrativeChoice>,
@@ -23,6 +26,7 @@ pub(crate) struct Layout<'a> {
     pub start_next: Option<&'a FactChoice>,
 }
 
+#[cfg(test)]
 pub(crate) struct Composition {
     pub bytes: Vec<u8>,
     pub identity_applied: bool,
@@ -64,11 +68,12 @@ fn match_group(
     next: &mut usize,
     text: &str,
     source: Provenance,
+    exact_text: bool,
 ) -> io::Result<()> {
     let first = *next;
     for line in text.lines().filter(|line| !line.trim().is_empty()) {
         let paragraph = paragraphs.get(*next).ok_or_else(invalid)?;
-        if paragraph.text != line || paragraph.provenance != source {
+        if (exact_text && paragraph.text != line) || paragraph.provenance != source {
             return Err(invalid());
         }
         *next += 1;
@@ -79,11 +84,11 @@ fn match_group(
     Ok(())
 }
 
-pub(crate) fn compose(draft: &Draft, layout: &Layout<'_>) -> io::Result<Composition> {
+fn start_of_body(draft: &Draft) -> io::Result<usize> {
     let request = &draft.request;
     let paragraphs = &draft.paragraphs;
     if request.kind != Kind::Cv
-        || request.facts.is_empty()
+        || (request.facts.is_empty() && request.narrative.is_none())
         || request.facts.len() != draft.facts.len()
         || paragraphs.len() > 64
         || paragraphs.first().is_none_or(|p| {
@@ -102,9 +107,21 @@ pub(crate) fn compose(draft: &Draft, layout: &Layout<'_>) -> io::Result<Composit
                 file_version_id: selected.file_version_id.clone(),
                 content_digest: selected.content_digest.clone(),
             },
+            true,
         )?;
     }
-    let body_start = next;
+    Ok(next)
+}
+
+#[cfg(test)]
+pub(crate) fn compose(draft: &Draft, layout: &Layout<'_>) -> io::Result<Composition> {
+    let request = &draft.request;
+    let paragraphs = &draft.paragraphs;
+    if request.facts.is_empty() {
+        return Err(invalid());
+    }
+    let body_start = start_of_body(draft)?;
+    let mut next = body_start;
     let identity_applied = body_start == 3 && layout.name_and_contact == request.narrative.as_ref();
     let mut headings = Vec::new();
     let mut column_break = None;
@@ -124,6 +141,7 @@ pub(crate) fn compose(draft: &Draft, layout: &Layout<'_>) -> io::Result<Composit
                 id: choice.id.clone(),
                 revision: choice.revision.clone(),
             },
+            true,
         )?;
         if layout.headings.contains(&choice) {
             if next - first < 2 {
@@ -144,7 +162,72 @@ pub(crate) fn compose(draft: &Draft, layout: &Layout<'_>) -> io::Result<Composit
     {
         return Err(invalid());
     }
+    let bytes = write_columns(
+        paragraphs,
+        body_start,
+        identity_applied,
+        &headings,
+        layout.widths,
+        column_break,
+    )?;
+    Ok(Composition {
+        bytes,
+        identity_applied,
+    })
+}
 
+/// The retained Materials read has already verified the full authored and
+/// membership ancestry. Count its original occurrences per source, while the
+/// exact effective saved paragraph text remains the text written to Word.
+pub(crate) fn compose_retained(
+    draft: &Draft,
+    widths: ColumnWidths,
+    start_next: Option<&FactChoice>,
+) -> io::Result<Vec<u8>> {
+    let request = &draft.request;
+    let paragraphs = &draft.paragraphs;
+    let body_start = start_of_body(draft)?;
+    let mut next = body_start;
+    let mut column_break = None;
+    for (choice, fact) in request.facts.iter().zip(&draft.facts) {
+        if choice.id != fact.id
+            || choice.revision != fact.revision
+            || choice.wording != fact.contribution
+        {
+            return Err(invalid());
+        }
+        let first = next;
+        match_group(
+            paragraphs,
+            &mut next,
+            &fact.contribution,
+            Provenance::Fact {
+                id: fact.id.clone(),
+                revision: fact.revision.clone(),
+            },
+            false,
+        )?;
+        if Some(choice) == start_next {
+            if first == body_start || column_break.is_some() {
+                return Err(invalid());
+            }
+            column_break = Some(first);
+        }
+    }
+    if next != paragraphs.len() || column_break.is_some() != start_next.is_some() {
+        return Err(invalid());
+    }
+    write_columns(paragraphs, body_start, false, &[], widths, column_break)
+}
+
+fn write_columns(
+    paragraphs: &[DraftParagraph],
+    body_start: usize,
+    identity_applied: bool,
+    headings: &[usize],
+    widths: ColumnWidths,
+    column_break: Option<usize>,
+) -> io::Result<Vec<u8>> {
     let mut xml = format!(r#"<w:document xmlns:w="{WORD}"><w:body>"#);
     for (index, line) in paragraphs.iter().enumerate() {
         let style = if identity_applied && index == 1 {
@@ -181,7 +264,7 @@ pub(crate) fn compose(draft: &Draft, layout: &Layout<'_>) -> io::Result<Composit
             r#"<w:r><w:t xml:space="preserve">{text}</w:t></w:r></w:p>"#
         ));
     }
-    let (left, right) = match layout.widths {
+    let (left, right) = match widths {
         ColumnWidths::Equal => (4333, 4333),
         ColumnWidths::WiderLeft => (5070, 3596),
         ColumnWidths::WiderRight => (3596, 5070),
@@ -205,8 +288,5 @@ pub(crate) fn compose(draft: &Draft, layout: &Layout<'_>) -> io::Result<Composit
         )?;
         archive.write_all(value.as_bytes())?;
     }
-    Ok(Composition {
-        bytes: archive.finish()?.into_inner(),
-        identity_applied,
-    })
+    Ok(archive.finish()?.into_inner())
 }

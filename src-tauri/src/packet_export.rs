@@ -11,7 +11,6 @@ use std::{
 };
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
-#[cfg(test)]
 pub(crate) mod graphical_cv;
 
 #[derive(Serialize, Debug)]

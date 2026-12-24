@@ -5101,3 +5101,6 @@ mod section_restore;
 
 #[path = "section_drag_baseline_tests.rs"]
 mod section_drag_baseline;
+
+#[path = "layout_preview_tests.rs"]
+mod layout_preview_checks;

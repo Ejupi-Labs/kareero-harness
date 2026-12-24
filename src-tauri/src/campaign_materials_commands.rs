@@ -7,8 +7,8 @@ use crate::{
         draft_order::{
             self, CheckInput as OrderCheckInput, DraftBinding, DraftView, ExportCheck, ExportInput,
             ExportReceipt, ExportReview, HistoryInput, OrderCheck, OrderSave, OrderSavePage,
-            ReadInput, SaveInput as OrderSaveInput, StageInput, TakeOverInput, saved_binding,
-            wording,
+            ReadInput, SaveInput as OrderSaveInput, StageInput, TakeOverInput, layout_preview,
+            saved_binding, wording,
         },
         letter_draft,
         standalone_letter::{self, ActiveAnchor, HistoryAnchor, OriginalLetter},
@@ -512,6 +512,17 @@ pub(crate) async fn campaign_cv_wording(
         .map_err(|_| Error::StoreUnavailable)
     })
     .await
+}
+
+#[tauri::command]
+pub(crate) async fn preview_campaign_cv_layout<R: Runtime>(
+    app: AppHandle<R>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<layout_preview::Preview, Error> {
+    let value = saved_cv_reference_input(request.body()).ok_or(Error::InvalidRequest)?;
+    let input = layout_preview::Input::parse(value)?;
+    let path = root(&app)?;
+    local(move || layout_preview::preview(&path, input)).await
 }
 
 #[tauri::command]

@@ -30,3 +30,11 @@
 - [ ] T012 Collect the independent Architecture, Product Design, QA, applicable Brand and both implementation-lead dispositions for the precise revision and artifacts. Before merge reconcile all applicable findings, current head/base/merge, hosted checks, provider lineage and measured platform scope. Keep original plain, editor, inspection and release approval records independent. [SC-001–SC-004]
 
 Unit fixtures for the compositor and media guards can proceed in parallel after the native contract is accepted. Shared editor and Save ownership stays with the same implementation workstream. Installed acceptance requires the accepted editor and inspection integrations and completed combined source checks.
+
+## Compare the saved revision in the shared editor
+
+- [ ] Obtain independent specification review and record the saved head, Plain controls, existing editor lineage and independent ordered fixtures for this step.
+- [ ] Add failing native checks before connecting the passive read. Test the actual generated XML, ordered occurrences, one-line break, geometry and original custody, including reviewed wording and membership.
+- [ ] Add failing client and mounted editor journeys before changing either entry. Test stale replies, failure recovery, order versus placement, reading and keyboard return.
+- [ ] Wire the native command and both entries, verify the client, packaged capability, existing Plain flows and native tests, then obtain independent code, functional and visual review on the combined revision.
+- [ ] Keep separate the full graphical review, versioned Save, inspection, physical page, photo, History and installed gates. A comparison cannot finish those tasks.

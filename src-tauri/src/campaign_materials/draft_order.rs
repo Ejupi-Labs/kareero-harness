@@ -11,6 +11,7 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
 
 mod historical_file;
+pub(crate) mod layout_preview;
 #[cfg(all(test, unix))]
 pub(super) use historical_file::row_reads as historical_row_reads;
 pub(crate) mod saved_binding;
