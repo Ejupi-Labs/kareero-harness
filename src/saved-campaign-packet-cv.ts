@@ -122,7 +122,11 @@ export function mountSavedPacketCvReader(options: ReaderOptions) {
       return;
     }
     const selection = doc.getSelection();
-    if (selection && !selection.isCollapsed && selection.containsNode(held.feedback, true)) return;
+    if (selection && !selection.isCollapsed) {
+      for (let index = 0; index < selection.rangeCount; index++) {
+        if (selection.getRangeAt(index).intersectsNode(held.feedback)) return;
+      }
+    }
     interrupted = undefined;
     held.feedback.textContent = held.cue;
   }
