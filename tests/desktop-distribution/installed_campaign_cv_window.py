@@ -1,11 +1,11 @@
 """Bound the installed Campaign CV journey to the actual desktop and keyboard."""
 
-from collections import namedtuple
+from collections import deque, namedtuple
 from contextlib import contextmanager, nullcontext
 import re
 import time
 
-from installed_workspace_window import (WindowFailure, command, in_view, campaign_window_rows,
+from installed_workspace_window import (WindowFailure, belongs, command, in_view, campaign_window_rows,
                                         campaign_ancestry, campaign_document_path, BUTTON_ROLES,
                                         CAMPAIGN_DOCUMENT_CHECKS, CAMPAIGN_SHORTLIST_CHECKS, POST_DRAFT_TREE_REASONS)
 from installed_campaign_cv_records import GOAL, ROLE, FACTS, SOURCE_URL
@@ -30,9 +30,13 @@ ORIGINAL_SAVE_REASONS = frozenset('campaign-draft-original-' + stage for stage i
     'heading', 'opportunity', 'revision', 'facts', 'order', 'position',
     'review-control', 'review-focus', 'review-arrival', 'save-control', 'save-focus',
     'file-heading', 'file-name', 'file-version', 'file-length', 'file-inspect', 'file-evidence',
+    *(f'{phase}-arrival-{detail}' for phase in ('review', 'save') for detail in (
+        'registration', 'signal', 'owner', 'document', 'conflict', 'timeout', 'teardown')),
 ))
 POST_DRAFT_REASONS = POST_DRAFT_TREE_REASONS | ORIGINAL_SAVE_REASONS
 ID = r'[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}'
+REVIEWED_FILE = 'Reviewed revision 1. File not yet saved.'
+REVIEWED_SAVE = 'Save this document ' + REVIEWED_FILE
 MATCHES = 'Text matches · 3 paragraphs. Page layout and CV approval require separate checks.'
 CAPTION_ROLES = {'paragraph', 'section-text', 'static', 'text'}
 CAPTION_REFUSALS = ('choice', 'description', 'relation', 'caption-projection', 'enclosing-view')
@@ -256,6 +260,240 @@ def control_binding(tree, control):
                   index[key]['actual_parent'], index[key]['position']) for key in path)
 
 
+ARRIVAL_EVENTS = ('object:children-changed:add', 'object:state-changed:focused', 'object:state-changed:showing')
+MAX_ARRIVAL_EVENTS = 192
+MAX_PRESENTED_NODES = 224
+PRESENTED_BRANCHES = WORKSPACE_ROLES | {'list', 'list item', 'landmark', 'region', 'article', 'form'}
+VERSION_PRESENTATION = re.compile('Saved file version (' + ID + ')')
+SAVED_GROUP_PRESENTATION = re.compile(
+    re.escape(FILENAME) + r'\s+Saved file version (' + ID + r')\s+Revision 1 · [1-9][0-9]{0,8} bytes')
+INSPECT_PRESENTATION = re.compile(r'Inspect exported CV · ' + re.escape(FILENAME) + r' · Version (' + ID + ')')
+
+
+def arrival_reason(stage, detail):
+    return 'campaign-draft-original-' + stage + '-arrival-' + detail
+
+
+def native_arrival_api():
+    # pyatspi supplies Accessible aliases. The native listener exposes
+    # registration and teardown outcomes that its wrapper does not return.
+    import pyatspi as at
+    from gi.repository import Atspi, GLib
+    return Atspi, GLib.MainContext.default(), at
+
+
+class DraftArrival:
+    def __init__(self, journey, tree, chosen, stage):
+        require(stage in ('review', 'save'), 'campaign-input')
+        self.journey, self.stage, self.chosen = journey, stage, chosen
+        self.deadline = time.monotonic() + 15
+        path = campaign_document_path(tree)
+        self.need(path is not None and path == journey.starting_document_path, 'document')
+        self.document, self.pid, self.document_role, *_ = path[0]
+        self.owner = journey.app.process.pid
+        self.old = {row['id'] for row in tree}
+        self.queue = deque()
+        self.registered = []
+        self.listener = None
+        self.armed = False
+        self.overflow = False
+
+    def need(self, condition, detail):
+        require(condition, arrival_reason(self.stage, detail))
+
+    def budget(self):
+        self.need(time.monotonic() < self.deadline, 'timeout')
+
+    def current_registration(self):
+        self.document.clear_cache()
+        self.need(self.document.getRoleName() == self.document_role, 'document')
+        self.need(self.document.get_process_id() == self.pid and belongs(self.pid, self.owner)
+                  and self.application.get_process_id() == self.application_pid
+                  and belongs(self.application_pid, self.owner), 'owner')
+        self.need(self.document.getApplication() == self.application, 'registration')
+
+    def receive(self, event, _):
+        if not self.armed:
+            return
+        if len(self.queue) >= MAX_ARRIVAL_EVENTS:
+            self.overflow = True
+            return
+        try:
+            kind = ':'.join(str(event.rawType).split(':')[:3])
+            if kind in ARRIVAL_EVENTS and (kind == ARRIVAL_EVENTS[0] or event.detail1 == 1):
+                child = event.any_data if kind == ARRIVAL_EVENTS[0] else None
+                self.queue.append((kind, event.source, child))
+        except Exception:
+            self.overflow = True
+
+    def dispatch(self):
+        for _ in range(MAX_ARRIVAL_EVENTS):
+            self.budget()
+            if not self.context.pending():
+                return
+            self.context.iteration(False)
+        self.need(not self.context.pending(), 'signal')
+
+    def start(self):
+        try:
+            self.atspi, self.context, self.at = native_arrival_api()
+            self.application = self.document.getApplication()
+            self.need(self.application is not None and self.application.getRoleName() == 'application', 'registration')
+            self.application_pid = self.application.get_process_id()
+            self.current_registration()
+            self.listener = self.atspi.EventListener.new(self.receive, None)
+            self.need(self.listener is not None, 'registration')
+            for kind in ARRIVAL_EVENTS:
+                self.budget()
+                self.registered.append(kind)
+                if not self.listener.register_with_app(kind, None, self.application):
+                    self.registered.pop()
+                    self.need(False, 'registration')
+            self.dispatch()  # Discard everything from before the physical input.
+        except WindowFailure:
+            raise
+        except Exception:
+            raise campaign_failure(arrival_reason(self.stage, 'registration')) from None
+        node = self.chosen['id']
+        reason = 'campaign-draft-original-' + self.stage + '-focus'
+        try:
+            node.clear_cache()
+            self.worker_owns(node)
+            state = node.getState()
+            require(self.inside_document(node) and node.getRoleName() == self.chosen['native_role']
+                    and node.name == self.chosen['name']
+                    and all(state.contains(getattr(self.at, 'STATE_' + flag)) for flag in AVAILABLE | {'FOCUSED'})
+                    and not state.contains(self.at.STATE_DEFUNCT), reason)
+        except WindowFailure:
+            raise
+        except Exception:
+            raise campaign_failure(reason) from None
+        self.budget()
+        self.armed = True
+
+    def inside_document(self, node):
+        seen = set()
+        for _ in range(56):
+            if node is None:
+                return False
+            if node == self.document:
+                return True
+            self.need(node not in seen and node.getRoleName() not in DOCUMENT_ROLES, 'document')
+            seen.add(node)
+            node = node.get_parent()
+        self.need(False, 'document')
+
+    def worker_owns(self, node):
+        self.need(node.get_process_id() == self.pid, 'owner')
+        self.need(node.getApplication() == self.application, 'registration')
+
+    def presentation(self, node, role):
+        if node in self.old:
+            return None
+        state = node.getState()
+        self.need(state is not None and not state.contains(self.at.STATE_DEFUNCT), 'signal')
+        if not all(state.contains(getattr(self.at, 'STATE_' + flag)) for flag in ('VISIBLE', 'SHOWING')):
+            return None
+        name = node.name
+        self.need(isinstance(name, str) and len(name) <= 4096, 'signal')
+        if self.stage == 'review':
+            return ('save-button', None) if role in BUTTON_ROLES and name == REVIEWED_SAVE else None
+        for kind, roles, pattern in (
+                ('file-group', {'group', 'grouping', 'panel', 'section'}, SAVED_GROUP_PRESENTATION),
+                ('file-version', VALUES | {'section'}, VERSION_PRESENTATION),
+                ('inspect-button', BUTTON_ROLES, INSPECT_PRESENTATION)):
+            if role in roles and (match := pattern.fullmatch(name)):
+                return kind, match[1]
+        if not name and role in VALUES | {'section'} and node.childCount == 0:
+            try:
+                text = node.queryText()
+            except NotImplementedError:
+                return None
+            count = text.characterCount
+            self.need(type(count) is int and 0 <= count <= 4096, 'signal')
+            value = text.getText(0, count) if count else ''
+            self.need(isinstance(value, str) and len(value) <= 4096, 'signal')
+            if match := VERSION_PRESENTATION.fullmatch(value):
+                return 'file-version', match[1]
+        return None
+
+    def inspect(self, source, child, kind):
+        self.need(isinstance(source, self.atspi.Accessible), 'signal')
+        if not self.inside_document(source):
+            return
+        self.worker_owns(source)
+        if kind == ARRIVAL_EVENTS[0]:
+            self.need(isinstance(child, self.atspi.Accessible) and child.get_parent() == source, 'document')
+            pending = [(child, 0)]
+        elif source != self.document:
+            pending = [(source, 0)]
+        else:
+            return
+        visited = set()
+        while pending:
+            self.budget()
+            node, depth = pending.pop()
+            self.need(node not in visited and len(visited) < MAX_PRESENTED_NODES and depth <= 14, 'signal')
+            visited.add(node)
+            self.worker_owns(node)
+            node.clear_cache()
+            role = node.getRoleName()
+            self.need(role not in DOCUMENT_ROLES, 'document')
+            match = self.presentation(node, role)
+            if match:
+                yield node, match
+            elif kind == ARRIVAL_EVENTS[0] and role in PRESENTED_BRANCHES:
+                count = node.childCount
+                self.need(type(count) is int and 0 <= count <= MAX_PRESENTED_NODES - len(visited) - len(pending), 'signal')
+                for index in reversed(range(count)):
+                    descendant = node.getChildAtIndex(index)
+                    self.need(isinstance(descendant, self.atspi.Accessible) and descendant.get_parent() == node, 'document')
+                    pending.append((descendant, depth + 1))
+
+    def wait(self):
+        processed = 0
+        try:
+            while True:
+                self.dispatch()
+                self.need(not self.overflow, 'signal')
+                matches = {}
+                while self.queue:
+                    processed += 1
+                    self.need(processed <= MAX_ARRIVAL_EVENTS, 'signal')
+                    kind, source, child = self.queue.popleft()
+                    for target, (label, version) in self.inspect(source, child, kind):
+                        self.need(label not in matches or matches[label] == (target, version), 'conflict')
+                        matches[label] = target, version
+                self.need(not self.overflow, 'signal')
+                if matches:
+                    self.need(len({value[1] for value in matches.values()}) == 1, 'conflict')
+                    self.current_registration()
+                    self.journey.app.active()
+                    self.budget()
+                    return
+                time.sleep(min(.04, max(0, self.deadline - time.monotonic())))
+        except WindowFailure:
+            raise
+        except Exception:
+            raise campaign_failure(arrival_reason(self.stage, 'signal')) from None
+
+    @contextmanager
+    def observe(self):
+        try:
+            self.start()
+            yield
+        finally:
+            self.armed = False
+            self.queue.clear()
+            retired = True
+            for kind in reversed(self.registered):
+                try:
+                    retired = bool(self.listener.deregister(kind)) and retired
+                except Exception:
+                    retired = False
+            self.need(retired, 'teardown')
+
+
 class Journey:
     def __init__(self, app, mark):
         self.app, self.mark = app, mark
@@ -269,7 +507,7 @@ class Journey:
 
         try:
             if self.after_draft:
-                rows, view = self.app.snapshot(today=True, interactive=True, interactive_diagnostics=True)
+                rows, view = self.app.snapshot(today=True, interactive=True, interactive_diagnostics=self.after_draft)
             else:
                 rows, view = self.app.snapshot(today=True, interactive=True)
         except WindowFailure as error:
@@ -320,6 +558,12 @@ class Journey:
             time.sleep(.12)
         raise campaign_failure(refusal)
 
+    def arrival_snapshot(self, deadline, stage):
+        require(time.monotonic() < deadline, arrival_reason(stage, 'timeout'))
+        result = self.snapshot()
+        require(time.monotonic() < deadline, arrival_reason(stage, 'timeout'))
+        return result
+
     def owned_keyboard(self):
         self.app.active()
         focused = command('xdotool', 'getwindowfocus', reason='campaign-keyboard').strip()
@@ -349,7 +593,7 @@ class Journey:
         raise campaign_failure(reason)
 
     def activate(self, name, reason='campaign-control', *, selector=None, reverse=False, witness=None, verified=False,
-                 retain=False, focus_reason=None, preserve=()):
+                 retain=False, focus_reason=None, preserve=(), arrival=None):
         selector = selector or (lambda tree: named_buttons(tree, name))
         if retain:
             find = selector
@@ -374,7 +618,17 @@ class Journey:
                     and AVAILABLE <= chosen['states'], reason)
             if witness is not None:
                 require(witness(tree, chosen, view), reason)
-            self.key('Return')
+            if arrival is None:
+                self.key('Return')
+            else:
+                require((arrival, name) in (('review', 'Review CV file'), ('save', REVIEWED_SAVE)), 'campaign-input')
+                observed = DraftArrival(self, tree, chosen, arrival)
+                with observed.observe():
+                    self.key('Return')
+                    self.after_draft = arrival
+                    observed.wait()
+                observed.budget()
+                return observed.deadline
         if name == 'Create a goal' and self.starting_document_path is not None:
             self.starting_document_path = None
             self.app.campaign_document_ancestry = None
@@ -444,15 +698,24 @@ class Journey:
 
         self.wait(checked, 'campaign-input')
 
-    def scan(self, groups, reason, *, settle_last=False, preserve=()):
-        initial = self.wait(lambda tree, view: groups(tree), reason, preserve=preserve)
+    def scan(self, groups, reason, *, settle_last=False, preserve=(), first=None, arrival=None):
+        initial = (self.wait(lambda tree, view: groups(tree), reason, preserve=preserve)
+                   if first is None else groups(first[0]))
         expected = tuple(tuple((row['id'], row['role'], values(row)) for row in group) for group in initial)
         seen = set()
-        deadline = time.monotonic() + 35
+        deadline = arrival if arrival is not None else time.monotonic() + 35
+        deadline_reason = arrival_reason(self.after_draft, 'timeout') if arrival is not None else reason
         for index in range(25):
-            require(time.monotonic() < deadline, reason)
-            tree, view = self.snapshot()
+            require(time.monotonic() < deadline, deadline_reason)
+            if first is not None and index == 0:
+                tree, view = first
+            elif arrival is not None:
+                tree, view = self.arrival_snapshot(deadline, self.after_draft)
+            else:
+                tree, view = self.snapshot()
             actual = groups(tree)
+            if arrival is not None:
+                require(time.monotonic() < deadline, deadline_reason)
             require(tuple(tuple((row['id'], row['role'], values(row)) for row in group) for group in actual) == expected, reason)
             seen.update(i for i, group in enumerate(actual) if all(in_view(row, view) for row in group))
             complete = len(seen) == len(initial)
@@ -1100,21 +1363,33 @@ def save_original(journey, inputs):
     journey.after_draft = True
     journey.scan(lambda tree: draft_groups(tree, inputs, 1, original=True), 'campaign-draft-original-position',
                  preserve=ORIGINAL_SAVE_REASONS)
-    journey.activate('Review CV file', 'campaign-draft-original-review-control', retain=True,
-                     focus_reason='campaign-draft-original-review-focus')
-    reviewed = 'Reviewed revision 1. File not yet saved.'
-    journey.read(reviewed, reason='campaign-draft-original-review-arrival')
-    journey.activate('Save this document ' + reviewed, 'campaign-draft-original-save-control', retain=True,
-                     focus_reason='campaign-draft-original-save-focus')
+    review_deadline = journey.activate('Review CV file', 'campaign-draft-original-review-control', retain=True,
+                                       focus_reason='campaign-draft-original-review-focus', arrival='review')
+    reviewed = journey.arrival_snapshot(review_deadline, 'review')
+    review_reason = 'campaign-draft-original-review-arrival'
+
+    def reviewed_groups(tree):
+        draft_groups(tree, inputs, 1, original=True)
+        _, rows = scoped_after(tree, 'CV file', review_reason)
+        text = leaf_projection(tree, REVIEWED_FILE, review_reason, within=rows)
+        button = unique(named_buttons(tree, REVIEWED_SAVE), 'campaign-draft-original-save-control')
+        require(button in rows and tree.index(text) < tree.index(button), review_reason)
+        return [[text]]
+
+    journey.scan(reviewed_groups, review_reason, first=reviewed, arrival=review_deadline)
+    save_deadline = journey.activate(REVIEWED_SAVE, 'campaign-draft-original-save-control', retain=True,
+                                     focus_reason='campaign-draft-original-save-focus', arrival='save')
     reason = 'campaign-draft-original-file-evidence'
-    version, byte_length, _ = journey.wait(lambda tree, view: saved_file(tree), reason, preserve=ORIGINAL_SAVE_REASONS)
+    saved = journey.arrival_snapshot(save_deadline, 'save')
+    version, byte_length, _ = saved_file(saved[0])
 
     def groups(tree):
+        draft_groups(tree, inputs, 1, original=True)
         actual_version, actual_length, result = saved_file(tree)
         require((actual_version, actual_length) == (version, byte_length), reason)
         return result
 
-    journey.scan(groups, reason, preserve=ORIGINAL_SAVE_REASONS)
+    journey.scan(groups, reason, first=saved, arrival=save_deadline)
     journey.mark('campaign-file-saved')
     journey.after_draft = False
     return version, byte_length

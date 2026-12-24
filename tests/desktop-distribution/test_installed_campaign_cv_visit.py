@@ -122,7 +122,9 @@ class PostDraftReceiptDiagnostics(unittest.TestCase):
         pins = SimpleNamespace(fields=lambda: {'syntheticPin': 'a' * 64})
         at = visit.PHASES.index('campaign-draft-created') + 1
         for reason in ('campaign-draft-tree-recheck-content', 'campaign-draft-tree-document',
-                       'campaign-draft-original-facts', 'campaign-draft-original-save-control'):
+                       'campaign-draft-original-facts', 'campaign-draft-original-save-control',
+                       'campaign-draft-original-review-arrival-registration',
+                       'campaign-draft-original-save-arrival-teardown'):
             with self.subTest(reason=reason):
                 for count in (at - 1, at, at + 1):
                     progress = visit.Progress()
