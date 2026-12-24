@@ -752,6 +752,19 @@ fn retry_lifecycle_does_not_restore_an_earlier_namespace_phase() {
     ));
 }
 
+fn interview_employer() -> CompanyObservation {
+    // Let the same page reader as a person following an employer attribute
+    // the organization. The job and its interview belong to a different source.
+    let page = br#"<html><head><script type="application/ld+json">
+    {"@context":"https://schema.org","@type":"Organization","name":"Alder Works",
+     "url":"https://alder.example/works"}
+    </script></head><body><main><h1>Alder Works</h1>
+    <p>An official view of the workshop.</p></main></body></html>"#;
+    let (observed, job) = company_source::observed_opening(page, URL, 1_700_000_000).unwrap();
+    assert!(job.is_none());
+    observed
+}
+
 #[test]
 fn the_interview_follow_has_an_attributed_organization_path() {
     let source = interview_employer();
@@ -795,7 +808,7 @@ impl Entries {
             .begin_company_lookup_for(&caller, child, issuer, URL.into())
             .unwrap();
         let reply = tauri::async_runtime::block_on(
-            entries.observe_company_source(&pending, async { Ok((observation(), None)) }),
+            entries.observe_company_source(&pending, async { Ok((interview_employer(), None)) }),
         )
         .unwrap();
         let review = entries
