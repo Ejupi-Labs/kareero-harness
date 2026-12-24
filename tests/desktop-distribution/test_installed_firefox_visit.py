@@ -4,11 +4,14 @@ import copy
 import json
 from pathlib import Path
 import tempfile
-from unittest.mock import patch
+import sys
+from types import SimpleNamespace
+from unittest.mock import Mock, call, patch
 import unittest
 
 import installed_inbox_check as check
 from test_installed_firefox_assets import expected_pins
+from test_installed_inbox_window import ENABLED, controls, record, window as inbox_window
 
 
 class FirefoxReceiptTests(unittest.TestCase):
@@ -25,7 +28,7 @@ class FirefoxReceiptTests(unittest.TestCase):
         return check.checked_result(receipt, self.pins, 0, firefox_assets=self.browser)
 
     def test_require_every_step_and_full_pair_of_builds(self):
-        self.assertEqual(self.result['schema'], 'installed-firefox-listing-v1')
+        self.assertEqual(self.result['schema'], 'installed-firefox-listing-v2')
         self.assertEqual(self.verify(self.result), self.result)
         self.assertIsNone(check.checked_result(self.result, self.pins, 0))
         self.assertIsNone(check.checked_result(self.result, self.pins, 0, documents=True))
@@ -45,6 +48,30 @@ class FirefoxReceiptTests(unittest.TestCase):
             changed = copy.deepcopy(self.result)
             del changed['observations'][i]
             self.assertIsNone(self.verify(changed))
+
+    def test_only_the_firefox_v2_handoff_and_exact_refusal_boundaries_are_accepted(self):
+        steps = self.result['observations']
+        at = steps.index('linked-to-earlier-goal') + 1
+        marks = ['firefox-prepare-focused', 'firefox-original-editor-opened', 'firefox-listing-returned']
+        self.assertEqual(steps[at:at + 4], [*marks, 'third-window-closed'])
+        legacy = steps[:at] + steps[at + len(marks):]
+        for changed in (dict(self.result, schema='installed-firefox-listing-v1'),
+                        dict(self.result, observations=legacy),
+                        dict(self.result, originalReceipt='private'),
+                        dict(self.result, observations=steps[:at] + marks[::-1] + steps[at + len(marks):]),
+                        dict(self.result, observations=steps[:at] + ['manual-navigation'] + steps[at:]),
+                        dict(self.result, observations=steps[:at + 1] + [marks[0]] + steps[at + 1:])):
+            self.assertIsNone(self.verify(changed))
+        for offset, reason in enumerate(('firefox-prepare-focus', 'firefox-original-editor', 'firefox-listing-return')):
+            stopped = dict(self.result, outcome='FAIL', reason=reason, observations=steps[:at + offset],
+                           viewports=self.result['viewports'][:3])
+            self.assertEqual(self.verify(stopped), stopped)
+            self.assertFalse(check.accepted(stopped))
+            for wrong in (at + offset - 1, at + offset + 1):
+                self.assertIsNone(self.verify(dict(stopped, observations=steps[:wrong])))
+            self.assertIsNone(self.verify(dict(stopped, reason=reason + ' private value')))
+            self.assertNotIn(reason, check.contract(False, False, saved_search=True)[2])
+        self.assertEqual(check.contract(False, False, saved_search=True)[0], 'installed-browser-saved-search-return-v2')
 
     def test_deny_unexpected_data_duplicate_action_and_wrong_view(self):
         for key, value in (('profile', 'private'), ('recordsSha256', None),
@@ -173,12 +200,118 @@ class FirefoxTransferTests(unittest.TestCase):
                           {'selected': [GOAL, OTHER_GOAL]}, {'text': 'Destination · ' + GOAL}):
             self.assertFalse(self.visit.exact_selection(candidate))
 
+    def native_driver(self):
+        return SimpleNamespace(BUTTONS=('push button', 'button'), SELECTS=('combo box',),
+            VISIBLE_TEXT_ROLES={'heading', 'paragraph', 'label', 'text', 'push button', 'button',
+                                'description term', 'description value', 'section-text'},
+            controls=controls, text_values=lambda row: {row['name'], row['text']} - {''})
+
+    def test_earlier_goal_link_ends_at_confirmation_and_does_not_click_back(self):
+        driver, window = self.native_driver(), Mock()
+        selected = record('Saved goal', role='combo box', selected=[self.visit.GOAL])
+        wrong = record('Saved goal', role='combo box', selected=[self.visit.OTHER_GOAL])
+        link = record('Link to selected goal', description='Destination · ' + self.visit.GOAL)
+        window.focus.side_effect = [wrong, link]
+        window.snapshot.return_value = [selected, link]
+        confirm = [record('Back ' + inbox_window.LINKED), record(inbox_window.LINKED, role='paragraph')]
+        def wait(predicate, reason, **_):
+            rows = confirm if predicate(confirm) else [selected, link]
+            self.assertTrue(predicate(rows), reason)
+            return rows
+        window.wait.side_effect = wait
+        with patch.dict(sys.modules, {'installed_desktop_window': driver, 'installed_inbox_window': inbox_window}):
+            self.visit.confirm_earlier_goal(window)
+        self.assertEqual(window.key.call_args_list, [call('End', 'inbox-link'), call('Return', 'inbox-link')])
+        window.click.assert_called_once_with('Choose a goal', 'inbox-link')
+        window.return_focus.assert_not_called()
+
+    def test_qualified_editor_binds_the_exact_cold_receipt_owner_and_original_details(self):
+        visit = self.visit
+        stamp = '2026-04-20T08:30:45.123Z'
+        receipt = '123e4567-e89b-42d3-a456-426614174001'
+        rows = [record('Application packet', role='heading'), record(visit.GOAL + ' · Browser', role='paragraph'),
+                record(visit.TITLE, role='heading'), record(visit.EMPLOYER + ' · Captured', role='paragraph'),
+                record(stamp, role='text'), record('Receipt', role='paragraph'), record(receipt, role='text'),
+                record('Add a career fact'), record('Back to listing')]
+        details = [record(visit.ADDRESS, role='paragraph'), record(visit.EXCERPT, role='paragraph')]
+        with patch.dict(sys.modules, {'installed_desktop_window': self.native_driver()}):
+            self.assertTrue(visit.linked_editor_ready(rows, stamp, receipt))
+            self.assertTrue(visit.linked_editor_ready([*rows[:-2], *details, *rows[-2:]], stamp, receipt, opened=True))
+            for wrong in ([*rows[:1], record(visit.OTHER_GOAL + ' · Browser', role='paragraph'), *rows[2:]],
+                          [*rows[:4], record('2026-04-20T08:30:46.123Z', role='text'), *rows[5:]],
+                          [*rows[:6], record('123e4567-e89b-42d3-a456-426614174002', role='text'), *rows[7:]],
+                          [*rows[:7], record('123e4567-e89b-42d3-a456-426614174002', role='text'), *rows[7:]],
+                          [*rows[:-1], record('Back to listing', states=ENABLED), rows[-1]],
+                          [rows[0], *rows]):
+                self.assertFalse(visit.linked_editor_ready(wrong, stamp, receipt))
+            for modified in ([], [details[0]], [record(visit.ADDRESS + '?other', role='paragraph'), details[1]]):
+                self.assertFalse(visit.linked_editor_ready([*rows[:-2], *modified, *rows[-2:]], stamp, receipt, opened=True))
+
+    def test_original_return_requires_one_odoo_action_under_the_earlier_goal(self):
+        visit = self.visit
+        stamp = '2026-04-20T08:30:45.123Z'
+        name = f'Prepare or reopen CV and letter for {visit.TITLE}, from your browser, {visit.EMPLOYER} · Apr 20, 2026, 8:30 AM UTC'
+        action = visit.odoo_saved_action()
+        self.assertIsNotNone(action.fullmatch(name))
+        for crossed in (name + ' · Reference other', name.replace(visit.EMPLOYER, 'Another employer'),
+                        name.replace('Apr 20, 2026, 8:30 AM', 'unexpected'), name.replace('UTC', 'PDT')):
+            self.assertIsNone(action.fullmatch(crossed))
+        rows = [record(visit.GOAL, role='heading'), record('From your browser, 1 linked', role='button'),
+                record(visit.TITLE, role='heading'), record(visit.EMPLOYER, role='paragraph'),
+                record(visit.EXCERPT, role='paragraph'), record(visit.ADDRESS, role='paragraph'),
+                record(stamp, role='paragraph'), record('Odoo recruitment', role='paragraph'), record(name)]
+        with patch.dict(sys.modules, {'installed_desktop_window': self.native_driver()}):
+            self.assertTrue(visit.odoo_listing_ready(rows, stamp))
+            for wrong in ([record(visit.OTHER_GOAL, role='heading'), *rows[1:]], [*rows, rows[-1]],
+                          [*rows, record(name.replace(visit.TITLE, 'Other title'))], [*rows[:-1], record(name + ' · Reference other')],
+                          [*rows[:5], record(visit.ADDRESS + '?alternate', role='paragraph'), *rows[6:]]):
+                self.assertFalse(visit.odoo_listing_ready(wrong, stamp))
+
+    def test_third_visit_open_and_back_uses_only_deliberate_controls_and_exact_phases(self):
+        visit = self.visit
+        stamp = '2026-04-20T08:30:45.123Z'
+        original = visit.ObservedListing('123e4567-e89b-42d3-a456-426614174001', 'a' * 64)
+        for failure, completed in ((None, 3), ('prepare', 0), ('editor', 1), ('return', 2)):
+            with self.subTest(failure=failure):
+                window, mark, blank = Mock(), Mock(), Mock()
+                values = [None, check.CheckFailure('firefox-prepare-focus')] if failure == 'prepare' else [None] * 3
+                if failure == 'return':
+                    values[-1] = check.CheckFailure('firefox-listing-return')
+                focus = Mock(side_effect=values)
+                window.wait.side_effect = check.CheckFailure('firefox-original-editor') if failure == 'editor' else None
+                marks = [call('firefox-prepare-focused'), call('firefox-original-editor-opened'), call('firefox-listing-returned')]
+                with patch.dict(sys.modules, {'installed_inbox_window': SimpleNamespace(
+                    LINKED=inbox_window.LINKED, linked_focus=focus), 'installed_first_fact': SimpleNamespace(empty_application=blank)}), \
+                    patch.object(visit, 'linked_editor_ready', return_value=True) as ready:
+                    if failure:
+                        with self.assertRaises(check.CheckFailure):
+                            visit.open_linked_application(window, stamp, original, mark)
+                    else:
+                        visit.open_linked_application(window, stamp, original, mark)
+                self.assertEqual(mark.call_args_list, marks[:completed])
+                self.assertEqual(window.key.call_args_list, [call('Shift+Tab', 'firefox-prepare-focus')] + (
+                    [] if failure == 'prepare' else [call('Return', 'firefox-original-editor')]))
+                if completed < 2:
+                    blank.assert_not_called()
+                    window.click.assert_not_called()
+                else:
+                    window.click.assert_called_once_with('Back to listing', 'firefox-listing-return')
+                    window.disclose.assert_called_once_with('Original listing', 'firefox-original-editor')
+                    blank.assert_called_once_with(window, visit.require, check_answers=True, reason='firefox-original-editor')
+                    self.assertEqual(ready.call_args.args[1:3], (stamp, original.receipt_id))
+                    self.assertEqual(ready.call_args.kwargs, {'opened': True})
+                self.assertEqual(focus.call_args_list[:2], [call(window, 'Back ' + inbox_window.LINKED, 'firefox-prepare-focus'),
+                    call(window, 'Prepare or reopen CV and letter', 'firefox-prepare-focus')])
+
     def test_no_implicit_retry_or_record_drift_after_a_lost_receipt(self):
         from installed_inbox_receipts import VerificationError
         with patch.object(self.visit, 'cold_listing', side_effect=VerificationError('private detail')) as cold:
             with self.assertRaisesRegex(check.CheckFailure, '^firefox-records$'):
                 self.visit.verify_closed(self.workspace, (), 'instant')
             cold.assert_called_once()
-        with patch.object(self.visit, 'cold_listing', return_value=((), 'c' * 64)):
-            with self.assertRaisesRegex(check.CheckFailure, 'record-drift'):
-                self.visit.verify_closed(self.workspace, (), 'instant', linked=True, expected='a' * 64)
+        original = self.visit.ObservedListing('123e4567-e89b-42d3-a456-426614174001', 'a' * 64)
+        for changed in (self.visit.ObservedListing(original.receipt_id, 'c' * 64),
+                        self.visit.ObservedListing('123e4567-e89b-42d3-a456-426614174002', original.records_sha256)):
+            with patch.object(self.visit, 'cold_listing', return_value=((), changed)):
+                with self.assertRaisesRegex(check.CheckFailure, 'record-drift'):
+                    self.visit.verify_closed(self.workspace, (), 'instant', linked=True, expected=original)
