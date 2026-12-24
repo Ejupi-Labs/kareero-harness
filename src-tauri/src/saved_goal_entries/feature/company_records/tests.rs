@@ -350,7 +350,11 @@ impl Entries {
         assert_ne!(projection.company, company, "never project the UI handle as native identity");
         assert_ne!(projection.association, projection.observation);
         assert_saved_unchanged();
+        entries.with_company_visit(&caller, entry, |visit| excluded.require_live(visit, &caller, entry, goal))
+            .unwrap();
         let (live_open, _) = read();
+        assert!(entries.with_company_visit(&caller, entry, |visit| excluded.require_live(visit, &caller, entry, goal))
+            .is_err());
         assert!(entries.review_saved_employer(&main, entry, company, stale.evidence).is_err());
         assert!(entries.review_saved_employer(&main, entry, namesake, live_open.evidence).is_err());
         let again = entries.review_saved_employer(&main, entry, company, live_open.evidence).unwrap();
@@ -582,6 +586,10 @@ impl Entries {
         assert_eq!(open(held), WebsiteDecision::STALE);
         let (last, status) = read();
         assert_eq!(status, "unchanged");
+        let recovered = entries.review_saved_employer(&main, entry, company, last.evidence).unwrap();
+        assert!(recovered.evidence() == projection);
+        assert!(entries.with_company_visit(&caller, entry, |visit| excluded.require_live(visit, &caller, entry, goal))
+            .is_err());
         assert_eq!(handed_off.borrow().as_slice(), [url, url, url]);
         assert_eq!(open(last), WebsiteDecision::HANDED_OFF);
         assert_eq!(handed_off.borrow().as_slice(), [url, url, url, url]);
@@ -596,6 +604,8 @@ impl Entries {
             )
             .unwrap();
         assert!(entries.begin_official_check(&main, last).is_err());
+        assert!(entries.with_company_visit(&caller, entry, |visit| recovered.require_live(visit, &caller, entry, goal))
+            .is_err());
     }
 }
 

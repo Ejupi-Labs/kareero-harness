@@ -17,6 +17,8 @@ pub(crate) use commands::*;
 use commands::{Confirm, Lookup, ReviewHandle, decode};
 use commands::{EvidenceKey, HistoryPage, Selected};
 use official_page::{DetailWitness, SourceDetail, SourceSelection};
+#[allow(unused_imports)] // The controlled exclusion owner connects this native type separately.
+pub(crate) use official_page::SavedEmployerReview;
 pub(crate) use official_page::{SourceDecision, WebsiteDecision};
 #[cfg(test)]
 mod tests;

@@ -13,7 +13,7 @@ use uuid::Uuid;
 mod source_check;
 pub(crate) use source_check::{
     SourceCheckCut, SourceCheckResponse, SourceEvidence, apply_source_check,
-    require_source_evidence,
+    VerifiedEmployerEvidence, read_verified_employer, require_source_evidence,
 };
 
 const HISTORY_PAGE_SIZE: usize = 20;

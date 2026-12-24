@@ -15,7 +15,7 @@ mod details;
 pub(crate) use details::{
     CompanyCheckStatus, CompanyDetail, CompanyObservation, SavedCompany, SourceCheckCut,
     SourceCheckResponse, SourceEvidence, apply_source_check, read_company, read_company_history,
-    require_source_evidence, saved_companies,
+    VerifiedEmployerEvidence, read_verified_employer, require_source_evidence, saved_companies,
 };
 
 type Result<T> = std::result::Result<T, PrivateStoreUnavailable>;

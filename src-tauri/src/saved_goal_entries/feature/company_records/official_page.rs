@@ -48,6 +48,13 @@ impl<T> SourceSelection<T> {
         Ok(publish())
     }
 
+    fn ready(&self, key: EvidenceKey) -> Result<&T, Unavailable> {
+        match self {
+            Self::Ready(active, value) if *active == key => Ok(value),
+            _ => Err(Unavailable),
+        }
+    }
+
     pub(super) fn claim(&mut self, key: EvidenceKey) -> Result<T, Unavailable> {
         if !matches!(self, Self::Ready(active, _) if *active == key) {
             return Err(Unavailable);
@@ -134,6 +141,113 @@ impl Entries {
             records.source.retire(key);
             Ok(())
         })
+    }
+}
+
+/// A native review of the exact displayed detail. The evidence projection is
+/// inert and callers must repeat admission before using it for an effect.
+#[allow(dead_code)] // The controlled exclusion owner connects this supplier separately.
+pub(crate) struct SavedEmployerReview {
+    caller: Caller,
+    key: EvidenceKey,
+    shown: SourceEvidence,
+    evidence: follow::VerifiedEmployerEvidence,
+    witness: DetailWitness,
+}
+
+impl SavedEmployerReview {
+    #[allow(dead_code)]
+    pub(crate) fn evidence(&self) -> &follow::VerifiedEmployerEvidence {
+        &self.evidence
+    }
+
+    pub(super) fn require_live(
+        &self,
+        visit: &CompanyVisit,
+        caller: &Caller,
+        entry: Uuid,
+        goal: Uuid,
+    ) -> Result<(), Unavailable> {
+        if &self.caller != caller || self.key.entry != entry || self.evidence.goal != goal
+            || !self.witness.current()
+            || visit.records.shown_employer(self.key)?.expected != self.shown
+        {
+            return Err(Unavailable);
+        }
+        Ok(())
+    }
+}
+
+impl CompanyRecords {
+    fn shown_employer(&self, key: EvidenceKey) -> Result<&SourceDetail, Unavailable> {
+        let detail = self.source.ready(key)?;
+        let row = self.handles.get(&key.company).ok_or(Unavailable)?;
+        if row.child != key.entry || &row.saved != detail.expected.saved() || !detail.witness.current() {
+            return Err(Unavailable);
+        }
+        Ok(detail)
+    }
+}
+
+impl Entries {
+    #[allow(dead_code)]
+    pub(crate) fn review_saved_employer<R: tauri::Runtime>(
+        &self,
+        window: &WebviewWindow<R>,
+        entry: Uuid,
+        company: Uuid,
+        evidence: Uuid,
+    ) -> Result<SavedEmployerReview, Unavailable> {
+        let caller = Caller::from_window(window)?;
+        let key = EvidenceKey { entry, company, evidence };
+        let shown = self.with_company_records(&caller, entry, |records| {
+            Ok(records.shown_employer(key)?.expected.clone())
+        })?;
+        self.answer_company_query(
+            window,
+            &caller,
+            entry,
+            CompanyRead::Employer(shown.saved()),
+            |visit, answer, witness| {
+                let CompanyAnswer::Employer(actual) = answer else {
+                    return Err(Unavailable);
+                };
+                let (current, evidence) = *actual;
+                if current != shown || visit.records.shown_employer(key)?.expected != shown || !witness.current() {
+                    return Err(Unavailable);
+                }
+                Ok(SavedEmployerReview {
+                    caller: caller.clone(),
+                    key,
+                    shown: current,
+                    evidence,
+                    witness,
+                })
+            },
+        )
+    }
+}
+
+impl CompanyVisit {
+    /// The caller already holds original applicant, navigation, goal and
+    /// company read custody. Reuse those rows and this visit; do not reopen
+    /// the original owner or either pager while admitting an exclusion.
+    #[allow(dead_code)]
+    pub(crate) fn require_saved_employer_at_admission(
+        &self,
+        review: &SavedEmployerReview,
+        caller: &Caller,
+        entry: Uuid,
+        goal: Uuid,
+        rows: &private_sqlite::PreparedRows<'_>,
+        ready: &crate::applicant_enrollment_bootstrap::linux::company_lifecycle::ReadyShelf,
+    ) -> Result<(), Unavailable> {
+        review.require_live(self, caller, entry, goal)?;
+        let (current, evidence) = follow::read_verified_employer(rows, ready, goal, review.shown.saved())?;
+        if current != review.shown || evidence != review.evidence {
+            return Err(Unavailable);
+        }
+        review.require_live(self, caller, entry, goal)
     }
 }
 

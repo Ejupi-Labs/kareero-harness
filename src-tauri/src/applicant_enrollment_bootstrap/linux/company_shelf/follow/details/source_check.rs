@@ -43,6 +43,19 @@ impl SourceEvidence {
     }
 }
 
+/// Public facts of the verified employer. No Follow reason, original
+/// request, transport evidence, or renderer authority accompanies this value.
+#[derive(Clone, Eq, PartialEq)]
+pub(crate) struct VerifiedEmployerEvidence {
+    pub(crate) company: Uuid,
+    pub(crate) association: Uuid,
+    pub(crate) observation: Uuid,
+    pub(crate) goal: Uuid,
+    pub(crate) observed_at: i64,
+    pub(crate) name: String,
+    pub(crate) cue: String,
+}
+
 /// A native connector may supply a qualified observation, or a separately
 /// observed failure without new evidence. This type has no renderer decoder.
 #[allow(clippy::large_enum_variant)]
@@ -68,6 +81,51 @@ fn read_source_evidence(
     let current = read_observation(rows, ready, goal, &linked, linked.current)?;
     let status = CompanyCheckStatus::from_record(&linked.status)?;
     Ok(SourceEvidence::new(saved, current, status))
+}
+
+pub(crate) fn read_verified_employer(
+    rows: &PreparedRows<'_>,
+    ready: &ReadyShelf,
+    goal: Uuid,
+    saved: &SavedCompany,
+) -> Result<(SourceEvidence, VerifiedEmployerEvidence)> {
+    let current = read_source_evidence(rows, ready, goal, saved)?;
+    let original = saved.original_receipt().receipt();
+    if !exclusion_status(current.status(), current.current.id() == original.observation) {
+        return Err(PrivateStoreUnavailable);
+    }
+    let observation = current.current();
+    let evidence = VerifiedEmployerEvidence {
+        company: original.company,
+        association: original.association,
+        observation: current.current.id(),
+        goal,
+        observed_at: observation.observed_at,
+        name: saved.label().name.clone(),
+        cue: super::projection::unique_exclusion_cue(rows, original.company, observation, saved.label())?,
+    };
+    Ok((current, evidence))
+}
+
+fn exclusion_status(status: CompanyCheckStatus, original: bool) -> bool {
+    matches!((status, original),
+        (CompanyCheckStatus::Confirmed, true)
+        | (CompanyCheckStatus::Changed, false)
+        | (CompanyCheckStatus::Unchanged, _))
+}
+
+#[cfg(test)]
+#[test]
+fn exclusion_refuses_crossed_or_disputed_observation_status() {
+    use CompanyCheckStatus::*;
+    for (status, original, allowed) in [
+        (Confirmed, true, true), (Confirmed, false, false), (Changed, true, false),
+        (Changed, false, true), (Unchanged, false, true), (Unchanged, true, true),
+        (Unavailable, true, false), (Unavailable, false, false),
+        (WrongPublisher, true, false), (WrongPublisher, false, false),
+    ] {
+        assert_eq!(exclusion_status(status, original), allowed);
+    }
 }
 
 pub(crate) fn require_source_evidence(
