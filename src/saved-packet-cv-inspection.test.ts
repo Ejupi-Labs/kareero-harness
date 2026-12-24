@@ -1,10 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createNativeCampaignPacket } from './native-campaign-document-packet';
 import { fixtureId as id } from './campaign-cv-draft.test-fixture';
 import { savedPacketCvDraftFixture } from './saved-campaign-packet-cv.test-fixture';
-import { bindingFor, mountSavedPacketFixture } from './saved-packet-cv-mounted.test-fixture';
-import type { Invoke } from './local-goals';
+import { mountSavedPacketDraftFixture, mountSavedPacketFixture } from './saved-packet-cv-mounted.test-fixture';
 import { bindInspectionNavigation } from './saved-cv-receipt';
 
 const packetRead = 'read_saved_campaign_packet_cv';
@@ -25,43 +23,8 @@ const fixture = (enabled = true) => mountSavedPacketFixture(disposals, { enabled
 const visible = (host: HTMLElement, value: string) => vi.waitFor(() => expect(host.textContent).toContain(value));
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 
-function draftPacket(override?: (command: string) => { value: unknown } | undefined) {
-  Object.defineProperty(window, '__KAREERO_CV_INSPECTION_RECORDS__', { configurable: true, value: true });
-  const data = savedPacketCvDraftFixture();
-  const { original, context, current, matched, candidate } = data;
-  const packet = original.reference.packet;
-  const binding = bindingFor(original);
-  const call = vi.fn<Invoke>(async command => {
-    const changed = override?.(command);
-    if (changed) return changed.value;
-    if (command === 'list_career_documents') return { documents: [original.review.document], nextBefore: null };
-    if (command === 'list_campaign_document_packets') return { packets: [packet], nextBefore: null };
-    if (command === 'present_campaign_document_packet') return packet;
-    if (command === 'manage_goal_packet_candidate') return candidate;
-    if (command === 'read_campaign_cv_draft') return current;
-    if (command === packetRead) return original;
-    if (command === compareText) return matched;
-    if (command === receiptRead) return { state: 'confirmed', binding };
-    if (command === checkRecord) return { state: 'setup_available', binding };
-    throw new Error('Unexpected request ' + command);
-  });
-  const root = document.body.appendChild(document.createElement('main'));
-  const controller = createNativeCampaignPacket({ call, context, onBack: vi.fn() });
-  controller.mount(root); disposals.push(controller.dispose);
-  const button = (text: string) => [...root.querySelectorAll<HTMLButtonElement>('button')].find(item => !item.hidden && item.textContent === text);
-  async function press(text: string) {
-    await vi.waitFor(() => expect(button(text)).toBeTruthy());
-    const control = button(text)!;
-    control.focus();
-    control.click();
-  }
-  async function open() {
-    await press('Open review');
-    await press('Read saved CV');
-    await vi.waitFor(() => expect(button('Compare saved text')).toBeTruthy());
-  }
-  return { root, call, button, press, open };
-}
+const draftPacket = (override?: (command: string) => { value: unknown } | undefined) =>
+  mountSavedPacketDraftFixture(disposals, override);
 
 describe('checking a saved packet CV inspection record', () => {
   it.each([['Direct', 'setup_available', 'Setup available'], ['Agent', 'uninspected', 'Uninspected']] as const)(

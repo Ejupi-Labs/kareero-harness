@@ -3,7 +3,7 @@ import { mountApp } from './main';
 import { createAgentAdapter, type AgentSnapshot } from './local-agent-session';
 import { createNativeCampaignPacket } from './native-campaign-document-packet';
 import { fixtureId as id } from './campaign-cv-draft.test-fixture';
-import { savedPacketCvFixture } from './saved-campaign-packet-cv.test-fixture';
+import { savedPacketCvDraftFixture, savedPacketCvFixture } from './saved-campaign-packet-cv.test-fixture';
 import type { ConfirmedPacketCv } from './native-saved-campaign-packet-cv';
 import type { CampaignShortlist } from './campaign-shortlist';
 import { isGoal, type Goal, type GoalAdapter, type Invoke } from './local-goals';
@@ -141,4 +141,43 @@ export function mountSavedPacketFixture(disposals: Array<() => void>, {
   const prohibitWrites = () => expect(call.mock.calls.map(([name]) => name).filter(name =>
     /^(setup|save|send|run|update|approve|review)_/u.test(name))).toEqual([]);
   return { ...data, root, call, retained, reads, files, checks, button, press, readOriginal, open, binding, reference, commands, prohibitWrites };
+}
+
+export function mountSavedPacketDraftFixture(disposals: Array<() => void>,
+  override?: (command: string) => { value: unknown } | undefined) {
+  Object.defineProperty(window, '__KAREERO_CV_INSPECTION_RECORDS__', { configurable: true, value: true });
+  const data = savedPacketCvDraftFixture();
+  const { original, context, current, matched, candidate } = data;
+  const packet = original.reference.packet;
+  const binding = bindingFor(original);
+  const call = vi.fn<Invoke>(async command => {
+    const changed = override?.(command);
+    if (changed) return changed.value;
+    if (command === 'list_career_documents') return { documents: [original.review.document], nextBefore: null };
+    if (command === 'list_campaign_document_packets') return { packets: [packet], nextBefore: null };
+    if (command === 'present_campaign_document_packet') return packet;
+    if (command === 'manage_goal_packet_candidate') return candidate;
+    if (command === 'read_campaign_cv_draft') return current;
+    if (command === packetRead) return original;
+    if (command === compareText) return matched;
+    if (command === receiptRead) return { state: 'confirmed', binding };
+    if (command === checkRecord) return { state: 'setup_available', binding };
+    throw new Error('Unexpected request ' + command);
+  });
+  const root = document.body.appendChild(document.createElement('main'));
+  const controller = createNativeCampaignPacket({ call, context, onBack: vi.fn() });
+  controller.mount(root); disposals.push(controller.dispose);
+  const button = (text: string) => [...root.querySelectorAll<HTMLButtonElement>('button')].find(item => !item.hidden && item.textContent === text);
+  async function press(text: string) {
+    await vi.waitFor(() => expect(button(text)).toBeTruthy());
+    const control = button(text)!;
+    control.focus();
+    control.click();
+  }
+  async function open() {
+    await press('Open review');
+    await press('Read saved CV');
+    await vi.waitFor(() => expect(button('Compare saved text')).toBeTruthy());
+  }
+  return { root, call, button, press, open };
 }

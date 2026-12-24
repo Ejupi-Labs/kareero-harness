@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fixtureId as id } from './campaign-cv-draft.test-fixture';
 import { savedPacketCvFixture } from './saved-campaign-packet-cv.test-fixture';
-import { mountSavedPacketFixture } from './saved-packet-cv-mounted.test-fixture';
+import { mountSavedPacketDraftFixture, mountSavedPacketFixture } from './saved-packet-cv-mounted.test-fixture';
 
 const disposals: Array<() => void> = [];
 afterEach(() => {
@@ -108,6 +108,47 @@ describe('reviewing the sources of the original packet CV', () => {
       expect(f.call.mock.calls.slice(calls)).toEqual([[packetRead, { input: f.confirmed.reference }]]);
       f.prohibitWrites();
     });
+
+  it('returns to the same later-draft comparison and restores the reading position', async () => {
+    const f = mountSavedPacketDraftFixture(disposals);
+    await f.open();
+    await f.press('Compare with current draft');
+    await vi.waitFor(() => expect(f.root.textContent).toContain('Revision 2'));
+    const comparison = f.root.querySelector('[data-draft-comparison]');
+    const words = comparison!.querySelector('[data-saved-cv-paragraph]')!;
+    const opener = f.button(reviewLabel)!;
+    opener.focus();
+    const scroll = document.scrollingElement ?? document.documentElement;
+    const before = scroll.scrollTop;
+    try {
+      scroll.scrollTop = 90;
+      const selection = document.getSelection()!;
+      selection.selectAllChildren(words);
+      document.dispatchEvent(new Event('selectionchange'));
+      const originalRange = [selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset];
+      let deliver!: (value: unknown) => void;
+      const read = f.call.getMockImplementation()!;
+      f.call.mockImplementationOnce(async (command, args) => {
+        await new Promise(resolve => { deliver = resolve; });
+        return read(command, args);
+      });
+      const calls = f.call.mock.calls.length;
+      opener.click();
+      await vi.waitFor(() => expect(deliver).toBeTypeOf('function'));
+      // Focus can queue another selectionchange for the same retained endpoints.
+      document.dispatchEvent(new Event('selectionchange'));
+      deliver(null);
+      await vi.waitFor(() => expect(f.button(backLabel)).toBeTruthy());
+      expect(f.root.querySelector('[data-draft-comparison]')).toBe(comparison);
+      scroll.scrollTop = 350;
+      await f.press(backLabel);
+      expect(scroll.scrollTop).toBe(90);
+      expect(document.activeElement).toBe(opener);
+      expect([selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset]).toEqual(originalRange);
+      expect(f.root.querySelector('[data-draft-comparison]')).toBe(comparison);
+      expect(f.call.mock.calls.slice(calls).map(([name]) => name)).toEqual([packetRead]);
+    } finally { scroll.scrollTop = before; }
+  });
 
   it.each(['missing original', 'equal-byte sibling', 'changed revision'] as const)(
     'requires a fresh exact original after a %s response', async failure => {
