@@ -318,12 +318,33 @@ impl Visit<'_> {
     }
 
     fn retry_refused(&self, request: &SendInput) {
-        let before = self.read();
-        assert!(
-            self.use_entry(|held| campaign::claim(held, &self.account, request))
-                .is_err()
-        );
-        assert_eq!(self.read().revision, before.revision);
+        self.use_entry(|held| {
+            let before = campaign::history(held)?;
+            let reservations = campaign::reservation_counts(held)?;
+            let index = before
+                .applications
+                .iter()
+                .position(|app| app.id == request.application_id)
+                .unwrap();
+            let repeated = self.submit(&before, index);
+            assert_eq!(repeated.mandate_id, request.mandate_id);
+            assert_ne!(repeated.request_id, request.request_id);
+            // A lost reply can lead to either the same request or a new one
+            // against the latest revision. Neither can reuse this approval.
+            for attempt in [request, &repeated] {
+                assert!(matches!(
+                    campaign::claim(held, &self.account, attempt),
+                    Err(AgentError {
+                        code: "mandate_unavailable",
+                        ..
+                    })
+                ));
+            }
+            assert_eq!(campaign::history(held)?.revision, before.revision);
+            assert_eq!(campaign::reservation_counts(held)?, reservations);
+            Ok(())
+        })
+        .unwrap();
     }
 
     fn cold_read(&self) {
@@ -438,7 +459,7 @@ fn an_exclusion_after_claim_keeps_both_reservations_without_contact() {
         .unwrap()
         .unwrap();
     assert_eq!(before.1, Prevention::Excluded);
-    assert!(Uuid::parse_str(&before.0).is_ok());
+    assert_eq!(claimed.applications[0].attempt_id.as_ref(), Some(&before.0));
     visit.retry_refused(&input);
     // The other employer shares the same publisher, title and recipient.
     let other = visit.approved(1);
