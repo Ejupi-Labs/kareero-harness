@@ -707,7 +707,7 @@ fn original_company_reader_requires_reconciled_lifecycle_and_current_goal() {
         "original": original,
         "current": current,
         "checkStatus": "changed",
-        "history": [current, original],
+        "history": [original],
         "more": null
     });
     let before_fresh = snapshot();
