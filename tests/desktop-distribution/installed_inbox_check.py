@@ -158,15 +158,21 @@ FIREFOX_PREOPEN_CHANGES = (
     "registration-changed", "object-changed", "traversal-changed",
     "presence-changed", "presentation-changed",
 )
+FIREFOX_MENU_DETAILS = ("heading", "choice", "owner", "disabled", "geometry", "ancestry", "status", "reacquired")
+FIREFOX_RETURN_MENU = frozenset("firefox-permission-return-menu-" + detail for detail in (
+    *FIREFOX_MENU_DETAILS, "acquisition", "context", "action", "traversal-changed",
+))
 FIREFOX_PREOPEN = frozenset(
     {"firefox-permission-preopen-baseline", "firefox-permission-preopen-action"}
     | {f"firefox-permission-preopen-{phase}-{detail}"
        for phase in FIREFOX_PREOPEN_PHASES for detail in FIREFOX_PREOPEN_DETAILS}
     | {f"firefox-permission-preopen-{phase}-{detail}"
        for phase in FIREFOX_PREOPEN_PHASES[1:] for detail in FIREFOX_PREOPEN_CHANGES}
+    | {"firefox-permission-preopen-menu-" + detail for detail in FIREFOX_MENU_DETAILS}
+    | {"firefox-permission-preopen-popup-status"}
 )
 FIREFOX_FAILURES = {
-    *FIREFOX_PENDING_OFFER, *FIREFOX_PREOPEN, *FIREFOX_FIXTURE_NATIVE,
+    *FIREFOX_PENDING_OFFER, *FIREFOX_PREOPEN, *FIREFOX_RETURN_MENU, *FIREFOX_FIXTURE_NATIVE,
     "firefox-start", "firefox-window-identity", "firefox-accessibility", "firefox-addon-load",
     "firefox-file-picker", "firefox-file-picker-dialog", "firefox-file-picker-owner",
     "firefox-file-picker-presentation-owner", "firefox-file-picker-dialog-owner",
@@ -493,6 +499,9 @@ def checked_result(data, pins, status, *, documents=False, attachments=False, fi
             return None
         if (isinstance(data['reason'], str) and data['reason'] in FIREFOX_PREOPEN
                 and (not steps or steps[-1] != 'firefox-fixture-opened')):
+            return None
+        if (isinstance(data['reason'], str) and data['reason'] in FIREFOX_RETURN_MENU
+                and (not steps or steps[-1] != 'firefox-native-grant-observed')):
             return None
         if (isinstance(data['reason'], str) and data['reason'] in FIREFOX_FIXTURE_NATIVE
                 and (not steps or steps[-1] != 'firefox-paired-addon-loaded')):

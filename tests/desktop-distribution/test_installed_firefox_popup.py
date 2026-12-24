@@ -1719,6 +1719,11 @@ class FirefoxPopupControls(unittest.TestCase):
                         self.assertTrue(session.open_popup(permission_deadline=16))
                         self.assertEqual([c.args[0]["native_path"] for c in session.click.call_args_list],
                                          ["/extensions", "/extension-action"])
+                        session.observe_return_menu(menu, None)
+                        changed = self.structured_extension_menu("Run for this visit only")
+                        with self.failure("firefox-permission-return-menu-status"):
+                            session.observe_return_menu(changed, None)
+                        self.assertEqual(session.click.call_count, 2)
                     else:
                         with self.assertRaises(CheckFailure):
                             session.open_popup(permission_deadline=16)
