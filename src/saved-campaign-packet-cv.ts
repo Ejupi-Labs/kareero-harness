@@ -113,6 +113,21 @@ export function mountSavedPacketCvReader(options: ReaderOptions) {
   panel.append(heading, identity, references, back, status, actions, progress, comparison, text); slot.append(panel);
   opener.setAttribute('aria-expanded', 'true');
 
+  let interrupted: { feedback: HTMLElement; previous: string; cue: string } | undefined;
+  function releaseProgress() {
+    const held = interrupted;
+    if (!held) return;
+    if (!current() || pending || held.feedback.textContent !== held.previous) {
+      interrupted = undefined;
+      return;
+    }
+    const selection = doc.getSelection();
+    if (selection && !selection.isCollapsed && selection.containsNode(held.feedback, true)) return;
+    interrupted = undefined;
+    held.feedback.textContent = held.cue;
+  }
+  doc.addEventListener('selectionchange', releaseProgress, { signal: owner.signal });
+
   function retire(leaving = false) {
     if (!pending) return;
     const { action, timer } = pending;
@@ -120,15 +135,12 @@ export function mountSavedPacketCvReader(options: ReaderOptions) {
     if (leaving || !current()) return;
     // End the wait at the interaction itself. Never focus or announce over
     // the reader, or replace a status they are currently selecting.
-    const selection = doc.getSelection();
     const feedback = action === draftAction ? progress : status;
-    if (selection && !selection.isCollapsed && selection.containsNode(feedback, true)) return;
-    if (action === draftAction) {
-      progress.textContent = 'To check again, choose Compare with current draft.';
-      return;
-    }
-    status.textContent = action === compare ? 'To compare, choose Compare saved text.' :
+    const cue = action === draftAction ? 'To check again, choose Compare with current draft.' :
+      action === compare ? 'To compare, choose Compare saved text.' :
       action === opener ? 'To retry, choose Read saved CV.' : 'Choose Read saved CV again.';
+    interrupted = { feedback, previous: feedback.textContent ?? '', cue };
+    releaseProgress();
   }
   // Retire when a later deliberate interaction takes over. A repeated press
   // on the pending action cannot start another read, even after key repeat.
@@ -182,6 +194,7 @@ export function mountSavedPacketCvReader(options: ReaderOptions) {
     action.focus({ preventScroll: true });
     const owns = options.checkpoint();
     if (!owns) return;
+    interrupted = undefined;
     if (action === draftAction) progress.textContent = message;
     else status.textContent = message;
     const request: Pending = { action, owns };
@@ -277,7 +290,11 @@ export function mountSavedPacketCvReader(options: ReaderOptions) {
         : result.state === 'unsupported' ? 'This Word format cannot be compared with the draft.'
         : 'Could not verify the current draft. Close the comparison and try again.';
       summary.textContent = reason;
-      if (text.childElementCount) {
+      if (result.state === 'file_unconfirmed' || result.state === 'unsupported') {
+        status.textContent = text.childElementCount
+          ? 'The Word text below is from an earlier check. The latest file check did not succeed.'
+          : 'The latest file check did not succeed. Choose Read saved CV to check the original file again.';
+      } else if (text.childElementCount) {
         const note = doc.createElement('p'); note.className = 'supporting';
         note.textContent = 'The Word text below is from your earlier check.';
         view.append(note);
