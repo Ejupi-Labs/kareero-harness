@@ -5,6 +5,8 @@ use std::{cell::Cell, fs::File, path::Path, sync::Arc};
 use tauri::{Manager, State, WebviewWindow};
 use uuid::Uuid;
 
+#[cfg(target_os = "linux")]
+mod company_follow;
 mod company_shelf;
 pub(crate) use company_shelf::*;
 

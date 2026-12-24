@@ -1,0 +1,308 @@
+use super::*;
+use crate::{
+    applicant_enrollment_bootstrap::linux::{ObjectWitness, company_lifecycle::ShelfAttestation},
+    goal_store::GoalStore,
+    goals::CreateGoalInput,
+};
+use provider_connections::company_source::{CompanyIdentityProof, CompanyObservation};
+use std::{
+    fs::File,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+const URL: &str = "https://alder.example/works";
+const REASON: &str = "  Vorrei conoscere l’officina.  ";
+
+fn owner() -> OwnerBinding {
+    OwnerBinding {
+        applicant: Uuid::new_v4(),
+        enrollment: Uuid::new_v4(),
+        selection: Uuid::new_v4(),
+        enrollment_operation: Uuid::new_v4(),
+        original_control_digest: [1; 32],
+        settlement_digest: [2; 32],
+        registry_scope: [3; 32],
+        writing_child: Uuid::new_v4(),
+    }
+}
+
+fn observation() -> CompanyObservation {
+    CompanyObservation {
+        source_url: URL.into(),
+        final_url: URL.into(),
+        publisher: "Alder Works".into(),
+        observed_at: 1_700_000_000,
+        publisher_date: None,
+        excerpt: "An official view of the workshop.".into(),
+        source_body_digest: [17; 32],
+        source_proof: CompanyIdentityProof {
+            version: 1,
+            name: "Alder Works".into(),
+            official_domain: "alder.example".into(),
+            qualifier: None,
+            publisher: "Alder Works".into(),
+            source_authority: URL.into(),
+            jurisdiction: None,
+            organization_identifier: None,
+            corroboration: "Alder Works official company information".into(),
+        },
+        channel: None,
+    }
+}
+
+#[test]
+fn the_exact_review_consumes_once_and_response_loss_cannot_write_again() {
+    let now = Instant::now();
+    let mut visit = CompanyVisit::default();
+    let owner = owner();
+    let goal = Uuid::new_v4();
+    let token = visit.begin(now).unwrap();
+    visit
+        .publish(
+            token,
+            now,
+            owner.clone(),
+            goal,
+            ReviewedObservation::from_source(observation()).unwrap(),
+        )
+        .unwrap();
+
+    assert!(visit.consume(token, now, &owner, goal, "\0").is_err());
+    assert!(
+        visit
+            .consume(token, now, &owner, Uuid::new_v4(), REASON)
+            .is_err()
+    );
+    let Submission::New(first) = visit.consume(token, now, &owner, goal, REASON).unwrap() else {
+        panic!("one new consent");
+    };
+    assert!(!first.request().is_nil());
+    assert_eq!(first.reason(), REASON);
+    assert!(visit.begin(now).is_err());
+    assert!(
+        visit
+            .consume(token, now, &owner, goal, REASON.trim())
+            .is_err()
+    );
+    let Submission::Existing(original) = visit.consume(token, now, &owner, goal, REASON).unwrap()
+    else {
+        panic!("replay must be passive");
+    };
+    assert!(Arc::ptr_eq(&first, &original));
+    assert!(Arc::ptr_eq(&first, &visit.submitted(token).unwrap()));
+    assert!(visit.submitted(Uuid::new_v4()).is_err());
+
+    visit.settle(token, &first).unwrap();
+    let later = visit.begin(now).unwrap();
+    assert_ne!(later, token);
+    assert!(visit.submitted(token).is_err());
+}
+
+#[test]
+fn expiry_replacement_and_url_edit_retire_only_the_current_review() {
+    let now = Instant::now();
+    let mut visit = CompanyVisit::default();
+    let owner = owner();
+    let goal = Uuid::new_v4();
+    let first = visit.begin(now).unwrap();
+    let current = visit.begin(now).unwrap();
+    let data = ReviewedObservation::from_source(observation()).unwrap();
+    assert!(
+        visit
+            .publish(first, now, owner.clone(), goal, data.clone())
+            .is_err()
+    );
+    assert!(visit.retire_review(first).is_err());
+    visit
+        .publish(current, now, owner.clone(), goal, data.clone())
+        .unwrap();
+    assert!(
+        visit
+            .consume(current, now + REVIEW_LIFETIME, &owner, goal, REASON)
+            .is_err()
+    );
+    let edited = visit.begin(now).unwrap();
+    visit.retire_review(edited).unwrap();
+    assert!(visit.publish(edited, now, owner, goal, data).is_err());
+}
+
+struct CurrentOwner(AtomicBool);
+impl ApplicantContinuity for CurrentOwner {
+    fn current(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
+struct TestOwner {
+    profile: File,
+    original: File,
+    original_path: std::path::PathBuf,
+    witness: ObjectWitness,
+    binding: OwnerBinding,
+    continuity: Arc<CurrentOwner>,
+}
+
+struct CompanySelection<'a> {
+    owner: &'a TestOwner,
+    root: CompanyWritingRoot<'a>,
+    purpose: ApplicantPurpose,
+}
+
+impl HeldApplicantSelection for CompanySelection<'_> {
+    fn original_profile(&self) -> &File {
+        &self.owner.profile
+    }
+
+    fn selection(&self) -> Result<ApplicantSelection, Unavailable> {
+        self.owner
+            .continuity
+            .current()
+            .then_some(ApplicantSelection {
+                applicant_id: self.owner.binding.applicant,
+                enrollment_generation: self.owner.binding.enrollment,
+                selection_generation: self.owner.binding.selection,
+            })
+            .ok_or(Unavailable)
+    }
+
+    fn pending_continuity(&self) -> Continuity {
+        Some(self.owner.continuity.clone())
+    }
+
+    fn company_writing_root(&self) -> Option<&CompanyWritingRoot<'_>> {
+        (self.purpose == ApplicantPurpose::CompanyReview).then_some(&self.root)
+    }
+
+    fn company_review_owner(&self) -> Option<&OwnerBinding> {
+        (self.purpose == ApplicantPurpose::CompanyReview).then_some(&self.owner.binding)
+    }
+}
+
+impl ApplicantAuthority for TestOwner {
+    fn permits(&self, purpose: ApplicantPurpose) -> bool {
+        matches!(
+            purpose,
+            ApplicantPurpose::Capture
+                | ApplicantPurpose::CompanyReview
+                | ApplicantPurpose::Feature(SavedGoalFeature::FollowedCompanies)
+        )
+    }
+
+    fn with_hold(
+        &self,
+        profile: &std::path::Path,
+        goal: Uuid,
+        visit: &mut dyn FnMut(&dyn HeldApplicantSelection) -> Result<(), Unavailable>,
+    ) -> Result<(), Unavailable> {
+        self.with_purpose_hold(ApplicantPurpose::Capture, profile, goal, visit)
+    }
+
+    fn with_purpose_hold(
+        &self,
+        purpose: ApplicantPurpose,
+        _profile: &std::path::Path,
+        _goal: Uuid,
+        visit: &mut dyn FnMut(&dyn HeldApplicantSelection) -> Result<(), Unavailable>,
+    ) -> Result<(), Unavailable> {
+        if !self.permits(purpose) {
+            return Err(Unavailable);
+        }
+        visit(&CompanySelection {
+            owner: self,
+            root: CompanyWritingRoot {
+                directory: &self.original,
+                location: self.original_path.clone(),
+                original: &self.witness,
+                attestation: ShelfAttestation::Unextended,
+            },
+            purpose,
+        })
+    }
+}
+
+#[test]
+fn actual_current_company_entry_binds_the_original_goal_and_discards_late_evidence() {
+    let scratch = tempfile::tempdir().unwrap();
+    let profile = scratch.path().join("profile");
+    let store = GoalStore::new(&profile);
+    let goal = |title: &str| {
+        let id = Uuid::new_v4();
+        store
+            .create_goal(CreateGoalInput {
+                id: id.to_string(),
+                title: title.into(),
+                aim: None,
+            })
+            .unwrap();
+        id
+    };
+    let original = goal("Original goal");
+    let replacement = goal("Replacement goal");
+    let original_path = scratch.path().join("original-writing");
+    std::fs::create_dir(&original_path).unwrap();
+    let directory = File::open(&original_path).unwrap();
+    let authority = TestOwner {
+        profile: File::open(&profile).unwrap(),
+        witness: ObjectWitness::original(&directory, true).unwrap(),
+        original: directory,
+        original_path,
+        binding: owner(),
+        continuity: Arc::new(CurrentOwner(AtomicBool::new(true))),
+    };
+    let entries = Entries::default();
+    let caller = Caller {
+        window: "main".into(),
+        profile,
+    };
+    let enter = |goal| {
+        let handle = entries.begin_open().unwrap();
+        entries
+            .accept_goal_with_applicant(&caller, handle, goal, Some(&authority))
+            .unwrap();
+        entries
+            .change_feature(
+                &caller,
+                handle,
+                SavedGoalFeature::FollowedCompanies,
+                false,
+                &authority,
+            )
+            .unwrap()
+    };
+    let child = enter(original);
+    let admitted = entries
+        .begin_company_lookup_for(&caller, child, &authority, URL.into())
+        .unwrap();
+    let visible = entries
+        .finish_company_lookup_for(&caller, child, &authority, admitted, observation())
+        .unwrap();
+    assert_eq!(visible.goal, "Original goal");
+    assert_eq!(visible.source.source_url, URL);
+    assert!(visible.first_use);
+    let old = entries
+        .begin_company_lookup_for(&caller, child, &authority, URL.into())
+        .unwrap();
+    let newer = enter(replacement);
+    assert!(
+        entries
+            .finish_company_lookup_for(&caller, child, &authority, old, observation())
+            .is_err()
+    );
+    assert!(
+        entries
+            .begin_company_lookup_for(&caller, child, &authority, URL.into())
+            .is_err()
+    );
+    let next = entries
+        .begin_company_lookup_for(&caller, newer, &authority, URL.into())
+        .unwrap();
+    authority.continuity.0.store(false, Ordering::Release);
+    assert!(
+        entries
+            .finish_company_lookup_for(&caller, newer, &authority, next, observation())
+            .is_err()
+    );
+}
