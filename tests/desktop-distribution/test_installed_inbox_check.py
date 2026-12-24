@@ -133,6 +133,57 @@ class InstalledInboxReceiptTests(unittest.TestCase):
             )
             self.assertEqual((run.returncode, run.stdout.strip(), run.stderr), (0, expected, ''))
 
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux package visits')
+    def test_export_visits_both_manual_homes_and_stops_before_reusing_an_uncertain_account(self):
+        workflow = (Path(__file__).resolve().parents[2] / '.github/workflows/linux-desktop.yml').read_text(encoding='utf-8')
+        start = '            # Preserve a cleanly retired packet failure'
+        end = '            exit "$entered"'
+        self.assertEqual((workflow.count(start), workflow.count(end)), (1, 1))
+        commands = workflow.split(start, 1)[1].split('\n', 1)[1].split(end, 1)[0] + end
+        # Run the actual sequence without touching a package or a login.
+        runner = r'''
+set -eu
+output='saved folder'
+tree=verified-tree
+EXPECTED_REVISION=original
+bash() {
+    test "$2" = 'same archive' && test "$3" = 'saved folder/package.json' &&
+        test "$4" = "$EXPECTED_REVISION" && test "$5" = "$tree" || exit 98
+    case "$1" in
+      tests/desktop-distribution/run_installed_packet.sh)
+        if [ "$#" = 5 ]; then echo existing; return "$PRIOR"; fi
+        if [ "$#" = 6 ] && [ "$6" = first-fact ]; then echo first; return "$FIRST"; fi ;;
+      tests/desktop-distribution/run_installed_inbox.sh)
+        if [ "$#" = 6 ]; then echo "$6"; return "$BROWSER"; fi ;;
+    esac
+    exit 99
+}
+'''
+        full = ['existing', 'first', 'saved-search-word-export']
+        for passive, export, prior, first, browser, expected, code in [
+            (False, False, 97, 0, 0, ['first', 'first-fact-attachment-handback'], 0),
+            (True, False, 97, 0, 0, ['first', 'saved-search'], 0),
+            (True, True, 0, 0, 0, [], 2),
+            (False, True, 0, 0, 0, full, 0),
+            (False, True, 42, 0, 0, full, 42),
+            (False, True, 0, 42, 0, full, 42),
+            (False, True, 42, 42, 0, full, 42),
+            (False, True, 42, 0, 7, full, 7),
+            (False, True, 97, 0, 0, ['existing'], 97),
+            (False, True, 1, 0, 0, ['existing'], 1),
+            (False, True, 42, 97, 0, ['existing', 'first'], 97),
+        ]:
+            with self.subTest(passive=passive, export=export, prior=prior, first=first, browser=browser):
+                result = subprocess.run(
+                    ['bash', '--noprofile', '--norc', '-c', runner + commands, 'visit', 'same archive'],
+                    env={'PATH': '/usr/bin:/bin', 'SAVED_SEARCH': str(passive).lower(),
+                         'SAVED_SEARCH_WORD_EXPORT': str(export).lower(), 'PRIOR': str(prior),
+                         'FIRST': str(first), 'BROWSER': str(browser)},
+                    capture_output=True, text=True, timeout=5,
+                )
+                self.assertEqual((result.returncode, result.stdout.splitlines(), result.stderr),
+                                 (code, expected, ''))
+
     def test_only_the_deliberate_word_export_runs_the_additional_save(self):
         workflow = (Path(__file__).resolve().parents[2] / '.github/workflows/linux-desktop.yml').read_text(encoding='utf-8')
         settings = workflow.split('      saved_search_word_export:', 1)[1].split('permissions:', 1)[0]
