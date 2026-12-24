@@ -95,7 +95,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
   const receiptActions = new WeakMap<HTMLElement, ExportReceipt>();
   let removeFinishedCheck: (() => void) | undefined;
   let fitLaterOrderReader = false;
-  let retireDrag: (() => void) | undefined;
+  let drag: ReturnType<typeof attachSectionDrag> | undefined;
   let wordingEditor: ReturnType<typeof mountCampaignCvWordingEditor> | null = null;
   let releaseWordingLeave: (() => void) | undefined;
   let view = options.initial, order = [...view.head.order];
@@ -480,7 +480,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
   function render(target?: string, onlyFrom?: string, initialFocus = false, recoveryFocus?: 'preserve' | 'reader' | 'reveal' | 'drop',
     orderSettlement?: OrderRequest, reflow?: ReadReflow) {
     if (disposed || wordingEditor || (mountedSection && mountedSection.parentElement !== host)) return;
-    retireDrag?.(); retireDrag = undefined;
+    drag?.dispose(); drag = undefined;
     removeFinishedCheck?.();
     feedback.clearCheckName();
     const active = host.isConnected && doc.hasFocus();
@@ -650,7 +650,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       const notice = text('p', '');
       notice.className = 'feedback';
       const reference = ({ id, revision }: FactReference) => ({ id, revision });
-      retireDrag = attachSectionDrag(groups, {
+      drag = attachSectionDrag(groups, {
         order, restored: restoration,
         labelFor(reference) {
           const fact = labels.find(item => sameSection(item, reference));
@@ -1197,15 +1197,14 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
           const progress = text('p', fileFeedback);
           if (!options.announce) progress.setAttribute('role', 'status');
           destination = appendFileRecovery(progress);
-          retireDrag?.(); retireDrag = undefined;
-          dragHelp?.remove(); dragHelp = undefined;
-          for (const row of groups.querySelectorAll('.campaign-cv-grippable')) row.classList.remove('campaign-cv-grippable');
-          for (const grip of groups.querySelectorAll('[data-cv-grip]')) grip.remove();
+          // Cancel an active gesture while preserving the heading and grip geometry.
+          drag?.cancel();
         }
         if (ownsFocus && destination && doc.hasFocus() && doc.activeElement === active && destination !== active) {
           destination.focus({ preventScroll: true });
         }
         retired.forEach(node => node.remove());
+        groups.toggleAttribute('data-cv-drag-held', editsHeld());
         if (selection?.isCollapsed) restoreSelection?.(section);
         identifyFileControls();
         // Refresh the existing controls against the same gates used by a full render.
@@ -1398,7 +1397,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
   function openWording(target?: ParagraphTarget) {
     if (!service.wording || editsHeld() || omission || restoration || !mountedSection) return;
     retirePage();
-    retireDrag?.(); retireDrag = undefined;
+    drag?.dispose(); drag = undefined;
     const editing = doc.createElement('div');
     editing.className = 'campaign-cv-wording-host';
     const original = mountedSection;
@@ -2580,6 +2579,9 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
   }
 
   async function settleFile(input: ExportReference, action: 'save' | 'check') {
+    // An older page may already have contributed recovery evidence. Keep it,
+    // and leave the cursor in place for a fresh deliberate More CV saves.
+    if (!view.review.draft.sectionMembership) retirePage();
     busy = true;
     const parked = filePointer.beforeReveal();
     fileProgress = sayFile(action === 'save' ? 'Saving the CV file…' : 'Checking this CV file save…');
@@ -2591,12 +2593,25 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     if (release) await release;
     const preserve = release || !origin.waiting() ? 'reader' : undefined;
     origin.dispose();
-    if (disposed || !host.isConnected || mountedSection?.parentElement !== host || wordingEditor ||
-        fileReader !== origin || !exactExport(filePending, input) || !exactExport(input, exportReference()) || dirty()) return;
+    if (disposed || fileReader !== origin) return;
     fileReader = undefined;
     busy = false;
+    if (!host.isConnected || mountedSection?.parentElement !== host || wordingEditor) {
+      fileProgress?.retire?.(); fileProgress = undefined;
+      return;
+    }
+    const current = exportReference();
+    if (!exactExport(filePending, input) || !exactExport(input, current)) {
+      if (!exactExport(filePending, current)) filePending = null;
+      fileReview = null;
+      refreshRequired = true;
+      const changed = 'The saved CV changed. Refresh the draft to review its current file.';
+      if (filePending) sayFile(changed); else say(changed);
+      render(filePending ? 'file-check' : 'refresh', 'file-check', false, preserve);
+      return;
+    }
     const refused = action === 'save' && !result.ok && fileRefused(result.reason, true);
-    if (result.ok && exactExport(result.value, input) && result.value.origin?.kind === 'generated' &&
+    if (result.ok && (action === 'check' || !dirty()) && exactExport(result.value, input) && result.value.origin?.kind === 'generated' &&
         exactOperation(result.value.origin.review, input.revision) && result.value.document && options.documentIsValid(result.value.document, view.review) &&
         acceptFileVersion(view.head, result.value.document)) {
       confirmedFile = structuredClone({ ...result.value, document: result.value.document, origin: result.value.origin });
@@ -2625,7 +2640,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       retireOrderProgress();
       restoreSourceRead?.dispose(); restoreSourceRead = undefined;
       fileProgress?.retire?.(); fileProgress = undefined;
-      retireDrag?.(); retireDrag = undefined;
+      drag?.dispose(); drag = undefined;
       removeFinishedCheck?.();
       pendingReviewCleanup?.abort();
       deferredRestore?.abort();
