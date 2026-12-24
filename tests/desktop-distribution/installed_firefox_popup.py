@@ -61,7 +61,8 @@ PERMISSION_LABELS = (PERMISSION_CAPTION, "New permissions:", "New data collectio
                      "• Exchange messages with programs other than Firefox",
                      "• The developer says the extension wants to collect: browsing activity, website content")
 PermissionOffer = namedtuple("PermissionOffer", "context notification evidence target")
-EmptyNotification = namedtuple("EmptyNotification", "identity ancestors states rect interfaces action")
+EmptyNotification = namedtuple("EmptyNotification", "identity ancestors states rect interfaces action layout frame")
+NO_LAYOUT_BOUNDS = (-1, -1, -1, -1)
 REVIEW_HEADINGS = {TITLE, "Listing details", "Listing excerpt"}
 CHANGED_PREVIEW = {"The page changed. Open the listing you want and read it again.",
                    "This preview is no longer available for sending. Read the listing again before trying."}
@@ -376,7 +377,8 @@ def empty_native_diagnostic(node, evidence=None):
             return prefix + "name"
         if node.description != "":
             return prefix + "description"
-        if node.childCount != 0:
+        children = node.childCount
+        if type(children) is not int or children != 0:
             return prefix + "child-count"
         interfaces = node.get_interfaces()
         if not isinstance(interfaces, (tuple, list)) or not all(isinstance(item, str) for item in interfaces):
@@ -422,7 +424,8 @@ def empty_native_diagnostic(node, evidence=None):
                 return prefix + "text-count"
             if content.getText(0, 0) != "":
                 return prefix + "text-value"
-        if node.childCount != 0:
+        children = node.childCount
+        if type(children) is not int or children != 0:
             return prefix + "child-count-changed"
         if evidence is not None:
             evidence["empty_interfaces"] = frozenset(names)
@@ -435,6 +438,109 @@ def empty_native_diagnostic(node, evidence=None):
 def empty_native_notification(node):
     """Prove emptiness without treating a failed optional interface as empty."""
     return empty_native_diagnostic(node) is None
+
+
+def component_bounds(node):
+    rect = node.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
+    return rect.x, rect.y, rect.width, rect.height
+
+
+def typed_bounds(rect, *, positive=False):
+    minimum = 1 if positive else 0
+    return (isinstance(rect, tuple) and len(rect) == 4 and all(type(value) is int for value in rect)
+            and rect[2] >= minimum and rect[3] >= minimum)
+
+
+def no_layout_bounds(rect):
+    return (isinstance(rect, tuple) and len(rect) == 4 and all(type(value) is int for value in rect)
+            and rect == NO_LAYOUT_BOUNDS)
+
+
+def empty_frame_proof(frame):
+    return native_identity(frame), frame["ancestors"], frame["rect"]
+
+
+def corroborate_no_layout(desktop, lineage, pid, row):
+    """Four minus ones do not prove a live Component; rejoin its original native tree."""
+    prefix = "firefox-permission-before-empty-"
+    if "Component" not in row["empty_interfaces"]:
+        return prefix + "geometry-interface"
+    frames = [(node, entry) for node, entry, _ in lineage if entry["role"] == "frame"]
+    application = lineage[0][1]
+    if (len(frames) != 1 or application["role"] != "application"
+            or application.get("registration") != lineage[0][0]):
+        return prefix + "geometry-context"
+    frame_node, frame = frames[0]
+    if not VISIBLE <= frame["states"] or not typed_bounds(frame["rect"], positive=True):
+        return prefix + "frame-geometry"
+
+    def refresh():
+        # Reacquire by the original traversal under the live registration, not
+        # by a second notification with the same empty presentation.
+        parent = desktop
+        for original, entry, raw_name in lineage:
+            parent.clear_cache()
+            count, index = parent.childCount, entry["path"][-1]
+            if type(count) is not int or not 0 <= index < count <= 2200:
+                return False
+            current = parent.getChildAtIndex(index)
+            if current is None or current != original or parent.childCount != count:
+                return False
+            current.clear_cache()
+            owner = current.get_process_id()
+            state = current.getState()
+            if (type(owner) is not int or owner != pid or state is None
+                    or current.getRoleName() != entry["role"] or (current.name or "") != raw_name):
+                return False
+            states = {key for key in STATES if state.contains(getattr(pyatspi, "STATE_" + key))}
+            if "DEFUNCT" in states or states != entry["states"]:
+                return False
+            if entry["role"] in ("application", "frame", "notification"):
+                path = getattr(current, "path", None)
+                if not path or str(path) != entry.get("native_path") or entry.get("owner") != pid:
+                    return False
+            parent = current
+        return True
+
+    node = lineage[-1][0]
+    def same_content():
+        evidence = {}
+        diagnostic = empty_native_diagnostic(node, evidence)
+        if diagnostic is not None:
+            return diagnostic
+        if any(evidence[key] != row[key] for key in ("empty_interfaces", "empty_action")):
+            return prefix + "geometry-context"
+        return None
+
+    try:
+        if not refresh():
+            return prefix + "geometry-context"
+        diagnostic = same_content()
+        if diagnostic is not None:
+            return diagnostic
+        try:
+            second = component_bounds(node)
+        except (*ACCESS_ERRORS, AttributeError, IndexError, TypeError):
+            return prefix + "geometry-read"
+        if not no_layout_bounds(second):
+            return prefix + "geometry-changed"
+        # Check the object is still reachable and live after the second read;
+        # a default sentinel returned on a lost object cannot finish the proof.
+        if not refresh():
+            return prefix + "geometry-context"
+        diagnostic = same_content()
+        if diagnostic is not None:
+            return diagnostic
+        try:
+            live_frame = component_bounds(frame_node)
+        except (*ACCESS_ERRORS, AttributeError, IndexError, TypeError):
+            return prefix + "geometry-read"
+        if not typed_bounds(live_frame, positive=True) or live_frame != frame["rect"]:
+            return prefix + "frame-geometry"
+    except (*ACCESS_ERRORS, AttributeError, IndexError, TypeError):
+        return prefix + "geometry-context"
+    row.update(empty_layout="no-layout", empty_frame=empty_frame_proof(frame))
+    return None
 
 
 def firefox_tree(pid, *, chooser_only=False, browser_caption=None, debugger=False):
@@ -453,7 +559,7 @@ def firefox_tree(pid, *, chooser_only=False, browser_caption=None, debugger=Fals
             raise FirefoxTreeIncomplete()
         return found
 
-    def walk(node, ancestors, path):
+    def walk(node, ancestors, path, lineage=()):
         nonlocal visited
         visited += 1
         require(visited <= 2200 and len(ancestors) <= 55, "firefox-accessibility")
@@ -488,12 +594,16 @@ def firefox_tree(pid, *, chooser_only=False, browser_caption=None, debugger=Fals
                 row["registration"] = node
             if role in ("frame", "dialog", "file chooser"):
                 row["caption"] = raw_name
+        geometry_failed = False
         if "VISIBLE" in row["states"]:
             try:
-                rect = node.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
-                row["rect"] = (rect.x, rect.y, rect.width, rect.height)
-            except ACCESS_ERRORS:
+                row["rect"] = component_bounds(node)
+            except (*ACCESS_ERRORS, AttributeError, IndexError, TypeError) as error:
                 # This optional interface supplies geometry, never branch absence.
+                # Only this narrow notification check gives malformed reads a new refusal.
+                if not isinstance(error, ACCESS_ERRORS) and not (notification_branch and role == "notification"):
+                    raise
+                geometry_failed = True
                 row["rect"] = None
             row["text"] = get_text(node)
             row["description"] = normalize(node.description or "")
@@ -514,14 +624,23 @@ def firefox_tree(pid, *, chooser_only=False, browser_caption=None, debugger=Fals
             row.update(rect=None, text="", description="")
             records.append(row)
         parents = (*ancestors, (role, name))
+        lineage = (*lineage, (node, row, raw_name))
         subtree = children(node)
         if notification_branch and role == "notification" and not subtree:
             diagnostic = empty_native_diagnostic(node, row)
+            if (diagnostic is None and VISIBLE <= row["states"]
+                    and not row["states"] & {"ACTIVE", "FOCUSED", "FOCUSABLE", "SELECTED", "EDITABLE"}):
+                if geometry_failed:
+                    diagnostic = "firefox-permission-before-empty-geometry-read"
+                elif no_layout_bounds(row["rect"]):
+                    diagnostic = corroborate_no_layout(desktop, lineage, pid, row)
+                elif not typed_bounds(row["rect"]):
+                    diagnostic = "firefox-permission-before-empty-geometry"
             row["empty_native"] = diagnostic is None
             if diagnostic is not None:
                 row["empty_native_reason"] = diagnostic
         for index, child in enumerate(subtree):
-            walk(child, parents, (*path, index))
+            walk(child, parents, (*path, index), lineage)
         if node.childCount != len(subtree):
             raise FirefoxTreeIncomplete()
 
@@ -1076,16 +1195,29 @@ def empty_chrome_surface(rows):
     prefix = "firefox-permission-before-"
     require(VISIBLE <= notice["states"], prefix + "empty-visibility")
     require(not notice["states"] & {"ACTIVE", "FOCUSED", "FOCUSABLE", "SELECTED", "EDITABLE"}, prefix + "empty-focus")
+    frames = [row for row in chrome if row["role"] == "frame" and VISIBLE <= row["states"]
+              and picker_descendant(notice, row)]
+    require(len(frames) == 1 and frames[0].get("owner") == notice.get("owner"), prefix + "empty-geometry-context")
+    frame = frames[0]
+    require(typed_bounds(frame["rect"], positive=True), prefix + "empty-frame-geometry")
+    frame_proof = empty_frame_proof(frame)
     rect = notice["rect"]
-    require(isinstance(rect, tuple) and len(rect) == 4 and all(type(value) is int for value in rect)
-            and rect[2] >= 0 and rect[3] >= 0, prefix + "empty-geometry")
+    if no_layout_bounds(rect):
+        require(notice.get("empty_layout") == "no-layout", prefix + "empty-geometry")
+        require("Component" in (notice.get("empty_interfaces") or ()), prefix + "empty-geometry-interface")
+        require(notice.get("empty_frame") == frame_proof, prefix + "empty-frame-geometry")
+        layout = "no-layout"
+    else:
+        require(typed_bounds(rect), prefix + "empty-geometry")
+        require("empty_layout" not in notice and "empty_frame" not in notice, prefix + "empty-geometry-changed")
+        layout = "bounds"
     require(not notice["name"], prefix + "empty-presentation-name")
     require(not notice["text"], prefix + "empty-presentation-text")
     require(not notice["description"], prefix + "empty-presentation-description")
     action = notice.get("empty_action")
     require(action in ("none", "ancestor"), prefix + "empty-action")
     return EmptyNotification(native_identity(notice), notice["ancestors"], frozenset(notice["states"]), rect,
-                             notice.get("empty_interfaces"), action)
+                             notice.get("empty_interfaces"), action, layout, frame_proof)
 
 
 def preopen_reason(phase, detail):
@@ -1849,8 +1981,11 @@ class FirefoxSession:
         if self.empty_notification is not None:
             require(first == self.empty_notification, PERMISSION_OFFER_CHANGED)
         baseline = self.preopen_notification
-        delegated_before = baseline is not None and baseline[1] is not None and baseline[1].action == "ancestor"
-        if delegated_before or (first is not None and first[0].action == "ancestor"):
+        def requires_preopen(proof):
+            return proof is not None and (proof.action == "ancestor" or proof.layout == "no-layout")
+
+        if (requires_preopen(baseline[1] if baseline is not None else None)
+                or requires_preopen(first[0] if first is not None else None)):
             require(first is not None and baseline == (permission_context(raw, self.process.pid), first[0]),
                     "firefox-permission-before-empty-baseline")
         if first is None:
