@@ -5,7 +5,7 @@ use crate::{
         DecisionScopeChoice, ReceiptOutcome, VerifiedEmployerEvidence, prepared,
     },
 };
-use std::cell::RefCell;
+use std::{cell::RefCell, os::unix::fs::MetadataExt};
 use time::OffsetDateTime;
 
 fn entry(goal: Uuid) -> Entry {
@@ -26,6 +26,15 @@ fn time() -> OffsetDateTime {
     OffsetDateTime::from_unix_timestamp(2_000).unwrap()
 }
 
+fn original_files(pair: &Pair<'_>) -> Result<[(u64, u64, u64); 2], Unconfirmed> {
+    let main = pair.0.main.metadata()?;
+    let journal = pair.0.journal.metadata()?;
+    Ok([
+        (main.dev(), main.ino(), main.len()),
+        (journal.dev(), journal.ino(), journal.len()),
+    ])
+}
+
 #[test]
 fn deliberate_employer_transaction_reopens_the_original_and_closes_only_its_decision() {
     let Some(fixture) = local_letter_test_owner::initialized() else {
@@ -35,9 +44,6 @@ fn deliberate_employer_transaction_reopens_the_original_and_closes_only_its_deci
     let first = entry(goal);
     let company = Uuid::new_v4();
     let association = Uuid::new_v4();
-    // Three independently opened reviews observe a genuinely unused account.
-    // The second one will meet the first winner. The third will encounter
-    // both the winner and its later reinstatement.
     let prepare = |selected: Entry, observed_at: OffsetDateTime, cue: &str| {
         let observation = Uuid::new_v4();
         with_protected_writing(
@@ -74,6 +80,131 @@ fn deliberate_employer_transaction_reopens_the_original_and_closes_only_its_deci
         )
         .unwrap()
     };
+    let requests = fixture
+        .config
+        .join("applicant-enrollment/employer-exclusions.requests");
+    let (rejected, rejected_policy) = prepare(
+        first,
+        OffsetDateTime::UNIX_EPOCH,
+        "Synthetic Rail Cooperative, Utrecht",
+    );
+    let (_, other_policy) = prepare(
+        entry(goal),
+        OffsetDateTime::UNIX_EPOCH,
+        "Synthetic Rail Cooperative, Utrecht",
+    );
+    let rejected_review = |bytes: &[u8]| bytes == rejected.as_bytes();
+    let retain_rejected = |_: &[u8]| true;
+    let rejected_decision = |policy| DeliberateDecision {
+        request: &rejected,
+        policy: ReviewedAction::Exclusion(policy),
+        employer: employer(),
+        review: &rejected_review,
+        retain: &retain_rejected,
+    };
+    assert!(!requests.exists());
+    with_protected_writing(
+        &fixture.config,
+        &fixture.root,
+        WritingAccess::Write,
+        |owner| {
+            assert!(
+                submit(
+                    owner,
+                    first,
+                    &|| true,
+                    DeliberateDecision {
+                        review: &|_| false,
+                        ..rejected_decision(&rejected_policy)
+                    },
+                    || panic!("a withdrawn review entered the writer"),
+                )
+                .is_err()
+            );
+            assert!(!requests.exists());
+            Ok(())
+        },
+    )
+    .unwrap();
+    // Exercise the real exclusive writer's final coverage comparison after
+    // staging. A comparison from another entry fails before any page changes.
+    let originals_after_rollback = with_protected_writing(
+        &fixture.config,
+        &fixture.root,
+        WritingAccess::Write,
+        |owner| {
+            prepare_first_then(owner, &|| true, |pair, custody| {
+                let before = original_files(&pair)?;
+                assert!(before.iter().all(|(_, _, size)| *size == 0));
+                assert!(matches!(
+                    exercise_first_writer_with_rejected_review(
+                        owner,
+                        first,
+                        &pair,
+                        custody,
+                        &rejected_decision(&other_policy),
+                    )?,
+                    CheckOutcome::NoEffect
+                ));
+                assert_eq!(original_files(&pair)?, before);
+                Ok(before)
+            })
+        },
+    )
+    .unwrap();
+    let after_rollback = std::fs::read(&requests).unwrap();
+    with_protected_writing(
+        &fixture.config,
+        &fixture.root,
+        WritingAccess::Read,
+        |owner| {
+            let returned = entry(goal);
+            let page = read_page(owner, returned, &|| true, ShelfPosition::first())?;
+            assert!(page.decisions.ok_or(Unconfirmed)?.rows.is_empty());
+            assert_eq!(page.originals.originals.len(), 1);
+            let original = &page.originals.originals[0];
+            assert_eq!(original.request, rejected.as_bytes());
+            assert!(!original.pending);
+            assert!(original.rolled_back);
+            assert!(matches!(
+                check(owner, returned, &|| true, rejected.as_bytes())?,
+                CheckOutcome::NoEffect
+            ));
+            assert!(check(owner, entry(Uuid::new_v4()), &|| true, rejected.as_bytes()).is_err());
+            with_existing(owner, &|| true, |pair, _| {
+                assert_eq!(
+                    original_files(&pair.ok_or(Unconfirmed)?)?,
+                    originals_after_rollback
+                );
+                Ok(())
+            })
+        },
+    )
+    .unwrap();
+    assert_eq!(std::fs::read(&requests).unwrap(), after_rollback);
+    with_protected_writing(
+        &fixture.config,
+        &fixture.root,
+        WritingAccess::Write,
+        |owner| {
+            assert!(
+                submit(
+                    owner,
+                    first,
+                    &|| true,
+                    rejected_decision(&rejected_policy),
+                    || panic!("the disposed original entered the writer"),
+                )
+                .is_err()
+            );
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(std::fs::read(&requests).unwrap(), after_rollback);
+
+    // Three new reviews observe the proved first rollback. The second meets
+    // the first winner, and the third encounters the winner and its closure.
     let (opening, first_policy) = prepare(
         first,
         OffsetDateTime::UNIX_EPOCH,
@@ -83,10 +214,7 @@ fn deliberate_employer_transaction_reopens_the_original_and_closes_only_its_deci
     let (later, later_policy) = prepare(later_entry, time(), "Synthetic Rail Network, Utrecht");
     let stale_entry = entry(goal);
     let (stale, stale_policy) = prepare(stale_entry, time(), "Synthetic Rail Cooperative, Utrecht");
-    let requests = fixture
-        .config
-        .join("applicant-enrollment/employer-exclusions.requests");
-    assert!(!requests.exists());
+    assert_eq!(std::fs::read(&requests).unwrap(), after_rollback);
     let retained = RefCell::new(Vec::new());
     let original = opening.as_bytes();
     let review = |bytes: &[u8]| bytes == original;
@@ -101,35 +229,24 @@ fn deliberate_employer_transaction_reopens_the_original_and_closes_only_its_deci
         review: &review,
         retain: &retain,
     };
-    with_protected_writing(
-        &fixture.config,
-        &fixture.root,
-        WritingAccess::Write,
-        |owner| {
-            assert!(
-                submit(
-                    owner,
-                    first,
-                    &|| true,
-                    DeliberateDecision {
-                        review: &|_| false,
-                        ..deliberate()
-                    },
-                    || panic!("a withdrawn review entered the writer"),
-                )
-                .is_err()
-            );
-            assert!(!requests.exists());
-            Ok(())
-        },
-    )
-    .unwrap();
-
     let result = with_protected_writing(
         &fixture.config,
         &fixture.root,
         WritingAccess::Write,
-        |owner| submit(owner, first, &|| true, deliberate(), time),
+        |owner| {
+            let outcome = submit(owner, first, &|| true, deliberate(), time)?;
+            with_existing(owner, &|| true, |pair, _| {
+                let committed = original_files(&pair.ok_or(Unconfirmed)?)?;
+                for ((device, inode, size), (original_device, original_inode, _)) in
+                    committed.into_iter().zip(originals_after_rollback)
+                {
+                    assert_eq!((device, inode), (original_device, original_inode));
+                    assert!(size > 0);
+                }
+                Ok(())
+            })?;
+            Ok(outcome)
+        },
     )
     .unwrap();
     let CheckOutcome::Recorded {
