@@ -74,8 +74,10 @@ def seed_result(raw, returncode):
         (True, "ok", "successes", "1 passed; 0 failed"),
         (False, "FAILED", "failures", "0 passed; 1 failed"),
     ):
+        # With --show-output a failed test can have two empty success sections.
+        empty_sections = "" if passed else r"(?:successes:\n+successes:\n+)?"
         report = re.fullmatch(
-            rf"\n*running 1 test\ntest {selector} \.\.\. {status}\n+{section}:\n+"
+            rf"\n*running 1 test\ntest {selector} \.\.\. {status}\n+{empty_sections}{section}:\n+"
             rf"---- {selector} stdout ----\n(?P<body>[\s\S]*?)\n+{section}:\n    {selector}\n+"
             rf"test result: {status}\. {counts}; 0 ignored; 0 measured; "
             r"[0-9]+ filtered out; finished in [0-9]+\.[0-9]+s\n*",
