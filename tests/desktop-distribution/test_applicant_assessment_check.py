@@ -1,7 +1,9 @@
 """Negative controls for the hosted first-applicant check. No real account required."""
 
+from contextlib import contextmanager
 import json
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -13,6 +15,20 @@ from applicant_assessment_check import (
     check_directory, check_evidence, check_inventory, check_writing_record,
     check_output, prepare_case, require_readable_ancestor, select_binary,
 )
+
+
+REPORT_STEPS = {
+    "report-writer": ("enrollment", "unused_witness", "campaign", "applicant", "history", "empty",
+                      "offer", "invalid_date", "first_save", "first_check", "replay", "conflict",
+                      "second_offer", "second_save", "retained_pair", "namesake", "unrelated", "handoff"),
+    "report-reader": ("handoff", "applicant", "history", "retained_pair", "first_check", "second_check",
+                      "namesake", "unrelated", "complete"),
+}
+
+
+def progress(case, steps=None):
+    role = case.split("-")[1]
+    return [f"KAREERO_REPORT_PROGRESS {role} {step}" for step in (REPORT_STEPS[case] if steps is None else steps)]
 
 
 class AssessmentChecks(unittest.TestCase):
@@ -39,9 +55,17 @@ class AssessmentChecks(unittest.TestCase):
                 check_inventory(name, record)
 
     def result(self, case):
+        observed = "\n".join([*progress(case), CHECKS[case]]) if case in REPORT_STEPS else CHECKS[case]
         return (f"running 1 test\ntest {CASES[case]} ... ok\n\nsuccesses:\n\n"
-                f"---- {CASES[case]} stdout ----\n{CHECKS[case]}\n"
+                f"---- {CASES[case]} stdout ----\n{observed}\n"
                 "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 826 filtered out; "
+                "finished in 0.01s\n")
+
+    def failed_report(self, case, observations):
+        return (f"running 1 test\ntest {CASES[case]} ... FAILED\n\nfailures:\n\n"
+                f"---- {CASES[case]} stdout ----\n" + "\n".join(observations) +
+                f"\nprivate native assertion and path /private/owner\n\nfailures:\n    {CASES[case]}\n\n"
+                "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 826 filtered out; "
                 "finished in 0.01s\n")
 
     def test_a_passing_test_without_real_account_entry_is_not_proof(self):
@@ -156,6 +180,94 @@ class AssessmentChecks(unittest.TestCase):
                         output.replace(" stdout ----", " other ----"), output.replace("0 ignored", "1 ignored")):
                 with self.assertRaises(CheckFailed):
                     check_output(case, bad)
+
+    def test_report_success_requires_the_exact_ordered_completed_observations(self):
+        for case in REPORT_STEPS:
+            with self.subTest(case=case):
+                output = self.result(case)
+                markers = progress(case)
+                check_output(case, output)
+                invalid = [output.replace(markers[0], ""), output.replace(markers[0], markers[1]),
+                           output.replace("\n".join(markers[:2]), "\n".join(reversed(markers[:2]))),
+                           output.replace(markers[0], markers[0] + " extra"),
+                           output.replace(markers[0], progress(next(role for role in REPORT_STEPS if role != case))[0]),
+                           output.replace(markers[0], markers[0] + "\n" + markers[0]), output + markers[-1],
+                           output.replace(markers[0], "").replace("successes:", markers[0] + "\nsuccesses:"),
+                           output.replace(markers[-1], "").replace(CHECKS[case], CHECKS[case] + "\n" + markers[-1])]
+                for bad in invalid:
+                    with self.assertRaises(CheckFailed):
+                        check_output(case, bad)
+
+    def test_report_failure_observation_accepts_only_the_selected_ordered_prefix(self):
+        for case in REPORT_STEPS:
+            with self.subTest(case=case):
+                markers = progress(case)
+                output = self.failed_report(case, markers[:2])
+                self.assertEqual(driver.report_failure_step(case, output), REPORT_STEPS[case][1])
+                invalid = [self.failed_report(case, []), self.failed_report(case, markers[1:2]),
+                           self.failed_report(case, list(reversed(markers[:2]))),
+                           self.failed_report(case, markers[:2] + [markers[1]]),
+                           self.failed_report(case, markers[:2] + [markers[2] + " /private/path"]),
+                           self.failed_report(case, markers[:2] + [progress(next(role for role in REPORT_STEPS if role != case))[0]]),
+                           self.failed_report(case, markers[:2] + [CHECKS[case]]),
+                           self.failed_report(case, markers[:2] + [CHECKS["two-goals"]]),
+                           output + markers[2], output.replace(" stdout ----", " other stdout ----"),
+                           output.replace("1 failed", "0 failed"), output.replace("running 1 test", "running 2 tests"),
+                           output.replace(markers[0], "").replace("failures:", markers[0] + "\nfailures:", 1)]
+                for bad in invalid:
+                    self.assertIsNone(driver.report_failure_step(case, bad))
+                self.assertIsNone(driver.report_failure_step(case, None))
+
+    def test_report_return_emits_only_a_fixed_failure_stage_and_never_credits_a_partial_visit(self):
+        writer, reader = driver.REPORT_RETURN
+        for fault, expected, count in (
+            ("writer_failed", "Personal application restart writer last step unused_witness", 1),
+            ("reader_failed", "Personal application restart reader last step applicant", 2),
+            ("crossed_progress", "Personal application restart writer observation failed", 1),
+            ("launch", "Personal application restart writer launch failed", 1),
+            ("bad_handoff", "Personal application restart writer handoff failed", 1),
+            ("changed_handoff", "Personal application restart reader handoff failed", 2),
+            ("cleanup", "Personal application restart cleanup failed", 2),
+        ):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as home:
+                root_home = Path(home)
+                visits = []
+
+                def invoke(binary, root, env, args):
+                    if "--list" in args:
+                        return args[-1] + ": test\n"
+                    case = driver.REPORT_RETURN[len(visits)]
+                    visits.append(case)
+                    path = root / "ordinary-report-receipts.json"
+                    if fault == "launch" and case == writer:
+                        raise OSError("private /account/path")
+                    if (fault == "writer_failed" and case == writer or
+                            fault == "reader_failed" and case == reader or
+                            fault == "crossed_progress" and case == writer):
+                        markers = progress(case)[:2]
+                        if fault == "crossed_progress":
+                            markers.append(progress(reader)[0])
+                        raise subprocess.CalledProcessError(101, ["/private/binary"], output=self.failed_report(case, markers))
+                    if case == writer and fault != "bad_handoff" or case == reader and fault == "changed_handoff":
+                        path.write_text(json.dumps(self.reports()))
+                        path.chmod(0o600)
+                    return self.result(case)
+
+                original_directory = tempfile.TemporaryDirectory
+
+                @contextmanager
+                def directory(**args):
+                    with original_directory(**args) as name:
+                        yield name
+                    if fault == "cleanup":
+                        raise OSError("private cleanup exception")
+
+                with patch.object(driver, "invoke", side_effect=invoke), patch.object(driver.tempfile, "TemporaryDirectory", side_effect=directory), patch("builtins.print") as printed:
+                    with self.assertRaises(CheckFailed):
+                        driver.prove_report_return(root_home, Path("tests"))
+                    printed.assert_called_once_with(expected, flush=True)
+                self.assertEqual(len(visits), count)
+                self.assertFalse(any(root_home.iterdir()))
 
     def reports(self):
         requests = [dict(requestId=str(uuid4()), reportedChannel=channel, applicationDate=date)
