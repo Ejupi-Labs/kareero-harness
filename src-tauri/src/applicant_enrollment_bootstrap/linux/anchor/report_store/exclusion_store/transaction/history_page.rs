@@ -158,6 +158,33 @@ pub(crate) fn read_page(
                 originals: empty_originals(),
             });
         };
+        if first_request_pending(pair, custody, requests)? {
+            if position.previous.is_some()
+                || !matches!(position.decisions, PagePart::Start)
+                || !matches!(position.originals, PagePart::Start)
+            {
+                return Err(Unconfirmed);
+            }
+            let held = Authority {
+                account,
+                custody,
+                requests: Some(requests),
+                review: None,
+            };
+            let originals = original_rows(&held, requests, Recovery::Pending, PagePart::Start)?;
+            if !first_request_pending(pair, custody, requests)? {
+                return Err(Unconfirmed);
+            }
+            return Ok(HistoryPage {
+                stamp: HistoryStamp {
+                    ledger: LedgerHead::empty(),
+                    requests: Some(requests.position()),
+                    unresolved: true,
+                },
+                decisions: None,
+                originals,
+            });
+        }
         read_verified(
             pair,
             custody,

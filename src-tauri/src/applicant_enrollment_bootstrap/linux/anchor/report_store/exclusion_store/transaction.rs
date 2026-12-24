@@ -131,6 +131,30 @@ fn account(
     })
 }
 
+/// A first interruption can leave two untouched files. Only the independently
+/// retained request can be read then. Never treat this as a fresh policy or
+/// authorize SQLite to read or initialize an empty pair.
+fn first_request_pending(
+    pair: &Pair<'_>,
+    custody: &Custody<'_>,
+    requests: &Requests<'_>,
+) -> Result<bool, Unconfirmed> {
+    if !custody.current() || !requests.current() {
+        return Err(Unconfirmed);
+    }
+    let empty_main = pair.0.main.metadata().map_err(|_| Unconfirmed)?.len() == 0;
+    let empty_journal = pair.0.journal.metadata().map_err(|_| Unconfirmed)?.len() == 0;
+    if empty_main != empty_journal || !custody.current() || !requests.current() {
+        return Err(Unconfirmed);
+    }
+    if !empty_main {
+        return Ok(false);
+    }
+    (requests.settled_head() == LedgerHead::empty() && requests.pending().is_some())
+        .then_some(true)
+        .ok_or(Unconfirmed)
+}
+
 fn read_verified<T>(
     pair: &Pair<'_>,
     custody: &Custody<'_>,
@@ -248,6 +272,15 @@ pub(crate) fn check(
         let Some((pair, requests)) = source else {
             return Ok(CheckOutcome::Unconfirmed);
         };
+        if first_request_pending(pair, custody, requests)? {
+            let retained = requests.find(account, bytes)?.ok_or(Unconfirmed)?;
+            if requests.pending() != Some(retained)
+                || !first_request_pending(pair, custody, requests)?
+            {
+                return Err(Unconfirmed);
+            }
+            return Ok(CheckOutcome::Unconfirmed);
+        }
         read_verified(pair, custody, requests, account, |rows, held, _, _| {
             project_check(rows, held, requests, bytes)
         })
