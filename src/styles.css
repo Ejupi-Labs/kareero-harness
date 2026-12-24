@@ -14,6 +14,9 @@
   --focus: #154e75;
   --success: #315e4d;
   --soft: #f3e5db;
+  --workspace-shell-width: 86rem;
+  --workspace-content-width: 67rem;
+  --workspace-inline-padding: 2rem;
 }
 
 * { box-sizing: border-box; }
@@ -27,7 +30,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, [tabindex="-1
 }
 ::selection { color: var(--ink); background: #e9c8b5; }
 
-.app-shell { max-width: 86rem; margin: 0 auto; padding: 0 2rem 4rem; }
+.app-shell { max-width: var(--workspace-shell-width); margin: 0 auto; padding: 0 var(--workspace-inline-padding) 4rem; }
 .app-header { min-height: 6rem; display: flex; align-items: center; gap: 2rem; padding-block: .5rem; border-bottom: 1px solid var(--border); }
 .brand { display: flex; align-items: center; gap: .75rem; font-size: 1.25rem; font-weight: 650; }
 .brand img { flex: none; }
@@ -38,7 +41,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, [tabindex="-1
 .app-shell:not([data-route="today"]) .entrance { display: none; }
 .entrance img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
 .entrance-animated { z-index: 1; }
-.content { min-width: 0; width: min(100%, 67rem); padding: 3rem 0; overflow-wrap: anywhere; }
+.content { min-width: 0; width: min(100%, var(--workspace-content-width)); padding: 3rem 0; overflow-wrap: anywhere; }
 .app-footer { border-top: 1px solid var(--border); color: var(--muted); padding-top: 1rem; font-size: .875rem; }
 .app-footer summary { cursor: pointer; width: fit-content; }
 .app-footer p { margin-top: .5rem; white-space: pre-wrap; }
@@ -59,6 +62,21 @@ h3 { font-size: 1.1rem; line-height: 1.35; }
 .supporting { margin-top: 1rem; }
 .success { color: var(--success); font-weight: 600; margin: .8rem 0; }
 .editor, .detail { max-width: 48rem; }
+.followed-companies-goal { margin-top: .9rem; color: var(--muted); font-weight: 600; overflow-wrap: anywhere; }
+.followed-companies-status { margin-top: .75rem; overflow-wrap: anywhere; }
+.followed-companies-displaced-answer {
+  width: min(var(--workspace-content-width), calc(100% - 2 * var(--workspace-inline-padding)));
+  margin-inline-start: max(var(--workspace-inline-padding), calc((100% - var(--workspace-shell-width)) / 2 + var(--workspace-inline-padding)));
+}
+.followed-companies-previous-status { color: var(--muted); text-decoration: line-through; }
+.followed-companies > .actions { margin-top: 1.5rem; }
+.followed-companies button[data-action="back-from-followed-companies"]:focus {
+  outline: 3px solid var(--focus);
+  outline-offset: 3px;
+}
+.followed-companies-opening .button[aria-disabled="true"] { background: var(--soft); color: var(--muted); border-color: var(--border); cursor: not-allowed; }
+.followed-companies-opening { margin-bottom: 1rem; }
+@media (forced-colors: active) { .followed-companies-opening .button[aria-disabled="true"] { color: GrayText; border-color: GrayText; } }
 .field { margin-top: 1.6rem; }
 label { display: block; font-weight: 650; }
 .optional { font-weight: 400; color: var(--muted); }
@@ -95,7 +113,8 @@ input[readonly], textarea[readonly] { background: var(--soft); }
 }
 
 @media (max-width: 650px), (max-height: 500px) {
-  .app-shell { padding: 0 1.2rem 3rem; }
+  :root { --workspace-inline-padding: 1.2rem; }
+  .app-shell { padding-bottom: 3rem; }
   .app-header { gap: 1rem; min-height: 4.5rem; }
   .content { padding-top: 2rem; }
 }
@@ -111,6 +130,7 @@ input[readonly], textarea[readonly] { background: var(--soft); }
 @media (forced-colors: active) {
   .button, input, textarea, .saved-goal, .feedback { border: 1px solid ButtonText; }
   :focus-visible { outline-color: Highlight; }
+  .followed-companies button[data-action="back-from-followed-companies"]:focus { outline-color: Highlight; }
 }
 
 /* Career profile shares the existing workspace controls and surfaces. */

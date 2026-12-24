@@ -1,0 +1,470 @@
+//! Existing-only classification of the independently recorded company lifecycle.
+//! This parser never creates an extension, grants write authority or accepts
+//! the extension's claims as proof of the original applicant.
+use super::{
+    MAX_CONTROL_BYTES, ObjectWitness, Record, Unconfirmed, anchor::settlement::OriginalEnrollment,
+    read_frame,
+};
+use private_sqlite::{PreparedRows, PrivateStoreUnavailable};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use sha2::{Digest, Sha256};
+use std::io::Read;
+use uuid::Uuid;
+
+const DISCRIMINATOR: &[u8] = b"kareero-company-lifecycle-v1\n";
+const MAX_EXTENSION: usize = 65_536;
+const MAX_PAYLOAD: usize = 8192;
+const CHAIN_FRAME: &[u8] = b"kareero-company-lifecycle-frame-v1\0";
+const CHAIN_SEED: &[u8] = b"kareero-company-lifecycle-chain-v1\0";
+const STORE_SCOPE: &[u8] = b"kareero-followed-companies-store-v1\0";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct Hex<const N: usize>(pub(super) [u8; N]);
+
+impl<const N: usize> Serialize for Hex<N> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use std::fmt::Write as _;
+        let mut encoded = String::with_capacity(N * 2);
+        for byte in self.0 {
+            write!(encoded, "{byte:02x}").map_err(serde::ser::Error::custom)?;
+        }
+        serializer.serialize_str(&encoded)
+    }
+}
+
+impl<'de, const N: usize> Deserialize<'de> for Hex<N> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let encoded = String::deserialize(deserializer)?;
+        if encoded.len() != N * 2
+            || !encoded
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err(serde::de::Error::custom(
+                "invalid lowercase hexadecimal field",
+            ));
+        }
+        let mut decoded = [0; N];
+        for (pair, byte) in encoded.as_bytes().chunks_exact(2).zip(&mut decoded) {
+            let digit = |b: u8| {
+                if b.is_ascii_digit() {
+                    b - b'0'
+                } else {
+                    b - b'a' + 10
+                }
+            };
+            *byte = digit(pair[0]) * 16 + digit(pair[1]);
+        }
+        if N == 16 && decoded.iter().all(|byte| *byte == 0) {
+            return Err(serde::de::Error::custom("zero identifier"));
+        }
+        Ok(Self(decoded))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Event {
+    MigrationStarted,
+    MigrationSettled,
+    ProvisioningStarted,
+    DirectoryCreated,
+    MainCreated,
+    JournalCreated,
+    Ready,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Frame {
+    version: u8,
+    seq: u8,
+    previous: Hex<32>,
+    event: Event,
+    applicant: Hex<16>,
+    enrollment: Hex<16>,
+    selection: Hex<16>,
+    enrollment_operation: Hex<16>,
+    original_control_digest: Hex<32>,
+    settlement_digest: Hex<32>,
+    registry_scope: Hex<32>,
+    writing_child: Hex<16>,
+    writing_root: ObjectWitness,
+    namespace: Hex<16>,
+    migration_operation: Hex<16>,
+    migration_intent: Hex<32>,
+    provisioning_operation: Option<Hex<16>>,
+    provisioning_intent: Option<Hex<32>>,
+    directory: Option<ObjectWitness>,
+    main: Option<ObjectWitness>,
+    journal: Option<ObjectWitness>,
+    store_schema: Option<u8>,
+    store_scope: Option<Hex<32>>,
+}
+
+impl Frame {
+    fn expected_event(seq: u8) -> Option<Event> {
+        [
+            Event::MigrationStarted,
+            Event::MigrationSettled,
+            Event::ProvisioningStarted,
+            Event::DirectoryCreated,
+            Event::MainCreated,
+            Event::JournalCreated,
+            Event::Ready,
+        ]
+        .get(usize::from(seq.checked_sub(1)?))
+        .copied()
+    }
+
+    fn shape_is_supported(&self) -> bool {
+        let seq = self.seq;
+        let witness_valid = |w: &ObjectWitness| (1..=128).contains(&w.handle.len());
+        self.version == 1
+            && Self::expected_event(seq) == Some(self.event)
+            && self.provisioning_operation.is_some() == (seq >= 3)
+            && self.provisioning_intent.is_some() == (seq >= 3)
+            && self.directory.is_some() == (seq >= 4)
+            && self.main.is_some() == (seq >= 5)
+            && self.journal.is_some() == (seq >= 6)
+            && self.store_schema == (seq >= 6).then_some(1)
+            && self.store_scope.is_some() == (seq >= 6)
+            && witness_valid(&self.writing_root)
+            && [&self.directory, &self.main, &self.journal]
+                .iter()
+                .all(|value| value.as_ref().is_none_or(witness_valid))
+            && self
+                .directory
+                .as_ref()
+                .is_none_or(|directory| directory != &self.writing_root)
+            && self.main.as_ref().is_none_or(|main| {
+                main != &self.writing_root && self.directory.as_ref() != Some(main)
+            })
+            && self.journal.as_ref().is_none_or(|journal| {
+                journal != &self.writing_root
+                    && self.directory.as_ref() != Some(journal)
+                    && self.main.as_ref() != Some(journal)
+            })
+    }
+
+    fn continues(&self, prior: &Self) -> bool {
+        self.applicant == prior.applicant
+            && self.enrollment == prior.enrollment
+            && self.selection == prior.selection
+            && self.enrollment_operation == prior.enrollment_operation
+            && self.original_control_digest == prior.original_control_digest
+            && self.settlement_digest == prior.settlement_digest
+            && self.registry_scope == prior.registry_scope
+            && self.writing_child == prior.writing_child
+            && self.writing_root == prior.writing_root
+            && self.namespace == prior.namespace
+            && self.migration_operation == prior.migration_operation
+            && self.migration_intent == prior.migration_intent
+            && prior
+                .provisioning_operation
+                .is_none_or(|id| self.provisioning_operation == Some(id))
+            && prior
+                .provisioning_intent
+                .is_none_or(|hash| self.provisioning_intent == Some(hash))
+            && prior
+                .directory
+                .as_ref()
+                .is_none_or(|w| self.directory.as_ref() == Some(w))
+            && prior
+                .main
+                .as_ref()
+                .is_none_or(|w| self.main.as_ref() == Some(w))
+            && prior
+                .journal
+                .as_ref()
+                .is_none_or(|w| self.journal.as_ref() == Some(w))
+            && prior
+                .store_schema
+                .is_none_or(|version| self.store_schema == Some(version))
+            && prior
+                .store_scope
+                .is_none_or(|scope| self.store_scope == Some(scope))
+    }
+}
+
+/// A canonical internal chain remains only a format candidate until its first
+/// seed is verified against the independently held original enrollment.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct Lifecycle {
+    frames: Vec<(Frame, [u8; 32])>,
+}
+
+impl Lifecycle {
+    pub(super) fn matches_original_seed(
+        &self,
+        prefix_digest: [u8; 32],
+        settlement_digest: [u8; 32],
+        original_registry_scope: [u8; 32],
+    ) -> bool {
+        let mut digest = Sha256::new();
+        digest.update(CHAIN_SEED);
+        digest.update(prefix_digest);
+        digest.update(settlement_digest);
+        digest.update(original_registry_scope);
+        let seed: [u8; 32] = digest.finalize().into();
+        self.frames
+            .first()
+            .is_some_and(|(first, _)| first.previous.0 == seed)
+    }
+
+    fn parse(extension: &[u8]) -> Result<Option<Self>, Unconfirmed> {
+        if extension.is_empty() {
+            return Ok(None);
+        }
+        if extension.len() > MAX_EXTENSION {
+            return Err(Unconfirmed);
+        }
+        let mut tail = extension.strip_prefix(DISCRIMINATOR).ok_or(Unconfirmed)?;
+        let mut frames: Vec<(Frame, [u8; 32])> = Vec::new();
+        while !tail.is_empty() {
+            let (payload, rest) = read_frame(tail)?;
+            if payload.is_empty() || payload.len() > MAX_PAYLOAD || frames.len() >= 7 {
+                return Err(Unconfirmed);
+            }
+            let frame: Frame = serde_json::from_slice(payload).map_err(|_| Unconfirmed)?;
+            if serde_json::to_vec(&frame).map_err(|_| Unconfirmed)? != payload
+                || !frame.shape_is_supported()
+                || usize::from(frame.seq) != frames.len() + 1
+                || frames.last().is_some_and(|(prior, head)| {
+                    frame.previous.0 != *head || !frame.continues(prior)
+                })
+            {
+                return Err(Unconfirmed);
+            }
+            let mut digest = Sha256::new();
+            digest.update(CHAIN_FRAME);
+            digest.update(frame.previous.0);
+            digest.update(&tail[..tail.len() - rest.len()]);
+            frames.push((frame, digest.finalize().into()));
+            tail = rest;
+        }
+        let lifecycle = Self { frames };
+        if lifecycle.frames.is_empty() {
+            return Err(Unconfirmed);
+        }
+        Ok(Some(lifecycle))
+    }
+}
+
+/// The original eight frames are retained separately from an optional known
+/// extension. The original prefix and complete bytes have distinct digests.
+pub(super) struct ExistingPreparation {
+    pub(super) records: Vec<Record>,
+    pub(super) prefix_digest: [u8; 32],
+    pub(super) complete_digest: [u8; 32],
+    pub(super) lifecycle: Option<Lifecycle>,
+}
+
+pub(super) fn read_existing_preparation(
+    mut input: impl Read,
+) -> Result<ExistingPreparation, Unconfirmed> {
+    let bound = MAX_CONTROL_BYTES + MAX_EXTENSION as u64;
+    let mut bytes = Vec::new();
+    input.by_ref().take(bound + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > bound {
+        return Err(Unconfirmed);
+    }
+    let mut tail = bytes.as_slice();
+    let mut records = Vec::with_capacity(8);
+    for _ in 0..8 {
+        let (payload, rest) = read_frame(tail)?;
+        records.push(serde_json::from_slice(payload).map_err(|_| Unconfirmed)?);
+        tail = rest;
+    }
+    let prefix = &bytes[..bytes.len() - tail.len()];
+    if prefix.len() as u64 > MAX_CONTROL_BYTES {
+        return Err(Unconfirmed);
+    }
+    let lifecycle = Lifecycle::parse(tail)?;
+    Ok(ExistingPreparation {
+        records,
+        prefix_digest: Sha256::digest(prefix).into(),
+        complete_digest: Sha256::digest(&bytes).into(),
+        lifecycle,
+    })
+}
+
+pub(super) fn complete_digest(mut input: impl Read) -> Result<[u8; 32], Unconfirmed> {
+    let bound = MAX_CONTROL_BYTES + MAX_EXTENSION as u64;
+    let mut bytes = Vec::new();
+    input.by_ref().take(bound + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > bound {
+        return Err(Unconfirmed);
+    }
+    Ok(Sha256::digest(bytes).into())
+}
+
+/// Independent input facts come from the physical original enrollment owner,
+/// not from the extension or the new company's own database.
+pub(super) struct CompanyContext<'a> {
+    pub(super) lifecycle: Option<&'a Lifecycle>,
+    pub(super) prefix_digest: [u8; 32],
+    pub(super) original_control_digest: [u8; 32],
+    pub(super) settlement_digest: [u8; 32],
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum ShelfAttestation {
+    Unavailable,
+    Unextended,
+    NeverUsed { namespace: Uuid },
+    Ready(Box<ReadyShelf>),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct ReadyShelf {
+    pub(super) namespace: Uuid,
+    pub(super) applicant: Uuid,
+    pub(super) enrollment: Uuid,
+    pub(super) directory: ObjectWitness,
+    pub(super) main: ObjectWitness,
+    pub(super) journal: ObjectWitness,
+    pub(super) scope: [u8; 32],
+}
+
+impl CompanyContext<'_> {
+    pub(super) fn reconcile(
+        &self,
+        rows: &PreparedRows<'_>,
+        extended: bool,
+        original: &OriginalEnrollment,
+        registry_scope: [u8; 32],
+    ) -> ShelfAttestation {
+        self.reconcile_exact(rows, extended, original, registry_scope)
+            .unwrap_or(ShelfAttestation::Unavailable)
+    }
+
+    fn reconcile_exact(
+        &self,
+        rows: &PreparedRows<'_>,
+        extended: bool,
+        original: &OriginalEnrollment,
+        registry_scope: [u8; 32],
+    ) -> Result<ShelfAttestation, PrivateStoreUnavailable> {
+        let lifecycle = match (extended, self.lifecycle) {
+            (false, None) => return Ok(ShelfAttestation::Unextended),
+            (true, Some(lifecycle)) => lifecycle,
+            _ => return Ok(ShelfAttestation::Unavailable),
+        };
+        let frames = &lifecycle.frames;
+        let (last, _) = frames.last().ok_or(PrivateStoreUnavailable)?;
+        if !lifecycle.matches_original_seed(
+            self.prefix_digest,
+            self.settlement_digest,
+            registry_scope,
+        ) || last.original_control_digest.0 != self.original_control_digest
+            || last.settlement_digest.0 != self.settlement_digest
+            || last.registry_scope.0 != registry_scope
+            || last.applicant.0 != *original.receipt.applicant_id.as_bytes()
+            || last.enrollment.0 != *original.receipt.enrollment_generation.as_bytes()
+            || last.selection.0 != *original.receipt.selection_generation.as_bytes()
+            || last.enrollment_operation.0 != *original.receipt.operation_id.as_bytes()
+            || last.writing_child.0 != *original.writing_child.as_bytes()
+            || last.writing_root != original.writing_original
+        {
+            return Ok(ShelfAttestation::Unavailable);
+        }
+        match last.event {
+            Event::MigrationSettled => {
+                if !last.matches_row(rows, "never_used", &frames[0].1)? {
+                    return Ok(ShelfAttestation::Unavailable);
+                }
+                Ok(ShelfAttestation::NeverUsed {
+                    namespace: Uuid::from_bytes(last.namespace.0),
+                })
+            }
+            Event::Ready => {
+                if !last.matches_row(rows, "ready", &frames[5].1)? {
+                    return Ok(ShelfAttestation::Unavailable);
+                }
+                let directory = last.directory.as_ref().ok_or(PrivateStoreUnavailable)?;
+                let main = last.main.as_ref().ok_or(PrivateStoreUnavailable)?;
+                let journal = last.journal.as_ref().ok_or(PrivateStoreUnavailable)?;
+                let canonical = serde_json::to_vec(&(
+                    last.original_control_digest,
+                    last.settlement_digest,
+                    last.registry_scope,
+                    last.applicant,
+                    last.enrollment,
+                    last.writing_child,
+                    &last.writing_root,
+                    last.namespace,
+                    directory,
+                    main,
+                    journal,
+                ))
+                .map_err(|_| PrivateStoreUnavailable)?;
+                let mut scope = Sha256::new();
+                scope.update(STORE_SCOPE);
+                scope.update(canonical);
+                let scope: [u8; 32] = scope.finalize().into();
+                if last.store_scope != Some(Hex(scope)) {
+                    return Ok(ShelfAttestation::Unavailable);
+                }
+                Ok(ShelfAttestation::Ready(Box::new(ReadyShelf {
+                    namespace: Uuid::from_bytes(last.namespace.0),
+                    applicant: original.receipt.applicant_id,
+                    enrollment: original.receipt.enrollment_generation,
+                    directory: directory.clone(),
+                    main: main.clone(),
+                    journal: journal.clone(),
+                    scope,
+                })))
+            }
+            _ => Ok(ShelfAttestation::Unavailable),
+        }
+    }
+}
+
+impl Frame {
+    fn matches_row(
+        &self,
+        rows: &PreparedRows<'_>,
+        phase: &str,
+        head: &[u8; 32],
+    ) -> Result<bool, PrivateStoreUnavailable> {
+        let count: u32 = rows.query_row(
+            "SELECT count(*) FROM applicant_followed_companies",
+            [],
+            |row| row.get(0),
+        )?;
+        if count != 1 {
+            return Ok(false);
+        }
+        let witness =
+            |value: &ObjectWitness| serde_json::to_vec(value).map_err(|_| PrivateStoreUnavailable);
+        let optional_witness =
+            |value: &Option<ObjectWitness>| value.as_ref().map(witness).transpose();
+        let writing = witness(&self.writing_root)?;
+        let directory = optional_witness(&self.directory)?;
+        let main = optional_witness(&self.main)?;
+        let journal = optional_witness(&self.journal)?;
+        Ok(rows.query_row(
+            "SELECT EXISTS(SELECT 1 FROM applicant_followed_companies
+             WHERE slot = 1 AND version = 1 AND phase = ?1 AND chain_head = ?2
+               AND applicant = ?3 AND enrollment = ?4 AND selection = ?5 AND enrollment_operation = ?6
+               AND original_control_digest = ?7 AND settlement_digest = ?8 AND registry_scope = ?9
+               AND writing_child = ?10 AND writing_root = ?11 AND namespace = ?12
+               AND migration_operation = ?13 AND migration_intent = ?14
+               AND provisioning_operation IS ?15 AND provisioning_intent IS ?16
+               AND directory IS ?17 AND main IS ?18 AND journal IS ?19 AND store_schema IS ?20 AND store_scope IS ?21)",
+            rusqlite::params![
+                phase, head.as_slice(), self.applicant.0.as_slice(), self.enrollment.0.as_slice(),
+                self.selection.0.as_slice(), self.enrollment_operation.0.as_slice(),
+                self.original_control_digest.0.as_slice(), self.settlement_digest.0.as_slice(),
+                self.registry_scope.0.as_slice(), self.writing_child.0.as_slice(), writing,
+                self.namespace.0.as_slice(), self.migration_operation.0.as_slice(), self.migration_intent.0.as_slice(),
+                self.provisioning_operation.as_ref().map(|value| value.0.as_slice()),
+                self.provisioning_intent.as_ref().map(|value| value.0.as_slice()),
+                directory, main, journal, self.store_schema,
+                self.store_scope.as_ref().map(|value| value.0.as_slice()),
+            ],
+            |row| row.get(0),
+        )?)
+    }
+}

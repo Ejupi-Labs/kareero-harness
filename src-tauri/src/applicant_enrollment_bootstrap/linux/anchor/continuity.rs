@@ -273,7 +273,7 @@ impl NamespaceContinuity {
         Self::observe_names(parent, names, false)
     }
 
-    pub(super) fn observe_all(parent: &File) -> Result<Self, Unconfirmed> {
+    pub(in super::super) fn observe_all(parent: &File) -> Result<Self, Unconfirmed> {
         Self::observe_names(parent, &[], true)
     }
 

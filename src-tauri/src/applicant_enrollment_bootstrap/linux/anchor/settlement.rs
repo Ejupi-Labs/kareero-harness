@@ -47,6 +47,7 @@ pub(super) struct HeldSettlement {
     body: Body,
     continuity: OriginalContinuity,
     file: File,
+    completed_digest: [u8; 32],
 }
 
 impl HeldSettlement {
@@ -93,6 +94,7 @@ impl HeldSettlement {
             body,
             continuity,
             file,
+            completed_digest: Sha256::digest(&bytes).into(),
         };
         held.current(parent).then_some(held).ok_or(Unconfirmed)
     }
@@ -116,6 +118,10 @@ impl HeldSettlement {
 
     pub(super) fn evidence(&self) -> &OriginalEnrollment {
         &self.body.enrollment
+    }
+
+    pub(super) fn company_original_digests(&self) -> ([u8; 32], [u8; 32]) {
+        (self.body.original_control_digest, self.completed_digest)
     }
 
     pub(super) fn identity(&self) -> &ObjectWitness {

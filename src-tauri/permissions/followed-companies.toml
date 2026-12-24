@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-read-followed-companies-shelf"
+description = "Read the current Direct followed-company shelf under its native applicant owner."
+commands.allow = ["read_followed_companies_shelf"]

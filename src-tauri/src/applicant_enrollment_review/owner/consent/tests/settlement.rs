@@ -892,7 +892,7 @@ fn first_selected_public_reader_holds_originals_and_both_parent_routes() {
     )));
     assert!(!issuer.permits(ApplicantPurpose::AssessmentHistory));
     assert!(issuer.permits(ApplicantPurpose::PriorApplicationHistory));
-    assert!(!issuer.permits(ApplicantPurpose::Feature(
+    assert!(issuer.permits(ApplicantPurpose::Feature(
         SavedGoalFeature::FollowedCompanies
     )));
     let personal_purposes = [
@@ -1025,18 +1025,29 @@ fn first_selected_public_reader_holds_originals_and_both_parent_routes() {
             })
             .unwrap();
     }
-    for purpose in [
-        ApplicantPurpose::AssessmentHistory,
-        ApplicantPurpose::Feature(SavedGoalFeature::FollowedCompanies),
-    ] {
-        assert!(
-            issuer
-                .with_purpose_hold(purpose, &location, goal, &mut |_| {
-                    panic!("unrelated purpose reached the enrolled directory")
-                })
-                .is_err()
-        );
-    }
+    assert!(
+        issuer
+            .with_purpose_hold(
+                ApplicantPurpose::AssessmentHistory,
+                &location,
+                goal,
+                &mut |_| { panic!("unrelated purpose reached the enrolled directory") }
+            )
+            .is_err()
+    );
+    issuer
+        .with_purpose_hold(
+            ApplicantPurpose::Feature(SavedGoalFeature::FollowedCompanies),
+            &location,
+            goal,
+            &mut |held| {
+                assert_eq!(held.selection()?, expected);
+                assert!(held.company_writing_root().is_none());
+                assert!(held.assessment_writing_root().is_none());
+                Ok(())
+            },
+        )
+        .unwrap();
     let account = File::open(&config).unwrap();
     assert_eq!(
         unsafe { libc::flock(account.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
@@ -1210,6 +1221,7 @@ fn a_completed_predecessor_lends_the_first_selection_on_a_new_process_without_ch
     );
 }
 
+mod company_shelf;
 mod original_preparation;
 mod personal_opening;
 mod personal_opening_restart;

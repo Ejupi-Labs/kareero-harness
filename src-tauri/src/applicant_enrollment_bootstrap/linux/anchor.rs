@@ -1051,6 +1051,7 @@ pub(crate) struct PendingNamedReceipt {
     control_names: AbsentReadNames,
     registry_names: AbsentReadNames,
     publication: Option<PublishedSettlementContinuity>,
+    extension_settlement: Option<OriginalContinuity>,
 }
 
 impl PendingNamedReceipt {
@@ -1062,6 +1063,10 @@ impl PendingNamedReceipt {
                 .publication
                 .as_ref()
                 .is_none_or(PublishedSettlementContinuity::current)
+            && self
+                .extension_settlement
+                .as_ref()
+                .is_none_or(OriginalContinuity::current)
             && self.registry.current();
         current.then_some((self.receipt, self.publication.is_some()))
     }

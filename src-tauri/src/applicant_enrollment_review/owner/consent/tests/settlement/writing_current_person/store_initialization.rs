@@ -437,14 +437,14 @@ fn assert_other_authorities(config: &Path, location: &Path, selected: ApplicantS
             .unwrap();
     }
     let company = ApplicantPurpose::Feature(SavedGoalFeature::FollowedCompanies);
-    assert!(!issuer.permits(company));
-    assert!(
-        issuer
-            .with_purpose_hold(company, location, Uuid::new_v4(), &mut |_| {
-                panic!("a writing operation granted company access")
-            })
-            .is_err()
-    );
+    issuer
+        .with_purpose_hold(company, location, Uuid::new_v4(), &mut |held| {
+            assert_eq!(held.selection()?, selected);
+            assert!(held.company_writing_root().is_none());
+            assert!(held.assessment_writing_root().is_none());
+            Ok(())
+        })
+        .unwrap();
     assert!(issuer.permits(ApplicantPurpose::PriorApplicationHistory));
     assert!(!issuer.permits(ApplicantPurpose::AssessmentHistory));
 }

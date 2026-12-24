@@ -1,11 +1,15 @@
 //! Reserve one native-chosen directory under the verified application data
 //! parent. The independent account control retains the reservation and original
 //! child witness across restarts. A directory name can never recover a child.
+use super::super::company_lifecycle::{
+    CompanyContext, ExistingPreparation, complete_digest, read_existing_preparation,
+};
 use super::super::registry::OriginalRegistryPair;
 use super::*;
 use crate::applicant_enrollment_review::ApplicantReviewPresentation;
 use crate::saved_goal_entries::{
-    ApplicantContinuity, ApplicantSelection, HeldApplicantSelection, Unavailable,
+    ApplicantContinuity, ApplicantSelection, CompanyWritingRoot, HeldApplicantSelection,
+    Unavailable,
 };
 use private_sqlite::{PreparedPairCustody, PreparedPairResult, PreparedPairUse};
 use std::os::unix::fs::OpenOptionsExt;
@@ -495,11 +499,24 @@ pub(super) fn read_named_receipt(
     let control_names = AbsentReadNames::observe(outer.path.last(), &[PENDING])?;
     let original = PreparedRegistryRead::admit(outer)?;
     if let Some(expected) = settled.preparation_digest {
-        if preparation_digest(&original.control_log)? != expected {
+        if original.preparation.prefix_digest != expected {
             return Err(Unconfirmed);
         }
     } else if settled.publication.is_some() {
         return Err(Unconfirmed);
+    }
+    if let Some(independent) = original.extension_settlement.as_ref() {
+        let evidence = independent.evidence();
+        if !settled
+            .publication
+            .as_ref()
+            .is_some_and(|known| known.matches(outer.path.last()))
+            || evidence.receipt != settled.receipt
+            || evidence.writing_child != writing_id
+            || ObjectWitness::original(writing_root, true)? != evidence.writing_original
+        {
+            return Err(Unconfirmed);
+        }
     }
     let reviewed = &outer.original.reviewed;
     let operation = super::super::registry::OwnedOperation {
@@ -534,6 +551,10 @@ pub(super) fn read_named_receipt(
         control_names,
         registry_names: original.registry_names.clone(),
         publication,
+        extension_settlement: original
+            .extension_settlement
+            .as_ref()
+            .map(settlement::HeldSettlement::continuity),
     })
 }
 
@@ -545,7 +566,7 @@ pub(super) fn read_returning<T>(
 ) -> Result<T, Unconfirmed> {
     let read = PreparedRegistryRead::admit(outer)?;
     let evidence = settlement.evidence();
-    if preparation_digest(&read.control_log)? != evidence.preparation_digest {
+    if read.preparation.prefix_digest != evidence.preparation_digest {
         return Err(Unconfirmed);
     }
     let pair = read.pair()?;
@@ -556,6 +577,7 @@ pub(super) fn read_returning<T>(
             evidence,
             |file| read.continuity.observe(file, false),
             false,
+            None,
         )
         .map_err(|_| Unconfirmed)?;
     let current = || {
@@ -581,6 +603,7 @@ pub(super) enum DirectoryAccess {
     None,
     PersonalDecision,
     PersonalReport,
+    CompanyShelf,
 }
 
 struct VerifiedFirstActive<'a> {
@@ -595,6 +618,7 @@ struct VerifiedFirstActive<'a> {
     applicant_label: String,
     current: &'a dyn Fn() -> bool,
     continuity: Arc<dyn ApplicantContinuity>,
+    company_root: Option<CompanyWritingRoot<'a>>,
 }
 
 /// Keep the prepared-pair fence, writing directory, settlement and original
@@ -605,14 +629,24 @@ fn with_verified_first_active<T>(
     settlement: &settlement::HeldSettlement,
     ancestry: &OriginalContinuity,
     control_names: &AbsentReadNames,
+    company_access: bool,
     visit: impl FnOnce(VerifiedFirstActive<'_>) -> Result<T, Unconfirmed>,
 ) -> Result<T, Unconfirmed> {
     let read = PreparedRegistryRead::admit(outer)?;
     let evidence = settlement.evidence();
-    if preparation_digest(&read.control_log)? != evidence.preparation_digest {
+    if read.preparation.prefix_digest != evidence.preparation_digest {
         return Err(Unconfirmed);
     }
     let pair = read.pair()?;
+    let company = company_access.then(|| {
+        let (original_control_digest, settlement_digest) = settlement.company_original_digests();
+        CompanyContext {
+            lifecycle: read.preparation.lifecycle.as_ref(),
+            prefix_digest: read.preparation.prefix_digest,
+            original_control_digest,
+            settlement_digest,
+        }
+    });
     let result = pair
         .read_returning_enrollment(
             &read,
@@ -620,6 +654,7 @@ fn with_verified_first_active<T>(
             evidence,
             |file| read.continuity.observe(file, false),
             true,
+            company,
         )
         .map_err(|_| Unconfirmed)?;
     let root = pair.open_writing_root(evidence.writing_child, &evidence.writing_original)?;
@@ -648,7 +683,6 @@ fn with_verified_first_active<T>(
     });
     let current = || {
         read.current()
-            && preparation_digest(&read.control_log).ok() == Some(evidence.preparation_digest)
             && ObjectWitness::original(&root, true).ok().as_ref()
                 == Some(&evidence.writing_original)
             && pair
@@ -660,6 +694,15 @@ fn with_verified_first_active<T>(
     let workspace_location = profile
         .location
         .join(read.allocated.name.to_str().map_err(|_| Unconfirmed)?);
+    let writing_name = super::super::registry::writing_child_name(evidence.writing_child)?
+        .into_string()
+        .map_err(|_| Unconfirmed)?;
+    let company_root = company_access.then(|| CompanyWritingRoot {
+        directory: &root,
+        location: workspace_location.join(&writing_name),
+        original: &evidence.writing_original,
+        attestation: result.company,
+    });
     let held = VerifiedFirstActive {
         profile: profile.original_directory(),
         workspace: &read.allocated.child,
@@ -667,13 +710,12 @@ fn with_verified_first_active<T>(
         workspace_original: &read.allocated.origin.workspace,
         root: &root,
         root_original: &evidence.writing_original,
-        root_name: super::super::registry::writing_child_name(evidence.writing_child)?
-            .into_string()
-            .map_err(|_| Unconfirmed)?,
+        root_name: writing_name,
         receipt: result.active,
         applicant_label: result.presentation.display_name,
         current: &current,
         continuity,
+        company_root,
     };
     if !current() {
         return Err(Unconfirmed);
@@ -718,6 +760,9 @@ pub(super) fn with_first_active(
         fn assessment_writing_root(&self) -> Option<&File> {
             self.assessment_root
         }
+        fn company_writing_root(&self) -> Option<&CompanyWritingRoot<'_>> {
+            self.first.company_root.as_ref()
+        }
         fn with_report_owner(
             &self,
             access: WritingAccess,
@@ -730,15 +775,23 @@ pub(super) fn with_first_active(
             .map_err(|_| Unavailable)
         }
     }
-    with_verified_first_active(outer, settlement, ancestry, control_names, |first| {
-        let held = FirstSelection {
-            assessment_root: (access == DirectoryAccess::PersonalDecision).then_some(first.root),
-            report_context: (access == DirectoryAccess::PersonalReport)
-                .then(|| WritingContext::new(outer, settlement)),
-            first,
-        };
-        visit(&held).map_err(|_| Unconfirmed)
-    })
+    with_verified_first_active(
+        outer,
+        settlement,
+        ancestry,
+        control_names,
+        access == DirectoryAccess::CompanyShelf,
+        |first| {
+            let held = FirstSelection {
+                assessment_root: (access == DirectoryAccess::PersonalDecision)
+                    .then_some(first.root),
+                report_context: (access == DirectoryAccess::PersonalReport)
+                    .then(|| WritingContext::new(outer, settlement)),
+                first,
+            };
+            visit(&held).map_err(|_| Unconfirmed)
+        },
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -901,7 +954,7 @@ pub(super) fn with_protected_writing<T>(
     access: WritingAccess,
     visit: impl FnOnce(&HeldWritingOwner<'_>) -> Result<T, Unconfirmed>,
 ) -> Result<T, Unconfirmed> {
-    with_verified_first_active(outer, settlement, ancestry, control_names, |first| {
+    with_verified_first_active(outer, settlement, ancestry, control_names, false, |first| {
         lend_writing_owner(
             &first,
             WritingContext::new(outer, settlement),
@@ -1071,7 +1124,8 @@ struct PreparedRegistryRead<'a> {
     control_log: File,
     main: File,
     journal: File,
-    records: Vec<Record>,
+    preparation: ExistingPreparation,
+    extension_settlement: Option<settlement::HeldSettlement>,
     consent: Box<dyn PassiveRegistryConsent + 'a>,
     continuity: OriginalContinuity,
     registry_names: AbsentReadNames,
@@ -1091,7 +1145,8 @@ impl<'a> PreparedRegistryRead<'a> {
         }
         let continuity = OriginalContinuity::new()?;
         continuity.observe(&control_log, true)?;
-        let records = history(&mut control_log)?;
+        let preparation = read_existing_preparation(&mut control_log)?;
+        let records = &preparation.records;
         let [
             Record::WorkspaceReserved {
                 version: 1,
@@ -1135,15 +1190,19 @@ impl<'a> PreparedRegistryRead<'a> {
         continuity.observe(&child, false)?;
         let registry_names = AbsentReadNames::observe(&child, REGISTRY_SIDECARS)?;
         let main = open_child(&child, REGISTRY, libc::O_PATH)?;
-        let journal = open_child(&child, JOURNAL, libc::O_RDONLY)?;
+        let journal_pin = open_child(&child, JOURNAL, libc::O_PATH)?;
         continuity.observe(&main, true)?;
-        continuity.observe(&journal, true)?;
+        continuity.observe(&journal_pin, true)?;
         if ObjectWitness::original(&main, false)? != *main_id
-            || ObjectWitness::original(&journal, false)? != *journal_id
+            || ObjectWitness::original(&journal_pin, false)? != *journal_id
         {
             return Err(Unconfirmed);
         }
-        let held = Self {
+        let journal = File::open(descriptor_path(&journal_pin))?;
+        if ObjectWitness::original(&journal, false)? != *journal_id {
+            return Err(Unconfirmed);
+        }
+        let mut held = Self {
             allocated: AllocatedWorkspace {
                 control: outer,
                 child,
@@ -1153,11 +1212,37 @@ impl<'a> PreparedRegistryRead<'a> {
             control_log,
             main,
             journal,
-            records,
+            preparation,
+            extension_settlement: None,
             consent,
             continuity,
             registry_names,
         };
+        if let Some(lifecycle) = held.preparation.lifecycle.as_ref() {
+            let published = open_child(
+                outer.path.last(),
+                ORIGINAL,
+                libc::O_RDONLY | libc::O_NONBLOCK,
+            )?;
+            let (_, publication, original_digest) =
+                read_published_control(&outer.path, &published)?;
+            if publication != outer.original {
+                return Err(Unconfirmed);
+            }
+            let independent =
+                settlement::HeldSettlement::open(outer.path.last(), &original_digest)?;
+            let (_, settlement_digest) = independent.company_original_digests();
+            if independent.evidence().preparation_digest != held.preparation.prefix_digest
+                || !lifecycle.matches_original_seed(
+                    held.preparation.prefix_digest,
+                    settlement_digest,
+                    held.pair()?.identity()?,
+                )
+            {
+                return Err(Unconfirmed);
+            }
+            held.extension_settlement = Some(independent);
+        }
         if !held.current() {
             return Err(Unconfirmed);
         }
@@ -1187,14 +1272,22 @@ impl<'a> PreparedRegistryRead<'a> {
         let outer = self.allocated.control;
         let control_matches = || -> Result<bool, Unconfirmed> {
             let (current, publication) = recover(&outer.path, outer.review.as_ref())?;
-            Ok(publication == outer.original && same_object(&current, &self.control_log)?)
+            let mut original_log = self.control_log.try_clone()?;
+            original_log.rewind()?;
+            Ok(publication == outer.original
+                && same_object(&current, &self.control_log)?
+                && complete_digest(&mut original_log)? == self.preparation.complete_digest)
         };
         self.consent.original_review_current()
+            && self
+                .extension_settlement
+                .as_ref()
+                .is_none_or(|settlement| settlement.current(outer.path.last()))
             && self.continuity.current()
             && self.allocated.still_current()
             && control_matches().unwrap_or(false)
             && matches!(
-                compare_originals(&self.allocated.objects(), &self.records[3..]),
+                compare_originals(&self.allocated.objects(), &self.preparation.records[3..]),
                 Ok(PreparationStatus::OriginalPairCreated)
             )
             && self.registry_names.current()
