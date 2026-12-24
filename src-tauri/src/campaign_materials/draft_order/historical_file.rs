@@ -8,7 +8,6 @@ use crate::{
         read_historical_adoption,
     },
     career_documents::{DocumentStore, GeneratedFileBinding, StoredDocument},
-    profile_facts::ProfileFact,
     saved_cv_inspection::{
         contract::{
             OfficialObservation, Opportunity, OpportunityContext, ReviewKey, VerifiedSavedVersion,
@@ -153,7 +152,7 @@ pub(super) fn read_saved_cv_with_claim(
                     publication,
                     eligibility: &claimed.material.draft.eligibility,
                     source: &claimed.material.draft.source,
-                    facts: &claimed.ancestry.facts,
+                    facts: &claimed.ancestry.original.facts,
                 },
             )
             .map_err(|_| CampaignUnavailable)?;
@@ -286,6 +285,12 @@ pub(in crate::campaign_materials) struct PacketClaim {
     ancestry: Ancestry,
 }
 
+impl PacketClaim {
+    pub(in crate::campaign_materials) fn original(&self) -> &Draft {
+        &self.ancestry.original
+    }
+}
+
 /// Reuse the full original Materials lineage without reopening Campaign or
 /// profile facts. Local preparation may already hold those owners.
 pub(in crate::campaign_materials) fn verify_packet_claim(
@@ -333,8 +338,8 @@ fn review_key(review: &Operation) -> ReviewKey {
 #[derive(Eq, PartialEq)]
 struct Ancestry {
     chain: Vec<DraftRevision>,
-    /// The exported revision can deliberately omit a fact used for the assessment.
-    facts: Vec<ProfileFact>,
+    /// The exported revision can omit choices and facts used by the original.
+    original: Draft,
 }
 
 fn saved_ancestry(
@@ -346,10 +351,10 @@ fn saved_ancestry(
     let root = draft
         .revision(db, draft.root)?
         .ok_or(Error::StoreUnavailable)?;
-    let original = (revision.ordinal > 1)
+    let root_material = (revision.ordinal > 1)
         .then(|| ancestor_material(db, &root))
         .transpose()?;
-    let original = original.as_ref().unwrap_or(exported);
+    let original = root_material.as_ref().unwrap_or(exported);
     SectionMembership::verify_original(draft, &root, original)?;
 
     // Keep the original, exported material and a moving pair in this read snapshot.
@@ -408,7 +413,7 @@ fn saved_ancestry(
     chain.reverse();
     Ok(Ancestry {
         chain,
-        facts: original.draft.facts.clone(),
+        original: root_material.map_or_else(|| exported.draft.clone(), |root| root.draft),
     })
 }
 

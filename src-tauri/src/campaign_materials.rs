@@ -158,6 +158,12 @@ pub(crate) struct Draft {
     section_membership: Option<draft_order::section_membership::SectionMembership>,
 }
 
+impl Draft {
+    fn requires_local_packet(&self) -> bool {
+        self.authored_wording.is_some() || self.section_membership.is_some()
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Operation {
@@ -753,11 +759,8 @@ pub(crate) fn packet_member_blocks_contact(
     root: &Path,
     verified: &career_documents::VerifiedMember,
 ) -> Result<bool, Error> {
-    Ok(
-        generated_packet_review(root, verified)?.is_some_and(|(_, stored)| {
-            stored.draft.authored_wording.is_some() || stored.draft.section_membership.is_some()
-        }),
-    )
+    Ok(generated_packet_review(root, verified)?
+        .is_some_and(|(_, stored)| stored.draft.requires_local_packet()))
 }
 
 /// A new packet use must rejoin the original review and all current source revisions.
@@ -787,10 +790,9 @@ pub(crate) fn verify_for_packet(
             crate::campaign_document_packet::Role::CoverLetter
         ) | (Kind::Cv, crate::campaign_document_packet::Role::Cv)
     );
-    let wording = stored.draft.authored_wording.as_ref();
+    let edited = stored.draft.requires_local_packet();
     if !role_matches
-        || wording.is_some() && (!packet_use.permits_edited_cv() || request.kind != Kind::Cv)
-        || stored.draft.section_membership.is_some()
+        || edited && (!packet_use.permits_edited_cv() || request.kind != Kind::Cv)
         || request.scope()? != packet_use.scope()
         || request.assessment_id != eligibility.assessment_id
         || request.selection != *selection
@@ -800,18 +802,34 @@ pub(crate) fn verify_for_packet(
         return Err(Error::ReviewUnavailable);
     }
 
-    let current = materialize_with_facts(root, request, eligibility, observation, facts)?;
-    if let Some(wording) = wording {
-        if wording.apply(current)? != stored.draft {
-            return Err(Error::ReviewUnavailable);
+    if edited {
+        let claim = draft_order::verify_packet_claim(root, &operation, &stored)?;
+        if stored.draft.section_membership.is_some() {
+            // The claim reconstructs this projection from the exact retained root.
+            // Rejoin that complete root with the already-held facts, including omissions.
+            let original = claim.original();
+            let current =
+                materialize_with_facts(root, &original.request, eligibility, observation, facts)?;
+            if &current != original {
+                return Err(Error::ReviewUnavailable);
+            }
+        } else {
+            let wording = stored
+                .draft
+                .authored_wording
+                .as_ref()
+                .ok_or(Error::ReviewUnavailable)?;
+            let current = materialize_with_facts(root, request, eligibility, observation, facts)?;
+            if wording.apply(current)? != stored.draft {
+                return Err(Error::ReviewUnavailable);
+            }
         }
-        let _claim = draft_order::verify_packet_claim(root, &operation, &stored)?;
         packet_saved_cv::exact_file(root, &operation, member, &stored)
             .map_err(|_| Error::ReviewUnavailable)?;
         return Ok(true);
     }
 
-    if current != stored.draft {
+    if materialize_with_facts(root, request, eligibility, observation, facts)? != stored.draft {
         return Err(Error::ReviewUnavailable);
     }
     let document = saved_document(root, &operation, &stored)?.ok_or(Error::ReviewUnavailable)?;
