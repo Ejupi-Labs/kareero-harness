@@ -295,7 +295,11 @@ fn equal_panta_files_rejoin_only_the_exact_claim_and_historical_adoption() {
 
 #[test]
 fn equal_restored_bytes_keep_the_prior_packet_and_cannot_reuse_its_approval() {
-    use crate::campaign_document_packet::{self as packet, Member, Role};
+    use crate::campaign_document_packet::{
+        self as packet,
+        saved_cv::{CompareLookup, Lookup},
+        Member, Role,
+    };
     tauri::async_runtime::block_on(async {
         for approve_before_edit in [true, false] {
             let directory = tempfile::tempdir().unwrap();
@@ -375,15 +379,126 @@ fn equal_restored_bytes_keep_the_prior_packet_and_cannot_reuse_its_approval() {
                 Some(&earlier)
             );
             let unchanged = fs::read(root.join("career-documents.sqlite3")).unwrap();
-            assert!(create(&later.document).is_err());
+            let reviewed = create(&later.document).unwrap();
+            let restored_members = [
+                member(Role::Cv, &later.document),
+                member(Role::CoverLetter, &letter),
+            ];
+            assert_eq!(reviewed.state, packet::State::Reviewed);
+            assert_ne!(reviewed.operation, selected_packet.operation);
+            assert_eq!(reviewed.members(), restored_members.as_slice());
+            assert_eq!(json!(reviewed)["binding"]["localPreparation"], "edited_cv");
+            assert!(json!(selected_packet)["binding"]
+                .get("localPreparation")
+                .is_none());
+
+            let reopened = packet::Reviews::default();
+            assert!(reopened.save(root, &reviewed.operation).is_err());
+            assert_eq!(
+                reopened.present(root, &reviewed.operation).unwrap(),
+                reviewed
+            );
+            let restored = reopened.save(root, &reviewed.operation).unwrap();
+            assert!(restored.belongs_to(goal, campaign, adoption.assessment));
+            assert_eq!(restored.operation, reviewed.operation);
+            assert_eq!(restored.members(), restored_members.as_slice());
+            assert_eq!(json!(restored)["binding"], json!(reviewed)["binding"]);
+            assert_eq!(
+                packet::check(root, &restored.operation).unwrap().as_ref(),
+                Some(&restored)
+            );
+            assert_eq!(read_packet_documents(root, &restored), documents);
+
+            let reference = |packet: &packet::Receipt| {
+                json!({
+                    "packet": packet, "memberIndex": 0,
+                    "entry": {"goalId": goal, "campaignId": campaign, "vacancyId": packet.selection().vacancy_id}
+                })
+            };
+            let read = |reference: &serde_json::Value| {
+                json!(Lookup::parse("main", &json!({"input":reference}))
+                    .unwrap()
+                    .read(root))
+            };
+            let restored_reference = reference(&restored);
+            let restored_read = read(&restored_reference);
+            assert_eq!(restored_read["state"], "confirmed");
+            assert_eq!(restored_read["reference"], restored_reference);
+            let restored_review = &restored_read["review"];
+            assert_eq!(restored_review["operation"], json!(later.revision));
+            assert_eq!(restored_review["document"], json!(later.document));
+            assert_eq!(
+                restored_review["draft"]["packetSections"],
+                json!({
+                    "draftId": returned.binding.draft_id, "root": original.root
+                })
+            );
+            assert!(restored_review["draft"].get("sectionMembership").is_none());
+            let ordinary_read = read(&reference(&selected_packet));
+            assert_eq!(ordinary_read["state"], "confirmed");
+            assert_eq!(ordinary_read["review"]["operation"], json!(cv.operation));
+            assert_eq!(ordinary_read["review"]["document"], json!(earlier));
+            assert!(ordinary_read["review"]["draft"]
+                .get("packetSections")
+                .is_none());
+
+            let compare = |document: &serde_json::Value| {
+                let request = json!({"input": {
+                    "reference": restored_reference,
+                    "material": {"operation": restored_review["operation"], "document": document}
+                }});
+                json!(CompareLookup::parse("main", &request).unwrap().read(root))
+            };
+            let words = compare(&restored_review["document"]);
+            assert_eq!(words["state"], "matches");
+            assert_eq!(&words["review"], restored_review);
+            assert_eq!(
+                compare(&ordinary_read["review"]["document"]),
+                json!({
+                    "state": "unavailable", "reason": "file_unconfirmed"
+                })
+            );
+
+            packet::with_scope(
+                root,
+                adoption.scope,
+                adoption.assessment,
+                |eligibility, observation| {
+                    let claim = |receipt: &packet::Receipt| {
+                        packet::verify_for_claim(
+                            root,
+                            campaign,
+                            &receipt.operation,
+                            eligibility,
+                            observation,
+                        )
+                    };
+                    let delegate = |cv: &Member| {
+                        packet::bind_delegated(
+                            root,
+                            campaign,
+                            eligibility,
+                            observation,
+                            &adoption.selection,
+                            cv,
+                        )
+                    };
+                    assert_eq!(claim(&selected_packet).unwrap().0, selected_packet);
+                    assert_eq!(delegate(&selected_packet.members()[0]).unwrap().2.len(), 1);
+                    assert!(claim(&restored).is_err());
+                    assert!(delegate(&restored.members()[0]).is_err());
+                    Ok(())
+                },
+            )
+            .unwrap();
             if let Some(prior) = prior {
                 assert_earlier_packet(root, &prior);
                 save_fixture(root, "earlier-packet.json", &prior);
                 save_fixture(root, "file-input.json", &file);
                 succeeded(child(root, "read-earlier-packet"));
             } else {
-                // The ordinary review refused this member. Inject only the crossed packet
-                // in a separate temporary store to exercise the independent approval guard.
+                // Use the ordinary packet's binding with the restored file in this
+                // separate fixture to exercise the independent crossed approval guard.
                 let crossed = packet::retain_equal_byte_member_for_approval_fixture(
                     root,
                     &selected_packet,
