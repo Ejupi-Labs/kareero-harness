@@ -242,7 +242,7 @@ it('holds a goal that departs before borrowing and during synchronous request bi
 });
 
 it('mounts the injected native port in the controlled goal and retires a cancelled saved-company review', async () => {
-  const target: Goal = { id: handle(20), title: owner.goal, aim: null, createdAt: active.committedAt };
+  const target: Goal = { id: handle(20), title: owner.goal, aim: null, createdAt: '2026-12-19T13:01:00.000Z' };
   const company = { company: handle(21), name: employer.name, officialDomain: employer.officialDomain, qualifier: employer.officialCue };
   const source = {
     name: company.name, officialDomain: company.officialDomain, qualifier: company.qualifier,
@@ -275,7 +275,7 @@ it('mounts the injected native port in the controlled goal and retires a cancell
     adapter, retainedInvoke: retained, entrance: false, employerExclusion: createEmployerExclusionOption(native),
   }).dispose;
   async function click(selector: string) {
-    await vi.waitFor(() => expect(root.querySelector(selector)).toBeTruthy());
+    await vi.waitFor(() => expect(root.querySelector(selector), selector).toBeTruthy());
     root.querySelector<HTMLButtonElement>(selector)!.click();
   }
   await click('[data-action="open-recent"]');
