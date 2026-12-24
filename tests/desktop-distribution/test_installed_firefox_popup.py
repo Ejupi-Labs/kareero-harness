@@ -1247,6 +1247,114 @@ class FirefoxPopupControls(unittest.TestCase):
                     self.assertNotIn("empty_layout", found)
                     send.assert_not_called()
 
+    def interrupted_no_layout_observation(self, traversal, problem):
+        desktop, app, frame, notice = self.no_layout_tree()
+        read_number = 1 if traversal == "first" else 2
+        if problem in ("siblings", "identity", "registration", "ancestor"):
+            parent, index = {
+                "siblings": (frame, 2), "identity": (frame, 2),
+                "registration": (desktop, 0), "ancestor": (app, 0),
+            }[problem]
+            get = parent.getChildAtIndex.side_effect
+            original = get(index)
+            substitute = (None if problem == "siblings" else
+                          native_node(original.getRoleName.return_value, original.name, set()))
+            if substitute is not None:
+                substitute.path = original.path
+            replies = iter([original] * read_number + [substitute])
+            parent.getChildAtIndex.side_effect = lambda position: (
+                next(replies, original) if position == index else get(position))
+        elif problem in ("presentation", "unreadable"):
+            state = notice.getState.return_value
+            replacement = (RuntimeError("private accessibility evidence") if problem == "unreadable"
+                           else Mock(contains=Mock(side_effect={"VISIBLE", "DEFUNCT"}.__contains__)))
+            notice.getState.side_effect = [state] * read_number + [replacement, state]
+        elif problem == "interfaces-actions":
+            interfaces = notice.get_interfaces.return_value
+            notice.get_interfaces.side_effect = [interfaces] * read_number + [
+                ["Accessible", "Component", "Action"]]
+        else:
+            self.fail(problem)
+        with self.acquired_permissions(desktop):
+            rows = firefox.firefox_tree(PID)
+        found = next(item for item in rows if item["role"] == "notification")
+        self.assertFalse(found["empty_native"])
+        self.assertNotIn("empty_layout", found)
+        self.assertEqual(found["empty_native_reason"], "firefox-permission-before-empty-geometry-context")
+        self.assertEqual(notice.queryComponent.return_value.getExtents.call_count, read_number)
+        notice.queryAction.return_value.doAction.assert_not_called()
+        return found["empty_native_reason"]
+
+    def test_popup_preserves_the_exact_native_no_layout_refusal_and_cannot_replay_input(self):
+        for traversal in ("first", "second"):
+            for problem in ("siblings", "identity", "registration", "ancestor", "presentation",
+                            "interfaces-actions", "unreadable"):
+                with self.subTest(traversal=traversal, problem=problem):
+                    diagnostic = self.interrupted_no_layout_observation(traversal, problem)
+                    baseline = self.extension_menu_surface("before")
+                    menu = self.extension_menu_surface("menu")
+                    restored = self.extension_menu_surface("popup")
+                    interrupted = self.extension_menu_surface("before")
+                    interrupted[5].update(empty_native=False, empty_native_reason=diagnostic)
+                    session = self.extension_menu_session(baseline, baseline, menu, menu, interrupted, restored)
+                    proved = session.preopen_notification
+                    for phase in ("first", "second", "toolbar", "menu"):
+                        with self.failure("firefox-permission-preopen-" + phase + "-empty-geometry-context"):
+                            session.preopen_native_surface(interrupted, phase)
+                    session.grant = Mock()
+                    session.key = Mock()
+                    reason = f"firefox-permission-preopen-popup-empty-geometry-context-{traversal}-{problem}"
+                    with self.permission_clock(), self.failure(reason):
+                        session.open_popup()
+                    self.assertEqual(session.permission_snapshot.call_count, 6)
+                    self.assertEqual([call.args[0]["native_path"] for call in session.click.call_args_list],
+                                     ["/extensions", "/extension-action"])
+                    self.assertEqual(session.preopen_notification, proved)
+                    self.assertIsNone(session.preopen_popup)
+                    self.assertFalse(session.permission_request_started)
+                    self.assertFalse(session.send_started)
+                    session.grant.assert_not_called()
+                    session.key.assert_not_called()
+
+    def test_popup_distinguishes_the_independent_containing_frame_checks(self):
+        for problem in ("frame", "frame-owner"):
+            with self.subTest(problem=problem):
+                rows = self.extension_menu_surface("before")
+                if problem == "frame":
+                    rows[5]["path"] = (0, 1, 2)
+                else:
+                    rows[5]["owner"] = PID + 1
+                session = self.empty_notification_session(rows)
+                # The earlier offer classifier can stop inconsistent rows
+                # first. Hold its result fixed to exercise the separate proof.
+                with patch.object(session, "current_permission",
+                                  return_value=("firefox-permission-offer-wording-missing", None)):
+                    with self.failure("firefox-permission-preopen-first-empty-geometry-context"):
+                        session.preopen_native_surface(rows, "first")
+                    with self.failure("firefox-permission-preopen-popup-empty-geometry-context-" + problem):
+                        session.preopen_native_surface(rows, "popup")
+
+    def test_popup_narrowing_preserves_action_fragments_and_disputed_window_precedence(self):
+        diagnostic = self.interrupted_no_layout_observation("first", "siblings")
+        rows = self.extension_menu_surface("before")
+        rows[5].update(empty_native=False, empty_native_reason=diagnostic)
+        session = self.empty_notification_session(rows)
+        competing = native_permission()
+        with patch.object(firefox, "before_native_permission", side_effect=CheckFailure(diagnostic)):
+            with self.failure("firefox-permission-preopen-popup-permission-fragments"):
+                session.preopen_native_surface(competing, "popup")
+            dialog = dict(row("Synthetic other window", "dialog", ancestors=rows[1]["ancestors"]),
+                          path=(0, 1), native_path="/disputed-window", owner=PID)
+            with self.failure("firefox-permission-preopen-popup-context"):
+                session.preopen_native_surface([*rows, dialog], "popup")
+        with patch.object(firefox, "before_native_permission",
+                          side_effect=CheckFailure("firefox-permission-before-empty-action")):
+            with self.failure("firefox-permission-preopen-popup-action"):
+                session.preopen_native_surface(competing, "popup")
+        rows[5]["empty_native_reason"] = "firefox-permission-preopen-popup-empty-geometry-context-first-siblings"
+        with self.failure("firefox-permission-preopen-popup-empty-unconfirmed"):
+            session.preopen_native_surface(rows, "popup")
+
     def test_zero_action_no_layout_requires_the_preopen_baseline_and_exact_restored_frame(self):
         first, second = self.no_layout_notification(False), self.no_layout_notification(False)
         reviewed = self.no_layout_notification()
@@ -2709,6 +2817,23 @@ class FirefoxPopupControls(unittest.TestCase):
                        "firefox-permission-preopen-menu-popup-title",
                        "firefox-permission-preopen-first-empty-text-count private text"):
             self.assertIsNone(checked(dict(receipt, reason=reason, observations=list(check.FIREFOX_VISIT[:baseline]))))
+        geometry = ("frame", "frame-owner", "registration", *(
+            f"{traversal}-{detail}" for traversal in ("first", "second")
+            for detail in ("siblings", "identity", "registration", "ancestor", "presentation",
+                           "interfaces-actions", "unreadable")
+        ))
+        for suffix in ("", *("-" + item for item in geometry)):
+            reason = "firefox-permission-preopen-popup-empty-geometry-context" + suffix
+            current = dict(receipt, reason=reason, observations=list(check.FIREFOX_VISIT[:baseline]))
+            with self.subTest(reason=reason):
+                self.assertEqual(checked(current), current)
+                self.assertFalse(check.accepted(current))
+                self.assertIsNone(checked(dict(current, reason=reason + " private value")))
+                self.assertIsNone(checked(dict(current, observations=list(check.FIREFOX_VISIT[:baseline - 1]))))
+                self.assertIsNone(checked(dict(current, observations=list(check.FIREFOX_VISIT[:baseline + 1]))))
+                if suffix:
+                    for phase in ("first", "second", "toolbar", "menu"):
+                        self.assertIsNone(checked(dict(current, reason=reason.replace("-popup-", f"-{phase}-"))))
         for phase, step in (("preopen-menu", "firefox-fixture-opened"),
                             ("return-menu", "firefox-native-grant-observed")):
             end = check.FIREFOX_VISIT.index(step) + 1
