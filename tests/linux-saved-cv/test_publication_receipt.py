@@ -73,11 +73,8 @@ class PublicationReceiptTests(unittest.TestCase):
                          "laterSaveUnpublishedRows": 4, "laterSaveOriginalLockChecks": 8}
 
     def publish(self, observed, status=0):
-        self.path.write_text(json.dumps(observed))
-        argv = ["receipt.py", str(self.path), "a" * 40, "b" * 40, "e" * 64, "OBSERVATION", str(status)]
-        with patch.object(receipt.sys, "argv", argv), redirect_stdout(StringIO()) as output:
-            result = receipt.main()
-        return result, json.loads(output.getvalue())
+        from test_visit_progress import wire
+        return self.publish_supervised(observed, wire(), status=status)
 
     def publish_supervised(self, observed, progress, *, phase="OBSERVATION", status=0, cleanup="confirmed"):
         self.path.write_text(json.dumps(observed))
@@ -107,6 +104,13 @@ class PublicationReceiptTests(unittest.TestCase):
         status, result = self.publish_supervised(failed, b"private path\n", status=1, cleanup="unconfirmed")
         self.assertEqual((status, result["refusal"], result["progress"]), (1, "RESERVATION_LOCK", None))
         self.assertNotIn("private path", str(result))
+        status, result = self.publish_supervised(failed, wire(STEPS[:1]), phase="STAGE", status=1)
+        self.assertEqual((status, result["refusal"], result["progress"]), (1, "STAGE", None))
+        group_limit = dict(failed, refusal="LIMIT")
+        status, result = self.publish_supervised(group_limit, wire(STEPS[:TRANSITION + 1]), status=1)
+        self.assertEqual((status, result["refusal"], result["progress"]),
+                         (1, "LIMIT", {"phase": "later-word-save", "ordinal": 1}))
+        self.assertTrue(all(result[key] == 0 for key in receipt.CURRENT_COUNTS))
 
     def test_supervised_success_requires_the_actual_receipt_full_progress_and_confirmed_cleanup(self):
         from test_visit_progress import STEPS, wire
@@ -125,6 +129,14 @@ class PublicationReceiptTests(unittest.TestCase):
                 self.assertEqual((observed_status, observed["outcome"]), (1, "INCOMPLETE"))
                 self.assertTrue(all(observed[key] == 0 for key in receipt.CURRENT_COUNTS))
         self.assertEqual(self.publish_supervised(self.complete, wire(), cleanup="unconfirmed")[1]["refusal"], "CLEANUP")
+
+    def test_publication_requires_the_supervised_entry_point(self):
+        self.path.write_text(json.dumps(self.complete))
+        argv = ["receipt.py", str(self.path), "a" * 40, "b" * 40, "e" * 64, "OBSERVATION", "0"]
+        with patch.object(receipt.sys, "argv", argv), redirect_stdout(StringIO()) as output:
+            self.assertEqual(receipt.main(), 2)
+        self.assertEqual(output.getvalue(), "")
+        self.assertEqual(receipt.observed(self.path, "e" * 64), self.complete)
 
     def test_require_the_new_exercise_in_addition_to_the_original_observations(self):
         status, result = self.publish(self.complete)
@@ -168,24 +180,28 @@ class PublicationReceiptTests(unittest.TestCase):
         status, result = self.publish(failed, status=1)
         self.assertEqual(status, 1)
         self.assertEqual(result["refusal"], "ORDINARY_CATALOGUE")
-        self.assertEqual(result["ordinaryColdReads"], 1)
+        self.assertEqual(result["ordinaryColdReads"], 0)
+        self.assertEqual(receipt.observed(self.path, "e" * 64), failed)
         status, result = self.publish(dict(failed, refusal="/private/detail"), status=1)
         self.assertEqual((status, result["refusal"]), (1, "REPORT"))
         self.assertNotIn("/private", str(result))
         failed = dict(self.complete, outcome="INCOMPLETE", case="PUBLISHED_SAVE", refusal="PUBLISHED_SAVE_RECORDS",
                       publishedSaveIssues=1, publishedSaveColdReads=0)
         status, result = self.publish(failed, status=1)
-        self.assertEqual((status, result["refusal"], result["publishedSaveIssues"]), (1, "PUBLISHED_SAVE_RECORDS", 1))
+        self.assertEqual((status, result["refusal"], result["publishedSaveIssues"]), (1, "PUBLISHED_SAVE_RECORDS", 0))
+        self.assertEqual(receipt.observed(self.path, "e" * 64), failed)
         failed = dict(self.complete, outcome="INCOMPLETE", case="FIRST_RESERVATION", refusal="RESERVATION_LOCK",
                       reservationOriginalLockChecks=1)
         status, result = self.publish(failed, status=1)
         self.assertEqual((status, result["refusal"], result["reservationOriginalLockChecks"]),
-                         (1, "RESERVATION_LOCK", 1))
+                         (1, "RESERVATION_LOCK", 0))
+        self.assertEqual(receipt.observed(self.path, "e" * 64), failed)
         failed = dict(self.complete, outcome="INCOMPLETE", case="LATER_WORD_SAVE", refusal="RESERVATION_SEQUENCE",
                       laterSaveGuardFirstFallbackBlocks=1)
         status, result = self.publish(failed, status=1)
         self.assertEqual((status, result["refusal"], result["laterSaveGuardFirstFallbackBlocks"]),
-                         (1, "RESERVATION_SEQUENCE", 1))
+                         (1, "RESERVATION_SEQUENCE", 0))
+        self.assertEqual(receipt.observed(self.path, "e" * 64), failed)
 
 
 class RetainedWorkspacesTests(unittest.TestCase):

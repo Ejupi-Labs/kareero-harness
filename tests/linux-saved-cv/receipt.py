@@ -6,6 +6,7 @@ import re
 import sys
 
 from case_results import CASES as PARENT_CASES
+from visit_progress import STEPS as VISIT_STEPS, last_progress
 
 
 ORIGINAL_SCHEMA = "linux-saved-cv-v1"
@@ -183,13 +184,7 @@ def observed(path: Path, executable):
     return result
 
 
-def main():
-    if len(sys.argv) != 7:
-        return 2
-    raw, candidate, tree, executable, phase, status = sys.argv[1:]
-    executable = digest(executable, 64)
-    candidate = digest(candidate, 40)
-    tree = digest(tree, 40)
+def primary_result(raw, executable, phase, status):
     result = fallback(phase, executable)
     if phase == "OBSERVATION":
         try:
@@ -200,8 +195,40 @@ def main():
                 result = fallback("INCOMPLETE", executable)
         except (ValueError, KeyError, TypeError, OSError):
             result = fallback("REPORT", executable)
+    return result
+
+
+def supervised_result(result, executable, phase, trace, cleanup):
+    # The progress stream is a diagnostic only, never actor evidence. It may
+    # exist only once the observer could have started in the private scope.
+    last = last_progress(Path(trace), executable) if trace is not None and phase in (
+        "OBSERVATION", "LIMIT", "REPORT", "OBSERVER_EXEC", "PRIVILEGE_DROP") else None
+    if cleanup not in ("confirmed", "unconfirmed"):
+        cleanup = "unconfirmed"
+    if result["outcome"] == "PASS":
+        if last != VISIT_STEPS[-1]:
+            result = fallback("REPORT", executable)
+        elif cleanup != "confirmed":
+            result = fallback("CLEANUP", executable)
+        else:
+            return result
+    # No provisional counter from any interrupted visit qualifies a case.
+    # Keep the primary closed refusal separately from namespace/log retirement.
+    return {**fallback("REPORT", executable), "refusal": result["refusal"], "cleanup": cleanup,
+            "progress": None if last is None else {"phase": last[0], "ordinal": last[1]}}
+
+
+def main():
+    if len(sys.argv) != 9:
+        return 2
+    raw, candidate, tree, executable, phase, status, trace, cleanup = sys.argv[1:]
+    executable = digest(executable, 64)
+    candidate = digest(candidate, 40)
+    tree = digest(tree, 40)
+    result = primary_result(raw, executable, phase, status)
     if result["outcome"] == "PASS" and (candidate is None or tree is None):
         result = fallback("CANDIDATE", executable)
+    result = supervised_result(result, executable, phase, trace if candidate and tree else None, cleanup)
     result.update(workflow="Checks", candidate=candidate, tree=tree)
     print(json.dumps(result, sort_keys=True, separators=(",", ":")))
     return 0 if result["outcome"] == "PASS" else 1

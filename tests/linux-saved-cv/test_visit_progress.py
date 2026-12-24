@@ -1,6 +1,8 @@
 """Controls for the two fixed disposable visit budgets and private progress."""
 
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
+import json
 from pathlib import Path
 import tempfile
 import time
@@ -80,6 +82,8 @@ class VisitBudgetTests(unittest.TestCase):
         with progress.VisitProgress(DIGEST, source) as visit:
             with self.assertRaises(ValueError):
                 visit.mark(*STEPS[1])
+            with self.assertRaises(ValueError):
+                visit.mark("parent", True)
             visit.mark(*STEPS[0])
             with self.assertRaises(ValueError):
                 visit.mark(*STEPS[0])
@@ -91,6 +95,25 @@ class VisitBudgetTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 visit.mark(*STEPS[-1])
         self.assertEqual(source.getvalue().encode(), wire())
+
+    def test_observer_marks_an_interrupted_blocking_group_as_limit_even_without_final_receipt(self):
+        import observe
+        import visit_progress as progress
+        arguments = ["observe.py", "--executable", "/synthetic/image", "--home", "/synthetic/home",
+                     "--gate", "/synthetic/gate", "--uid", "61001", "--gid", "61001", "--digest", DIGEST]
+
+        def interrupted(_, report, visit):
+            visit.mark(*STEPS[0])
+            report["parents"] = 1
+            time.sleep(3)
+
+        with patch.object(observe.sys, "argv", arguments), patch.object(observe, "run", interrupted), \
+                patch.object(progress, "ORIGINAL_SECONDS", 0.05), redirect_stdout(StringIO()) as output, \
+                redirect_stderr(StringIO()) as trace:
+            self.assertEqual(observe.main(), 124)
+        self.assertEqual(trace.getvalue().encode(), wire(STEPS[:1]))
+        result = json.loads(output.getvalue())
+        self.assertEqual((result["outcome"], result["refusal"]), ("INCOMPLETE", "LIMIT"))
 
 
 class ProgressReceiptTests(unittest.TestCase):

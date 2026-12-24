@@ -14,6 +14,7 @@ import socket
 import sqlite3
 import stat
 import subprocess
+import sys
 import time
 from typing import NamedTuple
 import uuid
@@ -1008,11 +1009,12 @@ def verify_retained(home, uid, retained, specimens, specimen_count=66):
         unchanged(inventory, snapshot(home / (SCOPE_PREFIX + scope), uid, physical=True))
 
 
-def run(args, report):
+def run(args, report, progress):
     namespaces = isolation(args.executable, args.home, args.gate, args.uid, args.gid)
     identity = installed_image(args.executable, args.digest)
     retained = {}
-    for selector in CASES:
+    for ordinal, selector in enumerate(CASES, 1):
+        progress.mark("parent", ordinal)
         report["case"] = selector.rsplit("::", 1)[1]
         observed = ParentObservation(args.executable, args.home, args.gate, args.uid, args.gid,
                                      identity, namespaces, selector)
@@ -1038,13 +1040,16 @@ def run(args, report):
     # Keep the original account proof intact before visiting separate ordinary XDG roots.
     report["case"] = "ORDINARY_PUBLICATION"
     import ordinary_publication
-    specimens = ordinary_publication.run(args, identity, namespaces, report)
+    specimens = ordinary_publication.run(args, identity, namespaces, report, progress)
     verify_retained(args.home, args.uid, retained, specimens, specimen_count=74)
     require(installed_image(args.executable, args.digest) == identity, "IMAGE")
-    report.update(outcome="PASS", case="COMPLETE", refusal="NONE")
 
 
 def main():
+    # Installed read-only controls also import this module. Only the complete
+    # disposable native supervisor needs the separate timing helper.
+    from visit_progress import VisitProgress, VisitTimeout
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--executable", type=Path, required=True)
     parser.add_argument("--home", type=Path, required=True)
@@ -1056,18 +1061,35 @@ def main():
     report = {**dict.fromkeys(PUBLICATION_COUNTS, 0), "schema": "linux-saved-cv-v7", "outcome": "INCOMPLETE", "case": "SETUP", "refusal": "INCOMPLETE",
               "executableSha256": "", "parents": 0, "actors": 0, "successfulWorkspaces": 0,
               "controlledClaims": 0, "ordinaryClaims": 0, "interruptionWorkspaces": 0, "coldReads": 0}
+    progress = None
+    exit_status = 1
     try:
         require(DIGEST.fullmatch(args.digest), "IMAGE")
         # The staged candidate identity was independently checked by the native
         # entry. Carry it on refusals even if our own observation cannot start.
         report["executableSha256"] = args.digest
-        run(args, report)
+        progress = VisitProgress(args.digest, sys.stderr)
+        with progress:
+            run(args, report, progress)
+            report.update(outcome="PASS", case="COMPLETE", refusal="NONE")
+            completed = json.dumps(report, sort_keys=True, separators=(",", ":"))
+            progress.complete()
+            print(completed, flush=True)
+        return 0
+    except VisitTimeout:
+        report["refusal"] = "LIMIT"
+        exit_status = 124
     except Refusal as error:
         report["refusal"] = error.args[0]
     except Exception:
         report["refusal"] = "INCOMPLETE"
-    print(json.dumps(report, sort_keys=True, separators=(",", ":")))
-    return 0 if report["outcome"] == "PASS" else 1
+    if progress is not None and progress.timed_out:
+        # An interrupted actor cleanup cannot hide the active group limit.
+        report["refusal"] = "LIMIT"
+        exit_status = 124
+    report["outcome"] = "INCOMPLETE"
+    print(json.dumps(report, sort_keys=True, separators=(",", ":")), flush=True)
+    return exit_status
 
 
 if __name__ == "__main__":

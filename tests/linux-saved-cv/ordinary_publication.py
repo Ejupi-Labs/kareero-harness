@@ -932,11 +932,12 @@ def require_retired_descriptors(actor, case, point):
 
 
 class Run:
-    def __init__(self, args, image, namespaces, report):
+    def __init__(self, args, image, namespaces, report, progress):
         self.args = args
         self.image = image
         self.namespaces = namespaces
         self.report = report
+        self.progress = progress
         self.identities = set()
         self.operations = set()
         self.specimen_identities = set()
@@ -967,6 +968,11 @@ class Run:
     def specimen(self, native_choice=False, published_save=False):
         self.no_actors()
         require(not (native_choice and published_save), "ORDINARY_COUNTS")
+        if not self.progress.later_started:
+            phase, counter = (("published-save", "publishedSaveCases") if published_save else
+                              ("native-choice", "nativeChoiceCases") if native_choice else
+                              ("ordinary", "ordinaryCases"))
+            self.progress.mark(phase, self.report[counter] + 1)
         constructor = PublishedCase if published_save else ChoiceCase if native_choice else Case
         case = constructor(self.args)
         original = identity(case.base[""])
@@ -1323,12 +1329,14 @@ class Run:
             observe.distinct_journeys(pair)
         require(all(self.report[key] == count for key, count in PUBLISHED_SAVE_COUNTS.items()), "PUBLISHED_SAVE_COUNTS")
         self.report["case"] = "INSPECTION"
-        for route, _, case, journey in journeys:
+        for ordinal, (route, _, case, journey) in enumerate(journeys, 1):
+            self.progress.mark("inspection", ordinal)
             self.inspection(case, route, journey)
         import first_reservation
         require(all(self.report[key] == 0 for key in first_reservation.COUNTS), "RESERVATION_COUNTS")
         self.report["case"] = "FIRST_RESERVATION"
-        for route, writer_first, case, journey in journeys:
+        for ordinal, (route, writer_first, case, journey) in enumerate(journeys, 1):
+            self.progress.mark("first-reservation", ordinal)
             qualify = first_reservation.writer_first if writer_first else first_reservation.guard_first
             qualify(self, case, route, journey)
         import later_word_save
@@ -1337,6 +1345,7 @@ class Run:
         for route in ("campaign", "panta"):
             for writer in ("draft-file", "published-file"):
                 for qualify in (later_word_save.writer_first, later_word_save.guard_first):
+                    self.progress.mark("later-word-save", self.report["laterSaveCases"] + 1)
                     self.report["case"] = "PUBLISHED_SAVE"
                     case, journey = self.published_save(route)
                     for earlier in earlier_journeys:
@@ -1346,6 +1355,7 @@ class Run:
                     self.inspection(case, route, journey)
                     self.report["case"] = "LATER_WORD_SAVE"
                     qualify(self, case, route, writer, journey)
+        self.progress.mark("final-verification", 1)
         self.no_actors()
         self.principal()
         names = {path.name for path in self.args.home.iterdir() if path.name.startswith(PREFIX)}
@@ -1367,6 +1377,6 @@ class Run:
         return names
 
 
-def run(args, identity, namespaces, report):
+def run(args, identity, namespaces, report, progress):
     """Return exact new home basenames after independent completed observation."""
-    return Run(args, identity, namespaces, report).execute()
+    return Run(args, identity, namespaces, report, progress).execute()

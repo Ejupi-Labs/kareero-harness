@@ -16,7 +16,7 @@ if ! logs=$(mktemp -d "${RUNNER_TEMP:?}/kareero-cv-logs.XXXXXXXX" 2>/dev/null); 
 fi
 
 finish() {
-  local status=$? report= report_status=1 mounts= host_init= scope_retired=yes
+  local status=$? report= unclean_report= report_status=1 mounts= host_init= scope_retired=yes cleanup=confirmed
   trap - EXIT
   if [[ -n "$scope" ]]; then
     # unshare waits for its PID-namespace init, and that namespace cannot
@@ -39,19 +39,24 @@ finish() {
        awk -v scope="$scope" '$0 == scope || index($0,scope "/") == 1 {found=1} END {exit !found}' <<<"$mounts" || \
        ! sudo -n /usr/bin/rm -rf --one-file-system -- "$scope" || \
        ! sudo -n /usr/bin/test ! -e "$scope"; then
-      phase=CLEANUP
-      status=1
+      cleanup=unconfirmed
     fi
   fi
   if report=$(python3 -B -E -s "$verifier/receipt.py" "$logs/observer.json" \
-      "$revision" "$tree" "$executable" "$phase" "$status"); then
+      "$revision" "$tree" "$executable" "$phase" "$status" "$logs/scope.log" "$cleanup"); then
     report_status=0
   fi
+  # Prepare the independently refused cleanup receipt before deleting either
+  # private stream, so a failed log retirement cannot replace the original stop.
+  if [[ $cleanup == confirmed ]]; then
+    unclean_report=$(python3 -B -E -s "$verifier/receipt.py" "$logs/observer.json" \
+      "$revision" "$tree" "$executable" "$phase" "$status" "$logs/scope.log" unconfirmed) || true
+  else
+    unclean_report=$report
+  fi
   if ! rm -rf -- "$logs" || [[ -e "$logs" ]]; then
-    phase=CLEANUP
     report_status=1
-    report=$(python3 -B -E -s "$verifier/receipt.py" /dev/null \
-      "$revision" "$tree" "$executable" "$phase" 1) || true
+    report=$unclean_report
   fi
   if [[ -n "$report" ]]; then
     printf '%s\n' "$report" >&3
@@ -136,7 +141,7 @@ stage_helper() {
 stage_helper scope.sh "$scope/scope.sh" 0500
 stage_helper scope_helpers.sh "$scope/scope_helpers.sh" 0400
 for helper in account_bootstrap.py native_scope.py observe.py case_results.py \
-    ordinary_publication.py ordinary_publication_records.py published_save_records.py first_reservation.py later_word_save.py; do
+    ordinary_publication.py ordinary_publication_records.py published_save_records.py first_reservation.py later_word_save.py visit_progress.py; do
   stage_helper "$helper" "$scope/jail/kareero-cv-scope/helpers/$helper" 0444
 done
 sudo -n install -o root -g root -m 0555 -- "$artifact" "$scope/jail/kareero-cv-scope/test-image"
@@ -150,7 +155,7 @@ for namespace in mnt net pid ipc; do
   outer+=("$(stat -Lc %i "/proc/self/ns/$namespace")")
 done
 status=0
-timeout --signal=TERM --kill-after=5s 18m sudo -n /usr/bin/unshare --mount --net --pid --fork --kill-child --ipc \
+timeout --signal=TERM --kill-after=5s 26m sudo -n /usr/bin/unshare --mount --net --pid --fork --kill-child --ipc \
   --propagation private /bin/bash "$scope/scope.sh" "$scope" "$executable" "$uid" "$gid" "${outer[@]}" \
   3>&- >"$logs/observer.json" 2>"$logs/scope.log" || status=$?
 case "$status" in
