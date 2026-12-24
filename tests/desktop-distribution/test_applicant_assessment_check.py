@@ -1391,6 +1391,116 @@ class AssessmentChecks(unittest.TestCase):
                 with self.assertRaises(CheckFailed):
                     check_output(case, bad)
 
+    def test_restored_employer_diagnostics_require_an_exact_bounded_failure(self):
+        writer, reader = driver.EMPLOYER_RETURN
+        sources = (
+            ("src/saved_goal_entries/feature/company_follow/tests.rs",
+             "employer-follow", 764, 1024, (writer,)),
+            ("src/saved_goal_entries/feature/company_records/employer_tests.rs",
+             "employer-decision", 825, 1024, (writer, reader)),
+            ("src/saved_goal_entries/application_history/tests/accepted_campaign_mail.rs",
+             "accepted-mail-history", 483, 768, (writer, reader)),
+            ("src/applicant_enrollment_review/owner/consent/tests/settlement/personal_reports/"
+             "accepted_campaign_mail.rs", "registered-accepted-mail", 90, 256, (writer, reader)),
+        )
+
+        def visit(case, output, status=101, selector=None, show="--show-output"):
+            command = ["/private/test-binary", selector or CASES[case],
+                       "--ignored", "--exact", show, "--test-threads=1"]
+            error = driver.EmployerVisitFailed(status, command, output)
+            self.assertIsNone(error.output)
+            self.assertIsNone(error.stderr)
+            return error.evidence
+
+        for source, label, line, maximum, roles in sources:
+            for case in (writer, reader):
+                with self.subTest(case=case, source=source):
+                    header = f"thread '{CASES[case]}' (401) panicked at {source}:{line}:19:"
+                    failure = self.failed_report(case, [header])
+                    expected = (None, (label, line)) if case in roles else (None, None)
+                    self.assertEqual(visit(case, failure.encode()), expected)
+                    with_success_headings = failure.replace(
+                        "failures:", "successes:\n\nsuccesses:\n\nfailures:", 1)
+                    self.assertEqual(visit(case, with_success_headings.encode()), expected)
+                    absolute_checkout = failure.replace(source, "/private/checkout/" + source)
+                    for bad in (
+                        absolute_checkout,
+                        failure.replace(source, "src/other/accepted_campaign_mail.rs"),
+                        failure.replace(f":{line}:", f":{maximum + 1}:"),
+                        failure.replace(":19:", ":257:"),
+                        failure.replace(header, header + " private value"),
+                        failure.replace(header, f"{header}\n{header}"),
+                        failure.replace(header, header.replace(CASES[case],
+                                                                CASES[reader if case == writer else writer])),
+                        failure.replace(header, CHECKS[case]),
+                        failure.replace(header, f"{header}\n{CHECKS[case]}"),
+                        failure.replace(header, f"{header}\nEMPLOYER_CHILD_FAILURE reader employer-choice 17"),
+                        failure.replace(" stdout ----", " other ----"),
+                        failure.replace("0 ignored", "1 ignored"),
+                        failure.replace("running 1 test", "running 2 tests"),
+                        failure.rsplit("test result:", 1)[0],
+                        failure + "/private/trailing",
+                    ):
+                        self.assertEqual(visit(case, bad.encode()), (None, None))
+                    self.assertEqual(visit(case, failure.encode(), status=1), (None, None))
+                    self.assertEqual(visit(case, failure.encode(), show="--nocapture"), (None, None))
+                    self.assertEqual(visit(case, b"\xff"), (None, None))
+                    self.assertEqual(visit(case, failure.encode() + b"x" * (1024 * 1024)), (None, None))
+
+    def test_restored_employer_reports_closed_failures_after_disposing_the_visit(self):
+        writer, reader = driver.EMPLOYER_RETURN
+        for role, fault, stage in (
+            (writer, "panic", "writer native failed panic employer-follow line 764"),
+            (reader, "panic", "reader native failed panic employer-decision line 825"),
+            (reader, "crossed", "reader observation failed"),
+            (reader, "missing marker", "reader observation failed"),
+            (reader, "timeout", "reader native timeout"),
+            (reader, "changed handoff", "reader handoff failed"),
+            (writer, "launch", "writer launch failed"),
+        ):
+            with self.subTest(role=role, fault=fault), tempfile.TemporaryDirectory() as name:
+                home = Path(name)
+                roots = []
+
+                def invoke(binary, root, env, arguments):
+                    if "--list" in arguments:
+                        return arguments[-1] + ": test\n"
+                    case = driver.EMPLOYER_RETURN[len(roots)]
+                    roots.append(root)
+                    handoff = root / driver.ACCEPTED_EVIDENCE
+                    if case == role:
+                        if fault == "timeout":
+                            raise subprocess.TimeoutExpired(arguments, 120, output=b"/private/timeout")
+                        if fault == "launch":
+                            raise OSError("/private/launch")
+                        if fault == "missing marker":
+                            return self.result(case).replace(CHECKS[case], "")
+                        if fault == "changed handoff":
+                            handoff.write_text(json.dumps({**self.accepted_mail(), "stateDigest": "a" * 64}))
+                        if fault in ("panic", "crossed"):
+                            observed = writer if fault == "crossed" else case
+                            source = ("company_follow/tests.rs:764" if observed == writer else
+                                      "company_records/employer_tests.rs:825")
+                            panic = (f"thread '{CASES[observed]}' panicked at "
+                                     f"src/saved_goal_entries/feature/{source}:12:")
+                            report = self.failed_report(observed, [panic])
+                            command = [str(binary), CASES[observed], *arguments[1:]]
+                            raise driver.EmployerVisitFailed(101, command, report.encode())
+                    if case == writer:
+                        handoff.write_text(json.dumps(self.accepted_mail()))
+                        handoff.chmod(0o600)
+                    return self.result(case)
+
+                with patch.object(driver, "invoke", side_effect=invoke), patch("builtins.print") as announced:
+                    with self.assertRaises(CheckFailed):
+                        driver.prove_history_return(home, Path("tests"), driver.EMPLOYER_RETURN,
+                                                    driver.ACCEPTED_EVIDENCE, driver.check_accepted_mail_record,
+                                                    "Restored employer application restart")
+                self.assertEqual(len(roots), 1 if role == writer else 2)
+                self.assertFalse(any(root.exists() for root in roots))
+                self.assertEqual(list(home.iterdir()), [])
+                announced.assert_called_once_with("Restored employer application restart " + stage, flush=True)
+
     def test_reader_failure_cannot_publish_the_writer_as_a_restored_interview(self):
         with tempfile.TemporaryDirectory() as name:
             home = Path(name)
