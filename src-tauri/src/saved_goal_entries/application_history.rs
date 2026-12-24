@@ -15,6 +15,8 @@ use uuid::Uuid;
 
 mod report_changes;
 pub(crate) use report_changes::*;
+mod report_recovery;
+pub(crate) use report_recovery::*;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

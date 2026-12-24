@@ -404,3 +404,10 @@ pub(crate) fn verify_ordinary_report_changes(
     assert!(evidence.unrelated == unrelated_report_state(profile, config));
     println!("\nKAREERO_REPORT_PROGRESS verifier unrelated");
 }
+
+mod interrupted_report;
+pub(crate) use interrupted_report::{
+    read_the_recovered_personal_report_after_restart,
+    resolve_the_interrupted_personal_report_after_restart, retain_the_interrupted_personal_report,
+    retry_the_verified_personal_report_after_restart,
+};

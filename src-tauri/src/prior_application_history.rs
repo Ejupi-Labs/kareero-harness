@@ -40,7 +40,7 @@ use uuid::Uuid;
 const FILE: &str = "prior-application-reports.sqlite3";
 const PAGE_SIZE: usize = 20;
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct ReportSelection {
     applicant: Uuid,
     goal: Uuid,
@@ -81,7 +81,7 @@ impl ReportSelection {
     }
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct HistoryEntryScope {
     profile: (u64, u64),
     selection: ReportSelection,

@@ -1,6 +1,7 @@
 import { waitForNativeResponse } from './local-goals';
 import { focusWorkspaceControl } from './workspace-focus';
-import { reconcilesPersonalReports, type personalApplicationReports, type PersonalOriginal, type PersonalReports } from './personal-application-reports';
+import { reconcilesPersonalReports, sameReportRequest, type personalApplicationReports, type PersonalOriginal,
+  type PersonalReports, type ReportResult } from './personal-application-reports';
 import { calendarDate, channelLabels, type ApplicantReport, type CampaignEmailResult, type Channel,
   type PostingReference, type ReportRequest } from './prior-application-history-page';
 import type { OriginalReportReceipt } from './previous-report-saves';
@@ -14,6 +15,13 @@ type CampaignEmailPort = {
   withdraw(): void;
 };
 type Committed = Extract<PersonalOriginal, { state: 'committed_original' }>;
+type Outstanding = Extract<PersonalOriginal, { state: 'unconfirmed' | 'proved_absent' }>;
+type ReportAction = 'save' | 'check' | 'prepare' | 'retry';
+type RecoveryCard = {
+  node: HTMLElement; notice: HTMLElement; help: HTMLElement; actions: HTMLElement; original: Outstanding;
+  check: HTMLButtonElement; resolve: HTMLButtonElement; retry: HTMLButtonElement;
+  consentId: string | null; needsCheck: boolean; form: Form | null;
+};
 type Form = {
   node: HTMLFormElement; actions: HTMLElement; channel: HTMLSelectElement; date: HTMLInputElement; save: HTMLButtonElement; check: HTMLButtonElement;
   offer: string | null; request?: ReportRequest; completed: boolean;
@@ -109,13 +117,95 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
   let edit: ChangeDraft | null = null;
   let inspection: Inspection | null = null;
   let changeBlocked = false;
-  const pending = new Map<string, { node: HTMLElement; check: HTMLButtonElement; notice: HTMLElement }>();
+  const pending = new Map<string, RecoveryCard>();
+  type RecoveryPress = { control: HTMLButtonElement | null; blocked: boolean };
+  type PointerPress = RecoveryPress & { id: number };
+  const keys = new Map<string, RecoveryPress>();
+  const pointers = new Map<number, PointerPress>();
+  const released = new Map<string, PointerPress>();
+  let lastPointer: PointerPress | undefined;
+  const capture = { capture: true, signal };
+
+  function recoveryControl(target: EventTarget | null) {
+    const control = target instanceof Element ? target.closest<HTMLButtonElement>('button[data-report-recovery]') : null;
+    return control && section.contains(control) ? control : null;
+  }
+  function unavailable(control: HTMLButtonElement) {
+    return busy || control.disabled || control.getAttribute('aria-disabled') === 'true';
+  }
+  function blockRecoveryPresses(control: HTMLButtonElement) {
+    for (const presses of [keys, pointers, released]) {
+      for (const press of presses.values()) if (press.control === control) press.blocked = true;
+    }
+  }
+  function activationKey(event: KeyboardEvent) {
+    if (event.key === 'Enter') return event.code === 'NumpadEnter' || event.location === 3 ? 'NumpadEnter' : 'Enter';
+    return event.key === ' ' ? 'Space' : null;
+  }
+  doc.addEventListener('keydown', event => {
+    const key = activationKey(event);
+    if (!key || event.isComposing) return;
+    const control = recoveryControl(event.target);
+    const held = keys.has(key) || event.repeat;
+    const blocked = held || !!(control && unavailable(control));
+    if (control && blocked) event.preventDefault();
+    if (!keys.has(key)) keys.set(key, { control, blocked });
+  }, capture);
+  doc.addEventListener('keyup', event => {
+    const key = activationKey(event);
+    if (!key) return;
+    const press = keys.get(key);
+    keys.delete(key);
+    const control = recoveryControl(event.target);
+    // Space can activate the button on release, after Check has enabled it.
+    if (key === 'Space' && control && (press?.control !== control || press.blocked || unavailable(control))) {
+      event.preventDefault();
+    }
+  }, capture);
+  doc.addEventListener('pointerdown', event => {
+    if (event.button !== 0) return;
+    const control = recoveryControl(event.target);
+    lastPointer = { id: event.pointerId, control, blocked: !!(control && unavailable(control)) };
+    pointers.set(event.pointerId, lastPointer);
+  }, capture);
+  function releasePointer(event: PointerEvent) {
+    const press = pointers.get(event.pointerId);
+    if (!press) return;
+    pointers.delete(event.pointerId);
+    press.blocked ||= event.type === 'pointercancel';
+    released.set(event.pointerType, press);
+    lastPointer = press;
+  }
+  doc.addEventListener('pointerup', releasePointer, capture);
+  doc.addEventListener('pointercancel', releasePointer, capture);
+  doc.addEventListener('click', event => {
+    const control = recoveryControl(event.target);
+    // Keyboard and assistive clicks have no pointer press to inherit.
+    if (!control || event.detail === 0) return;
+    const pointer = typeof PointerEvent !== 'undefined' && event instanceof PointerEvent ? event : null;
+    const press = pointer?.pointerType ? pointers.get(pointer.pointerId) ?? released.get(pointer.pointerType) : lastPointer;
+    if ((pointer?.pointerType && pointer.pointerId !== press?.id) ||
+      (press && (press.blocked || press.control !== control || unavailable(control)))) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+  }, capture);
+  doc.defaultView?.addEventListener('blur', () => {
+    keys.clear();
+    for (const press of pointers.values()) press.blocked = true;
+    for (const press of released.values()) press.blocked = true;
+    pointers.clear();
+  }, { signal });
   let statusVersion = 0;
-  function announce(message: string) {
+  function announce(message: string, screenOnly = false) {
     const version = ++statusVersion;
-    if (!selectionIn([status])) status.textContent = message;
+    const publish = () => {
+      status.classList.toggle('visually-hidden', screenOnly);
+      status.textContent = message;
+    };
+    if (!selectionIn([status])) publish();
     else void waitOutside([status]).then(() => {
-      if (live() && version === statusVersion) status.textContent = message;
+      if (live() && version === statusVersion) publish();
     });
   }
   function selectionIn(nodes: Node[]) {
@@ -247,7 +337,10 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
   function allowedToRecord() { return permitted && !busy && !changeLocked() && (!form || form.completed); }
   function setAvailable(control: HTMLButtonElement, enabled: boolean) {
     if (enabled) control.removeAttribute('aria-disabled');
-    else control.setAttribute('aria-disabled', 'true');
+    else {
+      if (control.hasAttribute('data-report-recovery')) blockRecoveryPresses(control);
+      control.setAttribute('aria-disabled', 'true');
+    }
   }
   function renderCardActions(card: ReportCard) {
     const sync = (control: HTMLButtonElement, shown: boolean, enabled: boolean) => {
@@ -264,8 +357,26 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
     sync(card.withdraw, !card.report.withdrawn, canChange());
     sync(card.review, card.report.revision! > 1, canInspect());
   }
+  function renderRecovery(card: RecoveryCard) {
+    const saved = unlisted?.requestId === card.original.requestId;
+    const available = !busy && !changeLocked() && !saved;
+    setAvailable(card.check, available);
+    for (const [control, shown, enabled] of [
+      [card.resolve, !saved && !card.consentId, !card.needsCheck],
+      [card.retry, !saved && !!card.consentId, true],
+    ] as const) {
+      if (shown) {
+        if (!control.isConnected) card.actions.append(control);
+        setAvailable(control, available && enabled);
+      } else {
+        setAvailable(control, false);
+        if (doc.activeElement !== control && !selectionIn([control])) control.remove();
+      }
+    }
+  }
+
   function renderAction() {
-    for (const [id, card] of pending) setAvailable(card.check, !busy && !changeLocked() && unlisted?.requestId !== id);
+    for (const card of pending.values()) renderRecovery(card);
     for (const card of entries.values()) renderCardActions(card);
     const allowed = allowedToRecord();
     if (allowed) {
@@ -287,7 +398,7 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
     const committed = view.originals.filter(original => original.state === 'committed_original').length + (unlisted ? 1 : 0);
     const unconfirmed = view.originals.filter(original => original.state === 'unconfirmed' && original.requestId !== unlisted?.requestId).length +
       (form?.request && !form.completed && !view.originals.some(original => original.requestId === form?.request?.requestId) ? 1 : 0);
-    const absent = view.originals.filter(original => original.state === 'proved_absent').length;
+    const absent = view.originals.filter(original => original.state === 'proved_absent' && original.requestId !== unlisted?.requestId).length;
     counts.textContent = !committed && !unconfirmed && !absent ? 'No reported applications for this posting.'
       : [`${committed} confirmed ${committed === 1 ? 'report' : 'reports'}`,
         unconfirmed ? `${unconfirmed} original ${unconfirmed === 1 ? 'save remains' : 'saves remain'} unconfirmed` : '',
@@ -295,10 +406,77 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
     limit.textContent = view.originals.length === 20 ? 'This posting has reached the limit of 20 original reports.' : '';
     limit.hidden = !limit.textContent;
   }
+  function updateRecovery(card: RecoveryCard) {
+    const saved = unlisted?.requestId === card.original.requestId;
+    const message = saved ? 'The saved receipt is shown above.' :
+      card.consentId ? 'The first save did not complete. Retry will record the original details shown here.' :
+      card.original.state === 'proved_absent' ? 'The first save did not complete.' : 'Couldn’t confirm this save. Check this report.';
+    if (card.notice.textContent !== message) card.notice.textContent = message;
+    card.help.hidden = saved || !!card.consentId;
+    renderRecovery(card);
+  }
+  function addRecovery(original: Outstanding, heldForm: Form | null) {
+    const request = requestOf(original);
+    const node = make('section', '', 'personal-history-outstanding');
+    const heading = make('h3', `Original save ${original.saveNumber}`);
+    heading.id = 'personal-history-original-' + original.requestId;
+    node.setAttribute('aria-labelledby', heading.id);
+    node.append(heading);
+    if (!heldForm) {
+      fields(node, [['Reported channel', channelLabels[request.reportedChannel]],
+        ['Application date', request.applicationDate ?? 'Unknown']]);
+    }
+    const notice = make('p');
+    const help = make('p', 'Resolving can stop an unfinished save. It cannot record a report or send an application.');
+    help.id = heading.id + '-resolve-help';
+    node.append(notice, help);
+    const check = heldForm?.check ?? button('Check this report', () => { void submit(request, check, 'check'); });
+    const resolve = button('Resolve this save', () => { void submit(request, resolve, 'prepare'); });
+    const retry = button('Retry this report', () => { void submit(request, retry, 'retry'); });
+    const actions = heldForm?.actions ?? make('div', '', 'actions personal-history-recovery-actions');
+    const card: RecoveryCard = { node, notice, help, actions, original, check, resolve, retry, form: heldForm,
+      consentId: null, needsCheck: false };
+    if (heldForm) {
+      actions.classList.add('personal-history-recovery-actions');
+      heldForm.node.insertBefore(node, actions);
+      revealFormCheck(heldForm);
+    } else {
+      actions.append(check);
+      node.append(actions);
+      pendingSlot.append(node);
+    }
+    for (const control of [check, resolve, retry]) {
+      control.dataset.reportRecovery = '';
+      control.setAttribute('aria-describedby', 'application-history-posting ' + heading.id +
+        (control === resolve ? ' ' + help.id : ''));
+      control.addEventListener('blur', () => {
+        if (pending.has(request.requestId)) renderRecovery(card);
+      }, { signal });
+    }
+    pending.set(request.requestId, card);
+    updateRecovery(card);
+    return card;
+  }
+  function retireRecovery(id: string, card: RecoveryCard) {
+    pending.delete(id);
+    card.consentId = null;
+    const controls = [card.check, card.resolve, card.retry];
+    const remove = () => {
+      if (controls.some(control => doc.activeElement === control)) return;
+      card.node.remove();
+      for (const control of controls) control.remove();
+    };
+    for (const control of controls) {
+      setAvailable(control, false);
+      control.addEventListener('blur', () => queueMicrotask(remove), { signal, once: true });
+    }
+    remove();
+  }
   function renderHistory() {
     const current = new Map(view.reports.map(report => [report.reportId, report]));
     const committed = view.originals.filter((original): original is Committed => original.state === 'committed_original').slice().reverse();
-    const outstanding = view.originals.filter(original => original.state !== 'committed_original');
+    const outstanding = view.originals.filter((original): original is Outstanding =>
+      original.state === 'unconfirmed' || original.state === 'proved_absent');
     renderCounts();
     let nextNode = listing.firstChild;
     for (const original of committed) {
@@ -336,37 +514,23 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
     }
     const wanted = new Set(outstanding.map(original => original.requestId));
     for (const original of outstanding) {
-      const existing = pending.get(original.requestId);
-      if (existing) {
-        if (outstanding.length > 1) existing.check.setAttribute('aria-label', `Check this report · Save ${original.saveNumber}`);
-        else existing.check.removeAttribute('aria-label');
-        continue;
+      const currentForm = form?.request && sameReportRequest(original, form.request) ? form : null;
+      const card = pending.get(original.requestId) ?? addRecovery(original, currentForm);
+      const changed = card.original.state !== original.state;
+      card.original = original;
+      if (changed) updateRecovery(card);
+      for (const control of [card.check, card.resolve, card.retry]) {
+        if (outstanding.length > 1) control.setAttribute('aria-label', `${control.textContent} · Save ${original.saveNumber}`);
+        else control.removeAttribute('aria-label');
       }
-      const node = make('section', '', 'personal-history-outstanding');
-      const request = requestOf(original);
-      const notice = make('p', original.state === 'proved_absent' ? 'The original report was not saved. A retry is unavailable.' : 'Couldn’t confirm this save. Check this report.');
-      const check = button('Check this report', () => { void submit(request, check, false, notice); });
-      if (outstanding.length > 1) check.setAttribute('aria-label', `Check this report · Save ${original.saveNumber}`);
-      node.append(make('h3', `Original save ${original.saveNumber}`));
-      fields(node, [['Reported channel', channelLabels[request.reportedChannel]], ['Application date', request.applicationDate ?? 'Unknown']]);
-      node.append(notice, check); pendingSlot.append(node);
-      pending.set(original.requestId, { node, check, notice });
     }
-    for (const [id, card] of pending) {
-      if (wanted.has(id)) continue;
-      if (card.node.contains(doc.activeElement)) {
-        card.notice.textContent = 'Application report saved';
-        card.check.setAttribute('aria-disabled', 'true');
-        card.check.addEventListener('blur', () => { card.node.remove(); }, { once: true });
-      } else card.node.remove();
-      pending.delete(id);
-    }
+    for (const [id, card] of pending) if (!wanted.has(id)) retireRecovery(id, card);
   }
   renderHistory(); renderAction();
   if (emailStatus && campaignEmail) void showCampaignEmail(emailStatus, campaignEmail);
 
   async function refresh(receipt?: OriginalReportReceipt, accept?: (next: PersonalReports) => Promise<boolean>, stillCurrent = live) {
-    const affected = [list, pendingSlot, provisional];
+    const affected = [list, pendingSlot, provisional, ...(form ? [form.node] : [])];
     let next: PersonalReports | null = null;
     let accepted = false;
     for (;;) {
@@ -377,7 +541,10 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
       try {
         next = await native(child => port.read(child));
         if (!live() || !stillCurrent()) return false;
-        accepted = !!next && reconcilesPersonalReports(view, next, receipt) && (!accept || await accept(next));
+        const activeRequest = form?.request;
+        const activeOriginal = activeRequest && next?.originals.find(original => original.requestId === activeRequest.requestId);
+        accepted = !!next && (!activeOriginal || sameReportRequest(activeOriginal, activeRequest!)) &&
+          reconcilesPersonalReports(view, next, receipt) && (!accept || await accept(next));
         observe();
         if (!live() || !stillCurrent()) return false;
         if (await waitOutside(affected)) reading = true;
@@ -415,7 +582,8 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
     const date = make('input'); date.type = 'date'; dateLabel.append(date);
     const save = make('button', 'Save application report', 'button button-primary');
     save.type = 'submit'; save.setAttribute('aria-disabled', 'true');
-    const check = button('Check this report', () => { if (next.request) void submit(next.request, check, false); });
+    const check = button('Check this report', () => { if (next.request) void submit(next.request, check, 'check'); });
+    check.dataset.reportRecovery = '';
     check.hidden = true;
     const actions = make('div', '', 'actions form-actions'); actions.append(save);
     node.append(make('h2', 'Record a prior application'), channelLabel, dateLabel, actions);
@@ -431,7 +599,7 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
       if (!live() || busy || form !== next || !next.offer || next.request || next.completed ||
         !Object.hasOwn(channelLabels, channel.value) || !date.validity.valid || (date.value && !calendarDate(date.value))) return;
       const request = Object.freeze({ requestId: next.offer, reportedChannel: channel.value as Channel, applicationDate: date.value || null });
-      void submit(request, save, true);
+      void submit(request, save, 'save');
     };
     const refreshed = await refresh();
     const offer = refreshed && permitted && live() ? await native(child => port.offer(child)) : null;
@@ -444,10 +612,22 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
     next.offer = offer; save.removeAttribute('aria-disabled'); announce('');
   }
 
-  async function submit(request: ReportRequest, control: HTMLButtonElement, saving: boolean, pendingNotice?: HTMLElement) {
+  async function submit(request: ReportRequest, control: HTMLButtonElement, operation: ReportAction) {
     if (!live() || busy || changeLocked() || control.getAttribute('aria-disabled') === 'true') return;
-    const heldForm = form && (form.save === control || form.check === control) ? form : null;
-    busy = true; permitted = false; renderAction();
+    const card = pending.get(request.requestId);
+    const heldForm = card?.form ?? (form && (form.save === control || form.check === control) ? form : null);
+    const saving = operation === 'save';
+    const checking = operation === 'check';
+    const recovering = operation === 'prepare' || operation === 'retry';
+    if (recovering && (!card || card.needsCheck || !sameReportRequest(card.original, request) ||
+      (operation === 'prepare' ? control !== card.resolve || card.consentId :
+        control !== card.retry || !card.consentId || card.original.state !== 'proved_absent'))) return;
+
+    const consent = card?.consentId;
+    if (card && operation === 'retry') card.consentId = null;
+    busy = true;
+    permitted = false;
+    renderAction();
     control.setAttribute('aria-disabled', 'true');
     if (heldForm) {
       heldForm.node.setAttribute('aria-busy', 'true'); heldForm.save.setAttribute('aria-disabled', 'true');
@@ -455,8 +635,10 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
     }
     const visit = watchIntent();
     const owns = () => visit.current() && doc.hasFocus() && doc.activeElement === control && !doc.getSelection()?.toString();
-    announce(saving ? 'Save requested. Awaiting confirmation.' : 'Check requested.');
-    let reply: Awaited<ReturnType<ReportPort['save']>> | null = null;
+    const progress = { save: 'Save requested. Awaiting confirmation.', check: 'Check requested.',
+      prepare: 'Resolving the original save…', retry: 'Retry requested. Awaiting confirmation.' };
+    announce(progress[operation]);
+
     if (saving && heldForm) {
       const refreshed = await refresh();
       const offer = refreshed && permitted && live() ? await native(child => port.offer(child)) : null;
@@ -469,19 +651,70 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
       heldForm.request = request; used.add(request.requestId); permitted = false;
       if (!selectionIn([counts])) renderCounts();
     }
-    reply = await native(child => saving ? port.save(child, request) : port.check(child, request));
+
+    let reply: ReportResult | null = null;
+    if (recovering && card) {
+      const number = card.original.saveNumber;
+      const acceptAbsent = async (next: PersonalReports) => next.originals.some(original => original.state === 'proved_absent' &&
+        original.saveNumber === number && sameReportRequest(original, request));
+      if (operation === 'prepare') {
+        const response = await native(child => port.prepare(child, request, number));
+        if (response?.kind === 'retry_offered') {
+          const refreshed = await refresh(undefined, acceptAbsent, () => live() && pending.get(request.requestId) === card);
+          if (!live()) { visit.stop(); return; }
+          if (refreshed) {
+            card.consentId = response.consentId;
+            card.needsCheck = false;
+          }
+        } else reply = response;
+      } else if (consent) {
+        reply = await native(child => port.retry(child, request, number, consent));
+      }
+    } else reply = await native(child => saving ? port.save(child, request) : port.check(child, request));
     if (!live()) { visit.stop(); return; }
+
     if (reply?.kind !== 'committed_original') {
-      visit.stop(); busy = false; permitted = false;
+      let refreshed = false;
+      const observed = reply?.kind;
+      if (checking && (observed === 'unconfirmed' || observed === 'proved_absent')) {
+        // Check and the whole History read must agree about this original.
+        // An unconfirmed form with no admission can keep its fields and Check,
+        // but cannot acquire authority to resolve another original.
+        refreshed = await refresh(undefined, async next => {
+          const original = next.originals.find(item => item.requestId === request.requestId);
+          if (!original) return !card && !!heldForm && observed === 'unconfirmed';
+          return original.state === observed && sameReportRequest(original, request);
+        });
+      }
+      visit.stop();
+      if (!live()) return;
+      const current = pending.get(request.requestId);
+      const offered = operation === 'prepare' && !!current?.consentId;
+      if (current) {
+        if ((recovering && !offered) || (checking && !refreshed)) {
+          current.consentId = null;
+          current.needsCheck = true;
+        } else if (checking && refreshed) current.needsCheck = false;
+        if (selectionIn([current.node])) {
+          void waitOutside([current.node]).then(() => {
+            if (live() && pending.get(request.requestId) === current) updateRecovery(current);
+          });
+        } else updateRecovery(current);
+      }
+      busy = false; permitted = false;
       if (heldForm) { heldForm.node.removeAttribute('aria-busy'); revealFormCheck(heldForm); }
       else control.removeAttribute('aria-disabled');
-      const message = reply?.kind === 'proved_absent' ? 'The original report was not saved. A retry is unavailable.' :
-        saving ? 'Couldn’t confirm this save. Check this report.' : 'Check complete. The original report is still unconfirmed.';
-      if (pendingNotice && !selectionIn([pendingNotice])) pendingNotice.textContent = message;
-      announce(message);
+      if (offered) announce('You can now retry the original report.');
+      else if (operation === 'prepare') announce('Couldn’t confirm the resolution. Check this report before trying again.');
+      else if (operation === 'retry') announce('Couldn’t confirm the retry. Check this report.');
+      else if (saving) announce('Couldn’t confirm this save. Check this report.');
+      else if (!refreshed) announce('Check unavailable. Check this report again.');
+      else if (observed === 'proved_absent') announce('Check complete. The original report was not saved.');
+      else announce('Check complete. The original report is still unconfirmed.');
       if (!selectionIn([counts])) renderCounts();
       renderAction(); return;
     }
+
     used.add(reply.requestId);
     const deferred = await waitOutside([provisional, resultTitle]);
     if (!live()) { visit.stop(); return; }
@@ -489,6 +722,7 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
       visit.stop(); busy = false;
       if (heldForm) { heldForm.node.removeAttribute('aria-busy'); revealFormCheck(heldForm); }
       else control.removeAttribute('aria-disabled');
+      if (card) { card.consentId = null; card.needsCheck = true; }
       announce('Couldn’t confirm this save. Check this report.'); renderAction(); return;
     }
     if (!live()) { visit.stop(); return; }
@@ -500,9 +734,9 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
     reconcileMessage.textContent = '';
     provisional.replaceChildren(); currentFields(provisional, reply.report); provisional.append(originalDetails(reply));
     if (focusResult) { announce(''); focusWorkspaceControl(resultTitle, result); }
-    else announce('Application report saved');
+    else announce('Application report saved', true);
+    if (card && !selectionIn([card.node])) updateRecovery(card);
     if (heldForm && !heldForm.node.contains(doc.activeElement) && !selectionIn([heldForm.node])) heldForm.node.remove();
-    if (pendingNotice && !selectionIn([pendingNotice])) pendingNotice.textContent = 'Application report saved';
     const refreshed = await refresh(reply);
     if (!live()) return;
     busy = false;

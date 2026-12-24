@@ -242,7 +242,6 @@ pub(super) fn has_invocation_fences(
     )?)
 }
 
-#[cfg(test)]
 pub(super) fn enable_invocation_fences(
     rows: &PreparedRows<'_>,
 ) -> Result<(), PrivateStoreUnavailable> {
