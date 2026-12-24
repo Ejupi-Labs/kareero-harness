@@ -1354,6 +1354,118 @@ it.each([false, true])('shows the 20-original limit with pending=%s without offe
   app.dispose();
 });
 
+it('preserves later focus while a complete personal read is held after the exact receipt', async () => {
+  const f = personalHistory();
+  const read = f.read.getMockImplementation()!;
+  let release!: () => void;
+  f.read.mockImplementation(async index => {
+    if (f.saves[index].length && !release) await new Promise<void>(resolve => { release = resolve; });
+    return read(index);
+  });
+  const app = await f.mountDefaultTransport();
+  await f.open(0); await f.openOfferedForm();
+  const save = f.control('Save application report'); save.focus(); save.click();
+  await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+  const back = f.control('Back to Campaign shortlist'); back.focus();
+  release();
+  await vi.waitFor(() => expect(f.host.querySelectorAll('.personal-history-entry')).toHaveLength(1));
+  expect(document.activeElement).toBe(back);
+  expect(f.writes).toHaveBeenCalledTimes(1);
+  app.dispose();
+});
+
+it('keeps an earlier selected report and reads again before presenting the later verified personal history', async () => {
+  const f = personalHistory();
+  f.saves[0].push({ requestId: savedId(980), report: { ...nativeReport(1), origin: 'applicant_reported' } });
+  const read = f.read.getMockImplementation()!;
+  let release!: () => void;
+  f.read.mockImplementation(async index => {
+    if (f.saves[index].length === 2 && !release) await new Promise<void>(resolve => { release = resolve; });
+    return read(index);
+  });
+  const app = await f.mountDefaultTransport();
+  await f.open(0); await f.openOfferedForm();
+  const save = f.control('Save application report'); save.focus(); save.click();
+  await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+  const old = f.host.querySelector('.personal-history-entry h3')!;
+  const selection = document.getSelection()!;
+  const range = document.createRange(); range.selectNodeContents(old); selection.removeAllRanges(); selection.addRange(range);
+  const selected = selection.toString();
+  const count = f.read.mock.calls.length;
+  release(); await Promise.resolve(); await Promise.resolve();
+  expect(f.host.querySelectorAll('.personal-history-entry')).toHaveLength(1);
+  expect(selection.toString()).toBe(selected);
+  selection.removeAllRanges(); document.dispatchEvent(new Event('selectionchange'));
+  await vi.waitFor(() => expect(f.host.querySelectorAll('.personal-history-entry')).toHaveLength(2));
+  expect(f.read.mock.calls.length).toBeGreaterThan(count);
+  expect(f.host.contains(old)).toBe(true);
+  expect(f.writes).toHaveBeenCalledTimes(1);
+  app.dispose();
+});
+
+it('ignores a delayed refreshed report after Back and a different namesake entry', async () => {
+  const f = personalHistory();
+  const read = f.read.getMockImplementation()!;
+  let release!: () => void;
+  f.read.mockImplementation(async index => {
+    if (index === 0 && f.saves[index].length && !release) await new Promise<void>(resolve => { release = resolve; });
+    return read(index);
+  });
+  const app = await f.mountDefaultTransport();
+  await f.open(0); await f.openOfferedForm();
+  f.host.querySelector<HTMLInputElement>('input[type=date]')!.value = '2024-02-29';
+  f.control('Save application report').click();
+  await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+  f.control('Back to Campaign shortlist').click();
+  await vi.waitFor(() => expect(f.historyAction(1)).toBeTruthy());
+  await f.open(1);
+  release(); await Promise.resolve(); await Promise.resolve();
+  expect(f.host.textContent).toContain(f.reference(1).sourceUrl);
+  expect(f.host.textContent).not.toContain('2024-02-29');
+  expect(f.host.querySelectorAll('.personal-history-entry')).toHaveLength(0);
+  expect(f.writes).toHaveBeenCalledTimes(1);
+  app.dispose();
+});
+
+it('refuses another personal Save when the native offer repeats a committed original request', async () => {
+  const f = personalHistory();
+  const app = await f.mountDefaultTransport();
+  await f.open(0); await f.openOfferedForm();
+  const first = f.control('Save application report'); first.focus(); first.click();
+  await vi.waitFor(() => expect(f.control('Record a prior application')).toBeTruthy());
+  const requestId = f.writes.mock.calls[0][2].requestId;
+  f.offer.mockResolvedValueOnce({ requestId, posting: f.reference(0) });
+  f.control('Record a prior application').click();
+  await vi.waitFor(() => expect(f.host.textContent).toContain('Save unavailable'));
+  expect(f.control('Save application report').getAttribute('aria-disabled')).toBe('true');
+  f.control('Save application report').click();
+  expect(f.writes).toHaveBeenCalledTimes(1);
+  expect(f.host.querySelectorAll('.personal-history-entry')).toHaveLength(1);
+  app.dispose();
+});
+
+it('keeps a later current review distinct from its attributable original report fields', async () => {
+  const f = personalHistory();
+  f.saves[0].push({ requestId: savedId(970), report: { ...nativeReport(1), origin: 'applicant_reported', applicationDate: '2024-01-03' } });
+  f.read.mockImplementation(async index => {
+    const result = f.result(index);
+    result.reports[0] = { ...result.reports[0], applicationDate: '2024-02-03', revision: 2,
+      changedAt: '2026-03-02T12:00:00Z', withdrawn: true };
+    return result;
+  });
+  const app = await f.mountDefaultTransport();
+  await f.open(0);
+  const one = f.host.querySelector('.personal-history-entry')!;
+  expect(one.textContent).toContain('Application date2024-02-03');
+  expect(one.textContent).toContain('Report withdrawn');
+  const original = one.querySelector('.personal-history-original')!;
+  expect(original.textContent).toContain('Original application date2024-01-03');
+  expect(original.textContent).not.toContain('2024-02-03');
+  expect(f.host.querySelectorAll('.personal-history-entry')).toHaveLength(1);
+  expect(f.writes).not.toHaveBeenCalled();
+  app.dispose();
+});
+
 it.each(['wrong posting', 'delivery field', 'changed intent', 'missing original', 'duplicate report', 'false permission'])(
   'withholds a malformed personal history and a new Save for %s', async fault => {
     const f = personalHistory();
