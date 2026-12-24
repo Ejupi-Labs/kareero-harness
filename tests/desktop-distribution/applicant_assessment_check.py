@@ -580,7 +580,10 @@ def prove_report_return(home, binary):
                         step = report_failure_step(role, error.output) if error.returncode == 101 else None
                         stage = label + (" last step " + step if step else " observation failed")
                         raise CheckFailed() from None
-                    except (subprocess.TimeoutExpired, UnicodeError):
+                    except subprocess.TimeoutExpired:
+                        stage = label + " native timeout"
+                        raise CheckFailed() from None
+                    except UnicodeError:
                         stage = label + " observation failed"
                         raise CheckFailed() from None
                     stage = label + " observation failed"
@@ -620,7 +623,14 @@ def invoke(binary, directory, environment, arguments):
     # This one visit keeps both writing revisions and all four application
     # roles in the same process, across the company store extension.
     combined = [CASES["company-existing"], "--exact", "--show-output", "--test-threads=1"]
-    limit = 360 if arguments == combined else 120
+    # The standalone editor verifies both changes, the original receipts and
+    # their same-title neighbour after the writer and reader have exited.
+    editor = [CASES["report-editor"], "--ignored", "--exact", "--show-output", "--test-threads=1"]
+    limit = 120
+    if arguments == combined:
+        limit = 360
+    elif arguments == editor:
+        limit = 240
     return subprocess.run(
         [str(binary), *arguments], cwd=directory, env=environment, check=True, timeout=limit,
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
