@@ -1,3 +1,7 @@
+use super::personal_opening::{
+    assess_request, check_request, confirmed, fact_input, personal_request, plan, review_request,
+    reviewed_original,
+};
 use super::*;
 use crate::{
     applicant_enrollment_bootstrap::linux::{
@@ -15,7 +19,12 @@ use crate::{
     },
     saved_goal_entries::DiscoveryMatch,
 };
+use crate::{
+    campaign::Error as CampaignError, profile_fact_store::ProfileFactStore,
+    profile_facts::ConfirmationInput,
+};
 use provider_connections::company_source::observed_opening;
+use serde_json::Value;
 use serde_json::json;
 use time::OffsetDateTime;
 
@@ -305,6 +314,69 @@ fn discovery_joins_the_real_enrolled_company_and_policy_owners() {
         release_read(prepare_read(child, preview()).unwrap()).unwrap()["status"],
         "available"
     );
+    let personal = |entry, request| personal_request(&entries, &caller, &issuer, entry, request);
+    let history = |entry| {
+        personal(entry, json!({"action":"history","continuation":null})).unwrap()["rows"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    let facts = ProfileFactStore::new(&fixture.root);
+    let chosen = confirmed(&facts, fact_input(4, "Synthetic rail project"));
+    let decoy = confirmed(&facts, fact_input(1, "Synthetic alternate project"));
+    let reference = first["openings"][0]["reference"].as_str().unwrap();
+    let offer = |reference: &str| json!({"action":"facts","reference":reference});
+    let review = |reference: &str| review_request(reference, &plan(Some(&chosen)), false);
+    assert!(matches!(
+        personal(child, review(reference)),
+        Err(CampaignError::StaleEvidence)
+    ));
+    let offered = personal(child, offer(reference)).unwrap();
+    assert_eq!(offered.as_array().unwrap().len(), 2);
+    assert!(offered.to_string().contains(&decoy.id));
+    let superseded = reviewed_original(&personal(child, review(reference)).unwrap());
+    let retired = reviewed_original(&personal(child, review(reference)).unwrap());
+    assert_eq!(
+        personal(child, assess_request(&superseded)),
+        Err(CampaignError::StaleRevision)
+    );
+    assert_eq!(
+        personal(child, json!({"action":"retire","original":retired})).unwrap(),
+        Value::Null
+    );
+    assert_eq!(
+        personal(child, assess_request(&retired)),
+        Err(CampaignError::StaleRevision)
+    );
+    assert!(history(child).is_empty());
+
+    let selected = personal(child, review(reference)).unwrap();
+    assert_eq!(selected["facts"], json!([chosen]));
+    assert_eq!(selected["receipt"]["observation"]["sourceUrl"], BOARD);
+    let assessed = reviewed_original(&selected);
+    assert_eq!(
+        personal(child, check_request(&assessed)).unwrap(),
+        Value::Null
+    );
+    let receipt = personal(child, assess_request(&assessed)).unwrap();
+    assert_eq!(receipt["decision"]["request"], assessed);
+    assert_eq!(receipt["decision"]["personal"]["facts"], json!([chosen]));
+    assert_eq!(
+        receipt["decision"]["observation"],
+        selected["receipt"]["observation"]
+    );
+    assert_eq!(history(child).len(), 1);
+    assert!(!requests.exists());
+    assert_eq!(std::fs::read(&owner).unwrap(), owner_before);
+    let before_change = reviewed_original(&personal(child, review(reference)).unwrap());
+    // An exact replay does not consume a later, independent review.
+    assert_eq!(personal(child, assess_request(&assessed)).unwrap(), receipt);
+    let mut conflicting = assessed.clone();
+    conflicting["reviewDigest"] = json!("ab".repeat(32));
+    assert_eq!(
+        personal(child, assess_request(&conflicting)),
+        Err(CampaignError::RequestConflict)
+    );
     let late_page = prepare_read(child, search()).unwrap();
     let late_preview = prepare_read(child, preview()).unwrap();
     let entry = store::Entry { goal, entry: child };
@@ -321,7 +393,16 @@ fn discovery_joins_the_real_enrolled_company_and_policy_owners() {
     assert_ne!(changed.0, clear.0);
     assert!(release_read(late_page).is_err());
     assert!(release_read(late_preview).is_err());
+    assert!(personal(child, assess_request(&before_change)).is_err());
+    assert_eq!(
+        personal(child, check_request(&before_change)).unwrap(),
+        Value::Null
+    );
+    assert_eq!(history(child).len(), 1);
     assert_eq!(pages(child), [OTHER_BOARD]);
+    assert!(personal(child, offer(reference)).is_err());
+    assert!(personal(child, review(reference)).is_err());
+    assert_eq!(personal(child, check_request(&assessed)).unwrap(), receipt);
     assert_eq!(
         release_read(prepare_read(child, preview()).unwrap()).unwrap()["status"],
         "held"
@@ -339,6 +420,9 @@ fn discovery_joins_the_real_enrolled_company_and_policy_owners() {
     std::fs::rename(&owner, &displaced).unwrap();
     assert!(original(child).is_err());
     assert!(prepare_read(child, search()).is_err());
+    assert_eq!(personal(child, check_request(&assessed)).unwrap(), receipt);
+    assert_eq!(personal(child, assess_request(&assessed)).unwrap(), receipt);
+    assert_eq!(history(child).len(), 1);
     std::fs::rename(displaced, owner).unwrap();
     assert_eq!(original(child).unwrap(), changed);
 
@@ -367,6 +451,11 @@ fn discovery_joins_the_real_enrolled_company_and_policy_owners() {
             .unwrap()
     };
     let later_child = open(later_goal);
+    assert_eq!(
+        personal(later_child, check_request(&assessed)).unwrap(),
+        Value::Null
+    );
+    assert!(personal(later_child, offer(reference)).is_err());
     let later_entry = store::Entry {
         goal: later_goal,
         entry: later_child,
@@ -427,7 +516,68 @@ fn discovery_joins_the_real_enrolled_company_and_policy_owners() {
         DiscoveryMatch::Excluded(saved.company)
     );
     assert!(pages(later_child).is_empty());
+    let agent_parent = entries.begin_open().unwrap();
+    entries
+        .accept_goal_with_applicant(&caller, agent_parent, goal, Some(&issuer))
+        .unwrap();
+    let session = Uuid::parse_str(
+        &entries
+            .transition(&caller, agent_parent, Move::OpenAgent, |root, id| {
+                crate::goal_agent::original_person_session(root, &id.to_string())
+                    .map(|_| ())
+                    .map_err(|_| Unavailable)
+            })
+            .unwrap(),
+    )
+    .unwrap();
+    let agent = entries
+        .change_feature(&caller, session, feature, false, &issuer)
+        .unwrap();
+    let current = results(agent);
+    let agent_reference = current["openings"][0]["reference"].as_str().unwrap();
+    assert_ne!(agent_reference, reference);
+    assert!(personal(agent, offer(reference)).is_err());
+    assert_eq!(personal(agent, check_request(&assessed)).unwrap(), receipt);
+    let policy_before = std::fs::read(&requests).unwrap();
+    assert_eq!(personal(agent, offer(agent_reference)).unwrap(), offered);
+    let stale_fact = reviewed_original(&personal(agent, review(agent_reference)).unwrap());
+    let corrected = confirmed(
+        &facts,
+        ConfirmationInput {
+            fact_id: Some(chosen.id.clone()),
+            expected_revision: Some(chosen.revision.clone()),
+            ..fact_input(5, "Synthetic corrected contribution")
+        },
+    );
+    assert!(personal(agent, assess_request(&stale_fact)).is_err());
+    assert_eq!(
+        personal(agent, check_request(&stale_fact)).unwrap(),
+        Value::Null
+    );
+    assert_eq!(history(agent).len(), 1);
+    let updated = personal(agent, offer(agent_reference)).unwrap();
+    assert!(updated.as_array().unwrap().contains(&json!(corrected)));
+    let reviewed = personal(
+        agent,
+        review_request(agent_reference, &plan(Some(&corrected)), false),
+    )
+    .unwrap();
+    let second = reviewed_original(&reviewed);
+    let again = personal(agent, assess_request(&second)).unwrap();
+    assert_eq!(again["decision"]["personal"]["facts"], json!([corrected]));
+    assert_eq!(personal(agent, check_request(&second)).unwrap(), again);
+    assert_eq!(std::fs::read(&requests).unwrap(), policy_before);
+
     let reopened_child = open(goal);
+    assert_eq!(history(reopened_child).len(), 2);
+    assert_eq!(
+        personal(reopened_child, assess_request(&assessed)).unwrap(),
+        receipt
+    );
+    assert_eq!(
+        personal(reopened_child, check_request(&second)).unwrap(),
+        again
+    );
     assert_eq!(pages(reopened_child), [BOARD, OTHER_BOARD]);
     assert_eq!(
         crate::campaign::public_read_fixture_bytes(&fixture.root).unwrap(),
