@@ -211,6 +211,26 @@ class PacketWindow(unittest.TestCase):
                 with self.assertRaisesRegex(actor.CopyFailure, '^word-copy-library-' + phase + '$'):
                     actor.library_choice(tree, FILE)
 
+    def test_library_remount_only_waits_for_an_unambiguous_scoped_loading_observation(self):
+        for fault, phase in (('missing-file', 'file'), ('multiple-headings', 'heading'),
+                             ('foreign-loading', 'file'), ('duplicate-loading', 'file')):
+            with self.subTest(fault=fault):
+                tree = library()[:2]
+                if fault == 'multiple-headings':
+                    tree.append(row('unrelated-heading', None, 'heading', 'Saved documents'))
+                if fault == 'foreign-loading':
+                    tree.append(row('foreign-status', None, 'paragraph', 'Loading saved documents and reviews…'))
+                if fault == 'duplicate-loading':
+                    tree.extend(row(f'load-{key}', 'library', 'paragraph', 'Loading saved documents and reviews…')
+                                for key in range(2))
+                journey = Mock()
+                journey.snapshot.return_value = (tree, (0, 0, 100, 100))
+                with self.assertRaisesRegex(actor.CopyFailure, '^word-copy-library-' + phase + '$'):
+                    actor.pick_document(journey, FILE)
+                journey.focus.assert_not_called()
+                journey.key.assert_not_called()
+                self.assertEqual(journey.snapshot.call_count, 1)
+
     def test_down_requires_the_focused_placeholder_and_confirms_cv_on_the_same_role(self):
         def stage(focus, checked=False, value=None, role_id='role'):
             tree = library()
@@ -225,7 +245,7 @@ class PacketWindow(unittest.TestCase):
                 next(item for item in tree if item['id'] == focus)['states'].add('FOCUSED')
             return tree
 
-        for fault in ('none', 'redrawn', 'missing-placeholder', 'changed-role', 'focus-left', 'conflicting-cv'):
+        for fault in ('none', 'remount-loading', 'redrawn', 'missing-placeholder', 'changed-role', 'focus-left', 'conflicting-cv'):
             with self.subTest(fault=fault):
                 initial = stage(None)
                 targeted = stage('choice')
@@ -245,12 +265,18 @@ class PacketWindow(unittest.TestCase):
                     after[-1]['position'] = 1
                 if fault == 'conflicting-cv':
                     after[-1]['selection'] = {'Other document'}
+                loading = [row('loading-library', None, 'section'),
+                           row('loading-heading', 'loading-library', 'heading', 'Saved documents'),
+                           row('loading-confirmation', 'loading-library', 'paragraph',
+                               'Loading saved documents and reviews…')]
+                snapshots = [initial, targeted, checked, before, after]
+                if fault == 'remount-loading':
+                    snapshots[:0] = [loading, loading]
                 journey = Mock()
-                journey.snapshot.side_effect = [(tree, (0, 0, 100, 100))
-                                                for tree in (initial, targeted, checked, before, after)]
+                journey.snapshot.side_effect = [(tree, (0, 0, 100, 100)) for tree in snapshots]
                 with (patch.object(actor, 'command') as command,
                       patch.object(actor, 'activate_pre_packet') as review):
-                    if fault in ('none', 'redrawn'):
+                    if fault in ('none', 'remount-loading', 'redrawn'):
                         actor.pick_document(journey, FILE)
                         review.assert_called_once()
                     else:
