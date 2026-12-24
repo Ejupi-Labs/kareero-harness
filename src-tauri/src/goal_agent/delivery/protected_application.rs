@@ -126,13 +126,17 @@ pub(crate) fn history(held: &HeldSavedGoal<'_>) -> Result<Session> {
 }
 
 #[cfg(test)]
-pub(crate) fn reservation_counts(held: &HeldSavedGoal<'_>) -> Result<[usize; 3]> {
+pub(crate) fn reservation_counts(held: &HeldSavedGoal<'_>) -> Result<[i64; 3]> {
     history(held)?;
     database::read(held.profile, |db| {
         db.query_row(
-        "SELECT (SELECT count(*) FROM delivery_claims),(SELECT count(*) FROM submission_sources),(SELECT count(*) FROM application_uses)",
-        [],|row|Ok([row.get(0)?,row.get(1)?,row.get(2)?])
-    ).map_err(Into::into)
+            "SELECT (SELECT count(*) FROM delivery_claims),
+                    (SELECT count(*) FROM submission_sources),
+                    (SELECT count(*) FROM application_uses)",
+            [],
+            |row| Ok([row.get(0)?, row.get(1)?, row.get(2)?]),
+        )
+        .map_err(Into::into)
     })
 }
 

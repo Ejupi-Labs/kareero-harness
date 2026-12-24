@@ -412,7 +412,8 @@ pub(super) fn validate(db: &Connection, held: &HeldSavedGoal<'_>, session: &Sess
             claimed,
         ),
     ] {
-        if db.query_row(sql, [&session.goal_id], |row| row.get::<_, usize>(0))? != expected {
+        let count: i64 = db.query_row(sql, [&session.goal_id], |row| row.get(0))?;
+        if usize::try_from(count).ok() != Some(expected) {
             return Err(unavailable());
         }
     }
