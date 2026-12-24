@@ -892,8 +892,14 @@ struct HeldRecords {
     chain: Vec<u8>,
     terminal: Vec<u8>,
 }
+struct PublicationBytes {
+    origin: Vec<u8>,
+    chain: Vec<u8>,
+    terminal: Vec<u8>,
+}
+
 impl HeldRecords {
-    fn current(&self, account: &Account, name: &CStr, entries: &Names) -> Result<(), Unconfirmed> {
+    fn current_names(&self, account: &Account, name: &CStr, entries: &Names) -> Result<(), Unconfirmed> {
         account.current()?;
         entries.settled()?;
         self.objects.current(&account.parents)?;
@@ -911,36 +917,41 @@ impl HeldRecords {
             &self.workspace,
             &self.binding.workspace,
             true,
-        )?;
-        require(logs(&self.objects)? == (self.chain.clone(), self.terminal.clone()))?;
-        require(
-            read_bytes(
-                &self.objects.control,
-                ORIGIN,
-                &self.binding.origin,
-                MAX_ORIGIN,
-            )? == self.origin_bytes,
-        )?;
-        entries.settled()?;
-        account.current()
+        )
     }
+
+    fn checked_bytes(&self, account: &Account, name: &CStr, entries: &Names) -> Result<PublicationBytes, Unconfirmed> {
+        self.current_names(account, name, entries)?;
+        let (chain, terminal) = logs(&self.objects)?;
+        require(chain == self.chain && terminal == self.terminal)?;
+        let origin = read_bytes(&self.objects.control, ORIGIN, &self.binding.origin, MAX_ORIGIN)?;
+        require(origin == self.origin_bytes)?;
+        entries.settled()?;
+        account.current()?;
+        Ok(PublicationBytes { origin, chain, terminal })
+    }
+
+    fn current(&self, account: &Account, name: &CStr, entries: &Names) -> Result<(), Unconfirmed> {
+        self.checked_bytes(account, name, entries).map(|_| ())
+    }
+
     fn read_full(
         &self,
         account: &Account,
         materials: &MaterialOriginals,
     ) -> Result<VerifiedPublication, Unconfirmed> {
         let (chain, terminal) = logs(&self.objects)?;
-        let origin = read_bytes(
-            &self.objects.control,
-            ORIGIN,
-            &self.binding.origin,
-            MAX_ORIGIN,
-        )?;
+        let origin = read_bytes(&self.objects.control, ORIGIN, &self.binding.origin, MAX_ORIGIN)?;
+        self.verify_publication(account, materials, &PublicationBytes { origin, chain, terminal })
+    }
+
+    fn verify_publication(&self, account: &Account, materials: &MaterialOriginals,
+        bytes: &PublicationBytes) -> Result<VerifiedPublication, Unconfirmed> {
         let verified = ordinary_records::Publication::verify(
             &self.objects.identities(&account.parents),
-            &origin,
-            &chain,
-            &terminal,
+            &bytes.origin,
+            &bytes.chain,
+            &bytes.terminal,
             &self.binding.workspace,
             &self.binding.origin,
             &materials.evidence(),

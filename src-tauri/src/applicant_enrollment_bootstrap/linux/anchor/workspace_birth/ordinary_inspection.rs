@@ -245,9 +245,7 @@ impl Held {
         )
     }
 
-    // Used only across this owner's authorized append. Exact old/new log bytes
-    // are checked in append_pair and then reconstructed immediately.
-    fn originals(&self) -> Result<(), Unconfirmed> {
+    fn original_watches(&self) -> Result<(), Unconfirmed> {
         parents_held(&self.account, &self.configuration_lock, &self.data_lock)?;
         self.configuration.settled()?;
         self.data_names.settled()?;
@@ -257,11 +255,16 @@ impl Held {
         if let Some(entries) = self.child_entries.borrow().as_ref() {
             entries.settled()?;
         }
-        let data = self.account.parents.data.path.last();
-        absent(data, &self.former)?;
+        absent(self.account.parents.data.path.last(), &self.former)
+    }
+
+    // This also guards an authorized append, where append_pair checks the
+    // independent exact old and new log bytes at each write boundary.
+    fn originals(&self) -> Result<MaterialOriginals, Unconfirmed> {
+        self.original_watches()?;
         self.records.objects.current(&self.account.parents)?;
         current_leaf(
-            data,
+            self.account.parents.data.path.last(),
             WORKSPACE,
             &self.records.workspace,
             &self.records.binding.workspace,
@@ -275,22 +278,27 @@ impl Held {
                 MAX_ORIGIN,
             )? == self.records.origin_bytes,
         )?;
-        require(
-            MaterialOriginals::read(&self.account, &self.records.workspace, false)?
-                == self.materials,
-        )
+        let materials = MaterialOriginals::read(&self.account, &self.records.workspace, false)?;
+        require(materials == self.materials)?;
+        Ok(materials)
     }
 
     fn current(&self) -> Result<(), Unconfirmed> {
-        self.originals()?;
+        let materials = self.originals()?;
         self.log_writes.settled()?;
-        self.records
-            .current(&self.account, WORKSPACE, &self.entries)?;
-        let verified = self.records.read_full(&self.account, &self.materials)?;
+        let bytes = self.records.checked_bytes(&self.account, WORKSPACE, &self.entries)?;
+        let verified = self.records.verify_publication(&self.account, &materials, &bytes)?;
         require(
             verified.endpoint == self.verified.endpoint
                 && verified.lifecycle == self.verified.lifecycle,
-        )
+        )?;
+        // The freshly compared bytes stay inside one synchronous check. All
+        // the original name and content watches cover canonical verification.
+        self.records.current_names(&self.account, WORKSPACE, &self.entries)?;
+        self.original_watches()?;
+        self.log_writes.settled()?;
+        self.entries.settled()?;
+        self.account.current()
     }
 
     #[cfg(test)]
@@ -327,7 +335,7 @@ impl Held {
             if complete {
                 self.current()
             } else {
-                self.originals()
+                self.originals().map(|_| ())
             }
         };
         source.recheck(&self.owner(&guard)).map_err(|_| Unconfirmed)
@@ -681,13 +689,30 @@ fn observe_child(held: &Held) -> Result<(), Unconfirmed> {
 }
 
 #[cfg(test)]
-pub(in crate::applicant_enrollment_bootstrap::linux::anchor::workspace_birth) fn exercise_held_publication_reads(root: &Path) -> Result<(), Unconfirmed> {
+pub(in super::super) fn exercise_held_publication_reads(root: &Path) -> Result<(), Unconfirmed> {
     let held = Held::open(root, false)?;
     held.require_fresh_publication_reads();
-    let expected = (held.records.origin_bytes.clone(), held.records.chain.clone(), held.records.terminal.clone());
+    let expected = (
+        held.records.origin_bytes.clone(),
+        held.records.chain.clone(),
+        held.records.terminal.clone(),
+    );
     let binding = release(held.records, held.data_lock, held.configuration_lock, None)?;
-    after_release(&held.account, &binding, (&expected.0, &expected.1, &expected.2),
-        &held.former, &held.materials, &held.verified)
+    PUBLICATION_READ_COUNTS.with(|counts| {
+        assert_eq!(counts.replace(Some([0; 5])), None);
+        let result = after_release(
+            &held.account,
+            &binding,
+            (&expected.0, &expected.1, &expected.2),
+            &held.former,
+            &held.materials,
+            &held.verified,
+        );
+        let observed = counts.replace(None);
+        result?;
+        assert_eq!(observed, Some([1, 1, 1, 1, 1]));
+        Ok(())
+    })
 }
 
 pub(crate) fn check(
