@@ -35,6 +35,40 @@ fn recovery_observes_ordinary_check_before_entering_private_diagnostics() {
 }
 
 #[test]
+fn compare_history_to_the_checked_file_not_the_editable_draft() {
+    let draft = json!({"scope":{"goal":"first"}, "draftId":"editable"});
+    let receipt = json!({"binding":draft,"revision":{"operation":"save"},
+        "document":{"version":"original"}});
+    for state in ["reserved", "uninspected"] {
+        let history = json!({"state":state, "binding":{
+            "opportunity":{"goalId":"first"}, "fileVersionId":"original",
+            "contentDigest":"equal-bytes", "lineage":{"draft":"editable"}
+        }});
+        super::verify_history_receipt("first", &receipt, &history, |query| {
+            assert_eq!(
+                query,
+                json!({"kind":"draft_receipt", "goalId":"first", "receipt":receipt})
+            );
+            history.clone()
+        });
+        let mut peer = history.clone();
+        peer["binding"]["fileVersionId"] = json!("sibling");
+        for wrong in [
+            peer,
+            json!({"state":state,"binding":draft}),
+            json!({"state":"unconfirmed"}),
+        ] {
+            assert!(
+                std::panic::catch_unwind(|| {
+                    super::verify_history_receipt("first", &receipt, &history, |_| wrong);
+                })
+                .is_err()
+            );
+        }
+    }
+}
+
+#[test]
 fn unproved_absence_or_extra_reply_details_never_reach_private_diagnostics() {
     for (mode, invalid) in [
         (
