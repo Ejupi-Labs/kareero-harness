@@ -2,11 +2,13 @@ import type { DraftView, Result } from './campaign-cv-draft';
 import { watchCvDecisionKeys } from './campaign-cv-decision-key';
 import { matchesGraphicalPreview, type GraphicalFileService, type GraphicalReview } from './campaign-cv-graphical-file';
 import type { CvLayoutPreview } from './campaign-cv-layout';
+import type { PhotoDecision } from './native-cv-photo';
 
 export type GraphicalFileReference = { goalId: string; requestId: string; reviewDigest: string | null };
 type Options = {
   source: DraftView;
   preview: CvLayoutPreview;
+  photo?: PhotoDecision;
   service: GraphicalFileService;
   makeId(): string;
   active(): boolean;
@@ -19,7 +21,7 @@ const labels: Record<Action, string> = {
 };
 const widthLabels = { equal: 'Equal', wider_left: 'Wider left', wider_right: 'Wider right' } as const;
 
-export function graphicalFileDescription(preview: Pick<CvLayoutPreview, 'layout' | 'paragraphs'>) {
+export function graphicalFileDescription(preview: Pick<CvLayoutPreview, 'layout' | 'paragraphs'>, photo: PhotoDecision = 'off') {
   const { widths, startNext } = preview.layout;
   let placement = 'Automatic flow';
   if (startNext) {
@@ -34,7 +36,9 @@ export function graphicalFileDescription(preview: Pick<CvLayoutPreview, 'layout'
       }
     }
   }
-  return widthLabels[widths] + ' · ' + placement + ' · Photo off';
+  const framing = photo === 'off' || photo.choice === null ? 'Photo off' :
+    photo.choice.mode === 'fit' ? 'Fit whole photo' : 'Crop photo';
+  return widthLabels[widths] + ' · ' + placement + ' · ' + framing;
 }
 
 // The review is a separate local record. No preview, Check or return can
@@ -42,16 +46,16 @@ export function graphicalFileDescription(preview: Pick<CvLayoutPreview, 'layout'
 export function mountGraphicalFileDecision(host: HTMLElement, options: Options) {
   const doc = host.ownerDocument;
   const { source, service } = options;
-  const preview = structuredClone(options.preview);
+  const preview = structuredClone(options.preview), photo = structuredClone(options.photo ?? 'off');
   const goal = preview.binding.scope.context.selection.goalId;
   let requestId: string | undefined, digest: string | null = null;
   let presented: GraphicalReview | undefined;
-  let action: Action | null = null, busy = false, disposed = false;
+  let action: Action | null = null, busy = false, blocked = false, disposed = false;
   let control: HTMLButtonElement | undefined;
   const owns = () => !disposed && host.isConnected && options.active();
   const summary = doc.createElement('p');
   summary.className = 'cv-graphical-choice';
-  summary.textContent = graphicalFileDescription(preview);
+  summary.textContent = graphicalFileDescription(preview, photo);
   const explanation = doc.createElement('p');
   explanation.className = 'hint';
   explanation.textContent = 'Review keeps this version in local history. Save creates a separate Word file. Your Plain CV and application stay unchanged.';
@@ -99,14 +103,19 @@ export function mountGraphicalFileDecision(host: HTMLElement, options: Options) 
       button.className = 'button button-primary';
       button.textContent = labels[next];
       button.addEventListener('click', event => {
-        if (!event.defaultPrevented && owns() && !busy && action === next &&
+        if (!event.defaultPrevented && owns() && !busy && !blocked && action === next &&
             control === button && button.parentElement === actions) void decide(next);
       });
       control = button;
       history.before(button);
     }
-    control?.removeAttribute('aria-disabled');
+    refreshAvailability();
     history.hidden = !options.onHistory || !requestId || next === 'review';
+  }
+
+  function refreshAvailability() {
+    if (busy || blocked) control?.setAttribute('aria-disabled', 'true');
+    else control?.removeAttribute('aria-disabled');
   }
 
   function publish(value: GraphicalReview, from: Action) {
@@ -145,7 +154,9 @@ export function mountGraphicalFileDecision(host: HTMLElement, options: Options) 
       let result: Result<GraphicalReview | null>;
       if (which === 'review') {
         requestId ??= options.makeId();
-        result = await service.review(structuredClone(source), structuredClone(preview), requestId);
+        result = options.photo === undefined
+          ? await service.review(structuredClone(source), structuredClone(preview), requestId)
+          : await service.review(structuredClone(source), structuredClone(preview), requestId, structuredClone(photo));
       } else if (which === 'save' && original?.state === 'reviewed') {
         result = await service.save(original);
       } else if (requestId && (which === 'check-file' || which === 'check-review')) {
@@ -154,7 +165,7 @@ export function mountGraphicalFileDecision(host: HTMLElement, options: Options) 
         throw Error('Missing document review');
       }
       if (!owns()) return;
-      if (result.ok && result.value && matchesGraphicalPreview(result.value, preview) &&
+      if (result.ok && result.value && matchesGraphicalPreview(result.value, preview, photo) &&
         result.value.operation.operationId === requestId && (digest === null || digest === result.value.operation.reviewDigest)) {
         publish(result.value, which);
         return;
@@ -170,7 +181,7 @@ export function mountGraphicalFileDecision(host: HTMLElement, options: Options) 
         return;
       }
     } catch { /* Native details and local paths stay outside the workspace. */ }
-    finally { busy = false; }
+    finally { busy = false; refreshAvailability(); }
     if (!owns()) return;
     if (!requestId) {
       available('review');
@@ -184,11 +195,14 @@ export function mountGraphicalFileDecision(host: HTMLElement, options: Options) 
   }
 
   available('review');
-  return () => {
-    if (disposed) return;
-    disposed = true;
-    keys();
-    service.retire();
-    presented = undefined;
+  return {
+    setBlocked(value: boolean) { blocked = value; refreshAvailability(); },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      keys();
+      service.retire();
+      presented = undefined;
+    },
   };
 }

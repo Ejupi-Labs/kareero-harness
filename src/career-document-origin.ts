@@ -1,15 +1,26 @@
 import { validGraphicalReview } from './campaign-cv-graphical-file';
 import { validOperation } from './campaign-cv-draft';
+import { photoMetrics } from './campaign-cv-photo-editor';
 import { validHistoricalProjection, type MaterialReview } from './campaign-reviewed-material';
 import { savedDocumentFields, validSaved, type ListedDocument, type SavedDocument } from './career-documents';
+import type { PhotoDecision } from './native-cv-photo';
 
 export type DocumentOriginDetails = {
   title: 'Graphical CV' | 'Plain CV' | 'Cover letter';
   opportunity: string;
   operationId: string;
   reviewDigest: string;
-  layout?: { revision: string; widths: string; placement: string; photo: 'Photo off' };
+  layout?: { revision: string; widths: string; placement: string; photo: string };
 };
+
+/** Expose only the appearance of the independently verified frozen choice. */
+export function frozenPhotoAppearance(decision: PhotoDecision) {
+  const choice = decision === 'off' ? null : decision.choice;
+  return choice ? {
+    mode: choice.mode === 'fit' ? 'Fit whole photo' : 'Crop photo',
+    metrics: photoMetrics(choice),
+  } : { mode: 'Photo off', metrics: null };
+}
 
 function record(value: unknown): value is Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
@@ -61,10 +72,12 @@ export function documentOriginDetails(value: unknown, listed: ListedDocument): D
       const section = start && review.paragraphs.find(line => line.provenance.kind === 'fact' &&
         line.provenance.id === start.id && line.provenance.revision === start.revision);
       if (start && !section) return null;
+      const photo = frozenPhotoAppearance(review.photo);
       return { title: 'Graphical CV', opportunity: review.paragraphs[0].text,
         operationId: review.operation.operationId, reviewDigest: review.operation.reviewDigest,
         layout: { revision: revision.operationId, widths: widthLabels[layout.widths],
-          placement: section ? `Start the section “${section.text}” in the next column` : 'Automatic flow', photo: 'Photo off' } };
+          placement: section ? `Start the section “${section.text}” in the next column` : 'Automatic flow',
+          photo: photo.metrics ? photo.mode + ' · ' + photo.metrics : photo.mode } };
     }
     if (value.kind === 'generated' && legacyReview(value.review)) {
       const review = value.review;

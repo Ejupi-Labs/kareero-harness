@@ -1,14 +1,15 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
+import { deflateSync } from 'node:zlib';
 import { mountCampaignCvDraft } from './campaign-cv-draft-editor';
 import { createNativeCvDraftService } from './native-campaign-reviewed-material';
 import { draftContext, draftFixture, fixtureId } from './campaign-cv-draft.test-fixture';
 import { activateCv, cvControl, flushRestore, renderedSections } from './campaign-cv-restore.test-fixture';
-import { validHistoricalMaterial } from './campaign-reviewed-material';
+import { validHistoricalMaterial, type MaterialReview } from './campaign-reviewed-material';
 import type { CvDraftService, DraftView, ExportReceipt, Result } from './campaign-cv-draft';
 import type { CvLayout, CvLayoutPreview } from './campaign-cv-layout';
+import type { CvPhoto, CvPhotoStage, CvPhotoState } from './campaign-cv-photo-editor';
 import type { SavedDocument } from './career-documents';
-import type { MaterialReview } from './campaign-reviewed-material';
 
 const receipt = (view: DraftView, layout: CvLayout, token = 'a'): Result<CvLayoutPreview> => ({
   ok: true, value: structuredClone({
@@ -26,8 +27,10 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function openEditor(initial = structuredClone(draftFixture()), overrides: Partial<CvDraftService> = {},
-  documentIsValid: (value: SavedDocument, review: MaterialReview) => boolean = () => false) {
+function openEditor(initial = structuredClone(draftFixture()), {
+  overrides = {}, documentIsValid = () => false, makeId = () => fixtureId(912),
+}: { overrides?: Partial<CvDraftService>; documentIsValid?: (value: SavedDocument, review: MaterialReview) => boolean;
+  makeId?: () => string } = {}) {
   const host = document.body.appendChild(document.createElement('main'));
   const previewLayout = vi.fn<NonNullable<CvDraftService['previewLayout']>>(async (view, layout) => receipt(view, layout));
   const other = vi.fn(async () => ({ ok: false as const, reason: 'Unexpected operation' }));
@@ -35,7 +38,7 @@ function openEditor(initial = structuredClone(draftFixture()), overrides: Partia
     read: other, takeover: other, stage: other, save: other, check: other,
     history: other, presentFile: other, saveFile: other, checkFile: other, previewLayout, ...overrides,
   };
-  const editor = mountCampaignCvDraft(host, { initial, service, makeId: () => fixtureId(912), onBack: vi.fn(),
+  const editor = mountCampaignCvDraft(host, { initial, service, makeId, onBack: vi.fn(),
     reviewIsValid: value => validHistoricalMaterial(value, draftContext.selection.goalId),
     documentIsValid });
   const dispose = () => { editor.dispose(); closers.delete(dispose); };
@@ -65,7 +68,7 @@ function openEditor(initial = structuredClone(draftFixture()), overrides: Partia
   return { host, opener, open, initial, panel, show, widths, placement, choose, generate, back, previewLayout, other, dispose, editor };
 }
 
-function fileSequence(source = draftFixture()) {
+function fileSequence(source = draftFixture(), makeId?: () => string) {
   const operation = { operationId: fixtureId(912), reviewDigest: '9'.repeat(64) };
   const draft = structuredClone(source);
   const passage = draft.review.draft.paragraphs;
@@ -82,7 +85,20 @@ function fileSequence(source = draftFixture()) {
   const call = vi.fn<(command: string, args?: Record<string, unknown>) => Promise<unknown>>(async () => {
     throw Error('A file command must be explicitly expected');
   });
-  const f = openEditor(draft, { graphicalFile: createNativeCvDraftService(call).graphicalFile });
+  const off: CvPhotoState = { outcome: 'ready', generation: null, photo: null, previewPng: null, canUndo: false,
+    byteLength: review.byteLength, contentDigest: review.contentDigest };
+  const photoCall = vi.fn<(command: string, args?: Record<string, unknown>) => Promise<unknown>>(async (_command, args) => {
+    const input = args?.input as { action: { kind: string } };
+    if (input.action.kind === 'open') return { ...input, result: off };
+    if (input.action.kind === 'retire') return { ...input, result: null };
+    throw Error('A photo change must be explicitly expected');
+  });
+  const photoReply = (result: unknown) => photoCall.mockImplementationOnce(async (_command, args) => ({
+    ...(args?.input as object), result: structuredClone(result),
+  }));
+  const native = createNativeCvDraftService((command, args) =>
+    command === 'campaign_cv_photo' ? photoCall(command, args) : call(command, args));
+  const f = openEditor(draft, { overrides: { graphicalFile: native.graphicalFile }, makeId });
   const action = (name: string) => [...f.panel().querySelectorAll('button')]
     .find(button => !button.closest('[hidden]') && button.textContent === name);
   const click = (name: string) => {
@@ -96,7 +112,7 @@ function fileSequence(source = draftFixture()) {
     f.open(); f.show('Graphical');
     f.choose(f.widths(), 'wider_right'); f.choose(f.placement(), '1'); f.generate();
   };
-  return { ...f, call, click, action, start, operation, review, saved };
+  return { ...f, call, click, action, start, operation, review, saved, photoCall, photoReply, off };
 }
 
 it.each(['Campaign', 'Panta'])('reviews and explicitly saves only the two-column file in %s', async entry => {
@@ -107,6 +123,8 @@ it.each(['Campaign', 'Panta'])('reviews and explicitly saves only the two-column
   const f = fileSequence(source);
   f.start(); await flushRestore();
   expect(f.call).not.toHaveBeenCalled();
+  expect(f.photoCall).toHaveBeenCalledTimes(1);
+  expect(f.photoCall.mock.calls[0][1]?.input).toMatchObject({ composition: f.review.composition, action: { kind: 'open' } });
   expect(f.action('Save this document')).toBeUndefined();
   expect(f.panel().textContent).toContain('Photo off');
   f.call.mockResolvedValueOnce(f.review);
@@ -399,6 +417,101 @@ it('keeps unsaved movement and unresolved recovery ahead of comparison', () => {
   expect(other.previewLayout).not.toHaveBeenCalled();
 });
 
+function syntheticPhotoPng() {
+  function chunk(name: string, data: Buffer) {
+    const body = Buffer.concat([Buffer.from(name), data]);
+    let crc = 0xffffffff;
+    for (const byte of body) {
+      crc ^= byte;
+      for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ ((crc & 1) ? 0xedb88320 : 0);
+    }
+    const size = Buffer.alloc(4), checksum = Buffer.alloc(4);
+    size.writeUInt32BE(data.length); checksum.writeUInt32BE((crc ^ 0xffffffff) >>> 0);
+    return Buffer.concat([size, body, checksum]);
+  }
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(96); header.writeUInt32BE(64, 4); header[8] = 8; header[9] = 2;
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', header),
+    chunk('IDAT', deflateSync(Buffer.alloc(64 * (96 * 3 + 1)))), chunk('IEND', Buffer.alloc(0))]).toString('base64');
+}
+
+it('keeps the previous file decision during staging and replaces it only with a confirmed photo generation', async () => {
+  let nextId = 912;
+  const f = fileSequence(draftFixture(), () => fixtureId(nextId++));
+  f.start(); await flushRestore();
+  f.call.mockResolvedValueOnce(f.review);
+  f.click('Review graphical CV'); await flushRestore();
+  const originalSave = f.action('Save this document')!;
+  const photo: CvPhoto = { assetId: fixtureId(960), width: 96, height: 64, format: 'png', orientation: 1,
+    mode: 'fit', crop: { x: 16, y: 0, side: 64 } };
+  const stage: CvPhotoStage = { token: fixtureId(961), photo, previewPng: syntheticPhotoPng() };
+  f.photoReply(stage);
+  f.click('Choose local photo'); await flushRestore();
+  expect(f.action('Save this document')).toBe(originalSave);
+  expect(originalSave.getAttribute('aria-disabled')).toBe('true');
+  originalSave.click();
+  f.choose(f.widths(), 'equal');
+  expect(f.widths().value).toBe('wider_right');
+  expect(f.call).toHaveBeenCalledTimes(1);
+  f.photoReply(null); f.click('Cancel'); await flushRestore();
+  expect(f.action('Save this document')).toBe(originalSave);
+  expect(originalSave.getAttribute('aria-disabled')).not.toBe('true');
+  expect(f.panel().textContent).toContain(f.review.contentDigest);
+
+  const generation = fixtureId(963);
+  const picked: CvPhotoState = { outcome: 'ready', generation, photo, previewPng: stage.previewPng, canUndo: true,
+    byteLength: 4880, contentDigest: 'c'.repeat(64) };
+  f.photoReply({ ...stage, token: fixtureId(962) });
+  f.click('Choose local photo'); await flushRestore();
+  f.photoReply(picked); f.click('Use photo in this CV'); await flushRestore();
+  expect(f.action('Save this document')).toBeUndefined();
+  expect(originalSave.isConnected).toBe(false);
+  expect(f.panel().textContent).toContain(picked.contentDigest);
+  expect(f.panel().textContent).not.toContain(f.review.contentDigest);
+  expect(f.panel().querySelector('.cv-layout-sheet svg[viewBox]')?.getAttribute('viewBox')).toBe('0 0 96 64');
+  const choice = { generation, choice: photo };
+  f.call.mockImplementationOnce(async (_command, args) => ({ ...f.review, photo: choice,
+    operation: { ...f.operation, operationId: (args?.input as { requestId: string }).requestId },
+    byteLength: picked.byteLength, contentDigest: picked.contentDigest }));
+  f.click('Review graphical CV'); await flushRestore();
+  expect(f.call.mock.calls[1][1]?.input).toMatchObject({ photo: choice, byteLength: picked.byteLength, contentDigest: picked.contentDigest });
+  expect(f.action('Save this document')).toBeTruthy();
+
+  const cleared: CvPhotoState = { ...f.off, generation: fixtureId(964), canUndo: true };
+  f.photoReply(cleared); f.click('Remove photo'); await flushRestore();
+  expect(f.action('Save this document')).toBeUndefined();
+  expect(f.panel().querySelector('.cv-layout-sheet svg')).toBeNull();
+  expect(f.panel().textContent).toContain(f.review.contentDigest);
+  f.call.mockImplementationOnce(async (_command, args) => ({ ...f.review,
+    operation: { ...f.operation, operationId: (args?.input as { requestId: string }).requestId },
+    photo: { generation: cleared.generation, choice: null } }));
+  f.click('Review graphical CV'); await flushRestore();
+  expect(f.call.mock.calls[2][1]?.input).toMatchObject({ photo: { generation: cleared.generation, choice: null },
+    contentDigest: f.review.contentDigest });
+  expect(f.action('Save this document')).toBeTruthy();
+});
+
+it('withholds baseline bytes and graphical review while a native photo read is unconfirmed or missing', async () => {
+  const f = fileSequence();
+  let answer!: (result: unknown) => void; let request!: object;
+  f.photoCall.mockImplementationOnce((_command, args) => {
+    request = args?.input as object;
+    return new Promise(resolve => { answer = resolve; });
+  });
+  f.start(); await flushRestore();
+  expect(f.panel().textContent).not.toContain(f.review.contentDigest);
+  expect(f.action('Review graphical CV')).toBeUndefined();
+  expect(f.action('Preview layout')?.getAttribute('aria-disabled')).toBe('true');
+  answer({ ...request, result: { outcome: 'missing', generation: fixtureId(966), canUndo: false } }); await flushRestore();
+  expect(f.action('Review graphical CV')).toBeUndefined();
+  expect(f.panel().textContent).not.toContain(f.review.contentDigest);
+  expect(f.action('Replace photo')).toBeTruthy();
+  f.photoReply({ ...f.off, generation: fixtureId(967) });
+  f.click('Continue without photo'); await flushRestore();
+  expect(f.panel().textContent).toContain(f.review.contentDigest);
+  expect(f.action('Review graphical CV')).toBeTruthy();
+});
+
 function retainedReceipt(view: DraftView): ExportReceipt {
   return { binding: view.binding, revision: view.head.operation,
     origin: { kind: 'generated', review: view.head.operation },
@@ -418,7 +531,8 @@ it('withholds layout comparison after a same-head refresh of an unresolved origi
   const saved = retainedReceipt(original);
   const read = vi.fn<CvDraftService['read']>(async () => ({ ok: true, value: structuredClone(original) }));
   const checkFile = vi.fn<CvDraftService['checkFile']>(async () => ({ ok: true, value: saved }));
-  const f = openEditor(initial, { read, checkFile }, value => JSON.stringify(value) === JSON.stringify(saved.document));
+  const f = openEditor(initial, { overrides: { read, checkFile },
+    documentIsValid: value => JSON.stringify(value) === JSON.stringify(saved.document) });
   expect(f.opener().getAttribute('aria-disabled')).toBe('true');
   const firstOpener = f.opener();
   activateCv(f.host, 'refresh'); await flushRestore();
@@ -451,7 +565,8 @@ it('keeps an independent local order and wording while a retained Check is delay
   checkFile.mockReturnValueOnce(delayed);
   const unrelated = vi.fn(async () => ({ ok: false as const, reason: 'Unexpected wording write' }));
   const wording = { review: unrelated, stage: unrelated, check: unrelated, commit: unrelated, latest: unrelated };
-  const f = openEditor(initial, { checkFile, wording }, value => JSON.stringify(value) === JSON.stringify(saved.document));
+  const f = openEditor(initial, { overrides: { checkFile, wording },
+    documentIsValid: value => JSON.stringify(value) === JSON.stringify(saved.document) });
   const compare = f.opener();
   activateCv(f.host, 'file-check'); await flushRestore();
   compare.click();

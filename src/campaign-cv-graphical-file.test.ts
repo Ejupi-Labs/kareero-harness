@@ -244,3 +244,23 @@ describe('graphical file proof', () => {
     expect(call).not.toHaveBeenCalled();
   });
 });
+
+it('binds photo generation and the exact framed asset to review and save even for equal file bytes', async () => {
+  const f = fixture();
+  const native = vi.fn<Call>();
+  const file = createNativeCvDraftService(native).graphicalFile!;
+  const choice = { generation: fixtureId(992), choice: { assetId: fixtureId(991), width: 96, height: 64,
+    format: 'png' as const, orientation: 1, mode: 'crop' as const, crop: { x: 16, y: 0, side: 64 } } };
+  const sibling = { ...choice, generation: fixtureId(993) };
+  const reviewed = { ...f.review, photo: choice, state: 'reviewed' as const, document: null, origin: null };
+  native.mockResolvedValueOnce({ ...reviewed, photo: sibling });
+  expect((await file.review(f.view, f.preview, requestId, choice)).ok).toBe(false);
+  expect((await file.save(reviewed)).ok).toBe(false);
+  native.mockResolvedValueOnce(reviewed);
+  expect(await file.review(f.view, f.preview, requestId, choice)).toEqual({ ok: true, value: reviewed });
+  expect((await file.save({ ...reviewed, photo: sibling })).ok).toBe(false);
+  native.mockResolvedValueOnce({ ...f.saved, photo: sibling });
+  expect((await file.save(reviewed)).ok).toBe(false);
+  expect(native.mock.calls[0][1]?.input).toMatchObject({ photo: choice });
+  expect(native.mock.calls).toHaveLength(3);
+});

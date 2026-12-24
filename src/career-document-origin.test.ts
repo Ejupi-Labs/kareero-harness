@@ -4,6 +4,7 @@ import { createNativeCareerDocuments } from './native-career-documents';
 import { draftFixture, fixtureId } from './campaign-cv-draft.test-fixture';
 import { layoutInput } from './campaign-cv-layout';
 import type { SavedDocument } from './career-documents';
+import type { PhotoDecision } from './native-cv-photo';
 
 const flush = async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); };
 const readCommand = 'read_campaign_material_origin';
@@ -15,12 +16,12 @@ const firstFile = {
 const secondFile = { ...firstFile, fileVersionId: fixtureId(801), duplicateOf: firstFile.fileVersionId };
 const providedFile = { ...firstFile, fileVersionId: fixtureId(802), duplicateOf: firstFile.fileVersionId };
 const view = draftFixture();
-function graphical(file = firstFile as SavedDocument, number = 810, width: 'equal' | 'wider_left' = 'equal') {
+function graphical(file = firstFile as SavedDocument, number = 810, width: 'equal' | 'wider_left' = 'equal', photo: PhotoDecision = 'off') {
   const operation = { operationId: fixtureId(number), reviewDigest: 'a'.repeat(64) };
   return {
     kind: 'graphical_cv', review: {
       operation, composition: layoutInput(view, { profile: 'two_columns_v1', widths: width,
-        startNext: width === 'equal' ? null : view.head.order[1] }), photo: 'off', paragraphs: view.review.draft.paragraphs,
+        startNext: width === 'equal' ? null : view.head.order[1] }), photo, paragraphs: view.review.draft.paragraphs,
       contentDigest: file.contentDigest, byteLength: file.byteLength, state: 'saved', document: { ...file },
       origin: { kind: 'generated', review: operation },
     },
@@ -58,6 +59,84 @@ function open(file: SavedDocument) {
 afterEach(() => { library?.dispose(); document.body.replaceChildren(); vi.useRealTimers(); });
 
 describe('exact saved origin in the native document library', () => {
+  it('reads legacy Off, newer Off, fitted and cropped saved versions independently without an editor', async () => {
+    const fitFile = { ...firstFile, fileVersionId: fixtureId(803), contentDigest: '3'.repeat(64) };
+    const cropFile = { ...firstFile, fileVersionId: fixtureId(804), contentDigest: '4'.repeat(64) };
+    const fit: PhotoDecision = { generation: fixtureId(821), choice: {
+      assetId: fixtureId(822), width: 800, height: 400, format: 'png', orientation: 1,
+      mode: 'fit', crop: { x: 200, y: 0, side: 400 },
+    } };
+    const crop: PhotoDecision = { generation: fixtureId(823), choice: {
+      assetId: fixtureId(822), width: 800, height: 400, format: 'png', orientation: 1,
+      mode: 'crop', crop: { x: 250, y: 60, side: 128 },
+    } };
+    const saved = [
+      [firstFile, graphical()],
+      [secondFile, graphical(secondFile, 811, 'equal', { generation: fixtureId(820), choice: null })],
+      [fitFile, graphical(fitFile, 812, 'equal', fit)],
+      [cropFile, graphical(cropFile, 813, 'equal', crop)],
+    ] as const;
+    const api = setup(async id => structuredClone(saved.find(([file]) => file.fileVersionId === id)?.[1]), saved.map(([file]) => listed(file)));
+    await flush();
+    for (const [file] of saved) {
+      open(file).focus(); open(file).click(); await flush();
+      const current = row(file);
+      expect(current.textContent).toContain('Graphical CV');
+      if (file === fitFile) {
+        expect(current.textContent).toContain('Fit whole photo');
+        expect(current.textContent).toContain('32 × 16 mm · 635 PPI');
+        expect(current.textContent).not.toContain('Below 300 PPI');
+      } else if (file === cropFile) {
+        expect(current.textContent).toContain('Crop photo');
+        expect(current.textContent).toContain('32 × 32 mm · 102 PPI');
+        expect(current.textContent).toContain('Below 300 PPI');
+      } else {
+        expect(current.textContent).toContain('Photo off');
+        expect(current.textContent).not.toContain('PPI');
+      }
+      expect(current.querySelector('img')).toBeNull();
+      expect(document.activeElement).toBe(open(file));
+      expect(api.reads().at(-1)).toEqual([readCommand, { input: { fileVersionId: file.fileVersionId, contentDigest: file.contentDigest } }]);
+    }
+    expect(api.call.mock.calls.map(([name]) => name)).toEqual([
+      'list_career_documents', 'list_history_drafts', ...saved.map(() => readCommand),
+    ]);
+  });
+
+  it('withholds invalid frozen photo decisions and an equal-byte sibling using another crop', async () => {
+    const fit: PhotoDecision = { generation: fixtureId(824), choice: {
+      assetId: fixtureId(825), width: 400, height: 400, format: 'jpeg', orientation: 6,
+      mode: 'fit', crop: { x: 0, y: 0, side: 400 },
+    } };
+    const crop: PhotoDecision = { generation: fixtureId(826), choice: {
+      ...fit.choice!, mode: 'crop',
+    } };
+    const valid = graphical(firstFile, 810, 'equal', fit);
+    const sibling = graphical(secondFile, 811, 'equal', crop);
+    const wrong = [
+      sibling,
+      { ...valid, review: { ...valid.review, photo: { ...fit, generation: 'changed-generation' } } },
+      { ...valid, review: { ...valid.review, photo: { ...fit, choice: { ...fit.choice, crop: { x: 1, y: 0, side: 400 } } } } },
+      { ...valid, review: { ...valid.review, photo: { ...fit, previewPng: 'synthetic preview' } } },
+      { ...valid, review: { ...valid.review, photo: { ...fit, choice: { ...fit.choice, sourcePath: 'synthetic-location' } } } },
+    ];
+    const read = vi.fn<() => Promise<unknown>>(async () => valid);
+    const api = setup(read);
+    await flush();
+    for (const response of wrong) {
+      read.mockResolvedValueOnce(structuredClone(response));
+      open(firstFile).focus(); open(firstFile).click(); await flush();
+      expect(row(firstFile).textContent).toContain('origin of this saved version is unavailable');
+      expect(row(firstFile).textContent).not.toContain('Fit whole photo');
+      expect(row(firstFile).textContent).not.toContain('Crop photo');
+      expect(row(firstFile).textContent).not.toContain('synthetic-location');
+    }
+    open(firstFile).click(); await flush();
+    expect(row(firstFile).textContent).toContain('32 × 32 mm · 318 PPI');
+    expect(row(firstFile).textContent).toContain('Fit whole photo');
+    expect(api.reads()).toHaveLength(wrong.length + 1);
+  });
+
   it('requires a separate action and shows two same-name and same-byte graphical identities independently', async () => {
     const api = setup(async id => id === firstFile.fileVersionId ? graphical(firstFile, 810, 'wider_left') : graphical(secondFile, 811, 'wider_left'));
     await flush();

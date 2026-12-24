@@ -1,6 +1,7 @@
 import type { GraphicalReview } from './campaign-cv-graphical-file';
 import { graphicalFileDescription } from './campaign-cv-graphical-action';
 import { sameValue } from './campaign-cv-draft';
+import { frozenPhotoAppearance } from './career-document-origin';
 import type { HistoryItem } from './campaign-reviewed-material';
 import type { DocumentHistoryItem } from './native-campaign-reviewed-material';
 
@@ -16,7 +17,7 @@ export function historyPosition(item: DocumentHistoryItem) {
 
 export function sameGraphicalVersion(earlier: GraphicalReview, next: GraphicalReview) {
   return sameValue(earlier.operation, next.operation) && sameValue(earlier.composition, next.composition) &&
-    earlier.photo === next.photo && earlier.byteLength === next.byteLength && earlier.contentDigest === next.contentDigest &&
+    sameValue(earlier.photo, next.photo) && earlier.byteLength === next.byteLength && earlier.contentDigest === next.contentDigest &&
     sameValue(earlier.paragraphs, next.paragraphs) &&
     (earlier.state !== 'saved' || next.state === 'saved' && sameValue(earlier.document, next.document)) &&
     (earlier.state !== 'save_pending' || next.state !== 'reviewed');
@@ -44,7 +45,7 @@ export function paintGraphicalChoice(button: HTMLButtonElement, item: GraphicalI
   let title = 'Document review unavailable';
   if (review) {
     title = 'Graphical CV · ' + review.paragraphs[0].text;
-    status.textContent = stateText(review) + ' · ' + graphicalFileDescription({ ...review.composition, paragraphs: review.paragraphs });
+    status.textContent = stateText(review) + ' · ' + graphicalFileDescription({ ...review.composition, paragraphs: review.paragraphs }, review.photo);
     if (review.document) version.textContent = 'File version ' + review.document.fileVersionId;
     button.removeAttribute('aria-disabled');
   } else if ('graphicalUnavailable' in item) {
@@ -72,8 +73,10 @@ export function graphicalHistoryDetail(doc: Document, review: GraphicalReview) {
   const title = text('h2', 'Graphical CV · ' + review.paragraphs[0].text);
   title.tabIndex = -1;
   const status = text('p', stateText(review));
-  const choice = text('p', graphicalFileDescription({ ...review.composition, paragraphs: review.paragraphs }));
+  const choice = text('p', graphicalFileDescription({ ...review.composition, paragraphs: review.paragraphs }, review.photo));
+  const photo = frozenPhotoAppearance(review.photo);
   panel.append(title, status, choice);
+  if (photo.metrics) panel.append(text('p', 'Photo print size and resolution · ' + photo.metrics));
   if (review.document) {
     const file = review.document;
     panel.append(text('p', file.filename + ' · ' + file.byteLength.toLocaleString() + ' bytes'),

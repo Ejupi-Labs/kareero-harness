@@ -100,6 +100,7 @@ fn campaign_material_commands_are_local_and_scoped_to_material_review() {
         "check_campaign_cv_order_save",
         "campaign_cv_wording",
         "preview_campaign_cv_layout",
+        "campaign_cv_photo",
         "campaign_graphical_cv_file",
         "present_campaign_cv_draft_export",
         "save_campaign_cv_draft_export",

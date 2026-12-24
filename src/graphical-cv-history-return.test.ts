@@ -41,6 +41,12 @@ it('returns to the same historical CV, then finds a second same-byte file after 
     }
     if (command === 'read_campaign_cv_draft') return structuredClone(view);
     if (command === 'preview_campaign_cv_layout') return structuredClone(preview);
+    if (command === 'campaign_cv_photo') {
+      const action = input.action as { kind: string };
+      if (action.kind === 'open') return { ...input, result: { outcome: 'ready', generation: null, photo: null, previewPng: null,
+        canUndo: false, byteLength: preview.byteLength, contentDigest: preview.contentDigest } };
+      if (action.kind === 'retire') return { ...input, result: null };
+    }
     if (command === graphCommand && input.kind === 'check') {
       const review = [first, captured.saved].find(item => item?.operation.operationId === input.requestId);
       if (!review || input.goalId !== goalId || input.reviewDigest !== review.operation.reviewDigest) throw Error('Wrong exact review');
@@ -149,7 +155,9 @@ it('returns to the same historical CV, then finds a second same-byte file after 
     expect(call.mock.calls.filter(([command]) => command === 'preview_campaign_cv_layout'))
       .toEqual(Array.from({ length: 3 }, () => ['preview_campaign_cv_layout', previewInput]));
     expect(call.mock.calls.every(([command]) => ['list_campaign_materials', 'read_campaign_cv_draft',
-      'preview_campaign_cv_layout', graphCommand].includes(command))).toBe(true);
+      'preview_campaign_cv_layout', 'campaign_cv_photo', graphCommand].includes(command))).toBe(true);
+    expect(call.mock.calls.filter(([command]) => command === 'campaign_cv_photo').map(([, args]) =>
+      (args?.input as { action: { kind: string } }).action.kind)).toEqual(['open', 'retire']);
     expect(first).toEqual(frozen);
     expect(view).toEqual(savedHead);
     expect(captured.saved?.document?.duplicateOf).toBe(firstVersion);

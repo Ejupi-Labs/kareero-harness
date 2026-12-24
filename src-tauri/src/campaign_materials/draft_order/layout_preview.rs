@@ -80,6 +80,13 @@ impl Input {
         self.layout.start_next.as_ref()
     }
 
+    pub(super) fn document(&self) -> (&DraftBinding, &Operation) {
+        (&self.binding, &self.root)
+    }
+    pub(super) fn draft_id(&self) -> uuid::Uuid {
+        self.binding.draft_id
+    }
+
     fn export(&self) -> ExportInput {
         ExportInput {
             scope: self.binding.scope.clone(),
@@ -179,6 +186,36 @@ pub(super) struct Composition {
     pub content_digest: String,
 }
 
+impl Composition {
+    /// Called only on a just-validated current composition in the same transaction.
+    pub(super) fn include_photo(
+        &mut self,
+        input: &Input,
+        image: &cv_photo::RenderedPhoto,
+    ) -> Result<(), Error> {
+        let start = input
+            .start_next()
+            .map(|reference| {
+                self.draft
+                    .request
+                    .facts
+                    .iter()
+                    .find(|f| f.id == reference.id && f.revision == reference.revision)
+                    .ok_or(Error::StoreUnavailable)
+            })
+            .transpose()?;
+        let bytes = compose_retained(&self.draft, input.widths(), start, Some(image))
+            .map_err(|_| Error::ReviewUnavailable)?;
+        if bytes.is_empty() || bytes.len() > ARCHIVE_LIMIT {
+            return Err(Error::ReviewUnavailable);
+        }
+        self.byte_length = u32::try_from(bytes.len()).map_err(|_| Error::ReviewUnavailable)?;
+        self.content_digest = format!("{:x}", Sha256::digest(&bytes));
+        self.bytes = bytes;
+        Ok(())
+    }
+}
+
 fn start_index(input: &Input, head: &Revision) -> Result<Option<usize>, Error> {
     input
         .start_next()
@@ -245,7 +282,7 @@ pub(super) fn compose_current(
                 .ok_or(Error::StoreUnavailable)
         })
         .transpose()?;
-    let bytes = compose_retained(&stored.draft, input.widths(), start)
+    let bytes = compose_retained(&stored.draft, input.widths(), start, None)
         .map_err(|_| Error::ReviewUnavailable)?;
     if bytes.is_empty() || bytes.len() > ARCHIVE_LIMIT {
         return Err(Error::ReviewUnavailable);

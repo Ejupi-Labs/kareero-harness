@@ -45,3 +45,10 @@ Unit fixtures for the compositor and media guards can proceed in parallel after 
 - [ ] Start with failing review, claim, byte, recovery and editor cases. Add the separate frozen review and explicit Save, then verify the exact native Generated document after cold Check.
 - [ ] Exercise the first authorized upgrade and both directions of operation exclusion. Add bounded mixed History, version-specific origin and return to the correct editor.
 - [ ] Check the actual command, Direct and Agent interactions, unchanged Plain path, receipt recovery and installed keyboard journeys on the combined candidate. Obtain independent functional and visual review. Keep graphical inspection and media acceptance separate.
+
+## Recover the optional photo from the saved editor
+
+- [ ] Check the [photo contract](contracts/retained-cv-photo.md) on the existing Photo-off parent, pinned reader configuration and bounded input controls.
+- [ ] Exercise the chooser, identity through capture, oriented normalized pixels, exact resampling, print metrics and marked-source exclusions before integrating the stage.
+- [ ] Verify keyboard staging, cancel, confirmation, removal, replacement, remembered crop, concurrent edits, loss and cold recovery for the same document.
+- [ ] Prove the reviewed file, claim, exact internal drawing, inspected version and mixed History. Retest both installed entries and preserve all outstanding platform requirements.

@@ -336,6 +336,11 @@ pub fn run() {
             if payload.event() == tauri::webview::PageLoadEvent::Started {
                 view.state::<Arc<saved_goal_entries::Entries>>()
                     .teardown(view.label());
+                if view.label() == "main"
+                    && let Some(reviews) = view.try_state::<Arc<campaign_materials::Reviews>>()
+                {
+                    reviews.photo_editor.page_replaced();
+                }
             }
         })
         .on_window_event(|window, event| {
@@ -343,6 +348,11 @@ pub fn run() {
                 window
                     .state::<Arc<saved_goal_entries::Entries>>()
                     .teardown(window.label());
+                if window.label() == "main"
+                    && let Some(reviews) = window.try_state::<Arc<campaign_materials::Reviews>>()
+                {
+                    reviews.photo_editor.page_replaced();
+                }
                 if window.label() == "main"
                     && let Some(reviews) =
                         window.try_state::<applicant_enrollment_review::ApplicantSetupReviews>()
@@ -449,6 +459,7 @@ pub fn run() {
             applicant_check_feedback::announce_applicant_check_outcome,
             campaign_materials_commands::campaign_cv_wording,
             campaign_materials_commands::preview_campaign_cv_layout,
+            campaign_materials_commands::campaign_cv_photo,
             campaign_materials_commands::campaign_graphical_cv_file,
             campaign_materials_commands::present_campaign_cv_draft_export,
             campaign_materials_commands::save_campaign_cv_draft_export,

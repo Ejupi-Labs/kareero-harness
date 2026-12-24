@@ -62,3 +62,7 @@ Build on the shared editor with both sourced wording and order recovery present.
 ## Review, save and find a separate two-column file
 
 Use the [Photo-off contract](contracts/save-two-column-cv.md). Share the current, validated composition within the native source and commit guards. Separate deliberate review and one original file claim from the passive layout command. Reuse the exact Generated destination and file reader. Add a transactional Materials catalogue with cross-family exclusion. Keep typed graphical history distinct from the ordinary material list and saved Plain receipt. Integrate the same controls in the retained editor for both entry paths, then check the saved file in local documents and mixed History. Treat the legacy file, current editor and earlier History view as independent subjects.
+
+## Integrate the optional photo with a retained graphical file
+
+Keep document selection and capture native. Use a reusable Rust image library, a single main-window selection owner and scoped immutable pixels. Version the Materials extension and graphical review explicitly. Keep the existing guarded file claim, verification of original bytes and view retirement. The [photo contract](contracts/retained-cv-photo.md) defines admission, recovery and legacy behavior. Render a local stage and confirmation beside the current comparison. Preserve a clear route back to the same placement and document without external calls.

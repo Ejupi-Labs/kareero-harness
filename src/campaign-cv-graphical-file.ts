@@ -3,16 +3,19 @@ import { denseArray, fields, matches, validBinding, validLayoutPreview, validPar
 import { validSaved, type SavedDocument } from './career-documents';
 import { isGoalId } from './local-goals';
 import type { MaterialOperation, Paragraph } from './campaign-reviewed-material';
+import { validPhotoDecision, type PhotoDecision } from './native-cv-photo';
+import type { CvPhotoService } from './campaign-cv-photo-editor';
 
 type Composition = Pick<CvLayoutPreview, 'binding' | 'root' | 'revision' | 'layout'>;
 type FrozenReview = Pick<CvLayoutPreview, 'paragraphs' | 'byteLength' | 'contentDigest'> & {
-  operation: MaterialOperation; composition: Composition; photo: 'off';
+  operation: MaterialOperation; composition: Composition; photo: PhotoDecision;
 };
 export type GraphicalReview = FrozenReview & (
   { state: 'reviewed' | 'save_pending'; document: null; origin: null } |
   { state: 'saved'; document: SavedDocument; origin: FileOrigin });
 export type GraphicalFileService = {
-  review(view: DraftView, preview: CvLayoutPreview, requestId: string): Promise<Result<GraphicalReview>>;
+  review(view: DraftView, preview: CvLayoutPreview, requestId: string, photo?: PhotoDecision): Promise<Result<GraphicalReview>>;
+  photo?(preview: CvLayoutPreview, editorId: string): CvPhotoService;
   save(review: GraphicalReview): Promise<Result<GraphicalReview>>;
   check(goalId: string, requestId: string, reviewDigest: string | null): Promise<Result<GraphicalReview | null>>;
   retire(): void;
@@ -85,7 +88,7 @@ function validDocument(value: unknown, review: Pick<FrozenReview, 'byteLength' |
 export function validGraphicalReview(value: unknown, goalId: string): value is GraphicalReview {
   try {
     if (!isGoalId(goalId) || !fields(value, ['operation', 'composition', 'photo', 'paragraphs', 'byteLength', 'contentDigest', 'state', 'document', 'origin']) ||
-        !operation(value.operation) || !validComposition(value.composition, goalId) || value.photo !== 'off' ||
+        !operation(value.operation) || !validComposition(value.composition, goalId) || !validPhotoDecision(value.photo) ||
         [value.composition.root.operationId, value.composition.revision.operationId].includes(value.operation.operationId) ||
         !validLedger(value.paragraphs, value.composition) || !length(value.byteLength) || !digest(value.contentDigest)) return false;
     if (value.state === 'reviewed' || value.state === 'save_pending') return value.document === null && value.origin === null;
@@ -103,16 +106,17 @@ function validPreview(preview: CvLayoutPreview): boolean {
     length(preview.byteLength) && digest(preview.contentDigest);
 }
 
-export function matchesGraphicalPreview(review: GraphicalReview, preview: CvLayoutPreview): boolean {
+export function matchesGraphicalPreview(review: GraphicalReview, preview: CvLayoutPreview, photo: PhotoDecision = 'off'): boolean {
   try {
     return validPreview(preview) && validGraphicalReview(review, preview.binding.scope.context.selection.goalId) &&
+      validPhotoDecision(photo) && matches(review.photo, photo) &&
       matches(review.composition, compositionOf(preview)) && matches(review.paragraphs, preview.paragraphs) &&
       review.byteLength === preview.byteLength && review.contentDigest === preview.contentDigest;
   } catch { return false; }
 }
 
 function sameFrozenReview(value: GraphicalReview, expected: GraphicalReview): boolean {
-  return matches(value.operation, expected.operation) && matches(value.composition, expected.composition) &&
+  return matches(value.operation, expected.operation) && matches(value.composition, expected.composition) && matches(value.photo, expected.photo) &&
     matches(value.paragraphs, expected.paragraphs) && value.byteLength === expected.byteLength && value.contentDigest === expected.contentDigest;
 }
 
@@ -120,25 +124,27 @@ const unavailable = { ok: false, reason: 'unavailable' } as const;
 const invalidRequest = { ok: false, reason: 'invalid_request' } as const;
 type FileCall = (input: object, nullable?: boolean) => Promise<Result<unknown>>;
 
-export function createGraphicalFileService(call: FileCall): GraphicalFileService {
+export function createGraphicalFileService(call: FileCall, photoService?: NonNullable<GraphicalFileService['photo']>): GraphicalFileService {
   let presented: GraphicalReview | undefined, generation = 0;
   function retire() { presented = undefined; generation++; }
   return {
     retire,
-    async review(view, preview, requestId) {
+    ...(photoService ? { photo: photoService } : {}),
+    async review(view, preview, requestId, photo = 'off') {
       retire();
       const ticket = generation;
       try {
-        if (!isGoalId(requestId) || !validPreview(preview) || !validLayoutPreview(preview, view, preview.layout) ||
+        if (!isGoalId(requestId) || !validPhotoDecision(photo) || !validPreview(preview) || !validLayoutPreview(preview, view, preview.layout) ||
             [preview.root.operationId, preview.revision.operationId].includes(requestId)) return invalidRequest;
-        const expected = structuredClone(preview), goalId = expected.binding.scope.context.selection.goalId;
-        const input = structuredClone({ kind: 'review', requestId, composition: compositionOf(expected), photo: 'off',
+        const expected = structuredClone(preview), expectedPhoto = structuredClone(photo);
+        const goalId = expected.binding.scope.context.selection.goalId;
+        const input = structuredClone({ kind: 'review', requestId, composition: compositionOf(expected), photo: expectedPhoto,
           contentDigest: expected.contentDigest, byteLength: expected.byteLength });
         const result = await call(input);
         if (generation !== ticket) return unavailable;
         if (!result.ok) return result;
         if (!validGraphicalReview(result.value, goalId) || result.value.operation.operationId !== requestId ||
-            !matchesGraphicalPreview(result.value, expected) || !matches(preview, expected) ||
+            !matchesGraphicalPreview(result.value, expected, expectedPhoto) || !matches(preview, expected) || !matches(photo, expectedPhoto) ||
             !validLayoutPreview(expected, view, expected.layout)) return unavailable;
         const value = structuredClone(result.value);
         if (value.state === 'reviewed') presented = structuredClone(value);
