@@ -865,7 +865,8 @@ class DraftArrival:
                 expected = self.native_count(editor) - 1 if position == count - 1 else position
                 in_file = section.get_index_in_parent() == expected and section.getRoleName() == section_role
                 if in_file:
-                    self.need((section.name or '') == self.file_owner_name, 'file-section')
+                    name = section.name or ''
+                    self.need(name == self.file_owner_name and file_section_owner(section_role, name), 'file-section')
                     parent = editor
                     for child in (*parents, target):
                         position = child.get_index_in_parent()
@@ -879,7 +880,10 @@ class DraftArrival:
                 text = target.name or (self.presented_text(target) if self.native_count(target) == 0 else None)
                 self.need(text not in ARRIVAL_REFUSALS['save'], 'refused')
             return False
-        branches = [controls_in_file_branch(node.getRoleName(), node.name or '') for node in parents]
+        # The bound section has its own role and name check. Apply the
+        # ordinary branch rules only to its descendants.
+        wrappers = parents if self.file_slot is None else parents[1:]
+        branches = [controls_in_file_branch(node.getRoleName(), node.name or '') for node in wrappers]
         if None in branches or role in BUTTON_ROLES and not all(branches):
             return False
         match = self.presentation(target, role, state, before=False)
