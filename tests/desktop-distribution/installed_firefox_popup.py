@@ -547,7 +547,8 @@ def firefox_tree(pid, *, chooser_only=False, browser_caption=None, debugger=Fals
     """Keep the complete ordinary tree or refuse the acquisition as a whole."""
     if chooser_only or debugger:
         return chooser_tree(pid, browser_caption, debugger=debugger)
-    records = []
+    records, structure = [], []
+    structure_complete = True
     visited = 0
 
     def children(node):
@@ -560,7 +561,7 @@ def firefox_tree(pid, *, chooser_only=False, browser_caption=None, debugger=Fals
         return found
 
     def walk(node, ancestors, path, lineage=()):
-        nonlocal visited
+        nonlocal visited, structure_complete
         visited += 1
         require(visited <= 2200 and len(ancestors) <= 55, "firefox-accessibility")
         native_branch = not any(role == "document web" for role, _ in ancestors)
@@ -579,21 +580,24 @@ def firefox_tree(pid, *, chooser_only=False, browser_caption=None, debugger=Fals
             raise FirefoxTreeIncomplete()
         current_native_window = (native_branch and role in ("frame", "dialog", "file chooser")
                                  and bool({"ACTIVE", "FOCUSED"} & row["states"]))
-        if role in ("frame", "dialog", "document web") and not VISIBLE <= row["states"] and not current_native_window:
-            return
-        notification_branch = native_branch and (role == "notification" or
-                              any(parent_role == "notification" for parent_role, _ in ancestors))
-        if native_branch and (role in ("application", "frame", "dialog", "file chooser") or notification_branch
-                              or (role == "document web" and name == POPUP)):
+        if native_branch:
             owner = node.get_process_id()
             if type(owner) is not int or owner <= 0:
                 raise FirefoxTreeIncomplete()
             native_path = getattr(node, "path", None)
             row.update(owner=owner, native_path=str(native_path) if native_path else "")
+            # Keep only structural metadata for native chrome, including hidden
+            # siblings and the boundary of each web document. Never collect its
+            # page content into this native topology witness.
+            structure.append((path, row["native_path"], owner, role, VISIBLE <= row["states"]))
             if role == "application":
                 row["registration"] = node
             if role in ("frame", "dialog", "file chooser"):
                 row["caption"] = raw_name
+        if role in ("frame", "dialog", "document web") and not VISIBLE <= row["states"] and not current_native_window:
+            return
+        notification_branch = native_branch and (role == "notification" or
+                              any(parent_role == "notification" for parent_role, _ in ancestors))
         geometry_failed = False
         if "VISIBLE" in row["states"]:
             try:
@@ -643,6 +647,14 @@ def firefox_tree(pid, *, chooser_only=False, browser_caption=None, debugger=Fals
             walk(child, parents, (*path, index), lineage)
         if node.childCount != len(subtree):
             raise FirefoxTreeIncomplete()
+        if native_branch and role != "document web":
+            # Child count alone misses a replacement or a same-count reorder.
+            # Keep the ordinary diagnostic, but withhold the structural proof.
+            try:
+                if any(node.getChildAtIndex(index) != child for index, child in enumerate(subtree)):
+                    structure_complete = False
+            except ACCESS_ERRORS:
+                structure_complete = False
 
     try:
         desktop = pyatspi.Registry.getDesktop(0)
@@ -657,8 +669,14 @@ def firefox_tree(pid, *, chooser_only=False, browser_caption=None, debugger=Fals
                 walk(app, (), (index,))
         if desktop.childCount != len(applications):
             raise FirefoxTreeIncomplete()
+        if any(desktop.getChildAtIndex(index) != app for index, app in enumerate(applications)):
+            structure_complete = False
     except ACCESS_ERRORS:
         raise FirefoxTreeIncomplete() from None
+    if structure_complete:
+        for frame in (row for row in records if row["role"] == "frame" and row.get("native_path")):
+            path = frame["path"]
+            frame["native_tree"] = tuple(item for item in structure if item[0][:len(path)] == path)
     return records
 
 
@@ -1249,6 +1267,125 @@ def preopen_difference(before, after):
     return "presentation-changed"
 
 
+
+# A menu or popup may insert a sibling before the original notification. These
+# records contain only native chrome topology, stopping at web documents.
+NativeMenuTree = namedtuple("NativeMenuTree", "nodes selected")
+NativeMenuChoice = namedtuple("NativeMenuChoice", "tree branch heading action")
+MENU_BRANCH_ROLES = {"panel", "menu", "popup menu", "section", "grouping", "filler"}
+SITE_ACCESS = re.compile(r"(?:Permission needed to read and change data|Can (?:always )?read and change data(?: on this site)?)")
+
+
+def native_menu_tree(rows, context, pid, reason):
+    frame = next((row for row in native(rows) if native_identity(row) == context[2]), None)
+    require(frame is not None, reason)
+    entries = frame.get("native_tree")
+    require(isinstance(entries, tuple) and entries, reason)
+    nodes = {}
+    identities = set()
+    root = frame["path"]
+    children = {}
+    for entry in entries:
+        require(isinstance(entry, tuple) and len(entry) == 5, reason)
+        path, address, owner, role, visible = entry
+        require(isinstance(path, tuple) and path[:len(root)] == root
+                and all(type(index) is int and index >= 0 for index in path)
+                and isinstance(address, str) and address and type(owner) is int and owner > 0
+                and isinstance(role, str) and role and type(visible) is bool, reason)
+        identity = (address, owner, role)
+        require(path not in nodes and (address, owner) not in identities, reason)
+        nodes[path] = (identity, visible)
+        identities.add((address, owner))
+        if path != root:
+            children.setdefault(path[:-1], []).append(path[-1])
+    require(root in nodes and nodes[root] == ((context[2][1], pid, "frame"), True), reason)
+    for parent, positions in children.items():
+        require(parent in nodes and sorted(positions) == list(range(len(positions))), reason)
+    require(list(nodes) == sorted(nodes), reason)
+    tree_rows = [row for row in native(rows) if row is frame or descends(row, frame)]
+    by_path = {row["path"]: row for row in tree_rows}
+    require(len(by_path) == len(tree_rows), reason)
+    for row in tree_rows:
+        require(row["path"] in nodes and nodes[row["path"]] ==
+                ((row.get("native_path"), row.get("owner"), row["role"]), VISIBLE <= row["states"]), reason)
+        parents = row["ancestors"]
+        require(len(parents) == len(row["path"]) - 1, reason)
+        for ancestor in range(len(root), len(row["path"])):
+            path = row["path"][:ancestor]
+            parent = by_path.get(path)
+            require(path in nodes and nodes[path][0][2] == parents[ancestor - 1][0]
+                    and (parent is None or parents[ancestor - 1] == (parent["role"], parent["name"])), reason)
+    tabs = [row for row in tree_rows if row["role"] == "page tab" and "SELECTED" in row["states"]
+            and VISIBLE <= row["states"]]
+    require(len(tabs) == 1 and tabs[0]["owner"] == pid and tabs[0]["name"] == TITLE, reason)
+    return NativeMenuTree(tuple((path, identity, visible) for path, (identity, visible) in nodes.items()),
+                          nodes[tabs[0]["path"]][0])
+
+
+def topology_without(tree, branches):
+    paths = {path: identity for path, identity, _ in tree.nodes}
+    omitted = [path for path, identity, _ in tree.nodes if identity in branches]
+    return tuple((identity, paths.get(path[:-1]), visible) for path, identity, visible in tree.nodes
+                 if not any(path[:len(branch)] == branch for branch in omitted))
+
+
+def same_transition(before, after, branches):
+    return (before.selected == after.selected
+            and all(identity not in branches for identity in (before.selected, after.selected))
+            and topology_without(before, branches) == topology_without(after, branches))
+
+
+def presented_branch(before, after, paths, pid, reason, *, roles=MENU_BRANCH_ROLES):
+    old = {identity: visible for _, identity, visible in before.nodes}
+    common = [entry for entry in after.nodes if all(path[:len(entry[0])] == entry[0] for path in paths)]
+    candidates = [(path, identity) for path, identity, visible in common
+                  if visible and not old.get(identity, False) and identity[2] in roles]
+    # The outer newly presented panel contains both the heading and target. A
+    # preexisting visible ancestor or the frame itself does not establish a menu.
+    require(candidates, reason)
+    path, identity = candidates[0]
+    require(identity[1] == pid and all(owner == pid for ancestor, (_, owner, _), _ in after.nodes
+                                      if any(target[:len(ancestor)] == ancestor for target in paths)), reason)
+    return path, identity
+
+
+def menu_row_proof(row):
+    return (native_identity(row), row["ancestors"], row["role"], row["name"], row["text"],
+            row["description"], frozenset(row["states"]), row["rect"])
+
+
+def site_access_action(row):
+    name = row["name"]
+    if name.startswith(ADDON + " "):
+        return SITE_ACCESS.fullmatch(name[len(ADDON) + 1:]) is not None
+    return name == ADDON and SITE_ACCESS.fullmatch(row["description"]) is not None
+
+
+def same_notification_transition(before, after):
+    old_context, old = before
+    new_context, new = after
+    if old_context != new_context or (old is None) != (new is None):
+        return False
+    if old is None:
+        return True
+    return old.identity[1:] == new.identity[1:] and old._replace(identity=new.identity) == new
+
+
+def same_menu_panel(tree, heading, action):
+    roles = {"panel", "menu", "popup menu"}
+    def chain(path):
+        return tuple(identity for ancestor, identity, visible in tree.nodes
+                     if visible and identity[2] in roles and path[:len(ancestor)] == ancestor)
+    return chain(heading["path"]) == chain(action["path"])
+
+
+def retained_notification(surface, tree, branches):
+    _, notice = surface
+    if notice is None:
+        return True
+    _, address, owner = notice.identity
+    return any(identity == (address, owner, "notification") for identity, _, _ in topology_without(tree, branches))
+
 def reviewed_popup_identity(root, content):
     prefix = "firefox-permission-before-"
     require(VISIBLE <= root["states"], prefix + "popup-visibility")
@@ -1296,6 +1433,10 @@ class FirefoxSession:
         self.permission_context = None
         self.permission_request_started = False
         self.preopen_notification = None
+        self.preopen_tree = None
+        self.preopen_popup = None
+        self.preopen_toolbar_clicked = False
+        self.preopen_addon_clicked = False
         self.empty_notification = None
         self.permission_prior = None
         self.permission_click_started = False
@@ -1825,6 +1966,8 @@ class FirefoxSession:
         return len(tabs) == 1 and tabs[0]["name"] == TITLE
 
     def open_popup(self, *, permission_deadline=None):
+        if permission_deadline is None:
+            return self.open_initial_popup()
         interrupted = object()
 
         def wait_action(predicate, phase):
@@ -1931,12 +2074,12 @@ class FirefoxSession:
             return PERMISSION_OFFER_CHANGED, None
         return permission_offer(rows, viewport, self.process.pid, self.permission_prior)
 
-    def preopen_native_surface(self, rows, phase):
+    def preopen_native_surface(self, rows, phase, *, popup_present=False):
         require(not self.permission_request_started and self.permission_prior is None and self.permission_context is None,
                 preopen_reason(phase, "baseline"))
         require(rows, preopen_reason(phase, "acquisition"))
         try:
-            require(popup(rows)[0] is None, preopen_reason(phase, "popup"))
+            require((popup(rows)[0] is not None) == popup_present, preopen_reason(phase, "popup"))
         except CheckFailure:
             raise CheckFailure(preopen_reason(phase, "popup")) from None
         require(self.fixture_selected(rows), preopen_reason(phase, "context"))
@@ -1963,16 +2106,136 @@ class FirefoxSession:
     def capture_empty_notification_baseline(self):
         """Observe the original native surface twice before opening the extension."""
         require(not self.permission_request_started and self.preopen_notification is None, preopen_reason("first", "baseline"))
-        first = self.preopen_native_surface(self.permission_snapshot(), "first")
-        second = self.preopen_native_surface(self.permission_snapshot(), "second")
+        first_rows = self.permission_snapshot()
+        first = self.preopen_native_surface(first_rows, "first")
+        second_rows = self.permission_snapshot()
+        second = self.preopen_native_surface(second_rows, "second")
         if first != second:
             raise CheckFailure(preopen_reason("second", preopen_difference(first, second)))
+        # The complete native traversal is independently acquired along with
+        # both empty observations. Only a proven tree can authorize toolbar input.
+        first_tree = self.preopen_traversal(first_rows, first, "first")
+        second_tree = self.preopen_traversal(second_rows, second, "second")
+        require(first_tree == second_tree, preopen_reason("second", "traversal-changed"))
+        self.preopen_tree = second_tree
         self.preopen_notification = second
 
     def require_preopen_baseline(self, rows, phase):
         current = self.preopen_native_surface(rows, phase)
         if self.preopen_notification != current:
             raise CheckFailure(preopen_reason(phase, preopen_difference(self.preopen_notification, current)))
+
+    def preopen_traversal(self, rows, surface, phase):
+        # A plain native observation can still diagnose an empty notification;
+        # the toolbar decision below separately requires the complete traversal.
+        if not any("native_tree" in row for row in rows if row["role"] == "frame"):
+            return None
+        return native_menu_tree(rows, surface[0], self.process.pid, preopen_reason(phase, "traversal-changed")
+                                if phase != "first" else preopen_reason(phase, "context"))
+
+    def prove_menu(self, rows, toolbar_tree):
+        phase = "menu"
+        surface = self.preopen_native_surface(rows, phase)
+        reason = preopen_reason(phase, "traversal-changed")
+        require(same_notification_transition(self.preopen_notification, surface),
+                preopen_reason(phase, preopen_difference(self.preopen_notification, surface)))
+        tree = native_menu_tree(rows, surface[0], self.process.pid, reason)
+        chrome = native(rows)
+        viewport = self.viewport()
+        headings = [row for row in chrome if row["role"] in ("heading", "label", "section")
+                    and value(row) == "Extensions" and in_view(row, viewport)]
+        actions = [row for row in chrome if row["role"] in BUTTON_ROLES and
+                   (row["name"] == ADDON or row["name"].startswith(ADDON + " "))]
+        if not headings and not actions and tree == toolbar_tree:
+            return None
+        action_reason = preopen_reason(phase, "action")
+        require(len(headings) == len(actions) == 1, action_reason)
+        heading, action = headings[0], actions[0]
+        require(all(row.get("owner") == self.process.pid for row in (heading, action))
+                and site_access_action(action) and ENABLED <= action["states"] and in_view(action, viewport)
+                and same_menu_panel(tree, heading, action), action_reason)
+        path, branch = presented_branch(toolbar_tree, tree, (heading["path"], action["path"]),
+                                        self.process.pid, reason)
+        root = next((row for row in chrome if row["path"] == path), None)
+        require(root is not None and picker_descendant(heading, root) and picker_descendant(action, root), action_reason)
+        require(same_transition(toolbar_tree, tree, {branch})
+                and retained_notification(surface, tree, {branch}), reason)
+        return NativeMenuChoice(tree, branch, menu_row_proof(heading), menu_row_proof(action)), action
+
+    def prove_opened_popup(self, rows, menu):
+        phase = "popup"
+        root, _ = popup(rows)
+        if root is None:
+            # Waiting for the extension's first presentation grants no input.
+            self.preopen_native_surface(rows, phase)
+            return None
+        surface = self.preopen_native_surface(rows, phase, popup_present=True)
+        reason = preopen_reason(phase, "traversal-changed")
+        require(same_notification_transition(self.preopen_notification, surface),
+                preopen_reason(phase, preopen_difference(self.preopen_notification, surface)))
+        tree = native_menu_tree(rows, surface[0], self.process.pid, reason)
+        chrome = native(rows)
+        require(root.get("owner") == self.process.pid and in_view(root, self.viewport()),
+                preopen_reason(phase, "popup"))
+        # The menu heading and activation must depart before this popup can be
+        # attributed to the actual selected action.
+        require(not any(VISIBLE <= row["states"] and
+                        ((row["role"] in ("heading", "label", "section") and value(row) == "Extensions")
+                         or (row["role"] in BUTTON_ROLES and site_access_action(row))) for row in chrome),
+                preopen_reason(phase, "action"))
+        _, branch = presented_branch(menu.tree, tree, (root["path"],), self.process.pid, reason,
+                                     roles=MENU_BRANCH_ROLES | {"document web", "internal frame"})
+        require(not any(identity == menu.branch and visible and root["path"][:len(path)] != path
+                        for path, identity, visible in tree.nodes), reason)
+        require(same_transition(menu.tree, tree, {menu.branch, branch})
+                and retained_notification(surface, tree, {menu.branch, branch}), reason)
+        return surface, tree, native_identity(root)
+
+    def preopen_focus(self, reason):
+        target = self.active()
+        require(self.x_focus(reason) == (int(target, 16), int(target, 16)), reason)
+
+    def open_initial_popup(self):
+        require(not self.preopen_toolbar_clicked and not self.preopen_addon_clicked,
+                preopen_reason("toolbar", "action"))
+
+        def toolbar(rows):
+            self.require_preopen_baseline(rows, "toolbar")
+            reason = preopen_reason("toolbar", "traversal-changed")
+            tree = native_menu_tree(rows, self.preopen_notification[0], self.process.pid, reason)
+            require(self.preopen_tree is not None and tree == self.preopen_tree, reason)
+            bar = within(native(rows), "tool bar", "Navigation")
+            target = control(bar, "Extensions", BUTTON_ROLES, self.viewport(), "firefox-toolbar")
+            if target is not None:
+                require(target.get("owner") == self.process.pid, preopen_reason("toolbar", "action"))
+                return target, tree
+            return None
+
+        try:
+            target, toolbar_tree = self.wait(toolbar, "firefox-toolbar", interrupt_on_missing=True)
+        except FirefoxTreeIncomplete:
+            raise CheckFailure(preopen_reason("toolbar", "acquisition")) from None
+        self.preopen_focus(preopen_reason("toolbar", "context"))
+        self.preopen_toolbar_clicked = True
+        self.click(target, "firefox-toolbar")
+        try:
+            choice, _ = self.wait(lambda rows: self.prove_menu(rows, toolbar_tree), "firefox-toolbar",
+                                  interrupt_on_missing=True)
+        except FirefoxTreeIncomplete:
+            raise CheckFailure(preopen_reason("menu", "acquisition")) from None
+        current = self.permission_snapshot()
+        require(current, preopen_reason("menu", "acquisition"))
+        reopened = self.prove_menu(current, toolbar_tree)
+        require(reopened is not None and reopened[0] == choice, preopen_reason("menu", "action"))
+        self.preopen_focus(preopen_reason("menu", "context"))
+        self.preopen_addon_clicked = True
+        self.click(reopened[1], "firefox-toolbar")
+        try:
+            self.preopen_popup = self.wait(lambda rows: self.prove_opened_popup(rows, choice), "firefox-toolbar",
+                                           interrupt_on_missing=True)
+        except FirefoxTreeIncomplete:
+            raise CheckFailure(preopen_reason("popup", "acquisition")) from None
+        return True
 
     def require_no_permission_offer(self, raw):
         require(not self.permission_request_started, PERMISSION_OFFER_CHANGED)
@@ -1981,6 +2244,14 @@ class FirefoxSession:
         if self.empty_notification is not None:
             require(first == self.empty_notification, PERMISSION_OFFER_CHANGED)
         baseline = self.preopen_notification
+        if self.preopen_popup is not None:
+            baseline, tree, popup_identity = self.preopen_popup
+            context = permission_context(raw, self.process.pid)
+            root, _ = popup(raw)
+            require(context is not None and root is not None and native_identity(root) == popup_identity
+                    and native_menu_tree(raw, context, self.process.pid, PERMISSION_OFFER_CHANGED) == tree,
+                    PERMISSION_OFFER_CHANGED)
+            require((context, first[0] if first is not None else None) == baseline, PERMISSION_OFFER_CHANGED)
         def requires_preopen(proof):
             return proof is not None and (proof.action == "ancestor" or proof.layout == "no-layout")
 
@@ -1998,6 +2269,9 @@ class FirefoxSession:
         second = before_permission(current, present)
         require(first == second and permission_context(raw, self.process.pid) ==
                 permission_context(current, self.process.pid), PERMISSION_OFFER_CHANGED)
+        if self.preopen_popup is not None:
+            require(native_menu_tree(current, permission_context(current, self.process.pid),
+                                     self.process.pid, PERMISSION_OFFER_CHANGED) == tree, PERMISSION_OFFER_CHANGED)
         def targets(surface):
             return [(row["path"], row["role"], row["name"], frozenset(row["states"]), row["rect"])
                     for row in surface if "FOCUSED" in row["states"] or row["name"] == "Allow local delivery"]

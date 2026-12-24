@@ -134,7 +134,7 @@ FIREFOX_PENDING_OFFER = frozenset({
 FIREFOX_FIXTURE_NATIVE = frozenset("firefox-fixture-native-" + detail for detail in (
     "caption", "context", "permission",
 ))
-FIREFOX_PREOPEN_PHASES = ("first", "second", "toolbar", "menu")
+FIREFOX_PREOPEN_PHASES = ("first", "second", "toolbar", "menu", "popup")
 # Only native-only reasons already issued by before_native_permission may
 # retain their detail before the extension opens. Popup predicates belong to
 # the later reviewed-listing phase; action has its existing precedence.

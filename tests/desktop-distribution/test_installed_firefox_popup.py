@@ -1467,19 +1467,19 @@ class FirefoxPopupControls(unittest.TestCase):
             session.capture_empty_notification_baseline()
 
     def test_preopen_later_native_refusal_does_not_repeat_the_toolbar_or_select_the_addon(self):
-        initial = self.delegated_notification(False)
-        toolbar = dict(row("Extensions", "button", ancestors=(("application", "Firefox"),
-            ("frame", MAIN_ROW[4]), ("tool bar", "Navigation"))), path=(0, 0, 4))
-        invalid = self.delegated_notification(False)
-        invalid[2].update(empty_native=False, empty_native_reason="firefox-permission-before-empty-interface-inventory")
+        initial = self.extension_menu_surface("before")
+        toolbar = initial[3]
+        invalid = self.extension_menu_surface("before")
+        invalid[5].update(empty_native=False, empty_native_reason="firefox-permission-before-empty-interface-inventory")
         for phase in ("toolbar", "menu"):
             with self.subTest(phase=phase):
                 session = self.empty_notification_session(initial)
                 session.capture_empty_notification_baseline()
                 baseline = session.preopen_notification
-                samples = [invalid] if phase == "toolbar" else [[*initial, toolbar], invalid]
+                samples = [invalid] if phase == "toolbar" else [initial, invalid]
                 session.permission_snapshot.side_effect = chain(samples, repeat(invalid))
                 session.click = Mock()
+                session.x_focus = Mock(return_value=(int(MAIN, 16), int(MAIN, 16)))
                 with self.permission_clock(), self.failure("firefox-permission-preopen-" + phase + "-empty-interface-inventory"):
                     session.open_popup()
                 self.assertEqual(session.preopen_notification, baseline)
@@ -1489,12 +1489,11 @@ class FirefoxPopupControls(unittest.TestCase):
                     session.click.assert_called_once_with(toolbar, "firefox-toolbar")
 
     def test_first_menu_refuses_missing_tree_or_changed_baseline_after_one_toolbar_click(self):
-        initial = self.delegated_notification(False)
-        toolbar = dict(row("Extensions", "button", ancestors=(("application", "Firefox"),
-            ("frame", MAIN_ROW[4]), ("tool bar", "Navigation"))), path=(0, 0, 4))
-        toolbar_rows = [*initial, toolbar]
-        changed = self.delegated_notification(False)
-        changed[2]["rect"] = (1, 2, 3, 4)
+        toolbar_rows = self.extension_menu_surface("before")
+        toolbar = toolbar_rows[3]
+        initial = toolbar_rows
+        changed = self.extension_menu_surface("before")
+        changed[5]["rect"] = (1, 2, 3, 4)
         for after, reason in (([], "firefox-permission-preopen-menu-acquisition"),
                               (changed, "firefox-permission-preopen-menu-presentation-changed")):
             with self.subTest(reason=reason):
@@ -1502,6 +1501,7 @@ class FirefoxPopupControls(unittest.TestCase):
                 session.capture_empty_notification_baseline()
                 session.permission_snapshot.side_effect = chain([toolbar_rows], repeat(after))
                 session.click = Mock()
+                session.x_focus = Mock(return_value=(int(MAIN, 16), int(MAIN, 16)))
                 with self.permission_clock(), self.failure(reason):
                     session.open_popup()
                 session.click.assert_called_once_with(toolbar, "firefox-toolbar")
