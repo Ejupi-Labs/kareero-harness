@@ -19,7 +19,6 @@ COUNTS = {
     'reorderWriterFirstRefusals': 4, 'reorderGuardFirstSchemaBlocks': 4, 'reorderAfterRelease': 4,
     'reorderEmptyReads': 16, 'reorderReservedReads': 8, 'reorderUnpublishedRows': 4, 'reorderLockChecks': 28,
 }
-SELECTOR = 'campaign_materials::draft_order::tests::reorder_actor::reorder_writer_actor'
 ORIGINAL = first.ORIGINAL
 
 
@@ -35,8 +34,8 @@ class ReorderActor(publication.Actor):
         super().__init__(run, case, order, (), reorder_writer=writer)
         self.order = order
         self.phase = 'ready'
-        self.command = ('--ignored', '--exact', SELECTOR, '--nocapture', '--test-threads=1', '--format', 'pretty')
-        self.test_prefix = f'test {SELECTOR} ... '
+        self.command = publication.REORDER_ARGS
+        self.test_prefix = f'test {publication.REORDER_SELECTOR} ... '
         self.activity = self
         del self.environment['KAREERO_ORDINARY_CV_PUBLICATION_TEST']
         del self.environment['KAREERO_ORDINARY_CV_PUBLICATION_PAUSE']

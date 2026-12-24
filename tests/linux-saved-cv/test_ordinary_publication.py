@@ -1,13 +1,72 @@
 """Fabricated activity, witness and retirement refusal controls."""
 
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 from pathlib import Path
 import sqlite3
 import tempfile
+from types import SimpleNamespace
 
 import observe
 import ordinary_publication as publication
+
+
+class ReorderRunControls(unittest.TestCase):
+    def test_only_the_exact_reorder_selector_can_use_a_writer_image(self):
+        from reorder_during_inspection import ReorderActor
+
+        candidate = Path('/scope/test-image')
+        earlier = (Path('/scope/earlier'), (1, 21), 'a' * 64)
+        current = (Path('/scope/current'), (1, 22), 'b' * 64)
+        run = SimpleNamespace(args=SimpleNamespace(home=Path('/scope/home'), executable=candidate,
+                              reorder_images={'earlier': earlier, 'current': current}), image=(1, 20))
+        case = SimpleNamespace(root=Path('/scope/specimen'))
+        ordinary = publication.Actor(run, case, 'publish', ())
+        self.assertEqual(ordinary.execution_image(), (candidate, (1, 20)))
+        for writer, expected in (('earlier', earlier), ('current', current)):
+            actor = ReorderActor(run, case, writer, 'baseline')
+            self.assertEqual(actor.execution_image(), expected[:2])
+            for command in (publication.ACTOR_ARGS, (*actor.command, '--list'), actor.command[1:]):
+                with patch.object(actor, 'command', command), self.assertRaises(observe.Refusal):
+                    actor.execution_image()
+        with patch.object(ordinary, 'command', publication.REORDER_ARGS), self.assertRaises(observe.Refusal):
+            ordinary.execution_image()
+        with self.assertRaises(observe.Refusal):
+            publication.Actor(run, case, 'publish', (), reorder_writer='candidate')
+        del run.args.reorder_images['current']
+        with self.assertRaises(observe.Refusal):
+            ReorderActor(run, case, 'current', 'baseline').execution_image()
+
+    def test_reorder_creates_all_distinct_cases_after_the_later_saves(self):
+        import later_word_save
+        import reorder_during_inspection
+
+        run = object.__new__(publication.Run)
+        run.report = {**later_word_save.COUNTS, **dict.fromkeys(reorder_during_inspection.COUNTS, 0)}
+        run.progress = Mock()
+        previous = [object() for _ in range(12)]
+        fresh = [(object(), object()) for _ in range(12)]
+        run.published_save = Mock(side_effect=fresh)
+        run.inspection = Mock()
+
+        def finish(*args):
+            self.assertEqual(run.report['case'], 'REORDER')
+            run.report['reorderCases'] += 1
+
+        with (patch.object(observe, 'distinct_journeys') as distinct,
+              patch.object(reorder_during_inspection, 'qualify', side_effect=finish) as qualify):
+            run.reorder(previous)
+            self.assertEqual(distinct.call_count, sum(range(12, 24)))
+        matrix = [(route, writer, order) for route in ('campaign', 'panta') for writer in ('earlier', 'current')
+                  for order in ('baseline', 'writer-first', 'guard-first')]
+        self.assertEqual(qualify.call_args_list, [call(run, case, route, writer, order, journey)
+                         for (route, writer, order), (case, journey) in zip(matrix, fresh, strict=True)])
+        self.assertEqual(run.inspection.call_args_list, [call(case, route, journey)
+                         for (route, _, _), (case, journey) in zip(matrix, fresh, strict=True)])
+        self.assertEqual(run.progress.mark.call_args_list, [call('reorder', number) for number in range(1, 13)])
+        self.assertEqual(previous[12:], [journey for _, journey in fresh])
+        with self.assertRaises(observe.Refusal):
+            run.reorder(previous)
 
 
 class ActivityRefusals(unittest.TestCase):
