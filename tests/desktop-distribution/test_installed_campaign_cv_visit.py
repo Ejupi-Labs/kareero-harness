@@ -157,6 +157,10 @@ class PostDraftReceiptDiagnostics(unittest.TestCase):
                        'campaign-draft-original-save-arrival-editor',
                        'campaign-draft-original-save-arrival-file-section',
                        'campaign-draft-original-save-arrival-heading',
+                       'campaign-draft-original-save-arrival-editor-heading',
+                       'campaign-draft-original-save-arrival-file-heading',
+                       'campaign-draft-original-save-arrival-flat-count',
+                       'campaign-draft-original-save-arrival-invalid-child',
                        'campaign-draft-original-save-arrival-children',
                        'campaign-draft-original-save-arrival-recheck',
                        'campaign-draft-original-save-arrival-teardown'):
@@ -172,6 +176,20 @@ class PostDraftReceiptDiagnostics(unittest.TestCase):
                     else:
                         with self.assertRaises(RuntimeError):
                             visit.validate_result(dict(receipt, reason=reason), pins, 1)
+
+    def test_precise_save_structure_reasons_do_not_validate_for_other_actions(self):
+        pins = SimpleNamespace(fields=lambda: {'syntheticPin': 'a' * 64})
+        for action, phase in (('review', 'campaign-draft-created'), ('inspect', 'campaign-file-bound')):
+            for detail in ('editor-heading', 'file-heading', 'flat-count', 'invalid-child'):
+                with self.subTest(action=action, detail=detail):
+                    progress = visit.Progress()
+                    progress.phases = list(visit.PHASES[:visit.PHASES.index(phase) + 1])
+                    reason = f'campaign-draft-original-{action}-arrival-{detail}'
+                    progress.reason = reason
+                    receipt = visit.result(pins, progress, passed=False)
+                    self.assertEqual(receipt['reason'], 'receipt')
+                    with self.assertRaises(RuntimeError):
+                        visit.validate_result(dict(receipt, reason=reason), pins, 1)
 
 
 if __name__ == '__main__':

@@ -1895,6 +1895,126 @@ class OriginalDraftArrival(unittest.TestCase):
         ArrivalNode('grouping', f'{cv.FILENAME} Saved file version {self.version} Revision 1 · 42 bytes', section)
         return section
 
+    @staticmethod
+    def heading_text(node, text, *, name=''):
+        node.name = name
+        node.queryText = lambda: SimpleNamespace(characterCount=len(text), getText=lambda start, end: text[start:end])
+
+    def test_flat_save_waits_on_an_exact_text_only_file_heading(self):
+        for notified in (False, True):
+            with self.subTest(notified=notified):
+                fixture = self.fixture(flat_file=True)
+                fixture.activation.name = self.reviewed
+                fixture.tree[-1]['name'] = self.reviewed
+                editor_heading, _, file_heading = fixture.draft.children[:3]
+                pending = []
+                premature = []
+                tick = [0.0]
+                editor_state = editor_heading.getState
+
+                def save(_):
+                    for heading in (editor_heading, file_heading):
+                        self.heading_text(heading, heading.name)
+                    wrapper = ArrivalNode('section', parent=fixture.editor)
+                    progress = ArrivalNode('paragraph', 'Saving the CV file…', wrapper)
+                    ArrivalNode('push button', 'Check this file save', wrapper, states={'FOCUSED'})
+                    pending.append(wrapper)
+
+                    def during_save():
+                        premature.append(tick[0])
+                        raise RuntimeError('the editor heading is not readable during replacement')
+
+                    editor_heading.getState = during_save
+                    if notified:
+                        self.event(fixture, progress, 'object:state-changed:showing')
+
+                def advance(amount):
+                    tick[0] += amount
+                    if tick[0] < .80 or not pending:
+                        return
+                    wrapper = pending.pop()
+                    fixture.editor.children.remove(wrapper)
+                    wrapper.parent = None
+                    editor_heading.getState = editor_state
+                    saved = ArrivalNode('grouping',
+                                        f'{cv.FILENAME} Saved file version {self.version} Revision 1 · 42 bytes',
+                                        fixture.editor)
+                    if notified:
+                        self.event(fixture, saved, 'object:state-changed:showing')
+
+                fixture.journey.key.side_effect = save
+                with (patch.object(cv.time, 'monotonic', side_effect=lambda: tick[0]),
+                      patch.object(cv.time, 'sleep', side_effect=advance)):
+                    self.assertEqual(self.activate(fixture, 'save'), 15)
+                self.assertEqual(premature, [])
+                self.assertGreaterEqual(tick[0], .80)
+                fixture.journey.snapshot.assert_called_once_with()
+                fixture.journey.key.assert_called_once_with('Return')
+                self.assertEqual(fixture.listener.deregister.call_count, len(cv.ARRIVAL_EVENTS))
+
+    def test_save_refuses_wrong_or_contradictory_headings_in_their_own_slots(self):
+        for target in ('editor', 'file'):
+            for contradicted in (False, True):
+                with self.subTest(target=target, contradicted=contradicted):
+                    fixture = self.save_fixture()
+
+                    def save(_):
+                        file = self.show_saved_section(fixture)
+                        heading = (fixture.draft if target == 'editor' else file).getChildAtIndex(0)
+                        self.heading_text(heading, 'Unexpected synthetic heading', name=heading.name if contradicted else '')
+
+                    fixture.journey.key.side_effect = save
+                    with (self.clock(), self.assertRaisesRegex(
+                            cv.WindowFailure, f'^campaign-draft-original-save-arrival-{target}-heading$')):
+                        self.activate(fixture, 'save')
+                    fixture.journey.snapshot.assert_called_once_with()
+                    fixture.journey.key.assert_called_once_with('Return')
+                    self.assertEqual(fixture.listener.deregister.call_count, len(cv.ARRIVAL_EVENTS))
+
+    def test_flat_save_does_not_recover_a_changed_count_or_invalid_child(self):
+        for fault, detail in (('count', 'flat-count'), ('defunct', 'invalid-child'), ('replacement', 'invalid-child')):
+            with self.subTest(fault=fault):
+                fixture = self.fixture(flat_file=True)
+                fixture.activation.name = self.reviewed
+                fixture.tree[-1]['name'] = self.reviewed
+                interrupted = []
+
+                def save(_):
+                    file = fixture.editor
+                    ArrivalNode('push button', 'Check this file save', file, states={'FOCUSED'})
+                    child = file.getChildAtIndex
+
+                    def change(index):
+                        node = child(index)
+                        if index != 1 or interrupted:
+                            return node
+                        interrupted.append(index)
+                        if fault == 'count':
+                            ArrivalNode('paragraph', 'A new synthetic sibling', file)
+                        elif fault == 'defunct':
+                            node.states.add('DEFUNCT')
+                        else:
+                            fixture.doc.children.remove(file)
+                            file.parent = None
+                            replacement = ArrivalNode('section', parent=fixture.doc)
+                            ArrivalNode('heading', 'Campaign CV draft', replacement)
+                            ArrivalNode('paragraph', 'A settled editor status', replacement)
+                            ArrivalNode('heading', 'CV file', replacement)
+                            ArrivalNode('grouping', f'{cv.FILENAME} Saved file version {self.version} Revision 1 · 42 bytes',
+                                        replacement)
+                        return node
+
+                    file.getChildAtIndex = change
+
+                fixture.journey.key.side_effect = save
+                with (self.clock(), self.assertRaisesRegex(
+                        cv.WindowFailure, f'^campaign-draft-original-save-arrival-{detail}$')):
+                    self.activate(fixture, 'save')
+                self.assertEqual(interrupted, [1])
+                fixture.journey.snapshot.assert_called_once_with()
+                fixture.journey.key.assert_called_once_with('Return')
+                self.assertEqual(fixture.listener.deregister.call_count, len(cv.ARRIVAL_EVENTS))
+
     def test_save_avoids_inspecting_the_transient_pending_section_before_it_is_replaced(self):
         for notified in (False, True):
             with self.subTest(notified=notified):
@@ -2116,7 +2236,7 @@ class OriginalDraftArrival(unittest.TestCase):
         fixture.journey.key.assert_called_once_with('Return')
 
     def test_save_a_structural_failure_is_final_and_labels_the_failed_read(self):
-        for origin, detail in (('editor', 'editor'), ('section', 'file-section'), ('heading', 'heading'),
+        for origin, detail in (('editor', 'editor'), ('section', 'file-section'), ('heading', 'file-heading'),
                                ('children', 'children'), ('recheck', 'recheck')):
             with self.subTest(origin=origin):
                 fixture = self.save_fixture()
