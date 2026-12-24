@@ -172,6 +172,109 @@ fn exclude_company(
     );
 }
 
+fn require_personal_purposes(
+    fixture: &local_letter_test_owner::Fixture,
+    entries: &Entries,
+    caller: &Caller,
+    issuer: &FirstApplicantAuthority,
+    goal: Uuid,
+    child: Uuid,
+) {
+    use std::{io::Error, os::fd::AsRawFd};
+    let feature = SavedGoalFeature::VerifiedOpenings;
+    for (purpose, reads_decisions, has_receipt_root) in [
+        (ApplicantPurpose::Feature(feature), false, false),
+        (ApplicantPurpose::OpeningFacts, true, false),
+        (ApplicantPurpose::OpeningReview, true, false),
+        (ApplicantPurpose::OpeningRetire, false, false),
+        (ApplicantPurpose::OpeningHistory, false, true),
+    ] {
+        entries
+            .with_feature_purpose_for(caller, child, feature, purpose, issuer, |held| {
+                assert_eq!(held.assessment_root().is_ok(), has_receipt_root);
+                assert_eq!(
+                    held.with_current_employer_decisions(|_, current| current())
+                        .is_ok(),
+                    reads_decisions
+                );
+                assert!(
+                    held.with_assessment_publication(|_| -> Result<(), Unavailable> {
+                        panic!("a passive purpose entered publication")
+                    })
+                    .is_err()
+                );
+                Ok(())
+            })
+            .unwrap();
+    }
+    let decision_owner = fixture
+        .config
+        .join("applicant-enrollment/employer-exclusions.owner");
+    let displaced = decision_owner.with_extension("displaced");
+    for has_policy in [true, false] {
+        if !has_policy {
+            std::fs::rename(&decision_owner, &displaced).unwrap();
+        }
+        entries
+            .with_feature_purpose_for(
+                caller,
+                child,
+                feature,
+                ApplicantPurpose::OpeningCommit,
+                issuer,
+                |held| {
+                    assert!(held.assessment_root().is_ok());
+                    assert!(
+                        held.with_employer_decisions(|_| -> Result<(), Unavailable> {
+                            panic!("commit entered the shared lender")
+                        })
+                        .is_err()
+                    );
+                    held.with_assessment_publication(|publication| {
+                        assert!(publication.current());
+                        let competing = File::open(format!(
+                            "/proc/self/fd/{}",
+                            publication.directory().as_raw_fd()
+                        ))
+                        .unwrap();
+                        assert_ne!(
+                            unsafe {
+                                libc::flock(competing.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB)
+                            },
+                            0
+                        );
+                        assert_eq!(
+                            Error::last_os_error().raw_os_error(),
+                            Some(libc::EWOULDBLOCK)
+                        );
+                        assert!(publication.matches(
+                            held.applicant.applicant_id,
+                            held.applicant.enrollment_generation,
+                            goal
+                        ));
+                        assert!(!publication.matches(
+                            held.applicant.applicant_id,
+                            held.applicant.enrollment_generation,
+                            Uuid::new_v4()
+                        ));
+                        assert_eq!(
+                            publication.directory().metadata().unwrap().ino(),
+                            held.assessment_root()?.metadata().unwrap().ino()
+                        );
+                        assert_eq!(
+                            publication.with_decisions(|_, current| current()).is_ok(),
+                            has_policy
+                        );
+                        assert!(publication.current());
+                        Ok(())
+                    })
+                },
+            )
+            .unwrap();
+    }
+    std::fs::rename(displaced, decision_owner).unwrap();
+}
+
 #[test]
 fn discovery_joins_the_real_enrolled_company_and_policy_owners() {
     let Some(fixture) = local_letter_test_owner::enrolled_for_employer_decisions() else {
@@ -222,6 +325,7 @@ fn discovery_joins_the_real_enrolled_company_and_policy_owners() {
         )
         .is_err()
     );
+    require_personal_purposes(&fixture, &entries, &caller, &issuer, goal, child);
     let prepare_read = |child, request| {
         entries.compute_with_purpose(caller.clone(), child, feature, purpose, &issuer, |held| {
             crate::campaign::ComputedPublicRead::compute_json(held, request)
@@ -354,6 +458,16 @@ fn discovery_joins_the_real_enrolled_company_and_policy_owners() {
     assert_eq!(selected["facts"], json!([chosen]));
     assert_eq!(selected["receipt"]["observation"]["sourceUrl"], BOARD);
     let assessed = reviewed_original(&selected);
+    assert_eq!(
+        personal(child, check_request(&assessed)).unwrap(),
+        Value::Null
+    );
+    // A competing native writer cannot establish a miss or consume the review.
+    with_protected_writing(&fixture.config, &fixture.root, WritingAccess::Write, |_| {
+        assert!(personal(child, assess_request(&assessed)).is_err());
+        Ok(())
+    })
+    .unwrap();
     assert_eq!(
         personal(child, check_request(&assessed)).unwrap(),
         Value::Null
