@@ -41,6 +41,7 @@ afterEach(() => {
   dispose = undefined;
   document.getSelection()?.removeAllRanges();
   document.body.replaceChildren();
+  vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 
@@ -226,7 +227,8 @@ it.each([
   expect(view.replyCalls()).toHaveLength(1);
 });
 
-it('leaves focus and a selection on the current accepted receipt when a reply settles later', async () => {
+it.each([1024, 360])('leaves focus and the selected receipt text in place at viewport width %s', async width => {
+  vi.stubGlobal('innerWidth', width);
   const pending = deferred<unknown>();
   const view = await mounted(() => pending.promise);
   await view.open(0);
@@ -240,6 +242,44 @@ it('leaves focus and a selection on the current accepted receipt when a reply se
   await vi.waitFor(() => expect(view.details()?.textContent).toContain('Morning call'));
   expect(document.activeElement).toBe(back);
   expect(document.getSelection()?.toString()).toBe('Accepted by the mail service');
+});
+
+it('rechecks authority after a selected progress message is released without rereading the replies', async () => {
+  const pending = deferred<unknown>();
+  const view = await mounted(() => pending.promise);
+  await view.open(0);
+  view.control()!.click();
+  await vi.waitFor(() => expect(view.replyCalls()).toHaveLength(1));
+  const checks = view.postingRead.mock.calls.length;
+  const status = view.details()!.querySelector('[role="status"]')!;
+  document.getSelection()!.selectAllChildren(status);
+  document.dispatchEvent(new Event('selectionchange'));
+  pending.resolve(reply([report]));
+  await vi.waitFor(() => expect(view.postingRead).toHaveBeenCalledTimes(checks + 1));
+  expect(document.getSelection()?.toString()).toBe('Reading employer replies…');
+  expect(view.details()?.textContent).not.toContain('Morning call');
+  view.postingRead.mockResolvedValueOnce(null);
+  document.getSelection()!.removeAllRanges();
+  document.dispatchEvent(new Event('selectionchange'));
+  await vi.waitFor(() => expect(view.host.textContent).toContain('Application history unavailable'));
+  expect(view.replyCalls()).toHaveLength(1);
+  expect(view.host.textContent).not.toContain('Morning call');
+});
+
+it('shows unavailable at the existing native deadline and ignores a later success', async () => {
+  const pending = deferred<unknown>();
+  const view = await mounted(() => pending.promise);
+  await view.open(0);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  view.control()!.click();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(view.replyCalls()).toHaveLength(1);
+  await vi.advanceTimersByTimeAsync(10_001);
+  expect(view.details()?.textContent).toContain('Employer replies unavailable');
+  pending.resolve(reply([report]));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(view.details()?.textContent).not.toContain('Morning call');
+  expect(view.replyCalls()).toHaveLength(1);
 });
 
 it('suppresses an earlier posting’s response after navigating to the same-title offer', async () => {
@@ -271,7 +311,8 @@ it('requires the complete closed projection, safe order, canonical local text an
     ...[
       { revision: 1 }, { revision: Number.MAX_SAFE_INTEGER + 1 }, { receivedOn: '0000-01-01' }, { receivedOn: '2025-02-29' },
       { response: 'unknown' }, { note: 'Leading space ' }, { note: 'x\u0000' }, { note: 'x'.repeat(2001) },
-      { recordedAt: '2026-02-30T12:00:00Z' }, { recordedAt: '2026-03-01T12:00:60Z' }, { recordedAt: '2026-03-01T12:00:00+01:00' },
+      { recordedAt: '2026-02-30T12:00:00Z' }, { recordedAt: '2026-03-01T12:00:60Z' },
+      { recordedAt: '2026-03-01T12:00:00+01:00' }, { recordedAt: '2026-03-01T12:00:00Z\n' },
       { requestId: id(30) },
     ].map(fields => reply([{ ...report, ...fields }])),
   ]) expect(checked(raw)).toBeNull();

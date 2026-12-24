@@ -169,6 +169,16 @@
 }
 .personal-history-email { min-inline-size: 0; }
 .personal-history-email .vacancy-facts dd { min-inline-size: 0; overflow-wrap: anywhere; user-select: text; }
+.campaign-replies-disclosure { min-inline-size: 0; }
+.campaign-replies-disclosure > .button { margin-block-start: .55rem; min-block-size: 2.75rem; }
+.campaign-history-replies { margin-block: .85rem 1rem; min-inline-size: 0; overflow-wrap: anywhere; }
+.campaign-history-replies h3 { margin-block-end: .4rem; }
+.campaign-replies-attribution { margin-block: 0 .2rem; font-weight: 650; }
+.campaign-replies-list { margin: .55rem 0 0; padding: 0; list-style: none; }
+.campaign-replies-list li { padding-block: .7rem; }
+.campaign-replies-list li + li { border-block-start: 1px solid var(--border); }
+.campaign-replies-list .vacancy-facts { margin-block: .35rem; }
+.campaign-reply-note { margin-block-start: .45rem; max-inline-size: 70ch; white-space: pre-wrap; user-select: text; }
 .personal-history-other-channels { margin-block-start: .65rem; color: var(--muted); }
 .personal-history-original summary {
   inline-size: fit-content;

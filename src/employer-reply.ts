@@ -16,6 +16,14 @@ export type EmployerReply = ReplyDraft & Acceptance & {
 export type RecordReply = ReplyDraft & Acceptance & { kind: 'record_employer_reply' };
 export type ReplyRequest = { goalId: string; requestId: string; expectedRevision: number; action: RecordReply };
 export const replyLimit = 512;
+export const replyResponseLabels: Record<ReplyDraft['response'], string> = {
+  reply: 'Reply',
+  interview: 'Interview invitation',
+  offer: 'Offer',
+  rejection: 'Rejection',
+};
+const recordingTime = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'long' });
+export const formatReplyRecordingTime = (recordedAt: string) => recordingTime.format(new Date(recordedAt));
 
 export function validReplyNote(value: unknown): value is string {
   return typeof value === 'string' && value.length <= 4000 && value === trimUnicodeWhitespace(value) &&
