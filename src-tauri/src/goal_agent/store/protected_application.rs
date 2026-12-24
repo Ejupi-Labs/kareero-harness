@@ -1,7 +1,24 @@
 //! An explicitly provisioned, disposable Campaign History. Every ordinary
 //! reader and writer rejects this format. No ordinary database is migrated.
-use super::*;
-use std::os::{fd::AsFd, unix::fs::MetadataExt};
+use super::{
+    APPLICATION_ID, HISTORY_SCHEMA, LEGACY_DATABASE, LegacyHistoryAdmission, Mutation, SCHEMA,
+    digest, read_session_row, replay, session_fields, write_session_row,
+};
+use crate::{
+    goal_agent::{
+        material_claim::MaterialClaim,
+        types::{AgentError, Request, Result, Session, unavailable, uuid},
+    },
+    store_file,
+    vacancy_store::open_private_database,
+};
+use rusqlite::{Connection, Transaction, TransactionBehavior, params};
+use std::{
+    fs::File,
+    ops::Deref,
+    os::{fd::AsFd, unix::fs::MetadataExt},
+    path::Path,
+};
 
 const VERSION: i64 = 4;
 const PRIVATE: [(&str, &str); 5] = [
@@ -29,6 +46,83 @@ const PRIVATE: [(&str, &str); 5] = [
 
 fn schema() -> impl Iterator<Item = (&'static str, &'static str)> {
     SCHEMA.into_iter().chain(HISTORY_SCHEMA).chain(PRIVATE)
+}
+
+// These types are constructed only after validating the protected layout and
+// physical owner under the same read snapshot or writer transaction.
+pub(in crate::goal_agent) struct HistoryReader<'a>(&'a Connection);
+pub(in crate::goal_agent) struct HistoryWriter<'a>(Transaction<'a>);
+
+impl Deref for HistoryReader<'_> {
+    type Target = Connection;
+
+    fn deref(&self) -> &Self::Target {
+        self.0
+    }
+}
+
+impl<'a> Deref for HistoryWriter<'a> {
+    type Target = Transaction<'a>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+fn protected_session(db: &Connection, goal: &str) -> Result<Session> {
+    uuid(goal)?;
+    // Neither ordinary field belongs in a protected session. Explicit null
+    // and zero still have a JSON type, so only absent keys qualify.
+    Ok(read_session_row(
+        db,
+        goal,
+        "SELECT revision, CASE WHEN json_type(state,'$.employerReplyCount') IS NULL
+                                  AND json_type(state,'$.reportedReplies') IS NULL
+                               THEN state END
+           FROM sessions WHERE goal_id=?1",
+    )?
+    .unwrap_or_else(|| Session {
+        reported_replies: None,
+        ..Session::empty(goal)
+    }))
+}
+
+impl HistoryReader<'_> {
+    pub(in crate::goal_agent) fn session(&self, goal: &str) -> Result<Session> {
+        protected_session(self.0, goal)
+    }
+}
+
+impl HistoryWriter<'_> {
+    pub(in crate::goal_agent) fn session(&self, goal: &str) -> Result<Session> {
+        protected_session(&self.0, goal)
+    }
+
+    pub(in crate::goal_agent) fn write_state(&self, session: &Session) -> Result<()> {
+        if session.reported_replies.is_some() || session.employer_reply_count != 0 {
+            return Err(unavailable());
+        }
+        let revision = i64::try_from(session.revision).map_err(|_| unavailable())?;
+        write_session_row(
+            &self.0,
+            &session.goal_id,
+            revision,
+            session_fields(session)?,
+        )
+    }
+
+    fn persist(&self, session: &mut Session) -> Result<()> {
+        session.revision = session.revision.checked_add(1).ok_or_else(unavailable)?;
+        self.write_state(session)
+    }
+
+    fn commit(self) -> rusqlite::Result<()> {
+        self.0.commit()
+    }
+
+    pub(in crate::goal_agent) fn rollback(self) -> rusqlite::Result<()> {
+        self.0.rollback()
+    }
 }
 
 // Bind the exact original profile and main across independent processes. A
@@ -130,7 +224,7 @@ pub(in crate::goal_agent) fn initialize(root: &Path) -> Result<()> {
 
 pub(in crate::goal_agent) fn read<T>(
     root: &Path,
-    use_original: impl FnOnce(&Connection) -> Result<T>,
+    use_original: impl FnOnce(&HistoryReader<'_>) -> Result<T>,
 ) -> Result<T> {
     let admission = LegacyHistoryAdmission::acquire(root)?.ok_or_else(unavailable)?;
     let original = admission.hold_legacy_main()?.ok_or_else(unavailable)?;
@@ -143,7 +237,7 @@ pub(in crate::goal_agent) fn read<T>(
         |db, current| {
             Ok((|| {
                 validate(db, &owner)?;
-                let answer = use_original(db)?;
+                let answer = use_original(&HistoryReader(db))?;
                 current().map_err(|_| unavailable())?;
                 Ok(answer)
             })())
@@ -154,7 +248,7 @@ pub(in crate::goal_agent) fn read<T>(
 
 pub(in crate::goal_agent) fn write<T>(
     root: &Path,
-    change: impl FnOnce(Transaction<'_>, &dyn Fn() -> Result<()>) -> Result<T>,
+    change: impl FnOnce(HistoryWriter<'_>, &dyn Fn() -> Result<()>) -> Result<T>,
 ) -> Result<T> {
     let admission = LegacyHistoryAdmission::acquire(root)?.ok_or_else(unavailable)?;
     let original = admission.hold_legacy_main()?.ok_or_else(unavailable)?;
@@ -199,7 +293,7 @@ pub(in crate::goal_agent) fn write<T>(
     validate(&tx, &owner)?;
     before.rollback()?;
     current()?;
-    change(tx, &current)
+    change(HistoryWriter(tx), &current)
 }
 
 /// Use the original session, request and material owners. The private
@@ -215,7 +309,7 @@ pub(in crate::goal_agent) fn apply<T>(
     uuid(request.goal)?;
     uuid(request.id)?;
     write(root, |tx, current| {
-        let mut session = load(&tx, request.goal)?;
+        let mut session = tx.session(request.goal)?;
         validate_session(&tx, &session)?;
         if replay(&tx, request, &hash)? {
             current()?;
@@ -227,13 +321,13 @@ pub(in crate::goal_agent) fn apply<T>(
         if session.revision != request.revision {
             return Err(AgentError::stale(session.revision));
         }
-        persist(&tx, &mut session)?;
+        tx.persist(&mut session)?;
         tx.execute(
             "INSERT INTO requests VALUES (?1,?2,?3)",
             params![request.id, request.goal, hash.as_slice()],
         )?;
         let (materials, effect) = action(&tx, &mut session)?;
-        write_state(&tx, &session)?;
+        tx.write_state(&session)?;
         validate_session(&tx, &session)?;
         materials.commit(root, || {
             current()?;
@@ -257,13 +351,13 @@ pub(in crate::goal_agent) fn checkpoint(
 ) -> Result<Session> {
     uuid(goal)?;
     write(root, |tx, current| {
-        let mut session = load(&tx, goal)?;
+        let mut session = tx.session(goal)?;
         validate_session(&tx, &session)?;
         if session.revision == 0 {
             return Err(unavailable());
         }
         change(&tx, &mut session)?;
-        persist(&tx, &mut session)?;
+        tx.persist(&mut session)?;
         validate_session(&tx, &session)?;
         current()?;
         tx.commit()
@@ -273,10 +367,10 @@ pub(in crate::goal_agent) fn checkpoint(
 }
 
 pub(in crate::goal_agent) fn commit_session(
-    tx: Transaction<'_>,
+    tx: HistoryWriter<'_>,
     state: &mut Session,
 ) -> Result<()> {
-    persist(&tx, state)?;
+    tx.persist(state)?;
     tx.commit()
         .map_err(|_| AgentError::new("write_outcome_unknown"))
 }

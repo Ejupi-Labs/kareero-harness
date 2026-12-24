@@ -417,7 +417,7 @@ impl<'a> Store<'a> {
     pub fn read(&self, goal: &str) -> Result<Session> {
         uuid(goal)?;
         Ok(self
-            .read_compatible(|conn| load(conn, goal))?
+            .read_compatible(|conn| load_ordinary_session(conn, goal))?
             .unwrap_or_else(|| Session::empty(goal)))
     }
 
@@ -432,7 +432,7 @@ impl<'a> Store<'a> {
         self.read_compatible(|conn| {
             let hash = digest(&(command, input))?;
             if replay(conn, request, &hash)? {
-                let session = load(conn, request.goal)?;
+                let session = load_ordinary_session(conn, request.goal)?;
                 return if session.reported_replies.is_some() {
                     Ok(Some(session))
                 } else {
@@ -494,7 +494,7 @@ impl<'a> Store<'a> {
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         verified_application_history_version(&tx)?;
-        let mut session = load(&tx, request.goal)?;
+        let mut session = load_ordinary_session(&tx, request.goal)?;
         if session.reported_replies.is_none() {
             return Err(unavailable());
         }
@@ -553,7 +553,7 @@ impl<'a> Store<'a> {
         self.with_history_writer(false, verification, |conn, current| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             verified_application_history_version(&tx)?;
-            let mut session = load(&tx, goal)?;
+            let mut session = load_ordinary_session(&tx, goal)?;
             if session.revision == 0 || session.reported_replies.is_none() {
                 return Err(unavailable());
             }
@@ -667,24 +667,30 @@ pub(super) fn prior_delivery_from_sessions(conn: &Connection, source: &str) -> R
     Ok(false)
 }
 
-pub(super) fn load(conn: &Connection, goal: &str) -> Result<Session> {
+// The owner supplies its query after validating its layout in this snapshot.
+// Both layouts require the original row's goal and revision.
+fn read_session_row(conn: &Connection, goal: &str, query: &str) -> Result<Option<Session>> {
     let original: Option<(i64, String)> = conn
-        .query_row(
-            "SELECT revision,state FROM sessions WHERE goal_id=?1",
-            [goal],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
+        .query_row(query, [goal], |r| Ok((r.get(0)?, r.get(1)?)))
         .optional()?;
-    let mut session = if let Some((revision, state)) = original {
-        let revision = u64::try_from(revision).map_err(|_| unavailable())?;
-        let session: Session = serde_json::from_str(&state).map_err(|_| unavailable())?;
-        if session.goal_id != goal || session.revision != revision || revision == 0 {
-            return Err(unavailable());
-        }
-        session
-    } else {
-        Session::empty(goal)
+    let Some((revision, state)) = original else {
+        return Ok(None);
     };
+    let revision = u64::try_from(revision).map_err(|_| unavailable())?;
+    let session: Session = serde_json::from_str(&state).map_err(|_| unavailable())?;
+    if session.goal_id != goal || session.revision != revision || revision == 0 {
+        return Err(unavailable());
+    }
+    Ok(Some(session))
+}
+
+pub(super) fn load_ordinary_session(conn: &Connection, goal: &str) -> Result<Session> {
+    let mut session = read_session_row(
+        conn,
+        goal,
+        "SELECT revision,state FROM sessions WHERE goal_id=?1",
+    )?
+    .unwrap_or_else(|| Session::empty(goal));
     session.reported_replies = employer_replies::read(conn, &session).ok();
     Ok(session)
 }
@@ -764,27 +770,44 @@ fn complete_campaign_reply_session(conn: &Connection, goal: &str) -> Result<Sess
     Ok(session)
 }
 
+fn session_fields(session: &Session) -> Result<serde_json::Map<String, serde_json::Value>> {
+    let serde_json::Value::Object(mut fields) =
+        serde_json::to_value(session).map_err(|_| unavailable())?
+    else {
+        return Err(unavailable());
+    };
+    fields.remove("reportedReplies");
+    Ok(fields)
+}
+
+fn write_session_row(
+    tx: &Transaction<'_>,
+    goal: &str,
+    revision: i64,
+    fields: serde_json::Map<String, serde_json::Value>,
+) -> Result<()> {
+    let state = serde_json::to_string(&fields).map_err(|_| unavailable())?;
+    tx.execute("INSERT INTO sessions VALUES (?1,?2,?3) ON CONFLICT(goal_id) DO UPDATE SET revision=excluded.revision,state=excluded.state",
+        params![goal, revision, state])?;
+    Ok(())
+}
+
 fn write_state(tx: &Transaction<'_>, session: &mut Session) -> Result<()> {
     let revision = i64::try_from(session.revision).map_err(|_| unavailable())?;
     // Re-establish every retained report against the same transaction before
     // writing state. Persist the count, never the derived text or projection.
     let reports = employer_replies::read(tx, session)?;
     session.reported_replies = None;
-    let state = serde_json::to_value(&*session).map_err(|_| unavailable());
+    let fields = session_fields(session);
     session.reported_replies = Some(reports);
-    let mut state = state?;
-    let fields = state.as_object_mut().ok_or_else(unavailable)?;
-    fields.remove("reportedReplies");
+    let mut fields = fields?;
     if session.employer_reply_count != 0 {
         fields.insert(
             "employerReplyCount".into(),
             serde_json::json!(session.employer_reply_count),
         );
     }
-    let state = serde_json::to_string(&state).map_err(|_| unavailable())?;
-    tx.execute("INSERT INTO sessions VALUES (?1,?2,?3) ON CONFLICT(goal_id) DO UPDATE SET revision=excluded.revision,state=excluded.state",
-        params![session.goal_id,revision,state])?;
-    Ok(())
+    write_session_row(tx, &session.goal_id, revision, fields)
 }
 
 fn persist(tx: &Transaction<'_>, session: &mut Session) -> Result<()> {

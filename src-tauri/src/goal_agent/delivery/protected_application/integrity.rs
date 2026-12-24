@@ -8,7 +8,7 @@ pub(crate) fn require_attempt(application: &Application, expected: Option<&str>)
 
 pub(crate) fn require_original_approval(held: &HeldSavedGoal<'_>, id: &str) -> Result<()> {
     database::write(held.profile, |tx, current| {
-        let session = store::load(&tx, &held.goal.id)?;
+        let session = tx.session(&held.goal.id)?;
         binding::validate(&tx, held, &session)?;
         assert_eq!(application(&session, id)?.status, DeliveryStatus::Approved);
         assert_eq!(tx.execute(
@@ -33,14 +33,14 @@ pub(crate) fn require_original_approval(held: &HeldSavedGoal<'_>, id: &str) -> R
 pub(crate) fn require_original_receipt(held: &HeldSavedGoal<'_>, id: &str) -> Result<()> {
     let goal = &held.goal.id;
     database::write(held.profile, |tx, current| {
-        let original = store::load(&tx, goal)?;
+        let original = tx.session(goal)?;
         binding::validate(&tx, held, &original)?;
         let received = application(&original, id)?
             .receipt
             .as_ref()
             .ok_or_else(unavailable)?;
         for replace_reference in [true, false] {
-            let mut session = store::load(&tx, goal)?;
+            let mut session = tx.session(goal)?;
             let receipt = session
                 .application(id)?
                 .receipt
@@ -55,15 +55,8 @@ pub(crate) fn require_original_receipt(held: &HeldSavedGoal<'_>, id: &str) -> Re
                 receipt.settled_at = "2024-01-02T03:04:05Z".to_owned();
                 assert_ne!(receipt.settled_at, received.settled_at);
             }
-            let state = serde_json::to_string(&session).map_err(|_| unavailable())?;
-            assert_eq!(
-                tx.execute(
-                    "UPDATE sessions SET state=?1 WHERE goal_id=?2",
-                    params![state, goal]
-                )?,
-                1
-            );
-            let restored = store::load(&tx, goal)?;
+            tx.write_state(&session)?;
+            let restored = tx.session(goal)?;
             assert!(binding::validate(&tx, held, &restored).is_err());
         }
         // The undisturbed binding still validates the genuine receipt.
