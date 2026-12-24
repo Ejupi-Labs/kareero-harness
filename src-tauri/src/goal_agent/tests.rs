@@ -1645,6 +1645,55 @@ pub(crate) async fn exercise_campaign_gmail(
     .await;
 }
 
+/// Stop after the real durable reservation, before the transport is entered.
+#[cfg(target_os = "linux")]
+pub(crate) fn retain_campaign_email_claim(
+    root: &Path,
+    goal: &str,
+    packet: CampaignMailPacket,
+) -> uuid::Uuid {
+    approve_synthetic_campaign_packet(
+        root, goal, packet.campaign_id, packet.assessment_id, packet.operation,
+    );
+    let store = Store::new(root);
+    let approved = store.read(goal).unwrap();
+    let [original] = approved.applications.as_slice() else {
+        panic!("one reviewed application")
+    };
+    let request = SendInput {
+        goal_id: goal.into(),
+        request_id: new_id(),
+        expected_revision: approved.revision,
+        application_id: original.id.clone(),
+        mandate_id: original.mandate_id.clone().unwrap(),
+    };
+    let mail = CampaignMailFixture { sent: Mutex::default(), lost: false };
+    let claimed = tauri::async_runtime::block_on(delivery::send_at_boundary(
+        root,
+        &LiveOperations::default(),
+        &mail,
+        request,
+        delivery::SendBoundary::BeforeDispatch,
+    )).unwrap();
+    assert!(mail.sent.lock().unwrap().is_empty());
+    let [record] = claimed.applications.as_slice() else {
+        panic!("one original application")
+    };
+    assert_eq!(record.id, original.id);
+    assert_eq!(record.review_digest, original.review_digest);
+    assert_eq!(record.status, DeliveryStatus::Uncertain);
+    assert!(record.receipt.is_none());
+    let attempt = record.attempt_id.as_deref().unwrap();
+    let persisted = store.read(goal).unwrap();
+    let [saved] = persisted.applications.as_slice() else {
+        panic!("a single retained claim")
+    };
+    assert_eq!(saved.attempt_id.as_deref(), Some(attempt));
+    assert_eq!(saved.status, DeliveryStatus::Uncertain);
+    assert!(saved.receipt.is_none());
+    uuid::Uuid::parse_str(attempt).unwrap()
+}
+
 pub(crate) fn approve_synthetic_campaign_packet(
     root: &Path,
     goal: &str,
