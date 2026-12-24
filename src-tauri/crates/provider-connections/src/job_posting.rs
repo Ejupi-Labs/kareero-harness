@@ -809,7 +809,10 @@ async fn read_until(url: Url, deadline: Instant) -> ReadOutcome {
     .await
 }
 
-fn source_client(host: &str, addresses: &[SocketAddr]) -> Result<Client, reqwest::Error> {
+pub(crate) fn source_client(
+    host: &str,
+    addresses: &[SocketAddr],
+) -> Result<Client, reqwest::Error> {
     Client::builder()
         .tls_backend_native()
         .http1_only()

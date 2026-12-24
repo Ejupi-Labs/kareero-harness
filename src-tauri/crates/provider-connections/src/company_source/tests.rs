@@ -168,6 +168,9 @@ fn leaves_the_channel_unknown_for_generic_uncertain_detached_or_competing_direct
         "<p>Contact us at jobs@alder.example.</p>",
         "<p>Send your application for this vacancy to jobs@alder.example.</p>",
         "<p>Do not send unsolicited applications to jobs@alder.example.</p>",
+        "<p>Please don't send your unsolicited application to jobs@alder.example.</p>",
+        "<p>Send your questions about unsolicited applications to jobs@alder.example.</p>",
+        "<p>We accept unsolicited applications. General contact: jobs@alder.example.</p>",
         "<p>Send your unsolicited application to jobs@alder.example if invited.</p>",
         "<p>Non inviare candidature spontanee a jobs@alder.example.</p>",
         "<p>Nous n’acceptons pas les candidatures spontanées. jobs@alder.example.</p>",
@@ -237,6 +240,9 @@ async fn refuses_forbidden_targets_and_peers_without_following_or_retrying() {
         "https://person:token@alder.example/jobs",
         "https://127.0.0.1/jobs",
         "https://service.internal/jobs",
+        "https://@alder.example/jobs",
+        "https:///alder.example/jobs",
+        "https://alder.example/jobs?access_token=synthetic-secret",
         "https://alder.example:8443/jobs",
     ] {
         let result = read_with(
