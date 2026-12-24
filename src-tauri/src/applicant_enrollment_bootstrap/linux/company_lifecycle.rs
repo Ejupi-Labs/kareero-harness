@@ -264,6 +264,9 @@ pub(super) struct ExistingPreparation {
     pub(super) records: Vec<Record>,
     pub(super) prefix_digest: [u8; 32],
     pub(super) complete_digest: [u8; 32],
+    // Retain only the bounded input from the verified read. A writer
+    // replaces the preparation after its independent durable reread.
+    pub(super) complete_bytes: Vec<u8>,
     pub(super) lifecycle: Option<Lifecycle>,
 }
 
@@ -292,18 +295,9 @@ pub(super) fn read_existing_preparation(
         records,
         prefix_digest: Sha256::digest(prefix).into(),
         complete_digest: Sha256::digest(&bytes).into(),
+        complete_bytes: bytes,
         lifecycle,
     })
-}
-
-pub(super) fn complete_digest(mut input: impl Read) -> Result<[u8; 32], Unconfirmed> {
-    let bound = MAX_CONTROL_BYTES + MAX_EXTENSION as u64;
-    let mut bytes = Vec::new();
-    input.by_ref().take(bound + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > bound {
-        return Err(Unconfirmed);
-    }
-    Ok(Sha256::digest(bytes).into())
 }
 
 /// Independent input facts come from the physical original enrollment owner,

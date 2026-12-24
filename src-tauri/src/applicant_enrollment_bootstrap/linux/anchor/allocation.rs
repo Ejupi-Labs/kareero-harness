@@ -2,7 +2,7 @@
 //! parent. The independent account control retains the reservation and original
 //! child witness across restarts. A directory name can never recover a child.
 use super::super::company_lifecycle::{
-    CompanyContext, ExistingPreparation, complete_digest, read_existing_preparation,
+    CompanyContext, ExistingPreparation, read_existing_preparation,
 };
 use super::super::registry::OriginalRegistryPair;
 use super::*;
@@ -1348,7 +1348,7 @@ impl<'a, 'control> PreparedRegistryWrite<'a, 'control> {
     fn current(&self) -> bool {
         let outer = self.workspace.control;
         let verify_control = || -> Result<bool, Unconfirmed> {
-            let (current, publication) = recover(&outer.path, outer.review.as_ref())?;
+            let (current, publication, _) = recover(&outer.path, outer.review.as_ref())?;
             let mut original_log = self.control_log.try_clone()?;
             original_log.rewind()?;
             Ok(publication == outer.original
@@ -1563,8 +1563,8 @@ impl<'a> PreparedRegistryRead<'a> {
                 ORIGINAL,
                 libc::O_RDONLY | libc::O_NONBLOCK,
             )?;
-            let (_, publication, original_digest) =
-                read_published_control(&outer.path, &published)?;
+            let (_, publication, bytes) = read_published_control(&outer.path, &published)?;
+            let original_digest: [u8; 32] = Sha256::digest(&bytes).into();
             if publication != outer.original {
                 return Err(Unconfirmed);
             }
@@ -1610,12 +1610,9 @@ impl<'a> PreparedRegistryRead<'a> {
     fn current(&self) -> bool {
         let outer = self.allocated.control;
         let control_matches = || -> Result<bool, Unconfirmed> {
-            let (current, publication) = recover(&outer.path, outer.review.as_ref())?;
-            let mut original_log = self.control_log.try_clone()?;
-            original_log.rewind()?;
-            Ok(publication == outer.original
-                && same_object(&current, &self.control_log)?
-                && complete_digest(&mut original_log)? == self.preparation.complete_digest)
+            let current = outer.rejoin_publication()?;
+            Ok(same_object(&current, &self.control_log)?
+                && matches_original_bytes(&self.control_log, &self.preparation.complete_bytes))
         };
         self.consent.original_review_current()
             && self
