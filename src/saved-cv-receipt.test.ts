@@ -4088,6 +4088,68 @@ it.each(contexts.flatMap(source => (['history', 'material_receipt', 'draft_recei
     expect(host.textContent).not.toMatch(/Start inspection|Mark reviewed/u);
   });
 
+it.each(contexts.flatMap(source => (['history', 'material_receipt', 'draft_receipt'] as const).map(kind => ({ source, kind }))))(
+  'shows the interrupted reservation of this $source $kind without offering another setup', async ({ source, kind }) => {
+    let response: unknown;
+    const entry = inspectionReceipt(source, kind, async () => response);
+    const { host, receipt, call, file, reference } = entry;
+    await click(receipt.action);
+    response = { state: 'setup_available', binding: file.binding };
+    await click(button(host, checkRecord));
+    const earlierOffer = button(host, setUpRecords)!;
+    expect(earlierOffer).toBeTruthy();
+    response = { state: 'reserved', binding: file.binding };
+    await click(button(host, checkRecord));
+    const text = host.querySelector<HTMLElement>('[data-saved-cv-inspection-result]')!;
+    expect(text.textContent).toContain('Inspection reserved for this version.');
+    expect(text.textContent).toContain('No saved pages were confirmed.');
+    expect(text.textContent).toContain(entry.row.document!.fileVersionId);
+    expect(text.textContent).toContain(entry.row.document!.filename);
+    expect(host.textContent).not.toMatch(/Uninspected|Setup available|Start inspection|Mark reviewed/u);
+    expect(button(host, setUpRecords)).toBeUndefined();
+    expect(button(host, 'Compare saved text')).toBeDefined();
+    expect(document.activeElement).toBe(text.parentElement);
+    expect(text.parentElement!.getAttribute('aria-labelledby')).toBe(text.id);
+    earlierOffer.click();
+    await click(button(host, checkRecord));
+    expect(host.querySelectorAll('[data-saved-cv-inspection-result]')).toHaveLength(1);
+    expect(call.mock.calls).toEqual([[command, { input: reference }],
+      ...Array.from({ length: 3 }, () => [checkInspection, { input: reference }])]);
+  });
+
+it.each(['wrong version', 'extra evidence', 'no binding'] as const)(
+  'does not claim a reserved inspection from %s', async fault => {
+    let response: unknown;
+    const entry = inspectionReceipt('Campaign', 'history', async () => response);
+    await click(entry.receipt.action);
+    const binding = structuredClone(entry.file.binding);
+    response = fault === 'no binding' ? { state: 'reserved' } : fault === 'extra evidence'
+      ? { state: 'reserved', binding, operationId: confirmationId }
+      : { state: 'reserved', binding: { ...binding, fileVersionId: fixtureId(992) } };
+    await click(button(entry.host, checkRecord));
+    expect(entry.host.textContent).toContain('Unconfirmed');
+    expect(entry.host.textContent).not.toContain('Inspection reserved');
+    expect(button(entry.host, setUpRecords)).toBeUndefined();
+    expect(entry.call).toHaveBeenCalledTimes(2);
+  });
+
+it('keeps a late reservation out of the next receipt after leaving History', async () => {
+  const wait = delayed();
+  const first = inspectionReceipt('Campaign', 'history', async () => wait.response);
+  await click(first.receipt.action);
+  await click(button(first.host, checkRecord));
+  first.receipt.close();
+  const second = inspectionReceipt('Panta', 'history', async () => undefined);
+  await click(second.receipt.action);
+  const target = button(second.host, checkRecord)!;
+  target.focus();
+  wait.deliver({ state: 'reserved', binding: first.file.binding });
+  await flush();
+  expect(document.activeElement).toBe(target);
+  expect(second.host.textContent).not.toContain('Inspection reserved');
+  expect(second.call).toHaveBeenCalledTimes(1);
+});
+
 it.each([{ enabled: false }, { enabled: 'true' }, { legacy: true }])('keeps ordinary file operations for %j', async options => {
   const entry = inspectionReceipt('Campaign', 'history', async () => { throw Error('unexpected inspection'); }, options);
   await click(entry.receipt.action);

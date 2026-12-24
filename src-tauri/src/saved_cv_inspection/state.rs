@@ -1417,6 +1417,33 @@ impl InspectionStore {
         Ok(value)
     }
 
+    /// The ordinary native reader already holds the original, existing lock
+    /// and has read the sole first ledger row. Prove the narrower passive state
+    /// without issuing a continuation or consulting installed configuration.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn check_unpublished_first(
+        &self,
+        verified: &VerifiedSavedVersion,
+        entry: &ReservedAdmission,
+        lock: AdmissionLockWitness,
+    ) -> Result<()> {
+        let reservation = &entry.reservation;
+        if &reservation.request.binding != verified.binding()
+            || !matches!(&verified.binding().lineage, SavedLineage::Draft { .. })
+        {
+            return Err(Failure::BindingUnconfirmed);
+        }
+        if !matches!(self.read_snapshot()?, SnapshotReadback::Absent)
+            || !self.can_continue(entry, None, Some(lock))
+            || !reservation.request.valid()
+            || !valid_id(&reservation.attempt_id)
+            || !valid_hash(&reservation.requested_configuration)
+        {
+            return Err(Failure::InspectionStateUnreadable);
+        }
+        Ok(())
+    }
+
     pub fn check(
         &self,
         verified: &VerifiedSavedVersion,
@@ -2508,6 +2535,64 @@ mod tests {
     };
 
     const ARTIFACTS: Artifacts = Artifacts::AVAILABLE;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn ordinary_first_start_needs_exact_binding_lock_and_positive_snapshot_absence() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = InspectionStore::new(temp.path(), None);
+        let binding = binding();
+        let saved = verified(&binding);
+        let lock = AdmissionLockWitness {
+            file: ((1, 2), (1, 3)),
+            nonce: Uuid::new_v4(),
+        };
+        let original = ReservedAdmission {
+            reservation: AdmissionReservation {
+                request: start(&binding, "ordinary-original"),
+                attempt_id: "ordinary-attempt".into(),
+                requested_configuration: CONFIGURATION.into(),
+                store_witness: Uuid::new_v4(),
+                first_snapshot: true,
+                lock,
+            },
+            phase: ReservationPhase::Unpublished,
+        };
+        let check = |entry| store.check_unpublished_first(&saved, entry, lock);
+        assert!(check(&original).is_ok());
+        assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
+
+        let mut changed = original.clone();
+        changed.phase = ReservationPhase::PublicationFenced;
+        assert!(check(&changed).is_err());
+        changed.phase = ReservationPhase::SnapshotPublicationClaimed;
+        assert!(check(&changed).is_err());
+        changed = original.clone();
+        changed.reservation.request.binding.file_version_id = "another-saved-version".into();
+        assert_eq!(check(&changed), Err(Failure::BindingUnconfirmed));
+        changed = original.clone();
+        changed.reservation.request.intent = AdmissionIntent::Retry {
+            expected_predecessor: "earlier-attempt".into(),
+        };
+        assert!(check(&changed).is_err());
+        changed = original.clone();
+        changed.reservation.first_snapshot = false;
+        assert!(check(&changed).is_err());
+        changed = original.clone();
+        changed.reservation.lock.nonce = Uuid::new_v4();
+        assert!(check(&changed).is_err());
+
+        let witness = temp.path().join(ADMISSION_WITNESS_FILE);
+        fs::write(&witness, original.reservation.store_witness.as_bytes()).unwrap();
+        assert!(check(&original).is_err());
+        fs::remove_file(witness).unwrap();
+        let snapshot = temp.path().join(RECORD_FILE);
+        fs::write(&snapshot, b"unreadable snapshot").unwrap();
+        assert!(check(&original).is_err());
+        fs::remove_file(snapshot).unwrap();
+        assert!(check(&original).is_ok());
+        assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
+    }
 
     fn counts(
         store: &InspectionStore,
