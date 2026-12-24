@@ -440,3 +440,6 @@ pub(crate) fn shelf(
         },
     )?)
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod prepared_tests;
