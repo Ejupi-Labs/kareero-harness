@@ -55,3 +55,10 @@ For the first Save only, let the installed verifier schedule its next structural
 Require the same single physical Save, fresh verified presentation, independent second observation, full acquisition of the receipt and controls, ordinary file check, and inspection and comparison. Leave Review, Inspect and other journeys unchanged. If a Save acquisition fails, distinguish failures locating the editor, file section or heading, checking the children and confirming the section again using fixed content-free reasons. Retain earlier reasons.
 
 Exercise replacement during the pending state, changes without a useful signal, an early refusal, a sustained stream of events and definitive structural failures. A later healthy tree cannot rescue a failed acquisition. Verify one Save at most and no next action after ambiguity. Keep the same installed checks and deadlines on a new candidate.
+
+
+## Keep the CV file region stable through the first Save
+
+The installed visit at e20122cb stopped at `campaign-draft-original-save-arrival-flat-count` after confirming the Campaign draft. This reason does not name the failing count read or confirm any file write. Give the existing CV file area an accessible name from its visible heading so supported projections can keep its controls and evidence in a distinct region. Keep that same heading and region through the first Save, its pending Check and its confirmed original. Preserve selected text and the focus of a reader who moves away. Keep the saved file identity and next inspection action in this region.
+
+Bind a named native region to the exact visible heading and the original editor branch. Continue to accept the previously verified unnamed and flat projections only under their original checks. A current Save notification is still verified where it arrives, and the next detailed read waits for the existing bounded coalescing interval. The notification and the elapsed interval cannot establish success. Still require the complete independent identity, revision, ordered evidence and current inspection action before moving on.

@@ -1646,6 +1646,62 @@ class OriginalDraftArrival(unittest.TestCase):
                 fixture.journey.key.assert_called_once_with('Return')
                 self.assertEqual(fixture.listener.deregister.call_count, len(cv.ARRIVAL_EVENTS))
 
+    def test_named_file_region_waits_for_the_settled_saved_view_after_a_current_notification(self):
+        fixture = self.save_fixture()
+        fixture.editor.role = 'landmark'
+        fixture.editor.name = 'CV file'
+        fixture.tree[:] = fixture.projection()
+        fixture.journey.focus.return_value = next(item for item in fixture.tree if item['id'] is fixture.activation)
+        editor_heading = fixture.draft.children[0]
+        read_editor_heading = editor_heading.getState
+        early_reads = []
+
+        def save(_):
+            group = ArrivalNode('grouping', f'{cv.FILENAME} Saved file version {self.version} Revision 1 · 42 bytes',
+                                fixture.editor)
+            ArrivalNode('paragraph', f'Saved file version {self.version}', group)
+            ArrivalNode('push button', cv.action_label('Inspect exported CV', self.version),
+                        fixture.editor, states=cv.AVAILABLE)
+
+            def during_save():
+                early_reads.append(True)
+                raise RuntimeError('the editor is between presentations')
+
+            editor_heading.getState = during_save
+            self.event(fixture, group, 'object:state-changed:showing')
+
+        fixture.journey.key.side_effect = save
+        with self.clock(lambda: setattr(editor_heading, 'getState', read_editor_heading)):
+            self.assertEqual(self.activate(fixture, 'save'), 15)
+        self.assertEqual(early_reads, [])
+        fixture.journey.key.assert_called_once_with('Return')
+        fixture.journey.snapshot.assert_called_once_with()
+        self.assertEqual(fixture.listener.deregister.call_count, len(cv.ARRIVAL_EVENTS))
+
+    def test_a_named_file_region_must_keep_its_own_name_and_current_heading(self):
+        for changed in ('name', 'heading'):
+            with self.subTest(changed=changed):
+                fixture = self.save_fixture()
+                fixture.editor.role = 'landmark'
+                fixture.editor.name = 'CV file'
+                fixture.tree[:] = fixture.projection()
+                fixture.journey.focus.return_value = next(item for item in fixture.tree if item['id'] is fixture.activation)
+
+                def save(_):
+                    target = fixture.editor if changed == 'name' else fixture.editor.children[0]
+                    target.name = 'Different file'
+                    ArrivalNode('grouping', f'{cv.FILENAME} Saved file version {self.version} Revision 1 · 42 bytes',
+                                fixture.editor)
+
+                fixture.journey.key.side_effect = save
+                detail = 'file-section' if changed == 'name' else 'file-heading'
+                with (self.clock(), self.assertRaisesRegex(
+                        cv.WindowFailure, f'^campaign-draft-original-save-arrival-{detail}$')):
+                    self.activate(fixture, 'save')
+                fixture.journey.key.assert_called_once_with('Return')
+                fixture.journey.snapshot.assert_called_once_with()
+                self.assertEqual(fixture.listener.deregister.call_count, len(cv.ARRIVAL_EVENTS))
+
     def test_reads_the_same_final_file_section_when_editor_status_is_hidden_then_added(self):
         for stage in ('review', 'save'):
             with self.subTest(stage=stage):
