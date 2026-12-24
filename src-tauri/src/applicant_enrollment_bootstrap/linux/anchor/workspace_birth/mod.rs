@@ -409,13 +409,22 @@ fn read_bytes(
     checked_close(file)?;
     #[cfg(test)]
     PUBLICATION_READ_COUNTS.with(|counts| {
-        let Some(mut observed) = counts.get() else { return; };
-        let index = if leaf == ORIGIN { 0 }
-            else if leaf == CHAIN { 1 }
-            else if leaf == TERMINAL { 2 }
-            else if leaf == c"origin-reserved.json" { 3 }
-            else if leaf == c"origin-settled.json" { 4 }
-            else { return; };
+        let Some(mut observed) = counts.get() else {
+            return;
+        };
+        let index = if leaf == ORIGIN {
+            0
+        } else if leaf == CHAIN {
+            1
+        } else if leaf == TERMINAL {
+            2
+        } else if leaf == c"origin-reserved.json" {
+            3
+        } else if leaf == c"origin-settled.json" {
+            4
+        } else {
+            return;
+        };
         observed[index] += 1;
         counts.set(Some(observed));
     });

@@ -286,15 +286,20 @@ impl Held {
     fn current(&self) -> Result<(), Unconfirmed> {
         let materials = self.originals()?;
         self.log_writes.settled()?;
-        let bytes = self.records.checked_bytes(&self.account, WORKSPACE, &self.entries)?;
-        let verified = self.records.verify_publication(&self.account, &materials, &bytes)?;
+        let bytes = self
+            .records
+            .checked_bytes(&self.account, WORKSPACE, &self.entries)?;
+        let verified = self
+            .records
+            .verify_publication(&self.account, &materials, &bytes)?;
         require(
             verified.endpoint == self.verified.endpoint
                 && verified.lifecycle == self.verified.lifecycle,
         )?;
         // The freshly compared bytes stay inside one synchronous check. All
         // the original name and content watches cover canonical verification.
-        self.records.current_names(&self.account, WORKSPACE, &self.entries)?;
+        self.records
+            .current_names(&self.account, WORKSPACE, &self.entries)?;
         self.original_watches()?;
         self.log_writes.settled()?;
         self.entries.settled()?;
