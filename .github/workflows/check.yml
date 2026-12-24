@@ -152,7 +152,7 @@ jobs:
           rustup toolchain install 1.96.0 --profile minimal
           rustup target add x86_64-unknown-linux-gnu --toolchain 1.96.0
       - name: Verify the installed applicant observation controls
-        run: python3 -B -m unittest discover -s tests/desktop-distribution -p test_installed_applicant_check.py
+        run: python3 -B -m unittest discover -s tests/desktop-distribution -p 'test_installed_applicant*.py'
       - name: Build and verify the ordinary Linux package
         run: |
           set -euo pipefail
@@ -176,7 +176,10 @@ jobs:
             exit 1
           fi
           visit=tests/desktop-distribution/run_installed_applicant.sh
-          bash "$visit" "$1" "$output/package.json" "$EXPECTED_REVISION" "$tree"
+          # Only a positively retired, pre-Save form refusal has status 42.
+          writing=0
+          bash "$visit" "$1" "$output/package.json" "$EXPECTED_REVISION" "$tree" || writing=$?
+          case "$writing" in 0|42) ;; *) exit "$writing" ;; esac
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] &&
              [ "$GITHUB_REF" = refs/heads/feature/prepare-a-personal-application-without-an-advertised-job ]; then
             test "$GITHUB_SHA" = "$EXPECTED_REVISION"
@@ -188,6 +191,7 @@ jobs:
             test -z "$(git status --porcelain --untracked-files=all)"
             bash "$visit" "$1" "$output/package.json" "$EXPECTED_REVISION" "$tree" "$binary"
           fi
+          if [ "$writing" -ne 0 ]; then exit 1; fi
 
   windows-arm64:
     runs-on: windows-11-arm

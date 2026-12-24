@@ -35,6 +35,7 @@ FIRST_USE_HELD = START + ("setup-held", "first-window-closed", "absence-verified
 ENROLLMENT = ("setup-ready", "review-no-effects", "enrollment-confirmed", "first-window-closed", "genesis-verified")
 WRITER = ("writing-window", "empty-visible", "direction-reviewed", "direction-saved", "writer-closed", "save-verified")
 READER = ("reader-window", "current-discovered", "source-read", "source-focus-returned", "check-confirmed", "reader-closed", "unchanged-after-read")
+WRITING_FORM_REFUSALS = {"writing-add", "writing-text", "writing-italian", "writing-review", "writing-save-confirmation"}
 REASONS = {"complete", "first-use-unavailable", "account-preflight", "package-verification", "occupied-workspace",
            "session-start", "window-start", "window-identity", "accessibility-unavailable", "control-unavailable",
            "review-association", "setup-unavailable", "enrollment-unavailable", "writing-unavailable",
@@ -112,7 +113,7 @@ def reasons(route):
         from installed_company_draft_window import REASONS as WINDOW_REASONS
 
         return REASONS | ACTOR_REASONS | WINDOW_REASONS
-    return REASONS
+    return REASONS | WRITING_FORM_REFUSALS
 
 
 def new_receipt(route, pins):
@@ -150,6 +151,11 @@ def valid_receipt(receipt, route, pins, returncode):
     reason, outcome = receipt["reason"], receipt["outcome"]
     if not isinstance(reason, str) or reason not in reasons(route):
         return None
+    if reason in WRITING_FORM_REFUSALS:
+        at_review = expected[:expected.index("empty-visible") + 1]
+        originals = set(required_evidence(route)) - {"saved", "afterRead"}
+        if outcome != "FAIL" or tuple(events) != at_review or set(evidence) != originals:
+            return None
     if outcome == "PASS":
         if (reason != "complete" or tuple(events) != expected or set(evidence) != set(required_evidence(route))
                 or evidence["afterRead"] != evidence["saved"]):
@@ -180,6 +186,24 @@ def summarize_routes(pins, routes):
     return {"schema": "installed-applicant-check-v1", "platform": "linux-x86_64", **pins,
             "outcome": outcome, "routes": observed,
             "separateQualification": ["painted-visual-review", "speech", "letter-return", "other-platforms"]}
+
+
+def writing_status(summary, blank_status, fact_status, independent):
+    """Use a distinct nonzero status only for a fully retired, pre-Save stop."""
+    if blank_status != 0 or fact_status != 0:
+        return 1
+    if summary["outcome"] == "PASS":
+        return 0
+    if independent and summary["outcome"] == "FAIL":
+        for route in ROUTES:
+            # summarize_routes already validated each observation, package pin
+            # and evidence set. Missing or unusable carrier data is INCOMPLETE.
+            checked = summary["routes"][route]
+            if checked["outcome"] != "PASS" and not (
+                    checked["outcome"] == "FAIL" and checked["reason"] in WRITING_FORM_REFUSALS):
+                return 1
+        return 42
+    return 1
 
 
 def sha(data):
@@ -667,6 +691,7 @@ def main():
     report.add_argument("blank_status", type=int)
     report.add_argument("fact", type=Path)
     report.add_argument("fact_status", type=int)
+    report.add_argument("--independent-company", action="store_true")
     args = parser.parse_args()
     pins = {name: getattr(args, name) for name in PIN_LENGTHS}
     if not all(exact_hex(pins[name], length) for name, length in PIN_LENGTHS.items()):
@@ -687,7 +712,7 @@ def main():
         result = summarize_routes(pins, {"first-launch": read_route(args.blank, args.blank_status, "first-launch", pins),
                                          "existing-fact": read_route(args.fact, args.fact_status, "existing-fact", pins)})
         print(json.dumps(result, sort_keys=True))
-        return 0 if result["outcome"] == "PASS" else 1
+        return writing_status(result, args.blank_status, args.fact_status, args.independent_company)
     if args.action == "recover":
         try:
             data = read_private_result(registered_home(args.route))

@@ -149,5 +149,11 @@ blank_status=$?
 run_route existing-fact kareero-writing-fact >"$reports/fact-carrier.log" 2>&1
 fact_status=$?
 set -e
+summary_options=()
+if [[ ${GITHUB_REPOSITORY:-} == Ejupi-Labs/kareero-harness && ${GITHUB_EVENT_NAME:-} == workflow_dispatch &&
+      ${GITHUB_REF:-} == refs/heads/feature/prepare-a-personal-application-without-an-advertised-job &&
+      ${GITHUB_SHA:-} == "$revision" ]]; then
+    summary_options+=(--independent-company)
+fi
 python3 -B "$driver/installed_applicant_check.py" "${pins[@]}" summarize \
-    "$reports/first-launch.json" "$blank_status" "$reports/existing-fact.json" "$fact_status"
+    "$reports/first-launch.json" "$blank_status" "$reports/existing-fact.json" "$fact_status" "${summary_options[@]}"

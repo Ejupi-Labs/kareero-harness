@@ -22,6 +22,55 @@ def result(route):
 
 
 class RouteReceiptTests(unittest.TestCase):
+    def test_only_a_retired_verified_pre_save_refusal_allows_the_separate_draft_visit(self):
+        def stopped(route, reason):
+            item = result(route)
+            prefix = item["observations"][:item["observations"].index("empty-visible") + 1]
+            item.update(observations=prefix, outcome="FAIL", reason=reason,
+                        viewports=item["viewports"][:2],
+                        evidence={k: v for k, v in item["evidence"].items() if k not in ("saved", "afterRead")})
+            return item
+
+        def status(blank, fact, blank_code=0, fact_code=0, independent=True):
+            raw = {"first-launch": blank, "existing-fact": fact}
+            summary = check.summarize_routes(PINS, raw)
+            return check.writing_status(summary, blank_code, fact_code, independent)
+
+        blank, fact = result("first-launch"), result("existing-fact")
+        self.assertEqual(status(blank, fact), 0)
+        self.assertEqual(status(blank, fact, 97), 1)
+        for reason in ("writing-add", "writing-text", "writing-italian", "writing-review", "writing-save-confirmation"):
+            left, right = (stopped(route, reason) for route in check.ROUTES)
+            self.assertEqual(status(left, right), 42)
+            self.assertEqual(status(left, fact), 42)
+            self.assertEqual(status(blank, right), 42)
+            self.assertEqual(status(left, right, independent=False), 1)
+            for code in (1, 42, 96, 97):
+                self.assertEqual(status(left, right, blank_code=code), 1)
+                self.assertEqual(status(left, right, fact_code=code), 1)
+            for bad in (None, {**right, "outcome": "INCOMPLETE"}, {**right, "reason": "control-unavailable"},
+                        {**right, "reason": "window-identity"}, {**right, "evidence": {}},
+                        {**right, "observations": right["observations"][:-1]},
+                        {**right, "observations": [*right["observations"], "direction-reviewed"]},
+                        {**right, "evidence": {**right["evidence"], "saved": "f" * 64}},
+                        *({**right, k: "f" * len(v)} for k, v in PINS.items())):
+                self.assertEqual(status(left, bad), 1)
+            self.assertIsNone(check.valid_receipt({**right, "observations": right["observations"][:-1]},
+                                                  "existing-fact", PINS, 0))
+
+    def test_company_visit_does_not_convert_a_clean_pre_save_refusal_to_success(self):
+        workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/check.yml").read_text()
+        start = workflow.index("          writing=0")
+        end = workflow.index('          if [ "$writing" -ne 0 ]; then exit 1; fi', start)
+        visit = workflow[start:end]
+        self.assertIn('case "$writing" in 0|42) ;; *) exit "$writing" ;; esac', visit)
+        self.assertIn('if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]', visit)
+        self.assertIn('test "$GITHUB_SHA" = "$EXPECTED_REVISION"', visit)
+        self.assertEqual(visit.count('bash "$visit"'), 2)
+        self.assertIn('"$tree" "$binary"', visit)
+        self.assertNotIn('exit 0', visit)
+        self.assertNotIn('continue-on-error', visit)
+
     def test_complete_routes_require_every_positive_observation(self):
         for route in check.ROUTES:
             receipt = result(route)

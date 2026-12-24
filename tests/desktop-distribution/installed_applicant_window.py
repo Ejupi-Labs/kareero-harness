@@ -16,6 +16,9 @@ from installed_applicant_check import CheckFailure, VISIBLE_TEXT_ROLES, confirma
 
 BUTTONS = ("push button", "button")
 ENTRIES = ("entry", "text")
+CHECKBOXES = ("check box",)
+WRITING_CONTROLS = BUTTONS + ENTRIES + CHECKBOXES
+WRITING_FOCUS = {"FOCUSED", "FOCUSABLE"}
 STATES = ("FOCUSED", "FOCUSABLE", "SHOWING", "VISIBLE", "SENSITIVE", "ENABLED", "CHECKED", "EDITABLE")
 ACCESS_ERRORS = (GLib.Error, RuntimeError, AttributeError, NotImplementedError, ValueError, OSError)
 
@@ -103,14 +106,50 @@ def relations(node, kind):
     return normalize(" ".join(values))
 
 
-def describe(node):
+def _writing_label_text(node, depth=0):
+    if depth > 3:
+        return ()
+    node.clear_cache()
+    role = node.getRoleName()
+    if depth and (role in BUTTONS + CHECKBOXES or
+                  (role in ENTRIES and node.getState().contains(pyatspi.STATE_EDITABLE))):
+        return ()
+    # WebKit may expose the same label as both text and an accessible name.
+    observed = [normalize(value.replace("\ufffc", "")) for value in (node.name or "", get_text(node))]
+    for index in range(min(node.childCount, 16)):
+        observed.extend(_writing_label_text(node.getChildAtIndex(index), depth + 1))
+    return tuple(dict.fromkeys(value for value in observed if value))
+
+
+def _writing_labels(node):
+    return tuple(_writing_label_text(relation.getTarget(index))
+                 for relation in node.getRelationSet() if relation.getRelationType() == pyatspi.RELATION_LABELLED_BY
+                 for index in range(min(relation.getNTargets(), 2)))
+
+
+def _writing_value(node):
+    try:
+        text = node.queryText()
+        count = text.characterCount
+        return text.getText(0, count) if 0 <= count <= 14000 else None
+    except ACCESS_ERRORS:
+        return None
+
+
+def describe(node, *, writing=False):
     state = node.getState()
     role = node.getRoleName()
     if role == "section" and node.childCount == 0:
         role = "section-text"
     result = {"name": normalize(node.name or ""), "role": role,
               "text": get_text(node), "states": {name for name in STATES if state.contains(getattr(pyatspi, "STATE_" + name))}}
-    if not result["name"] and result["role"] in BUTTONS + ENTRIES + ("check box",):
+    if writing and (role in BUTTONS + CHECKBOXES
+                    or role in ENTRIES and {"EDITABLE", "FOCUSABLE"} & result["states"]
+                    or WRITING_FOCUS <= result["states"]):
+        result.update(native_name=result["name"], labels=_writing_labels(node), control_identity=node)
+        if role in ENTRIES and "EDITABLE" in result["states"]:
+            result["value"] = _writing_value(node)
+    elif not writing and not result["name"] and result["role"] in WRITING_CONTROLS:
         result["name"] = relations(node, pyatspi.RELATION_LABELLED_BY)
     if result["role"] in VISIBLE_TEXT_ROLES or "FOCUSED" in result["states"]:
         try:
@@ -125,7 +164,7 @@ def describe(node):
     return result
 
 
-def accessibility(pid):
+def accessibility(pid, *, writing=False):
     records = []
     visited = 0
 
@@ -134,10 +173,14 @@ def accessibility(pid):
         visited += 1
         require(visited <= 1500 and depth <= 50, "accessibility-unavailable")
         try:
-            records.append(describe(node))
+            if writing:
+                node.clear_cache()
+            records.append(describe(node, writing=writing))
             for index in range(node.childCount):
                 walk(node.getChildAtIndex(index), depth + 1)
         except ACCESS_ERRORS:
+            if writing:
+                raise
             return
 
     try:
@@ -158,6 +201,40 @@ def blob(tree):
 def controls(tree, name, roles):
     return [node for node in tree if node["name"] == name and node["role"] in roles
             and {"ENABLED", "SENSITIVE"} <= node["states"]]
+
+
+def _writing_control(rows, name, roles, reason):
+    candidates = [row for row in rows if "native_name" in row
+                  and (row["native_name"] == name or any(name in label for label in row["labels"]))]
+    require(len(candidates) <= 1, reason)
+    if not candidates:
+        return None
+    node, = candidates
+    labels = node["labels"]
+    require(node["role"] in roles and node["native_name"] in ("", name)
+            and (not labels or labels == ((name,),)), reason)
+    required = {"VISIBLE", "SENSITIVE", "ENABLED", "FOCUSABLE"}
+    if roles == ENTRIES:
+        required.add("EDITABLE")
+    return node if required <= node["states"] else None
+
+
+def _writing_focus_owners(rows):
+    return [row for row in rows if WRITING_FOCUS <= row["states"]
+            and row["role"] not in ("document web", "scroll pane", "application", "frame")]
+
+
+def _writing_focused(rows, node):
+    focused = _writing_focus_owners(rows)
+    return len(focused) == 1 and focused[0] is node
+
+
+def _writing_in_view(node, client):
+    rect = node.get("rect")
+    left, top, width, height = client
+    return (rect and rect[2] > 0 and rect[3] > 0 and {"VISIBLE", "SHOWING"} <= node["states"]
+            and left - 1 <= rect[0] and top - 1 <= rect[1] and rect[0] + rect[2] <= left + width + 1
+            and rect[1] + rect[3] <= top + height + 1)
 
 
 def group_gone(pid):
@@ -388,17 +465,81 @@ class Window:
         self.click("Writing preferences")
         self.texts("Applicant · " + applicant, state, reason="writing-unavailable")
 
+    def _writing_snapshot(self):
+        self.active()
+        rows = accessibility(self.process.pid, writing=True)
+        client = self.client()
+        self.active()
+        return rows, client
+
+    def _writing_focus(self, name, roles, reason):
+        deadline = time.monotonic() + 15
+        target = None
+        arrived = False
+        tabs = 0
+        while time.monotonic() < deadline:
+            rows, client = self._writing_snapshot()
+            require(time.monotonic() < deadline, reason)
+            node = _writing_control(rows, name, roles, reason)
+            if target is not None:
+                require(node is not None and node["control_identity"] == target, reason)
+            if node is not None:
+                target = node["control_identity"]
+                if "FOCUSED" in node["states"]:
+                    require(_writing_focused(rows, node), reason)
+                    arrived = True
+                    if _writing_in_view(node, client):
+                        return node
+                else:
+                    require(not arrived and tabs < 55 and len(_writing_focus_owners(rows)) <= 1, reason)
+                    self.key("Tab")
+                    tabs += 1
+            time.sleep(0.07)
+        raise CheckFailure(reason)
+
+    def _writing_readback(self, name, roles, target, reason, accepts, *, pending_reason=None):
+        deadline = time.monotonic() + 15
+        refusal = reason
+        while time.monotonic() < deadline:
+            rows, client = self._writing_snapshot()
+            require(time.monotonic() < deadline, refusal)
+            node = _writing_control(rows, name, roles, reason)
+            require(node is not None and node["control_identity"] == target["control_identity"]
+                    and _writing_focused(rows, node), reason)
+            refusal = reason
+            if _writing_in_view(node, client):
+                if accepts(node, rows, client):
+                    return
+                refusal = pending_reason or reason
+            time.sleep(0.12)
+        raise CheckFailure(refusal)
+
     def review_direction(self, direction):
-        self.click("Add a writing preference")
-        self.type("Direction", direction)
-        check = self.focus("Italian", ("check box",))
+        self._writing_focus("Add a writing preference", BUTTONS, "writing-add")
+        self.key("Return")
+        field = self._writing_focus("Direction", ENTRIES, "writing-text")
+        require(field.get("value") == "", "writing-text")
+        self.active()
+        input_command("xdotool", "type", "--clearmodifiers", "--delay", "12", direction)
+        self._writing_readback("Direction", ENTRIES, field, "writing-text",
+                                lambda node, _rows, _client: node.get("value") == direction)
+        check = self._writing_focus("Italian", CHECKBOXES, "writing-italian")
         require("CHECKED" not in check["states"], "review-association")
         self.key("space")
-        self.wait(lambda tree: any("CHECKED" in node["states"] for node in controls(tree, "Italian", ("check box",))))
-        self.click("Review direction")
-        button, _ = self.focused_review("Save direction", "Review your direction", "Synthetic writing applicant",
-                                        direction, "Italian", "across goals")
-        require(all(value in button["description"] for value in ("Synthetic writing applicant", direction, "Italian", "across goals")), "review-association")
+        self._writing_readback("Italian", CHECKBOXES, check, "writing-italian",
+                                lambda node, _rows, _client: "CHECKED" in node["states"])
+        self._writing_focus("Review direction", BUTTONS, "writing-review")
+        self.key("Return")
+        button = self._writing_focus("Save direction", BUTTONS, "writing-save-confirmation")
+        description = ("Synthetic writing applicant", direction, "Italian", "across goals")
+
+        def has_review(node, rows, client):
+            visible = visible_text(rows, client)
+            return (all(value in visible for value in ("Review your direction", *description))
+                    and all(value in node["description"] for value in description))
+
+        self._writing_readback("Save direction", BUTTONS, button, "writing-save-confirmation",
+                                has_review, pending_reason="review-association")
 
     def save_direction(self, direction):
         self.focus("Save direction")
