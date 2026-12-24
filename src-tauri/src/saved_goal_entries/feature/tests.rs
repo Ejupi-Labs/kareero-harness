@@ -145,7 +145,7 @@ fn protected_assessment_purposes_separate_the_passive_read_and_publication() {
         applicant_enrollment_review::local_letter_test_owner,
     };
     use std::{io::Error, os::fd::AsRawFd};
-    let Some(fixture) = local_letter_test_owner::initialized() else {
+    let Some(fixture) = local_letter_test_owner::enrolled_for_employer_decisions() else {
         return;
     };
     let issuer = FirstApplicantAuthority::new(fixture.config.clone());
