@@ -9,9 +9,12 @@ import installed_word_folder as gtk
 from installed_workspace_window import WindowFailure, command, in_view
 
 
+PRE_PACKET_REASONS = frozenset(f'word-copy-{stage}-{detail}'
+    for stage in ('draft-back', 'preparation-back', 'review-documents', 'save-packet')
+    for detail in ('unreached', 'unavailable', 'lost'))
 REASONS = frozenset('word-copy-' + phase for phase in (
     'original', 'library', 'review', 'save', 'packet', 'reader', 'panel', 'result', 'restart',
-))
+)) | PRE_PACKET_REASONS
 ID = re.compile(cv.ID)
 DIGEST = re.compile(r'[0-9a-f]{64}')
 VISIBLE = {'VISIBLE'}
@@ -117,10 +120,65 @@ def activate(journey, label, selector, phase, *, before_input=None):
     journey.activate(label, selector=pinned, verified=True, witness=witness)
 
 
-def guarded_button(tree, heading, label, phase):
+def activate_pre_packet(journey, stage, selector, *, reverse=False):
+    """Pin one activation and keep the established 15s/40s traversal bounds."""
+    deadline = time.monotonic() + 15
+    unavailable = False
+    while time.monotonic() < deadline:
+        tree, _ = journey.snapshot()
+        current = selector(tree)
+        if current is not None:
+            unavailable = True
+            if READY <= current["states"] and time.monotonic() < deadline:
+                binding = cv.control_binding(tree, current)
+                break
+        time.sleep(.10)
+    else:
+        raise CopyFailure(stage + ('-unavailable' if unavailable else '-unreached'))
+
+    def pinned(tree):
+        current = selector(tree)
+        require(current is not None and cv.control_binding(tree, current) == binding, stage + '-lost')
+        return current
+
+    def focused(tree, current):
+        focus = cv.focus_leaf(tree)
+        return focus is not None and focus["id"] == current["id"]
+
+    deadline = time.monotonic() + 40
+    unavailable = False
+    for _ in range(90):
+        if time.monotonic() >= deadline:
+            break
+        tree, view = journey.snapshot()
+        current = pinned(tree)
+        if not READY <= current["states"]:
+            unavailable = True
+        elif focused(tree, current):
+            if cv.AVAILABLE <= current["states"] and in_view(current, view):
+                tree, view = journey.snapshot()
+                current = pinned(tree)
+                require(focused(tree, current) and cv.AVAILABLE <= current["states"] and in_view(current, view)
+                        and time.monotonic() < deadline, stage + '-lost')
+                journey.key('Return')
+                return
+            unavailable = True
+        elif time.monotonic() < deadline:
+            journey.key('shift+Tab' if reverse else 'Tab')
+        else:
+            break
+        time.sleep(.06)
+    raise CopyFailure(stage + ('-unavailable' if unavailable else '-unreached'))
+
+
+def guarded_button(tree, heading, label, phase, *, optional=False):
     if not has(tree, heading, {'heading'}):
         return None
     _, scope = section(tree, heading, phase)
+    if optional:
+        matches = cv.named_buttons(scope, label)
+        require(len(matches) <= 1, phase + '-lost')
+        return matches[0] if matches else None
     return button(scope, label, phase)
 
 
@@ -204,18 +262,18 @@ def pick_document(journey, document):
 
     def review(tree):
         require(selected(tree) is not None, phase)
-        return guarded_button(tree, 'Saved documents', 'Review selected documents', phase)
+        return guarded_button(tree, 'Saved documents', 'Review selected documents', 'review-documents', optional=True)
 
-    activate(journey, 'Review selected documents', review, phase)
+    activate_pre_packet(journey, 'review-documents', review)
 
 
 @dataclass(frozen=True)
 class Card:
     packet_id: str
-    action: dict
+    action: dict | None
 
 
-def packet_card(tree, document, identity, saved, packet_id=None):
+def packet_card(tree, document, identity, saved, packet_id=None, *, optional_save=False):
     phase = 'packet' if saved else 'review'
     title = 'Saved packet' if saved else 'Review your packet'
     if not has(tree, title, {'heading'}):
@@ -237,7 +295,12 @@ def packet_card(tree, document, identity, saved, packet_id=None):
     require(parent is not None and parent in scope and parent['role'] == 'list' and
             [row['id'] for row in scope if row['role'] == 'list item' and row['parent'] == parent['id']] == [item['id']], phase)
     label = cv.action_label('Read saved CV', document.version) if saved else 'Save this packet'
-    action = button(scope, label, phase)
+    if optional_save and not saved:
+        matches = cv.named_buttons(scope, label)
+        require(len(matches) <= 1, 'save-packet-lost')
+        action = matches[0] if matches else None
+    else:
+        action = button(scope, label, phase)
     if saved:
         require(action in cv.children(tree, item), phase)
     return Card(found, action)
@@ -251,19 +314,19 @@ def save_packet(journey, file):
     def leave_draft(tree):
         version, length, _, _ = cv.saved_file_identity(tree)
         require((version, length) == (document.version, document.size), 'original')
-        return guarded_button(tree, 'Campaign CV draft', 'Back to document preparation', 'original')
+        return guarded_button(tree, 'Campaign CV draft', 'Back to document preparation', 'draft-back', optional=True)
 
-    activate(journey, 'Back to document preparation', leave_draft, 'original')
-    activate(journey, 'Back to packet', lambda tree: guarded_button(tree, 'Prepare a document', 'Back to packet', 'library'),
-             'library')
+    activate_pre_packet(journey, 'draft-back', leave_draft, reverse=True)
+    activate_pre_packet(journey, 'preparation-back', lambda tree:
+        guarded_button(tree, 'Prepare a document', 'Back to packet', 'preparation-back', optional=True), reverse=True)
     pick_document(journey, document)
-    _, _, reviewed = wait(journey, lambda tree: packet_card(tree, document, identity, False), 'review')
+    _, _, reviewed = wait(journey, lambda tree: packet_card(tree, document, identity, False, optional_save=True), 'review')
 
     def save(tree):
-        card = packet_card(tree, document, identity, False, reviewed.packet_id)
+        card = packet_card(tree, document, identity, False, reviewed.packet_id, optional_save=True)
         return card.action if card else None
 
-    activate(journey, 'Save this packet', save, 'save')
+    activate_pre_packet(journey, 'save-packet', save)
 
     def confirmed(tree):
         card = packet_card(tree, document, identity, True, reviewed.packet_id)

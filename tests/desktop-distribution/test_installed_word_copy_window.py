@@ -71,6 +71,55 @@ def saved_cv_packet():
 
 
 class PacketWindow(unittest.TestCase):
+    def test_saved_file_return_uses_reverse_for_both_back_actions_only(self):
+        journey = Mock()
+        file = SimpleNamespace(document=FILE, lineage={"opportunity": {"observation": {
+            "authority": IDENTITY[0], "tenant": IDENTITY[1], "postingId": IDENTITY[2],
+        }}})
+        reviewed = SimpleNamespace(packet_id=PACKET)
+        with (patch.object(actor, 'activate_pre_packet') as activate,
+              patch.object(actor, 'pick_document') as pick,
+              patch.object(actor, 'wait', return_value=(None, None, reviewed))):
+            self.assertEqual(actor.save_packet(journey, file), PACKET)
+        self.assertEqual([(call.args[1], call.kwargs.get('reverse', False)) for call in activate.call_args_list],
+                         [('draft-back', True), ('preparation-back', True), ('save-packet', False)])
+        pick.assert_called_once_with(journey, FILE)
+
+    def test_pre_packet_activation_checks_reverse_focus_and_fresh_target(self):
+        view = (0, 0, 100, 100)
+        control = row('back', 'panel', 'push button', 'Back to packet')
+        focused = dict(control, states=control['states'] | {'FOCUSED'})
+        panel = row('panel', None, 'section')
+        start = [panel, control]
+        arrived = [panel, focused]
+        for final in (arrived, [panel], [panel, dict(focused, rect=(5, 85, 90, 20))]):
+            with self.subTest(final=final):
+                journey = Mock()
+                journey.snapshot.side_effect = [(start, view), (start, view), (arrived, view), (final, view)]
+                select = lambda tree: next((item for item in tree if item['id'] == 'back'), None)
+                with patch.object(actor.time, 'monotonic', return_value=0), patch.object(actor.time, 'sleep'):
+                    if final == arrived:
+                        actor.activate_pre_packet(journey, 'preparation-back', select, reverse=True)
+                    else:
+                        with self.assertRaisesRegex(actor.CopyFailure, '^word-copy-preparation-back-lost$'):
+                            actor.activate_pre_packet(journey, 'preparation-back', select, reverse=True)
+                self.assertEqual([item.args[0] for item in journey.key.call_args_list],
+                                 ['shift+Tab', *(['Return'] if final == arrived else [])])
+
+    def test_pre_packet_unreached_and_unavailable_expire_without_return(self):
+        view = (0, 0, 100, 100)
+        control = row('save', None, 'push button', 'Save this packet')
+        for tree, reason in (([], 'unreached'), ([dict(control, states={'VISIBLE'})], 'unavailable')):
+            with self.subTest(reason=reason):
+                journey = Mock()
+                journey.snapshot.return_value = (tree, view)
+                clock = [0]
+                with patch.object(actor.time, 'monotonic', side_effect=lambda: clock[0]), \
+                     patch.object(actor.time, 'sleep', side_effect=lambda _: clock.__setitem__(0, 16)):
+                    with self.assertRaisesRegex(actor.CopyFailure, '^word-copy-save-packet-' + reason + '$'):
+                        actor.activate_pre_packet(journey, 'save-packet', lambda rows: rows[0] if rows else None)
+                journey.key.assert_not_called()
+
     def test_requires_exact_cv_as_only_member_of_the_reviewed_packet(self):
         for saved in (False, True):
             with self.subTest(saved=saved):

@@ -79,6 +79,23 @@ class VisitControls(unittest.TestCase):
                        'test_installed_word_copy_window.py', 'test_installed_word_copy_visit.py'):
             self.assertIn('tests/desktop-distribution/' + source, visit.WORD_CONTROL_SOURCES)
 
+    def test_pre_packet_activation_refusals_do_not_escape_file_binding(self):
+        from installed_word_copy_window import PRE_PACKET_REASONS
+
+        self.assertEqual(len(PRE_PACKET_REASONS), 12)
+        for word_copy in (False, True):
+            mode = 'word-copy' if word_copy else None
+            pins = SimpleNamespace(variant=mode, fields=lambda: {'syntheticPin': 'a' * 64})
+            for reason in PRE_PACKET_REASONS:
+                progress = visit.Progress(mode)
+                bound = progress.expected.index('campaign-file-bound') + 1
+                for length in (bound - 1, bound, bound + 1):
+                    with self.subTest(word_copy=word_copy, reason=reason, length=length):
+                        progress.phases = list(progress.expected[:length])
+                        progress.reason = reason
+                        report = visit.result(pins, progress, passed=False)
+                        self.assertEqual(report['reason'], reason if word_copy and length == bound else 'receipt')
+
     def test_word_copy_failures_are_content_free_and_scoped_to_the_current_actor(self):
         pins = SimpleNamespace(variant='word-copy', fields=lambda: {'syntheticPin': 'a' * 64})
         count = visit.WORD_PHASES.index('word-copy-packet-bound') + 1

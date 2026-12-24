@@ -186,6 +186,9 @@ def result(pins, progress, *, passed, outer=False):
                         and progress.phases[-1:] == ['campaign-file-bound'])
         word_failure = (word_copy and progress.phases
                         and progress.reason in WORD_REASONS.get(progress.phases[-1], ()))
+        if word_copy and progress.phases[-1:] == ['campaign-file-bound']:
+            from installed_word_copy_window import PRE_PACKET_REASONS
+            word_failure = word_failure or progress.reason in PRE_PACKET_REASONS
         fields['reason'] = progress.reason if (progress.reason in REASONS or draft_entry or original_save
                                                or live_inspect or word_failure) else 'receipt'
     return fields
