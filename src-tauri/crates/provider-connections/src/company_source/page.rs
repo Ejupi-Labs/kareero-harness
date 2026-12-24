@@ -349,25 +349,25 @@ impl State {
                 self.base = Some(href.to_owned());
             }
         }
-        if name == "meta" && !hidden && self.has("head") {
-            if let Some(content) = attribute(tag, "content").filter(|content| content.len() <= 256)
-            {
-                if attribute(tag, "name").is_some_and(|name| name.eq_ignore_ascii_case("publisher"))
-                {
-                    if self.publishers.len() == 4 {
-                        self.overflow = true;
-                    } else {
-                        self.publishers.push(content.to_owned());
-                    }
+        if name == "meta"
+            && !hidden
+            && self.has("head")
+            && let Some(content) = attribute(tag, "content").filter(|content| content.len() <= 256)
+        {
+            if attribute(tag, "name").is_some_and(|name| name.eq_ignore_ascii_case("publisher")) {
+                if self.publishers.len() == 4 {
+                    self.overflow = true;
+                } else {
+                    self.publishers.push(content.to_owned());
                 }
-                if attribute(tag, "property")
-                    .is_some_and(|name| name.eq_ignore_ascii_case("article:published_time"))
-                {
-                    if self.dates.len() == 4 {
-                        self.overflow = true;
-                    } else {
-                        self.dates.push(content.to_owned());
-                    }
+            }
+            if attribute(tag, "property")
+                .is_some_and(|name| name.eq_ignore_ascii_case("article:published_time"))
+            {
+                if self.dates.len() == 4 {
+                    self.overflow = true;
+                } else {
+                    self.dates.push(content.to_owned());
                 }
             }
         }
