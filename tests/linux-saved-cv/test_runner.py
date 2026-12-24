@@ -93,6 +93,24 @@ class CargoArtifactTests(unittest.TestCase):
             self.metadata, [json.dumps(record) for record in records], self.manifest, self.target
         )
 
+    def test_arm64_selection_is_separate_from_the_ordinary_x86_case(self):
+        from select_artifact import select_arm64_artifact
+
+        record = {**self.record, "features": [], "fresh": False}
+        records = [json.dumps(item) for item in (record, self.finished)]
+        with self.assertRaises(ValueError):
+            select_arm64_artifact(self.metadata, records, self.manifest, self.target)
+        self.elf[18:20] = (183).to_bytes(2, "little")
+        self.artifact.write_bytes(self.elf)
+        self.assertEqual(select_arm64_artifact(self.metadata, records, self.manifest, self.target)[0], self.artifact)
+        with self.assertRaises(ValueError):
+            self.select([record, self.finished])
+        for bad in ({**record, "fresh": True}, {**record, "features": ["cv-inspection-workspace"]},
+                    {**record, "profile": {"test": True, "debuginfo": 2}}):
+            with self.assertRaises(ValueError):
+                select_arm64_artifact(self.metadata, [json.dumps(item) for item in (bad, self.finished)],
+                                      self.manifest, self.target)
+
     def test_exact_one_native_library_test(self):
         path, digest = self.select([self.record, self.finished])
         self.assertEqual(path, self.artifact)
