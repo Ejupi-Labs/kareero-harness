@@ -1,0 +1,11 @@
+# Observe the original Firefox window after selecting the extension file
+
+The temporary add-on visit must use the real file window and one deliberate Return on the verified staged archive. The latest paired visit stopped during dismissal. That result proves neither why dismissal failed nor whether the add-on loaded. Preserve every [original file selection and registration check](choose-the-earlier-goal.md).
+
+## One passive handoff
+
+Keep the original 15 second dismissal deadline. After Return only, distinguish the original transient while still present, positive evidence that its exact window is retiring, and the original active browser after the transient disappears. A window list and subsequent focus or identity samples may straddle destruction. Permit passive observation across this interval only with the same original browser generation, no foreign window or competing chooser and positive evidence for that exact transient’s disappearance. Reject an unknown or failed command without such evidence. Never convert a generic failure or an unaffiliated focus value into ownership.
+
+Validate each completed title, parent and owner response immediately, before any subsequent native query. A conflict observed before disappearance remains terminal even if a later read fails or the next inventory looks healthy. Do not lose partial affirmative conflicts. Once absence is proved, refuse reappearance. Require a complete fresh inventory without the transient, the original main window with both active and keyboard focus, the same browser generation and the existing accessibility registration, selected debugging document and exact one loaded temporary add-on before any further input. Never press Return again, change focus programmatically, change the load path or extend the deadline.
+
+Keep refusals bounded to the existing pre-load phase and never expose titles, paths, native identifiers or chooser content. Test destruction between reads, a stale list entry during confirmed destruction, a changed readable caption or parent before disappearance, a changed registration, competing focus, reappearance and timeout. Preserve the existing previous-picker, exact path readback, grant and single Send cases. A fresh installed visit with the original package pair is required.
