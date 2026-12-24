@@ -5,6 +5,7 @@ use super::{
 };
 use crate::employer_exclusion::native_decisions::{
     Account, DecisionRow, FrozenRequest, Intent, Receipt, ShelfCursor, StoreAvailability,
+    VerifiedEmployerEvidence,
     prepared::{self, HeldAccount, LedgerHead, LedgerHistory, RequestFacts},
 };
 use private_sqlite::{
@@ -62,7 +63,14 @@ pub(crate) struct OriginalPage {
 
 type ReviewCheck<'a> = &'a dyn Fn(&[u8]) -> bool;
 
+#[derive(Clone, Copy)]
+pub(crate) enum ReviewedAction<'a> {
+    Exclusion(&'a prepared::ReviewCoverage),
+    Reinstatement,
+}
+
 pub(crate) struct DeliberateDecision<'a> {
+    pub policy: ReviewedAction<'a>,
     pub request: &'a FrozenRequest,
     pub employer: EmployerLabel,
     /// Compare the exact still-held Review. This callback grants no file custody.
@@ -242,14 +250,43 @@ pub(crate) fn with_account<T>(
     live: &dyn Fn() -> bool,
     visit: impl FnOnce(&dyn HeldAccount) -> Result<T, Unconfirmed>,
 ) -> Result<T, Unconfirmed> {
+    with_policy(owner, entry, live, |_, held| visit(held))
+}
+
+/// Only a positively unused owner has an absent snapshot. Existing pairs
+/// must qualify against their retained requests before the review can open.
+pub(crate) fn opening_coverage(
+    owner: &HeldWritingOwner<'_>,
+    entry: Entry,
+    live: &dyn Fn() -> bool,
+    resolve: impl FnOnce(&Account) -> Option<VerifiedEmployerEvidence>,
+) -> Result<prepared::ReviewCoverage, Unconfirmed> {
+    with_policy(owner, entry, live, |rows, held| {
+        let facts = resolve(&held.account).ok_or(Unconfirmed)?;
+        prepared::review_coverage(rows, held, &facts).map_err(|_| Unconfirmed)
+    })
+}
+
+fn with_policy<T>(
+    owner: &HeldWritingOwner<'_>,
+    entry: Entry,
+    live: &dyn Fn() -> bool,
+    visit: impl FnOnce(Option<&PreparedRows<'_>>, &Authority<'_>) -> Result<T, Unconfirmed>,
+) -> Result<T, Unconfirmed> {
     passive(owner, entry, live, |source, custody, account| {
         if let Some((pair, requests)) = source {
-            read_verified(pair, custody, requests, account, |_, held, _, recovery| {
-                if recovery == Recovery::Pending {
-                    return Err(Unconfirmed);
-                }
-                visit(held)
-            })
+            read_verified(
+                pair,
+                custody,
+                requests,
+                account,
+                |rows, held, _, recovery| {
+                    if recovery == Recovery::Pending {
+                        return Err(Unconfirmed);
+                    }
+                    visit(Some(rows), held)
+                },
+            )
         } else {
             let held = Authority {
                 account,
@@ -257,7 +294,7 @@ pub(crate) fn with_account<T>(
                 requests: None,
                 review: None,
             };
-            visit(&held)
+            visit(None, &held)
         }
     })
 }

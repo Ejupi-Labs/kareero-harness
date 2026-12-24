@@ -1,6 +1,22 @@
 use super::*;
 use private_sqlite::write_prepared_pair;
 
+fn check_review(
+    rows: Option<&PreparedRows<'_>>,
+    held: &Authority<'_>,
+    decision: &DeliberateDecision<'_>,
+) -> Result<(), Unconfirmed> {
+    let facts = prepared::inspect_original(decision.request.as_bytes(), held.account)
+        .map_err(|_| Unconfirmed)?;
+    match decision.policy {
+        ReviewedAction::Exclusion(review) if !facts.closing => {
+            prepared::recheck_opening(rows, held, review, decision.request).map_err(|_| Unconfirmed)
+        }
+        ReviewedAction::Reinstatement if facts.closing && rows.is_some() => Ok(()),
+        _ => Err(Unconfirmed),
+    }
+}
+
 pub(super) fn run(
     owner: &HeldWritingOwner<'_>,
     entry: Entry,
@@ -16,6 +32,13 @@ pub(super) fn run(
     let existing = with_existing(owner, live, |pair, custody| {
         let Some(pair) = pair else {
             let account = account(owner, custody, entry, StoreAvailability::Fresh)?;
+            let held = Authority {
+                account,
+                custody,
+                requests: None,
+                review: None,
+            };
+            check_review(None, &held, &decision)?;
             validate_confirmation(
                 account,
                 decision.request,
@@ -31,9 +54,15 @@ pub(super) fn run(
             custody,
             &requests,
             account,
-            |_, held, history, recovery| Ok((history, recovery, held.account)),
+            |rows, held, history, recovery| {
+                if recovery == Recovery::Pending {
+                    return Err(Unconfirmed);
+                }
+                check_review(Some(rows), held, &decision)?;
+                Ok((history, recovery, held.account))
+            },
         )?;
-        if recovery == Recovery::Pending || requests.find(admitted, bytes)?.is_some() {
+        if requests.find(admitted, bytes)?.is_some() {
             return Err(Unconfirmed);
         }
         validate_confirmation(
@@ -127,6 +156,8 @@ fn perform(
             bytes,
         };
         write_prepared_pair(writer, &guard, |rows| {
+            check_review(Some(rows), &guard.authority, decision)
+                .map_err(|_| PrivateStoreUnavailable)?;
             prepared::submit(rows, &guard.authority, expected, decision.request, clock)
                 .map_err(|_| PrivateStoreUnavailable)
         })
