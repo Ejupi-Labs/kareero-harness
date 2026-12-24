@@ -504,3 +504,237 @@ pub(crate) fn with_fixture_navigation_during_save<T>(
         result
     })
 }
+
+/// The actual native applicant and original Direct History child supply every
+/// report operation. Only the existing offline fixture contributes saved postings.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct OrdinaryReportEvidence {
+    goal: Uuid,
+    campaign: Uuid,
+    assessment: Uuid,
+    requests: Vec<Value>,
+    receipts: Vec<Value>,
+    unrelated: BTreeMap<String, String>,
+}
+
+fn report_entry(
+    profile: &Path,
+    config: &Path,
+    goal: Uuid,
+    row: ShortlistRow,
+) -> (
+    Entries,
+    Caller,
+    crate::applicant_enrollment_bootstrap::linux::anchor::FirstApplicantAuthority,
+    Uuid,
+) {
+    use crate::applicant_enrollment_bootstrap::linux::anchor::FirstApplicantAuthority;
+    let authority = FirstApplicantAuthority::new(config.to_path_buf());
+    let entries = Entries::default();
+    let caller = Caller {
+        window: "main".into(),
+        profile: profile.to_path_buf(),
+    };
+    let direct = entries.begin_open().unwrap();
+    entries
+        .accept_goal_with_applicant(&caller, direct, goal, Some(&authority))
+        .unwrap();
+    let child = entries
+        .open_application_history(&caller, direct, row, &authority)
+        .unwrap();
+    (entries, caller, authority, child)
+}
+
+fn unrelated_report_state(profile: &Path, config: &Path) -> BTreeMap<String, String> {
+    use sha2::{Digest, Sha256};
+    fn walk(root: &Path, current: &Path, scope: &str, hashes: &mut BTreeMap<String, String>) {
+        for entry in fs::read_dir(current).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            let kind = entry.file_type().unwrap();
+            if kind.is_dir() {
+                walk(root, &path, scope, hashes);
+                continue;
+            }
+            assert!(kind.is_file(), "unexpected original fixture object");
+            if matches!(
+                entry.file_name().to_str().unwrap(),
+                "prior-application-reports.owner"
+                    | "prior-application-reports.spent"
+                    | "prior-application-reports.sqlite3"
+                    | "prior-application-reports.sqlite3-journal"
+            ) {
+                continue;
+            }
+            let label = format!(
+                "{scope}/{}",
+                path.strip_prefix(root).unwrap().to_str().unwrap()
+            );
+            let digest = format!("{:x}", Sha256::digest(fs::read(&path).unwrap()));
+            assert!(hashes.insert(label, digest).is_none());
+        }
+    }
+    let mut result = BTreeMap::new();
+    walk(profile, profile, "profile", &mut result);
+    walk(config, config, "config", &mut result);
+    result
+}
+
+pub(crate) fn write_ordinary_reports(
+    profile: &Path,
+    config: &Path,
+    fixture: &Path,
+) -> OrdinaryReportEvidence {
+    use crate::prior_application_history::ReportRequest;
+    let saved: Value =
+        serde_json::from_slice(&fs::read(fixture.join("saved-official-occurrences.json")).unwrap())
+            .unwrap();
+    for member in fs::read_dir(fixture.join("app-profile")).unwrap() {
+        let member = member.unwrap();
+        assert!(member.file_type().unwrap().is_file());
+        let destination = profile.join(member.file_name());
+        assert!(!destination.exists());
+        fs::copy(member.path(), destination).unwrap();
+    }
+    let workspace = Workspace::new(profile.to_path_buf(), &saved["first"]);
+    let row = workspace.rows[0];
+    let (entries, caller, authority, child) = report_entry(profile, config, workspace.goal, row);
+    let before = unrelated_report_state(profile, config);
+    let read = |child| -> Value {
+        serde_json::from_str(
+            &entries
+                .with_original_history_authority(&caller, child, &authority, read_personal_report)
+                .unwrap(),
+        )
+        .unwrap()
+    };
+    let offer = |child| -> Value {
+        serde_json::from_str(
+            &entries
+                .with_original_history_authority(&caller, child, &authority, offer_personal_report)
+                .unwrap(),
+        )
+        .unwrap()
+    };
+    let effect = |child, request: &Value, save: bool| -> Result<Value, Unavailable> {
+        let request: ReportRequest = serde_json::from_value(request.clone()).unwrap();
+        let body = entries.with_original_history_authority(
+            &caller,
+            child,
+            &authority,
+            |held, posting, original, selected| {
+                if save {
+                    save_personal_report(held, posting, original, selected, &request)
+                } else {
+                    check_personal_report(held, posting, selected, &request)
+                }
+            },
+        )?;
+        Ok(serde_json::from_str(&body).unwrap())
+    };
+    let empty = read(child);
+    assert_eq!(empty["kind"], "available");
+    assert_eq!(empty["newReport"], "offered");
+    assert_eq!(empty["reports"], serde_json::json!([]));
+    assert_eq!(empty["originals"], serde_json::json!([]));
+    let first = offer(child);
+    assert!(first["posting"] == empty["posting"]);
+    let first_request = serde_json::json!({"requestId": first["requestId"], "reportedChannel":"unknown", "applicationDate":null});
+    let mut invalid = first_request.clone();
+    invalid["applicationDate"] = Value::from("2025-02-29");
+    assert!(effect(child, &invalid, true).is_err());
+    assert_eq!(read(child)["reports"], serde_json::json!([]));
+    // Discard the first Save response and recover only by the passive original Check.
+    let _ = effect(child, &first_request, true).unwrap();
+    let first_receipt = effect(child, &first_request, false).unwrap();
+    assert_eq!(first_receipt["kind"], "committed_original");
+    assert_eq!(first_receipt["report"]["reportedChannel"], "unknown");
+    assert_eq!(first_receipt["report"]["applicationDate"], Value::Null);
+    assert!(effect(child, &first_request, true).unwrap() == first_receipt);
+    let mut changed = first_request.clone();
+    changed["reportedChannel"] = Value::from("email");
+    assert!(effect(child, &changed, true).is_err());
+    let second = offer(child);
+    assert!(second["posting"] == first["posting"] && second["requestId"] != first["requestId"]);
+    let second_request = serde_json::json!({"requestId":second["requestId"],"reportedChannel":"email","applicationDate":"2024-02-29"});
+    let second_receipt = effect(child, &second_request, true).unwrap();
+    assert_eq!(second_receipt["kind"], "committed_original");
+    assert!(second_receipt["report"]["reportId"] != first_receipt["report"]["reportId"]);
+    assert_eq!(second_receipt["report"]["applicationDate"], "2024-02-29");
+    let reports = read(child);
+    assert!(
+        reports["originals"][0]["receipt"] == first_receipt
+            && reports["originals"][1]["receipt"] == second_receipt
+    );
+    assert_eq!(reports["reports"].as_array().unwrap().len(), 2);
+    // A real namesake is a distinct selected official occurrence.
+    let direct = entries
+        .return_to_saved_goal(&caller, child, &authority)
+        .unwrap();
+    let namesake = entries
+        .open_application_history(&caller, direct, workspace.rows[1], &authority)
+        .unwrap();
+    let other = read(namesake);
+    assert!(other["posting"]["sourceUrl"] != first["posting"]["sourceUrl"]);
+    assert_eq!(other["reports"], serde_json::json!([]));
+    assert_eq!(
+        effect(namesake, &first_request, false).unwrap()["kind"],
+        "unavailable"
+    );
+    assert!(
+        before == unrelated_report_state(profile, config),
+        "unrelated native records changed"
+    );
+    OrdinaryReportEvidence {
+        goal: workspace.goal,
+        campaign: row.campaign_id,
+        assessment: row.assessment_id,
+        requests: vec![first_request, second_request],
+        receipts: vec![first_receipt, second_receipt],
+        unrelated: before,
+    }
+}
+
+pub(crate) fn read_ordinary_reports(
+    profile: &Path,
+    config: &Path,
+    evidence: &OrdinaryReportEvidence,
+) {
+    use crate::prior_application_history::ReportRequest;
+    let row = ShortlistRow {
+        campaign_id: evidence.campaign,
+        assessment_id: evidence.assessment,
+    };
+    let (entries, caller, authority, child) = report_entry(profile, config, evidence.goal, row);
+    let projection: Value = serde_json::from_str(
+        &entries
+            .with_original_history_authority(&caller, child, &authority, read_personal_report)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(projection["reports"].as_array().unwrap().len(), 2);
+    assert_eq!(projection["originals"].as_array().unwrap().len(), 2);
+    for (index, request) in evidence.requests.iter().enumerate() {
+        let request: ReportRequest = serde_json::from_value(request.clone()).unwrap();
+        let reply: Value = serde_json::from_str(
+            &entries
+                .with_original_history_authority(
+                    &caller,
+                    child,
+                    &authority,
+                    |held, posting, _, selected| {
+                        check_personal_report(held, posting, selected, &request)
+                    },
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(
+            reply == evidence.receipts[index] && projection["originals"][index]["receipt"] == reply
+        );
+    }
+    assert!(
+        evidence.unrelated == unrelated_report_state(profile, config),
+        "other native records changed during the cold read"
+    );
+}

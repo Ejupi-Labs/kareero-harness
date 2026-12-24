@@ -262,3 +262,85 @@ fn lost_original_posting_during_first_use_holds_before_any_report_file_can_be_cr
         .is_err()
     );
 }
+
+const ORDINARY_RECEIPTS: &str = "ordinary-report-receipts.json";
+
+#[test]
+#[ignore = "requires the isolated account and controlled official Campaign fixture"]
+fn save_reports_from_the_actual_selected_goal() {
+    use crate::saved_goal_entries::write_ordinary_reports;
+    use std::{io::Write, os::unix::fs::OpenOptionsExt};
+    let (location, config) =
+        isolated_application_paths().expect("marked isolated Linux account case");
+    let case = PathBuf::from(std::env::var_os("KAREERO_ACCOUNT_REVIEW_CASE").unwrap());
+    let fixture = PathBuf::from(
+        std::env::var_os("KAREERO_PRIOR_APPLICATION_FIXTURE").expect("controlled Campaign fixture"),
+    );
+    let owner = ApplicantSetupReviews::default();
+    let ReviewStatus::Generation { generation } = owner.review(ReviewAction::ReadGeneration, None)
+    else {
+        panic!("review generation")
+    };
+    let ReviewStatus::NamedProposal { presentation } = owner.review_for_window(
+        ReviewAction::ReviewNamedNewForWriting {
+            request: Request {
+                predecessor: generation,
+                request_id: Uuid::new_v4(),
+            },
+            display_name: "Synthetic applicant".into(),
+        },
+        Some(&location),
+        Some(&config),
+    ) else {
+        panic!("original named Review")
+    };
+    let (confirmed, prepared) =
+        owner.confirm_named_with_writing(&config, &location, presentation.review_id);
+    assert!(matches!(
+        confirmed,
+        NamedEnrollmentResult::Confirmed {
+            restart_verified: true,
+            ..
+        }
+    ));
+    assert_eq!(prepared, Some(true));
+    let evidence = write_ordinary_reports(&location, &config, &fixture);
+    let bytes = serde_json::to_vec(&evidence).unwrap();
+    assert!(bytes.len() <= 64 * 1024);
+    let mut file = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(case.join(ORDINARY_RECEIPTS))
+        .unwrap();
+    file.write_all(&bytes).unwrap();
+    file.sync_all().unwrap();
+    File::open(case).unwrap().sync_all().unwrap();
+    assert!(fs::read(location.join("old-saved-item")).unwrap() == b"synthetic existing saved item");
+}
+
+#[test]
+#[ignore = "launched in a fresh process after the original report writer exits"]
+fn read_reports_from_the_actual_selected_goal_in_a_new_process() {
+    use crate::saved_goal_entries::{OrdinaryReportEvidence, read_ordinary_reports};
+    use std::os::unix::fs::OpenOptionsExt;
+    let (location, config) =
+        isolated_application_paths().expect("marked isolated Linux account case");
+    let case = PathBuf::from(std::env::var_os("KAREERO_ACCOUNT_REVIEW_CASE").unwrap());
+    let receipt_path = case.join(ORDINARY_RECEIPTS);
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(receipt_path)
+        .unwrap();
+    let metadata = file.metadata().unwrap();
+    assert!(
+        metadata.is_file()
+            && metadata.nlink() == 1
+            && metadata.mode() & 0o7777 == 0o600
+            && metadata.len() <= 64 * 1024
+    );
+    let evidence: OrdinaryReportEvidence = serde_json::from_reader(file).unwrap();
+    read_ordinary_reports(&location, &config, &evidence);
+    assert!(fs::read(location.join("old-saved-item")).unwrap() == b"synthetic existing saved item");
+}
