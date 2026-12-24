@@ -1926,6 +1926,69 @@ class OriginalDraftArrival(unittest.TestCase):
                 fixture.journey.key.assert_called_once_with('Return')
                 self.assertEqual(fixture.listener.deregister.call_count, len(cv.ARRIVAL_EVENTS))
 
+    def test_slow_save_waits_for_the_replaced_editor_and_file_after_pending(self):
+        for flat_file in (False, True):
+            for signal in (None, 'group', 'version', 'inspect action'):
+                with self.subTest(flat_file=flat_file, signal=signal):
+                    fixture = self.fixture(flat_file=flat_file)
+                    fixture.activation.name = self.reviewed
+                    fixture.tree[-1]['name'] = self.reviewed
+                    attempted = []
+                    tick = [0.0]
+                    replacements = []
+
+                    def replace_editor():
+                        old = fixture.doc.children.pop()
+                        old.parent = None
+                        draft = ArrivalNode('section', parent=fixture.doc)
+                        editor_heading = ArrivalNode('heading', 'Campaign CV draft', draft)
+                        ArrivalNode('paragraph', 'A previous editor status', draft)
+                        file = draft if flat_file else ArrivalNode('section', parent=draft)
+                        ArrivalNode('heading', 'CV file', file)
+                        replacements.append((draft, file))
+                        return editor_heading, file
+
+                    def save(_):
+                        editor_heading, file = replace_editor()
+                        feedback = ArrivalNode('section', parent=file)
+                        progress = ArrivalNode('paragraph', 'Saving the CV file…', feedback)
+                        waiting = ArrivalNode('push button', 'Check this file save', feedback, states={'FOCUSED'})
+
+                        def unreadable_heading():
+                            attempted.append(tick[0])
+                            raise RuntimeError('the editor detached during this structural read')
+
+                        editor_heading.getState = unreadable_heading
+                        if signal is not None:
+                            self.event(fixture, waiting)
+                            self.event(fixture, progress, 'object:state-changed:showing')
+
+                    def advance(duration):
+                        tick[0] += duration
+                        if tick[0] < .80 or len(replacements) != 1:
+                            return
+                        _, file = replace_editor()
+                        group = ArrivalNode('grouping',
+                                            f'{cv.FILENAME} Saved file version {self.version} Revision 1 · 42 bytes', file)
+                        version = ArrivalNode('paragraph', f'Saved file version {self.version}', group)
+                        action = ArrivalNode('push button', cv.action_label('Inspect exported CV', self.version), file,
+                                             states=cv.AVAILABLE)
+                        if signal is not None:
+                            result = {'group': group, 'version': version, 'inspect action': action}[signal]
+                            self.event(fixture, result, 'object:state-changed:showing')
+
+                    fixture.journey.key.side_effect = save
+                    with (patch.object(cv.time, 'monotonic', side_effect=lambda: tick[0]),
+                          patch.object(cv.time, 'sleep', side_effect=advance)):
+                        self.assertEqual(self.activate(fixture, 'save'), 15)
+                    self.assertEqual(attempted, [])
+                    self.assertEqual(len(replacements), 2)
+                    self.assertGreaterEqual(tick[0], .80)
+                    self.assertLess(tick[0], 15)
+                    fixture.journey.snapshot.assert_called_once_with()
+                    fixture.journey.key.assert_called_once_with('Return')
+                    self.assertEqual(fixture.listener.deregister.call_count, len(cv.ARRIVAL_EVENTS))
+
     def test_save_observes_an_owned_refusal_even_during_coalescing(self):
         fixture = self.save_fixture()
 
