@@ -10,6 +10,12 @@ use private_sqlite::{PreparedRows, PrivateStoreUnavailable};
 use rusqlite::{OptionalExtension, params};
 use uuid::Uuid;
 
+mod source_check;
+pub(crate) use source_check::{
+    SourceCheckCut, SourceCheckResponse, SourceEvidence, apply_source_check,
+    require_source_evidence,
+};
+
 const HISTORY_PAGE_SIZE: usize = 20;
 
 /// The internal identity of a displayed row. Neither the label nor a later
@@ -55,6 +61,7 @@ impl CompanyCheckStatus {
 
 #[derive(Eq, PartialEq)]
 pub(crate) struct CompanyDetail {
+    pub(crate) expected: SourceEvidence,
     pub(crate) reason: String,
     pub(crate) original: ReviewedObservation,
     pub(crate) current: ReviewedObservation,
@@ -133,11 +140,14 @@ pub(crate) fn read_company(
     let original = read_observation(rows, ready, goal, &linked, original_receipt.observation)?;
     let current = read_observation(rows, ready, goal, &linked, linked.current)?;
     let history = history_page(rows, ready, goal, &linked, None)?;
+    let check_status = CompanyCheckStatus::from_record(&linked.status)?;
+    let expected = SourceEvidence::new(saved, current.clone(), check_status);
     Ok(CompanyDetail {
+        expected,
         reason,
         original: original.observation,
         current: current.observation,
-        check_status: CompanyCheckStatus::from_record(&linked.status)?,
+        check_status,
         history,
     })
 }
