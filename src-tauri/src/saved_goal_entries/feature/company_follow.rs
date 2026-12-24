@@ -54,6 +54,7 @@ struct Review {
     goal: Uuid,
     observation: ReviewedObservation,
     continuity: Continuity,
+    physical: Continuity,
 }
 
 struct SubmissionRecord {
@@ -121,7 +122,7 @@ impl CompanyVisit {
         goal: Uuid,
         observation: ReviewedObservation,
     ) -> Result<(), Unavailable> {
-        self.publish_held(token, now, owner, goal, observation, None)
+        self.publish_held(token, now, owner, goal, observation, None, None)
     }
 
     fn publish_held(
@@ -132,11 +133,16 @@ impl CompanyVisit {
         goal: Uuid,
         observation: ReviewedObservation,
         continuity: Continuity,
+        physical: Continuity,
     ) -> Result<(), Unavailable> {
         let VisitState::LookingUp(ticket) = &self.state else {
             return Err(Unavailable);
         };
-        if !ticket.accepts(token, now) || goal.is_nil() || !remained_current(&continuity) {
+        if !ticket.accepts(token, now)
+            || goal.is_nil()
+            || !remained_current(&continuity)
+            || !remained_current(&physical)
+        {
             return Err(Unavailable);
         }
         self.state = VisitState::Reviewed(Box::new(Review {
@@ -146,6 +152,7 @@ impl CompanyVisit {
             goal,
             observation,
             continuity,
+            physical,
         }));
         Ok(())
     }
@@ -188,6 +195,7 @@ impl CompanyVisit {
                     || &review.owner != owner
                     || review.goal != goal
                     || !remained_current(&review.continuity)
+                    || !remained_current(&review.physical)
                 {
                     return Err(Unavailable);
                 }
@@ -206,7 +214,7 @@ impl CompanyVisit {
                     token,
                     ticket: review.ticket,
                     follow: Arc::clone(&follow),
-                    review_continuity: review.continuity.clone(),
+                    review_continuity: review.physical.clone(),
                     attempt: Uuid::new_v4(),
                     disposition: AttemptDisposition::Running,
                     check: None,
@@ -512,7 +520,7 @@ impl Entries {
             shelf,
             ..
         } = pending;
-        let (goal_title, released, final_continuity) = self.with_company_review_owner(
+        let (goal_title, released, final_continuity, physical) = self.with_company_review_owner(
             caller,
             child,
             issuer,
@@ -533,6 +541,7 @@ impl Entries {
                     entry.opened.title.clone(),
                     shelf.release(root, goal, held),
                     current,
+                    Some(Arc::clone(&root.review_continuity)),
                 ))
             },
         )?;
@@ -557,6 +566,7 @@ impl Entries {
                     goal,
                     observation,
                     final_continuity,
+                    physical,
                 )?;
             Ok(CompanyReviewPreview {
                 review: token,
@@ -740,6 +750,7 @@ impl Entries {
         })?;
         let candidate = match candidate {
             Ok(candidate) => candidate,
+            Err(error) if !visited.get() || refused_before_effect.get() => return Err(error),
             Err(error) => {
                 let _ = self.with_company_review_owner(
                     caller,

@@ -7,6 +7,7 @@ pub(crate) struct CompanyWritingRoot<'a> {
     pub(crate) directory: &'a File,
     pub(crate) location: std::path::PathBuf,
     pub(crate) original: &'a crate::applicant_enrollment_bootstrap::linux::ObjectWitness,
+    pub(crate) review_continuity: Arc<dyn ApplicantContinuity>,
     pub(crate) attestation:
         crate::applicant_enrollment_bootstrap::linux::company_lifecycle::ShelfAttestation,
 }

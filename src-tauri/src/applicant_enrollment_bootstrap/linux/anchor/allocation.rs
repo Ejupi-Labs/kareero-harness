@@ -727,12 +727,42 @@ fn with_verified_first_active<T>(
     let writing_name = super::super::registry::writing_child_name(evidence.writing_child)?
         .into_string()
         .map_err(|_| Unconfirmed)?;
-    let company_root = company_access.then(|| CompanyWritingRoot {
-        directory: &root,
-        location: workspace_location.join(&writing_name),
-        original: &evidence.writing_original,
-        attestation: result.company,
-    });
+    let company_root = if company_access {
+        // A later qualified company writer may change the registry contents
+        // or close its writable descriptors. The review retains the originals'
+        // physical identity, while Check independently qualifies current contents.
+        let physical = OriginalContinuity::new()?;
+        for file in [
+            &read.control_log,
+            &read.allocated.child,
+            &read.main,
+            &read.journal,
+            &root,
+        ] {
+            physical.observe(file, false)?;
+        }
+        let review_continuity = Arc::new(PendingPhysicalRead {
+            originals: [
+                ancestry.clone(),
+                settlement.continuity(),
+                profile.continuity.clone(),
+                physical,
+            ],
+            required_absence: [control_names.clone(), read.registry_names.clone()],
+        });
+        if !review_continuity.current() {
+            return Err(Unconfirmed);
+        }
+        Some(CompanyWritingRoot {
+            directory: &root,
+            location: workspace_location.join(&writing_name),
+            original: &evidence.writing_original,
+            attestation: result.company,
+            review_continuity,
+        })
+    } else {
+        None
+    };
     let company_owner = company_access
         .then(|| company_owner_binding(settlement, &read))
         .transpose()?;

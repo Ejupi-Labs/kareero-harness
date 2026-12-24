@@ -256,6 +256,7 @@ impl ApplicantAuthority for TestOwner {
                 location: self.original_path.clone(),
                 original: &self.witness,
                 attestation: ShelfAttestation::Unextended,
+                review_continuity: self.continuity.clone(),
             },
             purpose,
         })
