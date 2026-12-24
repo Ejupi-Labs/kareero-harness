@@ -1,5 +1,8 @@
 import { validGoalReceipt, type PacketReceipt } from './campaign-document-packet';
-import { validHistoricalMaterial, type MaterialReview, type Paragraph } from './campaign-reviewed-material';
+import { validHistoricalMaterial, validHistoricalProjection, type MaterialReview, type Paragraph } from './campaign-reviewed-material';
+import { validDraftContext, validDraftSaveHistory, validDraftView, type DraftScope, type DraftView } from './campaign-cv-draft';
+import { createNativeCvDraftService } from './native-campaign-reviewed-material';
+import { compareSavedSections, type SectionComparison } from './saved-cv-section-changes';
 import { isGoalId } from './local-goals';
 import { trimUnicodeWhitespace } from './unicode-whitespace';
 import type { SavedDocument } from './career-documents';
@@ -18,9 +21,13 @@ export type PacketCvRead = ConfirmedPacketCv | PacketCvFailure;
 export type PacketCvComparison = { state: 'matches'; reference: SavedPacketCvReference; review: SavedPacketCvReview; paragraphs: ComparedPacketParagraph[] }
   | { state: 'different'; reference: SavedPacketCvReference; review: SavedPacketCvReview; issue: 'missing' | 'unexpected' | 'changed'; paragraph: number }
   | PacketCvFailure;
+export type PacketDraftComparison =
+  | { state: 'ready'; revision: number; sections: Exclude<SectionComparison, { kind: 'unavailable' }> }
+  | { state: 'no_draft' | 'draft_unavailable' | 'file_unconfirmed' | 'unsupported' | 'superseded' };
 export type SavedPacketCvService = {
   read(reference: SavedPacketCvReference): Promise<PacketCvRead>;
   compare(original: ConfirmedPacketCv): Promise<PacketCvComparison>;
+  compareDraft?(original: ConfirmedPacketCv, current: () => boolean): Promise<PacketDraftComparison>;
 };
 type Call = (command: string, args: Record<string, unknown>) => Promise<unknown>;
 const encoder = new TextEncoder();
@@ -144,8 +151,7 @@ function compareResponse(value: unknown, original: ConfirmedPacketCv): PacketCvC
   return { state: 'matches', reference, review, paragraphs };
 }
 
-/** Passive reads only. Every response is rejoined to the frozen packet and saved review. */
-export function createNativeSavedPacketCvService(call: Call): SavedPacketCvService {
+function savedPacketCvReaders(call: Call): Pick<SavedPacketCvService, 'read' | 'compare'> {
   return {
     async read(reference) {
       let frozen: SavedPacketCvReference;
@@ -165,12 +171,9 @@ export function createNativeSavedPacketCvService(call: Call): SavedPacketCvServi
       } catch { return failure('review_unconfirmed'); }
     },
     async compare(original) {
-      let frozen: ConfirmedPacketCv;
-      try {
-        if (!keys(original, 'state', 'reference', 'review') || original.state !== 'confirmed' ||
-            !bounded(original, responseLimit) || !validReference(original.reference) || !validOriginal(original.review, original.reference)) return failure('review_unconfirmed');
-        frozen = structuredClone(original);
-      } catch { return failure('review_unconfirmed'); }
+      let frozen: ConfirmedPacketCv | undefined;
+      try { frozen = freezeOriginal(original); } catch { return failure('review_unconfirmed'); }
+      if (!frozen) return failure('review_unconfirmed');
       const input = { reference: frozen.reference, material: { operation: frozen.review.operation, document: frozen.review.document } };
       if (!bounded({ input }, requestLimit)) return failure('reference_unavailable');
       let response: unknown;
@@ -179,5 +182,143 @@ export function createNativeSavedPacketCvService(call: Call): SavedPacketCvServi
       try { return bounded(response, responseLimit) ? compareResponse(response, frozen) : failure('review_unconfirmed'); }
       catch { return failure('review_unconfirmed'); }
     },
+  };
+}
+
+function freezeOriginal(original: ConfirmedPacketCv): ConfirmedPacketCv | undefined {
+  if (!keys(original, 'state', 'reference', 'review') || original.state !== 'confirmed' ||
+      !bounded(original, responseLimit) || !validReference(original.reference) || !validOriginal(original.review, original.reference)) return;
+  return structuredClone(original);
+}
+
+function comparisonScope(original: ConfirmedPacketCv): DraftScope | undefined {
+  const { campaignId, assessmentId, selection, eligibility } = original.reference.packet.binding;
+  const context = { campaignId, assessmentId, selection };
+  const publication = eligibility.observationRevision;
+  if (!validDraftContext(context) || !closed(publication,
+    ['identity', ...versionFields, 'sourceUrl', 'apiUrl', 'observedAt', 'title', 'organization', 'location'], ['transport']) ||
+    typeof publication.title !== 'string' ||
+    (publication.organization !== null && typeof publication.organization !== 'string')) return;
+  return { context, publication };
+}
+
+async function currentCandidate(call: Call, { context, publication }: DraftScope) {
+  const { campaignId, assessmentId, selection } = context;
+  const goalId = selection.goalId, description = publication as typeof publication & Record<string, unknown>;
+  const reply = await call('manage_goal_packet_candidate', { input: { version: 1, action: 'get', goalId,
+    campaignId, assessmentId, draftSource: { selection, publication } } });
+  if (keys(reply, 'version', 'status', 'goalId', 'campaignId', 'assessmentId', 'title', 'organization', 'officialIdentity', 'candidateDigest') &&
+      reply.version === 1 && reply.status === 'candidate' && reply.goalId === goalId && reply.campaignId === campaignId &&
+      reply.assessmentId === assessmentId && reply.title === description.title && reply.organization === description.organization &&
+      exactSavedPacketValue(reply.officialIdentity, publication.identity) && digest(reply.candidateDigest)) return reply;
+}
+
+function validComparisonDraft(view: DraftView, scope: DraftScope, original: ConfirmedPacketCv): boolean {
+  const { context: { campaignId, assessmentId, selection }, publication } = scope;
+  const validReview = (review: MaterialReview) =>
+    keys(review, 'operation', 'contentDigest', 'state', 'document', 'draft') &&
+    (review.document === null || keys(review.document, ...documentFields)) &&
+    closed(review.draft, ['request', 'eligibility', 'source', 'facts', 'paragraphs'], ['authoredWording', 'sectionMembership']) &&
+    evidenceFields(review.draft.eligibility, review.draft.source) &&
+    review.draft.request.campaignId === campaignId && review.draft.request.assessmentId === assessmentId &&
+    review.draft.request.kind === 'cv' && exactSavedPacketValue(review.draft.request.selection, selection) &&
+    exactSavedPacketValue(review.draft.eligibility, original.review.draft.eligibility) &&
+    validHistoricalProjection(review, selection.goalId);
+  if (!closed(view, ['binding', 'root', 'head', 'previous', 'review', 'requests'], ['membershipRoot']) ||
+      !keys(view.binding, 'draftId', 'scope') || !keys(view.binding.scope, 'context', 'publication') ||
+      !exactSavedPacketValue(view.binding.scope.context, scope.context) ||
+      !exactSavedPacketValue(view.binding.scope.publication, publication) ||
+      !keys(view.requests, 'saves', 'nextBefore') || !validReview(view.review) ||
+      !validDraftView(view, scope.context, validReview) ||
+      (view.review.draft.sectionMembership === undefined && !validDraftSaveHistory(view, view.requests.saves))) return false;
+  const operation = original.review.operation;
+  const known = [view.root, view.head.operation, view.head.parent, view.previous?.operation, view.previous?.parent,
+    ...view.requests.saves.flatMap(({ request, outcome }) => [request.parent,
+      outcome.state === 'committed' || outcome.state === 'unchanged' ? outcome.revision.operation : null])];
+  const retained = known.filter(item => item?.operationId === operation.operationId);
+  // Long histories may not include the earlier revision in this bounded response.
+  // The exact native lookup remains the authority for that original operation.
+  if ((!retained.length && view.head.ordinal <= 3) || retained.some(item => !exactSavedPacketValue(item, operation))) return false;
+  return view.head.operation.operationId !== operation.operationId || exactSavedPacketValue(view.review, original.review);
+}
+
+async function compareDraftWithPacket(original: ConfirmedPacketCv, current: () => boolean, call: Call): Promise<PacketDraftComparison> {
+  const deadlineMs = 10_000;
+  let active = true, retired = false;
+  let failed: 'file_unconfirmed' | 'draft_unavailable' = 'file_unconfirmed';
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const owned = () => {
+    if (!retired) {
+      try { retired = !current(); }
+      catch { retired = true; }
+    }
+    return !retired;
+  };
+  const refusal = (): PacketDraftComparison => ({ state: owned() ? failed : 'superseded' });
+  const held = () => active && owned();
+  const checkedCall = async (command: string, args?: Record<string, unknown>): Promise<unknown> => {
+    if (!args || !held()) throw new Error('comparison unavailable');
+    const reply = await call(command, structuredClone(args));
+    if (!held() || !bounded(reply, responseLimit) ||
+        (command === 'list_campaign_materials' && !keys(reply, 'reviews', 'nextBefore'))) throw new Error('comparison unavailable');
+    return structuredClone(reply);
+  };
+  const readers = savedPacketCvReaders(checkedCall);
+  const drafts = createNativeCvDraftService(checkedCall, deadlineMs);
+
+  async function visit(): Promise<PacketDraftComparison> {
+    const frozen = freezeOriginal(original);
+    if (!frozen || !held()) return refusal();
+    const earlier = await readers.read(frozen.reference);
+    if (!held()) return refusal();
+    if (earlier.state === 'unavailable' && (earlier.reason === 'unsupported_original' || earlier.reason === 'unsupported_document'))
+      return { state: 'unsupported' };
+    if (!exactSavedPacketValue(earlier, frozen)) return refusal();
+
+    failed = 'draft_unavailable';
+    const scope = comparisonScope(frozen);
+    if (!scope) return refusal();
+    const candidate = await currentCandidate(checkedCall, scope);
+    if (!candidate || !held()) return refusal();
+    const before = await drafts.read(scope.context, undefined, frozen.review.operation);
+    if (!held() || !before.ok) return refusal();
+    if (before.value === null) return { state: 'no_draft' };
+    if (!validComparisonDraft(before.value, scope, frozen)) return refusal();
+
+    failed = 'file_unconfirmed';
+    const decoded = await readers.compare(frozen);
+    if (!held()) return refusal();
+    if (decoded.state === 'unavailable' && decoded.reason === 'unsupported_document') return { state: 'unsupported' };
+    if (decoded.state !== 'matches') return refusal();
+
+    const again = await readers.read(frozen.reference);
+    if (!held() || !exactSavedPacketValue(again, frozen)) return refusal();
+    failed = 'draft_unavailable';
+    const after = await drafts.read(scope.context, before.value.binding.draftId, frozen.review.operation);
+    if (!held() || !after.ok || !after.value || !validComparisonDraft(after.value, scope, frozen) ||
+        !exactSavedPacketValue(after.value, before.value)) return refusal();
+    const stillCurrent = await currentCandidate(checkedCall, scope);
+    if (!held() || !exactSavedPacketValue(stillCurrent, candidate)) return refusal();
+
+    failed = 'file_unconfirmed';
+    const sections = compareSavedSections(frozen.review.draft.paragraphs, decoded.paragraphs, after.value.review.draft.paragraphs);
+    return sections.kind === 'unavailable' || !held() ? refusal() : { state: 'ready', revision: after.value.head.ordinal, sections };
+  }
+
+  try {
+    if (!held()) return refusal();
+    const deadline = new Promise<PacketDraftComparison>(resolve => {
+      timer = setTimeout(() => { active = false; resolve(refusal()); }, deadlineMs);
+    });
+    return await Promise.race([visit(), deadline]);
+  } catch { return refusal(); }
+  finally { active = false; clearTimeout(timer); }
+}
+
+/** Passive reads only. Every response is rejoined to the frozen packet and saved review. */
+export function createNativeSavedPacketCvService(call: Call): SavedPacketCvService {
+  return {
+    ...savedPacketCvReaders(call),
+    compareDraft: (original, current) => compareDraftWithPacket(original, current, call),
   };
 }
