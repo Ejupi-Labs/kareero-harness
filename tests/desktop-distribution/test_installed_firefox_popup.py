@@ -2967,6 +2967,52 @@ class FirefoxPopupControls(unittest.TestCase):
             session.wait_permission_offer(1)
         send.assert_not_called()
 
+    def test_unmarked_offer_refuses_a_competing_control_without_pointer_input(self):
+        for role, name, overlap, expected in (
+                ("toggle button", "Allow", True, "duplicates"),
+                ("toggle button", "Allow", False, "duplicates"),
+                ("link", "Learn more", True, "overlap"),
+        ):
+            with self.subTest(role=role, name=name, overlap=overlap):
+                rows = native_permission()
+                target = rows[-1]
+                extra = dict(row(name, role, ancestors=target["ancestors"],
+                                 rect=target["rect"] if overlap else (20, 330, 100, 25)),
+                             path=(0, 0, 1, 7), native_path="/unmarked-competitor", owner=PID)
+                extra["states"].add("FOCUSABLE")
+                rows.append(extra)
+                self.extension_structure(rows)
+                reason = "firefox-permission-offer-" + expected
+                self.assertEqual(firefox.permission_offer(rows, VIEW, PID, detailed=True), (reason, None))
+                session = firefox.FirefoxSession(Path("firefox"), Path("listing.xpi"))
+                session.observe_permission = Mock(side_effect=lambda: firefox.permission_offer(
+                    rows, VIEW, PID, detailed=True))
+                with self.permission_clock(), self.failure(reason), patch.object(firefox, "input_command") as send:
+                    session.wait_permission_offer(1)
+                self.assertEqual(session.observe_permission.call_count, 1)
+                send.assert_not_called()
+
+    def test_unmarked_offer_retains_neutral_native_inventory_across_observations(self):
+        samples = []
+        for address in ("/unmarked-panel", "/replacement-panel"):
+            rows = native_permission()
+            parents = rows[-1]["ancestors"]
+            link = dict(row("Learn more", "link", ancestors=parents, rect=(20, 330, 100, 25)),
+                        path=(0, 0, 1, 7), native_path="/non-overlapping-link", owner=PID)
+            panel = dict(row("", "panel", ancestors=parents),
+                         path=(0, 0, 1, 8), native_path=address, owner=PID)
+            rows.extend((link, panel))
+            self.extension_structure(rows)
+            samples.append(firefox.permission_offer(rows, VIEW, PID, detailed=True))
+        self.assertEqual([status for status, _ in samples], ["live", "live"])
+        session = firefox.FirefoxSession(Path("firefox"), Path("listing.xpi"))
+        session.observe_permission = Mock(side_effect=samples)
+        with self.permission_clock(), self.failure(firefox.PERMISSION_OFFER_CHANGED), \
+                patch.object(firefox, "input_command") as send:
+            session.wait_permission_offer(1)
+        self.assertEqual(session.observe_permission.call_count, 2)
+        send.assert_not_called()
+
     def test_permission_offer_is_one_native_root_and_current_owned_presentation(self):
         for role in ("label", "heading", "list item"):
             with self.subTest(role=role):
