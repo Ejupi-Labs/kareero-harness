@@ -1,0 +1,387 @@
+"""Drive the original saved Campaign packet and its local Word copy controls."""
+
+from dataclasses import dataclass
+import re
+import time
+
+import installed_campaign_cv_window as cv
+import installed_word_folder as gtk
+from installed_workspace_window import WindowFailure, command, in_view
+
+
+REASONS = frozenset('word-copy-' + phase for phase in (
+    'original', 'library', 'review', 'save', 'packet', 'reader', 'panel', 'result', 'restart',
+))
+ID = re.compile(cv.ID)
+DIGEST = re.compile(r'[0-9a-f]{64}')
+VISIBLE = {'VISIBLE'}
+READY = cv.AVAILABLE - {'SHOWING'}
+TEXT = cv.VALUES | {'list item', 'status', 'status bar'}
+COPY = 'Save a Word copy…'
+SAVE = 'Choose folder and save'
+CHECK = 'Check saved copy'
+CONFIRMED = 'Original saved CV confirmed. Compare saved text checks the Word paragraphs against your original review.'
+PRIVACY = ('This copies personal files outside Kareero to the chosen folder, which may be shared or synced. '
+           'No application is sent. Check saved copy compares the files without changing them.')
+RESULT = {
+    'cancel': 'Folder choice cancelled. No files were changed.',
+    'save': 'Word copy saved in the chosen folder.',
+    'check': 'The expected files match. This does not tell you when or how the copy was created.',
+}
+REFUSED = (
+    'The original Word files or the chosen folder could not be verified.',
+    'The original Word files could not be verified.',
+    'Folder choice ended. Choose again when you are ready.',
+    'A copy already exists at that location. Check the saved copy or choose another folder.',
+    'The expected saved copy is missing in the chosen folder.',
+    'The saved copy contains different files or contents.',
+    'Kareero could not confirm whether the files were saved. Choose Check saved copy to verify the folder.',
+    'Kareero could not confirm the saved copy. Choose Check saved copy to try the check again.',
+)
+
+
+class CopyFailure(WindowFailure):
+    def __init__(self, phase):
+        self.reason = 'word-copy-' + phase
+        if self.reason not in REASONS:
+            self.reason = 'word-copy-packet'
+        Exception.__init__(self, self.reason)
+
+
+def require(condition, phase):
+    if not condition:
+        raise CopyFailure(phase)
+
+
+def unique(items, phase):
+    items = list(items)
+    require(len(items) == 1, phase)
+    return items[0]
+
+
+def has(tree, value, roles=TEXT):
+    return any(row['role'] in roles and cv.values(row) == {value} and VISIBLE <= row['states'] for row in tree)
+
+
+def leaf(tree, value, phase, scope=None, roles=TEXT):
+    try:
+        return cv.leaf_projection(tree, value, 'campaign-control', roles=roles, within=scope)
+    except WindowFailure as error:
+        if error.reason != 'campaign-control':
+            raise
+        raise CopyFailure(phase) from None
+
+
+def section(tree, title, phase):
+    heading = leaf(tree, title, phase, roles={'heading'})
+    owner = cv.index_nodes(tree).get(heading['parent'])
+    require(owner is not None, phase)
+    return heading, cv.children(tree, owner)
+
+
+def button(scope, label, phase):
+    return unique(cv.named_buttons(scope, label), phase)
+
+
+def wait(journey, projection, phase):
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        tree, view = journey.snapshot()
+        result = projection(tree)
+        require(time.monotonic() < deadline, phase)
+        if result is not None:
+            return tree, view, result
+        time.sleep(.10)
+    raise CopyFailure(phase)
+
+
+def activate(journey, label, selector, phase, *, before_input=None):
+    def ready(tree):
+        action = selector(tree)
+        return action if action is not None and READY <= action['states'] else None
+
+    _, _, initial = wait(journey, ready, phase)
+
+    def pinned(tree):
+        current = selector(tree)
+        require(current is not None and current['id'] == initial['id'], phase)
+        return [current]
+
+    def witness(tree, control, view):
+        if before_input:
+            before_input()
+        return True
+
+    journey.activate(label, selector=pinned, verified=True, witness=witness)
+
+
+def guarded_button(tree, heading, label, phase):
+    if not has(tree, heading, {'heading'}):
+        return None
+    _, scope = section(tree, heading, phase)
+    return button(scope, label, phase)
+
+
+def library_choice(tree, document):
+    phase = 'library'
+    _, scope = section(tree, 'Saved documents', phase)
+    caption = f'{document.filename} · DOCX Version {document.version}'
+    file = leaf(tree, caption, phase, scope)
+    index = cv.index_nodes(tree)
+    caption_ids = {row['id'] for row in scope if cv.values(row) == {caption} and
+                   (row == file or row['id'] in cv.ancestors(index, file))}
+    checkboxes = [row for row in scope if row['native_role'] in cv.CHECKBOXES and VISIBLE <= row['states']]
+    choice = unique((row for row in checkboxes if caption_ids.intersection(row['label_ids'])), phase)
+    require(len(choice['label_ids']) == 1 and
+            not any('CHECKED' in row['states'] for row in checkboxes if row != choice), phase)
+    roles = [row for row in tree if row['native_role'] in cv.SELECTS and VISIBLE <= row['states']
+             and (row in scope or caption_ids.intersection(row['label_ids']) or
+                  row['name'] == f'Use as {caption}')]
+    if not roles:
+        return choice, None
+    role = unique(roles, phase)
+    labels = set(role['label_ids'])
+    require(role in scope and len(role['label_ids']) == len(labels) == 2
+            and len(labels & caption_ids) == 1, phase)
+    label = index.get(next(iter(labels - caption_ids)))
+    require(label in scope and cv.values(label) == {'Use as'}, phase)
+    return choice, role
+
+
+def pick_document(journey, document):
+    phase = 'library'
+
+    def choices(tree):
+        caption = f'{document.filename} · DOCX Version {document.version}'
+        if not has(tree, 'Saved documents', {'heading'}) or not has(tree, caption):
+            return None
+        return library_choice(tree, document)
+
+    _, _, (initial, _) = wait(journey, choices, phase)
+    require('CHECKED' not in initial['states'], phase)
+    choice = lambda tree: library_choice(tree, document)[0]
+    journey.focus(lambda tree: [choice(tree)], 'campaign-input', verified=True)
+    tree, view = journey.snapshot()
+    current = choice(tree)
+    focus = cv.focus_leaf(tree)
+    require(focus is not None and current['id'] == initial['id'] == focus['id'] and
+            'CHECKED' not in current['states'] and cv.AVAILABLE <= current['states'] and in_view(current, view), phase)
+    journey.key('space')
+
+    def after_choice(tree):
+        checkbox, role = library_choice(tree, document)
+        return role if 'CHECKED' in checkbox['states'] and role and READY <= role['states'] else None
+
+    _, _, role = wait(journey, after_choice, phase)
+    def pinned_role(tree):
+        current = after_choice(tree)
+        require(current is not None and current['id'] == role['id'], phase)
+        return [current]
+
+    journey.focus(pinned_role, 'campaign-input', verified=True)
+    tree, view = journey.snapshot()
+    current = pinned_role(tree)[0]
+    focus = cv.focus_leaf(tree)
+    require(focus is not None and current['id'] == focus['id'] and
+            in_view(current, view) and not cv.selected_values(tree, current) - {'Choose a role'}
+            and current['text'] in ('', 'Choose a role'), phase)
+    journey.owned_keyboard()
+    # The collapsed native select starts at its placeholder. CV is next.
+    command('xdotool', 'key', '--clearmodifiers', 'Down', reason='campaign-input')
+
+    def selected(tree):
+        current = after_choice(tree)
+        if current is None:
+            return None
+        values = cv.selected_values(tree, current)
+        require(values in (set(), {'CV'}, {'Choose a role'}), phase)
+        require(current['text'] in ('', 'Choose a role', 'CV'), phase)
+        return current if (current['text'] == 'CV' or values == {'CV'}) and values != {'Choose a role'} else None
+
+    wait(journey, selected, phase)
+
+    def review(tree):
+        require(selected(tree) is not None, phase)
+        return guarded_button(tree, 'Saved documents', 'Review selected documents', phase)
+
+    activate(journey, 'Review selected documents', review, phase)
+
+
+@dataclass(frozen=True)
+class Card:
+    packet_id: str
+    action: dict
+
+
+def packet_card(tree, document, identity, saved, packet_id=None):
+    phase = 'packet' if saved else 'review'
+    title = 'Saved packet' if saved else 'Review your packet'
+    if not has(tree, title, {'heading'}):
+        return None
+    _, scope = section(tree, title, phase)
+    pattern = re.compile(r'Packet version (' + cv.ID + ')')
+    ids = {match[1] for row in scope if row['role'] in TEXT and VISIBLE <= row['states']
+           for value in cv.values(row) if (match := pattern.fullmatch(value))}
+    found = unique(ids, phase)
+    require(packet_id is None or packet_id == found, phase)
+    leaf(tree, 'Packet version ' + found, phase, scope)
+    leaf(tree, 'Opportunity: ' + cv.ROLE, phase, scope)
+    authority, tenant, posting = identity
+    leaf(tree, f'Verified source: {authority} · {tenant} · Posting reference: {posting}', phase, scope)
+    name = f'{document.filename} · CV · Version {document.version} · {document.digest}'
+    member = leaf(tree, name, phase, scope)
+    item = member if member['role'] == 'list item' else cv.nearest_item(tree, member)
+    parent = cv.index_nodes(tree).get(item['parent'])
+    require(parent is not None and parent in scope and parent['role'] == 'list' and
+            [row['id'] for row in scope if row['role'] == 'list item' and row['parent'] == parent['id']] == [item['id']], phase)
+    label = cv.action_label('Read saved CV', document.version) if saved else 'Save this packet'
+    action = button(scope, label, phase)
+    if saved:
+        require(action in cv.children(tree, item), phase)
+    return Card(found, action)
+
+
+def save_packet(journey, file):
+    document = file.document
+    source = file.lineage['opportunity']['observation']
+    identity = tuple(source[key] for key in ('authority', 'tenant', 'postingId'))
+
+    def leave_draft(tree):
+        version, length, _, _ = cv.saved_file_identity(tree)
+        require((version, length) == (document.version, document.size), 'original')
+        return guarded_button(tree, 'Campaign CV draft', 'Back to document preparation', 'original')
+
+    activate(journey, 'Back to document preparation', leave_draft, 'original')
+    activate(journey, 'Back to packet', lambda tree: guarded_button(tree, 'Prepare a document', 'Back to packet', 'library'),
+             'library')
+    pick_document(journey, document)
+    _, _, reviewed = wait(journey, lambda tree: packet_card(tree, document, identity, False), 'review')
+
+    def save(tree):
+        card = packet_card(tree, document, identity, False, reviewed.packet_id)
+        return card.action if card else None
+
+    activate(journey, 'Save this packet', save, 'save')
+
+    def confirmed(tree):
+        card = packet_card(tree, document, identity, True, reviewed.packet_id)
+        return card if card is not None and READY <= card.action['states'] else None
+
+    wait(journey, confirmed, 'save')
+    return reviewed.packet_id
+
+
+def original_reader(tree, packet):
+    document = packet.document
+    if not has(tree, 'Original saved CV', {'heading'}):
+        return None
+    _, scope = section(tree, 'Original saved CV', 'reader')
+    leaf(tree, f'{document.filename} · Version {document.version}', 'reader', scope)
+    leaf(tree, f'Packet version {packet.packet_id} · Word SHA-256 {document.digest}', 'reader', scope)
+    if not has(scope, CONFIRMED):
+        require(not has(scope, 'Read saved CV again', set(cv.BUTTON_ROLES)), 'reader')
+        return None
+    pattern = re.compile(
+        f'Confirmed Word file · {document.size} bytes · Original review {re.escape(document.operation)} · '
+        f'Review SHA-256 [0-9a-f]{{64}} · Packet review SHA-256 {re.escape(packet.review_digest)}')
+    evidence = {value for row in scope if VISIBLE <= row['states']
+                for value in cv.values(row) if pattern.fullmatch(value)}
+    leaf(tree, unique(evidence, 'reader'), 'reader', scope)
+    return button(scope, COPY, 'reader')
+
+
+def copy_panel(tree, packet):
+    if not has(tree, 'Save a Word copy', {'heading'}):
+        return None
+    _, scope = section(tree, 'Save a Word copy', 'panel')
+    document = packet.document
+    for value in (cv.ROLE, f'Packet version {packet.packet_id}', f'{document.filename} · Version {document.version}',
+                  f'Subfolder: Kareero application {packet.packet_id}', 'CV variant.docx', PRIVACY):
+        leaf(tree, value, 'panel', scope)
+    require(not any(row['native_role'] in cv.CHECKBOXES and VISIBLE <= row['states'] for row in scope), 'panel')
+    require(not any(has(scope, message) for message in REFUSED), 'result')
+    return scope
+
+
+def open_copy_panel(journey, packet, identity=('greenhouse', 'synthetic', '42')):
+    def reader_entry(tree):
+        card = packet_card(tree, packet.document, identity, True, packet.packet_id)
+        return card.action if card else None
+
+    activate(journey, cv.action_label('Read saved CV', packet.document.version), reader_entry, 'reader')
+    activate(journey, COPY, lambda tree: original_reader(tree, packet), 'reader')
+
+
+def use_chooser(journey, packet, folder, action):
+    label = CHECK if action == 'check' else SAVE
+
+    def opener(tree):
+        scope = copy_panel(tree, packet)
+        return button(scope, label, 'panel') if scope is not None else None
+
+    _, _, before = wait(journey, lambda tree: node if (node := opener(tree)) is not None and
+                        READY <= node['states'] else None, 'panel')
+    activate(journey, label, opener, 'panel', before_input=lambda: gtk.pin_main(journey.app))
+    gtk.choose_folder(journey.app, action, packet.packet_id, packet.document.filename, folder)
+
+    def result(tree):
+        scope = copy_panel(tree, packet)
+        require(scope is not None, 'result')
+        control = button(scope, label, 'result')
+        focus = cv.focus_leaf(tree)
+        require(focus is not None and focus['id'] == control['id'] == before['id'], 'result')
+        if has(scope, RESULT[action]) and READY <= control['states']:
+            return leaf(tree, RESULT[action], 'result', scope)
+        require(not any(has(scope, other) for key, other in RESULT.items() if key != action), 'result')
+        return None
+
+    wait(journey, result, 'result')
+
+
+def copy_from_packet(journey, packet, folder, cancel_verified):
+    open_copy_panel(journey, packet)
+    use_chooser(journey, packet, folder, 'cancel')
+    cancel_verified()
+    use_chooser(journey, packet, folder, 'save')
+
+
+def check_after_restart(journey, scope, packet, folder):
+    context, source = scope['context'], scope['publication']
+    require((packet.goal_id, packet.campaign_id, packet.assessment_id, packet.vacancy_id, packet.verification_id)
+            == (context['selection']['goalId'], context['campaignId'], context['assessmentId'],
+                context['selection']['vacancyId'], source['verificationId']), 'restart')
+    identity = tuple(source['identity'][key] for key in ('authority', 'tenant', 'postingId'))
+    require(source['title'] == cv.ROLE and ID.fullmatch(packet.packet_id) and DIGEST.fullmatch(packet.review_digest), 'restart')
+    cv.open_goal(journey)
+    journey.retain_document()
+    journey.activate('Open agent session', 'campaign-history')
+    journey.activate('Review campaign documents', 'campaign-history')
+    title = 'Campaign document packet'
+    label = f'{cv.ROLE} · Publication {" / ".join(identity)}'
+    activate(journey, label, lambda tree: guarded_button(tree, title, label, 'restart'), 'restart')
+
+    document = packet.document
+    label_stems = ('Open review · Saved', 'View saved packet · Earlier saved packet, review again before use')
+    states = ('', ' · Local preparation only')
+    labels = {f'{stem}{state} · Packet version {packet.packet_id}' for stem in label_stems for state in states}
+
+    def saved_row(tree):
+        if not has(tree, 'Saved reviews and packets', {'heading'}):
+            return None
+        _, scope = section(tree, 'Saved reviews and packets', 'restart')
+        choices = [row for row in scope if row['role'] in cv.BUTTON_ROLES and row['name'] in labels and VISIBLE <= row['states']]
+        if not choices:
+            return None
+        action = unique(choices, 'restart')
+        index = cv.index_nodes(tree)
+        item = unique((index[key] for key in action['description_ids'] if key in index), 'restart')
+        require(item in scope and item['role'] == 'list', 'restart')
+        members = [row for row in cv.children(tree, item) if row['role'] == 'list item']
+        require(len(members) == 1, 'restart')
+        leaf(tree, f'CV · {document.filename} · Version {document.version}', 'restart',
+             [members[0], *cv.children(tree, members[0])])
+        return action
+
+    activate(journey, 'Open the original saved packet', saved_row, 'restart')
+    open_copy_panel(journey, packet, identity)
+    use_chooser(journey, packet, folder, 'check')
