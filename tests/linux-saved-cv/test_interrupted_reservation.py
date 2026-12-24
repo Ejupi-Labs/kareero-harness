@@ -13,6 +13,7 @@ import observe
 
 class InterruptedReservationControls(unittest.TestCase):
     def test_exact_matrix_uses_one_real_reservation_and_two_fresh_after_exit_reads(self):
+        verify_events = first.observe_events
         for route in ('campaign', 'panta'):
             for boundary in interruption.BOUNDARIES:
                 with self.subTest(route=route, boundary=boundary), ExitStack() as patches:
@@ -25,7 +26,7 @@ class InterruptedReservationControls(unittest.TestCase):
                     actor.payload.return_value = proof
                     case = SimpleNamespace(root=Path('/specimen'), unchanged=Mock(), snapshot=Mock(), last=initial)
                     patches.enter_context(patch.object(first, 'prepared_original', return_value=(initial, (), original, generation)))
-                    patches.enter_context(patch.object(first, 'observe_events'))
+                    events = patches.enter_context(patch.object(first, 'observe_events'))
                     patches.enter_context(patch.object(interruption, 'ReservationActor', return_value=actor))
                     patches.enter_context(patch.object(interruption.publication, 'Movement'))
                     patches.enter_context(patch.object(interruption, 'verify_before_commit', return_value=held))
@@ -50,6 +51,21 @@ class InterruptedReservationControls(unittest.TestCase):
                     self.assertIs(case.last, final)
                     self.assertIs(run.retained[case.root.name], final)
                     self.assertEqual(run.report['interruptedReservationCases'], 1)
+                    allowed = events.call_args.args[-1]
+                    movement = Mock()
+                    movement.add.return_value = 1
+                    journal = Path(first.JOURNAL).name.encode()
+                    for mask in (interruption.publication.IN_CLOSE_WRITE, interruption.publication.IN_MODIFY,
+                                 interruption.publication.IN_CREATE, interruption.publication.IN_ATTRIB,
+                                 interruption.publication.IN_DELETE):
+                        with self.subTest(release_event=mask):
+                            movement.drain.return_value = [(1, mask, 0, journal)]
+                            if early and mask == interruption.publication.IN_CLOSE_WRITE:
+                                verify_events(movement, case, allowed)
+                            else:
+                                with self.assertRaisesRegex(observe.Refusal, 'RESERVATION_RECORDS'):
+                                    verify_events(movement, case, allowed)
+
 
     def test_hot_journal_requires_two_unresolved_readers_and_never_opens_custody_sqlite(self):
         final = {first.JOURNAL: 'original-journal'}
