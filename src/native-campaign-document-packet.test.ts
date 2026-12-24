@@ -27,7 +27,12 @@ describe('native campaign packet adapter', () => {
     const root = document.createElement('main'); document.body.append(root);
     const controller = createNativeCampaignPacket({ context, onBack: vi.fn(), call }); controller.mount(root); await flush();
     expect(calls).toEqual(['list_career_documents', 'list_campaign_document_packets']);
-    root.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click(); const role = root.querySelector<HTMLSelectElement>('select')!; role.value = 'cv'; role.dispatchEvent(new Event('change')); root.querySelector<HTMLButtonElement>('[data-packet-focus="start"]')!.click(); await flush();
+    const choice = root.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    const label = choice.labels![0];
+    expect(label.control).toBe(choice);
+    expect(label.textContent).toContain(doc.fileVersionId);
+    label.click();
+    const role = root.querySelector<HTMLSelectElement>('select')!; role.value = 'cv'; role.dispatchEvent(new Event('change')); root.querySelector<HTMLButtonElement>('[data-packet-focus="start"]')!.click(); await flush();
     expect(call).toHaveBeenCalledWith('review_campaign_document_packet', { input: { ...context, members: [member] } });
     root.querySelector<HTMLButtonElement>('[data-packet-focus="save"]')!.click(); await flush();
     expect(call).toHaveBeenCalledWith('save_campaign_document_packet', { input: { operation: review.operation } });

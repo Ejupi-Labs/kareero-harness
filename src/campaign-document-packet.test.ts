@@ -205,6 +205,39 @@ describe.each(['Campaign', 'Panta'])('%s packet document identity', entry => {
     return { service, announce };
   }
 
+  it('activates only the exact checkbox from its visible version label', async () => {
+    const { service } = await open();
+    const box = checkbox(second);
+    const label = box.labels![0];
+    expect(box.labels).toHaveLength(1);
+    expect(label.control).toBe(box);
+    expect(label.contains(box)).toBe(false);
+    expect(box.hasAttribute('aria-labelledby')).toBe(false);
+    expect(nameOf(box)).toBe(`${second.filename} · ${second.format.toUpperCase()} Version ${second.fileVersionId}`);
+    const words = label.lastElementChild!.firstChild!;
+    document.getSelection()!.setBaseAndExtent(words, 0, words, 7);
+    label.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
+    expect(checkbox(second).checked).toBe(false);
+    expect(document.getSelection()!.toString()).toBe('Version');
+    document.getSelection()!.removeAllRanges();
+
+    box.focus();
+    label.click();
+    expect(checkbox(second).checked).toBe(true);
+    expect(checkbox(first).checked).toBe(false);
+    expect(document.activeElement).toBe(checkbox(second));
+    const role = selector(second);
+    expect(nameOf(role)).toBe('Use as ' + nameOf(checkbox(second)));
+    expect(role.value).toBe('');
+    role.focus(); role.value = 'cv'; role.dispatchEvent(new Event('change'));
+    expect(document.activeElement).toBe(selector(second));
+    label.click();
+    expect(checkbox(second).checked).toBe(true);
+    expect(service.review).not.toHaveBeenCalled();
+    expect(service.save).not.toHaveBeenCalled();
+    expect(service.documents).toHaveBeenCalledTimes(1);
+  });
+
   it('distinguishes identical files and roles before review and preserves list order', async () => {
     const { service } = await open();
     for (const doc of [second, first]) {
@@ -713,7 +746,7 @@ describe.each(['Campaign', 'Panta'])('%s packet document identity', entry => {
       await open(); chooseVersion(first);
       const role = selector(first), box = checkbox(first), other = checkbox(second);
       const reverse = mode !== 'forward', target = reverse ? role : box, from = reverse ? other : button('back');
-      const identity = document.getElementById(box.getAttribute('aria-labelledby')!)!;
+      const identity = box.labels?.[0] ?? document.getElementById(box.getAttribute('aria-labelledby')!)!;
       const visible = mode === 'already visible';
       const page = document.documentElement, view = window.innerHeight;
       const rect = (top: number, height: number) => () => new DOMRect(80, top + 400 - page.scrollTop, 390, height);
