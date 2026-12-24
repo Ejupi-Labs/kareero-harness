@@ -2755,6 +2755,86 @@ class FirefoxPopupControls(unittest.TestCase):
             session.wait_permission_offer(0.06)
         send.assert_not_called()
 
+    def stock_permission_rows(self):
+        rows = native_permission()
+        root, caption = rows[2:4]
+        root.update(name=firefox.PERMISSION_CAPTION, permission_marks=frozenset({"notification"}))
+        for item in rows[3:]:
+            item["ancestors"] = (*root["ancestors"], ("notification", root["name"]))
+        caption.update(name="", text="\ufffc", permission_marks=frozenset({"caption"}))
+        for index, value in enumerate((firefox.ADDON, "requests additional settings")):
+            rows.append(dict(row(value, "static", ancestors=(*caption["ancestors"], ("label", "")),
+                                 rect=(20 + index * 75, 20, 75, 30)),
+                             path=(*caption["path"], index), owner=PID, native_path=f"/caption/{index}"))
+        for item, mark in zip(rows[6:8], ("permissions", "collection"), strict=True):
+            item["name"] = item["name"].removeprefix("• ")
+            item["text"] = item["name"]
+            item["permission_marks"] = frozenset({"list-item"})
+            parent = dict(row("", "list", ancestors=item["ancestors"], rect=item["rect"]),
+                          path=item["path"], owner=PID, native_path=f"/{mark}-list",
+                          permission_marks=frozenset({mark}))
+            item["path"] = (*parent["path"], 0)
+            item["ancestors"] = (*parent["ancestors"], ("list", ""))
+            rows.append(parent)
+        for choice, mark in zip(rows[8:10], ("deny", "allow"), strict=True):
+            wrapper = dict(choice, permission_marks=frozenset({"button-host", mark}),
+                           native_path=f"/wrapper/{mark}")
+            choice["path"] = (*wrapper["path"], 0)
+            choice["ancestors"] = (*wrapper["ancestors"], ("button", wrapper["name"]))
+            choice["permission_marks"] = frozenset({"inner-button"})
+            rows.append(wrapper)
+        return rows
+
+    def test_recognizes_the_stock_caption_lists_and_inner_permission_buttons(self):
+        rows = self.stock_permission_rows()
+        state, offer = firefox.permission_offer(rows, VIEW, PID, detailed=True)
+        self.assertEqual(state, "live")
+        self.assertEqual(offer.target["native_path"], rows[9]["native_path"])
+        self.assertEqual(firefox.permission_offer(rows, VIEW, PID, offer), (state, offer))
+        session = firefox.FirefoxSession(Path("firefox"), Path("listing.xpi"))
+        session.observe_permission = Mock(side_effect=[(state, offer), (state, offer)])
+        with self.permission_clock(), patch.object(firefox, "input_command") as send:
+            self.assertEqual(session.wait_permission_offer(1), offer)
+        send.assert_not_called()
+
+    def test_stock_prompt_never_joins_another_permission_or_detached_button(self):
+        for change, detail in (("named-root", "root"), ("split-caption", "wording-conflict"),
+                               ("foreign-list", "permissions"), ("extra-permission", "permissions"),
+                               ("independent-allow", "duplicates"), ("overlap", "overlap"),
+                               ("second-root", "notifications"), ("outside", "fragments")):
+            with self.subTest(change=change):
+                rows = self.stock_permission_rows()
+                if change == "named-root":
+                    rows[2]["permission_marks"] = frozenset()
+                elif change == "split-caption":
+                    rows[11]["text"] = "requests another setting"
+                elif change == "foreign-list":
+                    rows[6]["permission_marks"] = frozenset()
+                    next(item for item in rows if item["native_path"] == "/permissions-list")["permission_marks"] = frozenset({"collection"})
+                elif change == "extra-permission":
+                    extra = dict(rows[6], name="Another permission", text="Another permission",
+                                 path=(*rows[6]["path"][:-1], 1), native_path="/unexpected")
+                    rows.append(extra)
+                elif change == "independent-allow":
+                    rows.append(dict(rows[9], path=(0, 0, 1, 8), native_path="/other-allow",
+                                     ancestors=rows[3]["ancestors"]))
+                elif change == "overlap":
+                    rows[9]["rect"] = rows[8]["rect"]
+                    next(item for item in rows if item["native_path"] == "/wrapper/allow")["rect"] = rows[8]["rect"]
+                elif change == "second-root":
+                    rows.append(dict(rows[2], name="", path=(0, 0, 2), native_path="/other-notification"))
+                elif change == "outside":
+                    rows.append(dict(rows[6], path=(0, 0, 8), native_path="/outside",
+                                     ancestors=rows[2]["ancestors"]))
+                reason = "firefox-permission-offer-" + detail
+                self.assertEqual(firefox.permission_offer(rows, VIEW, PID, detailed=True), (reason, None))
+                session = firefox.FirefoxSession(Path("firefox"), Path("listing.xpi"))
+                session.observe_permission = Mock(return_value=(reason, None))
+                with self.permission_clock(), self.failure(reason), patch.object(firefox, "input_command") as send:
+                    session.wait_permission_offer(1)
+                self.assertEqual(session.observe_permission.call_count, 1)
+                send.assert_not_called()
+
     def test_permission_offer_is_one_native_root_and_current_owned_presentation(self):
         for role in ("label", "heading", "list item"):
             with self.subTest(role=role):
