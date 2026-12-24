@@ -665,6 +665,8 @@ pub(crate) fn write_ordinary_reports(profile: &Path, config: &Path) -> OrdinaryR
     println!("\nKAREERO_REPORT_PROGRESS writer first_save");
     let first_receipt = effect(child, &first_request, false).unwrap();
     assert_eq!(first_receipt["kind"], "committed_original");
+    assert!(first_receipt["requestId"] == first_request["requestId"]);
+    assert!(first_receipt["posting"] == first["posting"]);
     assert_eq!(first_receipt["report"]["reportedChannel"], "unknown");
     assert_eq!(first_receipt["report"]["applicationDate"], Value::Null);
     println!("\nKAREERO_REPORT_PROGRESS writer first_check");
@@ -779,6 +781,7 @@ pub(crate) fn read_ordinary_reports(
     for (index, request) in evidence.requests.iter().enumerate() {
         let reply = check(child, request);
         assert_eq!(reply["kind"], "committed_original");
+        assert!(reply["requestId"] == request["requestId"]);
         assert_eq!(reply["posting"], projection["posting"]);
         assert!(
             reply == evidence.receipts[index] && projection["originals"][index]["receipt"] == reply

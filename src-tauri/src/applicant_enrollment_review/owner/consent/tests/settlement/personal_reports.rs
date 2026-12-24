@@ -4,7 +4,7 @@ use crate::applicant_enrollment_bootstrap::linux::anchor::{
     FirstApplicantAuthority, WritingAccess, report_store, with_protected_writing,
 };
 use crate::saved_goal_entries::{ApplicantAuthority, ApplicantPurpose};
-use std::os::unix::fs::MetadataExt;
+use std::os::{fd::AsRawFd, unix::fs::MetadataExt};
 
 const RECORD: &str = "prior-application-reports.owner";
 const MAIN: &str = "prior-application-reports.sqlite3";
@@ -158,13 +158,23 @@ fn deliberate_first_use_commits_the_two_original_names_and_never_recreates_a_mis
     let writing = confirmed(&location, &config);
     let record = config.join("applicant-enrollment").join(RECORD);
     let unused = fs::read(&record).unwrap();
+    let assert_journal_access = |pair: private_sqlite::PreparedPair<'_>, access: i32| {
+        let flags = unsafe { libc::fcntl(pair.journal.as_raw_fd(), libc::F_GETFL) };
+        assert!(flags >= 0);
+        assert_eq!(flags & libc::O_ACCMODE, access);
+        assert_eq!(
+            flags & (libc::O_NONBLOCK | libc::O_PATH | libc::O_APPEND | libc::O_DIRECT),
+            0
+        );
+    };
     let prepare = || {
-        with_protected_writing(
-            &config,
-            &location,
-            WritingAccess::Write,
-            report_store::prepare_first,
-        )
+        with_protected_writing(&config, &location, WritingAccess::Write, |owner| {
+            report_store::prepare_first_then(owner, &|| true, |pair, _| {
+                assert_journal_access(pair.read(), libc::O_RDONLY);
+                assert_journal_access(pair.write()?, libc::O_RDWR);
+                Ok(())
+            })
+        })
     };
     prepare().unwrap();
     let main = writing.join(MAIN);
@@ -177,7 +187,9 @@ fn deliberate_first_use_commits_the_two_original_names_and_never_recreates_a_mis
     assert!(prepare().is_err());
     with_protected_writing(&config, &location, WritingAccess::Read, |owner| {
         report_store::with_existing(owner, |pair, _| {
-            assert!(pair.is_some());
+            let pair = pair.expect("original completed report pair");
+            assert_journal_access(pair.read(), libc::O_RDONLY);
+            assert!(pair.write().is_err());
             Ok(())
         })
     })
@@ -193,6 +205,28 @@ fn deliberate_first_use_commits_the_two_original_names_and_never_recreates_a_mis
     );
     assert!(prepare().is_err());
     assert!(!journal.exists());
+    assert_eq!(fs::metadata(&main).unwrap().ino(), original_main.ino());
+    assert_eq!(fs::read(&record).unwrap(), complete);
+    use std::os::unix::fs::OpenOptionsExt;
+    let substitute = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&journal)
+        .unwrap();
+    assert_ne!(substitute.metadata().unwrap().ino(), original_journal.ino());
+    drop(substitute);
+    for access in [WritingAccess::Read, WritingAccess::Write] {
+        assert!(
+            with_protected_writing(&config, &location, access, |owner| {
+                report_store::with_existing(owner, |_, _| -> Result<(), Unconfirmed> {
+                    panic!("replacement journal authorized storage")
+                })
+            })
+            .is_err()
+        );
+    }
+    assert!(prepare().is_err());
     assert_eq!(fs::metadata(&main).unwrap().ino(), original_main.ino());
     assert_eq!(fs::read(&record).unwrap(), complete);
     println!(
