@@ -929,8 +929,47 @@ def prove_all_cases(home, binary):
     require(not company_failed)
 
 
+# These controls need the non-default binary but do not claim enrollment.
+# No selector, result, or process group is shared with the applicant cases.
+PROTECTED_UNITS = (
+    "goal_agent::store::protected_application::tests::original_history_and_the_controlled_profile_never_adopt_one_another",
+    "goal_agent::store::protected_application::tests::a_replaced_file_or_a_version_number_with_incomplete_tables_cannot_claim",
+    "goal_agent::store::protected_application::tests::the_final_original_file_check_and_commit_share_the_writer",
+    "goal_agent::delivery::protected_application::local_transport::tests::counts_the_guarded_transfer_and_verified_arrival_separately",
+    "goal_agent::delivery::protected_application::local_transport::tests::dropped_transfer_proves_no_local_arrival_but_an_open_channel_does_not",
+    "goal_agent::delivery::protected_application::local_transport::tests::mismatched_claim_or_transport_data_never_produces_a_sender",
+    "goal_agent::delivery::protected_application::local_transport::tests::receiver_checks_transferred_bytes_even_after_sender_preparation",
+    "goal_agent::delivery::protected_application::local_transport::tests::an_arrival_can_be_dropped_or_consumed_only_for_its_original_attempt",
+    "campaign::verify::public_openings::reviewed_application_tests::the_application_requires_its_exact_assessed_publication_even_among_current_ties",
+    "campaign::verify::public_openings::reviewed_application_tests::campaign_and_company_age_must_each_pass_at_the_final_second",
+    "campaign::verify::public_openings::reviewed_application_tests::the_final_cut_refuses_an_expired_campaign_even_when_both_observations_and_ties_are_fresh",
+)
+
+
+def prove_protected_unit(home, binary, selector):
+    require(selector in PROTECTED_UNITS and binary == home.parent / "assessment-tests-protected-employer-discovery")
+    with tempfile.TemporaryDirectory(prefix="kareero-account-review-", dir=home) as directory:
+        root = Path(directory)
+        environment = prepare_case(home, root)
+        listing = employer_visit([str(binary), "--list", "--exact", selector], root, environment, 120)
+        check_inventory(selector, listing)
+        output = employer_visit([str(binary), selector, "--exact", "--test-threads=1"], root, environment, 120)
+        lines = [line for line in output.splitlines() if line]
+        require(len(lines) == 3 and lines[:2] == ["running 1 test", f"test {selector} ... ok"]
+                and re.fullmatch(r"test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; "
+                                 r"[0-9]+ filtered out; finished in [0-9]+(?:\.[0-9]+)?s", lines[2]))
+    require(not os.path.lexists(root) and not any(home.iterdir()))
+
+
 def prove_opening_cases(home, binary):
     original_home = home.lstat()
+    identity = f"{original_home.st_dev}:{original_home.st_ino}"
+    for selector in PROTECTED_UNITS:
+        check_home_identity(home, os.geteuid(), identity)
+        print("Checking protected unit", selector, flush=True)
+        prove_protected_unit(home, binary, selector)
+        check_home_identity(home, os.geteuid(), identity)
+        print("KAREERO_PROTECTED_UNIT_CHECK", selector, flush=True)
     for case in OPTED_IN_CASES:
         check_directory(home, os.geteuid())
         require(os.path.samestat(original_home, home.lstat()) and not any(home.iterdir()))
