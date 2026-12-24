@@ -80,6 +80,10 @@ pub mod vacancies;
 mod vacancy_assessment;
 mod vacancy_commands;
 pub mod vacancy_service;
+mod vacancy_source_trial;
+#[cfg(test)]
+#[path = "vacancy_source_trial/tests.rs"]
+mod vacancy_source_trial_tests;
 mod vacancy_store;
 
 // The native ordering tests exercise the same state engine as the isolated
@@ -343,11 +347,13 @@ pub fn run() {
                 window
                     .state::<Arc<saved_goal_entries::Entries>>()
                     .teardown(window.label());
-                if window.label() == "main"
-                    && let Some(reviews) =
-                        window.try_state::<applicant_enrollment_review::ApplicantSetupReviews>()
-                {
-                    reviews.page_replaced();
+                if window.label() == "main" {
+                    if let Some(reviews) = window.try_state::<applicant_enrollment_review::ApplicantSetupReviews>() {
+                        reviews.page_replaced();
+                    }
+                    if let Some(reviews) = window.try_state::<Arc<campaign_materials::Reviews>>() {
+                        reviews.letter_files.page_replaced();
+                    }
                 }
             }
         })
@@ -368,16 +374,46 @@ pub fn run() {
             app.manage(Arc::new(SearchService::new(
                 app.path().app_local_data_dir()?,
             )));
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-                .title("Kareero")
+            let main = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()));
+            #[cfg(target_os = "linux")]
+            let main = {
+                let development = cfg!(debug_assertions)
+                    && tauri::is_dev()
+                    && app.config().build.dev_url.as_ref().is_some_and(|url| {
+                        url.scheme() == "http"
+                            && url.host_str() == Some("127.0.0.1")
+                            && url.port() == Some(1420)
+                    });
+                // The marker advertises the adapter version. Native authority governs invokes.
+                main.initialization_script(format!(
+                    r#"
+                    if ((window.location.protocol === "tauri:" && window.location.host === "localhost")
+                        || ({development} && window.location.origin === "http://127.0.0.1:1420")) {{
+                        Object.defineProperty(window, "__KAREERO_CAMPAIGN_EMAIL_HISTORY__", {{
+                            value: 1,
+                            writable: false,
+                            configurable: false
+                        }});
+                        Object.defineProperty(window, "__KAREERO_WRITING_PREFERENCES__", {{
+                            value: 1,
+                            writable: false,
+                            configurable: false
+                        }});
+                    }}
+                    "#
+                ))
+            };
+            main.title("Kareero")
                 .inner_size(960.0, 700.0)
                 .min_inner_size(600.0, 480.0)
                 .on_page_load(|window, page| {
-                    if matches!(page.event(), tauri::webview::PageLoadEvent::Started)
-                        && let Some(reviews) =
-                            window.try_state::<applicant_enrollment_review::ApplicantSetupReviews>()
-                    {
-                        reviews.page_replaced();
+                    if matches!(page.event(), tauri::webview::PageLoadEvent::Started) {
+                        if let Some(reviews) = window.try_state::<applicant_enrollment_review::ApplicantSetupReviews>() {
+                            reviews.page_replaced();
+                        }
+                        if let Some(reviews) = window.try_state::<Arc<campaign_materials::Reviews>>() {
+                            reviews.letter_files.page_replaced();
+                        }
                     }
                 })
                 .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
@@ -410,6 +446,7 @@ pub fn run() {
             career_document_commands::preview_career_history,
             career_document_commands::list_history_drafts,
             goal_agent::history::manage_history_draft,
+            vacancy_source_trial::preview_vacancy_source,
             career_document_commands::preview_history_kind_revision,
             career_document_commands::save_history_kind_revision,
             career_document_commands::check_history_kind_revision,
@@ -511,8 +548,30 @@ pub fn run() {
             saved_goal_entries::enter_prior_application_history,
             saved_goal_entries::read_prior_application_posting,
             saved_goal_entries::read_prior_application_history,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::read_prior_campaign_email,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::read_prior_campaign_replies,
             saved_goal_entries::read_previous_application_report_saves,
             saved_goal_entries::offer_prior_application_report,
+            saved_goal_entries::read_personal_application_reports,
+            saved_goal_entries::save_prior_application_report,
+            saved_goal_entries::check_prior_application_report,
+            saved_goal_entries::prepare_prior_application_report_retry,
+            saved_goal_entries::retry_prior_application_report,
+            saved_goal_entries::read_prior_application_report_changes,
+            saved_goal_entries::offer_prior_application_report_change,
+            saved_goal_entries::save_prior_application_report_change,
+            saved_goal_entries::check_prior_application_report_change,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::read_prior_application_report_responses,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::offer_prior_application_report_response,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::save_prior_application_report_response,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::check_prior_application_report_response,
+            saved_goal_entries::return_from_personal_application_history,
             saved_goal_entries::return_from_prior_application_history,
             saved_goal_entries::enter_followed_companies,
             saved_goal_entries::return_from_followed_companies,
@@ -529,6 +588,8 @@ pub fn run() {
             applicant_enrollment_commands::confirm_local_applicant,
             applicant_enrollment_commands::check_local_applicant,
             applicant_enrollment_review::review_local_applicant,
+            #[cfg(target_os = "linux")]
+            applicant_enrollment_review::manage_writing_preference,
             applicant_enrollment_bootstrap::prepare_applicant_registry,
             list_profile_facts,
             get_profile_fact,

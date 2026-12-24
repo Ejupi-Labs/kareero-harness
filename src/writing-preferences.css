@@ -1,0 +1,60 @@
+.writing-preferences {
+  max-width: 46rem;
+  min-width: 0;
+  display: grid;
+  gap: 1.15rem;
+  overflow-wrap: anywhere;
+}
+.writing-preferences-context, .writing-preferences-meta { color: var(--muted); }
+.writing-preferences-context { font-weight: 600; }
+.writing-preferences-status:empty, .writing-preferences-validation:empty { display: none; }
+.writing-preferences-status {
+  border-inline-start: .22rem solid var(--focus);
+  padding: .55rem .8rem;
+  background: var(--surface);
+}
+.writing-preferences-body { display: grid; gap: .85rem; min-width: 0; }
+.writing-preferences-body fieldset {
+  min-width: 0;
+  margin: 0;
+  border: 1px solid var(--border);
+  border-radius: .45rem;
+  padding: .7rem .85rem;
+}
+.writing-preferences-body legend { font-weight: 650; padding-inline: .2rem; }
+.writing-preferences-language {
+  display: flex;
+  align-items: baseline;
+  gap: .65rem;
+  min-height: 2rem;
+  padding-block: .2rem;
+}
+.writing-preferences-language input { width: auto; flex: none; accent-color: var(--action); }
+.writing-preferences-body textarea { min-width: 0; min-height: 7rem; }
+.writing-preferences-body .hint { margin: 0; }
+.writing-preferences-validation { color: var(--action); font-weight: 600; }
+.writing-preferences-card, .writing-preferences-review {
+  display: grid;
+  gap: .65rem;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: .5rem;
+  background: var(--surface);
+  padding: .85rem 1rem;
+}
+.writing-preferences-wording { white-space: pre-wrap; overflow-wrap: anywhere; }
+.writing-preferences-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .65rem; }
+.writing-preferences-actions > button { max-width: 100%; }
+.writing-preferences-actions button:is(:disabled, [aria-disabled="true"]) {
+  background: var(--soft); border-color: var(--border); color: var(--muted); cursor: not-allowed;
+}
+.writing-preferences-history { display: grid; gap: .65rem; }
+.writing-preferences-history-row {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: .5rem; border-block-start: 1px solid var(--border); padding-block-start: .65rem;
+}
+.writing-preferences :focus-visible { scroll-margin-block: .5rem; }
+@media (max-width: 32rem) {
+  .writing-preferences { gap: .9rem; }
+  .writing-preferences-card, .writing-preferences-review { padding: .75rem; }
+}

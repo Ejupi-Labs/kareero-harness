@@ -11,6 +11,8 @@ use crate::{
             wording,
         },
         letter_draft,
+        local_letter_preparation::{Expected, Intent},
+        prepared_letter,
         standalone_letter::{self, ActiveAnchor, HistoryAnchor, OriginalLetter},
     },
     career_documents::StoredDocument,
@@ -25,6 +27,15 @@ fn root<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, Error> {
         .app_local_data_dir()
         .map_err(|_| Error::StoreUnavailable)
 }
+/// A renderer cannot supply a profile path or confer access to a saved letter.
+/// A missing configuration directory leaves ordinary source-only work available.
+fn applicant_config<R: Runtime>(window: &tauri::WebviewWindow<R>) -> Option<PathBuf> {
+    if window.label() != "main" {
+        return None;
+    }
+    window.path().app_config_dir().ok()
+}
+
 async fn local<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, Error> + Send + 'static,
 ) -> Result<T, Error> {
@@ -100,48 +111,130 @@ pub(crate) async fn read_campaign_narrative(
 }
 
 #[tauri::command]
-pub(crate) async fn read_campaign_material_origin(
-    app: AppHandle,
+pub(crate) async fn read_campaign_material_origin<R: Runtime>(
+    app: AppHandle<R>,
+    window: tauri::WebviewWindow<R>,
     input: OriginInput,
 ) -> Result<Origin, Error> {
     let path = root(&app)?;
+    let config = applicant_config(&window);
     local(move || {
-        campaign_materials::document_origin(&path, &input.file_version_id, &input.content_digest)
+        campaign_materials::document_origin_with_applicant(
+            config.as_deref(),
+            &path,
+            &input.file_version_id,
+            &input.content_digest,
+        )
+    })
+    .await
+}
+
+/// Existing source arrangements stay valid and cannot silently opt into prose.
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub(crate) enum MaterialInput {
+    Source(Box<Request>),
+    Local(LocalAction),
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum LocalAction {
+    CheckLocalLetter {
+        request: Box<Request>,
+    },
+    #[serde(rename = "recover_local_letter")]
+    RecoverPreparation {
+        request: Box<Request>,
+        intent: Intent,
+    },
+    PrepareLocalLetter {
+        request: Box<Request>,
+        intent: Intent,
+    },
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+pub(crate) enum MaterialReply {
+    Review(Box<Review>),
+    Expectation(Box<Expected>),
+    Recovery(RecoveredLocalLetter),
+}
+
+#[derive(Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub(crate) enum RecoveredLocalLetter {
+    Found { review: Box<Review> },
+    Absent,
+}
+
+#[tauri::command]
+pub(crate) async fn review_campaign_material<R: Runtime>(
+    app: AppHandle<R>,
+    window: tauri::WebviewWindow<R>,
+    state: State<'_, Arc<Reviews>>,
+    input: MaterialInput,
+) -> Result<MaterialReply, Error> {
+    let path = root(&app)?;
+    let config = applicant_config(&window);
+    let reviews = state.inner().clone();
+    local(move || match input {
+        MaterialInput::Source(request) => reviews
+            .review(&path, *request)
+            .map(Box::new)
+            .map(MaterialReply::Review),
+        MaterialInput::Local(action) => {
+            let config = config.as_deref().ok_or(Error::ReviewUnavailable)?;
+            match action {
+                LocalAction::CheckLocalLetter { request } => {
+                    let expected = prepared_letter::expected(config, &path, &request)?;
+                    Ok(MaterialReply::Expectation(Box::new(expected)))
+                }
+                LocalAction::RecoverPreparation { request, intent } => {
+                    let result = match prepared_letter::recover(config, &path, &request, &intent)? {
+                        Some(review) => RecoveredLocalLetter::Found {
+                            review: Box::new(review),
+                        },
+                        None => RecoveredLocalLetter::Absent,
+                    };
+                    Ok(MaterialReply::Recovery(result))
+                }
+                LocalAction::PrepareLocalLetter { request, intent } => {
+                    let review =
+                        prepared_letter::prepare(&reviews, config, &path, &request, &intent)?;
+                    Ok(MaterialReply::Review(Box::new(review)))
+                }
+            }
+        }
     })
     .await
 }
 
 #[tauri::command]
-pub(crate) async fn review_campaign_material(
-    app: AppHandle,
-    state: State<'_, Arc<Reviews>>,
-    input: Request,
-) -> Result<Review, Error> {
-    let path = root(&app)?;
-    let reviews = state.inner().clone();
-    local(move || reviews.review(&path, input)).await
-}
-
-#[tauri::command]
 pub(crate) async fn list_campaign_materials<R: Runtime>(
     app: AppHandle<R>,
+    window: tauri::WebviewWindow<R>,
     state: State<'_, Arc<Reviews>>,
     input: ListInput,
 ) -> Result<CataloguePage, Error> {
     let path = root(&app)?;
+    let config = applicant_config(&window);
     let reviews = state.inner().clone();
     local(move || {
         if let Some(original) = input.original_letter {
             if input.before.is_some() || input.operation_id.is_some() {
                 return Err(Error::ReviewUnavailable);
             }
-            let review = standalone_letter::read_history(
-                &path,
-                HistoryAnchor {
-                    goal: input.goal_id,
-                    original,
-                },
-            )?;
+            let anchor = HistoryAnchor {
+                goal: input.goal_id,
+                original,
+            };
+            let operation = anchor.original_operation().clone();
+            let review =
+                prepared_letter::with_original(config.as_deref(), &path, &operation, |access| {
+                    standalone_letter::read_history_with_access(&path, anchor, access)
+                })?;
             Ok(ReviewPage {
                 reviews: vec![review],
                 next_before: None,
@@ -149,10 +242,16 @@ pub(crate) async fn list_campaign_materials<R: Runtime>(
             .into())
         } else if input.operation_id.is_some() {
             reviews
-                .list_goal(&path, input.goal_id, input.before, input.operation_id)
+                .list_goal_with_applicant(
+                    config.as_deref(),
+                    &path,
+                    input.goal_id,
+                    input.before,
+                    input.operation_id,
+                )
                 .map(Into::into)
         } else {
-            reviews.catalogue(&path, input.goal_id, input.before)
+            reviews.catalogue_with_applicant(config.as_deref(), &path, input.goal_id, input.before)
         }
     })
     .await
@@ -161,46 +260,86 @@ pub(crate) async fn list_campaign_materials<R: Runtime>(
 #[tauri::command]
 pub(crate) async fn read_campaign_standalone_letter<R: Runtime>(
     app: AppHandle<R>,
+    window: tauri::WebviewWindow<R>,
     input: ActiveAnchor,
 ) -> Result<OriginalLetter, Error> {
     let path = root(&app)?;
-    local(move || standalone_letter::read_active(&path, input)).await
+    let config = applicant_config(&window);
+    let operation = input.original_operation().clone();
+    local(move || {
+        prepared_letter::with_original(config.as_deref(), &path, &operation, |access| {
+            standalone_letter::read_active_with_access(&path, input, access)
+        })
+    })
+    .await
 }
 
 #[tauri::command]
 pub(crate) async fn save_campaign_letter_draft<R: Runtime>(
     app: AppHandle<R>,
+    window: tauri::WebviewWindow<R>,
     input: letter_draft::SaveInput,
 ) -> Result<letter_draft::SaveResult, Error> {
     let path = root(&app)?;
-    local(move || letter_draft::save(&path, input)).await
+    let config = applicant_config(&window);
+    let operation = input.original_operation().clone();
+    local(move || {
+        prepared_letter::with_original(config.as_deref(), &path, &operation, |access| {
+            letter_draft::save_with_access(&path, input, access)
+        })
+    })
+    .await
 }
 
 #[tauri::command]
 pub(crate) async fn read_campaign_letter_draft_saves<R: Runtime>(
     app: AppHandle<R>,
+    window: tauri::WebviewWindow<R>,
     input: letter_draft::recovery::History,
 ) -> Result<letter_draft::recovery::Page, Error> {
     let path = root(&app)?;
-    local(move || letter_draft::recovery::history(&path, input)).await
+    let config = applicant_config(&window);
+    let operation = input.original_operation().clone();
+    local(move || {
+        prepared_letter::with_original(config.as_deref(), &path, &operation, |access| {
+            letter_draft::recovery::history_with_access(&path, input, access)
+        })
+    })
+    .await
 }
 
 #[tauri::command]
 pub(crate) async fn check_campaign_letter_draft_save<R: Runtime>(
     app: AppHandle<R>,
+    window: tauri::WebviewWindow<R>,
     input: letter_draft::recovery::Request,
 ) -> Result<letter_draft::recovery::Reply, Error> {
     let path = root(&app)?;
-    local(move || letter_draft::recovery::check(&path, input)).await
+    let config = applicant_config(&window);
+    let operation = input.original_operation().clone();
+    local(move || {
+        prepared_letter::with_original(config.as_deref(), &path, &operation, |access| {
+            letter_draft::recovery::check_with_access(&path, input, access)
+        })
+    })
+    .await
 }
 
 #[tauri::command]
 pub(crate) async fn continue_campaign_letter_draft_save<R: Runtime>(
     app: AppHandle<R>,
+    window: tauri::WebviewWindow<R>,
     input: letter_draft::recovery::Request,
 ) -> Result<letter_draft::recovery::Reply, Error> {
     let path = root(&app)?;
-    local(move || letter_draft::recovery::continue_save(&path, input)).await
+    let config = applicant_config(&window);
+    let operation = input.original_operation().clone();
+    local(move || {
+        prepared_letter::with_original(config.as_deref(), &path, &operation, |access| {
+            letter_draft::recovery::continue_save_with_access(&path, input, access)
+        })
+    })
+    .await
 }
 
 #[tauri::command]
@@ -209,7 +348,36 @@ pub(crate) async fn read_campaign_letter_file_view<R: Runtime>(
     window: tauri::WebviewWindow<R>,
     state: State<'_, Arc<Reviews>>,
 ) -> Result<Option<Uuid>, Error> {
-    state.letter_files.generation(&root(&app)?, window.label())
+    let path = root(&app)?;
+    let reviews = state.inner().clone();
+    let label = window.label().to_owned();
+    #[cfg(target_os = "linux")]
+    {
+        use crate::applicant_enrollment_bootstrap::linux::anchor::{
+            WritingAccess, with_protected_writing,
+        };
+        let config = applicant_config(&window);
+        // Snapshot the document before scheduling work. Loading another page
+        // retires that generation even while the owner lookup is in flight.
+        let page = reviews.letter_files.page()?;
+        local(move || {
+            let views = &reviews.letter_files;
+            if let Some(config) = config
+                && let Ok(issued) =
+                    with_protected_writing(&config, &path, WritingAccess::Read, |owner| {
+                        Ok(views.applicant_generation(&path, &label, page, owner))
+                    })
+            {
+                return issued;
+            }
+            views.invalidate_owner(page)?;
+            // No native-bound view is returned by this legacy reader.
+            views.generation(&path, &label)
+        })
+        .await
+    }
+    #[cfg(not(target_os = "linux"))]
+    reviews.letter_files.generation(&path, &label)
 }
 
 #[tauri::command]
@@ -219,7 +387,13 @@ pub(crate) async fn retire_campaign_letter_file_review<R: Runtime>(
     review_id: Uuid,
 ) -> Result<(), Error> {
     let reviews = state.inner().clone();
-    local(move || reviews.letter_files.retire(window.label(), review_id)).await
+    let page = reviews.letter_files.page()?;
+    local(move || {
+        reviews
+            .letter_files
+            .retire_for_page(window.label(), page, review_id)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -232,11 +406,20 @@ pub(crate) async fn review_campaign_letter_file<R: Runtime>(
     review_id: Option<Uuid>,
 ) -> Result<letter_draft::file::ReviewResult, Error> {
     let path = root(&app)?;
+    let config = applicant_config(&window);
     let reviews = state.inner().clone();
+    let operation = input.original_operation().clone();
     local(move || {
-        reviews
-            .letter_files
-            .review(&path, window.label(), view_generation, review_id, input)
+        prepared_letter::with_original(config.as_deref(), &path, &operation, |access| {
+            reviews.letter_files.review_with_access(
+                &path,
+                window.label(),
+                view_generation,
+                review_id,
+                input,
+                access,
+            )
+        })
     })
     .await
 }
@@ -250,16 +433,21 @@ pub(crate) async fn save_campaign_letter_file<R: Runtime>(
     presentation: Option<Uuid>,
 ) -> Result<letter_draft::file::FileReply, Error> {
     let path = root(&app)?;
+    let config = applicant_config(&window);
     let reviews = state.inner().clone();
+    let operation = input.original_operation().clone();
     local(move || {
-        letter_draft::file::save_presented(
-            &path,
-            &reviews.letter_files,
-            window.label(),
-            presentation,
-            input,
-            false,
-        )
+        prepared_letter::with_original(config.as_deref(), &path, &operation, |access| {
+            letter_draft::file::save_presented_with_access(
+                &path,
+                &reviews.letter_files,
+                window.label(),
+                presentation,
+                input,
+                false,
+                access,
+            )
+        })
     })
     .await
 }
@@ -273,16 +461,21 @@ pub(crate) async fn continue_campaign_letter_file_save<R: Runtime>(
     presentation: Option<Uuid>,
 ) -> Result<letter_draft::file::FileReply, Error> {
     let path = root(&app)?;
+    let config = applicant_config(&window);
     let reviews = state.inner().clone();
+    let operation = input.original_operation().clone();
     local(move || {
-        letter_draft::file::save_presented(
-            &path,
-            &reviews.letter_files,
-            window.label(),
-            presentation,
-            input,
-            true,
-        )
+        prepared_letter::with_original(config.as_deref(), &path, &operation, |access| {
+            letter_draft::file::save_presented_with_access(
+                &path,
+                &reviews.letter_files,
+                window.label(),
+                presentation,
+                input,
+                true,
+                access,
+            )
+        })
     })
     .await
 }
@@ -290,42 +483,83 @@ pub(crate) async fn continue_campaign_letter_file_save<R: Runtime>(
 #[tauri::command]
 pub(crate) async fn check_campaign_letter_file_save<R: Runtime>(
     app: AppHandle<R>,
+    window: tauri::WebviewWindow<R>,
     input: letter_draft::file::FileSaveInput,
 ) -> Result<letter_draft::file::FileReply, Error> {
     let path = root(&app)?;
-    local(move || letter_draft::file::check(&path, input)).await
+    let config = applicant_config(&window);
+    let operation = input.original_operation().clone();
+    local(move || {
+        prepared_letter::with_original(config.as_deref(), &path, &operation, |access| {
+            letter_draft::file::check_with_access(&path, input, access)
+        })
+    })
+    .await
 }
 
 #[tauri::command]
 pub(crate) async fn finish_campaign_letter_file_save<R: Runtime>(
     app: AppHandle<R>,
+    window: tauri::WebviewWindow<R>,
     input: letter_draft::file::FileSaveInput,
 ) -> Result<letter_draft::file::FileReply, Error> {
     let path = root(&app)?;
-    local(move || letter_draft::file::finish(&path, input)).await
+    let config = applicant_config(&window);
+    let operation = input.original_operation().clone();
+    local(move || {
+        prepared_letter::with_original(config.as_deref(), &path, &operation, |access| {
+            letter_draft::file::finish_with_access(&path, input, access)
+        })
+    })
+    .await
 }
 
 #[tauri::command]
-pub(crate) async fn present_campaign_material(
-    app: AppHandle,
+pub(crate) async fn present_campaign_material<R: Runtime>(
+    app: AppHandle<R>,
+    window: tauri::WebviewWindow<R>,
     state: State<'_, Arc<Reviews>>,
     input: OperationInput,
 ) -> Result<Review, Error> {
     let path = root(&app)?;
+    let config = applicant_config(&window);
     let reviews = state.inner().clone();
-    local(move || reviews.present(&path, &input.operation)).await
+    local(move || {
+        if prepared_letter::is_local_original(&path, &input.operation)? {
+            prepared_letter::present(
+                &reviews,
+                config.as_deref().ok_or(Error::ReviewUnavailable)?,
+                &path,
+                &input.operation,
+            )
+        } else {
+            reviews.present(&path, &input.operation)
+        }
+    })
+    .await
 }
 
 #[tauri::command]
-pub(crate) async fn save_campaign_material(
-    app: AppHandle,
+pub(crate) async fn save_campaign_material<R: Runtime>(
+    app: AppHandle<R>,
+    window: tauri::WebviewWindow<R>,
     state: State<'_, Arc<Reviews>>,
     input: OperationInput,
 ) -> Result<Saved, Error> {
     let path = root(&app)?;
+    let config = applicant_config(&window);
     let reviews = state.inner().clone();
     local(move || {
-        let document = reviews.save(&path, &input.operation)?;
+        let document = if prepared_letter::is_local_original(&path, &input.operation)? {
+            prepared_letter::save(
+                &reviews,
+                config.as_deref().ok_or(Error::ReviewUnavailable)?,
+                &path,
+                &input.operation,
+            )
+        } else {
+            reviews.save(&path, &input.operation)
+        }?;
         Ok(Saved {
             operation: input.operation,
             document,
@@ -335,15 +569,25 @@ pub(crate) async fn save_campaign_material(
 }
 
 #[tauri::command]
-pub(crate) async fn check_campaign_material(
-    app: AppHandle,
+pub(crate) async fn check_campaign_material<R: Runtime>(
+    app: AppHandle<R>,
+    window: tauri::WebviewWindow<R>,
     state: State<'_, Arc<Reviews>>,
     input: OperationInput,
 ) -> Result<Check, Error> {
     let path = root(&app)?;
+    let config = applicant_config(&window);
     let reviews = state.inner().clone();
     local(move || {
-        let document = reviews.check(&path, &input.operation)?;
+        let document = if prepared_letter::is_local_original(&path, &input.operation)? {
+            prepared_letter::check(
+                config.as_deref().ok_or(Error::ReviewUnavailable)?,
+                &path,
+                &input.operation,
+            )
+        } else {
+            reviews.check(&path, &input.operation)
+        }?;
         Ok(Check {
             operation: input.operation,
             outcome: if document.is_some() {
@@ -559,5 +803,75 @@ fn saved_cv_binding_accepts_only_the_input_envelope() {
         InvokeBody::Json(input),
     ] {
         assert!(saved_cv_reference_input(&payload).is_none());
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn the_local_letter_choice_cannot_be_inferred_or_supply_an_owner() {
+    use serde_json::{from_value, json};
+    let request = json!({
+        "operationId": Uuid::new_v4(),
+        "campaignId": Uuid::new_v4(),
+        "assessmentId": Uuid::new_v4(),
+        "selection": {
+            "goalId": Uuid::new_v4(),
+            "vacancyId": "reviewed-job",
+            "postingIndex": 0,
+            "revision": "retained"
+        },
+        "kind": "letter",
+        "language": "it",
+        "facts": [],
+        "narrative": null
+    });
+    let intent = json!({"version":"v1", "expected":"a".repeat(64)});
+    let check = json!({"action":"check_local_letter", "request":request});
+    let prepare = json!({"action":"prepare_local_letter", "request":request, "intent":intent});
+    assert!(matches!(
+        from_value(request.clone()),
+        Ok(MaterialInput::Source(_))
+    ));
+    assert!(matches!(
+        from_value(check.clone()),
+        Ok(MaterialInput::Local(LocalAction::CheckLocalLetter { .. }))
+    ));
+    assert!(matches!(
+        from_value(prepare.clone()),
+        Ok(MaterialInput::Local(LocalAction::PrepareLocalLetter { .. }))
+    ));
+    let recover = json!({"action":"recover_local_letter", "request":request, "intent":intent});
+    for mut body in [recover.clone(), prepare.clone()] {
+        for version in ["v1", "v2"] {
+            body["intent"]["version"] = json!(version);
+            assert!(matches!(
+                from_value(body.clone()),
+                Ok(MaterialInput::Local(_))
+            ));
+        }
+        body["intent"]["version"] = json!("v3");
+        assert!(from_value::<MaterialInput>(body).is_err());
+    }
+    for mut body in [request.clone(), check.clone(), prepare.clone(), recover] {
+        body["applicantId"] = json!(Uuid::new_v4());
+        assert!(from_value::<MaterialInput>(body).is_err());
+    }
+    let mut implicit = request.clone();
+    implicit["intent"] = intent.clone();
+    let mut extra = prepare.clone();
+    extra["intent"]["instruction"] = json!("Shorter");
+    let mut ambiguous = check.clone();
+    ambiguous["intent"] = intent;
+    for invalid in [
+        implicit,
+        extra,
+        ambiguous,
+        json!({"action":"prepare_local_letter", "request":request}),
+        json!({"action":"recover_local_letter", "request":request}),
+        json!({"action":"recover_local_letter", "request":request, "intent":{"version":"v2","expected":"not a digest"}}),
+        json!({"action":"prepare_local_letter", "request":request, "intent":{"version":"v1","expected":"not a digest"}}),
+        json!({"action":"write_letter", "request":request}),
+    ] {
+        assert!(from_value::<MaterialInput>(invalid).is_err());
     }
 }

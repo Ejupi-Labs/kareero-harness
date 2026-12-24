@@ -7,9 +7,10 @@ import type { PacketPublication } from './campaign-packet-row';
 import { watchPantaEntryPress } from './panta-document-entry-press';
 import type { OpenCareerProfile } from './campaign-cv-wording-editor';
 import type { CvDraftWorkspace } from './campaign-cv-draft';
+import type { WritingPreferenceAccess } from './writing-preference-view-contract';
 
 type Call = (command: string, args: Record<string, unknown>) => Promise<unknown>;
-type Options = { cvDraftWorkspace?: CvDraftWorkspace; correctSource?: OpenCareerProfile; context: PacketContext; goalTitle?: string; onBack: () => void; onLetterHistory?: (anchor: LetterHistoryAnchor) => void; onReviewEmail?: (packet: PacketReceipt) => void; onReviewDelivery?: (packet: PacketReceipt) => void; announce?: (message: string) => void; appStatus?: HTMLElement; call?: Call; publication?: PacketPublication; checkPrepareMaterial?: () => Promise<boolean> };
+type Options = WritingPreferenceAccess & { cvDraftWorkspace?: CvDraftWorkspace; correctSource?: OpenCareerProfile; context: PacketContext; goalTitle?: string; onBack: () => void; onLetterHistory?: (anchor: LetterHistoryAnchor) => void; onReviewEmail?: (packet: PacketReceipt) => void; onReviewDelivery?: (packet: PacketReceipt) => void; announce?: (message: string) => void; appStatus?: HTMLElement; call?: Call; publication?: PacketPublication; checkPrepareMaterial?: () => Promise<boolean> };
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const receipt = (value: unknown): value is PacketReceipt => object(value) && object(value.operation) && object(value.binding);
 
@@ -77,6 +78,7 @@ export function createNativeCampaignPacket(options: Options) {
       packet.unmount();
       const next = createNativeCampaignReviewedMaterial({
         context: options.context, goalTitle: options.goalTitle, publication: options.publication,
+        writingPreferences: options.writingPreferences, onWritingCareerProfile: options.onWritingCareerProfile,
         checkDraftEntry: options.checkPrepareMaterial, onLetterHistory: options.onLetterHistory,
         cvDraftWorkspace: options.cvDraftWorkspace, correctSource: options.correctSource,
         call: (command, args) => call(command, args ?? {}), announce: options.announce, appStatus: options.appStatus,

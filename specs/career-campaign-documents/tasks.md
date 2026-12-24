@@ -85,3 +85,10 @@
 - [ ] Follow the explicit Agent choice without a connected account. Check the original history and both files after exit and require zero applications or sends.
 - [ ] Recheck native, renderer, installed, accessibility and independent review evidence for this revision.
 - [ ] From a recovered Browser version check the latest listing and facts in place. Keep receipt verification independent of this choice. Exercise superseded, unavailable and conflicting answers.
+
+## Continue from the personal search packet
+
+- [ ] Obtain independent specification approval for the [same-goal continuation](contracts/captured-word-attachments.md#continue-from-the-personal-search-packet).
+- [ ] Establish failing mounted controls using the real capture editor, native-shaped attachment and session adapters, exact current selection and conflict paths, retained competing draft and cancelled return, lost reply and no-account cases. Preserve the existing direct and selected-Agent controls.
+- [ ] Reuse the current attachment flow in the live personal search session. Bind the invitation to the exact current source and reviewed packet, keep the same existing switch and review decisions, and restore the personal attachment comparison through its original search context.
+- [ ] Qualify the [paired acceptance](acceptance.md#continue-from-the-personal-search-packet) and the existing attachment, document, session and independent source/authority checks against the assembled candidate.

@@ -60,6 +60,7 @@ zip = { version = "=9.9.0", default-features = false }
 tempfile = "3"
 
 [dev-dependencies]
+tauri = { version = "=2.11.5", features = ["test"] }
 controlled-portal = { path = "crates/controlled-portal", features = ["owned-vault-test"] }
 panta-source = { path = "crates/panta-source", features = ["fixture-responses"] }
 provider-connections = { path = "crates/provider-connections", features = ["owned-portal-keychain", "campaign-network-fixture"] }
@@ -71,9 +72,6 @@ libc = "0.2"
 gtk = "=0.18.2"
 hmac = "=0.12.1"
 private-sqlite = { path = "crates/private-sqlite" }
-
-[target.'cfg(target_os = "linux")'.dev-dependencies]
-tauri = { version = "=2.11.5", features = ["test"] }
 
 [target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
 rfd = { version = "=0.17.2", default-features = false }

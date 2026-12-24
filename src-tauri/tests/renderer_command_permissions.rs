@@ -1,8 +1,33 @@
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use tauri::ipc::Origin;
+use tauri::utils::{
+    acl::{
+        APP_ACL_KEY, ExecutionContext, capability::Capability, get_capabilities,
+        manifest::Manifest, resolved::Resolved,
+    },
+    config::{Config, parse::read_from},
+    platform::Target,
+};
 
 const RENDERER: &str = include_str!("../../src/local-search-schedule.ts");
 const HOST: &str = include_str!("../src/lib.rs");
+const WRITING_COMMAND: &str = "manage_writing_preference";
+const WRITING_PERMISSION: &str = "allow-manage-writing-preference";
+const WRITING_CAPABILITY: &str = "personal-writing-linux";
+const EMAIL_COMMAND: &str = "read_prior_campaign_email";
+const REPLIES_COMMAND: &str = "read_prior_campaign_replies";
+const EMAIL_PERMISSION: &str = "allow-read-prior-campaign-email";
+const EMAIL_CAPABILITY: &str = "prior-campaign-email-linux";
+const RESPONSE_PERMISSION: &str = "allow-prior-application-report-responses";
+const RESPONSE_CAPABILITY: &str = "prior-application-report-responses-linux";
+const RESPONSE_COMMANDS: [&str; 4] = [
+    "read_prior_application_report_responses",
+    "offer_prior_application_report_response",
+    "save_prior_application_report_response",
+    "check_prior_application_report_response",
+];
 
 fn compiled_acl() -> (Value, Value) {
     let capabilities =
@@ -41,12 +66,16 @@ fn allow<'a>(manifests: &'a Value, permission: &str) -> impl Iterator<Item = &'a
         .map(|command| command.as_str().unwrap())
 }
 
-fn registered_main_commands() -> BTreeSet<&'static str> {
+fn main_handler_entries() -> impl Iterator<Item = &'static str> {
     let (_, after_open) = HOST.split_once("tauri::generate_handler![").unwrap();
     let (body, _) = after_open.split_once("])").unwrap();
     body.split(',')
         .map(str::trim)
         .filter(|handler| !handler.is_empty())
+}
+
+fn registered_main_commands() -> BTreeSet<&'static str> {
+    main_handler_entries()
         .map(|handler| handler.rsplit("::").next().unwrap())
         .collect()
 }
@@ -58,12 +87,170 @@ fn registered_main_commands_have_bundled_permissions() {
         .into_iter()
         .flat_map(|permission| allow(&manifests, permission))
         .collect();
-    let registered = registered_main_commands();
+    let mut registered = registered_main_commands();
     assert!(!registered.is_empty());
+    // These commands have separate Linux-only registration and access checks.
+    registered.remove(WRITING_COMMAND);
+    registered.remove(EMAIL_COMMAND);
+    registered.remove(REPLIES_COMMAND);
+    for command in RESPONSE_COMMANDS {
+        registered.remove(command);
+    }
     let missing: Vec<_> = registered.difference(&granted).collect();
     assert!(
         missing.is_empty(),
         "Missing main-window commands: {missing:?}"
+    );
+}
+
+#[test]
+fn personal_writing_registration_is_only_for_linux() {
+    let entries: Vec<_> = main_handler_entries()
+        .filter(|entry| entry.rsplit("::").next() == Some(WRITING_COMMAND))
+        .collect();
+    assert_eq!(
+        entries.len(),
+        1,
+        "Expected one writing command registration"
+    );
+    let lines: Vec<_> = entries[0].lines().map(str::trim).collect();
+    assert_eq!(
+        lines,
+        [
+            "#[cfg(target_os = \"linux\")]",
+            "applicant_enrollment_review::manage_writing_preference"
+        ]
+    );
+    assert_eq!(HOST.matches(WRITING_COMMAND).count(), 1);
+}
+
+fn assert_linux_capabilities_selected(entries: &Value) {
+    let entries = entries.as_array().unwrap();
+    assert_eq!(entries.len(), 4);
+    assert_eq!(
+        entries
+            .iter()
+            .map(|entry| entry.as_str().unwrap())
+            .collect::<BTreeSet<_>>(),
+        BTreeSet::from([
+            "main-window",
+            WRITING_CAPABILITY,
+            EMAIL_CAPABILITY,
+            RESPONSE_CAPABILITY,
+        ])
+    );
+}
+
+#[test]
+fn personal_writing_permission_only_grants_the_local_linux_main_window() {
+    let (capabilities, manifests) = compiled_acl();
+    let capability = &capabilities[WRITING_CAPABILITY];
+    assert_eq!(capability["identifier"], WRITING_CAPABILITY);
+    assert_eq!(capability["platforms"], serde_json::json!(["linux"]));
+    assert_eq!(capability["windows"], serde_json::json!(["main"]));
+    assert_eq!(capability["local"], true);
+    assert!(capability.get("remote").is_none());
+    assert!(capability.get("webviews").is_none());
+    assert_eq!(
+        capability["permissions"],
+        serde_json::json!([WRITING_PERMISSION])
+    );
+    assert!(!permission_ids(&capabilities).contains(WRITING_PERMISSION));
+
+    let capabilities: BTreeMap<String, Capability> = serde_json::from_value(capabilities).unwrap();
+    let manifests: BTreeMap<String, Manifest> = serde_json::from_value(manifests).unwrap();
+    let app = &manifests[APP_ACL_KEY];
+    let permission = &app.permissions[WRITING_PERMISSION];
+    assert_eq!(permission.commands.allow, [WRITING_COMMAND]);
+    assert!(permission.commands.deny.is_empty());
+    let direct_grants: Vec<_> = app
+        .permissions
+        .iter()
+        .filter(|(_, permission)| {
+            permission
+                .commands
+                .allow
+                .iter()
+                .any(|command| command == WRITING_COMMAND)
+        })
+        .map(|(id, _)| id.as_str())
+        .collect();
+    assert_eq!(direct_grants, [WRITING_PERMISSION]);
+
+    let base: Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+    assert_linux_capabilities_selected(&base["app"]["security"]["capabilities"]);
+    for target in [
+        Target::Linux,
+        Target::Windows,
+        Target::MacOS,
+        Target::Android,
+        Target::Ios,
+    ] {
+        let (config, _) = read_from(target, Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
+        assert_linux_capabilities_selected(&config["app"]["security"]["capabilities"]);
+        let config: Config = serde_json::from_value(config).unwrap();
+        let selected = get_capabilities(&config, capabilities.clone(), None).unwrap();
+
+        // Resolve both the configured capabilities and all compiled capability files.
+        // Permission sets or additional capabilities must not introduce another grant.
+        for candidate in [selected, capabilities.clone()] {
+            let resolved = Resolved::resolve(&manifests, candidate, target).unwrap();
+            assert!(resolved.has_app_acl);
+            for command in [WRITING_COMMAND, EMAIL_COMMAND]
+                .into_iter()
+                .chain(RESPONSE_COMMANDS)
+            {
+                assert!(!resolved.denied_commands.contains_key(command));
+                let grants = resolved.allowed_commands.get(command);
+                if target == Target::Linux {
+                    let grants = grants.expect("Missing Linux grant");
+                    assert_eq!(grants.len(), 1);
+                    assert_eq!(grants[0].context, ExecutionContext::Local);
+                    assert_eq!(
+                        grants[0]
+                            .windows
+                            .iter()
+                            .map(|pattern| pattern.as_str())
+                            .collect::<Vec<_>>(),
+                        ["main"]
+                    );
+                    assert!(grants[0].webviews.is_empty());
+                    assert!(grants[0].scope_id.is_none());
+                } else {
+                    assert!(grants.is_none(), "Unexpected grant on {target}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn built_context_limits_personal_writing_to_the_linux_local_main_caller() {
+    let mut context: tauri::Context<tauri::test::MockRuntime> = tauri::generate_context!();
+    assert_linux_capabilities_selected(
+        &serde_json::to_value(&context.config().app.security.capabilities).unwrap(),
+    );
+    let authority = context.runtime_authority_mut();
+    assert_eq!(
+        authority
+            .resolve_access(WRITING_COMMAND, "main", "main", &Origin::Local)
+            .is_some(),
+        cfg!(target_os = "linux")
+    );
+    for (window, webview) in [("other", "other"), ("other", "main")] {
+        assert!(
+            authority
+                .resolve_access(WRITING_COMMAND, window, webview, &Origin::Local)
+                .is_none()
+        );
+    }
+    let remote = Origin::Remote {
+        url: "https://example.test/".parse().unwrap(),
+    };
+    assert!(
+        authority
+            .resolve_access(WRITING_COMMAND, "main", "main", &remote)
+            .is_none()
     );
 }
 
@@ -356,6 +543,200 @@ fn the_bundled_window_receives_only_the_person_route_and_passive_retained_search
 }
 
 #[test]
+fn campaign_email_has_one_local_linux_main_read_and_no_other_grant() {
+    let (capabilities, manifests) = compiled_acl();
+    let cap = &capabilities[EMAIL_CAPABILITY];
+    assert_eq!(cap["identifier"], EMAIL_CAPABILITY);
+    assert_eq!(cap["platforms"], serde_json::json!(["linux"]));
+    assert_eq!(cap["windows"], serde_json::json!(["main"]));
+    assert_eq!(cap["local"], true);
+    assert!(cap.get("remote").is_none() && cap.get("webviews").is_none());
+    assert_eq!(cap["permissions"], serde_json::json!([EMAIL_PERMISSION]));
+    assert_eq!(
+        allow(&manifests, EMAIL_PERMISSION).collect::<Vec<_>>(),
+        [EMAIL_COMMAND, REPLIES_COMMAND]
+    );
+    assert!(!permission_ids(&capabilities).contains(EMAIL_PERMISSION));
+    for command in [EMAIL_COMMAND, REPLIES_COMMAND] {
+        let grants = manifests["__app-acl__"]["permissions"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .filter(|id| allow(&manifests, id).any(|allowed| allowed == command))
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        assert_eq!(grants, [EMAIL_PERMISSION]);
+        let handler = format!("#[cfg(target_os = \"linux\")]\nsaved_goal_entries::{command}");
+        assert_eq!(
+            main_handler_entries()
+                .filter(|item| item.rsplit("::").next() == Some(command))
+                .map(|item| item.lines().map(str::trim).collect::<Vec<_>>().join("\n"))
+                .collect::<Vec<_>>(),
+            [handler]
+        );
+        let mut context: tauri::Context<tauri::test::MockRuntime> = tauri::generate_context!();
+        let authority = context.runtime_authority_mut();
+        assert_eq!(
+            authority
+                .resolve_access(command, "main", "main", &Origin::Local)
+                .is_some(),
+            cfg!(target_os = "linux")
+        );
+        for (window, webview) in [("other", "other"), ("other", "main")] {
+            assert!(
+                authority
+                    .resolve_access(command, window, webview, &Origin::Local)
+                    .is_none()
+            );
+        }
+        let remote = Origin::Remote {
+            url: "https://example.test/".parse().unwrap(),
+        };
+        assert!(
+            authority
+                .resolve_access(command, "main", "main", &remote)
+                .is_none()
+        );
+    }
+}
+
+#[test]
+fn personal_report_responses_are_registered_only_for_the_local_linux_main_window() {
+    let (capabilities, manifests) = compiled_acl();
+    let cap = &capabilities[RESPONSE_CAPABILITY];
+    assert_eq!(cap["identifier"], RESPONSE_CAPABILITY);
+    assert_eq!(cap["platforms"], serde_json::json!(["linux"]));
+    assert_eq!(cap["windows"], serde_json::json!(["main"]));
+    assert_eq!(cap["local"], true);
+    assert!(cap.get("remote").is_none() && cap.get("webviews").is_none());
+    assert_eq!(cap["permissions"], serde_json::json!([RESPONSE_PERMISSION]));
+    assert_eq!(
+        allow(&manifests, RESPONSE_PERMISSION).collect::<Vec<_>>(),
+        RESPONSE_COMMANDS
+    );
+    assert!(!permission_ids(&capabilities).contains(RESPONSE_PERMISSION));
+
+    let mut context: tauri::Context<tauri::test::MockRuntime> = tauri::generate_context!();
+    let authority = context.runtime_authority_mut();
+    let remote = Origin::Remote {
+        url: "https://example.test/".parse().unwrap(),
+    };
+    for command in RESPONSE_COMMANDS {
+        let grants = manifests["__app-acl__"]["permissions"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .filter(|id| allow(&manifests, id).any(|allowed| allowed == command))
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        assert_eq!(grants, [RESPONSE_PERMISSION]);
+        let handler = format!("#[cfg(target_os = \"linux\")]\nsaved_goal_entries::{command}");
+        assert_eq!(
+            main_handler_entries()
+                .filter(|item| item.rsplit("::").next() == Some(command))
+                .map(|item| item.lines().map(str::trim).collect::<Vec<_>>().join("\n"))
+                .collect::<Vec<_>>(),
+            [handler]
+        );
+        assert_eq!(
+            authority
+                .resolve_access(command, "main", "main", &Origin::Local)
+                .is_some(),
+            cfg!(target_os = "linux")
+        );
+        for (window, webview) in [("other", "other"), ("other", "main")] {
+            assert!(
+                authority
+                    .resolve_access(command, window, webview, &Origin::Local)
+                    .is_none()
+            );
+        }
+        assert!(
+            authority
+                .resolve_access(command, "main", "main", &remote)
+                .is_none()
+        );
+    }
+}
+
+#[test]
+fn personal_report_commands_have_one_distinct_local_main_permission() {
+    let (capabilities, manifests) = compiled_acl();
+    let permission = "allow-prior-application-reports";
+    let commands = BTreeSet::from([
+        "read_personal_application_reports",
+        "return_from_personal_application_history",
+        "save_prior_application_report",
+        "check_prior_application_report",
+        "prepare_prior_application_report_retry",
+        "retry_prior_application_report",
+        "read_prior_application_report_changes",
+        "offer_prior_application_report_change",
+        "save_prior_application_report_change",
+        "check_prior_application_report_change",
+    ]);
+    assert!(permission_ids(&capabilities).contains(permission));
+    assert_eq!(
+        allow(&manifests, permission).collect::<BTreeSet<_>>(),
+        commands
+    );
+    assert!(commands.is_disjoint(&allow(&manifests, "allow-person-goal-navigation").collect()));
+    assert!(commands.is_subset(&registered_main_commands()));
+    for command in commands {
+        let grants = manifests["__app-acl__"]["permissions"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .filter(|id| allow(&manifests, id).any(|name| name == command))
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        assert_eq!(grants, [permission]);
+        let registrations = main_handler_entries()
+            .filter(|entry| entry.rsplit("::").next() == Some(command))
+            .count();
+        assert_eq!(registrations, 1, "Expected one registration for {command}");
+    }
+    for (name, cap) in capabilities.as_object().unwrap() {
+        if name != "main-window" {
+            assert!(
+                cap["permissions"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|entry| entry != permission && entry["identifier"] != permission)
+            );
+        }
+    }
+}
+
+#[test]
+fn the_personal_history_return_is_only_available_to_the_local_main_window() {
+    let mut context: tauri::Context<tauri::test::MockRuntime> = tauri::generate_context!();
+    let authority = context.runtime_authority_mut();
+    let command = "return_from_personal_application_history";
+    assert!(
+        authority
+            .resolve_access(command, "main", "main", &Origin::Local)
+            .is_some()
+    );
+    for (window, webview) in [("other", "other"), ("other", "main")] {
+        assert!(
+            authority
+                .resolve_access(command, window, webview, &Origin::Local)
+                .is_none()
+        );
+    }
+    let remote = Origin::Remote {
+        url: "https://example.test/".parse().unwrap(),
+    };
+    assert!(
+        authority
+            .resolve_access(command, "main", "main", &remote)
+            .is_none()
+    );
+}
+
+#[test]
 fn applicant_enrollment_permission_only_grants_passive_check_to_the_main_window() {
     let (capabilities, manifests) = compiled_acl();
     let permission = "allow-applicant-enrollment-check";
@@ -442,4 +823,32 @@ fn employer_exclusion_is_limited_to_local_main_window_access_status() {
         ["get_employer_exclusion_access"]
     );
     assert!(registered_main_commands().contains("get_employer_exclusion_access"));
+}
+
+#[test]
+fn vacancy_source_trial_permission_grants_only_the_bundled_preview() {
+    let (capabilities, manifests) = compiled_acl();
+    let permission = "allow-vacancy-source-trial";
+    let command = "preview_vacancy_source";
+    assert!(permission_ids(&capabilities).contains(permission));
+    assert_eq!(allow(&manifests, permission).collect::<Vec<_>>(), [command]);
+    assert!(registered_main_commands().contains(command));
+    assert_eq!(
+        HOST.matches("vacancy_source_trial::preview_vacancy_source")
+            .count(),
+        1
+    );
+    for (id, capability) in capabilities.as_object().unwrap() {
+        if id != "main-window" {
+            assert!(
+                !capability["permissions"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|entry| {
+                        entry.as_str().or_else(|| entry["identifier"].as_str()) == Some(permission)
+                    })
+            );
+        }
+    }
 }

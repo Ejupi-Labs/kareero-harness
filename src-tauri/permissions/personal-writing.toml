@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-manage-writing-preference"
+description = "Use the active applicant's personal writing preferences through the native main-window command."
+commands.allow = ["manage_writing_preference"]

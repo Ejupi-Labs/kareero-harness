@@ -1,3 +1,6 @@
+import { appendLocalLetterBody, localDirectionExplanation, localDirectionSource, localLetterExpected, localLetterLanguage,
+  localLetterRecovery, validLocalLetterProjection, type LocalLetterExpected, type LocalLetterIntent, type LocalLetterProjection,
+  type LocalLetterRecovery } from './campaign-local-letter';
 import { validMembershipMaterial, validMembershipShape, type SectionMembership } from './campaign-cv-section-membership';
 import type { LetterFileService } from './campaign-letter-file';
 import type { LetterRecovery } from './campaign-letter-recovery';
@@ -17,6 +20,8 @@ import { authoredParagraphs, type AuthoredWording } from './campaign-cv-wording'
 import { captureDocumentScroll, documentRecoveryFeedback, focusDocumentRecovery, materialFocusFits, visibleMaterialFocus, watchDocumentRecoveryFocus } from './document-recovery-feedback';
 import { observeReviewText } from './review-text-interaction';
 import { samePublication, type PacketPublication } from './campaign-packet-row';
+import { mountWritingPreferences } from './writing-preferences';
+import type { WritingPreferenceAccess } from './writing-preference-view-contract';
 
 type Available<T> = { outcome: 'available'; value: T } | { outcome: 'unavailable' };
 export type MaterialOperation = { operationId: string; reviewDigest: string };
@@ -36,11 +41,14 @@ export type MaterialReview = {
   state: 'reviewed' | 'save_pending' | 'saved' | 'file_unavailable' | 'file_unconfirmed';
   document: SavedDocument | null;
   letterFileCustody?: LetterFileCustody;
+  localLetter?: LocalLetterProjection;
   membershipRoot?: MaterialReview;
   draft: { request: MaterialRequest; eligibility: PacketReceipt['binding']['eligibility']; source: PacketReceipt['binding']['source']; facts: Fact[]; paragraphs: Paragraph[]; authoredWording?: AuthoredWording; sectionMembership?: SectionMembership };
 };
 export type UnavailableSectionReview = Pick<MaterialReview, 'operation' | 'contentDigest'> & { root: MaterialOperation };
-export type HistoryItem = { review: MaterialReview } | { unavailable: UnavailableSectionReview };
+export type UnavailableLocalLetterReview = Pick<MaterialReview, 'operation' | 'contentDigest'> & { kind: 'local_letter' };
+export type UnavailableReview = UnavailableSectionReview | UnavailableLocalLetterReview;
+export type HistoryItem = { review: MaterialReview } | { unavailable: UnavailableReview };
 export type HistoryPage = Available<{ items: HistoryItem[]; nextBefore: string | null }>;
 export type MaterialService = {
   facts(): Promise<Available<Fact[]>>;
@@ -49,6 +57,9 @@ export type MaterialService = {
   list(goalId: string, before: string | null, operationId?: string): Promise<Available<{ reviews: MaterialReview[]; nextBefore: string | null }>>;
   catalogue?(goalId: string, before: string | null): Promise<HistoryPage>;
   review(request: MaterialRequest): Promise<Available<MaterialReview>>;
+  checkLocalLetter?(request: MaterialRequest): Promise<Available<LocalLetterExpected>>;
+  prepareLocalLetter?(request: MaterialRequest, intent: LocalLetterIntent): Promise<Available<MaterialReview> | { outcome: 'stale' }>;
+  recoverLocalLetter?(request: MaterialRequest, intent: LocalLetterIntent): Promise<LocalLetterRecovery | { status: 'unavailable' }>;
   present(operation: MaterialOperation): Promise<Available<MaterialReview>>;
   save(operation: MaterialOperation): Promise<Available<{ operation: MaterialOperation; document: SavedDocument }> | { outcome: 'draft_owned' }>;
   check(operation: MaterialOperation): Promise<{ outcome: 'saved'; operation: MaterialOperation; document: SavedDocument } | { outcome: 'not_observed'; operation: MaterialOperation } | { outcome: 'unavailable' }>;
@@ -57,7 +68,7 @@ export type ActiveLetter = { status: 'editable' | 'held'; original: MaterialRevi
 export type LetterDraftSave = (context: PacketContext, original: MaterialOperation, input: Parameters<SaveLetterWording>[0]) => ReturnType<SaveLetterWording>;
 export type LetterRead = (context: PacketContext, original: MaterialOperation) => Promise<ActiveLetter | null>;
 export type LetterHistoryAnchor = { original: MaterialOperation; file: SavedDocument | null; recordedFile?: SavedDocument };
-type Options = { cvDraftWorkspace?: CvDraftWorkspace; correctSource?: OpenCareerProfile; context: PacketContext; goalTitle?: string; publication?: PacketPublication; checkDraftEntry?: () => Promise<boolean>; service: MaterialService; cvDrafts?: CvDraftService; cvReceipts?: SavedCvReceipts; readLetter?: LetterRead; saveLetterDraft?: LetterDraftSave; letterFile?: (original: MaterialReview) => LetterFileService; letterRecovery?: (original: MaterialOperation) => LetterRecovery; onLetterHistory?: (anchor: LetterHistoryAnchor) => void; onBack: () => void; announce?: (text: string) => void; appStatus?: HTMLElement; deadlineMs?: number; makeId?: () => string };
+type Options = WritingPreferenceAccess & { cvDraftWorkspace?: CvDraftWorkspace; correctSource?: OpenCareerProfile; context: PacketContext; goalTitle?: string; publication?: PacketPublication; checkDraftEntry?: () => Promise<boolean>; service: MaterialService; cvDrafts?: CvDraftService; cvReceipts?: SavedCvReceipts; readLetter?: LetterRead; saveLetterDraft?: LetterDraftSave; letterFile?: (original: MaterialReview) => LetterFileService; letterRecovery?: (original: MaterialOperation) => LetterRecovery; onLetterHistory?: (anchor: LetterHistoryAnchor) => void; onBack: () => void; announce?: (text: string) => void; appStatus?: HTMLElement; deadlineMs?: number; makeId?: () => string };
 const uuid = (value: string) => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(value);
 const hash = (value: string) => typeof value === 'string' && /^[0-9a-f]{64}$/u.test(value);
 const canonical = (value: unknown) => JSON.stringify(value, (_key, item: unknown) => item && typeof item === 'object' && !Array.isArray(item) ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b))) : item);
@@ -276,6 +287,8 @@ function validProjection(value: MaterialReview, context: PacketContext, facts: F
   if (expected.length + hidden.length > 64) return false;
   const effective = authoredParagraphs(value, [...expected, ...hidden]);
   if (!effective || !same(effective, [...draft.paragraphs, ...hidden]) || (request && overlay !== undefined)) return false;
+  if (Object.hasOwn(value, 'localLetter') && (overlay !== undefined || membership !== undefined ||
+      !validLocalLetterProjection(value.localLetter, value))) return false;
   return validFileProjection(value, exactLetter);
 }
 
@@ -295,7 +308,7 @@ export function validHistoricalMaterial(value: MaterialReview, goalId: string, e
 
 export function sameMaterialReview(value: MaterialReview, expected: MaterialReview) {
   return sameOperation(value.operation, expected.operation) && value.contentDigest === expected.contentDigest &&
-    same(value.draft, expected.draft);
+    same(value.draft, expected.draft) && same(value.localLetter, expected.localLetter);
 }
 
 export function confirmsMaterialFile(value: SavedDocument | null, expected: SavedDocument | null) {
@@ -340,6 +353,13 @@ export function appendMaterialText(area: HTMLElement, review: MaterialReview, na
   add('p', `${draft.source.listingTitle} · ${source.authority} / ${source.tenant} / ${source.postingId}`);
   add('p', `Document language: ${draft.request.language}. Selected text is not translated.`);
   add('p', `${draft.request.kind === 'letter' ? 'Cover letter.docx · Cover letter' : 'CV variant.docx · CV'} · ${review.contentDigest}`);
+  if (review.localLetter) {
+    add('p', draft.source.listingTitle);
+    add('small', 'Verified opportunity');
+    appendLocalLetterBody(area, review.localLetter);
+    add('p', 'Review ID: ' + review.operation.operationId);
+    return;
+  }
   for (const paragraph of draft.paragraphs) {
     add('p', paragraph.text);
     const origin = paragraph.provenance;
@@ -368,6 +388,18 @@ export function createCampaignReviewedMaterial(options: Options) {
   let sourceRecords: SourceRecords | undefined;
   let host: HTMLElement | null = null, disposed = false, epoch = 0, busy = false, checking = false, loading = false, passiveReview = false, sourcesAvailable = false;
   let awaitingReview: MaterialRequest | null = null;
+  let awaitingLocal: LocalLetterExpected | null = null;
+  let localRetryAllowed = false;
+  let presentingLocal = false;
+  let localAttempt: { request: MaterialRequest; expected?: LocalLetterExpected; checking: boolean; message: string } | null = null;
+  const localSources: ReturnType<typeof localDirectionSource>[] = [];
+  let localPreviewSource: ReturnType<typeof localDirectionSource> | undefined;
+  function clearLocalSources() {
+    for (const reader of localSources.splice(0)) reader.dispose();
+    localPreviewSource?.dispose();
+    localPreviewSource = undefined;
+  }
+  function invalidateLocalChoice() { localAttempt = null; clearLocalSources(); }
   let facts: Fact[] = [], narratives: SavedDocument[] = [], reviews: MaterialReview[] = [], cursor: string | null = null, reviewCursor: string | null = null;
   let selected = new Map<string, { revision: string; wording: string }>(), narrative: MaterialRequest['narrative'] = null;
   let narrativePage = '', narrativeOffset = 0, narrativeNext: number | null = null;
@@ -378,8 +410,16 @@ export function createCampaignReviewedMaterial(options: Options) {
   let reviewMembership: 'member' | 'nonmember' | 'unavailable' = 'nonmember';
   let draftEditor: ReturnType<typeof mountCampaignCvDraft> | null = null;
   let letterEditor: ReturnType<typeof mountCampaignLetterEditor> | null = null;
+  type WritingVisit = { root: HTMLElement; preparation: HTMLElement; opener: HTMLButtonElement; panel: HTMLElement;
+    view?: ReturnType<typeof mountWritingPreferences>; position: ReturnType<typeof captureDocumentScroll>;
+    fields: ReturnType<typeof writingFields>; selection?: readonly [Node, number, Node, number]; redraw: boolean };
+  let writingVisit: WritingVisit | undefined;
+  let writingVisitGeneration = 0;
   let letterTicket = 0, letterBusy = false;
   const knownLetterFiles = new Map<string, MaterialReview>();
+  const heldLocalLetters = new Map<string, UnavailableLocalLetterReview>();
+  const localReadRefusals = new Set<string>();
+  const localReadFailure = 'The original local cover letter could not be verified for this applicant, and fresh authorization is needed.';
   const recordedLetterReviews = new Map<string, MaterialReview>();
   let letterFeedback: { operation: MaterialOperation; message: string; history: boolean; fileUnconfirmed: boolean } | null = null;
   let retainedSaveCheck: { operation: MaterialOperation; reading: boolean; message: string } | null = null;
@@ -433,6 +473,92 @@ export function createCampaignReviewedMaterial(options: Options) {
     }
     return knownLetter(item);
   }
+  function localReadFeedback(control: HTMLButtonElement, operation: MaterialOperation, announce: boolean) {
+    const row = control.parentElement;
+    if (!row) return;
+    const feedback = row.querySelector<HTMLElement>('[data-letter-open-feedback]') ?? control.ownerDocument.createElement('span');
+    if (announce) feedback.setAttribute('role', 'status');
+    else feedback.removeAttribute('role');
+    if (!feedback.parentElement) {
+      feedback.dataset.letterOpenFeedback = '';
+      feedback.id = `cover-letter-open-status-${operation.operationId}`;
+      control.setAttribute('aria-describedby', feedback.id);
+      control.after(feedback);
+    }
+    feedback.textContent = `${localReadFailure} Choose Open to check the original review again.`;
+  }
+  function localUnconfirmed(input = awaitingReview) {
+    return 'The local letter is not confirmed. Check this local letter again.' + (input?.operationId ? ` Review ${input.operationId}.` : '');
+  }
+  function withdrawLocalRetry() {
+    if (!localRetryAllowed) return;
+    localRetryAllowed = false;
+    message = localUnconfirmed();
+    const status = host?.querySelector<HTMLElement>('[data-material-message]');
+    if (status) status.textContent = message;
+    host?.querySelector('[data-material-focus="retry-local-letter"]')?.remove();
+  }
+  function retireLocalPreparation() {
+    // The operation may already be durable. Keep its exact recovery request,
+    // but never let a reply to the previous view restore personal content.
+    withdrawLocalRetry();
+    if ((awaitingLocal || pending?.localLetter || presentingLocal) && (busy || checking)) {
+      epoch++;
+      busy = false;
+      checking = false;
+      message = awaitingLocal
+        ? localUnconfirmed()
+        : 'The save is not confirmed. Check this same save.';
+    }
+    presentingLocal = false;
+    clearLocalPreview();
+  }
+  function clearLocalPreview() {
+    if (!review?.localLetter) return;
+    review = null;
+    passiveReview = true;
+    letterFeedback = null;
+    retainedSaveCheck = null;
+    retainedSaveDisplay?.abort();
+    localPreviewSource?.dispose();
+    localPreviewSource = undefined;
+    if (!pending && !awaitingReview) message = '';
+  }
+  function withholdLocalLetter(root: HTMLElement, item: MaterialReview, ownsFocus: boolean) {
+    localReadRefusals.add(operationKey(item.operation));
+    const doc = root.ownerDocument;
+    const activeDocument = !writingVisit && !doc.hidden && doc.hasFocus();
+    const current = review?.localLetter && sameOperation(review.operation, item.operation);
+    const preview = current
+      ? root.querySelector('[data-material-focus="review-heading"]')?.parentElement : null;
+    const removedFocus = !!preview?.contains(doc.activeElement);
+    if (current) {
+      clearLocalPreview();
+      preview?.remove();
+      if (!message) root.querySelector('[data-material-message]')?.remove();
+    }
+    const control = root.querySelector<HTMLButtonElement>(`[data-material-focus="open-${item.operation.operationId}"]`);
+    if (control) {
+      localReadFeedback(control, item.operation, activeDocument);
+      if (removedFocus && ownsFocus && activeDocument) control.focus({ preventScroll: true });
+      return;
+    }
+    // A just-prepared letter may not yet be in the loaded history page. Its
+    // original operation can be checked on the next explicit catalogue read.
+    sourceFeedback = { text: `${localReadFailure} Choose Refresh saved drafts to check the original review again.`, history: true };
+    if (writingVisit) { writingVisit.redraw = true; return; }
+    const refresh = root.querySelector<HTMLButtonElement>('[data-material-focus="refresh"]');
+    if (!refresh) return;
+    const feedback = root.querySelector<HTMLElement>('[data-local-read-unavailable]') ?? doc.createElement('p');
+    feedback.dataset.localReadUnavailable = '';
+    feedback.id = `${choicesId}-local-read-unavailable`;
+    feedback.className = 'feedback';
+    if (activeDocument) feedback.setAttribute('role', 'status');
+    feedback.textContent = sourceFeedback.text;
+    refresh.setAttribute('aria-describedby', feedback.id);
+    if (!feedback.isConnected) refresh.after(feedback);
+    if (removedFocus && ownsFocus && activeDocument) refresh.focus({ preventScroll: true });
+  }
   function showLetterHistory(item: MaterialReview) {
     const original = knownLetter(item);
     const recorded = earlierRecordedFile(item);
@@ -444,12 +570,24 @@ export function createCampaignReviewedMaterial(options: Options) {
   const draftReviewIsValid = (value: MaterialReview) => validCurrentReview(value, null);
   const draftOwnsReview = (item: MaterialReview) => !!savedDraft &&
     (exactOperation(item.operation, savedDraft.root) || exactOperation(item.operation, savedDraft.head.operation));
-  const say = (value: string) => { message = value; if (host && !disposed && !draftEditor) options.announce?.(value); };
+  const say = (value: string) => { message = value; if (host && !disposed && !draftEditor && !writingVisit) options.announce?.(value); };
   const request = (): MaterialRequest => ({ ...structuredClone(context), kind, language, facts: facts.filter(f => selected.has(f.id)).map(f => ({ id: f.id, revision: f.revision, wording: selected.get(f.id)!.wording })), narrative: structuredClone(narrative) });
+  const eligibleLocalRoute = () => !!context.campaignId && !context.pantaContextId &&
+    !!options.writingPreferences && !!service.checkLocalLetter && !!service.prepareLocalLetter && !!service.recoverLocalLetter;
   const ready = () => sourcesAvailable && !loading && !busy && !checking && !pending && !awaitingReview && validLanguage(language) && (selected.size > 0 || !!narrative) && (!narrative || (text(narrative.excerpt, 2400) && narrativePage.includes(narrative.excerpt))) && [...selected].every(([id, choice]) => { const fact = facts.find(f => f.id === id); return !!fact && fact.revision === choice.revision && choice.wording === fact.contribution && text(choice.wording, 2000); });
+  const localReady = () => eligibleLocalRoute() && kind === 'letter' && localLetterLanguage(language) &&
+    selected.size > 0 && ready();
+  function sameLocalChoice(input: MaterialRequest) {
+    const { operationId: _operation, ...original } = input;
+    return same(original, request());
+  }
+  function localChoice() {
+    if (localAttempt && !sameLocalChoice(localAttempt.request)) invalidateLocalChoice();
+    return localAttempt;
+  }
   let preparationVersion = 0;
   function ownsPreparationControl(node: HTMLElement) {
-    return !disposed && !draftEditor && !letterEditor && node.isConnected && host?.contains(node) &&
+    return !disposed && !draftEditor && !letterEditor && !writingVisit && node.isConnected && host?.contains(node) &&
       !node.closest('[hidden], [inert], [aria-hidden="true"], [aria-disabled="true"], :disabled');
   }
 
@@ -462,7 +600,8 @@ export function createCampaignReviewedMaterial(options: Options) {
     if (disabled) node.setAttribute('aria-disabled', 'true');
     node.onclick = () => {
       if (!(current ? current() : version === preparationVersion) || !ownsPreparationControl(node)) return;
-      if (key !== 'open-cv-draft' && key !== 'take-over-cv' && key !== 'edit-letter') viewIntent++;
+      if (key !== 'retry-local-letter') withdrawLocalRetry();
+      if (key !== 'open-cv-draft' && key !== 'take-over-cv' && key !== 'edit-letter' && key !== 'writing-preferences') viewIntent++;
       action();
     };
     return node;
@@ -639,7 +778,112 @@ export function createCampaignReviewedMaterial(options: Options) {
     preparationHeader = undefined;
   }
 
+  function writingFields(preparation: HTMLElement) {
+    return [...preparation.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('[data-material-focus="language"], [data-material-focus="excerpt"]')]
+      .map(field => ({ key: field.dataset.materialFocus, value: field.value, start: field.selectionStart, end: field.selectionEnd,
+        direction: field.selectionDirection, top: field.scrollTop, left: field.scrollLeft }));
+  }
+
+  // Keep the live preparation intact during a personal preferences visit. Only
+  // a material request already in flight can require a new rendering on return.
+  function closeWritingVisit(visit: WritingVisit, restore: boolean, restoreFocus = false) {
+    if (writingVisit !== visit) return;
+    writingVisit = undefined;
+    const doc = visit.root.ownerDocument;
+    const laterPosition = captureDocumentScroll(doc);
+    visit.view?.dispose();
+    visit.panel.remove();
+    if (!restore || disposed || host !== visit.root || visit.preparation.parentElement !== host) return;
+    visit.preparation.hidden = false;
+    visit.preparation.removeAttribute('inert');
+    let opener: HTMLButtonElement | null = visit.opener;
+    if (visit.redraw) {
+      render();
+      opener = visit.root.querySelector<HTMLButtonElement>('[data-material-focus="writing-preferences"]');
+    }
+    for (const before of visit.fields) {
+      const after = visit.root.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[data-material-focus="${before.key}"]`);
+      if (!after) continue;
+      if (after.dataset.materialFocus === 'language' && before.value.trim() === after.value) after.value = before.value;
+      if (after.value === before.value) {
+        after.setSelectionRange(before.start, before.end, before.direction ?? undefined);
+        after.scrollTop = before.top;
+        after.scrollLeft = before.left;
+      }
+    }
+    if (restoreFocus && !doc.hidden && doc.activeElement === doc.body && opener?.isConnected && !opener.closest('[hidden], [inert]')) {
+      visit.position.restore();
+      opener.focus({ preventScroll: true });
+      revealPreparationFocus(opener);
+      const selection = visit.root.ownerDocument.getSelection();
+      if (visit.selection && selection?.isCollapsed && visit.selection[0].isConnected && visit.selection[2].isConnected) {
+        selection.setBaseAndExtent(...visit.selection);
+      }
+    } else {
+      laterPosition.restore();
+    }
+  }
+
+  function openWritingPreferences(preparation: HTMLElement, opener: HTMLButtonElement) {
+    const root = host, adapter = options.writingPreferences, navigate = options.onWritingCareerProfile;
+    if (!root || !adapter || !navigate || !context.campaignId || context.pantaContextId || writingVisit || kind !== 'letter' || !ownsPreparationControl(opener) || preparation.parentElement !== root) return;
+    const hadLocalChoice = !!localAttempt;
+    invalidateLocalChoice();
+    const visit = holdWritingPreparation(root, preparation, opener);
+    if (hadLocalChoice) visit.redraw = true;
+    const generation = ++writingVisitGeneration;
+    root.append(visit.panel);
+    visit.view = mountWritingPreferences(visit.panel, {
+      origin: 'letter', adapter, makeOperationId: options.makeId ?? newGoalId,
+      onReturn: restoreFocus => closeWritingVisit(visit, true, restoreFocus),
+      onCareerProfile(restoreFocus) {
+        if (writingVisit !== visit) return;
+        closeWritingVisit(visit, true, restoreFocus);
+        const intent = viewIntent;
+        const current = () => !disposed && host === root && root.isConnected && !writingVisit &&
+          generation === writingVisitGeneration && viewIntent === intent;
+        navigate(current, () => {
+          if (!current()) return null;
+          const original = root.querySelector<HTMLElement>('.material-preparation');
+          const control = original?.querySelector<HTMLButtonElement>('[data-material-focus="writing-preferences"]');
+          if (!original || !control || !ownsPreparationControl(control)) return null;
+          const held = holdWritingPreparation(root, original, control);
+          return restore => closeWritingVisit(held, true, restore);
+        });
+      },
+    });
+  }
+
+  // During Career profile the live preparation has no writing grant, but its
+  // pending results still belong to this preparation. Defer redraws until Back.
+  function holdWritingPreparation(root: HTMLElement, preparation: HTMLElement, opener: HTMLButtonElement): WritingVisit {
+    const doc = root.ownerDocument, selection = doc.getSelection();
+    const range = selection && !selection.isCollapsed && selection.anchorNode && selection.focusNode &&
+      preparation.contains(selection.anchorNode) && preparation.contains(selection.focusNode)
+      ? [selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset] as const : undefined;
+    const visit: WritingVisit = { root, preparation, opener, panel: doc.createElement('div'), fields: writingFields(preparation), selection: range,
+      position: captureDocumentScroll(doc), redraw: false };
+    writingVisit = visit;
+    withdrawLocalRetry();
+    if (presentingLocal) {
+      retireLocalPreparation();
+      visit.redraw = true;
+    } else if (awaitingLocal && !sourceRead && (busy || checking)) {
+      epoch++;
+      busy = false; checking = false;
+      message = localUnconfirmed();
+      visit.redraw = true;
+    }
+    retainedPageSelection?.controller.abort();
+    if (retainedSaveDisplay && !retainedSaveDisplay.signal.aborted) { retainedSaveDisplay.abort(); visit.redraw = true; }
+    lookupKey?.abort();
+    preparation.hidden = true;
+    preparation.setAttribute('inert', '');
+    return visit;
+  }
+
   function render(focus?: string, force = false, recoveryFocus?: 'preserve' | 'reveal' | 'page', initial = false) {
+    if (writingVisit) { writingVisit.redraw = true; return; }
     if (!host || disposed || draftEditor || letterEditor) return; const root = host, doc = root.ownerDocument;
     const renderVersion = ++preparationVersion;
     retainedSaveDisplay?.abort();
@@ -647,6 +891,7 @@ export function createCampaignReviewedMaterial(options: Options) {
     const activeDocument = root.isConnected && !doc.hidden && doc.hasFocus();
     const scroll = activeDocument && (page || recoveryFocus === 'preserve') ? captureDocumentScroll(doc) : undefined;
     const focused = doc.activeElement;
+    clearLocalSources();
     const active = activeDocument && focused instanceof HTMLElement && root.contains(focused) ? focused : null;
     const old = active?.dataset.materialFocus;
     const keepVisible = page && active && old && old !== 'back' ? visibleMaterialFocus(active) : undefined;
@@ -688,11 +933,18 @@ export function createCampaignReviewedMaterial(options: Options) {
     showDraftLookup(entry);
     section.append(entry);
     const status = doc.createElement('p');
+    status.dataset.materialMessage = '';
     status.textContent = message;
     if (awaitingReview) {
-      section.append(documentRecoveryFeedback(status,
-        button('Check this review', 'check-review', () => void checkReview(), loading || busy || checking),
-        'campaign-review-recovery-status'));
+      const feedback = documentRecoveryFeedback(status,
+        button(awaitingLocal ? 'Check this local letter' : 'Check this review', 'check-review', () => void checkReview(), loading || busy || checking),
+        'campaign-review-recovery-status');
+      if (awaitingLocal && localRetryAllowed) {
+        const retry = button('Retry this local preparation', 'retry-local-letter', () => void prepareLocalLetter(true), loading || busy || checking);
+        retry.setAttribute('aria-describedby', status.id);
+        feedback.append(retry);
+      }
+      section.append(feedback);
     } else if (message) {
       status.className = 'feedback';
       section.append(status);
@@ -709,14 +961,14 @@ export function createCampaignReviewedMaterial(options: Options) {
     langLabel.append('Document language', examples);
     lang.dataset.materialFocus = 'language';
     lang.value = language;
-    lang.disabled = loading || busy || !!pending;
+    lang.disabled = loading || busy || !!pending || !!awaitingLocal;
     form.append(langLabel, lang);
 
     const typeLabel = doc.createElement('label'), type = doc.createElement('select');
     type.id = typeLabel.htmlFor = `${choicesId}-kind`;
     typeLabel.textContent = 'Document type';
     type.dataset.materialFocus = 'kind';
-    type.disabled = loading || busy || !!pending;
+    type.disabled = loading || busy || !!pending || !!awaitingLocal;
     for (const [value, name] of [['letter', 'Cover letter'], ['cv', 'CV variant']] as const) { const option = doc.createElement('option'); option.value = value; option.textContent = name; type.append(option); }
     type.value = kind;
     type.onchange = () => {
@@ -727,6 +979,13 @@ export function createCampaignReviewedMaterial(options: Options) {
       render('kind');
     };
     form.append(typeLabel, type);
+    let writingControl: HTMLButtonElement | undefined;
+    if (kind === 'letter' && context.campaignId && !context.pantaContextId && options.writingPreferences && options.onWritingCareerProfile) {
+      const control: HTMLButtonElement = button('Writing preferences', 'writing-preferences', () => openWritingPreferences(section, control));
+      control.addEventListener('keydown', event => { if (event.key === 'Enter' && event.repeat) event.preventDefault(); });
+      form.append(control);
+      writingControl = control;
+    }
     if (!loading && !preparationNotice && !facts.length) { const p = doc.createElement('p'); p.textContent = 'No confirmed facts are available. Confirm a fact or choose a saved narrative.'; form.append(p); }
     for (const fact of facts) {
       const wrapper = doc.createElement('div'), label = doc.createElement('label'), box = doc.createElement('input');
@@ -734,7 +993,7 @@ export function createCampaignReviewedMaterial(options: Options) {
       box.id = label.htmlFor = `${choicesId}-fact-${fact.id}`;
       box.type = 'checkbox';
       box.checked = selected.has(fact.id);
-      box.disabled = busy || !!pending;
+      box.disabled = busy || !!pending || !!awaitingLocal;
       box.dataset.materialFocus = `fact-${fact.id}`;
       const source = doc.createElement('span');
       source.className = 'optional';
@@ -751,7 +1010,7 @@ export function createCampaignReviewedMaterial(options: Options) {
       };
       form.append(wrapper);
     }
-    const holdChoice = busy || loading || !!pending;
+    const holdChoice = busy || loading || !!pending || !!awaitingLocal;
     for (const item of narratives) {
       const line = doc.createElement('div'), key = `narrative-${item.fileVersionId}`;
       line.append(doc.createTextNode(`${item.filename} `),
@@ -765,8 +1024,8 @@ export function createCampaignReviewedMaterial(options: Options) {
       area.value = narrative.excerpt; area.dataset.materialFocus = 'excerpt';
       // Reading another part can take time. Editing this excerpt supersedes
       // that choice without authorizing Review or Save while the read runs.
-      area.disabled = busy && sourceRead?.ticket !== epoch || !!pending;
-      const currentField = () => !disposed && host === root && root.contains(area);
+      area.disabled = busy && sourceRead?.ticket !== epoch || !!pending || !!awaitingLocal;
+      const currentField = () => !disposed && !writingVisit && host === root && root.contains(area);
       area.addEventListener('compositionstart', () => {
         if (currentField() && sourceRead?.ticket === epoch) sourceRead.composing = area;
       });
@@ -806,10 +1065,51 @@ export function createCampaignReviewedMaterial(options: Options) {
       form.append(button('Remove narrative', 'remove-narrative', () => {
         narrative = null; narrativePage = ''; narrativeOffset = 0; narrativeNext = null;
         sourceFeedback = undefined; review = null; render('heading');
-      }, busy || !!pending));
+      }, busy || !!pending || !!awaitingLocal));
     }
     const reviewDraft = button('Review draft text', 'review', () => void create(), !ready());
     form.append(reviewDraft);
+    let localSection: HTMLElement | undefined;
+    function refreshLocalControls() {
+      if (!localSection) return;
+      clearLocalSources();
+      const attempt = localChoice();
+      localSection.replaceChildren();
+      localSection.hidden = kind !== 'letter' || !localLetterLanguage(language);
+      if (localSection.hidden) return;
+      const title = doc.createElement('h3'); title.textContent = 'Prepare a local cover letter';
+      const detail = doc.createElement('p');
+      detail.textContent = 'Local composition uses the selected confirmed facts and literal excerpt in their original wording and language. No application is sent. Review draft text remains the source-only choice.';
+      const supported = doc.createElement('p');
+      supported.textContent = `Local document language: ${language === 'it' ? 'Italian (it)' : 'Swiss French (fr-CH)'}. The supported direction is “Use short sentences”, “Usa frasi brevi” or “Utilisez des phrases courtes”, optionally followed by a period.`;
+      const status = doc.createElement('p'); status.className = 'local-letter-status'; status.setAttribute('role','status');
+      status.textContent = attempt?.message ?? (!selected.size ? 'Choose at least one confirmed fact.' : 'Check the local writing direction before composing.');
+      localSection.append(title,detail,supported,status);
+      const check = button(attempt?.checking ? 'Checking local letter direction…' : 'Check local letter direction',
+        'check-local-letter', () => void checkLocalDirection(), !localReady() || !!attempt?.checking || !!awaitingLocal);
+      localSection.append(check);
+      if (attempt?.expected && !awaitingLocal) {
+        const chosen = attempt.expected;
+        const direction = doc.createElement('p'); direction.textContent = localDirectionExplanation(chosen.direction);
+        localSection.append(direction);
+        const reader = localDirectionSource(doc, options.writingPreferences!, chosen.direction,
+          () => localAttempt === attempt && !writingVisit && !disposed,
+          () => {
+            if (localAttempt !== attempt) return;
+            invalidateLocalChoice();
+            say('The writing direction changed. Check a fresh local letter choice.');
+            render(undefined,false,'preserve');
+          });
+        localSources.push(reader); localSection.append(reader.panel);
+        localSection.append(button('Prepare local letter', 'prepare-local-letter', () => void createLocalLetter(attempt),
+          !localReady() || attempt.checking));
+      }
+    }
+    if (eligibleLocalRoute()) {
+      localSection = doc.createElement('section'); localSection.className = 'local-letter-choice';
+      refreshLocalControls();
+      form.append(localSection);
+    }
     section.append(form);
     let preview: HTMLElement | undefined;
     let composingLanguage = false;
@@ -824,7 +1124,12 @@ export function createCampaignReviewedMaterial(options: Options) {
       // Preserve the live input, composition and selection. Rebuilding the
       // whole form here makes a reader announce the field on every key.
       viewIntent++;
+      const previousLanguage = language;
       language = lang.value.trim();
+      if (previousLanguage !== language) {
+        invalidateLocalChoice();
+        refreshLocalControls();
+      }
       root.querySelector('[data-material-source-announcement]')?.remove();
       if (review) {
         retainedSaveDisplay?.abort();
@@ -852,6 +1157,12 @@ export function createCampaignReviewedMaterial(options: Options) {
         review.state === 'saved' ? 'Saved document' : 'Review draft text';
       area.append(title);
       appendMaterialText(area, review, narratives);
+      if (review.localLetter && options.writingPreferences) {
+        const selectedReview = review;
+        const reader = localDirectionSource(doc, options.writingPreferences, review.localLetter.direction,
+          () => !disposed && review === selectedReview && !writingVisit);
+        localPreviewSource = reader; area.append(reader.panel);
+      }
       if (fileHold) {
         const status = doc.createElement('p');
         status.dataset.materialLetterCustody = '';
@@ -920,6 +1231,9 @@ export function createCampaignReviewedMaterial(options: Options) {
       } else if (review.state === 'reviewed' && !passiveReview && !currentDraftReview && reviewMembership === 'nonmember') {
         const operation = review.operation;
         area.append(button('Save this document', 'save', () => void save(operation), loading || busy || !!pending));
+      } else if (review.state === 'reviewed' && passiveReview && review.localLetter) {
+        area.append(button('Review this letter before saving', 'present-local-letter', () => void presentLocalLetter(current),
+          loading || busy || checking || !!pending || !!awaitingReview));
       } else if (review.document) {
         const version = doc.createElement('p');
         version.dataset.materialOriginalFile = '';
@@ -968,6 +1282,14 @@ export function createCampaignReviewedMaterial(options: Options) {
       openReview.setAttribute('aria-label', `Open ${label}`);
       if (!letter) row.classList.add('saved-cv-choice');
       row.append(doc.createTextNode(label + ' '), openReview);
+      history.append(row);
+      if (item.localLetter && localReadRefusals.has(operationKey(item.operation))) localReadFeedback(openReview, item.operation, false);
+    }
+    for (const held of heldLocalLetters.values()) {
+      const row = doc.createElement('p'); row.className = 'supporting';
+      row.textContent = `Local cover letter unavailable · Review ${held.operation.operationId} `;
+      if (options.onLetterHistory) row.append(button('Check this review', `open-${held.operation.operationId}`, () =>
+        options.onLetterHistory?.({ original: structuredClone(held.operation), file: null }), busy || checking || !!pending || loading));
       history.append(row);
     }
     const paging = doc.createElement('div'); paging.className = 'actions supporting';
@@ -1092,7 +1414,7 @@ export function createCampaignReviewedMaterial(options: Options) {
         if ((button instanceof HTMLInputElement || button instanceof HTMLSelectElement) && form.contains(button)) {
           revealPreparationField(button);
         } else if (button instanceof HTMLButtonElement &&
-            (entry.contains(button) || history.contains(button) || button === reviewDraft)) {
+            (entry.contains(button) || history.contains(button) || button === reviewDraft || button === writingControl)) {
           revealPreparationButton(button);
         } else if (button instanceof HTMLTextAreaElement && button.dataset.materialFocus === 'excerpt') {
           revealPreparationField(button, sourceRead?.replacementView === viewIntent);
@@ -1135,9 +1457,9 @@ export function createCampaignReviewedMaterial(options: Options) {
     letterBusy = false;
     const currentControl = root.querySelector<HTMLButtonElement>('[data-material-focus="edit-letter"]');
     if (currentControl && !loading && !busy && !checking && !pending) currentControl.removeAttribute('aria-disabled');
-    if (requestedView !== viewIntent || draftEditor || !review || !sameOperation(review.operation, selectedReview.operation)) return;
+    if (draftEditor || !review || !sameOperation(review.operation, selectedReview.operation)) return;
     const sameFocus = doc.activeElement === initialFocus || initialFocus === control && doc.activeElement === currentControl;
-    const ownsView = doc.hasFocus() && sameFocus &&
+    const ownsView = requestedView === viewIntent && !writingVisit && doc.hasFocus() && sameFocus &&
       position.unchanged() && !laterTextInteraction?.();
     const currentFeedback = root.querySelector<HTMLElement>('#campaign-letter-entry-status');
     if (!currentFeedback) return;
@@ -1152,8 +1474,15 @@ export function createCampaignReviewedMaterial(options: Options) {
       const version = root.querySelector('[data-material-original-file]');
       if (fileUnconfirmed && version && known.document) version.textContent = `Last confirmed file: ${materialFileIdentity(known.document)}`;
     };
-    if (!original || original.draft?.request?.kind !== 'letter' || !validCurrentReview(original, null, undefined, true) ||
-        !sameMaterialReview(original, known)) {
+    const exactOriginal = original?.draft?.request?.kind === 'letter' && validCurrentReview(original, null, undefined, true) &&
+      sameMaterialReview(original, known);
+    if ((known.localLetter || selectedReview.localLetter) && (!original || !exactOriginal ||
+        (letter?.status !== 'editable' && letter?.status !== 'held') || !agreesWithLetterFile(original, firstLetterFile(known)))) {
+      withholdLocalLetter(root, known, ownsView);
+      return;
+    }
+    if (requestedView !== viewIntent) return;
+    if (!letter || !original || !exactOriginal) {
       if (firstLetterFile(known) && reportUnconfirmedFile()) return;
       report('Editing is unavailable. The exact cover letter and its current sources could not be confirmed.', true, !!known.document);
       return;
@@ -1175,6 +1504,7 @@ export function createCampaignReviewedMaterial(options: Options) {
       if (ownsView) render('edit-letter');
       return true;
     }
+    if (original.localLetter) localReadRefusals.delete(operationKey(original.operation));
     rememberLetter(original);
     const fileHold = letterFileHold(original, known.document, earlierRecordedFile(known));
     if (fileHold) {
@@ -1211,6 +1541,8 @@ export function createCampaignReviewedMaterial(options: Options) {
     letterEditor = mountCampaignLetterEditor(root, {
       original: review, editable, goalTitle: options.goalTitle,
       revision, makeRequestId: options.makeId ?? newGoalId, appStatus: options.appStatus,
+      writingPreferences: editable && context.campaignId && !context.pantaContextId && options.onWritingCareerProfile
+        ? options.writingPreferences : undefined,
       file: options.letterFile?.(original),
       recovery: options.letterRecovery?.(original.operation),
       save: options.saveLetterDraft && (input => options.saveLetterDraft!(structuredClone(context), original.operation, input)),
@@ -1251,6 +1583,12 @@ export function createCampaignReviewedMaterial(options: Options) {
     // A draft lookup is independent of the text being entered below it.
     // Replacing an active field can commit an unfinished composition.
     const entry = host?.querySelector<HTMLElement>('[data-material-draft-entry]');
+    if (writingVisit && host && entry) {
+      if (returning) returning.draftFailure = draftReadUnavailable ? feedback : undefined;
+      showDraftLookup(entry);
+      draftEntry(host);
+      return;
+    }
     if (returning) {
       // Only the availability of Open has changed. Keep Find, its selection,
       // any in-flight catalogue read and the preparation fields connected.
@@ -1311,7 +1649,7 @@ export function createCampaignReviewedMaterial(options: Options) {
       await options.checkDraftEntry().catch(() => false);
     if (disposed || ticket !== draftTicket || host !== root || !root.isConnected) return;
     draftBusy = false;
-    const ownsAction = doc.hasFocus() && doc.activeElement === initialFocus && !laterTextInteraction?.() &&
+    const ownsAction = !writingVisit && doc.hasFocus() && doc.activeElement === initialFocus && !laterTextInteraction?.() &&
       requestedView === viewIntent &&
       (!selectedReview || review !== null && exactOperation(review.operation, selectedReview.operation));
     const ownsView = ownsAction && scroll.unchanged();
@@ -1369,7 +1707,7 @@ export function createCampaignReviewedMaterial(options: Options) {
       },
     });
   }
-  type ReviewPage = Available<{ reviews: MaterialReview[]; nextBefore: string | null; held?: string[] }>;
+  type ReviewPage = Available<{ reviews: MaterialReview[]; nextBefore: string | null; held?: string[]; heldLocal?: UnavailableLocalLetterReview[] }>;
   async function savedReviews(before: string | null): Promise<ReviewPage> {
     if (service.catalogue) {
       // The adapter validates every raw position, including the cursor, before this projection.
@@ -1378,7 +1716,8 @@ export function createCampaignReviewedMaterial(options: Options) {
       const { items, nextBefore } = page.value;
       return { outcome: 'available', value: {
         reviews: items.flatMap(item => 'review' in item ? [item.review] : []), nextBefore,
-        held: items.flatMap(item => 'unavailable' in item ? [item.unavailable.operation.operationId] : []),
+        held: items.flatMap(item => 'unavailable' in item && 'root' in item.unavailable ? [item.unavailable.operation.operationId] : []),
+        heldLocal: items.flatMap(item => 'unavailable' in item && 'kind' in item.unavailable ? [item.unavailable] : []),
       } };
     }
     const page = await service.list(context.selection.goalId, before);
@@ -1393,7 +1732,16 @@ export function createCampaignReviewedMaterial(options: Options) {
 
   function applyReviews(page: Extract<ReviewPage, { outcome: 'available' }>['value'], append: boolean) {
     const next = append ? [...reviews] : [];
-    if (!append) heldFiles.clear();
+    if (!append) { heldFiles.clear(); heldLocalLetters.clear(); }
+    for (const held of page.heldLocal ?? []) {
+      const id = held.operation.operationId;
+      heldLocalLetters.set(id, held);
+      if (review?.operation.operationId === id) {
+        if (review.localLetter) clearLocalPreview();
+        else { review = null; clearLocalSources(); }
+      }
+      for (const [key, known] of knownLetterFiles) if (known.operation.operationId === id) knownLetterFiles.delete(key);
+    }
     for (const id of page.held ?? []) receipts?.hold(id);
     for (const row of page.reviews) {
       const id = row?.operation?.operationId;
@@ -1423,7 +1771,7 @@ export function createCampaignReviewedMaterial(options: Options) {
   }
 
   function deferSavedPage() {
-    if (!host || draftEditor || letterEditor) return;
+    if (!host || draftEditor || letterEditor || writingVisit) return;
     // A returning draft and a catalogue page can finish in either order.
     // Wait on the same live selection and show one quiet instruction.
     if (retainedPageSelection) return retainedPageSelection.released;
@@ -1561,7 +1909,7 @@ export function createCampaignReviewedMaterial(options: Options) {
     }
     const current = () => !disposed && ticket === epoch && !signal.aborted && host === root;
     async function settle(apply: (owned: boolean) => { text: string; destination?: string }, replacesExcerpt = false) {
-      while (current() && root.isConnected && !draftEditor && !letterEditor) {
+      while (current() && root.isConnected && !draftEditor && !letterEditor && !writingVisit) {
         const release = deferSavedPage() ?? waitForExcerpt(root, signal, replacesExcerpt ? view : undefined);
         if (!release) break;
         later = true;
@@ -1578,7 +1926,7 @@ export function createCampaignReviewedMaterial(options: Options) {
       if (disposed || ticket !== epoch || host !== root) return;
       if (!refresh) busy = false;
       if (!root.isConnected || draftEditor || letterEditor) return;
-      const owned = !later && !doc.hidden && view === viewIntent && focus.unchanged();
+      const owned = !writingVisit && !later && !doc.hidden && view === viewIntent && focus.unchanged();
       const { text, destination } = apply(owned);
       if (text) sourceFeedback = { text, history: refresh || key === 'more-reviews' };
       const restored = render(destination, false, owned ? undefined : 'page', initial);
@@ -1794,8 +2142,138 @@ export function createCampaignReviewedMaterial(options: Options) {
     else render(focus);
   }
 
+  async function checkLocalDirection() {
+    if (!localReady() || !service.checkLocalLetter) return;
+    let attempt = localChoice();
+    if (!attempt) {
+      attempt = { request: { ...request(), operationId: (options.makeId ?? newGoalId)() }, checking: false, message: '' };
+      localAttempt = attempt;
+    }
+    if (attempt.checking) return;
+    attempt.expected = undefined; attempt.checking = true; attempt.message = 'Checking the protected local writing direction…';
+    render(undefined,false,'preserve');
+    const chosen = attempt;
+    let answer: Awaited<ReturnType<NonNullable<MaterialService['checkLocalLetter']>>>;
+    try { answer = await bounded(service.checkLocalLetter(structuredClone(chosen.request)), options.deadlineMs ?? 10_000); }
+    catch { answer = { outcome: 'unavailable' }; }
+    if (disposed || localAttempt !== chosen || !host || writingVisit || !sameLocalChoice(chosen.request)) return;
+    chosen.checking = false;
+    if (answer.outcome === 'available' && localLetterExpected(answer.value, chosen.request)) {
+      chosen.expected = structuredClone(answer.value);
+      chosen.message = 'Local direction checked. Review the choice before composing.';
+    } else chosen.message = 'Local writing could not be verified. Check again when you are ready.';
+    render(undefined,false,'preserve');
+  }
+
+  async function createLocalLetter(attempt: NonNullable<typeof localAttempt>) {
+    if (!localReady() || localAttempt !== attempt || !attempt.expected || !sameLocalChoice(attempt.request)) return;
+    const input = structuredClone(attempt.request), expected = structuredClone(attempt.expected);
+    invalidateLocalChoice();
+    awaitingReview = input; awaitingLocal = expected;
+    await prepareLocalLetter(false);
+  }
+
+  function agreesWithLocalChoice(item: MaterialReview, input: MaterialRequest, expected: LocalLetterExpected, currentFacts: Fact[] | null) {
+    if (!validCurrentReview(item, currentFacts, input) || item.localLetter?.letter.version !== expected.intent.version ||
+        !same(item.localLetter.direction, expected.direction)) return false;
+    const listed = reviews.find(review => review.operation.operationId === input.operationId) ??
+      [...knownLetterFiles.values(), ...recordedLetterReviews.values()].find(review => review.operation.operationId === input.operationId);
+    if (listed && (!sameMaterialReview(item, knownLetter(listed)) || !agreesWithLetterFile(item, firstLetterFile(listed)))) return false;
+    const held = heldLocalLetters.get(item.operation.operationId);
+    return !held || (sameOperation(item.operation, held.operation) && item.contentDigest === held.contentDigest);
+  }
+
+  function finishLocalPreparation(item: MaterialReview, passive: boolean, ownsFocus: boolean) {
+    awaitingReview = null; awaitingLocal = null;
+    localRetryAllowed = false;
+    if (!passive) {
+      showReview(item, { status: 'nonmember' }, ownsFocus ? 'review-heading' : 'preserve');
+      return;
+    }
+    review = structuredClone(rememberLetter(item));
+    reviewMembership = 'nonmember'; passiveReview = true; letterFeedback = null;
+    localReadRefusals.delete(operationKey(item.operation));
+    say('The recorded local letter is shown with its original sources.' +
+      (review.state === 'reviewed' ? ' Review it again before saving.' : ''));
+    render(ownsFocus ? 'review-heading' : undefined, false, ownsFocus ? undefined : 'preserve');
+  }
+
+  async function prepareLocalLetter(retry: boolean) {
+    const input = awaitingReview, expected = awaitingLocal;
+    if (!input || !expected || !service.prepareLocalLetter || busy || checking || loading ||
+        retry && (!localRetryAllowed || !sameLocalChoice(input))) return;
+    const ticket = ++epoch, view = viewIntent;
+    const initiatingControl = host?.ownerDocument.activeElement?.matches(
+      `[data-material-focus="${retry ? 'retry-local-letter' : 'prepare-local-letter'}"]`);
+    localRetryAllowed = false;
+    busy = true; passiveReview = false; review = null;
+    say(retry ? 'Retrying the original local preparation…' : 'Preparing the reviewed local letter…');
+    render(initiatingControl ? 'check-review' : undefined,false,initiatingControl ? 'reveal' : 'preserve');
+    const ownsFocus = watchDocumentRecoveryFocus(host, '[data-material-focus="check-review"]');
+    let result: Awaited<ReturnType<NonNullable<MaterialService['prepareLocalLetter']>>>;
+    try { result = await bounded(service.prepareLocalLetter(structuredClone(input),structuredClone(expected.intent)),options.deadlineMs ?? 10_000); }
+    catch { result = { outcome: 'unavailable' }; }
+    if (disposed || ticket !== epoch) return;
+    busy = false;
+    if (view !== viewIntent || writingVisit) {
+      message = localUnconfirmed(input);
+      render(undefined, false, 'preserve');
+      return;
+    }
+    if (result.outcome === 'available' && agreesWithLocalChoice(result.value, input, expected, retry ? null : facts)) {
+      // Another Prepare may already have committed this same operation. The
+      // original must be presented explicitly before a recovered Save.
+      finishLocalPreparation(result.value, retry, ownsFocus.unchanged());
+    } else if (result.outcome === 'stale' && !retry) {
+      awaitingReview = null; awaitingLocal = null;
+      const returnToCheck = ownsFocus.unchanged();
+      say('The writing direction or selected evidence changed. Check the direction again. If a source changed, choose Refresh saved drafts to see the current facts.');
+      render(returnToCheck ? 'check-local-letter' : undefined, false, returnToCheck ? undefined : 'preserve');
+    } else {
+      say(localUnconfirmed(input));
+      render(ownsFocus.unchanged() ? 'check-review' : undefined,false,ownsFocus.unchanged() ? 'reveal' : 'preserve');
+    }
+  }
+
+  async function checkLocalPreparation() {
+    const input = awaitingReview, expected = awaitingLocal;
+    if (!input || !expected || !service.recoverLocalLetter || busy || checking || loading) return;
+    withdrawLocalRetry();
+    const ticket = ++epoch, view = viewIntent;
+    busy = true; review = null;
+    say('Checking the original local letter ' + input.operationId + '…');
+    render(undefined, false, 'preserve');
+    const ownsFocus = watchDocumentRecoveryFocus(host, '[data-material-focus="check-review"]');
+    let result: unknown;
+    try { result = await bounded(service.recoverLocalLetter(structuredClone(input), structuredClone(expected.intent)), options.deadlineMs ?? 10_000); }
+    catch { result = null; }
+    if (disposed || ticket !== epoch) return;
+    busy = false;
+    if (view !== viewIntent || writingVisit) {
+      message = localUnconfirmed(input);
+      render(undefined, false, 'preserve');
+      return;
+    }
+    if (localLetterRecovery(result)) {
+      if (result.status === 'found' && agreesWithLocalChoice(result.review, input, expected, null)) {
+        finishLocalPreparation(result.review, true, ownsFocus.unchanged());
+        return;
+      }
+      if (result.status === 'absent' && sameLocalChoice(input) &&
+          ![...reviews, ...knownLetterFiles.values(), ...recordedLetterReviews.values()].some(item => item.operation.operationId === input.operationId) &&
+          !heldLocalLetters.has(input.operationId!)) {
+        localRetryAllowed = true;
+        say('No local letter was recorded at the time of this check. You may retry this exact preparation. Review ' + input.operationId + '.');
+      }
+    }
+    if (!localRetryAllowed) say(localUnconfirmed(input));
+    const reveal = ownsFocus.unchanged();
+    render(reveal ? 'check-review' : undefined, false, reveal ? 'reveal' : 'preserve');
+  }
+
   async function create() {
     if (!ready()) return;
+    invalidateLocalChoice();
     const input = { ...request(), operationId: (options.makeId ?? newGoalId)() }, ticket = ++epoch;
     busy = true; passiveReview = false; review = null;
     say('Preparing the local draft…'); render(undefined, false, 'preserve');
@@ -1804,7 +2282,7 @@ export function createCampaignReviewedMaterial(options: Options) {
     try { result = await bounded(service.review(structuredClone(input)), options.deadlineMs ?? 10_000); }
     catch { result = { outcome: 'unavailable' }; }
     if (disposed || ticket !== epoch) return;
-    if (result.outcome === 'available' && validCurrentReview(result.value, facts, input)) {
+    if (result.outcome === 'available' && result.value.localLetter === undefined && validCurrentReview(result.value, facts, input)) {
       const membership = await readReviewMembership(result.value);
       if (disposed || ticket !== epoch) return;
       busy = false;
@@ -1818,6 +2296,7 @@ export function createCampaignReviewedMaterial(options: Options) {
     }
   }
   async function checkReview() {
+    if (awaitingLocal) { await checkLocalPreparation(); return; }
     const input = awaitingReview;
     if (!input?.operationId || checking || busy) return;
     const ticket = ++epoch;
@@ -1831,7 +2310,7 @@ export function createCampaignReviewedMaterial(options: Options) {
     checking = false;
     const page = result.outcome === 'available' ? result.value : null;
     const item = page?.nextBefore === null && Array.isArray(page.reviews) && page.reviews.length === 1 ? page.reviews[0] : null;
-    if (item && validCurrentReview(item, null, input) && item.operation.operationId === input.operationId) {
+    if (item && item.localLetter === undefined && validCurrentReview(item, null, input) && item.operation.operationId === input.operationId) {
       review = structuredClone(rememberLetter(item));
       reviewMembership = 'nonmember';
       passiveReview = true;
@@ -1920,6 +2399,37 @@ export function createCampaignReviewedMaterial(options: Options) {
     }
   }
 
+  async function presentLocalLetter(item: MaterialReview) {
+    const root = host;
+    if (!root || disposed || busy || checking || loading || pending || awaitingReview || !passiveReview ||
+        review !== item || !item.localLetter || item.state !== 'reviewed') return;
+    const ticket = ++epoch, view = viewIntent;
+    busy = true; presentingLocal = true;
+    say('Checking the original local letter for saving…');
+    render(undefined, false, 'preserve');
+    const ownsFocus = watchDocumentRecoveryFocus(host, '[data-material-focus="present-local-letter"]');
+    let result: Awaited<ReturnType<MaterialService['present']>>;
+    try { result = await bounded(service.present(structuredClone(item.operation)), options.deadlineMs ?? 10_000); }
+    catch { result = { outcome: 'unavailable' }; }
+    if (disposed || ticket !== epoch) return;
+    if (result.outcome === 'available' && validCurrentReview(result.value, null) && sameMaterialReview(result.value, item) &&
+        agreesWithLetterFile(result.value, firstLetterFile(item))) {
+      await deferSavedPage();
+      if (disposed || ticket !== epoch) return;
+      busy = false; presentingLocal = false;
+      if (host !== root || view !== viewIntent || writingVisit || review !== item) return;
+      showReview(result.value, { status: 'nonmember' }, ownsFocus.unchanged() ? 'review-heading' : 'preserve');
+      return;
+    }
+    busy = false; presentingLocal = false;
+    if (host !== root || view !== viewIntent || writingVisit || review !== item) return;
+    const focus = ownsFocus.unchanged();
+    localReadRefusals.add(operationKey(item.operation));
+    clearLocalPreview();
+    say(`${localReadFailure} Review ${item.operation.operationId}. Refresh saved drafts to check the original review again.`);
+    render(focus ? 'refresh' : undefined, false, focus ? undefined : 'preserve');
+  }
+
   async function openStandaloneLetterReview(item: MaterialReview, read: LetterRead) {
     const root = host;
     if (!root || loading || checking) return;
@@ -1933,14 +2443,23 @@ export function createCampaignReviewedMaterial(options: Options) {
     const result = await readStandaloneLetter(read, item.operation);
     control.removeAttribute('aria-disabled');
     if (disposed || host !== root || !root.isConnected || draftEditor || letterEditor ||
-        ticket !== epoch || view !== viewIntent) return;
+        ticket !== epoch) return;
 
     const expected = knownLetter(item);
     const found = result?.letter?.original;
     const confirmed = found?.draft?.request?.kind === 'letter' && validCurrentReview(found, null, undefined, true) &&
       sameMaterialReview(found, expected) && agreesWithLetterFile(found, firstLetterFile(expected))
       ? found : null;
-    if (confirmed) rememberLetter(confirmed);
+    if ((expected.localLetter || item.localLetter) && (!confirmed ||
+        (result?.letter?.status !== 'editable' && result?.letter?.status !== 'held'))) {
+      withholdLocalLetter(root, expected, view === viewIntent && origin.unchanged());
+      return;
+    }
+    if (view !== viewIntent) return;
+    if (confirmed) {
+      if (confirmed.localLetter) localReadRefusals.delete(operationKey(confirmed.operation));
+      rememberLetter(confirmed);
+    }
     const fileUnconfirmed = !confirmed && !!firstLetterFile(expected);
     const original = confirmed ?? (fileUnconfirmed ? unconfirmedLetterFile(expected) : expected);
     const fileHold = letterFileHold(original, expected.document, earlierRecordedFile(expected));
@@ -1949,7 +2468,7 @@ export function createCampaignReviewedMaterial(options: Options) {
       : fileUnconfirmed ? 'Editing is held. The original saved file could not be confirmed.'
         : 'Editing is held. The original opportunity or its source could not be confirmed.';
     const doc = root.ownerDocument;
-    const activeDocument = !doc.hidden && doc.hasFocus();
+    const activeDocument = !writingVisit && !doc.hidden && doc.hasFocus();
     if (laterTextInteraction?.()) {
       if (!control.isConnected) return;
       const row = control.parentElement!;
@@ -1998,8 +2517,8 @@ export function createCampaignReviewedMaterial(options: Options) {
     try { result = await service.save(item.operation); }
     catch { result = { outcome: 'unavailable' }; }
     clearTimeout(timer);
-    if (disposed || pending !== item) return;
-    if (result.outcome === 'draft_owned') {
+    if (disposed || pending !== item || (item.localLetter && ticket !== epoch)) return;
+    if (result.outcome === 'draft_owned' && !item.localLetter) {
       epoch++;
       pending = null;
       busy = false;
@@ -2060,8 +2579,13 @@ export function createCampaignReviewedMaterial(options: Options) {
     if (!currentControl || !currentStatus || !currentAnnouncement) return;
     const retained = knownLetter(item);
     const candidate = result?.original;
-    const projected = view === viewIntent && candidate && validCurrentReview(candidate, null, undefined, true) &&
+    const exact = candidate && validCurrentReview(candidate, null, undefined, true) &&
       sameMaterialReview(candidate, retained) && agreesWithLetterFile(candidate, firstLetterFile(retained)) ? candidate : null;
+    if ((retained.localLetter || item.localLetter) && (!exact || (result?.status !== 'editable' && result?.status !== 'held'))) {
+      withholdLocalLetter(root, retained, view === viewIntent && focus.unchanged());
+      return;
+    }
+    const projected = view === viewIntent ? exact : null;
     const custody = projected?.letterFileCustody?.status;
     const settled = custody === 'verified' || custody === 'unavailable' || custody === 'unconfirmed' ? projected : null;
     if (settled) {
@@ -2074,6 +2598,8 @@ export function createCampaignReviewedMaterial(options: Options) {
       if (custody === 'pending') check.message = 'The original save is still pending. You can check it again.';
       currentControl.removeAttribute('aria-disabled');
     }
+
+    if (writingVisit) { writingVisit.redraw = true; return; }
 
     const readingText = () => {
       const selected = doc.getSelection();
@@ -2130,14 +2656,22 @@ export function createCampaignReviewedMaterial(options: Options) {
   return {
     mount(target: HTMLElement) {
       if (disposed) return;
+      if (host) retireLocalPreparation();
+      writingVisitGeneration++;
+      invalidateLocalChoice();
+      if (writingVisit) closeWritingVisit(writingVisit, false);
       lookupKey?.abort(); retireSourceRead(); textInteraction?.dispose();
       if (host && host !== target && preparationHeader?.section.parentElement === host) host.replaceChildren();
       retirePreparationHeader();
       host = target; textInteraction = observeReviewText(target); render('heading', true, undefined, true);
-      if (!pending && !busy && !checking) void load();
+      if (!pending && !awaitingLocal && !busy && !checking) void load();
       void probeDraft(false, true);
     },
     unmount() {
+      retireLocalPreparation();
+      writingVisitGeneration++;
+      invalidateLocalChoice();
+      if (writingVisit) closeWritingVisit(writingVisit, false);
       retirePreparationHeader();
       lookupKey?.abort(); retireSourceRead(); sourceFeedback = undefined; returnedFile = undefined;
       letterTicket++; letterBusy = false; letterEditor?.dispose(); letterEditor = null;
@@ -2146,6 +2680,9 @@ export function createCampaignReviewedMaterial(options: Options) {
       draftEditor?.dispose(); draftEditor = null; host?.replaceChildren(); host = null;
     },
     dispose() {
+      writingVisitGeneration++;
+      invalidateLocalChoice();
+      if (writingVisit) closeWritingVisit(writingVisit, false);
       retirePreparationHeader();
       lookupKey?.abort(); retireSourceRead(); disposed = true; epoch++; letterTicket++; letterEditor?.dispose(); letterEditor = null;
       draftTicket++; retainedPageSelection?.controller.abort(); retainedSaveDisplay?.abort(); textInteraction?.dispose(); textInteraction = undefined;

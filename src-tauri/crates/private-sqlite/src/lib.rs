@@ -57,6 +57,7 @@ mod linux {
             scope: *mut *mut c_void,
         ) -> c_int;
         fn kareero_sqlite_private_verify(db: *mut ffi::sqlite3, scope: *mut c_void) -> c_int;
+        fn kareero_sqlite_private_held_read_witness(scope: *mut c_void) -> c_int;
         fn kareero_sqlite_private_release(scope: *mut c_void);
         fn kareero_sqlite_history_reader_register(
             profile: *const c_char,
@@ -286,6 +287,14 @@ mod linux {
             if !current()
                 || unsafe { kareero_sqlite_private_verify(db.handle(), self.0.as_ptr()) }
                     != ffi::SQLITE_OK
+            {
+                return Err(PrivateStoreUnavailable);
+            }
+            Ok(())
+        }
+        fn held_read_witness(&self) -> Result<(), PrivateStoreUnavailable> {
+            if unsafe { kareero_sqlite_private_held_read_witness(self.0.as_ptr()) }
+                != ffi::SQLITE_OK
             {
                 return Err(PrivateStoreUnavailable);
             }
@@ -874,6 +883,22 @@ mod linux {
         current: impl FnMut() -> bool,
         read: impl FnOnce(&Connection, &dyn Fn() -> Result<(), PrivateStoreUnavailable>) -> Result<T, E>,
     ) -> Result<T, E> {
+        read_held_snapshot(store, current, None, |db, check, _| read(db, check))
+    }
+
+    /// Lend the full connection check and a separate non-reentrant physical
+    /// witness of the exact SQLite-owned main and retained SHARED transaction.
+    /// Call the latter only after the original row has been read, from this
+    /// borrowed callback on its own thread. It can be used inside another pager.
+    pub fn read_snapshot_with_held_witness<T, E: From<PrivateStoreUnavailable>>(
+        store: PrivateStore<'_>,
+        current: impl FnMut() -> bool,
+        read: impl FnOnce(
+            &Connection,
+            &dyn Fn() -> Result<(), PrivateStoreUnavailable>,
+            &dyn Fn() -> Result<(), PrivateStoreUnavailable>,
+        ) -> Result<T, E>,
+    ) -> Result<T, E> {
         read_held_snapshot(store, current, None, read)
     }
 
@@ -888,15 +913,33 @@ mod linux {
             &AssessmentReceiptReader<'_>,
         ) -> Result<T, E>,
     ) -> Result<T, E> {
+        read_snapshot_with_campaign_held_witness(store, current, |db, check, _, assessments| {
+            read(db, check, assessments)
+        })
+    }
+
+    /// The fixed Campaign projection with the separately borrowed physical read
+    /// witness. Both checks remain tied to the same original transaction.
+    pub fn read_snapshot_with_campaign_held_witness<T, E: From<PrivateStoreUnavailable>>(
+        store: PrivateStore<'_>,
+        current: impl FnMut() -> bool,
+        read: impl FnOnce(
+            &Connection,
+            &dyn Fn() -> Result<(), PrivateStoreUnavailable>,
+            &dyn Fn() -> Result<(), PrivateStoreUnavailable>,
+            &AssessmentReceiptReader<'_>,
+        ) -> Result<T, E>,
+    ) -> Result<T, E> {
         let projection_authorized = Arc::new(AtomicBool::new(false));
         read_held_snapshot(
             store,
             current,
             Some(Arc::clone(&projection_authorized)),
-            |db, check| {
+            |db, check, witness| {
                 read(
                     db,
                     check,
+                    witness,
                     &AssessmentReceiptReader {
                         db,
                         projection_authorized: &projection_authorized,
@@ -910,7 +953,11 @@ mod linux {
         store: PrivateStore<'_>,
         mut current: impl FnMut() -> bool,
         projection_authorized: Option<Arc<AtomicBool>>,
-        read: impl FnOnce(&Connection, &dyn Fn() -> Result<(), PrivateStoreUnavailable>) -> Result<T, E>,
+        read: impl FnOnce(
+            &Connection,
+            &dyn Fn() -> Result<(), PrivateStoreUnavailable>,
+            &dyn Fn() -> Result<(), PrivateStoreUnavailable>,
+        ) -> Result<T, E>,
     ) -> Result<T, E> {
         if !current() {
             return Err(PrivateStoreUnavailable.into());
@@ -958,7 +1005,9 @@ mod linux {
         if mode != "delete" {
             return Err(PrivateStoreUnavailable.into());
         }
-        let result = read(&tx, &|| scope.verify(&tx, &mut || true))?;
+        let result = read(&tx, &|| scope.verify(&tx, &mut || true), &|| {
+            scope.held_read_witness()
+        })?;
         scope.verify(&tx, &mut current)?;
         tx.commit().map_err(PrivateStoreUnavailable::from)?;
         scope.verify(&db, &mut current)?;
@@ -974,9 +1023,10 @@ pub use linux::{
     PreparedPairUse, PreparedRows, PrivateStore, VacancyReadPhase, commit_mail_admission,
     read_application_history, read_application_history_with_file_check,
     read_original_campaign_packet, read_original_campaign_vacancy, read_prepared_pair,
-    read_snapshot, read_snapshot_with_campaign_assessments, read_snapshot_with_file_check,
-    with_existing_mail_snapshots, with_original_mail_catalog, with_original_mail_history,
-    write_prepared_pair,
+    read_snapshot, read_snapshot_with_campaign_assessments,
+    read_snapshot_with_campaign_held_witness, read_snapshot_with_file_check,
+    read_snapshot_with_held_witness, with_existing_mail_snapshots, with_original_mail_catalog,
+    with_original_mail_history, write_prepared_pair,
 };
 
 #[cfg(all(test, target_os = "linux"))]

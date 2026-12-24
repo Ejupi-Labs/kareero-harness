@@ -1,6 +1,7 @@
 import { agentReadTimeoutMs, isAgentSnapshot, type AgentResult, type AgentSnapshot } from './local-agent-session';
 import { invoke } from '@tauri-apps/api/core';
 import { isGoal, isGoalId, waitForNativeResponse, type Goal, type Invoke } from './local-goals';
+import { checkedPersonalHistoryReturn, type PersonalHistorySummary, type PostingReference } from './prior-application-history-page';
 
 type RetainedBrief = { terms: string; canton: string | null; location: 'physical' | 'remote_eligible' | 'multi_country' | null; internshipOnly: boolean };
 export type RetainedHeader = { collection: string; originalRead: string; briefId: string; brief: RetainedBrief; created: number };
@@ -10,12 +11,15 @@ const featureMoves = {
   verified_openings: { enter: 'enter_verified_openings', back: 'return_from_verified_openings' },
   followed_companies: { enter: 'enter_followed_companies', back: 'return_from_followed_companies' },
 } as const;
+const personalHistoryBack = 'return_from_personal_application_history';
+type HistorySelection = { campaignId: string; assessmentId: string; reference?: PostingReference };
+type FeatureTransition = { entry: string; summary?: PersonalHistorySummary | null };
 export type SavedGoalFeature = keyof typeof featureMoves;
 
 export interface SavedGoalFeatureEntry<F extends SavedGoalFeature | 'prior_application_history'> {
   readonly feature: F;
   useCurrent<T>(work: (child: string) => Promise<T>): Promise<T | null>;
-  returnToParent(): RetainedSearchEntry | undefined;
+  returnToParent(personalHistory?: F extends 'prior_application_history' ? true : never): RetainedSearchEntry | undefined;
   close(): void;
 }
 
@@ -34,6 +38,7 @@ function header(value: unknown): value is RetainedHeader {
 export class RetainedSearchEntry {
   private state: 'current' | 'transferred' | 'closed' = 'current';
   private firstSession?: Promise<AgentSnapshot | null>;
+  private historyReturn?: Promise<FeatureTransition | null>;
   constructor(private call: Invoke, private goalId: string, private handle: Promise<string | null>, private cancelParent?: () => void,
     private featureParent: 'saved_goal' | 'person_agent' | null = 'saved_goal') {}
 
@@ -46,6 +51,15 @@ export class RetainedSearchEntry {
     const ordinary = readOrdinary().catch(() => ({ ok: false as const, code: 'unavailable' as const }));
     const session = await opening;
     return session && this.state === 'current' ? { ok: true, value: session } : ordinary;
+  }
+
+  /** A posting-specific transfer consumes only its issued retained snapshot. */
+  async takeRetainedAgentSession(): Promise<AgentSnapshot | null> {
+    const opening = this.firstSession;
+    this.firstSession = undefined;
+    if (this.state !== 'current' || this.featureParent !== 'person_agent' || !opening) return null;
+    const session = await opening;
+    return this.state === 'current' ? session : null;
   }
 
   private async releaseHandle(entry: string) {
@@ -61,6 +75,7 @@ export class RetainedSearchEntry {
   close() {
     if (this.state !== 'current') return;
     this.state = 'closed';
+    this.historyReturn = undefined;
     this.cancelParent?.();
     void this.release();
   }
@@ -68,6 +83,7 @@ export class RetainedSearchEntry {
   move(command: Step): RetainedSearchEntry | undefined {
     if (this.state !== 'current') return;
     this.state = 'transferred';
+    this.historyReturn = undefined;
     let cancelled = false;
     const next = this.handle.then(async entry => {
       if (!entry || cancelled) return null;
@@ -75,10 +91,10 @@ export class RetainedSearchEntry {
         const value = await this.call(command, { input: { entry } });
         if (command !== 'enter_person_agent' && isGoalId(value)) return { entry: value, session: null };
         if (command === 'enter_person_agent' && typeof value === 'object' && value !== null && 'entry' in value
-          && isGoalId(value.entry) && 'session' in value && isAgentSnapshot(value.session, this.goalId)) {
+          && isGoalId(value.entry) && value.entry !== entry && 'session' in value && isAgentSnapshot(value.session, this.goalId)) {
           return { entry: value.entry, session: value.session };
         }
-        if (typeof value === 'object' && value !== null && 'entry' in value && isGoalId(value.entry)) {
+        if (typeof value === 'object' && value !== null && 'entry' in value && isGoalId(value.entry) && value.entry !== entry) {
           void this.releaseHandle(value.entry);
         }
       } catch { /* Preserve ordinary navigation when retained access is unavailable. */ }
@@ -106,39 +122,60 @@ export class RetainedSearchEntry {
     return this.transferFeature(feature, featureMoves[feature]);
   }
 
-  openApplicationHistory(row: { campaignId: string; assessmentId: string }): SavedGoalFeatureEntry<'prior_application_history'> | undefined {
+  openApplicationHistory(row: HistorySelection): SavedGoalFeatureEntry<'prior_application_history'> | undefined {
     if (this.state !== 'current' || this.featureParent !== 'saved_goal' || !isGoalId(row.campaignId) || !isGoalId(row.assessmentId)) return;
     return this.transferFeature('prior_application_history', {
       enter: 'enter_prior_application_history', back: 'return_from_prior_application_history',
-    }, { row: { campaignId: row.campaignId, assessmentId: row.assessmentId } });
+    }, { campaignId: row.campaignId, assessmentId: row.assessmentId, reference: row.reference && { ...row.reference } });
+  }
+
+  async takePersonalHistoryReturn(): Promise<PersonalHistorySummary | null | undefined> {
+    const pending = this.historyReturn;
+    this.historyReturn = undefined;
+    if (this.state !== 'current' || !pending) return undefined;
+    const result = await pending;
+    return this.state === 'current' ? result?.summary : undefined;
   }
 
   private transferFeature<F extends SavedGoalFeature | 'prior_application_history'>(feature: F,
-    commands: { enter: string; back: string }, selection?: { row: { campaignId: string; assessmentId: string } }): SavedGoalFeatureEntry<F> {
+    commands: { enter: string; back: string }, selection?: HistorySelection): SavedGoalFeatureEntry<F> {
     this.state = 'transferred';
+    this.historyReturn = undefined;
     let childState: 'current' | 'returned' | 'closed' = 'current';
     let abandoned = false;
 
-    const transition = async (command: string, entry: string) => {
-      const input = command === commands.enter && selection ? { entry, ...selection } : { entry };
+    const transition = async (command: string, entry: string, previousParent?: string | null): Promise<FeatureTransition | null> => {
+      const input = command === commands.enter && selection
+        ? { entry, row: { campaignId: selection.campaignId, assessmentId: selection.assessmentId } } : { entry };
+      const issuedEntry = (value: unknown) => {
+        const handle = value && typeof value === 'object' && Object.hasOwn(value, 'entry') && 'entry' in value
+          ? value.entry : value;
+        return isGoalId(handle) && handle !== entry && handle !== previousParent ? handle : null;
+      };
+      const retire = (value: unknown) => {
+        const handle = issuedEntry(value);
+        if (handle) void this.releaseHandle(handle);
+      };
       const request = Promise.resolve().then(() => this.call(command, { input }));
       try {
         const value = await waitForNativeResponse(request, agentReadTimeoutMs);
-        if (isGoalId(value) && value !== entry) return value;
-        if (value && typeof value === 'object' && 'entry' in value && isGoalId(value.entry) && value.entry !== entry) {
-          void this.releaseHandle(value.entry);
+        const handle = issuedEntry(value);
+        if (handle) {
+          if (command === personalHistoryBack && selection) {
+            const result = checkedPersonalHistoryReturn(value, handle, this.goalId, selection);
+            if (result) return result;
+          } else if (typeof value === 'string') return { entry: handle };
+          retire(value);
         }
         return null;
       } catch {
         // A timed-out transition may still issue its own generation. Retire only that result.
-        void request.then(late => {
-          if (isGoalId(late) && late !== entry) void this.releaseHandle(late);
-        }, () => {});
+        void request.then(retire, () => {});
         return null;
       }
     };
     const opening = this.handle.then(async parent => {
-      const child = parent && !abandoned ? await transition(commands.enter, parent) : null;
+      const child = parent && !abandoned ? (await transition(commands.enter, parent))?.entry ?? null : null;
       return { parent, child };
     });
 
@@ -163,23 +200,26 @@ export class RetainedSearchEntry {
           return null;
         }
       },
-      returnToParent: () => {
+      returnToParent: personalHistory => {
         if (childState !== 'current') return;
         childState = 'returned';
+        const readSummary = personalHistory === true && feature === 'prior_application_history';
         const restored = opening.then(async ({ parent, child }) => {
           // A denied child does not change the native parent. Any ambiguous old handle
           // remains subject to a fresh native check on every use.
-          if (!child) return abandoned ? null : parent;
+          if (!child) return !abandoned && parent ? { entry: parent } : null;
           if (abandoned) { void this.releaseHandle(child); return null; }
-          const next = await transition(commands.back, child);
+          const next = readSummary ? await transition(personalHistoryBack, child, parent) : await transition(commands.back, child);
           if (!next) void this.releaseHandle(child);
           return next;
         });
-        return new RetainedSearchEntry(this.call, this.goalId, restored, () => {
+        const owner = new RetainedSearchEntry(this.call, this.goalId, restored.then(next => next?.entry ?? null), () => {
           abandoned = true;
           this.cancelParent?.();
           void this.release();
         }, this.featureParent);
+        if (readSummary) owner.historyReturn = restored;
+        return owner;
       },
       close,
     };
@@ -196,13 +236,14 @@ export class RetainedSearchEntry {
   }
 }
 
-export function openPersonGoal(id: string, call: Invoke = invoke) {
+export function openPersonGoal(id: string, call: Invoke = invoke, requireEntry = false) {
   const opening = call('open_saved_goal_entry', { input: { id } }).then(raw => {
     if (typeof raw !== 'object' || raw === null) throw new Error('Unrecognized saved goal');
     const result = raw as { goal?: Goal; entry?: unknown };
     if (!isGoal(result.goal) || result.goal.id !== id || !(result.entry === null || isGoalId(result.entry))) {
       throw new Error('Unrecognized saved goal');
     }
+    if (requireEntry && result.entry === null) throw new Error('Saved goal entry unavailable');
     return { goal: result.goal, entry: result.entry };
   });
   const entry = new RetainedSearchEntry(call, id, opening.then(opened => opened.entry, () => null));

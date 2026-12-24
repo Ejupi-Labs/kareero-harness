@@ -106,6 +106,42 @@ const INVOCATION_FENCES: &str = "CREATE TABLE report_invocation_fences (
             AND child IS NOT NULL AND length(child)=16))
 ) STRICT";
 
+// The first deliberate append installs this table in that same transaction.
+// An existing report may have admissions and invocation fences, or neither.
+// Never infer another extension from the number of tables alone.
+const RESPONSES: &str = "CREATE TABLE report_responses (
+    report BLOB NOT NULL CHECK (length(report)=16),
+    sequence INTEGER NOT NULL CHECK (sequence BETWEEN 1 AND 512),
+    request BLOB NOT NULL UNIQUE CHECK (length(request)=16),
+    first_revision INTEGER NOT NULL DEFAULT 1 CHECK (first_revision=1),
+    original_request BLOB NOT NULL CHECK (length(original_request)=16),
+    revision INTEGER NOT NULL CHECK (revision BETWEEN 1 AND 256),
+    response TEXT NOT NULL CHECK (response IN ('reply','interview','offer','rejection')),
+    received_on TEXT CHECK (received_on IS NULL OR length(received_on)=10),
+    note TEXT NOT NULL CHECK (length(CAST(note AS BLOB))<=8000),
+    recorded_at INTEGER NOT NULL CHECK (recorded_at>=0),
+    intent_digest BLOB NOT NULL CHECK (length(intent_digest)=32),
+    PRIMARY KEY (report,sequence),
+    FOREIGN KEY (report,first_revision,original_request)
+        REFERENCES report_revisions(report,revision,request),
+    FOREIGN KEY (report,revision) REFERENCES report_revisions(report,revision)
+) STRICT";
+
+pub(super) fn has_responses(rows: &PreparedRows<'_>) -> Result<bool, PrivateStoreUnavailable> {
+    Ok(rows.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='report_responses' AND type='table')",
+        [],
+        |row| row.get(0),
+    )?)
+}
+
+pub(super) fn enable_responses(rows: &PreparedRows<'_>) -> Result<(), PrivateStoreUnavailable> {
+    if !has_responses(rows)? {
+        rows.execute(RESPONSES, [])?;
+    }
+    Ok(())
+}
+
 const TABLES: [(&str, &str); 4] = [
     ("report_store", FORMAT),
     ("applicant_reports", REPORTS),
@@ -113,7 +149,6 @@ const TABLES: [(&str, &str); 4] = [
     ("report_operations", OPERATIONS),
 ];
 
-#[cfg(test)]
 pub(super) fn initialize(
     rows: &PreparedRows<'_>,
     applicant: Uuid,
@@ -148,27 +183,29 @@ pub(super) fn validate_layout(
         [],
         |r| r.get(0),
     )?;
-    let base_count = TABLES.len() as i64;
-    if actual == base_count + 1 || actual == base_count + 2 {
-        let exact = rows.query_row(
-            "SELECT sql=?1 FROM sqlite_schema WHERE name='report_admissions' AND type='table'",
-            [ADMISSIONS],
-            |r| r.get::<_, bool>(0),
-        )?;
-        if !exact {
-            return Err(PrivateStoreUnavailable);
-        }
-        if actual == base_count + 2 {
+    let admissions = has_admissions(rows)?;
+    let fences = has_invocation_fences(rows)?;
+    let responses = has_responses(rows)?;
+    let optional = [
+        ("report_admissions", ADMISSIONS, admissions),
+        ("report_invocation_fences", INVOCATION_FENCES, fences),
+        ("report_responses", RESPONSES, responses),
+    ];
+    let mut expected = TABLES.len() as i64;
+    for (name, definition, present) in optional {
+        if present {
             let exact = rows.query_row(
-                "SELECT sql=?1 FROM sqlite_schema WHERE name='report_invocation_fences' AND type='table'",
-                [INVOCATION_FENCES],
+                "SELECT sql=?2 FROM sqlite_schema WHERE name=?1 AND type='table'",
+                params![name, definition],
                 |r| r.get::<_, bool>(0),
             )?;
             if !exact {
                 return Err(PrivateStoreUnavailable);
             }
+            expected += 1;
         }
-    } else if actual != base_count {
+    }
+    if actual != expected || (fences && !admissions) {
         return Err(PrivateStoreUnavailable);
     }
     for (name, definition) in TABLES {
@@ -219,7 +256,6 @@ pub(super) fn has_admissions(rows: &PreparedRows<'_>) -> Result<bool, PrivateSto
 }
 
 /// Called only in the first durable admission transaction after recognizing the original format.
-#[cfg(test)]
 pub(super) fn enable_admissions(rows: &PreparedRows<'_>) -> Result<(), PrivateStoreUnavailable> {
     if !has_admissions(rows)? {
         rows.execute(ADMISSIONS, [])?;
@@ -244,7 +280,6 @@ pub(super) fn has_invocation_fences(
     )?)
 }
 
-#[cfg(test)]
 pub(super) fn enable_invocation_fences(
     rows: &PreparedRows<'_>,
 ) -> Result<(), PrivateStoreUnavailable> {
@@ -252,6 +287,31 @@ pub(super) fn enable_invocation_fences(
         rows.execute(INVOCATION_FENCES, [])?;
     }
     Ok(())
+}
+
+/// Keep the entire recognized unindexed operation ledger readable. A full
+/// ledger is still valid, but no transaction may append a further operation.
+pub(super) fn operation_append_available(
+    rows: &PreparedRows<'_>,
+) -> Result<bool, PrivateStoreUnavailable> {
+    let indexed: bool = rows.query_row(
+        "SELECT sql=?1 FROM sqlite_schema WHERE type='table' AND name='report_operations'",
+        [SCOPED_OPERATIONS],
+        |row| row.get(0),
+    )?;
+    if indexed {
+        return Ok(true);
+    }
+    const LEGACY_OPERATION_LIMIT: i64 = 256;
+    let inspected: i64 = rows.query_row(
+        "SELECT count(*) FROM (SELECT request FROM report_operations LIMIT ?1)",
+        [LEGACY_OPERATION_LIMIT + 1],
+        |row| row.get(0),
+    )?;
+    if inspected > LEGACY_OPERATION_LIMIT {
+        return Err(PrivateStoreUnavailable);
+    }
+    Ok(inspected < LEGACY_OPERATION_LIMIT)
 }
 
 /// Older exact layouts predate the posting index. Limit the whole operation
@@ -262,22 +322,7 @@ pub(super) fn bounded_recorded_population(
     occurrence: &[u8; 32],
     maximum: usize,
 ) -> Result<usize, PrivateStoreUnavailable> {
-    let indexed: bool = rows.query_row(
-        "SELECT sql=?1 FROM sqlite_schema WHERE type='table' AND name='report_operations'",
-        [SCOPED_OPERATIONS],
-        |row| row.get(0),
-    )?;
-    if !indexed {
-        const LEGACY_OPERATION_LIMIT: i64 = 256;
-        let inspected: i64 = rows.query_row(
-            "SELECT count(*) FROM (SELECT request FROM report_operations LIMIT ?1)",
-            [LEGACY_OPERATION_LIMIT + 1],
-            |row| row.get(0),
-        )?;
-        if inspected > LEGACY_OPERATION_LIMIT {
-            return Err(PrivateStoreUnavailable);
-        }
-    }
+    operation_append_available(rows)?;
     let limit = i64::try_from(maximum + 1).map_err(|_| PrivateStoreUnavailable)?;
     let count: i64 = rows.query_row(
         "SELECT count(*) FROM (SELECT request FROM report_operations
@@ -289,4 +334,41 @@ pub(super) fn bounded_recorded_population(
         return Err(PrivateStoreUnavailable);
     }
     usize::try_from(count).map_err(|_| PrivateStoreUnavailable)
+}
+
+/// This check runs under the same exclusive transaction as admission. Keep
+/// earlier unresolved requests reachable and reserve no more than the maximum.
+pub(super) fn new_recording_available(
+    rows: &PreparedRows<'_>,
+    goal: Uuid,
+    occurrence: &[u8; 32],
+    maximum: usize,
+) -> Result<bool, PrivateStoreUnavailable> {
+    let count = bounded_recorded_population(rows, goal, occurrence, maximum)?;
+    if count == maximum || !operation_append_available(rows)? {
+        return Ok(false);
+    }
+    let outstanding: bool = rows.query_row(
+        "SELECT EXISTS(SELECT 1 FROM report_operations
+         WHERE goal=?1 AND occurrence=?2 AND action='recorded' AND outcome<>'committed_original')",
+        params![goal.as_bytes(), occurrence],
+        |row| row.get(0),
+    )?;
+    Ok(!outstanding)
+}
+
+#[cfg(test)]
+pub(super) fn initialize_unindexed_fixture(
+    rows: &PreparedRows<'_>,
+    applicant: Uuid,
+    scope: &[u8; 32],
+) -> Result<(), PrivateStoreUnavailable> {
+    for (_, definition) in TABLES {
+        rows.execute(definition, [])?;
+    }
+    rows.execute(
+        "INSERT INTO report_store VALUES(1, 'kareero-applicant-reported-history', 1, ?1, ?2)",
+        params![applicant.as_bytes(), scope],
+    )?;
+    validate(rows, applicant, scope)
 }

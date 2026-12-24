@@ -1,0 +1,582 @@
+"""Prove a registered Linux applicant can read earlier decisions after a full exit."""
+
+from collections import Counter
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+from uuid import UUID
+
+
+PARENT = "applicant_enrollment_review::owner::consent::tests::settlement::"
+CASES = {
+    "two-goals": PARENT + "personal_opening::first_selected_person_saves_and_recovers_opening_assessments_under_both_goals",
+    "fresh-reader": PARENT + "personal_opening_restart::retained_opening_receipts_reopen_after_the_original_process_has_exited",
+    "late-names": PARENT + "original_preparation::conflicting_names_withhold_the_pending_verified_opening_reply",
+}
+CHECKS = {
+    "two-goals": "KAREERO_ACCOUNT_CHECK two-goals originals=4",
+    "fresh-reader": "KAREERO_ACCOUNT_CHECK fresh-reader receipts=3 originals=4",
+    "late-names": "KAREERO_ACCOUNT_CHECK late-names refused=8 unrelated=4 originals=4",
+}
+COMMANDS = (
+    "strict_versioned_command_joins_the_literal_wire_corpus_without_opening_rejected_input",
+    "verified_genesis_and_multiple_reads_share_one_exact_pane",
+    "first_durable_pending_recovers_without_an_operation_identifier_or_second_save",
+    "lost_closed_reply_discovers_the_exact_change_and_keeps_old_receipts_passive",
+    "withdrawal_checks_its_own_source_and_add_starts_a_new_direction_after_conflict",
+    "early_and_delayed_attempt_retirement_cannot_displace_the_newer_pane",
+    "retirement_winning_before_native_open_admission_touches_no_store",
+    "retired_admitted_open_suppresses_its_late_reply_and_newer_open_qualifies",
+    "retirement_after_durable_commit_withholds_response_and_new_visit_discovers_it",
+    "same_label_selection_and_return_to_original_never_revive_a_visit",
+    "restored_original_route_does_not_readmit_a_pane_that_lost_continuity",
+    "document_replacement_invalidates_previous_visit_without_displacing_a_fresh_one",
+    "native_command_read_shares_custody_and_mutation_requires_exclusive_custody",
+)
+SETUP = (
+    "explicit_fresh_confirmation_prepares_empty_writing_and_replay_stays_passive",
+    "cancelled_and_existing_enrollment_never_authorize_writing_genesis",
+    "competing_check_and_withdrawal_between_holds_never_prepare_writing",
+    "writing_failure_preserves_fresh_enrollment_and_never_licenses_a_retry",
+)
+COEXISTENCE = (
+    "new_namespace_preserves_existing_assessments_and_other_authority_denials",
+    "new_namespace_keeps_the_existing_assessment_directory_capacity_boundary",
+)
+WRITING = PARENT + "writing_current_person::"
+CASES.update({name: WRITING + "writing_command::" + name for name in COMMANDS})
+CASES.update({name: WRITING + "store_initialization::" + name for name in (*SETUP, *COEXISTENCE)})
+CASES["writing-return"] = (WRITING + "writing_command::restart::"
+                           "lost_writing_reply_recovers_the_original_source_after_writer_exit")
+CHECKS.update({name: "KAREERO_WRITING_CHECK " + name for name in (*SETUP, *COEXISTENCE, *COMMANDS)})
+CHECKS["writing-return"] = "KAREERO_WRITING_CHECK fresh-reader confirmed=1 sources=1"
+LETTER_CUSTODY = (
+    "writing_claim_orders_withdrawal_and_reopens_the_original_source_without_effects",
+    "writing_claim_refuses_crossed_request_proof_and_owner_before_releasing_any_historical_body",
+)
+LETTER_MATERIAL = (
+    "the_same_letter_and_word_file_survive_a_direction_change_and_a_new_review_session",
+    "a_changed_direction_precedes_the_material_operation_and_does_not_claim_a_result",
+)
+LOCAL_LETTER_CASES = (*LETTER_CUSTODY, *LETTER_MATERIAL)
+CASES.update({name: WRITING + "local_letter_preparation::" + name for name in LETTER_CUSTODY})
+CASES.update({name: "campaign_materials::prepared_letter::tests::" + name for name in LETTER_MATERIAL})
+# These tests emit fixture entry markers, not completion messages. Publish the
+# sanitized completion only after the external proof accepts the exact test.
+CHECKS.update({name: "KAREERO_LOCAL_LETTER_CHECK " + name for name in LOCAL_LETTER_CASES})
+LETTER_OWNER_ENTRY = (
+    "WRITING_CURRENT_PERSON_FIXTURE_ENTERED",
+    "STORE_WRITING_FIXTURE_ENTERED",
+    "LOCAL_LETTER_MATERIAL_OWNER_FIXTURE_ENTERED",
+)
+LETTER_CUSTODY_ENTRY = "LOCAL_LETTER_WRITING_CUSTODY_FIXTURE_ENTERED"
+REPORT_OWNER = PARENT + "personal_reports::"
+REPORT_STORAGE = (
+    "fresh_confirmation_proves_unused_report_storage_without_initializing_it",
+    "report_purpose_lends_only_its_original_writing_owner_and_never_assessment_access",
+    "a_lost_or_replaced_unused_witness_cannot_be_rebuilt_by_open_or_save",
+    "deliberate_first_use_commits_the_two_original_names_and_never_recreates_a_missing_file",
+    "a_consumed_unused_witness_cannot_return_to_first_use_after_its_prefix_is_restored",
+    "lost_original_posting_during_first_use_holds_before_any_report_file_can_be_created",
+)
+CASES.update({name: REPORT_OWNER + name for name in REPORT_STORAGE})
+CHECKS.update({name: "KAREERO_REPORT_STORAGE_CHECK " + name for name in REPORT_STORAGE})
+REPORT_RETURN = ("report-writer", "report-reader", "report-editor", "report-verifier",
+                 "report-retainer", "report-resolver", "report-retrier", "report-witness")
+CASES["report-writer"] = REPORT_OWNER + "save_reports_from_the_actual_selected_goal"
+CASES["report-reader"] = REPORT_OWNER + "read_reports_from_the_actual_selected_goal_in_a_new_process"
+CASES["report-editor"] = REPORT_OWNER + "change_one_report_on_the_actual_selected_goal"
+CASES["report-verifier"] = REPORT_OWNER + "read_the_original_and_its_changes_in_a_new_process"
+CHECKS["report-writer"] = "KAREERO_PERSONAL_APPLICATION_CHECK writer originals=2 namesakes=1"
+CHECKS["report-reader"] = "KAREERO_PERSONAL_APPLICATION_CHECK reader originals=2 namesakes=1"
+CHECKS["report-editor"] = "KAREERO_PERSONAL_APPLICATION_CHECK editor originals=2 revisions=3 namesakes=1 responses=1"
+CHECKS["report-verifier"] = "KAREERO_PERSONAL_APPLICATION_CHECK verifier originals=2 revisions=3 namesakes=1 responses=1"
+CASES["report-retainer"] = REPORT_OWNER + "retain_the_interrupted_personal_report"
+CASES["report-resolver"] = REPORT_OWNER + "resolve_the_interrupted_personal_report_after_restart"
+CASES["report-retrier"] = REPORT_OWNER + "retry_the_verified_personal_report_after_restart"
+CASES["report-witness"] = REPORT_OWNER + "read_the_recovered_personal_report_after_restart"
+CHECKS["report-retainer"] = "KAREERO_PERSONAL_APPLICATION_CHECK retainer originals=3 reports=2 namesakes=1"
+CHECKS["report-resolver"] = "KAREERO_PERSONAL_APPLICATION_CHECK resolver originals=3 reports=2 namesakes=1"
+CHECKS["report-retrier"] = "KAREERO_PERSONAL_APPLICATION_CHECK retrier originals=3 reports=3 namesakes=1 responses=2"
+CHECKS["report-witness"] = "KAREERO_PERSONAL_APPLICATION_CHECK witness originals=3 reports=3 namesakes=1 responses=2"
+ACCEPTED_RETURN = ("mail-writer", "mail-reader")
+ACCEPTED_OWNER = REPORT_OWNER + "accepted_campaign_mail::"
+CASES["mail-writer"] = ACCEPTED_OWNER + "save_the_accepted_campaign_email_from_the_selected_goal"
+CASES["mail-reader"] = ACCEPTED_OWNER + "read_the_accepted_campaign_email_in_a_new_process"
+CHECKS["mail-writer"] = "KAREERO_ACCEPTED_CAMPAIGN_MAIL_CHECK writer originals=1 namesakes=1 replies=2"
+CHECKS["mail-reader"] = "KAREERO_ACCEPTED_CAMPAIGN_MAIL_CHECK reader originals=1 namesakes=1 replies=2"
+ACCEPTED_EVIDENCE = "accepted-campaign-mail-evidence.json"
+REPORT_STEPS = {
+    "report-writer": ("enrollment", "unused_witness", "campaign", "applicant", "history", "empty",
+                      "offer", "invalid_date", "first_save", "first_check", "replay", "conflict",
+                      "second_offer", "second_save", "retained_pair", "original_email", "sibling_email", "namesake",
+                      "unrelated", "handoff"),
+    "report-reader": ("handoff", "applicant", "history", "retained_pair", "first_check", "second_check",
+                      "original_email", "sibling_email", "namesake", "unrelated", "complete"),
+    "report-editor": ("handoff", "applicant", "history", "originals", "correction_offer",
+                      "correction_save", "correction_check", "withdrawal_offer", "withdrawal_check",
+                      "earlier_correction", "responses", "original_email", "sibling_email", "namesake", "unrelated", "complete"),
+    "report-verifier": ("handoff", "applicant", "history", "chain", "correction_check", "withdrawal_check",
+                        "originals", "responses", "original_email", "sibling_email", "namesake", "unrelated", "complete"),
+    "report-retainer": ("handoff", "applicant", "history", "retained", "shortlist", "namesake", "complete"),
+    "report-resolver": ("handoff", "applicant", "history", "fenced", "shortlist", "namesake", "complete"),
+    "report-retrier": ("handoff", "applicant", "history", "recovered", "responses", "shortlist", "namesake", "complete"),
+    "report-witness": ("handoff", "applicant", "history", "committed", "responses", "shortlist", "namesake", "complete"),
+}
+REPORT_PROGRESS = "KAREERO_REPORT_PROGRESS"
+CHECK_SIGNALS = ("KAREERO_ACCOUNT_CHECK", "KAREERO_WRITING_CHECK", "KAREERO_LOCAL_LETTER_CHECK",
+                 "KAREERO_REPORT_STORAGE_CHECK", "KAREERO_PERSONAL_APPLICATION_CHECK",
+                 "KAREERO_ACCEPTED_CAMPAIGN_MAIL_CHECK")
+REPORT_EVIDENCE = "ordinary-report-receipts.json"
+WRITING_EVIDENCE = "writing-direction-restart-evidence.json"
+OLDER_ITEM = b"synthetic existing saved item"
+APPLICATION = "com.ejupilabs.kareero"
+EVIDENCE = "personal-opening-restart-evidence.json"
+
+
+class CheckFailed(Exception):
+    pass
+
+
+def require(condition):
+    if not condition:
+        raise CheckFailed()
+
+
+def select_binary(lines, manifest):
+    matches = []
+    for line in lines:
+        event = json.loads(line)
+        if (event.get("reason") == "compiler-artifact"
+                and event["manifest_path"] == str(manifest)
+                and event["target"]["name"] == "kareero_lib"
+                and event["profile"]["test"] is True and event.get("executable")):
+            matches.append(Path(event["executable"]))
+    require(len(matches) == 1)
+    return matches[0]
+
+
+def check_inventory(selector, listing):
+    require([line for line in listing.splitlines() if line.endswith((": test", ": benchmark"))]
+            == [selector + ": test"])
+
+
+def check_observations(lines):
+    expected = []
+    for directory, name, refused in (
+        ("control", "original.pending", True),
+        ("control", "applicant-settlement.pending", True),
+        ("registry", "applicant-registry.sqlite3-wal", True),
+        ("registry", "applicant-registry.sqlite3-shm", True),
+        ("control", "synthetic-unrelated-sibling", False),
+        ("registry", "synthetic-unrelated-sibling", False),
+    ):
+        for transient in ("true", "false"):
+            expected.append(f"{name} in {directory}: transient={transient}, withheld={str(refused).lower()}")
+    require(Counter(line for line in lines if "transient=" in line) == Counter(expected))
+
+
+def check_local_letter_entry(case, lines, result):
+    selector = CASES[case]
+    header = f"---- {selector} stdout ----"
+    require(lines.count(header) == 1)
+    start = lines.index(header)
+    finish = lines.index(result)
+    require(lines.index(f"test {selector} ... ok") < start < finish)
+    expected = (*LETTER_OWNER_ENTRY, LETTER_CUSTODY_ENTRY) if case in LETTER_CUSTODY else LETTER_OWNER_ENTRY
+    known = (*LETTER_OWNER_ENTRY, LETTER_CUSTODY_ENTRY, "WRITING_COMMAND_FIXTURE_ENTERED")
+    # Match the entire marker line, in emitted order, once, in the selected
+    # test's captured output. An appended line or a different fixture cannot
+    # rescue a successful libtest result from an early return.
+    observations = [(index, line) for index, line in enumerate(lines) if line.startswith(known)]
+    require(tuple(line for _, line in observations) == expected)
+    require(all(start < index < finish for index, _ in observations))
+
+
+def check_report_progress(case, lines, start, finish, complete):
+    role = case.removeprefix("report-")
+    expected = [f"{REPORT_PROGRESS} {role} {step}" for step in REPORT_STEPS[case]]
+    markers = [(index, line) for index, line in enumerate(lines) if REPORT_PROGRESS in line]
+    seen = [line for _, line in markers]
+    require(seen and seen == expected[:len(seen)] and (not complete or len(seen) == len(expected)))
+    require(all(start < index < finish for index, _ in markers))
+    return REPORT_STEPS[case][len(seen) - 1]
+
+
+def report_failure_step(case, output):
+    # Only a complete libtest failure record for one selected case can attribute
+    # progress. Never return captured text, even when it resembles a known step.
+    if not isinstance(output, str):
+        return None
+    try:
+        lines = output.splitlines()
+        selector = CASES[case]
+        header = f"---- {selector} stdout ----"
+        failed = f"test {selector} ... FAILED"
+        results = [line for line in lines if line.startswith("test result:")]
+        headings = [line for line in lines if line.startswith("---- ") and line.endswith(" ----")]
+        tests = [line for line in lines if line.startswith("test ") and not line.startswith("test result:")]
+        summaries = [index for index, line in enumerate(lines) if line == "failures:"]
+        require(lines.count("running 1 test") == 1 and tests == [failed] and headings == [header]
+                and len(results) == 1 and results[0].startswith(
+                    "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; ")
+                and len(summaries) == 2)
+        start, finish, result = lines.index(header), summaries[1], lines.index(results[0])
+        require(lines.index(failed) < summaries[0] < start < finish < result
+                and [line.strip() for line in lines[finish + 1:result] if line.strip()] == [selector])
+        require(not any(signal in line for line in lines for signal in CHECK_SIGNALS))
+        return check_report_progress(case, lines, start, finish, complete=False)
+    except CheckFailed:
+        return None
+
+
+def check_output(case, output):
+    require(isinstance(output, str))
+    lines = output.splitlines()
+    require(lines.count("running 1 test") == 1)
+    require(lines.count(f"test {CASES[case]} ... ok") == 1)
+    results = [line for line in lines if line.startswith("test result:")]
+    require(len(results) == 1 and results[0].startswith(
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; "))
+    signals = [line for line in lines if line.startswith(CHECK_SIGNALS)]
+    if case in LOCAL_LETTER_CASES:
+        require(not signals)
+        check_local_letter_entry(case, lines, results[0])
+    else:
+        require(signals == [CHECKS[case]])
+    if case in REPORT_RETURN or case in ACCEPTED_RETURN or case in REPORT_STORAGE:
+        header = f"---- {CASES[case]} stdout ----"
+        require(lines.count(header) == 1
+                and lines.index(f"test {CASES[case]} ... ok") < lines.index(header)
+                < lines.index(CHECKS[case]) < lines.index(results[0]))
+        if case in REPORT_RETURN or case in ACCEPTED_RETURN:
+            require([line for line in lines if line.startswith("---- ") and line.endswith(" ----")] == [header])
+            require([line for line in lines if line.startswith("test ") and not line.startswith("test result:")]
+                    == [f"test {CASES[case]} ... ok"])
+        if case in REPORT_RETURN:
+            check_report_progress(case, lines, lines.index(header), lines.index(CHECKS[case]), complete=True)
+    if case not in REPORT_RETURN:
+        require(not any(REPORT_PROGRESS in line for line in lines))
+    if case in COMMANDS or case in SETUP or case in COEXISTENCE:
+        require(lines.count("WRITING_CURRENT_PERSON_FIXTURE_ENTERED") == 1)
+    if case in COMMANDS or case in COEXISTENCE:
+        require(lines.count("STORE_WRITING_FIXTURE_ENTERED") == 1)
+    if case in COMMANDS or case == "writing-return":
+        require(lines.count("WRITING_COMMAND_FIXTURE_ENTERED") == 1)
+    if case in COMMANDS:
+        require(any(line.startswith("WRITING_COMMAND_BOUNDARY_REACHED action=") for line in lines))
+    if case == "late-names":
+        check_observations(lines)
+
+
+def check_directory(path, owner):
+    info = path.lstat()
+    require(stat.S_ISDIR(info.st_mode) and info.st_uid == owner
+            and stat.S_IMODE(info.st_mode) == 0o700 and path.resolve(strict=True) == path)
+
+
+def require_readable_ancestor(path):
+    # The native path walk opens every directory for reading, including ancestors.
+    try:
+        directory = os.open(path, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        raise CheckFailed() from None
+    try:
+        info = os.fstat(directory)
+        require(info.st_uid == 0 and not info.st_mode & 0o022 and os.access(path, os.X_OK))
+    finally:
+        os.close(directory)
+
+
+def checked_home():
+    import pwd
+    uid = os.geteuid()
+    account = pwd.getpwuid(uid)
+    home = Path(account.pw_dir)
+    require(uid == os.getuid() != 0 and account.pw_name == "kareero-check"
+            and account.pw_shell == "/usr/sbin/nologin" and os.environ["HOME"] == str(home))
+    require(home.name == "home" and home.parent.parent == Path("/var/lib")
+            and re.fullmatch(r"kareero-assessment\.[a-zA-Z0-9]{10}", home.parent.name))
+    check_directory(home, uid)
+    for ancestor in home.parents:
+        require_readable_ancestor(ancestor)
+    require(not any(home.iterdir()))
+    return home
+
+
+def prepare_case(home, case):
+    require(case.parent == home and case.name.startswith("kareero-account-review-"))
+    check_directory(case, os.geteuid())
+    require(not any(case.iterdir()))
+    for directory in ("config", "cache", "data", "state", "runtime", "tmp"):
+        (case / directory).mkdir(mode=0o700)
+    profile = case / "data" / APPLICATION
+    profile.mkdir(mode=0o700)
+    for path, data in ((case / "owned-test-case", b"Synthetic native account review\n"),
+                       (profile / "old-saved-item", OLDER_ITEM)):
+        with path.open("xb") as f:
+            os.fchmod(f.fileno(), 0o600)
+            f.write(data)
+    return {
+        "PATH": "/usr/bin:/bin", "HOME": str(home), "LANG": "C.UTF-8",
+        "KAREERO_ACCOUNT_REVIEW_CASE": str(case), "KAREERO_TEST_OWNER_DIRECTORY": str(case / "tmp"),
+        "TMPDIR": str(case / "tmp"), "XDG_RUNTIME_DIR": str(case / "runtime"),
+        **{f"XDG_{key.upper()}_HOME": str(case / key) for key in ("config", "cache", "data", "state")},
+    }
+
+
+def read_record(path, *, max_bytes=1024 * 1024):
+    try:
+        meta = path.lstat()
+    except FileNotFoundError:
+        raise CheckFailed() from None
+    require(stat.S_ISREG(meta.st_mode) and meta.st_nlink == 1 and meta.st_uid == os.geteuid()
+            and stat.S_IMODE(meta.st_mode) == 0o600 and 0 < meta.st_size <= max_bytes)
+    return json.loads(path.read_bytes())
+
+
+def check_writing_record(path):
+    data = read_record(path)
+    require(set(data) == {"applicant", "change", "revision", "receipt", "writer_document",
+                          "writer_visit", "enrollment_hashes", "protected_hashes"})
+    require(set(data["applicant"]) == {"operationId", "applicantId", "enrollmentGeneration", "selectionGeneration"})
+    require(all(UUID(value).int != 0 for value in data["applicant"].values()))
+    document, visit = UUID(data["writer_document"]), UUID(data["writer_visit"])
+    require(document.int != 0 and visit.int != 0 and document != visit)
+    require(all(isinstance(data[key], dict) and data[key] for key in ("change", "revision")))
+    require(data["receipt"] == {"change": data["change"], "revision": data["revision"]})
+    originals = data["enrollment_hashes"]
+    require(isinstance(originals, list) and len(originals) == 5
+            and all(re.fullmatch(r"[a-f0-9]{64}", digest) for digest in originals))
+    protected = data["protected_hashes"]
+    require(isinstance(protected, dict) and protected)
+    for record in protected.values():
+        require(set(record) == {"device", "inode", "mode", "links", "sha256"})
+        require(all(type(record[key]) is int for key in ("device", "inode", "mode", "links")))
+        require(record["sha256"] is None or re.fullmatch(r"[a-f0-9]{64}", record["sha256"]))
+
+
+def check_evidence(path):
+    data = read_record(path)
+    # The native reader validates receipt contents, byte hashes and original file identity.
+    require(set(data) == {"goals", "receipts", "profile_hashes", "record_hashes"})
+    require(isinstance(data["goals"], list) and len(data["goals"]) == 2
+            and len({UUID(goal) for goal in data["goals"]}) == 2)
+    require(isinstance(data["receipts"], list) and len(data["receipts"]) == 3
+            and all(isinstance(item, dict) and item for item in data["receipts"]))
+    profiles, records = data["profile_hashes"], data["record_hashes"]
+    require(isinstance(profiles, list) and len(profiles) == 3
+            and isinstance(records, dict) and len(records) == 3)
+    require(all(re.fullmatch(r"[a-f0-9]{64}", digest) for digest in [*profiles, *records.values()]))
+
+
+def check_report_record(path):
+    data = read_record(path)
+    require(path.lstat().st_size <= 64 * 1024 and isinstance(data, dict)
+            and set(data) == {"goal", "campaign", "assessment", "namesake_assessment",
+                              "campaign_attempt", "requests", "receipts", "unrelated"})
+    keys = [data[key] for key in ("goal", "campaign", "assessment", "namesake_assessment")]
+    require(all(isinstance(key, str) and UUID(key).int != 0 for key in keys) and len(set(keys)) == 4)
+    attempt = data["campaign_attempt"]
+    require(isinstance(attempt, str) and re.fullmatch(
+        r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", attempt))
+    require(all(UUID(attempt) != UUID(key) for key in keys))
+    hashes = data["unrelated"]
+    require(isinstance(hashes, dict) and "profile/old-saved-item" in hashes
+            and {"profile/goal-agent.sqlite3", "profile/goal-vacancies.sqlite3",
+                 "profile/campaign-document-packets.sqlite3"}.issubset(hashes)
+            and any(key.startswith("config/") for key in hashes)
+            and all(isinstance(value, str) and re.fullmatch(r"[a-f0-9]{64}", value) for value in hashes.values()))
+    requests, receipts = data["requests"], data["receipts"]
+    require(all(isinstance(items, list) and len(items) == 2 for items in (requests, receipts)))
+    request_ids, report_ids = set(), set()
+    for index, (channel, date) in enumerate((("unknown", None), ("email", "2024-02-29"))):
+        request, receipt = requests[index], receipts[index]
+        require(isinstance(request, dict) and isinstance(receipt, dict))
+        request_id = request.get("requestId")
+        require(isinstance(request_id, str) and UUID(request_id).int != 0
+                and request == dict(requestId=request_id, reportedChannel=channel, applicationDate=date)
+                and receipt.get("kind") == "committed_original" and receipt.get("requestId") == request_id)
+        posting = receipt.get("posting")
+        require(isinstance(posting, dict) and posting.get("sourceUrl") and posting == receipts[0]["posting"])
+        report = receipt.get("report")
+        require(isinstance(report, dict) and isinstance(report.get("reportId"), str)
+                and UUID(report["reportId"]).int != 0 and report.get("reportedChannel") == channel
+                and "applicationDate" in report and report["applicationDate"] == date
+                and report.get("revision") == 1 and report.get("withdrawn") is False)
+        request_ids.add(request_id)
+        report_ids.add(report["reportId"])
+    require(len(request_ids) == len(report_ids) == 2)
+    require(all(UUID(attempt) != UUID(key) for key in request_ids | report_ids))
+
+
+def check_accepted_mail_record(path):
+    data = read_record(path, max_bytes=4096)
+    names = ("goal", "campaign", "assessment", "namesakeAssessment", "attempt", "reportId",
+             "reportRequest", "withdrawalRequest")
+    require(isinstance(data, dict) and set(data) == {*names, "stateDigest"})
+    ids = [data[key] for key in names]
+    require(all(isinstance(value, str) for value in ids) and len(set(ids)) == len(names))
+    for value in ids:
+        try:
+            identifier = UUID(value)
+        except ValueError:
+            raise CheckFailed() from None
+        require(identifier.int != 0 and str(identifier) == value)
+    require(UUID(data["attempt"]).version == 4 and isinstance(data["stateDigest"], str)
+            and re.fullmatch(r"[a-f0-9]{64}", data["stateDigest"]))
+
+
+def prove_report_return(home, binary):
+    prove_history_return(home, binary, REPORT_RETURN, REPORT_EVIDENCE, check_report_record,
+                         "Personal application restart")
+
+
+def prove_accepted_mail_return(home, binary):
+    prove_history_return(home, binary, ACCEPTED_RETURN, ACCEPTED_EVIDENCE, check_accepted_mail_record,
+                         "Accepted Campaign email restart")
+
+
+def prove_history_return(home, binary, roles, evidence, validate, journey):
+    # Each journey owns a fresh registered case. Publish only a fixed diagnostic
+    # after cleanup. The caller releases its success records together.
+    failures = (OSError, CheckFailed, subprocess.SubprocessError, ValueError, TypeError, KeyError)
+    stage = "launch failed"
+    diagnostic = None
+    try:
+        with tempfile.TemporaryDirectory(prefix="kareero-account-review-", dir=home) as name:
+            try:
+                root = Path(name)
+                environment = prepare_case(home, root)
+                old = root / "data" / APPLICATION / "old-saved-item"
+                handoff = root / evidence
+                unrelated = {EVIDENCE, WRITING_EVIDENCE, REPORT_EVIDENCE, ACCEPTED_EVIDENCE} - {evidence}
+                for role in roles:
+                    stage = role.rsplit("-", 1)[1] + " launch failed"
+                    selector = CASES[role]
+                    listing = invoke(binary, root, environment, ["--list", "--ignored", "--exact", selector])
+                    check_inventory(selector, listing)
+                stage = "writer handoff failed"
+                require(not os.path.lexists(handoff))
+
+                def run(role):
+                    nonlocal stage
+                    label = role.rsplit("-", 1)[1]
+                    stage = label + " launch failed"
+                    arguments = [CASES[role], "--ignored", "--exact", "--show-output", "--test-threads=1"]
+                    try:
+                        output = invoke(binary, root, environment, arguments)
+                    except subprocess.CalledProcessError as error:
+                        step = (report_failure_step(role, error.output)
+                                if role in REPORT_RETURN and error.returncode == 101 else None)
+                        stage = label + (" last step " + step if step else " observation failed")
+                        raise CheckFailed() from None
+                    except (subprocess.TimeoutExpired, UnicodeError):
+                        stage = label + " observation failed"
+                        raise CheckFailed() from None
+                    stage = label + " observation failed"
+                    check_output(role, output)
+                    original.seek(0)
+                    require(os.path.samestat(os.fstat(original.fileno()), old.lstat())
+                            and old.lstat().st_nlink == 1 and original.read() == OLDER_ITEM)
+                    require(not any(os.path.lexists(root / item) for item in unrelated))
+
+                with old.open("rb") as original:
+                    run(roles[0])
+                    stage = "writer handoff failed"
+                    validate(handoff)
+                    with handoff.open("rb") as pending:
+                        snapshot = pending.read()
+                        # Each process exits before the next starts. Every reader
+                        # must recover the actual state from native History.
+                        for role in roles[1:]:
+                            run(role)
+                            stage = role.rsplit("-", 1)[1] + " handoff failed"
+                            require(os.path.samestat(os.fstat(pending.fileno()), handoff.lstat()))
+                            validate(handoff)
+                            require(handoff.read_bytes() == snapshot)
+            except failures:
+                diagnostic = stage
+            stage = "cleanup failed"
+        require(not os.path.lexists(root) and not any(home.iterdir()))
+    except failures:
+        diagnostic = stage
+    if diagnostic is not None:
+        print(journey + " " + diagnostic, flush=True)
+        raise CheckFailed()
+
+
+def invoke(binary, directory, environment, arguments):
+    return subprocess.run(
+        [str(binary), *arguments], cwd=directory, env=environment, check=True, timeout=120,
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    ).stdout
+
+
+def prove_case(home, binary, case):
+    with tempfile.TemporaryDirectory(prefix="kareero-account-review-", dir=home) as name:
+        root = Path(name)
+        environment = prepare_case(home, root)
+        old = root / "data" / APPLICATION / "old-saved-item"
+        selector = CASES[case]
+        check_inventory(selector, invoke(binary, root, environment, ["--list", "--exact", selector]))
+        evidence = root / EVIDENCE
+        writing = root / WRITING_EVIDENCE
+        require(not os.path.lexists(evidence) and not os.path.lexists(writing))
+        with old.open("rb") as original:
+            output = invoke(binary, root, environment, [selector, "--exact", "--show-output", "--test-threads=1"])
+            check_output(case, output)
+            require(os.path.samestat(os.fstat(original.fileno()), old.lstat())
+                    and old.lstat().st_nlink == 1 and original.read() == OLDER_ITEM)
+        require(not os.path.lexists(root / REPORT_EVIDENCE) and not os.path.lexists(root / ACCEPTED_EVIDENCE))
+        if case == "fresh-reader":
+            check_evidence(evidence)
+        else:
+            require(not os.path.lexists(evidence))
+        if case == "writing-return":
+            check_writing_record(writing)
+        else:
+            require(not os.path.lexists(writing))
+    require(not os.path.lexists(root) and not any(home.iterdir()))
+
+
+def main():
+    if sys.argv[1:] == ["select"]:
+        manifest = Path("src-tauri/Cargo.toml").resolve(strict=True)
+        binary = select_binary(sys.stdin, manifest)
+        require(binary.is_absolute() and binary.resolve(strict=True) == binary
+                and binary.parent == manifest.parent / "target/debug/deps"
+                and re.fullmatch(r"kareero_lib-[a-f0-9]+", binary.name)
+                and binary.is_file() and os.access(binary, os.X_OK))
+        print(binary)
+        return
+    require(sys.argv[1:] == ["prove"])
+    os.umask(0o077)
+    home = checked_home()
+    binary = home.parent / "assessment-tests"
+    for case in CASES:
+        if case in REPORT_RETURN or case in ACCEPTED_RETURN:
+            continue
+        print("Checking", case, flush=True)
+        prove_case(home, binary, case)
+        print(CHECKS[case], flush=True)
+    print("Checking personal application restart", flush=True)
+    prove_report_return(home, binary)
+    for case in REPORT_RETURN:
+        print(CHECKS[case], flush=True)
+    print("Checking accepted Campaign email restart", flush=True)
+    prove_accepted_mail_return(home, binary)
+    for case in ACCEPTED_RETURN:
+        print(CHECKS[case], flush=True)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, CheckFailed, subprocess.SubprocessError, ValueError, TypeError, KeyError):
+        sys.exit("Applicant assessment proof failed. No case data published.")

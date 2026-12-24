@@ -7,7 +7,7 @@ use std::path::Path;
 #[cfg(target_os = "linux")]
 mod supported {
     use super::*;
-    use private_sqlite::{PrivateStore, read_snapshot_with_file_check};
+    use private_sqlite::{PrivateStore, read_snapshot_with_held_witness};
     use std::{
         fs::{File, OpenOptions},
         os::{fd::AsFd, unix::fs::OpenOptionsExt},
@@ -44,6 +44,22 @@ mod supported {
                 directory_name,
             })
         }
+        pub(super) fn observe_continuity(
+            &self,
+        ) -> Result<
+            crate::applicant_enrollment_bootstrap::linux::anchor::OriginalContinuity,
+            Unavailable,
+        > {
+            use crate::applicant_enrollment_bootstrap::linux::anchor::OriginalContinuity;
+            let continuity = OriginalContinuity::new().map_err(|_| Unavailable)?;
+            for original in [&self.parent, &self.directory, &self.goals] {
+                continuity
+                    .observe(original, false)
+                    .map_err(|_| Unavailable)?;
+            }
+            Ok(continuity)
+        }
+
         pub(super) fn matches_profile(&self, held: &File) -> Result<(), Unavailable> {
             use std::os::unix::fs::MetadataExt;
             let original = self.directory.metadata().map_err(|_| Unavailable)?;
@@ -61,7 +77,11 @@ mod supported {
             &self,
             id: &str,
             current: impl FnMut() -> bool,
-            action: impl FnOnce(Goal, &dyn Fn() -> Result<(), Unavailable>) -> Result<T, Unavailable>,
+            action: impl FnOnce(
+                Goal,
+                &dyn Fn() -> Result<(), Unavailable>,
+                &dyn Fn() -> Result<(), Unavailable>,
+            ) -> Result<T, Unavailable>,
         ) -> Result<T, Unavailable> {
             let source = PrivateStore {
                 root_path: &self.parent_path,
@@ -71,7 +91,7 @@ mod supported {
                 leaf_name: "goals.sqlite3",
                 leaf: self.goals.as_fd(),
             };
-            read_snapshot_with_file_check(source, current, |db, check_file| {
+            read_snapshot_with_held_witness(source, current, |db, check_file, held_file| {
                 let version: i64 = db
                     .pragma_query_value(None, "user_version", |r| r.get(0))
                     .map_err(|_| Unavailable)?;
@@ -95,7 +115,9 @@ mod supported {
                 if goal.id != id {
                     return Err(Unavailable);
                 }
-                action(goal, &|| check_file().map_err(|_| Unavailable))
+                action(goal, &|| check_file().map_err(|_| Unavailable), &|| {
+                    held_file().map_err(|_| Unavailable)
+                })
             })
         }
     }
@@ -107,6 +129,14 @@ pub(crate) struct OriginalGoal {
     pub(crate) id: uuid::Uuid,
 }
 impl OriginalGoal {
+    #[cfg(target_os = "linux")]
+    pub(super) fn observe_continuity(
+        &self,
+    ) -> Result<crate::applicant_enrollment_bootstrap::linux::anchor::OriginalContinuity, Unavailable>
+    {
+        self.source.observe_continuity()
+    }
+
     pub(super) fn open(profile: &Path, id: uuid::Uuid) -> Result<Self, Unavailable> {
         #[cfg(target_os = "linux")]
         {
@@ -144,6 +174,20 @@ impl OriginalGoal {
         &self,
         current: impl FnMut() -> bool,
         action: impl FnOnce(Goal, &dyn Fn() -> Result<(), Unavailable>) -> Result<T, Unavailable>,
+    ) -> Result<T, Unavailable> {
+        self.read_with_held_witness(current, |goal, check, _| action(goal, check))
+    }
+
+    /// Keep a full connection check and a separate physical witness within the
+    /// same goal read. The latter is callable during another store's pager.
+    pub(super) fn read_with_held_witness<T>(
+        &self,
+        current: impl FnMut() -> bool,
+        action: impl FnOnce(
+            Goal,
+            &dyn Fn() -> Result<(), Unavailable>,
+            &dyn Fn() -> Result<(), Unavailable>,
+        ) -> Result<T, Unavailable>,
     ) -> Result<T, Unavailable> {
         #[cfg(target_os = "linux")]
         {

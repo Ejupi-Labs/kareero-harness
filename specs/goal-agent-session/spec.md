@@ -86,3 +86,19 @@ Two distinct career goals may lead to one posting. If one person initiates the m
 - Once the original transaction has rolled back with certainty, no claim remains from it. A deliberate claim at a clean boundary must succeed if all its usual conditions hold. There is no automatic delivery or automatic retry.
 
 Verify these conditions at the real local claim boundary with synthetic goals and no mail or portal connection. The [claim verification](quickstart.md#verify-overlapping-application-claims) covers both completion paths, genuine contention and the ordinary race.
+
+## Record the replies to one accepted application
+
+As a person returning to a saved goal, I want to record more than one employer response under the original accepted application, even offline, so an interview invitation does not replace my earlier note or another application's outcome.
+
+1. In **Agent → Applications**, distinguish the intended record by vacancy, recipient, account, subject, submitted packet version and the provider reference and acceptance time. Two applications can have the same title. Keep the provider's evidence, **Reported by you** and the editable follow-up and reminder distinct. An acceptance does not prove that the recipient read a message.
+2. On that exact accepted application choose **Record an employer reply**. Select Reply, Interview invitation, Offer or Rejection. Optionally enter the day the response arrived and a local note. Show which application will receive the report before the deliberate **Save reply**. Allow cancel without saving. Neither opening nor saving reads a mailbox, contacts a model, sends a message or changes a delivery decision.
+3. Show reports in the order saved, newest first. Show the supplied day separately from the local recording time. An absent day stays unknown. The same view after restart exposes each original report, including two deliberately separate replies with identical details. Keep reports through event trimming, new applications, routine changes and account disconnection. Saving a later report never edits an earlier one.
+4. A late or lost acknowledgement cannot attach a report to the current selection, erase later input, settle an uncertain send or create an automatic retry. Keep an unconfirmed Save distinct from a recorded response. Offer a passive check of the same request and recover only on exact evidence. An earlier database with no reports remains usable. Unavailable or conflicting evidence must not appear as a confirmed empty history.
+5. Keep the existing Check path for uncertain attempts, local follow-up notes and reminders, the current mail composition and the selected attachments. Preserve typed values across redraws. Support keyboard use, visible focus, live feedback and reading on narrow screens. Only the exact application owns a pending report or its result.
+
+This outcome extends [the saved session](contracts/record-employer-replies.md) for mail. It does not import provider messages, authenticate a sender, settle a delivery, revise an approval, correlate another channel, or change portal or prior-application records. Use the [walkthrough](quickstart.md#record-and-reopen-two-replies) to verify it.
+
+## Find accepted applications from the saved job
+
+A person who returns to a goal and searches its saved Browser listings can open the exact listing's recorded Gmail acceptances and their earlier employer replies from the personal inspection, without finding them again in an unrelated Applications list. The [history return contract](contracts/return-to-accepted-application-from-search.md) defines the compact action, exact original receipt admission, several matching records, available and unavailable reports, and in-place return. The [existing reply recorder](contracts/record-employer-replies.md) remains the sole deliberate local report action.
