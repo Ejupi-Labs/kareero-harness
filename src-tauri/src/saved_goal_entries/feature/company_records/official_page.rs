@@ -281,6 +281,36 @@ pub(super) struct PendingPageCheck {
     detail: Box<SourceDetail>,
 }
 
+#[derive(serde::Deserialize)]
+struct SourceRegistration {
+    jurisdiction: Option<String>,
+    organization_identifier: Option<String>,
+}
+
+fn conflicting_registrations(retained: &str, observed: &str) -> bool {
+    let (Ok(retained), Ok(observed)) = (
+        serde_json::from_str::<SourceRegistration>(retained),
+        serde_json::from_str::<SourceRegistration>(observed),
+    ) else {
+        return false;
+    };
+    let (Some(earlier), Some(current)) = (
+        retained.organization_identifier.as_deref(),
+        observed.organization_identifier.as_deref(),
+    ) else {
+        return false;
+    };
+    // A structured Organization's fallback @id is a same-site URL. A
+    // different page identifier or an ID in a different registry cannot
+    // establish a different registered organization.
+    !earlier.starts_with("https://")
+        && !current.starts_with("https://")
+        && retained.jurisdiction == observed.jurisdiction
+        && earlier.split_once(": ").map(|(registry, _)| registry)
+            == current.split_once(": ").map(|(registry, _)| registry)
+        && earlier != current
+}
+
 impl PendingPageCheck {
     pub(super) fn source_url(&self) -> &str {
         &self.detail.expected.current().source_url
@@ -312,14 +342,18 @@ impl PendingPageCheck {
         let Ok(reviewed) = ReviewedObservation::from_source(value) else {
             return Ok(SourceCheckResponse::Unavailable);
         };
-        // Losing corroboration alone does not establish a different publisher.
-        Ok(if other {
-            SourceCheckResponse::WrongPublisher
-        } else if reviewed.source_proof != self.detail.expected.current().source_proof {
-            SourceCheckResponse::Unavailable
-        } else {
-            SourceCheckResponse::Page(reviewed)
-        })
+        let retained = &self.detail.expected.current().source_proof;
+        // Classify only after validating the complete new observation. Losing
+        // or changing incidental corroboration is not a publisher mismatch.
+        Ok(
+            if other || conflicting_registrations(retained, &reviewed.source_proof) {
+                SourceCheckResponse::WrongPublisher
+            } else if &reviewed.source_proof != retained {
+                SourceCheckResponse::Unavailable
+            } else {
+                SourceCheckResponse::Page(reviewed)
+            },
+        )
     }
 }
 

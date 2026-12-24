@@ -27,10 +27,10 @@ struct OriginalSourceFixture {
 
 impl OriginalSourceFixture {
     fn install() -> Option<Self> {
-        Self::install_page(URL, URL)
+        Self::install_page(URL, URL, None)
     }
 
-    fn install_page(url: &str, final_url: &str) -> Option<Self> {
+    fn install_page(url: &str, final_url: &str, registration: Option<&str>) -> Option<Self> {
         let (location, config) = isolated_application_paths()?;
         confirm_with_original_writing(&location, &config);
         let initial = start_frame(&config, &location);
@@ -38,6 +38,23 @@ impl OriginalSourceFixture {
         let mut reviewed = input(&initial, goal(&location));
         reviewed.observation.source_url = url.into();
         reviewed.observation.final_url = final_url.into();
+        if let Some(registration) = registration {
+            let quoted = serde_json::to_string(registration).unwrap();
+            reviewed.observation.source_proof = PROOF
+                .replace(r#""qualifier":null"#, &format!(r#""qualifier":{quoted}"#))
+                .replace(
+                    r#""source_authority":"https://alder.example/works""#,
+                    r#""source_authority":"https://alder.example/""#,
+                )
+                .replace(
+                    r#""jurisdiction":null"#,
+                    r#""jurisdiction":"Synthetic jurisdiction""#,
+                )
+                .replace(
+                    r#""organization_identifier":null"#,
+                    &format!(r#""organization_identifier":{quoted}"#),
+                );
+        }
         let original = reviewed.freeze().unwrap();
         let receipt = submit_follow(&config, &location, &original).unwrap();
         assert_eq!(receipt.outcome, FollowOutcome::Saved);
@@ -356,7 +373,10 @@ mod processes;
 fn only_the_current_detail_can_update_the_original_official_page() {
     let address = "https://alder.example/works?lang=it&page=2#careers";
     let final_address = "https://alder.example/published-works";
-    let Some(fixture) = OriginalSourceFixture::install_page(address, final_address) else {
+    let registration = "Trade register: Synthetic 47";
+    let Some(fixture) =
+        OriginalSourceFixture::install_page(address, final_address, Some(registration))
+    else {
         return;
     };
     // The durable projection accepts this attributed legacy page, but the
@@ -380,6 +400,7 @@ fn only_the_current_detail_can_update_the_original_official_page() {
         (address, final_address),
         unsafe_address,
         REASON,
+        registration,
         || assert_eq!(fixture.store(), saved),
     );
     let (_, detail) = fixture.read(&fixture.original, fixture.receipt);
