@@ -208,6 +208,11 @@ impl Entries {
                                     target_os = "linux",
                                     feature = "protected-employer-discovery"
                                 ))]
+                                application_selection: None,
+                                #[cfg(all(
+                                    target_os = "linux",
+                                    feature = "protected-employer-discovery"
+                                ))]
                                 publication_selection: None,
                                 #[cfg(target_os = "linux")]
                                 assessment_facts_allowed: false,

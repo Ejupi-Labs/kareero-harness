@@ -93,6 +93,14 @@ pub(crate) trait HeldApplicantSelection {
     }
 
     #[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
+    fn with_campaign_application_owner(
+        &self,
+        _visit: &mut DiscoveryOwnerVisit<'_>,
+    ) -> Result<(), Unavailable> {
+        Err(Unavailable)
+    }
+
+    #[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
     fn with_assessment_writer(
         &self,
         _visit: &mut AssessmentPublicationVisit<'_>,
@@ -164,6 +172,8 @@ pub(crate) enum ApplicantPurpose {
     #[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
     EmployerDiscovery,
     #[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
+    CampaignApplication,
+    #[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
     OpeningRetire,
 }
 
@@ -202,7 +212,10 @@ pub(crate) trait ApplicantAuthority: Send + Sync {
             return Err(Unavailable);
         }
         #[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
-        if purpose == ApplicantPurpose::EmployerDiscovery {
+        if matches!(
+            purpose,
+            ApplicantPurpose::EmployerDiscovery | ApplicantPurpose::CampaignApplication
+        ) {
             return Err(Unavailable);
         }
         if !self.permits(purpose) {
@@ -235,7 +248,7 @@ impl ApplicantPurpose {
 
     #[cfg(feature = "protected-employer-discovery")]
     fn protects_opening(self) -> bool {
-        self.reads_discovery() || self == Self::OpeningCommit
+        self.reads_discovery() || matches!(self, Self::OpeningCommit | Self::CampaignApplication)
     }
 }
 
@@ -346,6 +359,8 @@ pub(crate) struct HeldSavedGoal<'a> {
     pub(super) assessment_directory: Option<&'a File>,
     #[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
     pub(super) discovery_selection: Option<&'a dyn HeldApplicantSelection>,
+    #[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
+    pub(super) application_selection: Option<&'a dyn HeldApplicantSelection>,
     #[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
     pub(super) publication_selection: Option<&'a dyn HeldApplicantSelection>,
     pub(super) continuity: Continuity,
@@ -660,7 +675,7 @@ impl Entries {
         let opening_only =
             purpose.personal_opening() || purpose == ApplicantPurpose::AssessmentHistory;
         #[cfg(feature = "protected-employer-discovery")]
-        let opening_only = opening_only || purpose == ApplicantPurpose::EmployerDiscovery;
+        let opening_only = opening_only || purpose.protects_opening();
         if !(purpose == ApplicantPurpose::Feature(feature)
             || (opening_only && feature == SavedGoalFeature::VerifiedOpenings))
             || !issuer.permits(ApplicantPurpose::Feature(feature))
@@ -719,6 +734,9 @@ impl Entries {
                     #[cfg(feature = "protected-employer-discovery")]
                     discovery_selection: purpose.reads_discovery().then_some(selection),
                     #[cfg(feature = "protected-employer-discovery")]
+                    application_selection: (purpose == ApplicantPurpose::CampaignApplication)
+                        .then_some(selection),
+                    #[cfg(feature = "protected-employer-discovery")]
                     publication_selection: (purpose == ApplicantPurpose::OpeningCommit)
                         .then_some(selection),
                     recheck,
@@ -759,7 +777,7 @@ impl Entries {
         let active = purpose == ApplicantPurpose::Feature(SavedGoalFeature::VerifiedOpenings)
             || purpose.personal_opening();
         #[cfg(feature = "protected-employer-discovery")]
-        let active = active || purpose == ApplicantPurpose::EmployerDiscovery;
+        let active = active || purpose.protects_opening();
         if !active {
             return Ok(());
         }

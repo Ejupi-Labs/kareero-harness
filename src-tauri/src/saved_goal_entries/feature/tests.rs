@@ -137,6 +137,43 @@ fn a_general_applicant_visitor_cannot_supply_a_private_assessment_action() {
         .unwrap();
 }
 
+#[cfg(feature = "protected-employer-discovery")]
+#[test]
+fn a_general_applicant_visitor_cannot_supply_a_campaign_application_policy() {
+    let f = Fixture::new();
+    let entries = Entries::default();
+    let parent = f.open(&entries, Some(&f.authority));
+    let feature = SavedGoalFeature::VerifiedOpenings;
+    let child = entries
+        .change_feature(&f.caller, parent, feature, false, &f.authority)
+        .unwrap();
+    for handle in [parent, child] {
+        assert!(
+            entries
+                .with_feature_purpose_for::<()>(
+                    &f.caller,
+                    handle,
+                    feature,
+                    ApplicantPurpose::CampaignApplication,
+                    &f.authority,
+                    |_| panic!("a selection without an application grant reached the visitor"),
+                )
+                .is_err()
+        );
+    }
+    entries
+        .with_feature_for(&f.caller, child, feature, &f.authority, |held| {
+            assert!(
+                held.with_campaign_employer::<()>(|_, _, _| {
+                    panic!("the ordinary feature reached an application policy")
+                })
+                .is_err()
+            );
+            Ok(())
+        })
+        .unwrap();
+}
+
 #[test]
 fn goal_and_person_agent_issue_only_their_typed_children_and_restore_a_fresh_matching_parent() {
     let f = Fixture::new();

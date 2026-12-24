@@ -4,10 +4,15 @@ use crate::applicant_enrollment_bootstrap::linux::{
     Unconfirmed,
     anchor::{
         AssessmentWritingOwner, HeldWritingOwner,
-        exclusion_store::transaction::{Entry, discovery::with_discovery_policy},
+        exclusion_store::transaction::{
+            Entry,
+            discovery::{ApplicationPolicy, ProposalEmployer, with_discovery_policy},
+        },
     },
     company_consent::OwnerBinding,
-    company_shelf::{DiscoveryCompanies, with_discovery_companies},
+    company_shelf::{
+        DiscoveryCompanies, follow::VerifiedEmployerEvidence, with_discovery_companies,
+    },
 };
 use provider_connections::company_source::CompanyJob;
 use sha2::{Digest, Sha256};
@@ -59,28 +64,58 @@ impl DiscoveryEvidence {
         publisher: &str,
         now: i64,
     ) -> DiscoveryMatch {
-        if !CompanyJob::canonical_fields(company_page, board_url, title) {
+        let Some(employer) =
+            self.identified_employer(company_page, board_url, title, publisher, now)
+        else {
             return DiscoveryMatch::Unresolved;
+        };
+        if self.excluded.contains(&employer.company) {
+            DiscoveryMatch::Excluded(employer.company)
+        } else {
+            DiscoveryMatch::Clear(employer.company)
+        }
+    }
+
+    /// Resolve the exact company observation for comparison by the native
+    /// application policy, including when a current exclusion applies.
+    pub(crate) fn proposal_employer(
+        &self,
+        company_page: &str,
+        board_url: &str,
+        title: &str,
+        publisher: &str,
+        now: i64,
+    ) -> Option<ProposalEmployer> {
+        let employer = self.identified_employer(company_page, board_url, title, publisher, now)?;
+        Some(ProposalEmployer {
+            company: employer.company,
+            association: employer.association,
+            observation: employer.observation,
+            observed_at: employer.observed_at,
+        })
+    }
+
+    fn identified_employer(
+        &self,
+        company_page: &str,
+        board_url: &str,
+        title: &str,
+        publisher: &str,
+        now: i64,
+    ) -> Option<&VerifiedEmployerEvidence> {
+        if !CompanyJob::canonical_fields(company_page, board_url, title) {
+            return None;
         }
         let mut competitors = self
             .companies
             .rows
             .iter()
             .filter(|row| row.competes(company_page, board_url));
-        let Some(company) = competitors.next() else {
-            return DiscoveryMatch::Unresolved;
-        };
-        if competitors.next().is_some()
-            || !company.confirms(company_page, board_url, title, publisher, now)
-        {
-            return DiscoveryMatch::Unresolved;
+        let company = competitors.next()?;
+        if competitors.next().is_some() {
+            return None;
         }
-        let company = company.company();
-        if self.excluded.contains(&company) {
-            DiscoveryMatch::Excluded(company)
-        } else {
-            DiscoveryMatch::Clear(company)
-        }
+        company.confirmed_employer(company_page, board_url, title, publisher, now)
     }
 }
 
@@ -102,10 +137,41 @@ impl HeldSavedGoal<'_> {
         ) -> Result<T, Unavailable>,
     ) -> Result<T, Unavailable> {
         let selected = self.discovery_selection.ok_or(Unavailable)?;
+        self.with_shared_company_policy(
+            |visit| selected.with_discovery_owner(visit),
+            |evidence, _, current| action(evidence, current),
+        )
+    }
+
+    /// Expose settled proposal history only under the current Campaign child.
+    pub(crate) fn with_campaign_employer<T>(
+        &self,
+        action: impl FnOnce(
+            &DiscoveryEvidence,
+            &ApplicationPolicy<'_>,
+            &dyn Fn() -> Result<(), Unavailable>,
+        ) -> Result<T, Unavailable>,
+    ) -> Result<T, Unavailable> {
+        let selected = self.application_selection.ok_or(Unavailable)?;
+        self.with_shared_company_policy(
+            |visit| selected.with_campaign_application_owner(visit),
+            action,
+        )
+    }
+
+    fn with_shared_company_policy<T>(
+        &self,
+        lend: impl FnOnce(&mut DiscoveryOwnerVisit<'_>) -> Result<(), Unavailable>,
+        action: impl FnOnce(
+            &DiscoveryEvidence,
+            &ApplicationPolicy<'_>,
+            &dyn Fn() -> Result<(), Unavailable>,
+        ) -> Result<T, Unavailable>,
+    ) -> Result<T, Unavailable> {
         let destination = DiscoveryDestination::from_goal(self)?;
         let mut action = Some(action);
         let mut result = None;
-        selected.with_discovery_owner(&mut |owner, company_root, enrollment| {
+        lend(&mut |owner, company_root, enrollment| {
             result = Some(destination.with_decisions(
                 owner,
                 company_root,
@@ -181,10 +247,12 @@ impl HeldAssessmentPublication<'_> {
         let mut result = None;
         (self.deferred)(&mut |company, enrollment| {
             let action = action.take().ok_or(Unavailable)?;
-            result = Some(
-                self.destination
-                    .with_decisions(&passive, company, enrollment, action)?,
-            );
+            result = Some(self.destination.with_decisions(
+                &passive,
+                company,
+                enrollment,
+                |evidence, _, current| action(evidence, current),
+            )?);
             Ok(())
         })?;
         result.ok_or(Unavailable)
@@ -231,6 +299,7 @@ impl<'a> DiscoveryDestination<'a> {
         enrollment: &OwnerBinding,
         action: impl FnOnce(
             &DiscoveryEvidence,
+            &ApplicationPolicy<'_>,
             &dyn Fn() -> Result<(), Unavailable>,
         ) -> Result<T, Unavailable>,
     ) -> Result<T, Unavailable> {
@@ -257,7 +326,7 @@ impl<'a> DiscoveryDestination<'a> {
                     self.entry,
                     &live,
                     employers,
-                    |policy, policy_current| {
+                    |policy, application, policy_current| {
                         let current = || {
                             (live() && policy_current())
                                 .then_some(())
@@ -277,7 +346,7 @@ impl<'a> DiscoveryDestination<'a> {
                             companies,
                             excluded: policy.excluded,
                         };
-                        action(&evidence, &current).map_err(|_| Unconfirmed)
+                        action(&evidence, application, &current).map_err(|_| Unconfirmed)
                     },
                 )
                 .map_err(|_| Unavailable)

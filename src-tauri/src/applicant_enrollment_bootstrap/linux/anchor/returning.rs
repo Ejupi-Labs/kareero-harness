@@ -221,7 +221,9 @@ impl crate::saved_goal_entries::ApplicantAuthority for FirstApplicantAuthority {
         #[cfg(feature = "protected-employer-discovery")]
         if matches!(
             purpose,
-            ApplicantPurpose::EmployerDiscovery | ApplicantPurpose::OpeningRetire
+            ApplicantPurpose::EmployerDiscovery
+                | ApplicantPurpose::OpeningRetire
+                | ApplicantPurpose::CampaignApplication
         ) {
             return true;
         }
@@ -311,6 +313,10 @@ impl crate::saved_goal_entries::ApplicantAuthority for FirstApplicantAuthority {
             ApplicantPurpose::EmployerDiscovery
             | ApplicantPurpose::OpeningFacts
             | ApplicantPurpose::OpeningReview => allocation::DirectoryAccess::EmployerDiscovery,
+            #[cfg(feature = "protected-employer-discovery")]
+            ApplicantPurpose::CampaignApplication => {
+                allocation::DirectoryAccess::CampaignApplication
+            }
             _ => return self.with_hold(profile, goal, visit),
         };
         let mode = if access.exclusion() {

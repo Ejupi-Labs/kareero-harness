@@ -1,4 +1,8 @@
 //! One in-process owner of person-operated saved-goal and Agent navigation.
+#[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
+pub(crate) use crate::applicant_enrollment_bootstrap::linux::anchor::exclusion_store::transaction::discovery::{
+    ApplicationDecision, ApplicationPolicy, ApplicationStamp, ProposalEmployer,
+};
 mod feature;
 pub(crate) use feature::*;
 mod application_history;
