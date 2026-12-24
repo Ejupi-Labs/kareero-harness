@@ -188,7 +188,13 @@ COMPANY_EXISTING_PROGRESS = tuple(
 COMPANY_FIXTURE_SOURCE = "src/applicant_enrollment_review/owner/consent/tests/settlement/company_shelf"
 # Only these checked fixture files can supply a bounded line number. Keep
 # checkout paths, compiler output, payloads and process IDs private.
+EMPLOYER_FIXTURE_SOURCE = "src/applicant_enrollment_bootstrap/linux/anchor/report_store/exclusion_store/"
 COMPANY_PANIC_SOURCES = {
+    COMPANY_FIXTURE_SOURCE + "/writer/source_check/employer_restart.rs": ("employer-restart", 1024, (SELECTED_EMPLOYER,)),
+    EMPLOYER_FIXTURE_SOURCE + "tests.rs": ("employer-original", 1024, tuple(
+        case for case, module in EMPLOYER_TRANSACTION_CASES.items() if module == "tests")),
+    EMPLOYER_FIXTURE_SOURCE + "transaction_tests.rs": ("employer-transaction", 1024, tuple(
+        case for case, module in EMPLOYER_TRANSACTION_CASES.items() if module == "transaction_tests")),
     "src/saved_goal_entries/feature/company_records/employer_tests.rs": ("employer-choice", 512, (SELECTED_EMPLOYER,)),
     "src/saved_goal_entries/feature/company_records/tests.rs": ("company-website", 1024, (NAMED_PAGE,)),
     "src/saved_goal_entries/feature/company_follow/tests.rs": ("company-retry", 1024, ("company-direct",)),
@@ -299,8 +305,12 @@ def failed_case_capture(case, output):
                 "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; ")
             and len(summaries) == 2)
     start, finish, result = lines.index(header), summaries[1], lines.index(results[0])
-    require(lines.index(failed) < summaries[0] < start < finish < result
-            and [line.strip() for line in lines[finish + 1:result] if line.strip()] == [selector])
+    require(re.fullmatch(r"test result: FAILED\. 0 passed; 1 failed; 0 ignored; 0 measured; "
+                         r"[0-9]+ filtered out; finished in [0-9]+(?:\.[0-9]+)?s", results[0]))
+    require([line for line in lines[:start] if line] == ["running 1 test", failed, "failures:"]
+            and lines.index(failed) < summaries[0] < start < finish < result
+            and [line.strip() for line in lines[finish + 1:result] if line.strip()] == [selector]
+            and not any(lines[result + 1:]))
     require(not any(signal in line for line in lines for signal in CHECK_SIGNALS))
     return lines, start, finish
 
@@ -343,8 +353,22 @@ def company_panic_location(case, lines, start, finish):
     return (label, number) if case in cases and number <= maximum and int(column) <= 256 else None
 
 
+def child_failure_location(case, lines, start, finish, markers):
+    require(case == SELECTED_EMPLOYER and len(markers) == 1)
+    at = markers[0]
+    parent = company_panic_location(case, lines, start, finish)
+    require(parent is not None and parent[0] == "employer-restart")
+    panic = next(index for index, line in enumerate(lines) if " panicked at " in line)
+    require(start < at < panic < finish - 1 and not any(lines[at + 1:panic])
+            and lines[panic + 1] == "an exact employer restart child failed")
+    match = re.fullmatch(r"EMPLOYER_CHILD_FAILURE (writer|reader) "
+                         r"(employer-choice|employer-restart|source-check) ([1-9][0-9]{0,3})", lines[at])
+    require(match is not None and int(match[3]) <= 1024)
+    return (match[1], "failed"), (match[2], int(match[3]))
+
+
 def company_failure_evidence(case, output):
-    if case not in COMPANY_CASES:
+    if case not in COMPANY_CASES and case not in EMPLOYER_TRANSACTION_CASES:
         return None, None
     try:
         lines, start, finish = failed_case_capture(case, output)
@@ -353,6 +377,9 @@ def company_failure_evidence(case, output):
         else:
             require(not any(REPORT_PROGRESS in line for line in lines))
             progress = None
+        markers = [index for index, line in enumerate(lines) if "EMPLOYER_CHILD_FAILURE" in line]
+        if markers:
+            return child_failure_location(case, lines, start, finish, markers)
         return progress, company_panic_location(case, lines, start, finish)
     except CheckFailed:
         return None, None
@@ -366,6 +393,7 @@ def check_output(case, output):
     results = [line for line in lines if line.startswith("test result:")]
     require(len(results) == 1 and results[0].startswith(
         "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; "))
+    require(not any("EMPLOYER_CHILD_FAILURE" in line for line in lines))
     signals = [line for line in lines if line.startswith(CHECK_SIGNALS)]
     if case in LOCAL_LETTER_CASES:
         require(not signals)
@@ -643,6 +671,20 @@ def require_retired_group(leader):
         time.sleep(0.02)
 
 
+class EmployerVisitFailed(subprocess.CalledProcessError):
+    """Keep the original output inside the retired visit."""
+
+    def __init__(self, status, command, output):
+        super().__init__(status, command)
+        self.evidence = (None, None)
+        if status != 101 or len(output) > 1024 * 1024:
+            return
+        try:
+            self.evidence = company_failure_evidence(SELECTED_EMPLOYER, output.decode("utf-8"))
+        except UnicodeError:
+            pass
+
+
 def employer_visit(command, directory, environment, limit):
     # The test parent owns two sequential children. Give this visit a private
     # process group and retire any reader or writer before account disposal.
@@ -666,7 +708,7 @@ def employer_visit(command, directory, environment, limit):
         require_retired_group(child.pid)
         if child.returncode:
             # The captured output can contain private child diagnostics.
-            raise subprocess.CalledProcessError(child.returncode, command)
+            raise EmployerVisitFailed(child.returncode, command, output)
         return output.decode("utf-8")
 
 
@@ -694,7 +736,7 @@ CASE_FAILURES = (OSError, CheckFailed, subprocess.SubprocessError, ValueError, T
 
 
 def prove_case(home, binary, case):
-    company = case in COMPANY_CASES
+    company = case in COMPANY_CASES or case in EMPLOYER_TRANSACTION_CASES
     stage = "prepare failed"
     diagnostic = None
     try:
@@ -718,7 +760,11 @@ def prove_case(home, binary, case):
                         if not company:
                             raise
                         stage = "native failed"
-                        progress, location = company_failure_evidence(case, error.output) if error.returncode == 101 else (None, None)
+                        if case == SELECTED_EMPLOYER and isinstance(error, EmployerVisitFailed):
+                            progress, location = error.evidence
+                        else:
+                            progress, location = (company_failure_evidence(case, error.output)
+                                                  if error.returncode == 101 else (None, None))
                         diagnostic = stage, progress, location
                         raise CheckFailed() from None
                     except subprocess.TimeoutExpired:
