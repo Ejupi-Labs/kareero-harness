@@ -195,6 +195,97 @@ it('holds unconfirmed coverage with Back and preserves later focus and text sele
   expect(document.activeElement).toBe(button('Exclude employer'));
 });
 
+it('allows a fresh review after a timely exclusion refusal without replaying the refused choice', async () => {
+  const port = savedPort();
+  const confirmation = deferred<ExclusionOutcome>();
+  const fresh = {
+    review: selector<'exclusion-review'>('rail-fresh-review'),
+    original: selector<'original'>('rail-fresh-original'),
+  };
+  port.reviewSavedEmployer.mockResolvedValueOnce(ready)
+    .mockResolvedValueOnce({ ...ready, ...fresh, applicableCoverage: ['this-goal'] });
+  port.confirmExclusion.mockReturnValueOnce(confirmation.promise)
+    .mockResolvedValueOnce({
+      status: 'excluded', decision: { ...activeGoal, scope: 'all-goals' }, applicableCoverage: ['this-goal', 'all-goals'],
+    });
+  const panel = mountSaved(port);
+  await startExclusion();
+  chooseGoal();
+  const confirm = button('Confirm exclusion');
+  confirm.click();
+  const back = button('Back to saved company');
+  back.focus();
+  const feedback = panel.querySelector<HTMLElement>('[data-exclusion-feedback]')!;
+  const selection = selectText(feedback.querySelector('p')!);
+  const selected = selection.toString();
+  expect(selected).toContain('Saving exclusion');
+  confirmation.resolve({ status: 'refused' });
+  await vi.waitFor(() => expect(feedback.textContent).toContain('open Exclude employer again to check which scopes apply now.'));
+  expect(feedback.textContent).not.toContain('Applicable exclusions at readback');
+  expect(document.activeElement).toBe(back);
+  expect(selection.toString()).toBe(selected);
+  const check = panel.querySelector<HTMLButtonElement>('[data-exclusion-action="check"]')!;
+  expect(check.hidden).toBe(true);
+  expect(confirm.getAttribute('aria-disabled')).toBe('true');
+  confirm.click();
+  check.click();
+  expect(port.confirmExclusion).toHaveBeenCalledOnce();
+  expect(port.checkOriginal).not.toHaveBeenCalled();
+  expect(port.reviewSavedEmployer).toHaveBeenCalledOnce();
+
+  const previous = port.reviewSavedEmployer.mock.calls[0]![1];
+  selection.removeAllRanges();
+  back.click();
+  const opener = button('Exclude employer');
+  expect(previous.aborted).toBe(true);
+  expect(document.activeElement).toBe(opener);
+  expect(opener.getAttribute('aria-disabled')).not.toBe('true');
+  expect(panel.textContent).toBe('');
+  expect(port.reviewSavedEmployer).toHaveBeenCalledOnce();
+
+  await startExclusion();
+  expect(document.activeElement).toBe(panel.querySelector('h2'));
+  expect(panel.querySelector(':checked')).toBeNull();
+  expect(panel.querySelector<HTMLInputElement>('input[value="this-goal"]')?.disabled).toBe(true);
+  expect(port.reviewSavedEmployer.mock.calls[1]?.[0]).toBe(evidence);
+  const next = port.reviewSavedEmployer.mock.calls[1]![1];
+  expect(next).not.toBe(previous);
+  expect(next.aborted).toBe(false);
+  expect(port.confirmExclusion).toHaveBeenCalledOnce();
+  panel.querySelector<HTMLInputElement>('input[value="all-goals"]')!.click();
+  button('Confirm exclusion').click();
+  await vi.waitFor(() => expect(panel.textContent).toContain('Exclusion saved'));
+  expect(port.confirmExclusion.mock.calls).toEqual([
+    [exclusion.review, 'this-goal', previous],
+    [fresh.review, 'all-goals', next],
+  ]);
+  expect(port.checkOriginal).not.toHaveBeenCalled();
+});
+
+it('keeps the original review retired when a refusal arrives through Check', async () => {
+  const port = savedPort();
+  port.checkOriginal.mockResolvedValueOnce({ status: 'refused' });
+  const panel = mountSaved(port);
+  await startExclusion();
+  chooseGoal();
+  button('Confirm exclusion').click();
+  await vi.waitFor(() => expect(button('Check original decision')).toBeTruthy());
+  const check = button('Check original decision');
+  check.focus();
+  check.click();
+  await vi.waitFor(() => expect(panel.textContent).toContain('The original decision was refused.'));
+  expect(panel.textContent).not.toContain('open Exclude employer again');
+  expect(document.activeElement).toBe(check);
+  button('Back to saved company').click();
+  const opener = button('Exclude employer');
+  expect(document.activeElement).toBe(opener);
+  expect(opener.getAttribute('aria-disabled')).toBe('true');
+  opener.click();
+  expect(port.reviewSavedEmployer).toHaveBeenCalledOnce();
+  expect(port.checkOriginal.mock.calls).toEqual([[exclusion.original, expect.any(AbortSignal)]]);
+  expect(port.confirmExclusion).toHaveBeenCalledOnce();
+});
+
 it('freezes the selected goal, submits once, and checks a lost reply without replay or late focus or selection loss', async () => {
   const port = savedPort();
   const pending = deferred<ExclusionOutcome>();
@@ -577,6 +668,11 @@ it.each(['this-goal', 'all-goals'] as const)('recovers a timed-out %s exclusion 
     [exclusion.original, expect.any(AbortSignal)],
     [exclusion.original, expect.any(AbortSignal)],
   ]);
+  button('Back to saved company').click();
+  const opener = button('Exclude employer');
+  expect(opener.getAttribute('aria-disabled')).toBe('true');
+  opener.click();
+  expect(port.reviewSavedEmployer).toHaveBeenCalledOnce();
 });
 
 it('recovers a timed-out reinstatement through Check without resubmitting its exact closure', async () => {
