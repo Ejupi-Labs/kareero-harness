@@ -389,6 +389,28 @@ impl<'a> Store<'a> {
         .ok_or_else(unavailable)
     }
 
+    #[cfg(target_os = "linux")]
+    pub(super) fn with_complete_campaign_reply_session<T>(
+        &self,
+        goal: &str,
+        is_current: impl Fn() -> bool,
+        read: impl FnOnce(&Connection, &Session, &dyn Fn() -> Result<()>) -> Result<T>,
+    ) -> Result<T> {
+        uuid(goal)?;
+        if !is_current() {
+            return Err(unavailable());
+        }
+        self.with_compatible_history(is_current, |conn, still_original| {
+            if conn.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))? < 2 {
+                return Err(unavailable());
+            }
+            let session = complete_campaign_reply_session(conn, goal)?;
+            still_original()?;
+            read(conn, &session, still_original)
+        })?
+        .ok_or_else(unavailable)
+    }
+
     pub fn read(&self, goal: &str) -> Result<Session> {
         uuid(goal)?;
         Ok(self
@@ -665,21 +687,10 @@ pub(super) fn load(conn: &Connection, goal: &str) -> Result<Session> {
 }
 
 #[cfg(target_os = "linux")]
-fn complete_mail_population(
-    conn: &Connection,
-    goal: &str,
-) -> Result<Vec<super::types::Application>> {
+fn bounded_campaign_session_state(conn: &Connection, goal: &str) -> Result<(i64, String)> {
     // Refuse an incomplete projection before allocation. The ordinary goal
     // session API may synthesize an empty session for an absent original.
     const MAX_STATE_BYTES: i64 = 24 * 1024 * 1024;
-    #[derive(serde::Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Population {
-        goal_id: String,
-        revision: i64,
-        applications: Vec<super::types::Application>,
-    }
-
     let (revision, state): (i64, Option<String>) = conn
         .query_row(
             "SELECT revision, CASE WHEN length(CAST(state AS BLOB)) <= ?2 THEN state END \
@@ -689,16 +700,65 @@ fn complete_mail_population(
         )
         .optional()?
         .ok_or_else(unavailable)?;
-    let state = state.ok_or_else(unavailable)?;
-    let population: Population = serde_json::from_str(&state).map_err(|_| unavailable())?;
+    Ok((revision, state.ok_or_else(unavailable)?))
+}
+
+#[cfg(target_os = "linux")]
+fn check_campaign_population(
+    actual_goal: &str,
+    goal: &str,
+    actual_revision: i64,
+    revision: i64,
+    applications: usize,
+) -> Result<()> {
     if revision <= 0
-        || population.revision != revision
-        || population.goal_id != goal
-        || population.applications.len() > super::delivery::MAX_SESSION_APPLICATIONS
+        || actual_revision != revision
+        || actual_goal != goal
+        || applications > super::delivery::MAX_SESSION_APPLICATIONS
     {
         return Err(unavailable());
     }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn complete_mail_population(
+    conn: &Connection,
+    goal: &str,
+) -> Result<Vec<super::types::Application>> {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Population {
+        goal_id: String,
+        revision: i64,
+        applications: Vec<super::types::Application>,
+    }
+    let (revision, state) = bounded_campaign_session_state(conn, goal)?;
+    let population: Population = serde_json::from_str(&state).map_err(|_| unavailable())?;
+    check_campaign_population(
+        &population.goal_id,
+        goal,
+        population.revision,
+        revision,
+        population.applications.len(),
+    )?;
     Ok(population.applications)
+}
+
+#[cfg(target_os = "linux")]
+fn complete_campaign_reply_session(conn: &Connection, goal: &str) -> Result<Session> {
+    let (revision, state) = bounded_campaign_session_state(conn, goal)?;
+    // Session only deserializes the persistent count. The reply projection is
+    // assembled from the independent ledger in this same held snapshot.
+    let session: Session = serde_json::from_str(&state).map_err(|_| unavailable())?;
+    check_campaign_population(
+        &session.goal_id,
+        goal,
+        i64::try_from(session.revision).map_err(|_| unavailable())?,
+        revision,
+        session.applications.len(),
+    )?;
+    Ok(session)
 }
 
 fn write_state(tx: &Transaction<'_>, session: &mut Session) -> Result<()> {

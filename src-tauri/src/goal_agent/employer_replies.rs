@@ -1,8 +1,8 @@
 use super::{
     delivery, history, store,
     types::{
-        AgentError, ApplicationReview, DeliveryStatus, ReportedReply, Result, Session,
-        UpdateAction, UpdateInput, now, text, unavailable, uuid,
+        AgentError, Application, ApplicationReview, DeliveryReceipt, DeliveryStatus, ReportedReply,
+        Result, Session, UpdateAction, UpdateInput, now, text, unavailable, uuid,
     },
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -191,6 +191,43 @@ fn reservation(
     Ok(Some(Reservation { url_key: owned_url }))
 }
 
+pub(super) fn verify_accepted_application(
+    session: &Session,
+    app: &Application,
+    receipt: &DeliveryReceipt,
+) -> Result<()> {
+    if app.expiry_before_handoff.is_some()
+        || app.mandate_id.as_deref().is_none_or(|id| uuid(id).is_err())
+        || session
+            .applications
+            .iter()
+            .filter(|other| {
+                other.attempt_id.as_deref() == Some(receipt.attempt_id.as_str())
+                    || other
+                        .receipt
+                        .as_ref()
+                        .is_some_and(|original| original.attempt_id == receipt.attempt_id)
+            })
+            .count()
+            != 1
+    {
+        return Err(unavailable());
+    }
+    let review = &app.review;
+    if !valid_digest(&app.review_digest)
+        || delivery::review_digest(review)? != app.review_digest
+        || !valid_digest(&review.posting_identity)
+        || !canonical_text(&review.account_id, 160, false, false)
+        || !canonical_text(&review.account_label, 200, false, false)
+        || !canonical_text(&review.account_generation, 240, false, false)
+        || !canonical_text(&review.sender_key, 128, false, false)
+        || delivery::address(&review.recipient).ok().as_deref() != Some(review.recipient.as_str())
+    {
+        return Err(unavailable());
+    }
+    Ok(())
+}
+
 fn original_proof(
     db: &Connection,
     session: &Session,
@@ -223,35 +260,8 @@ fn original_proof(
                 && receipt.settled_at == reply.settled_at
         })
         .ok_or_else(|| AgentError::new("delivery_unconfirmed"))?;
-    if app.expiry_before_handoff.is_some()
-        || app.mandate_id.as_deref().is_none_or(|id| uuid(id).is_err())
-        || session
-            .applications
-            .iter()
-            .filter(|other| {
-                other.attempt_id.as_deref() == Some(receipt.attempt_id.as_str())
-                    || other
-                        .receipt
-                        .as_ref()
-                        .is_some_and(|original| original.attempt_id == receipt.attempt_id)
-            })
-            .count()
-            != 1
-    {
-        return Err(unavailable());
-    }
+    verify_accepted_application(session, app, receipt)?;
     let review = &app.review;
-    if !valid_digest(&app.review_digest)
-        || delivery::review_digest(review)? != app.review_digest
-        || !valid_digest(&review.posting_identity)
-        || !canonical_text(&review.account_id, 160, false, false)
-        || !canonical_text(&review.account_label, 200, false, false)
-        || !canonical_text(&review.account_generation, 240, false, false)
-        || !canonical_text(&review.sender_key, 128, false, false)
-        || delivery::address(&review.recipient).ok().as_deref() != Some(review.recipient.as_str())
-    {
-        return Err(unavailable());
-    }
     if app.review_digest != reply.review_digest {
         return Err(AgentError::new("review_changed"));
     }
@@ -438,6 +448,64 @@ pub(super) fn read(db: &Connection, session: &Session) -> Result<Vec<ReportedRep
         return Err(unavailable());
     }
     Ok(reports)
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CampaignReply {
+    revision: u64,
+    response: super::types::EmployerResponse,
+    received_on: Option<String>,
+    note: String,
+    recorded_at: String,
+}
+
+/// Select only after the complete ledger has been validated by its owner.
+#[cfg(target_os = "linux")]
+pub(super) fn select_campaign_replies(
+    verified: Vec<ReportedReply>,
+    goal: &str,
+    application: &str,
+    review_digest: &str,
+    receipt: &DeliveryReceipt,
+) -> Result<Vec<CampaignReply>> {
+    if verified.len() > MAX_REPORTS as usize {
+        return Err(unavailable());
+    }
+    let mut previous = 0;
+    let mut replies = Vec::new();
+    for reply in verified {
+        if reply.goal_id != goal
+            || !(2..=MAX_WIRE_REVISION).contains(&reply.revision)
+            || reply.revision <= previous
+        {
+            return Err(unavailable());
+        }
+        previous = reply.revision;
+        if reply.application_id != application {
+            if reply.attempt_id == receipt.attempt_id {
+                return Err(unavailable());
+            }
+            continue;
+        }
+        if reply.review_digest != review_digest
+            || reply.attempt_id != receipt.attempt_id
+            || reply.provider_ref != receipt.provider_ref
+            || reply.settled_at != receipt.settled_at
+        {
+            return Err(unavailable());
+        }
+        replies.push(CampaignReply {
+            revision: reply.revision,
+            response: reply.response,
+            received_on: reply.received_on,
+            note: reply.note,
+            recorded_at: reply.recorded_at,
+        });
+    }
+    replies.reverse();
+    Ok(replies)
 }
 
 pub(super) fn confirms_request(session: &Session, input: &UpdateInput) -> Result<()> {
