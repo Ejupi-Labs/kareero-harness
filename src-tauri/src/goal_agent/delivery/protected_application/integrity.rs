@@ -2,6 +2,10 @@
 //! original store and always roll back. Never save a replacement receipt.
 use super::*;
 
+pub(crate) fn require_attempt(application: &Application, expected: Option<&str>) {
+    assert_eq!(application.attempt_id.as_deref(), expected);
+}
+
 pub(crate) fn require_original_approval(held: &HeldSavedGoal<'_>, id: &str) -> Result<()> {
     database::write(held.profile, |tx, current| {
         let session = store::load(&tx, &held.goal.id)?;

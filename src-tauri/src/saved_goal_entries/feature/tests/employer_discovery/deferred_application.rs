@@ -462,7 +462,7 @@ fn an_exclusion_after_claim_keeps_both_reservations_without_contact() {
         .unwrap()
         .unwrap();
     assert_eq!(before.1, Prevention::Excluded);
-    assert_eq!(claimed.applications[0].attempt_id.as_ref(), Some(&before.0));
+    campaign::integrity::require_attempt(&claimed.applications[0], Some(&before.0));
     visit.retry_refused(&input);
     // The other employer shares the same publisher, title and recipient.
     let other = visit.approved(1);
@@ -609,7 +609,7 @@ fn a_later_exclusion_preserves_the_original_application_arrival() {
         receipt.attempt_id
     );
     assert_eq!(later.applications[1].status, DeliveryStatus::Approved);
-    assert!(later.applications[1].attempt_id.is_none());
+    campaign::integrity::require_attempt(&later.applications[1], None);
     assert_eq!(later.applications[2].status, DeliveryStatus::Uncertain);
     assert!(later.applications[2].receipt.is_none());
     assert!(
