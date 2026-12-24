@@ -208,6 +208,41 @@ input[readonly], textarea[readonly] { background: var(--soft); }
   line-height: 1.4;
   overflow-wrap: anywhere;
 }
+
+.saved-cv-text > .button { margin-block-end: 1rem; }
+.saved-cv-text > .button[hidden] { display: none; }
+[data-saved-cv-passage-review] {
+  display: grid;
+  gap: .85rem;
+  margin-block-end: 1.3rem;
+  padding-block-end: 1.1rem;
+  border-block-end: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+[data-saved-cv-passage-review] > * { min-inline-size: 0; margin: 0; }
+[data-saved-cv-passage-review] h4 { font-size: 1.125rem; }
+[data-saved-cv-passage-review] h4:focus { outline: 3px solid var(--focus); outline-offset: 3px; }
+[data-saved-cv-passage-review] h5 { font-size: 1rem; }
+[data-saved-cv-passage-review] button { justify-self: start; max-inline-size: 100%; }
+[data-passage-navigation] { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem; }
+[data-passage-navigation] label { flex-basis: 100%; }
+[data-passage-navigation] select { inline-size: 100%; min-inline-size: 0; }
+[data-passage-navigation] [aria-disabled="true"] { background: var(--soft); color: var(--muted); cursor: default; }
+[data-passage-text] {
+  white-space: pre-wrap;
+  unicode-bidi: plaintext;
+  border-inline-start: .22rem solid var(--focus);
+  padding: .8rem 1rem;
+  background: var(--surface);
+}
+[data-passage-source], [data-passage-reference] { color: var(--muted); }
+[data-passage-choices] { border: 0; padding: 0; }
+[data-passage-choices] legend { font-weight: 650; padding: 0; }
+:is([data-passage-choices], [data-passage-missing]) > div { display: flex; align-items: baseline; gap: .75rem; }
+:is([data-passage-choices], [data-passage-missing]) input { flex: none; width: 1.125rem; height: 1.125rem; padding: 0; margin: 0; accent-color: var(--action); }
+:is([data-passage-choices], [data-passage-missing]) label { flex: 1; padding-block: .45rem; font-weight: 500; cursor: pointer; }
+[data-passage-summary] { background: var(--soft); padding: .8rem; border-radius: .4rem; }
+
 .saved-cv-supporting-details {
   margin-block-start: 1.15rem;
   padding-block-start: .75rem;
