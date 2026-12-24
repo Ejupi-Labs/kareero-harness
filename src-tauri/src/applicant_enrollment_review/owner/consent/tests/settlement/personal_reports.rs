@@ -53,6 +53,9 @@ fn fresh_confirmation_proves_unused_report_storage_without_initializing_it() {
     .unwrap();
     assert_eq!(fs::read(&record).unwrap(), bytes);
     assert!(!writing.join(MAIN).exists());
+    println!(
+        "\nKAREERO_REPORT_STORAGE_CHECK fresh_confirmation_proves_unused_report_storage_without_initializing_it"
+    );
 }
 
 #[test]
@@ -88,6 +91,9 @@ fn report_purpose_lends_only_its_original_writing_owner_and_never_assessment_acc
             Ok(())
         })
         .unwrap();
+    println!(
+        "\nKAREERO_REPORT_STORAGE_CHECK report_purpose_lends_only_its_original_writing_owner_and_never_assessment_access"
+    );
 }
 
 #[test]
@@ -130,6 +136,9 @@ fn a_lost_or_replaced_unused_witness_cannot_be_rebuilt_by_open_or_save() {
     assert!(save().is_err());
     assert!(!writing.join(MAIN).exists());
     assert!(!writing.join(JOURNAL).exists());
+    println!(
+        "\nKAREERO_REPORT_STORAGE_CHECK a_lost_or_replaced_unused_witness_cannot_be_rebuilt_by_open_or_save"
+    );
 }
 
 #[test]
@@ -177,6 +186,9 @@ fn deliberate_first_use_commits_the_two_original_names_and_never_recreates_a_mis
     assert!(!journal.exists());
     assert_eq!(fs::metadata(&main).unwrap().ino(), original_main.ino());
     assert_eq!(fs::read(&record).unwrap(), complete);
+    println!(
+        "\nKAREERO_REPORT_STORAGE_CHECK deliberate_first_use_commits_the_two_original_names_and_never_recreates_a_missing_file"
+    );
 }
 
 #[test]
@@ -225,6 +237,9 @@ fn a_consumed_unused_witness_cannot_return_to_first_use_after_its_prefix_is_rest
     assert!(!writing.join(MAIN).exists());
     assert!(!writing.join(JOURNAL).exists());
     assert_eq!(fs::read(&spent).unwrap(), consumed);
+    println!(
+        "\nKAREERO_REPORT_STORAGE_CHECK a_consumed_unused_witness_cannot_return_to_first_use_after_its_prefix_is_restored"
+    );
 }
 
 #[test]
@@ -261,21 +276,21 @@ fn lost_original_posting_during_first_use_holds_before_any_report_file_can_be_cr
         })
         .is_err()
     );
+    println!(
+        "\nKAREERO_REPORT_STORAGE_CHECK lost_original_posting_during_first_use_holds_before_any_report_file_can_be_created"
+    );
 }
 
 const ORDINARY_RECEIPTS: &str = "ordinary-report-receipts.json";
 
 #[test]
-#[ignore = "requires the isolated account and controlled official Campaign fixture"]
+#[ignore = "requires the fresh isolated account for the original report writer"]
 fn save_reports_from_the_actual_selected_goal() {
     use crate::saved_goal_entries::write_ordinary_reports;
     use std::{io::Write, os::unix::fs::OpenOptionsExt};
     let (location, config) =
         isolated_application_paths().expect("marked isolated Linux account case");
     let case = PathBuf::from(std::env::var_os("KAREERO_ACCOUNT_REVIEW_CASE").unwrap());
-    let fixture = PathBuf::from(
-        std::env::var_os("KAREERO_PRIOR_APPLICATION_FIXTURE").expect("controlled Campaign fixture"),
-    );
     let owner = ApplicantSetupReviews::default();
     let ReviewStatus::Generation { generation } = owner.review(ReviewAction::ReadGeneration, None)
     else {
@@ -304,7 +319,7 @@ fn save_reports_from_the_actual_selected_goal() {
         }
     ));
     assert_eq!(prepared, Some(true));
-    let evidence = write_ordinary_reports(&location, &config, &fixture);
+    let evidence = write_ordinary_reports(&location, &config);
     let bytes = serde_json::to_vec(&evidence).unwrap();
     assert!(bytes.len() <= 64 * 1024);
     let mut file = fs::OpenOptions::new()
@@ -317,6 +332,7 @@ fn save_reports_from_the_actual_selected_goal() {
     file.sync_all().unwrap();
     File::open(case).unwrap().sync_all().unwrap();
     assert!(fs::read(location.join("old-saved-item")).unwrap() == b"synthetic existing saved item");
+    println!("\nKAREERO_PERSONAL_APPLICATION_CHECK writer originals=2 namesakes=1");
 }
 
 #[test]
@@ -343,4 +359,5 @@ fn read_reports_from_the_actual_selected_goal_in_a_new_process() {
     let evidence: OrdinaryReportEvidence = serde_json::from_reader(file).unwrap();
     read_ordinary_reports(&location, &config, &evidence);
     assert!(fs::read(location.join("old-saved-item")).unwrap() == b"synthetic existing saved item");
+    println!("\nKAREERO_PERSONAL_APPLICATION_CHECK reader originals=2 namesakes=1");
 }
