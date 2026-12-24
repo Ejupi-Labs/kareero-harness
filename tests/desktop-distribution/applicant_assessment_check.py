@@ -86,7 +86,8 @@ REPORT_STORAGE = (
 )
 CASES.update({name: REPORT_OWNER + name for name in REPORT_STORAGE})
 CHECKS.update({name: "KAREERO_REPORT_STORAGE_CHECK " + name for name in REPORT_STORAGE})
-REPORT_RETURN = ("report-writer", "report-reader", "report-editor", "report-verifier")
+REPORT_RETURN = ("report-writer", "report-reader", "report-editor", "report-verifier",
+                 "report-retainer", "report-resolver", "report-retrier", "report-witness")
 CASES["report-writer"] = REPORT_OWNER + "save_reports_from_the_actual_selected_goal"
 CASES["report-reader"] = REPORT_OWNER + "read_reports_from_the_actual_selected_goal_in_a_new_process"
 CASES["report-editor"] = REPORT_OWNER + "change_one_report_on_the_actual_selected_goal"
@@ -95,6 +96,14 @@ CHECKS["report-writer"] = "KAREERO_PERSONAL_APPLICATION_CHECK writer originals=2
 CHECKS["report-reader"] = "KAREERO_PERSONAL_APPLICATION_CHECK reader originals=2 namesakes=1"
 CHECKS["report-editor"] = "KAREERO_PERSONAL_APPLICATION_CHECK editor originals=2 revisions=3 namesakes=1"
 CHECKS["report-verifier"] = "KAREERO_PERSONAL_APPLICATION_CHECK verifier originals=2 revisions=3 namesakes=1"
+CASES["report-retainer"] = REPORT_OWNER + "retain_the_interrupted_personal_report"
+CASES["report-resolver"] = REPORT_OWNER + "resolve_the_interrupted_personal_report_after_restart"
+CASES["report-retrier"] = REPORT_OWNER + "retry_the_verified_personal_report_after_restart"
+CASES["report-witness"] = REPORT_OWNER + "read_the_recovered_personal_report_after_restart"
+CHECKS["report-retainer"] = "KAREERO_PERSONAL_APPLICATION_CHECK retainer originals=3 reports=2 namesakes=1"
+CHECKS["report-resolver"] = "KAREERO_PERSONAL_APPLICATION_CHECK resolver originals=3 reports=2 namesakes=1"
+CHECKS["report-retrier"] = "KAREERO_PERSONAL_APPLICATION_CHECK retrier originals=3 reports=3 namesakes=1"
+CHECKS["report-witness"] = "KAREERO_PERSONAL_APPLICATION_CHECK witness originals=3 reports=3 namesakes=1"
 ACCEPTED_RETURN = ("mail-writer", "mail-reader")
 ACCEPTED_OWNER = REPORT_OWNER + "accepted_campaign_mail::"
 CASES["mail-writer"] = ACCEPTED_OWNER + "save_the_accepted_campaign_email_from_the_selected_goal"
@@ -114,6 +123,10 @@ REPORT_STEPS = {
                       "earlier_correction", "original_email", "sibling_email", "namesake", "unrelated", "complete"),
     "report-verifier": ("handoff", "applicant", "history", "chain", "correction_check", "withdrawal_check",
                         "originals", "original_email", "sibling_email", "namesake", "unrelated", "complete"),
+    "report-retainer": ("handoff", "applicant", "history", "retained", "namesake", "complete"),
+    "report-resolver": ("handoff", "applicant", "history", "fenced", "namesake", "complete"),
+    "report-retrier": ("handoff", "applicant", "history", "recovered", "namesake", "complete"),
+    "report-witness": ("handoff", "applicant", "history", "committed", "namesake", "complete"),
 }
 REPORT_PROGRESS = "KAREERO_REPORT_PROGRESS"
 CHECK_SIGNALS = ("KAREERO_ACCOUNT_CHECK", "KAREERO_WRITING_CHECK", "KAREERO_LOCAL_LETTER_CHECK",
