@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tauri::{
     App, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
-    ipc::{CallbackFn, InvokeBody},
+    ipc::{CallbackFn, InvokeBody, InvokeResponseBody},
     test::{INVOKE_KEY, MockRuntime, get_ipc_response, mock_builder},
     webview::InvokeRequest,
 };
@@ -76,7 +76,7 @@ fn employer_window(
             super::super::employer_decisions::visit_employer_decisions,
             super::super::employer_decisions::experience::visit_private_experience
         ])
-        .build(tauri::generate_context!())
+        .build(employer_context())
         .unwrap();
     let main = WebviewWindowBuilder::new(&app, "main", WebviewUrl::App("index.html".into()))
         .build()
@@ -95,7 +95,7 @@ fn enter(entries: &Entries, caller: &Caller, issuer: &dyn ApplicantAuthority, go
 }
 
 fn native_reply(main: &WebviewWindow<MockRuntime>, command: &str, input: Value) -> Value {
-    get_ipc_response(
+    let response = get_ipc_response(
         main,
         InvokeRequest {
             cmd: command.into(),
@@ -106,9 +106,8 @@ fn native_reply(main: &WebviewWindow<MockRuntime>, command: &str, input: Value) 
             headers: Default::default(),
             invoke_key: INVOKE_KEY.into(),
         },
-    )
-    .map(|ok| ok.deserialize::<Value>().unwrap())
-    .unwrap_or(Value::Null)
+    );
+    decode_employer_reply(command, response)
 }
 
 fn resolve_company(
@@ -591,4 +590,132 @@ impl ColdEvidence {
         receipt["applicableCoverage"] = json!(["all-goals"]);
         receipt
     }
+}
+
+fn employer_context() -> tauri::Context<MockRuntime> {
+    use tauri::utils::acl::{
+        ExecutionContext,
+        resolved::{Resolved, ResolvedCommand},
+    };
+
+    // Keep the installed configuration and profile lookup. Give only this
+    // fixture its own local main-window authority for the registered handlers.
+    let mut context = tauri::generate_context!();
+    assert_production_employer_permissions(&mut context);
+    let local_main = ResolvedCommand {
+        context: ExecutionContext::Local,
+        windows: vec!["main".parse().unwrap()],
+        ..Default::default()
+    };
+    let resolved = Resolved {
+        has_app_acl: true,
+        allowed_commands: [
+            "read_followed_companies_shelf",
+            "visit_employer_decisions",
+            PRIVATE_COMMAND,
+        ]
+        .into_iter()
+        .map(|command| (command.into(), vec![local_main.clone()]))
+        .collect(),
+        ..Default::default()
+    };
+    *context.runtime_authority_mut() = tauri::runtime_authority!(Default::default(), resolved);
+    context
+}
+
+fn decode_employer_reply(command: &str, response: Result<InvokeResponseBody, Value>) -> Value {
+    match response {
+        Ok(body) => body
+            .deserialize::<Value>()
+            .unwrap_or_else(|_| panic!("Invalid employer fixture IPC response body")),
+        // The two controlled commands serialize their unit Unavailable error
+        // as null. Framework and shelf errors must fail the fixture visibly.
+        Err(Value::Null) if matches!(command, "visit_employer_decisions" | PRIVATE_COMMAND) => {
+            Value::Null
+        }
+        Err(_) => panic!("Unexpected employer fixture IPC response"),
+    }
+}
+
+#[test]
+fn production_employer_permissions_keep_both_controlled_commands_closed() {
+    let mut context: tauri::Context<MockRuntime> = tauri::generate_context!();
+    assert_production_employer_permissions(&mut context);
+}
+
+fn assert_production_employer_permissions(context: &mut tauri::Context<MockRuntime>) {
+    let authority = context.runtime_authority_mut();
+    for command in ["visit_employer_decisions", PRIVATE_COMMAND] {
+        assert!(
+            authority
+                .resolve_access(command, "main", "main", &tauri::ipc::Origin::Local)
+                .is_none()
+        );
+    }
+    assert!(
+        authority
+            .resolve_access(
+                "read_followed_companies_shelf",
+                "main",
+                "main",
+                &tauri::ipc::Origin::Local
+            )
+            .is_some()
+    );
+}
+
+#[test]
+fn controlled_employer_fixture_permissions_cover_only_its_local_main_handlers() {
+    use tauri::ipc::Origin;
+    let mut context = employer_context();
+    assert_eq!(
+        context.config().identifier,
+        env!("KAREERO_DESKTOP_IDENTIFIER")
+    );
+    let authority = context.runtime_authority_mut();
+    let remote = Origin::Remote {
+        url: "https://example.test/".parse().unwrap(),
+    };
+    for command in [
+        "read_followed_companies_shelf",
+        "visit_employer_decisions",
+        PRIVATE_COMMAND,
+    ] {
+        assert!(
+            authority
+                .resolve_access(command, "main", "main", &Origin::Local)
+                .is_some()
+        );
+        assert!(
+            authority
+                .resolve_access(command, "other", "other", &Origin::Local)
+                .is_none()
+        );
+        assert!(
+            authority
+                .resolve_access(command, "main", "main", &remote)
+                .is_none()
+        );
+    }
+    assert!(
+        authority
+            .resolve_access("read_followed_company", "main", "main", &Origin::Local)
+            .is_none()
+    );
+}
+
+#[test]
+fn controlled_employer_fixture_preserves_a_native_unavailable_refusal() {
+    let native = serde_json::to_value(Unavailable).unwrap();
+    assert!(decode_employer_reply("visit_employer_decisions", Err(native.clone())).is_null());
+    assert!(decode_employer_reply(PRIVATE_COMMAND, Err(native)).is_null());
+}
+
+#[test]
+#[should_panic(expected = "Unexpected employer fixture IPC response")]
+fn controlled_employer_fixture_stops_on_a_transport_rejection() {
+    decode_employer_reply(
+        "visit_employer_decisions",
+        Err(json!("Not registered in this test host")),
+    );
 }
