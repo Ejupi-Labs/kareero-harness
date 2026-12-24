@@ -44,7 +44,10 @@ jobs:
           export KAREERO_TEST_OWNER_DIRECTORY="$fixture_root"
           cargo test --manifest-path src-tauri/Cargo.toml --workspace --locked
           # The private store has its own lockfile outside the desktop workspace.
-          cargo test --manifest-path src-tauri/crates/private-sqlite/Cargo.toml --locked --lib
+          private_output=$(mktemp -d "$RUNNER_TEMP/kareero-private-store.XXXXXXXXXX")
+          cargo test --manifest-path src-tauri/crates/private-sqlite/Cargo.toml --locked --lib --target-dir "$private_output"
+          untracked=$(git ls-files --others --exclude-standard)
+          test -z "$untracked"
       - name: Reopen saved assessments as a fresh Linux applicant
         timeout-minutes: 24
         env:
