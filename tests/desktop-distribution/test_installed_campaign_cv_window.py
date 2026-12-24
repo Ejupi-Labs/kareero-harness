@@ -218,7 +218,7 @@ class KeyboardEvidence(unittest.TestCase):
                         cv.index_nodes(rows)['caption-text']['text'] += ' changed'
                     else:
                         next(member for member in rows if member['id'] == 'section')['states'].clear()
-                        issue = 'content-ancestry' if shortlist else 'embedding-shape'
+                        issue = 'content-ancestry' if shortlist else 'embedding-visibility'
                     journey = cv.Journey(Mock(), Mock())
                     journey.snapshot = Mock(return_value=(rows, (0, 0, 100, 100)))
                     journey.key = Mock()
