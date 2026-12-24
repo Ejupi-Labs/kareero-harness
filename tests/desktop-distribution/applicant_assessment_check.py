@@ -86,6 +86,19 @@ CASES["company-reader"] = (COMPANY_OWNER +
 CHECKS["company-existing"] = "KAREERO_COMPANY_SHELF_CHECK existing originals=2 revisions=3"
 CHECKS["company-settled"] = "KAREERO_COMPANY_SHELF_CHECK settled passive=1"
 CHECKS["company-reader"] = "KAREERO_COMPANY_SHELF_CHECK reader scoped=1"
+COMPANY_WRITES = (
+    "explicit_follow_provisions_one_original_and_a_later_owner_read_recovers_it",
+    "rolled_back_first_follow_leaves_an_unconfirmed_original_and_never_replays",
+    "settled_unused_company_namespace_recovers_one_exact_follow_after_reply_loss",
+    "withdraw_after_company_migration_start",
+    "withdraw_after_company_migration_settlement",
+    "withdraw_after_company_provisioning_start",
+    "withdraw_after_company_directory_creation",
+    "withdraw_after_company_main_creation",
+)
+CASES.update({name: COMPANY_OWNER + "writer::" + name for name in COMPANY_WRITES})
+CHECKS.update({name: "KAREERO_COMPANY_WRITE_CHECK " + name for name in COMPANY_WRITES})
+COMPANY_CASES = (*COMPANY_SHELF, *COMPANY_WRITES)
 REPORT_OWNER = PARENT + "personal_reports::"
 REPORT_STORAGE = (
     "fresh_confirmation_proves_unused_report_storage_without_initializing_it",
@@ -121,7 +134,7 @@ REPORT_STEPS = {
 REPORT_PROGRESS = "KAREERO_REPORT_PROGRESS"
 CHECK_SIGNALS = ("KAREERO_ACCOUNT_CHECK", "KAREERO_WRITING_CHECK", "KAREERO_LOCAL_LETTER_CHECK",
                  "KAREERO_REPORT_STORAGE_CHECK", "KAREERO_PERSONAL_APPLICATION_CHECK",
-                 "KAREERO_COMPANY_SHELF_CHECK")
+                 "KAREERO_COMPANY_SHELF_CHECK", "KAREERO_COMPANY_WRITE_CHECK")
 REPORT_EVIDENCE = "ordinary-report-receipts.json"
 WRITING_EVIDENCE = "writing-direction-restart-evidence.json"
 OLDER_ITEM = b"synthetic existing saved item"
@@ -239,12 +252,12 @@ def check_output(case, output):
         check_local_letter_entry(case, lines, results[0])
     else:
         require(signals == [CHECKS[case]])
-    if case in REPORT_RETURN or case in REPORT_STORAGE or case in COMPANY_SHELF:
+    if case in REPORT_RETURN or case in REPORT_STORAGE or case in COMPANY_CASES:
         header = f"---- {CASES[case]} stdout ----"
         require(lines.count(header) == 1
                 and lines.index(f"test {CASES[case]} ... ok") < lines.index(header)
                 < lines.index(CHECKS[case]) < lines.index(results[0]))
-        if case in REPORT_RETURN or case in COMPANY_SHELF:
+        if case in REPORT_RETURN or case in COMPANY_CASES:
             require([line for line in lines if line.startswith("---- ") and line.endswith(" ----")] == [header])
             require([line for line in lines if line.startswith("test ") and not line.startswith("test result:")]
                     == [f"test {CASES[case]} ... ok"])
