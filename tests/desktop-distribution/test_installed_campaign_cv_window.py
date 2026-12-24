@@ -1780,6 +1780,66 @@ class OriginalDraftArrival(unittest.TestCase):
         fixture.journey.snapshot.assert_called_once_with()
         self.assertEqual(fixture.listener.deregister.call_count, len(cv.ARRIVAL_EVENTS))
 
+    def test_named_sibling_branches_cannot_supply_a_review_or_save_action(self):
+        for role in ('article', 'form', 'section'):
+            for stage in ('binding', 'arrival'):
+                with self.subTest(role=role, stage=stage):
+                    fixture = self.fixture(flat_file=True)
+                    outside = ArrivalNode(role, 'Another activity', fixture.editor)
+                    if stage == 'binding':
+                        fixture.editor.children.remove(fixture.activation)
+                        fixture.activation.parent = outside
+                        outside.children.append(fixture.activation)
+                        fixture.tree[:] = fixture.projection()
+                        fixture.journey.focus.return_value = next(
+                            item for item in fixture.tree if item['id'] is fixture.activation)
+                        reason = 'binding'
+                    else:
+                        fixture.journey.key.side_effect = lambda _: ArrivalNode(
+                            'push button', self.reviewed, outside, states=cv.AVAILABLE)
+                        reason = 'no-signal-timeout'
+
+                    with (self.clock(), self.assertRaisesRegex(
+                            cv.WindowFailure, f'^campaign-draft-original-review-arrival-{reason}$')):
+                        self.activate(fixture)
+                    self.assertEqual(fixture.journey.key.call_count, int(stage == 'arrival'))
+                    fixture.journey.snapshot.assert_called_once_with()
+
+    def test_anonymous_layout_wrapper_can_present_the_reviewed_save_action(self):
+        fixture = self.fixture(flat_file=True)
+        layout = ArrivalNode('section', parent=fixture.editor)
+        fixture.editor.children.remove(fixture.activation)
+        fixture.activation.parent = layout
+        layout.children.append(fixture.activation)
+        fixture.tree[:] = fixture.projection()
+        fixture.journey.focus.return_value = next(item for item in fixture.tree if item['id'] is fixture.activation)
+        fixture.journey.key.side_effect = lambda _: ArrivalNode(
+            'push button', self.reviewed, layout, states=cv.AVAILABLE)
+
+        with self.clock():
+            self.assertEqual(self.activate(fixture), 15)
+        fixture.journey.key.assert_called_once_with('Return')
+
+    def test_result_already_in_the_native_pre_input_read_is_not_new_on_return(self):
+        fixture = self.fixture(flat_file=True)
+        previous = ArrivalNode('push button', 'Earlier action', fixture.editor, states=cv.AVAILABLE)
+        fixture.tree[:] = fixture.projection()
+        fixture.journey.focus.return_value = next(item for item in fixture.tree if item['id'] is fixture.activation)
+
+        def register(kind, *_):
+            if kind == cv.ARRIVAL_EVENTS[-1]:
+                fixture.editor.children.remove(previous)
+                previous.parent = None
+                ArrivalNode('push button', self.reviewed, fixture.editor, states=cv.AVAILABLE)
+            return True
+
+        fixture.listener.register_with_app.side_effect = register
+        with (self.clock(), self.assertRaisesRegex(
+                cv.WindowFailure, '^campaign-draft-original-review-arrival-no-signal-timeout$')):
+            self.activate(fixture)
+        fixture.journey.key.assert_called_once_with('Return')
+        fixture.journey.snapshot.assert_called_once_with()
+
     def test_post_input_presentation_cannot_cross_the_next_heading(self):
         fixture = self.fixture(flat_editor=True, flat_file=True)
 
@@ -1806,6 +1866,15 @@ class OriginalDraftArrival(unittest.TestCase):
         inspect = row('inspect', 'file', 'push button', inspect_name)
         tree = [row('doc', None, 'document web'), *start]
         self.assertEqual(cv.saved_file([*tree, *evidence, inspect])[:2], (self.version, 42))
+        evidence_group = row('evidence', 'file', 'grouping',
+                             f'{cv.FILENAME} Saved file version {self.version} Revision 1 · 42 bytes')
+        grouped = [dict(item, parent='evidence', actual_parent='evidence') for item in evidence]
+        self.assertEqual(cv.saved_file([*tree, evidence_group, *grouped, inspect])[:2], (self.version, 42))
+        foreign = row('outside', 'file', 'article', 'Another activity')
+        for action_region in ([dict(inspect, parent='evidence')],
+                              [foreign, dict(inspect, parent='outside')]):
+            with self.assertRaisesRegex(cv.WindowFailure, '^campaign-draft-original-file-inspect$'):
+                cv.saved_file([*tree, evidence_group, *grouped, *action_region])
         for invalid in (
                 [inspect, *evidence],
                 [*evidence, row('next', 'file', 'heading', 'Another file'), inspect],
