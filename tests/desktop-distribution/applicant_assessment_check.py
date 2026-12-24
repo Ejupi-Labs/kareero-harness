@@ -180,9 +180,11 @@ REPORT_STEPS = {
     "report-witness": ("handoff", "applicant", "history", "committed", "namesake", "complete"),
 }
 REPORT_PROGRESS = "KAREERO_REPORT_PROGRESS"
+# The company shelf fixture calls only the four ordinary report helpers.
+COMPANY_EXISTING_REPORT_ROLES = ("report-writer", "report-reader", "report-editor", "report-verifier")
 COMPANY_EXISTING_PROGRESS = tuple(
     (case.removeprefix("report-"), step)
-    for case in REPORT_RETURN for step in REPORT_STEPS[case]
+    for case in COMPANY_EXISTING_REPORT_ROLES for step in REPORT_STEPS[case]
     if step not in ("enrollment", "unused_witness", "handoff", "complete")
 )
 COMPANY_FIXTURE_SOURCE = "src/applicant_enrollment_review/owner/consent/tests/settlement/company_shelf"

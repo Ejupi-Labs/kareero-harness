@@ -197,9 +197,11 @@ class AssessmentChecks(unittest.TestCase):
                                "reader scoped=1"),
         }
         self.assertEqual(driver.COMPANY_SHELF, tuple(expected))
-        # Here the ordinary helpers execute together. Enrollment and handoff
-        # belong only to the independent four-process visit.
-        inner = [line for case in REPORT_STEPS for line in progress(case)
+        # The nested visit executes the four ordinary helpers together. The
+        # recovery roles only run in the independent eight-process journey.
+        ordinary = ("report-writer", "report-reader", "report-editor", "report-verifier")
+        recovery = ("report-retainer", "report-resolver", "report-retrier", "report-witness")
+        inner = [line for case in ordinary for line in progress(case)
                  if line.split()[-1] not in ("enrollment", "unused_witness", "handoff", "complete")]
         for case, (name, end) in expected.items():
             self.assertEqual(CASES[case], owner + name)
@@ -225,6 +227,11 @@ class AssessmentChecks(unittest.TestCase):
                             output.replace(inner[-1], "").replace(signal, signal + "\n" + inner[-1])):
                     with self.assertRaises(CheckFailed):
                         check_output(case, bad)
+                for role in recovery:
+                    with self.subTest(recovery_role=role):
+                        for extra in (*progress(role, ("applicant",)), CHECKS[role]):
+                            with self.assertRaises(CheckFailed):
+                                check_output(case, output.replace(signal, extra + "\n" + signal))
             with self.assertRaises(CheckFailed):
                 check_output("two-goals", self.result("two-goals") + signal)
 
@@ -265,6 +272,7 @@ class AssessmentChecks(unittest.TestCase):
 
         for bad in (self.failed_report(existing, list(reversed(markers))),
                     self.failed_report(existing, [*markers, progress("report-reader")[1]]),
+                    self.failed_report(existing, [*markers, *progress("report-retainer", ("applicant",)), known]),
                     self.failed_report(existing, [*markers, "KAREERO_REPORT_PROGRESS writer history /private"]),
                     failed + "\n" + markers[-1],
                     failed.replace("running 1 test", "running 2 tests"),
