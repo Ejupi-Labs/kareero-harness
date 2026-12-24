@@ -260,6 +260,12 @@ def _writing_focused(rows, node):
     return len(focused) == 1 and focused[0] is node
 
 
+def _require_original_direction(rows, original, direction, reason):
+    field = _writing_control(rows, "Direction", ENTRIES, reason)
+    require(field is not None and field["control_identity"] == original["control_identity"]
+            and field.get("value") == direction, reason)
+
+
 def _writing_in_view(node, client):
     rect = node.get("rect")
     left, top, width, height = client
@@ -536,12 +542,14 @@ class Window:
             time.sleep(0.07)
         raise CheckFailure(reason)
 
-    def _writing_readback(self, name, roles, target, reason, accepts, *, pending_reason=None):
+    def _writing_readback(self, name, roles, target, reason, accepts, *, pending_reason=None, confirm_context=None):
         deadline = time.monotonic() + 15
         refusal = reason
         while time.monotonic() < deadline:
             rows, client = self._writing_snapshot()
             require(time.monotonic() < deadline, refusal)
+            if confirm_context is not None:
+                confirm_context(rows)
             node = _writing_control(rows, name, roles, reason)
             require(node is not None and node["control_identity"] == target["control_identity"]
                     and _writing_focused(rows, node), reason)
@@ -551,6 +559,47 @@ class Window:
                     return
                 refusal = pending_reason or reason
             time.sleep(0.12)
+        raise CheckFailure(refusal)
+
+    def _focus_writing_italian(self, field, direction):
+        binding = "writing-italian-binding"
+        focus = "writing-italian-focus"
+        visibility = "writing-italian-visibility"
+        deadline = time.monotonic() + 15
+        pinned = None
+        tabbed_from = []
+        arrived = False
+        refusal = binding
+        while time.monotonic() < deadline:
+            rows, client = self._writing_snapshot()
+            require(time.monotonic() < deadline, refusal)
+            _require_original_direction(rows, field, direction, binding)
+            node = _writing_control(rows, "Italian", CHECKBOXES, binding)
+            if pinned is not None:
+                require(node is not None and node["control_identity"] == pinned, binding)
+            if node is not None:
+                pinned = node["control_identity"]
+                require(pinned is not None, binding)
+                require("CHECKED" not in node["states"], "review-association")
+                owners = _writing_focus_owners(rows)
+                require(len(owners) <= 1, focus)
+                owner = owners[0] if owners else None
+                refusal = focus
+                if owner is node:
+                    arrived = True
+                    if _writing_in_view(node, client):
+                        return node
+                    refusal = visibility
+                else:
+                    require(not arrived and "FOCUSED" not in node["states"], focus)
+                    identity = owner.get("control_identity") if owner is not None and "VISIBLE" in owner["states"] else None
+                    # A second key needs fresh evidence that the first key
+                    # reached a distinct native control.
+                    if identity is not None and identity not in tabbed_from:
+                        require(len(tabbed_from) < 55, focus)
+                        self.key("Tab")
+                        tabbed_from.append(identity)
+            time.sleep(0.07)
         raise CheckFailure(refusal)
 
     def review_direction(self, direction):
@@ -563,11 +612,12 @@ class Window:
         input_command("xdotool", "type", "--clearmodifiers", "--delay", "12", direction)
         self._writing_readback("Direction", ENTRIES, field, "writing-text",
                                 lambda node, _rows, _client: node.get("value") == direction)
-        check = self._writing_focus("Italian", CHECKBOXES, "writing-italian")
-        require("CHECKED" not in check["states"], "review-association")
+        check = self._focus_writing_italian(field, direction)
         self.key("space")
-        self._writing_readback("Italian", CHECKBOXES, check, "writing-italian",
-                                lambda node, _rows, _client: "CHECKED" in node["states"])
+        readback = "writing-italian-readback"
+        self._writing_readback("Italian", CHECKBOXES, check, readback,
+                                lambda node, _rows, _client: "CHECKED" in node["states"],
+                                confirm_context=lambda rows: _require_original_direction(rows, field, direction, readback))
         self._writing_focus("Review direction", BUTTONS, "writing-review")
         self.key("Return")
         button = self._writing_focus("Save direction", BUTTONS, "writing-save-confirmation")

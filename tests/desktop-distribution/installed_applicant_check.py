@@ -35,7 +35,10 @@ FIRST_USE_HELD = START + ("setup-held", "first-window-closed", "absence-verified
 ENROLLMENT = ("setup-ready", "review-no-effects", "enrollment-confirmed", "first-window-closed", "genesis-verified")
 WRITER = ("writing-window", "empty-visible", "direction-reviewed", "direction-saved", "writer-closed", "save-verified")
 READER = ("reader-window", "current-discovered", "source-read", "source-focus-returned", "check-confirmed", "reader-closed", "unchanged-after-read")
-WRITING_FORM_REFUSALS = {"writing-add", "writing-text", "writing-italian", "writing-review", "writing-save-confirmation"}
+WRITING_FORM_REFUSALS = {
+    "writing-add", "writing-text", "writing-italian", "writing-review", "writing-save-confirmation",
+    "writing-italian-binding", "writing-italian-focus", "writing-italian-visibility", "writing-italian-readback",
+}
 REASONS = {"complete", "first-use-unavailable", "account-preflight", "package-verification", "occupied-workspace",
            "session-start", "window-start", "window-identity", "accessibility-unavailable", "control-unavailable",
            "review-association", "setup-unavailable", "enrollment-unavailable", "writing-unavailable",
