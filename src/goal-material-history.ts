@@ -8,7 +8,7 @@ import { bindingForReview, exactOperation, sameValue, validDraftView, validOrder
 import { observeReviewText } from './review-text-interaction';
 import { captureDocumentScroll } from './document-recovery-feedback';
 import { SavedCvReceipts } from './saved-cv-receipt';
-import { revealSavedCvControl, savedCvReceiptControl, unconfirmedCvFile, watchCvFileReader } from './saved-cv-receipt-view';
+import { revealSavedCvControl, savedCvReceiptControl, unconfirmedCvFile, watchCvFileReader, type ReadSavedCvPages } from './saved-cv-receipt-view';
 import { revealWorkspaceControl } from './workspace-focus';
 import type { SavedDocument } from './career-documents';
 import type { SavedBinding } from './saved-cv-inspection-contract';
@@ -23,7 +23,7 @@ let historyNumber = 0;
 
 export type HistoryLetterEntry = LetterHistoryAnchor & { focusOnMount: boolean };
 type HistoryDraftOptions = { workspace?: CvDraftWorkspace; makeId?: () => string;
-  announce?: (text: string) => StatusPublication | void; correctSource?: OpenCareerProfile };
+  announce?: (text: string) => StatusPublication | void; correctSource?: OpenCareerProfile; readSavedPages?: ReadSavedCvPages };
 export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back: () => void, call: Invoke = invoke,
   initialLetter?: HistoryLetterEntry, draftOptions: HistoryDraftOptions = {}) {
   const doc = host.ownerDocument;
@@ -541,7 +541,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
           if (!saved || !saved.current() || !saved.reading.unchanged()) return;
           return structuredClone({ head: saved.view.head, approved: saved.review.draft.paragraphs,
             current: saved.view.review.draft.paragraphs });
-        });
+        }, draftOptions.readSavedPages);
       cvDetail.receipt = control;
       controls.append(control.panel);
       target = control.action;
