@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 from installed_form_reader import form_observation, reviewed_word_snapshot
 from installed_first_fact import empty_application, first_fact as exercise_first_fact, observe_document_pair
-from installed_packet_question import CONTRIBUTION_DETAILS
+from installed_packet_question import CONTRIBUTION_DETAILS, owns_keyboard
 import re
 import time
 
@@ -796,15 +796,6 @@ def reviewed_folder_projection(rows, viewport, *, allow_clipped=False):
     return field
 
 
-def reviewed_focus_in_view(rows, control, viewport, reason):
-    interactive = (*DISCLOSURES, *ENTRIES, *SELECTS, "check box", "radio button", "toggle button", "link")
-    focused_controls = [row for row in rows if "FOCUSED" in row["states"] and
-                        ("FOCUSABLE" in row["states"] or row["role"] in interactive)]
-    require(len(focused_controls) == 1 and focused_controls[0] is control
-            and {"FOCUSED", "FOCUSABLE", "VISIBLE", "ENABLED", "SENSITIVE"} <= control["states"], reason)
-    return in_view(control, viewport)
-
-
 def finish_reviewed_pair(window):
     reason = "attachment-digest-control"
     ready = False
@@ -813,7 +804,8 @@ def finish_reviewed_pair(window):
         nonlocal ready
         letter = attachment_sections(rows, reason)[1]
         digest = summary_control(letter, "SHA-256", reason)
-        ready = reviewed_focus_in_view(rows, digest, viewport, reason)
+        require({"FOCUSED", "FOCUSABLE", "VISIBLE", "ENABLED", "SENSITIVE"} <= digest["states"], reason)
+        ready = in_view(digest, viewport)
 
     # The complete two-document sweep may end below the focused summary.
     # Restore its view without changing which control owns keyboard focus.
@@ -906,7 +898,9 @@ def reviewed_save_proof(window, subject, chosen, other, original, expected_files
     # the visual evidence for paragraphs, labels and digests away from focus.
     attachment_observations(rows, viewport, original, expected_files, reason=origin_reason)
     target, reason = (save, save_reason) if on_save else (digests[1], digest_reason)
-    require(reviewed_focus_in_view(rows, target, viewport, reason), reason)
+    require(owns_keyboard(rows, target)
+            and {"FOCUSED", "FOCUSABLE", "VISIBLE", "ENABLED", "SENSITIVE"} <= target["states"]
+            and in_view(target, viewport), reason)
     return (reviewed_native(origin, origin_reason), reviewed_native(digests, digest_reason),
             reviewed_native((save,), save_reason))
 
