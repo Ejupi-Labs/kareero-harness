@@ -17,7 +17,7 @@ function fixture() {
     title: 'Warehouse role', organization: 'Synthetic warehouse', location: null };
   prior.binding.scope.publication = publication;
   prior.review.draft.eligibility.observationRevision = publication;
-  const document = { fileVersionId: id(310), filename: 'Saved CV.docx', format: 'docx' as const, interpretation: 'document' as const,
+  const document = { fileVersionId: id(310), filename: 'CV variant.docx', format: 'docx' as const, interpretation: 'document' as const,
     byteLength: 906, contentDigest: prior.review.contentDigest, duplicateOf: null, parentVersionId: null };
   const review = { ...prior.review, state: 'saved' as const, document };
   const packet: PacketReceipt = { operation: { packetVersionId: id(311), reviewDigest: 'c'.repeat(64) }, state: 'saved',
@@ -59,6 +59,14 @@ function scenario(change?: (name: string, index: number, data: ReturnType<typeof
   const compare = createNativeSavedPacketCvService(call).compareDraft!;
   return { ...data, call, compare };
 }
+
+it('holds before reading if a renamed file and its packet agree on a non-generated filename', async () => {
+  const { call, compare, original } = scenario();
+  original.reference.packet.binding.members[0].filename = 'Saved CV.docx';
+  original.review.document.filename = 'Saved CV.docx';
+  expect(await compare(original, () => true)).toEqual({ state: 'file_unconfirmed' });
+  expect(call).not.toHaveBeenCalled();
+});
 
 it('pins the exact packet and original operation around two checked draft reads and a fresh Word read', async () => {
   const { call, compare, original, context, current, candidateInput } = scenario();
