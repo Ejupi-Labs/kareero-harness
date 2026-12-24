@@ -54,6 +54,7 @@ impl Fixture {
                 .sync_all()
                 .unwrap();
         }
+        File::open(&directory).unwrap().sync_all().unwrap();
         let metadata_handle = |path: &Path| {
             OpenOptions::new()
                 .read(true)
@@ -227,6 +228,17 @@ fn original_and_exact_closure_survive_reopening_the_prepared_pair() {
     assert!(history.is_successor_of(second.head, closure.as_bytes()));
     assert!(!history.is_successor_of(second.head, global.as_bytes()));
     assert_eq!(owner.material(), contents);
+    let source = SourceId(id(12));
+    let employer = EmployerResolution::Verified(VerifiedEmployer {
+        employer: EmployerId(id(11)),
+        source,
+        verification: VerificationId(id(13)),
+        _observed_at: at(1_000),
+    });
+    let policy = owner
+        .read(|rows| adapter::with_history(rows, &owner, source, &employer, discovery))
+        .unwrap();
+    assert_eq!(policy, DiscoveryPolicy::Excluded);
 
     let facts = adapter::inspect_original(closure.as_bytes(), owner.account.get()).unwrap();
     assert!(facts.closing);
