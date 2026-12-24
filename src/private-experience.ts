@@ -31,7 +31,7 @@ function control(text: string, activate: () => void) {
 function validNote(text: string) {
   return !!text.trim() &&
     new TextEncoder().encode(text).length <= 4096 &&
-    !/[\x00-\x08\x0b-\x1f\x7f-\x9f]/u.test(text);
+    !/[\x00-\x08\x0b-\x1f\x7f-\x9f\p{Cs}]/u.test(text);
 }
 
 export function mountPrivateExperience(options: {
@@ -62,13 +62,14 @@ export function mountPrivateExperience(options: {
   let pending: 'save' | 'remove' | null = null;
   let conflict = false;
   let discard = false;
-  let active: AbortController | null = null;
+  const lifetime = new AbortController();
+  let active = false;
   let disposed = false;
 
   function dispose() {
     disposed = true;
-    active?.abort();
-    active = null;
+    lifetime.abort();
+    active = false;
     note = null;
     draft = null;
     section.replaceChildren();
@@ -224,8 +225,7 @@ export function mountPrivateExperience(options: {
       focusPrimary();
       return;
     }
-    const request = new AbortController();
-    active = request;
+    active = true;
     status.textContent = '';
     // Keep the initiating element in place while the native request is held.
     panel.setAttribute('aria-busy', 'true');
@@ -234,7 +234,7 @@ export function mountPrivateExperience(options: {
     }
     let reply: NoteResult;
     try {
-      const signal = request.signal;
+      const signal = lifetime.signal;
       if (action === 'open') reply = await port.open(target, signal);
       else if (action === 'save') reply = await port.save(editor, text, signal);
       else if (action === 'remove') reply = await port.remove(editor, signal);
@@ -242,8 +242,8 @@ export function mountPrivateExperience(options: {
     } catch {
       reply = { status: action === 'open' ? 'unavailable' : 'not-confirmed' };
     }
-    if (!live() || active !== request || request.signal.aborted) return;
-    active = null;
+    if (!live() || lifetime.signal.aborted) return;
+    active = false;
     if (reply.status === 'ready') {
       const settled = action === 'check' ? pending : action;
       note = reply;

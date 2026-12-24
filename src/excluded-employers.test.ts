@@ -760,3 +760,50 @@ it('describes both confirmations with their own visible account and applicant su
     expect(summary?.textContent).toContain(owner.applicant);
   }
 });
+
+it('opens notes for exact active and closed rows and requires discard before returning', async () => {
+  const port = shelfPort();
+  const closedNote = 'closed-private-note';
+  const activeNote = 'active-private-note';
+  port.readShelf.mockResolvedValueOnce({
+    status: 'available', owner, originals: [], next: null,
+    decisions: [
+      { ...activeGoal, selector: goalRow, note: activeNote, applicableCoverage: ['this-goal'] },
+      { ...closedGoal, note: closedNote, applicableCoverage: [] },
+      { ...closedGoal, employer: namesake, applicableCoverage: [] },
+    ],
+  });
+  const retained = '<b>' + 'Synthetic'.repeat(120) + '</b>';
+  const open = vi.fn<NonNullable<ExcludedEmployersPort['privateExperience']>['open']>()
+    .mockResolvedValueOnce({ status: 'ready', editor: 'closed-editor', text: retained })
+    .mockResolvedValueOnce({ status: 'ready', editor: 'active-editor', text: null });
+  const shelf = mountExcludedEmployers(root, {
+    ...port, privateExperience: {
+      open, save: vi.fn(), remove: vi.fn(), check: vi.fn(),
+    },
+  }, () => current);
+  dispose = shelf.dispose;
+  button('Excluded employers').click();
+  await vi.waitFor(() => expect(root.querySelectorAll('.private-experience')).toHaveLength(2));
+  expect(open).not.toHaveBeenCalled();
+  const active = root.querySelector('[data-exclusion-group="active"]')!;
+  const closed = root.querySelector('[data-exclusion-group="closed"]')!;
+  button('Open private note', closed).click();
+  await vi.waitFor(() => expect(button('Edit note', closed)).toBeTruthy());
+  expect(closed.querySelector('.private-experience-text')?.textContent).toBe(retained);
+  expect(closed.querySelector('.private-experience-text b')).toBeNull();
+  expect(open.mock.calls[0]?.[0]).toEqual({ kind: 'history', note: closedNote });
+  button('Open private note', active).click();
+  await vi.waitFor(() => expect(button('Add note', active)).toBeTruthy());
+  button('Add note', active).click();
+  const draft = active.querySelector('textarea')!;
+  draft.value = 'Private draft on an active exclusion';
+  draft.dispatchEvent(new Event('input'));
+  button('Back to Opportunities').click();
+  expect(root.querySelector('[data-exclusion-shelf]')?.hasAttribute('hidden')).toBe(false);
+  button('Discard changes', active).click();
+  button('Back to Opportunities').click();
+  expect(document.activeElement).toBe(button('Excluded employers'));
+  expect(root.textContent).not.toContain(retained);
+  expect(port.reviewReinstatement).not.toHaveBeenCalled();
+});
