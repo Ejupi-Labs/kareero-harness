@@ -123,7 +123,14 @@ class PostDraftReceiptDiagnostics(unittest.TestCase):
         at = visit.PHASES.index('campaign-draft-created') + 1
         for reason in ('campaign-draft-tree-recheck-content', 'campaign-draft-tree-document',
                        'campaign-draft-original-facts', 'campaign-draft-original-save-control',
+                       'campaign-draft-original-review-arrival-timeout',
                        'campaign-draft-original-review-arrival-registration',
+                       'campaign-draft-original-review-arrival-no-signal-timeout',
+                       'campaign-draft-original-review-arrival-progress-timeout',
+                       'campaign-draft-original-review-arrival-presentation-timeout',
+                       'campaign-draft-original-review-arrival-read-timeout',
+                       'campaign-draft-original-review-arrival-position-timeout',
+                       'campaign-draft-original-review-arrival-refused',
                        'campaign-draft-original-save-arrival-teardown'):
             with self.subTest(reason=reason):
                 for count in (at - 1, at, at + 1):

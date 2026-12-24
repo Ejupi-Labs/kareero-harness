@@ -3,6 +3,7 @@
 import sys
 import unittest
 from collections import deque
+from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -1437,6 +1438,14 @@ class ArrivalNode:
         pass
 
 
+class ArrivalValue:
+    def __init__(self, value):
+        self.value = value
+
+    def get_value(self):
+        return self.value
+
+
 @unittest.skipUnless(sys.platform == 'linux', 'The installed keyboard actor uses Linux accessibility.')
 class OriginalDraftArrival(unittest.TestCase):
     reviewed = 'Save this document Reviewed revision 1. File not yet saved.'
@@ -1468,19 +1477,31 @@ class OriginalDraftArrival(unittest.TestCase):
         journey.key = Mock()
         return SimpleNamespace(
             events=events, context=context, listener=listener, acquire=acquire, tree=tree, journey=journey,
-            api=(atspi, context, at), doc=doc, activation=activation, editor=editor, worker=worker,
+            api=(atspi, context, at, ArrivalValue), doc=doc, activation=activation, editor=editor, worker=worker,
         )
 
     @staticmethod
     def event(fixture, source, kind='object:state-changed:focused', child=None):
         callback, data = fixture.acquire.call_args.args
-        callback(SimpleNamespace(rawType=kind, source=source, detail1=1, any_data=child), data)
+        callback(SimpleNamespace(type=kind, source=source, detail1=1, any_data=child), data)
 
     def activate(self, fixture, stage='review'):
         start = fixture.activation.name
         with (patch.object(cv, 'native_arrival_api', return_value=fixture.api),
               patch.object(cv, 'belongs', side_effect=lambda pid, owner: owner == 42 and pid in (42, 84))):
             return fixture.journey.activate(start, retain=False, verified=True, arrival=stage)
+
+    @contextmanager
+    def clock(self, after_first_sleep=None):
+        tick = [0.0]
+        def sleep(amount):
+            first = tick[0] == 0
+            tick[0] += amount
+            if first and after_first_sleep is not None:
+                after_first_sleep()
+        with (patch.object(cv.time, 'monotonic', side_effect=lambda: tick[0]),
+              patch.object(cv.time, 'sleep', side_effect=sleep)):
+            yield tick
 
     def test_immediate_review_and_deferred_saved_section_each_require_one_return(self):
         for stage in ('review', 'save'):
@@ -1515,7 +1536,7 @@ class OriginalDraftArrival(unittest.TestCase):
                 self.assertEqual(fixture.listener.deregister.call_count, len(registered))
 
     def test_stale_focus_and_wrong_owned_document_never_prove_arrival(self):
-        for problem, detail in (('stale', 'timeout'), ('wrong document', 'document'),
+        for problem, detail in (('stale', 'no-signal-timeout'), ('wrong document', 'document'),
                                 ('changed owner', 'owner'), ('competing', 'conflict')):
             with self.subTest(problem=problem):
                 fixture = self.fixture()
@@ -1545,6 +1566,62 @@ class OriginalDraftArrival(unittest.TestCase):
                 fixture.journey.key.assert_called_once_with('Return')
                 self.assertGreater(fixture.listener.deregister.call_count, 0)
                 self.assertEqual(fixture.journey.snapshot.call_count, 1)
+
+    def test_progress_can_be_followed_by_a_newly_shown_review_section_or_an_added_control_in_place(self):
+        for transition in ('shown section', 'in place'):
+            with self.subTest(transition=transition):
+                fixture = self.fixture()
+
+                def progress(_):
+                    section = ArrivalNode('section', parent=fixture.doc)
+                    ArrivalNode('paragraph', 'Reviewing the retained CV file…', section)
+                    ArrivalNode('push button', 'Review CV file', section, states={'FOCUSED'})
+                    self.event(fixture, fixture.doc, 'object:children-changed:add', section)
+
+                def present():
+                    self.assertEqual(fixture.journey.snapshot.call_count, 1)
+                    destination = (fixture.editor if transition == 'in place'
+                                   else ArrivalNode('section', parent=fixture.doc))
+                    ArrivalNode('paragraph', 'Reviewed revision 1. File not yet saved.', destination)
+                    button = ArrivalNode('push button', self.reviewed, destination, states=cv.AVAILABLE)
+                    if transition == 'shown section':
+                        fixture.events.append(lambda: self.event(fixture, destination, 'object:state-changed:showing'))
+                    else:
+                        fixture.events.append(lambda: self.event(
+                            fixture, destination, 'object:children-changed:add', ArrivalValue(button)))
+
+                fixture.journey.key.side_effect = progress
+                with self.clock(present):
+                    self.assertEqual(self.activate(fixture), 15)
+                self.assertEqual(fixture.journey.snapshot.call_count, 1)
+                fixture.journey.key.assert_called_once_with('Return')
+                self.assertEqual(fixture.listener.deregister.call_count, len(cv.ARRIVAL_EVENTS))
+
+    def test_owned_progress_and_mismatched_review_cannot_trigger_the_first_whole_read(self):
+        for problem, detail in (('progress', 'progress-timeout'), ('wrong revision', 'presentation-timeout'),
+                                ('not ready', 'presentation-timeout'), ('refused', 'refused')):
+            with self.subTest(problem=problem):
+                fixture = self.fixture()
+
+                def key(_):
+                    section = ArrivalNode('section', parent=fixture.doc)
+                    ArrivalNode('paragraph', 'Reviewing the retained CV file…', section)
+                    if problem == 'wrong revision':
+                        ArrivalNode('push button', self.reviewed.replace('revision 1', 'revision 2'), section,
+                                    states=cv.AVAILABLE)
+                    elif problem == 'not ready':
+                        ArrivalNode('push button', self.reviewed, section, states={'FOCUSABLE'})
+                    elif problem == 'refused':
+                        ArrivalNode('paragraph', 'This CV file could not be reviewed. Try again.', section)
+                    self.event(fixture, fixture.doc, 'object:children-changed:add', section)
+
+                fixture.journey.key.side_effect = key
+                with (self.clock(), self.assertRaisesRegex(
+                        cv.WindowFailure, f'^campaign-draft-original-review-arrival-{detail}$')):
+                    self.activate(fixture)
+                self.assertEqual(fixture.journey.snapshot.call_count, 1)
+                fixture.journey.key.assert_called_once_with('Return')
+                self.assertEqual(fixture.listener.deregister.call_count, len(cv.ARRIVAL_EVENTS))
 
     def test_registration_and_teardown_fail_closed(self):
         for step in ('registration', 'teardown'):
@@ -1595,6 +1672,41 @@ class OriginalDraftArrival(unittest.TestCase):
             fixture.journey.arrival_snapshot(deadline, 'review')
         self.assertEqual(fixture.journey.snapshot.call_count, 2)
         fixture.journey.key.assert_called_once_with('Return')
+
+    def test_presented_review_does_not_restart_the_budget_for_its_first_whole_read(self):
+        fixture = self.fixture()
+        fixture.journey.key.side_effect = lambda _: self.event(
+            fixture, ArrivalNode('push button', self.reviewed, fixture.editor, states=cv.AVAILABLE))
+        with (self.clock() as tick, self.assertRaisesRegex(
+                cv.WindowFailure, '^campaign-draft-original-review-arrival-read-timeout$')):
+            deadline = self.activate(fixture)
+
+            def expired_read():
+                tick[0] = deadline
+                return fixture.tree, (0, 0, 100, 100)
+
+            fixture.journey.snapshot.side_effect = expired_read
+            fixture.journey.arrival_snapshot(deadline, 'review')
+        self.assertEqual(fixture.journey.snapshot.call_count, 2)
+        self.assertEqual(fixture.listener.deregister.call_count, len(cv.ARRIVAL_EVENTS))
+        fixture.journey.key.assert_called_once_with('Return')
+
+    def test_positioning_uses_the_same_arrival_deadline_after_the_first_read(self):
+        fixture = self.fixture()
+        first = fixture.tree, (0, 0, 100, 100)
+        proof = dict(fixture.tree[-1], rect=(0, 120, 25, 20))
+        fixture.journey.after_draft = 'review'
+        fixture.journey.owned_keyboard = Mock()
+        with (self.clock() as tick, patch.object(cv, 'command'),
+              self.assertRaisesRegex(cv.WindowFailure, '^campaign-draft-original-review-arrival-position-timeout$')):
+            def expired_position():
+                tick[0] = 15
+                return first
+
+            fixture.journey.snapshot.side_effect = expired_position
+            fixture.journey.scan(lambda _: [[proof]], 'campaign-draft-original-review-arrival', first=first, arrival=15)
+        fixture.journey.snapshot.assert_called_once_with()
+        fixture.journey.key.assert_not_called()
 
     def test_other_activations_do_not_install_arrival_listeners(self):
         fixture = self.fixture()
