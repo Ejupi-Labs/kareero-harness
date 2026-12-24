@@ -2792,6 +2792,23 @@ class FirefoxPopupControls(unittest.TestCase):
         self.extension_structure(rows)
         return rows
 
+    def test_native_permission_attributes_keep_only_the_exact_stock_markers(self):
+        visible = {"VISIBLE", "SHOWING", "ENABLED", "SENSITIVE"}
+        allow = native_node("button", "Allow", visible)
+        allow.getAttributes.return_value = {"id": "main-button", "tag": "button", "value": "private text"}
+        wrapper = native_node("panel", "", visible, (allow,))
+        wrapper.getAttributes.return_value = ["tag:moz-button", "class:popup-notification-primary-button",
+                                                "private:private text"]
+        notification = native_node("notification", "", visible, (wrapper,))
+        notification.getAttributes.return_value = ["id:addon-webext-permissions-notification",
+                                                     "private:private text"]
+        with self.acquired_permissions(self.permission_desktop(notification)):
+            rows = {item["native_path"]: item for item in firefox.firefox_tree(PID)}
+        self.assertEqual(rows[notification.path]["permission_marks"], {"notification"})
+        self.assertEqual(rows[wrapper.path]["permission_marks"], {"button-host", "allow"})
+        self.assertEqual(rows[allow.path]["permission_marks"], {"inner-button"})
+        self.assertNotIn("private text", repr(rows))
+
     def test_recognizes_the_stock_caption_lists_and_inner_permission_buttons(self):
         rows = self.stock_permission_rows()
         state, offer = firefox.permission_offer(rows, VIEW, PID, detailed=True)
@@ -2807,6 +2824,7 @@ class FirefoxPopupControls(unittest.TestCase):
     def test_stock_prompt_never_joins_another_permission_or_detached_button(self):
         for change, detail in (("named-root", "root"), ("split-caption", "wording-conflict"),
                                ("foreign-list", "permissions"), ("extra-permission", "permissions"),
+                               ("extra-permission-text", "permissions"),
                                ("independent-allow", "duplicates"), ("overlap", "overlap"),
                                ("second-root", "notifications"), ("outside", "fragments")):
             with self.subTest(change=change):
@@ -2822,6 +2840,11 @@ class FirefoxPopupControls(unittest.TestCase):
                     extra = dict(rows[6], name="Another permission", text="Another permission",
                                  path=(*rows[6]["path"][:-1], 1), native_path="/unexpected")
                     rows.append(extra)
+                elif change == "extra-permission-text":
+                    item = rows[6]
+                    rows.append(dict(row("Another permission", "static",
+                                         ancestors=(*item["ancestors"], ("list item", item["name"]))),
+                                     path=(*item["path"], 0), owner=PID, native_path="/unexpected-text"))
                 elif change == "independent-allow":
                     rows.append(dict(rows[9], path=(0, 0, 1, 7), native_path="/other-allow",
                                      ancestors=rows[3]["ancestors"]))

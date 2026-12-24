@@ -1200,6 +1200,15 @@ def stock_permission_wording(scope, reject):
         if any(not has_permission_mark(item, "list-item") and word in caption_values(item) and not lists
                for item in matches):
             reject("permissions")
+        for item in matches:
+            for leaf in scope:
+                if not picker_descendant(leaf, item) or not caption_values(leaf):
+                    continue
+                if (leaf["role"] in BUTTONS or leaf["states"] & {"FOCUSABLE", "FOCUSED", "EDITABLE"}
+                        or not caption_values(leaf) <= {word, "• " + word, "•"}):
+                    reject("permissions")
+                if VISIBLE <= leaf["states"]:
+                    evidence.append(leaf)
         groups.append(matches)
         observed_lists.extend(lists)
     if any(item not in (*groups[0], *groups[1]) for item in items):
