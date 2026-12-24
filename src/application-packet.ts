@@ -69,6 +69,7 @@ export function mountApplicationPacket(
   let context: PacketContext, draft: PacketDraft;
   let preview: Preview | null = null, saved: Saved | null = null;
   let pending: Operation | null = null, checkedAbsent = false;
+  let confirmedPendingCopy: Saved | null = null;
   let notice = '', storageWarning = '', marker: string | null = null;
   let confirmation: HTMLElement | null = null;
   let originalSelection: Saved | undefined;
@@ -119,6 +120,15 @@ export function mountApplicationPacket(
   }
 
   function open() {
+    if (confirmedPendingCopy && pending) {
+      // Keep this visit tied to the operation whose receipt it confirmed.
+      if (stillCurrent(pending)) {
+        unreadable = false;
+        notice = '';
+      }
+      draw(true);
+      return;
+    }
     if (recovery) {
       const current = recovery.read();
       checkedAbsent = false;
@@ -200,11 +210,18 @@ export function mountApplicationPacket(
     checkedAbsent = false;
     return true;
   }
+  function statusText() {
+    const confirmed = confirmedPendingCopy &&
+      'Version ' + confirmedPendingCopy.version + ' was saved on this device. Kareero could not clear its recovery record.';
+    const next = confirmedPendingCopy && !unreadable && 'Use Check this save to try clearing it again.';
+    return [confirmed, next, notice, storageWarning].filter(Boolean).join(' ');
+  }
+
   function announce(text: string) {
     notice = text;
     const status = host.querySelector<HTMLElement>('.packet-editor > [role=status]');
     cancelFeedback?.();
-    if (status) cancelFeedback = updatePacketStatus(status, [notice, storageWarning].filter(Boolean).join(' '));
+    if (status) cancelFeedback = updatePacketStatus(status, statusText());
   }
   function el<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string) {
     const node = doc.createElement(tag);
@@ -775,9 +792,10 @@ export function mountApplicationPacket(
       const result = await read();
       if (!here()) return;
       if (kind !== 'export' && !mayFinish()) {
-        report(pending ? 'Check this save to confirm the result.' : kind === 'reload'
-          ? closedNotice + ' Your place was kept. Load the packet again to continue.'
-          : 'Your place was kept. Choose the action again to continue.');
+        report(confirmedPendingCopy ? 'Your place was kept. You can check the receipt again.' :
+          pending ? 'Check this save to confirm the result.' : kind === 'reload'
+            ? closedNotice + ' Your place was kept. Load the packet again to continue.'
+            : 'Your place was kept. Choose the action again to continue.');
         return;
       }
       finish(result);
@@ -811,7 +829,9 @@ export function mountApplicationPacket(
           notice = message;
           draw(true);
         } else announce(message);
-      } else if (pending && kind !== 'load') {
+      } else if (confirmedPendingCopy && kind === 'check') {
+        report('Kareero could not verify the receipt again.');
+      } else if (pending && kind !== 'load' && !(confirmedPendingCopy && kind === 'export')) {
         report('Kareero could not confirm this save. Check the same save before starting another.');
       } else if (kind === 'load') {
         announce('The listing or saved versions could not be verified. Load the packet again or go back.');
@@ -921,6 +941,7 @@ export function mountApplicationPacket(
     });
   }
   function accept(value: Saved, operation: Operation) {
+    if (manual && pending !== operation) return;
     if (!stillCurrent(operation)) {
       draw(true);
       return;
@@ -929,10 +950,22 @@ export function mountApplicationPacket(
       if (context) validateCapturedVersion(context, value, { operation, preview });
       else validateRecoveredCapture(scope, entry, operation, value);
     }
-    if (!remember(null)) {
-      announce('Another save needs checking. Return to this listing to check it.');
+    if (confirmedPendingCopy && !sameCapturedVersion(confirmedPendingCopy, value)) {
+      announce('The new receipt disagrees with the confirmed version.');
       return;
     }
+    if (!remember(null)) {
+      if (manual) {
+        if (stillCurrent(operation)) {
+          confirmedPendingCopy = value;
+          preview = null;
+          notice = '';
+        }
+        draw(true);
+      } else announce('Another save needs checking. Return to this listing to check it.');
+      return;
+    }
+    confirmedPendingCopy = null;
     if (context) {
       const row = { version: value.version, savedAt: value.savedAt, operationId: value.operation.operationId };
       const history = [row, ...context.history.filter(v => v.operationId !== row.operationId)]
@@ -993,7 +1026,9 @@ export function mountApplicationPacket(
         return;
       }
       if (value) accept(value, op);
-      else if (captured && context?.history.some(row => row.operationId === op.operationId)) {
+      else if (confirmedPendingCopy) {
+        announce('The check did not find the previously confirmed receipt.');
+      } else if (captured && context?.history.some(row => row.operationId === op.operationId)) {
         announce('Saved history and the receipt disagree. Check this save again before continuing.');
       } else {
         checkedAbsent = true;
@@ -1195,6 +1230,25 @@ export function mountApplicationPacket(
     part.append(el('p', evidence.goalTitle + ' · Browser'), el('h3', evidence.listingTitle), byline, receipt, details);
     return part;
   }
+  function confirmedCopyView(panel: HTMLElement, value: Saved, operation: Operation) {
+    panel.append(
+      el('h3', 'Version ' + value.version),
+      el('p', 'Saved ' + value.savedAt + ' · evidence reviewed ' + value.reviewed.reviewedAt),
+      exact(value.reviewed),
+      button('Check this save', () => check(operation), true),
+      button('Export Word documents', () => {
+        if (confirmedPendingCopy !== value || pending !== operation) return;
+        if (!stillCurrent(operation)) {
+          draw(true);
+          return;
+        }
+        void action('export', () => api.export(scope, value.operation.operationId), paths => {
+          announce('Files saved on this device. CV: ' + paths.cv + ' · Cover letter: ' + paths.letter);
+        });
+      }),
+    );
+  }
+
   function savedView(panel: HTMLElement, value: Saved) {
     const current = !manual && (!captured || (!!context && currentCapturedVersion(context, value)));
     const version = 'Version ' + value.version;
@@ -1516,10 +1570,10 @@ export function mountApplicationPacket(
       if (evidence) panel.append(listing(evidence));
       else if (unreadable || pending) panel.append(pendingCapture());
     }
-    const message = el('p', [notice, storageWarning].filter(Boolean).join(' '));
+    const message = el('p', statusText());
     message.setAttribute('role', 'status');
     panel.append(message);
-    if ((unreadable || pending || needsFreshReview || !context && !saved) && manual) {
+    if (manual && (unreadable || !confirmedPendingCopy && (pending || needsFreshReview || !context && !saved))) {
       const entry = api.enteredJob;
       if (entry && entry.listing.goalId === scope.goalId && 'manual:' + entry.listing.listingId === scope.vacancyId) {
         panel.append(el('h3', entry.listing.title));
@@ -1534,6 +1588,8 @@ export function mountApplicationPacket(
     } else if (unreadable) {
       panel.append(button('Read save status again', open, true));
       if (preview) panel.append(exact(preview.reviewed));
+    } else if (confirmedPendingCopy && pending) {
+      confirmedCopyView(panel, confirmedPendingCopy, pending);
     } else if (pending) {
       const op = pending;
       panel.append(
