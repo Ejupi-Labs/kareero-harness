@@ -11,24 +11,172 @@ use std::{
 };
 
 const MAX_HANDOFF_BYTES: usize = 8 * 1024;
+const MAX_FAILURE_BYTES: usize = 1024 * 1024;
 const HANDOFF: &str = "EMPLOYER_RESTART_ORIGINALS ";
 const READ_COMPLETE: &str = "EMPLOYER_RESTART_READ_COMPLETE";
+const CHILD_FAILURE: &str = "EMPLOYER_CHILD_FAILURE";
+const FAILED_RESULT: &str = "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; ";
 
-fn child(name: &str) -> (String, Command) {
-    let (_, module) = module_path!().split_once("::").unwrap();
-    let selector = format!("{module}::{name}");
+mod failure_tests;
+
+#[derive(Clone, Copy)]
+enum RestartChild {
+    Writer,
+    Reader,
+}
+
+impl RestartChild {
+    fn stage(self) -> &'static str {
+        match self {
+            Self::Writer => "writer",
+            Self::Reader => "reader",
+        }
+    }
+
+    fn selector(self) -> String {
+        let (_, module) = module_path!().split_once("::").unwrap();
+        let test = match self {
+            Self::Writer => "write_original_employer_choices",
+            Self::Reader => "read_original_employer_choices",
+        };
+        format!("{module}::{test}")
+    }
+}
+
+fn child(role: RestartChild) -> Command {
     let mut command = Command::new(std::env::current_exe().unwrap());
     command.args([
         "--exact",
-        &selector,
+        &role.selector(),
         "--ignored",
         "--show-output",
         "--test-threads=1",
     ]);
-    (selector, command)
+    command
 }
 
-fn completed(output: Output, selector: &str) -> String {
+fn decimal(value: &str, digits: usize) -> bool {
+    !value.is_empty()
+        && value.len() <= digits
+        && (value.len() == 1 || !value.starts_with('0'))
+        && value.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn failed_summary(line: &str) -> Option<()> {
+    let (filtered, duration) = line
+        .strip_prefix(FAILED_RESULT)?
+        .split_once(" filtered out; finished in ")?;
+    let (seconds, fraction) = duration.strip_suffix('s')?.split_once('.')?;
+    (decimal(filtered, 9)
+        && decimal(seconds, 9)
+        && fraction.len() == 2
+        && fraction.bytes().all(|byte| byte.is_ascii_digit()))
+    .then_some(())
+}
+
+fn panic_location(line: &str, selector: &str) -> Option<(&'static str, u16)> {
+    let after_test = line
+        .strip_prefix("thread '")?
+        .strip_prefix(selector)?
+        .strip_prefix('\'')?;
+    let location = if let Some(after_open) = after_test.strip_prefix(" (") {
+        let (thread, location) = after_open.split_once(") panicked at ")?;
+        if !decimal(thread, 9) || thread == "0" {
+            return None;
+        }
+        location
+    } else {
+        after_test.strip_prefix(" panicked at ")?
+    };
+    let (path, position) = location.strip_suffix(':')?.split_once(':')?;
+    let (line, column) = position.split_once(':')?;
+    let path = path.strip_prefix("src-tauri/").unwrap_or(path);
+    let source = match path {
+        "src/saved_goal_entries/feature/company_records/employer_tests.rs" => "employer-choice",
+        concat!(
+            "src/applicant_enrollment_review/owner/consent/tests/settlement/company_shelf/",
+            "writer/source_check/employer_restart.rs"
+        ) => "employer-restart",
+        concat!(
+            "src/applicant_enrollment_review/owner/consent/tests/settlement/company_shelf/",
+            "writer/source_check.rs"
+        ) => "source-check",
+        _ => return None,
+    };
+    if !decimal(line, 4) || !decimal(column, 3) {
+        return None;
+    }
+    let line = line.parse().ok()?;
+    let column: u16 = column.parse().ok()?;
+    ((1..=1024).contains(&line) && (1..=256).contains(&column)).then_some((source, line))
+}
+
+fn child_failure(output: &Output, role: RestartChild) -> Option<String> {
+    if output.status.code()? == 0
+        || !output.stderr.is_empty()
+        || output.stdout.len() > MAX_FAILURE_BYTES
+        || !output.stdout.ends_with(b"\n")
+    {
+        return None;
+    }
+    let selector = role.selector();
+    let stdout = std::str::from_utf8(&output.stdout).ok()?;
+    if [
+        CHILD_FAILURE,
+        HANDOFF.trim_end(),
+        READ_COMPLETE,
+        "KAREERO_EMPLOYER_STORE_CHECK",
+    ]
+    .into_iter()
+    .any(|marker| stdout.contains(marker))
+    {
+        return None;
+    }
+    let mut lines = stdout.lines().filter(|line| !line.is_empty());
+    if lines.next()? != "running 1 test"
+        || lines.next()? != format!("test {selector} ... FAILED")
+        || lines.next()? != "failures:"
+        || lines.next()? != format!("---- {selector} stdout ----")
+    {
+        return None;
+    }
+    let mut panic = None;
+    for line in lines.by_ref() {
+        if line == "failures:" {
+            break;
+        }
+        if ["running ", "test ", "---- ", "successes:"]
+            .into_iter()
+            .any(|heading| line.starts_with(heading))
+        {
+            return None;
+        }
+        if line.contains(" panicked at ") {
+            if panic.is_some() {
+                return None;
+            }
+            panic = Some(panic_location(line, &selector)?);
+        }
+    }
+    if lines.next()? != format!("    {selector}") {
+        return None;
+    }
+    failed_summary(lines.next()?)?;
+    if lines.next().is_some() {
+        return None;
+    }
+    let (source, line) = panic?;
+    Some(format!("{CHILD_FAILURE} {} {source} {line}", role.stage()))
+}
+
+fn completed(output: Output, role: RestartChild) -> String {
+    if !output.status.success() {
+        if let Some(marker) = child_failure(&output, role) {
+            println!("{marker}");
+        }
+        panic!("an exact employer restart child failed");
+    }
+    let selector = role.selector();
     let stdout = String::from_utf8(output.stdout).expect("fixture child stdout is UTF-8");
     let test = format!("test {selector} ... ok");
     let header = format!("---- {selector} stdout ----\n");
@@ -39,12 +187,11 @@ fn completed(output: Output, selector: &str) -> String {
         .split_once("\ntest result: ")
         .expect("the exact employer restart result was captured");
     assert!(
-        output.status.success()
-            && stdout
-                .lines()
-                .filter(|line| *line == "running 1 test")
-                .count()
-                == 1
+        stdout
+            .lines()
+            .filter(|line| *line == "running 1 test")
+            .count()
+            == 1
             && beginning
                 .lines()
                 .filter(|line| *line == test.as_str())
@@ -136,8 +283,8 @@ fn snapshot(profile: &Path, config: &Path) -> (OriginalContinuity, Vec<OriginalO
 
 pub(super) fn prove(profile: &Path, config: &Path) {
     let handoff = {
-        let (selector, mut writer) = child("write_original_employer_choices");
-        let output = completed(writer.stdin(Stdio::null()).output().unwrap(), &selector);
+        let role = RestartChild::Writer;
+        let output = completed(child(role).stdin(Stdio::null()).output().unwrap(), role);
         let mut handoffs = output.lines().filter_map(|line| line.strip_prefix(HANDOFF));
         let handoff = handoffs
             .next()
@@ -149,8 +296,8 @@ pub(super) fn prove(profile: &Path, config: &Path) {
     // The writer is reaped. The private evidence crosses only this pipe.
     // The fresh child must acquire new selectors from its own goal entry.
     let (observed, originals) = snapshot(profile, config);
-    let (selector, mut reader) = child("read_original_employer_choices");
-    let mut reader = reader
+    let role = RestartChild::Reader;
+    let mut reader = child(role)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -158,9 +305,8 @@ pub(super) fn prove(profile: &Path, config: &Path) {
         .unwrap();
     let transferred = reader.stdin.take().unwrap().write_all(&handoff);
     drop(handoff);
-    let output = reader.wait_with_output().unwrap();
+    let output = completed(reader.wait_with_output().unwrap(), role);
     transferred.expect("transfer the original receipts to the cold reader");
-    let output = completed(output, &selector);
     assert_eq!(
         output.lines().filter(|line| *line == READ_COMPLETE).count(),
         1
