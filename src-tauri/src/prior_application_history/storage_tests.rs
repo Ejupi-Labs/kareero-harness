@@ -1732,7 +1732,8 @@ fn explicit_report_resolution_preserves_writer_order_and_rolls_back_a_spent_fenc
             ), ReportResult::ProvedAbsent));
 
             assert!(matches!(rollback_retry_before_insert(
-                &namespace, &lease, form, namespace.pair(&write), namespace.pair(&read), &request, 1, consent,
+                &namespace, &lease, form, namespace.pair(&write), namespace.pair(&read),
+                RetryInput { request: &request, save_number: 1, consent_id: consent },
             ), ReportResult::ProvedAbsent));
             assert_eq!(counts(), (1, 0, 0, 1, 0));
             assert_eq!(previous()[0]["state"], "proved_absent");

@@ -7,10 +7,10 @@ use std::sync::Mutex;
 
 #[path = "retry.rs"]
 mod retry;
-#[cfg(test)]
-pub(crate) use retry::rollback_retry_before_insert;
 pub(super) use retry::unspent_report_fence;
 pub(crate) use retry::{ReportRetryPreparation, prepare_report_retry, retry_report};
+#[cfg(test)]
+pub(crate) use retry::{RetryInput, rollback_retry_before_insert};
 
 #[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

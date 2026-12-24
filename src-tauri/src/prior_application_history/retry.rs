@@ -346,7 +346,17 @@ pub(crate) fn prepare_report_retry(
     }
 }
 
+pub(crate) struct RetryInput<'a> {
+    pub(crate) request: &'a ReportRequest,
+    pub(crate) save_number: i64,
+    pub(crate) consent_id: Uuid,
+}
+
 /// Spend a one-time consent and record its one original report.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The held owner and form, the exact read and write pairs, and the complete deliberate retry input cross this boundary"
+)]
 pub(crate) fn retry_report(
     custody: &impl ReportWritingNamespace,
     settlement: &ReportSettlementLease<'_>,
@@ -363,9 +373,11 @@ pub(crate) fn retry_report(
         form,
         write_pair,
         read_pair,
-        request,
-        save_number,
-        consent_id,
+        RetryInput {
+            request,
+            save_number,
+            consent_id,
+        },
         || Ok(()),
     )
 }
@@ -376,11 +388,14 @@ fn retry_report_at_insert(
     form: &OriginalReportForm,
     write_pair: PreparedPair<'_>,
     read_pair: PreparedPair<'_>,
-    request: &ReportRequest,
-    save_number: i64,
-    consent_id: Uuid,
+    input: RetryInput<'_>,
     before_insert: impl FnOnce() -> Result<(), PrivateStoreUnavailable>,
 ) -> ReportResult {
+    let RetryInput {
+        request,
+        save_number,
+        consent_id,
+    } = input;
     let Ok(owner) = RetryOwner::open(custody, settlement, &write_pair, &read_pair) else {
         return ReportResult::Unavailable;
     };
@@ -504,9 +519,7 @@ pub(crate) fn rollback_retry_before_insert(
     form: &OriginalReportForm,
     write_pair: PreparedPair<'_>,
     read_pair: PreparedPair<'_>,
-    request: &ReportRequest,
-    save_number: i64,
-    consent_id: Uuid,
+    input: RetryInput<'_>,
 ) -> ReportResult {
     retry_report_at_insert(
         custody,
@@ -514,9 +527,7 @@ pub(crate) fn rollback_retry_before_insert(
         form,
         write_pair,
         read_pair,
-        request,
-        save_number,
-        consent_id,
+        input,
         || Err(PrivateStoreUnavailable),
     )
 }
