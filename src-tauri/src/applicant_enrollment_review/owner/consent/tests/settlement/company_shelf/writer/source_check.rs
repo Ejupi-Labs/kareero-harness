@@ -42,9 +42,18 @@ impl OriginalSourceFixture {
             let quoted = serde_json::to_string(registration).unwrap();
             reviewed.observation.source_proof = PROOF
                 .replace(r#""qualifier":null"#, &format!(r#""qualifier":{quoted}"#))
-                .replace(r#""source_authority":"https://alder.example/works""#, r#""source_authority":"https://alder.example/""#)
-                .replace(r#""jurisdiction":null"#, r#""jurisdiction":"Synthetic jurisdiction""#)
-                .replace(r#""organization_identifier":null"#, &format!(r#""organization_identifier":{quoted}"#));
+                .replace(
+                    r#""source_authority":"https://alder.example/works""#,
+                    r#""source_authority":"https://alder.example/""#,
+                )
+                .replace(
+                    r#""jurisdiction":null"#,
+                    r#""jurisdiction":"Synthetic jurisdiction""#,
+                )
+                .replace(
+                    r#""organization_identifier":null"#,
+                    &format!(r#""organization_identifier":{quoted}"#),
+                );
         }
         let original = reviewed.freeze().unwrap();
         let receipt = submit_follow(&config, &location, &original).unwrap();
@@ -365,7 +374,9 @@ fn only_the_current_detail_can_update_the_original_official_page() {
     let address = "https://alder.example/works?lang=it&page=2#careers";
     let final_address = "https://alder.example/published-works";
     let registration = "Trade register: Synthetic 47";
-    let Some(fixture) = OriginalSourceFixture::install_page(address, final_address, Some(registration)) else {
+    let Some(fixture) =
+        OriginalSourceFixture::install_page(address, final_address, Some(registration))
+    else {
         return;
     };
     // The durable projection accepts this attributed legacy page, but the

@@ -252,7 +252,9 @@ impl Entries {
     ) {
         let (url, final_url) = addresses;
         use crate::applicant_enrollment_bootstrap::linux::company_shelf::follow::SourceCheckResponse;
-        use provider_connections::company_source::{CompanyIdentityProof, CompanyObservation, ReadError};
+        use provider_connections::company_source::{
+            CompanyIdentityProof, CompanyObservation, ReadError,
+        };
         use std::{cell::Cell, future::ready};
         use tauri::{
             WebviewUrl, WebviewWindowBuilder,
@@ -487,9 +489,11 @@ impl Entries {
         };
         let recheck = |key, observation| {
             let pending = entries.begin_official_check(&main, key).unwrap();
-            let response = block_on(entries.observe_official_page(&pending, ready(Ok(observation))))
+            let response =
+                block_on(entries.observe_official_page(&pending, ready(Ok(observation)))).unwrap();
+            let reply = entries
+                .finish_official_check(&main, pending, response)
                 .unwrap();
-            let reply = entries.finish_official_check(&main, pending, response).unwrap();
             serde_json::to_value(reply).unwrap()
         };
         let mut current = last;
@@ -500,7 +504,10 @@ impl Entries {
             Some("Another register: Synthetic 47"),
         ] {
             assert_eq!(
-                recheck(current, observed(identifier, "Updated official company heading")),
+                recheck(
+                    current,
+                    observed(identifier, "Updated official company heading")
+                ),
                 json!({"status":"unavailable"})
             );
             let (fresh, status) = read();
@@ -511,12 +518,12 @@ impl Entries {
         // in the same registry. The real classifier must withdraw Open.
         let reply = recheck(
             current,
-            observed(Some("Trade register: Synthetic 91"), "Updated official company heading"),
+            observed(
+                Some("Trade register: Synthetic 91"),
+                "Updated official company heading",
+            ),
         );
-        assert_eq!(
-            reply,
-            json!({"status":"wrong_publisher"})
-        );
+        assert_eq!(reply, json!({"status":"wrong_publisher"}));
         let (mismatch, status) = read();
         assert_eq!(status, "wrong_publisher");
         assert_eq!(open(mismatch), WebsiteDecision::STALE);

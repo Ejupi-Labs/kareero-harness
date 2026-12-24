@@ -345,13 +345,15 @@ impl PendingPageCheck {
         let retained = &self.detail.expected.current().source_proof;
         // Classify only after validating the complete new observation. Losing
         // or changing incidental corroboration is not a publisher mismatch.
-        Ok(if other || conflicting_registrations(retained, &reviewed.source_proof) {
-            SourceCheckResponse::WrongPublisher
-        } else if &reviewed.source_proof != retained {
-            SourceCheckResponse::Unavailable
-        } else {
-            SourceCheckResponse::Page(reviewed)
-        })
+        Ok(
+            if other || conflicting_registrations(retained, &reviewed.source_proof) {
+                SourceCheckResponse::WrongPublisher
+            } else if &reviewed.source_proof != retained {
+                SourceCheckResponse::Unavailable
+            } else {
+                SourceCheckResponse::Page(reviewed)
+            },
+        )
     }
 }
 
