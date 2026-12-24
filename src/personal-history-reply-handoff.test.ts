@@ -10,7 +10,7 @@ import type { PostingReference } from './prior-application-history-page';
 
 const original = draftFixture();
 const now = '2026-12-01T10:00:00Z';
-const goal: Goal = { id: draftContext.selection.goalId, title: 'Warehouse applications', aim: null, createdAt: now };
+const goal: Goal = { id: draftContext.selection.goalId, title: 'Warehouse applications', aim: null, createdAt: '2026-12-01T10:00:00.000Z' };
 const otherGoal: Goal = { ...goal, id: id(310), title: 'A separate saved goal' };
 const attempt = id(315);
 const saveId = id(316);
