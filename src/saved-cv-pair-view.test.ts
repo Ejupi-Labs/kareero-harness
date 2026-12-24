@@ -1,21 +1,31 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
 import type { SavedGraphicalReview } from './campaign-cv-graphical-file';
+import type { SavedDocument } from './career-documents';
 import type { graphicalHistoryDetail } from './goal-graphical-history';
 import type { SavedCvPair } from './saved-cv-pair';
 import { attachSavedCvPair } from './saved-cv-pair-view';
 
 const revision = 'original-source-revision';
+const documentReceipt = (filename: string, fileVersionId: string): SavedDocument => ({
+  filename, fileVersionId, format: 'docx', interpretation: 'document', byteLength: 18,
+  contentDigest: 'a'.repeat(64), parentVersionId: null,
+});
+const croppedPhoto: SavedGraphicalReview['photo'] = {
+  generation: 'saved-generation',
+  choice: { assetId: 'saved-photo', mode: 'crop', format: 'png', width: 128, height: 128,
+    orientation: 1, crop: { x: 0, y: 0, side: 96 } },
+};
 const makeFile = (photo: SavedGraphicalReview['photo'] = 'off') => ({
   photo,
   composition: { revision: { operationId: revision } },
-  document: { filename: 'Graphical CV.docx', fileVersionId: 'original-graphical-version' },
+  document: documentReceipt('Graphical CV.docx', 'original-graphical-version'),
 }) as SavedGraphicalReview;
 const makePair = (previewPng: string | null = null) => ({
   state: 'matched',
   equivalent: true,
   plain: {
-    document: { filename: 'Plain CV.docx', fileVersionId: 'original-plain-version' },
+    document: documentReceipt('Plain CV.docx', 'original-plain-version'),
     paragraphs: ['  Name', 'Cafe\u0301', 'Repeated', 'Repeated', 'Last line  '],
   },
   graphical: { paragraphs: ['  Name', 'Café', 'Repeated', 'Repeated', 'Last line  '], previewPng },
@@ -69,7 +79,7 @@ it('shows both exact identities and switches the selectable spelling and layout 
     expect(texts(section)).toEqual(expected);
   }
   expect(read).toHaveBeenCalledTimes(1);
-  view.activate(view.control('Close comparison'));
+  view.control('Plain').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   expect(view.section()).toBeNull();
   expect(view.reviewed.hidden).toBe(false);
   expect(document.activeElement).toBe(view.trigger);
@@ -107,9 +117,8 @@ it('cancels crossed reads and keeps a later outside control focused', async () =
 });
 
 it('withholds a crop until decoded and removes its pixels when the comparison closes', async () => {
-  const photo = { choice: { mode: 'crop' } } as SavedGraphicalReview['photo'];
   const read = vi.fn(async () => makePair('synthetic-preview'));
-  const view = mount(read, makeFile(photo));
+  const view = mount(read, makeFile(croppedPhoto));
   view.activate(view.trigger);
   await settle();
   const image = view.panel.querySelector('img')!;
@@ -130,8 +139,7 @@ it('withholds a crop until decoded and removes its pixels when the comparison cl
 
 it('withholds the pair when image decoding fails and bounds a stalled native read', async () => {
   vi.useFakeTimers();
-  const photo = { choice: { mode: 'crop' } } as SavedGraphicalReview['photo'];
-  const failed = mount(async () => makePair('invalid'), makeFile(photo));
+  const failed = mount(async () => makePair('invalid'), makeFile(croppedPhoto));
   failed.activate(failed.trigger);
   await settle();
   failed.panel.querySelector('img')!.dispatchEvent(new Event('error'));
@@ -147,4 +155,18 @@ it('withholds the pair when image decoding fails and bounds a stalled native rea
   expect(stalled.trigger.getAttribute('aria-disabled')).not.toBe('true');
   expect(stalled.notice.textContent).toMatch(/try|again/i);
   expect(stalled.section()).toBeNull();
+});
+
+it('removes pending image pixels and ignores a retired image load', async () => {
+  const view = mount(async () => makePair('synthetic-preview'), makeFile(croppedPhoto));
+  view.activate(view.trigger);
+  await settle();
+  const image = view.panel.querySelector('img')!;
+  view.outside.focus();
+  view.clear();
+  image.dispatchEvent(new Event('load'));
+  expect(image.hasAttribute('src')).toBe(false);
+  expect(view.panel.contains(image)).toBe(false);
+  expect(view.section()).toBeNull();
+  expect(document.activeElement).toBe(view.outside);
 });
