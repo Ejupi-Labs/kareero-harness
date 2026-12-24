@@ -1,0 +1,69 @@
+use super::*;
+use serde_json::json;
+use tauri::ipc::InvokeBody;
+
+#[test]
+fn the_only_page_input_is_the_selected_child_and_public_url() {
+    let entry = Uuid::new_v4().to_string();
+    let review = Uuid::new_v4().to_string();
+    let company = Uuid::new_v4().to_string();
+    let after = Uuid::new_v4().to_string();
+    let url = "https://officine.example/carriere";
+    let good = InvokeBody::Json(json!({"input":{"entry":entry,"url":url}}));
+    let input = decode::<Lookup>("main", &good).unwrap();
+    assert_eq!(input.entry.to_string(), entry);
+    assert_eq!(input.url, url);
+    assert!(decode::<Lookup>("secondary", &good).is_err());
+    assert!(decode::<Lookup>("main", &InvokeBody::Raw(vec![])).is_err());
+
+    for bad in [
+        json!({"entry":entry,"url":url}),
+        json!({"input":{"entry":entry,"url":url},"reason":"private"}),
+        json!({"input":{"entry":entry,"url":url,"goal":"same name"}}),
+        json!({"input":{"entry":entry,"url":url,"reason":"private"}}),
+        json!({"input":{"entry":entry,"url":url,"company":company}}),
+        json!({"input":{"entry":entry,"url":url,"review":review}}),
+        json!({"input":{"entry":Uuid::nil(),"url":url}}),
+        json!({"input":{"entry":entry.replace('-',""),"url":url}}),
+    ] {
+        assert!(decode::<Lookup>("main", &InvokeBody::Json(bad)).is_err())
+    }
+
+    let exact = |input| InvokeBody::Json(json!({"input":input}));
+    let name = "  Impresa con sede a Torino.\n";
+    let submit = decode::<Confirm>(
+        "main",
+        &exact(json!({"entry":entry,"review":review,"reason":name})),
+    )
+    .unwrap();
+    assert_eq!(submit.reason, name);
+    assert_eq!(submit.review.to_string(), review);
+    assert_eq!(submit.entry.to_string(), entry);
+    for bad in [
+        json!({"entry":entry,"review":review,"reason":name,"source":url}),
+        json!({"entry":entry,"review":review,"reason":name,"request":after}),
+        json!({"entry":entry,"company":company,"reason":name}),
+        json!({"entry":entry,"review":Uuid::nil(),"reason":name}),
+    ] {
+        assert!(decode::<Confirm>("main", &exact(bad)).is_err())
+    }
+
+    let check = exact(json!({"entry":entry,"review":review}));
+    assert!(decode::<ReviewHandle>("main", &check).is_ok());
+    assert!(decode::<Confirm>("main", &check).is_err());
+    assert!(decode::<Selected>("main", &check).is_err());
+    let saved = exact(json!({"entry":entry,"company":company}));
+    assert!(decode::<Selected>("main", &saved).is_ok());
+    assert!(decode::<ReviewHandle>("main", &saved).is_err());
+    assert!(decode::<HistoryPage>("main", &saved).is_err());
+    let more = exact(json!({"entry":entry,"company":company,"after":after}));
+    assert!(decode::<HistoryPage>("main", &more).is_ok());
+    assert!(decode::<Selected>("main", &more).is_err());
+    assert!(
+        decode::<HistoryPage>(
+            "main",
+            &exact(json!({"entry":entry,"company":company,"after":Uuid::nil()}))
+        )
+        .is_err()
+    );
+}

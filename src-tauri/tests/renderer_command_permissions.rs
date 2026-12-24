@@ -17,6 +17,29 @@ const WRITING_COMMAND: &str = "manage_writing_preference";
 const WRITING_PERMISSION: &str = "allow-manage-writing-preference";
 const WRITING_CAPABILITY: &str = "personal-writing-linux";
 
+const COMPANY_CAPABILITY: &str = "followed-companies-linux";
+const COMPANY_PERMISSIONS: [(&str, &[&str]); 3] = [
+    (
+        "allow-open-saved-company",
+        &[
+            "read_followed_company",
+            "read_followed_company_history",
+            "check_saved_company_follow",
+            "check_company_follow",
+        ],
+    ),
+    (
+        "allow-review-company-source",
+        &["review_company_source", "retire_company_review"],
+    ),
+    ("allow-confirm-company-follow", &["submit_company_follow"]),
+];
+fn direct_company_commands() -> impl Iterator<Item = &'static str> {
+    COMPANY_PERMISSIONS
+        .into_iter()
+        .flat_map(|(_, commands)| commands.iter().copied())
+}
+
 fn compiled_acl() -> (Value, Value) {
     let capabilities =
         serde_json::from_str(include_str!(concat!(env!("OUT_DIR"), "/capabilities.json"))).unwrap();
@@ -79,6 +102,10 @@ fn registered_main_commands_have_bundled_permissions() {
     assert!(!registered.is_empty());
     // The writing command has its own Linux-only registration and ACL checks below.
     registered.remove(WRITING_COMMAND);
+    for command in direct_company_commands() {
+        assert!(registered.remove(command));
+        assert!(!granted.contains(command));
+    }
     let missing: Vec<_> = registered.difference(&granted).collect();
     assert!(
         missing.is_empty(),
@@ -87,7 +114,7 @@ fn registered_main_commands_have_bundled_permissions() {
 }
 
 #[test]
-fn company_shelf_has_only_the_current_local_passive_grant() {
+fn the_shared_company_shelf_is_passive_and_direct_actions_are_separate() {
     let (capabilities, manifests) = compiled_acl();
     let permissions = permission_ids(&capabilities);
     let passive = "allow-read-followed-companies-shelf";
@@ -99,14 +126,20 @@ fn company_shelf_has_only_the_current_local_passive_grant() {
     let grants = permissions
         .into_iter()
         .flat_map(|permission| allow(&manifests, permission));
-    let is_company =
-        |command: &&str| command.contains("followed_compan") || command.contains("follow_company");
+    let is_company = |command: &&str| {
+        command.contains("followed_compan")
+            || command.contains("follow_company")
+            || command.contains("company_")
+            || command.ends_with("_company")
+    };
     let expected = BTreeSet::from([
         "enter_followed_companies",
         "return_from_followed_companies",
         "read_followed_companies_shelf",
     ]);
     assert_eq!(grants.filter(is_company).collect::<BTreeSet<_>>(), expected);
+    let mut expected = expected;
+    expected.extend(direct_company_commands());
     assert_eq!(
         registered_main_commands()
             .into_iter()
@@ -114,6 +147,105 @@ fn company_shelf_has_only_the_current_local_passive_grant() {
             .collect::<BTreeSet<_>>(),
         expected
     );
+}
+
+#[test]
+fn the_selected_company_has_exact_local_linux_grants() {
+    let (capabilities, manifests) = compiled_acl();
+    let company = &capabilities[COMPANY_CAPABILITY];
+    assert_eq!(company["identifier"], COMPANY_CAPABILITY);
+    assert_eq!(company["platforms"], serde_json::json!(["linux"]));
+    assert_eq!(company["windows"], serde_json::json!(["main"]));
+    assert_eq!(company["local"], true);
+    assert!(company.get("remote").is_none() && company.get("webviews").is_none());
+    assert_eq!(
+        company["permissions"],
+        serde_json::json!(COMPANY_PERMISSIONS.map(|(key, _)| key))
+    );
+    let mut context: tauri::Context<tauri::test::MockRuntime> = tauri::generate_context!();
+    let authority = context.runtime_authority_mut();
+    let remote = Origin::Remote {
+        url: "https://example.test/".parse().unwrap(),
+    };
+    for (permission, commands) in COMPANY_PERMISSIONS {
+        assert_eq!(allow(&manifests, permission).collect::<Vec<_>>(), commands);
+        assert!(!permission_ids(&capabilities).contains(permission));
+        for &command in commands {
+            let handler = format!("#[cfg(target_os = \"linux\")]\nsaved_goal_entries::{command}");
+            assert_eq!(
+                main_handler_entries()
+                    .filter(|item| item.rsplit("::").next() == Some(command))
+                    .map(|item| item.lines().map(str::trim).collect::<Vec<_>>().join("\n"))
+                    .collect::<Vec<_>>(),
+                [handler]
+            );
+            assert_eq!(
+                authority
+                    .resolve_access(command, "main", "main", &Origin::Local)
+                    .is_some(),
+                cfg!(target_os = "linux")
+            );
+            assert!(
+                authority
+                    .resolve_access(command, "other", "main", &Origin::Local)
+                    .is_none()
+            );
+            assert!(
+                authority
+                    .resolve_access(command, "main", "main", &remote)
+                    .is_none()
+            );
+        }
+    }
+
+    let capabilities: BTreeMap<String, Capability> = serde_json::from_value(capabilities).unwrap();
+    let manifests: BTreeMap<String, Manifest> = serde_json::from_value(manifests).unwrap();
+    let app = &manifests[APP_ACL_KEY];
+    for (permission, commands) in COMPANY_PERMISSIONS {
+        for &command in commands {
+            let owners = app
+                .permissions
+                .iter()
+                .filter(|(_, p)| p.commands.allow.iter().any(|c| c == command))
+                .map(|(key, _)| key.as_str())
+                .collect::<Vec<_>>();
+            assert_eq!(owners, [permission]);
+        }
+    }
+    for target in [
+        Target::Linux,
+        Target::Windows,
+        Target::MacOS,
+        Target::Android,
+        Target::Ios,
+    ] {
+        let (config, _) = read_from(target, Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let config: Config = serde_json::from_value(config).unwrap();
+        let selected = get_capabilities(&config, capabilities.clone(), None).unwrap();
+        for candidate in [selected, capabilities.clone()] {
+            let resolved = Resolved::resolve(&manifests, candidate, target).unwrap();
+            for command in direct_company_commands() {
+                assert!(!resolved.denied_commands.contains_key(command));
+                let grants = resolved.allowed_commands.get(command);
+                if target == Target::Linux {
+                    let grants = grants.unwrap();
+                    assert_eq!(grants.len(), 1);
+                    assert_eq!(grants[0].context, ExecutionContext::Local);
+                    assert_eq!(
+                        grants[0]
+                            .windows
+                            .iter()
+                            .map(|pattern| pattern.as_str())
+                            .collect::<Vec<_>>(),
+                        ["main"]
+                    );
+                    assert!(grants[0].webviews.is_empty() && grants[0].scope_id.is_none());
+                } else {
+                    assert!(grants.is_none());
+                }
+            }
+        }
+    }
 }
 
 #[test]
@@ -139,13 +271,13 @@ fn personal_writing_registration_is_only_for_linux() {
 
 fn assert_writing_capabilities_selected(entries: &Value) {
     let entries = entries.as_array().unwrap();
-    assert_eq!(entries.len(), 2);
+    assert_eq!(entries.len(), 3);
     assert_eq!(
         entries
             .iter()
             .map(|entry| entry.as_str().unwrap())
             .collect::<BTreeSet<_>>(),
-        BTreeSet::from(["main-window", WRITING_CAPABILITY])
+        BTreeSet::from(["main-window", WRITING_CAPABILITY, COMPANY_CAPABILITY])
     );
 }
 
