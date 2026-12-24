@@ -139,7 +139,12 @@ def _qualify(run, case, route, boundary, journey):
                 actor.finish()
             else:
                 actor.interrupt()
-            first.observe_events(movement, case, {ORIGINAL: first.CLOSE, LEDGER: first.CLOSE, LOCK: first.CLOSE})
+            closed = {ORIGINAL: first.CLOSE, LEDGER: first.CLOSE, LOCK: first.CLOSE}
+            if unresolved:
+                # SIGKILL closes the writable journal descriptor. Its entry
+                # and contents must survive exactly as captured before loss.
+                closed[JOURNAL] = first.CLOSE
+            first.observe_events(movement, case, closed)
     run.no_actors()
     case.unchanged(final)
     verify_released(case, final)
