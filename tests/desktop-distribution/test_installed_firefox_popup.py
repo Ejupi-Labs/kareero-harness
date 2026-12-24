@@ -2909,6 +2909,20 @@ class FirefoxPopupControls(unittest.TestCase):
                     self.assertIn(firefox.native_identity(label), retained)
                 send.assert_not_called()
 
+    def test_passive_deny_label_cannot_occupy_the_allow_rectangle(self):
+        for nested in (False, True):
+            with self.subTest(nested=nested):
+                session, _, rows = self.anonymous_paired_stock_permission(nested=nested)
+                deny = next(item for item in rows if item["native_path"] == "/notification/5")
+                allow = next(item for item in rows if item["native_path"] == "/notification/6")
+                self.anonymous_permission_extra(rows, deny, (*deny["path"], 0),
+                                                role="static", name="Deny", rect=allow["rect"])
+                with patch.object(firefox, "input_command") as send:
+                    state, offer = session.observe_permission(rows)
+                    self.assertIsNone(offer)
+                    self.assertEqual(state.split(":")[-2], "label-geometry")
+                send.assert_not_called()
+
     def test_anonymous_panel_refuses_an_unrelated_or_hidden_extra_action(self):
         for role, name, states, detail in (
                 ("link", "Unrelated link", None, "extra-link-visible"),
