@@ -515,6 +515,46 @@ fn the_bundled_window_receives_only_the_person_route_and_passive_retained_search
 }
 
 #[test]
+fn personal_report_commands_have_one_distinct_local_main_permission() {
+    let (capabilities, manifests) = compiled_acl();
+    let permission = "allow-prior-application-reports";
+    let commands = BTreeSet::from([
+        "read_personal_application_reports",
+        "save_prior_application_report",
+        "check_prior_application_report",
+    ]);
+    assert!(permission_ids(&capabilities).contains(permission));
+    assert_eq!(
+        allow(&manifests, permission).collect::<BTreeSet<_>>(),
+        commands
+    );
+    assert!(commands.is_disjoint(&allow(&manifests, "allow-person-goal-navigation").collect()));
+    assert!(commands.is_subset(&registered_main_commands()));
+    for command in commands {
+        let grants = manifests["__app-acl__"]["permissions"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .filter(|id| allow(&manifests, id).any(|name| name == command))
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        assert_eq!(grants, [permission]);
+        assert_eq!(HOST.matches(command).count(), 1);
+    }
+    for (name, cap) in capabilities.as_object().unwrap() {
+        if name != "main-window" {
+            assert!(
+                cap["permissions"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|entry| entry != permission && entry["identifier"] != permission)
+            );
+        }
+    }
+}
+
+#[test]
 fn applicant_enrollment_permission_only_grants_passive_check_to_the_main_window() {
     let (capabilities, manifests) = compiled_acl();
     let permission = "allow-applicant-enrollment-check";
