@@ -199,6 +199,19 @@ class AssessmentChecks(unittest.TestCase):
             with self.assertRaises(CheckFailed):
                 check_output("two-goals", self.result("two-goals") + signal)
 
+    def test_only_the_authorized_company_reader_reports_its_wire_assertion(self):
+        path = "src/saved_goal_entries/feature/tests/company_shelf.rs"
+        case = "company-reader"
+        line = f"thread '{CASES[case]}' (401) panicked at {path}:252:13:"
+        failed = self.failed_report(case, [line])
+        self.assertEqual(driver.company_failure_evidence(case, failed), (None, ("company-wire", 252)))
+        for bad in (line.replace(path, "/private/" + path), line.replace(":252:", ":513:"),
+                    line.replace(path, path + ".tmp"), line + " private"):
+            self.assertEqual(driver.company_failure_evidence(case, self.failed_report(case, [bad])), (None, None))
+        other = "company-existing"
+        crossed = self.failed_report(other, [line.replace(CASES[case], CASES[other])])
+        self.assertEqual(driver.company_failure_evidence(other, crossed), (None, None))
+
     def test_company_failure_observation_only_reports_known_order_and_panic_location(self):
         existing = "company-existing"
         source = "src/saved_goal_entries/application_history/tests.rs"
