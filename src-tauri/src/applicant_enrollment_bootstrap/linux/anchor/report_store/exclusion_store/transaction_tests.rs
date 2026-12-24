@@ -37,7 +37,7 @@ fn original_files(pair: &Pair<'_>) -> Result<[(u64, u64, u64); 2], Unconfirmed> 
 
 #[test]
 fn deliberate_employer_transaction_reopens_the_original_and_closes_only_its_decision() {
-    let Some(fixture) = local_letter_test_owner::initialized() else {
+    let Some(fixture) = local_letter_test_owner::enrolled_for_employer_decisions() else {
         return;
     };
     let goal = Uuid::new_v4();

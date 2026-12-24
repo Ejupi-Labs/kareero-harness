@@ -202,6 +202,32 @@ it('retires old Review actions on a stale continuation and admits the refreshed 
   expect(preview).toHaveBeenCalledWith({ reference: opening.reference });
 });
 
+it('retries the exact next page after a busy read while keeping the prior review unavailable', async () => {
+  const preview = vi.fn<VerifiedOpeningReader['preview']>().mockRejectedValue(new Error('Read held'));
+  let reject!: () => void;
+  const pending = new Promise<ReturnType<typeof page>>((_, fail) => { reject = () => fail('review_unavailable'); });
+  const search = vi.fn<VerifiedOpeningReader['search']>().mockResolvedValueOnce(page([opening], cursor))
+    .mockReturnValueOnce(pending).mockResolvedValueOnce(page([opening]));
+  const { host, button } = mount({ search, preview });
+  await flush();
+  const next = button('Next page of verified openings'), prior = button('Review opening');
+  next.focus(); next.click(); prior.focus();
+  reject(); await flush();
+  expect(document.activeElement).toBe(prior);
+  expect(prior.getAttribute('aria-disabled')).toBe('true');
+  expect(host.querySelector('[role=status]')?.textContent).toContain('Retry Next');
+  prior.click(); await flush();
+  expect(preview).not.toHaveBeenCalled();
+  expect(button('Next page of verified openings')).toBe(next);
+  next.focus(); next.click(); await flush();
+  expect(search.mock.calls.slice(-2)).toEqual(Array(2).fill([{ terms: '', continuation: cursor }]));
+  const current = button('Review opening');
+  expect(current).not.toBe(prior);
+  expect(current.hasAttribute('aria-disabled')).toBe(false);
+  prior.click(); current.click(); await flush();
+  expect(preview).toHaveBeenCalledTimes(1);
+});
+
 it('distinguishes an unavailable local read from an empty search and keeps retry possible', async () => {
   const search = vi.fn<VerifiedOpeningReader['search']>().mockRejectedValueOnce(new Error('unavailable')).mockResolvedValueOnce(page([]));
   const { host, input, button } = mount({ search });

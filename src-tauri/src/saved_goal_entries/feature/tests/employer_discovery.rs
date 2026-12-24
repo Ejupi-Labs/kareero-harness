@@ -174,7 +174,7 @@ fn exclude_company(
 
 #[test]
 fn discovery_joins_the_real_enrolled_company_and_policy_owners() {
-    let Some(fixture) = local_letter_test_owner::initialized() else {
+    let Some(fixture) = local_letter_test_owner::enrolled_for_employer_decisions() else {
         return;
     };
     let issuer = FirstApplicantAuthority::new(fixture.config.clone());

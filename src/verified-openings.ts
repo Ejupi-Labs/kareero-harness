@@ -644,8 +644,11 @@ export function mountVerifiedOpenings(
         if (pageRelease) await pageRelease;
         if (!current(ticket)) return;
         const preserveReading = laterReading();
-        if (preserveReading && !withdraw) {
-          settle('The next page could not be read. Retry Next or search again.', { employerUnconfirmed: visibleEmployerHold });
+        if (preserveReading && error !== 'stale_revision') {
+          // A busy reader cannot admit an old review or prove the cursor
+          // stale. Let the next deliberate request validate that same cursor.
+          const hold = withdraw ? ' Review is unavailable until current results arrive.' : '';
+          settle('The next page could not be read. Retry Next or search again.' + hold, { employerUnconfirmed: visibleEmployerHold });
           return;
         }
         if (preserveReading && (heldContinuation || doc.activeElement === more)) {
