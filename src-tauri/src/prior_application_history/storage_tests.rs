@@ -1112,3 +1112,94 @@ fn only_the_writer_fences_an_unconfirmed_original_for_one_exact_retry() {
     );
     assert_eq!(file_bytes(profile), baseline);
 }
+
+#[test]
+#[ignore = "requires original saved Campaign occurrences and a native report store"]
+fn report_retention_refuses_replacement_and_the_twenty_first_original() {
+    let source = PathBuf::from(std::env::var_os("KAREERO_PRIOR_APPLICATION_FIXTURE").unwrap());
+    let saved: Value =
+        serde_json::from_slice(&fs::read(source.join("saved-official-occurrences.json")).unwrap())
+            .unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let profile = scratch.path();
+    fs::set_permissions(profile, fs::Permissions::from_mode(0o700)).unwrap();
+    for name in file_bytes(&source.join("app-profile")).keys() {
+        fs::copy(source.join("app-profile").join(name), profile.join(name)).unwrap();
+    }
+    let directory = "report-writer";
+    fs::create_dir(profile.join(directory)).unwrap();
+    fs::set_permissions(profile.join(directory), fs::Permissions::from_mode(0o700)).unwrap();
+
+    let requests = with_fixture_report_form(profile, &saved["first"], 0, |held, posting, _, _| {
+        let namespace = FixtureNamespace::new(profile, directory, held.applicant);
+        namespace.create_pair();
+        let read = namespace.files(false);
+        let write = namespace.files(true);
+        assert_eq!(
+            initialize_original(namespace.pair(&write), &namespace, held, posting),
+            PreparedPairResult::CommittedCandidate(()),
+        );
+        let lease = ReportSettlementLease::hold(held, posting, &|_| true).unwrap();
+        let claim = || {
+            let form = OriginalReportForm::default();
+            let request = ReportRequest {
+                request_id: form.offer(held, posting).unwrap(),
+                reported_channel: ReportedChannel::Unknown,
+                application_date: None,
+            };
+            let ReportAdmission::First(admission) = form
+                .claim(held, posting, &namespace, &namespace.pair(&read), &request)
+                .unwrap()
+            else {
+                panic!("expected a new native claim")
+            };
+            (request, admission)
+        };
+        let mut requests = Vec::new();
+        for number in 1..=20 {
+            let (request, admission) = claim();
+            let retained = admission
+                .retain(&namespace, &lease, namespace.pair(&write))
+                .ok()
+                .expect("an admission at or below the bound should be durable");
+            if number == 1 {
+                let before_replacement = file_bytes(&profile.join(directory));
+                let (_, replacement) = claim();
+                assert!(matches!(
+                    replacement.retain(&namespace, &lease, namespace.pair(&write)),
+                    Err(AdmissionFailure::Unavailable)
+                ));
+                assert_eq!(file_bytes(&profile.join(directory)), before_replacement);
+            }
+            assert!(matches!(
+                retained.record(&namespace, &lease, namespace.pair(&write), namespace.pair(&read)),
+                ReportResult::CommittedOriginal { .. }
+            ));
+            requests.push(request);
+        }
+        let before_extra = file_bytes(&profile.join(directory));
+        let (_, extra) = claim();
+        assert!(matches!(
+            extra.retain(&namespace, &lease, namespace.pair(&write)),
+            Err(AdmissionFailure::Unavailable)
+        ));
+        assert_eq!(file_bytes(&profile.join(directory)), before_extra);
+        requests
+    })
+    .unwrap();
+    with_fixture_selected_posting(profile, &saved["first"], 0, |held, posting| {
+        let namespace = FixtureNamespace::new(profile, directory, held.applicant);
+        let read = namespace.files(false);
+        let previous = read_previous_report_saves(namespace.pair(&read), &namespace, held, posting)
+            .expect("all original operations remain reachable at the admission bound");
+        let previous = json!(previous);
+        for (index, request) in requests.iter().enumerate() {
+            assert_eq!(previous[index]["saveNumber"], index + 1);
+            assert_eq!(previous[index]["requestId"], json!(request.request_id));
+            let checked = json!(read_recorded_original(namespace.pair(&read), &namespace, held, posting, request));
+            assert_eq!(previous[index]["receipt"], checked);
+            assert_eq!(checked["kind"], "committed_original");
+        }
+    })
+    .unwrap();
+}
