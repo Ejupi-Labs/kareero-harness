@@ -41,7 +41,7 @@ export function presentPacketCvSources(doc: Document, original: ConfirmedPacketC
   navigation.append(links);
   panel.append(navigation, entries);
   function entry(name: string, position: string, contribution: string, reference: string, type?: string,
-    confirmedAt?: string) {
+    confirmedAt?: string, wording?: string) {
     const section = element('section');
     const title = element('h5', name);
     title.id = id + '-' + position;
@@ -55,10 +55,19 @@ export function presentPacketCvSources(doc: Document, original: ConfirmedPacketC
       confirmed.append(type + ' · Confirmed ', date);
       section.append(confirmed);
     }
-    const words = element('p', contribution);
-    words.dataset.packetCvSourceText = '';
-    words.dir = 'auto'; words.lang = language;
-    section.append(words);
+    function textBlock(value: string) {
+      const words = element('p', value);
+      words.dataset.packetCvSourceText = '';
+      words.dir = 'auto'; words.lang = language;
+      section.append(words);
+    }
+    if (wording === undefined) textBlock(contribution);
+    else {
+      section.append(element('strong', 'Confirmed contribution'));
+      textBlock(contribution);
+      section.append(element('strong', 'Wording in this CV'));
+      textBlock(wording);
+    }
     const supporting = element('details');
     supporting.append(element('summary', 'Source reference'), element('p', reference));
     section.append(supporting);
@@ -82,9 +91,15 @@ export function presentPacketCvSources(doc: Document, original: ConfirmedPacketC
   for (const [index, experience] of draft.facts.entries()) {
     const position = index + 1;
     const name = occurrences.get(experience.source) === 1 ? experience.source : `${experience.source} · Experience ${position}`;
+    // The request retains the original contribution. Its effective wording
+    // comes from the ordered paragraphs verified against the authored edits.
+    const included = draft.paragraphs.filter(({ provenance }) => provenance.kind === 'fact'
+      && provenance.id === experience.id && provenance.revision === experience.revision).map(row => row.text);
+    const originalLines = experience.contribution.split('\n').filter(line => line.trim());
+    const changed = included.length !== originalLines.length || included.some((line, i) => line !== originalLines[i]);
     entry(name, 'experience-' + position, experience.contribution,
       `Fact ${experience.id} · Revision ${experience.revision}`, experience.kind === 'employment' ? 'Employment' : 'Project',
-      experience.confirmedAt);
+      experience.confirmedAt, changed ? included.join('\n') : undefined);
   }
   return { panel, heading };
 }
