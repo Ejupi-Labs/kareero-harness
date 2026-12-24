@@ -373,6 +373,8 @@ fn review_an_official_source_and_recover_its_actual_follow_from_the_selected_goa
     };
     let goal = saved_goal();
     let other = saved_goal();
-    crate::saved_goal_entries::assert_direct_company_follow(&location, &native, goal, other);
+    crate::saved_goal_entries::assert_direct_company_follow(
+        &config, &location, &native, goal, other,
+    );
     println!("\nKAREERO_COMPANY_SHELF_CHECK direct saved=1 returned=1");
 }
