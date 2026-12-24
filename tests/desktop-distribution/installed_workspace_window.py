@@ -26,7 +26,10 @@ DESCRIPTIONS = (
     'You can choose whether to set up CV inspection records later. Page inspection is unavailable.',
     'Continue to Today skips this step. If Today creates a workspace first, you can’t add these original records to it later.',
 )
-CAMPAIGN_SHORTLIST_CHECKS = ('row-owner', 'content-ancestry', 'row-title', 'ranked-list', 'region', 'selected-goal')
+CAMPAIGN_SHORTLIST_CHECKS = (
+    'row-owner', 'content-ancestry', 'row-title', 'ranked-list', 'region',
+    'goal-workspace', 'goal-heading-branch', 'selected-goal',
+)
 CAMPAIGN_DOCUMENT_CHECKS = (
     'document-count', 'document-native-role', 'document-visibility', 'document-lineage',
     'embedding-shape', 'embedding-visibility', 'embedding-process', 'embedding-frame-parent',

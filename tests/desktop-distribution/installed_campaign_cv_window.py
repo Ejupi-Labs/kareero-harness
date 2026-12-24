@@ -485,17 +485,18 @@ def heading_projection(tree, heading, expected, reason):
         current = child
 
 
-def owned_heading(tree, index, root, branch, expected, reason):
+def owned_heading(tree, index, root, branch, expected, reason, *, branch_reason=None):
     # The leading heading branch is independent of the action and its
     # description. Requirements and later headings belong to other branches.
+    branch_reason = branch_reason or reason
     candidates = [row for row in tree if row['role'] == row['native_role'] == 'heading'
                   and branch_under(index, root, row) == branch and visible_readonly(row)]
-    require(len(candidates) == 1, reason)
+    require(len(candidates) == 1, branch_reason)
     heading = candidates[0]
     for key in ancestors(index, heading):
         if key == root['id']:
             break
-        require(structural_layout(index[key]), reason)
+        require(structural_layout(index[key]), branch_reason)
     return heading_projection(tree, heading, expected, reason)
 
 
@@ -503,6 +504,8 @@ def shortlist_publication_context(tree, index, owner, choice, proof):
     row_reason = publication_reason(True, 'row-owner')
     list_reason = publication_reason(True, 'ranked-list')
     region_reason = publication_reason(True, 'region')
+    workspace_reason = publication_reason(True, 'goal-workspace')
+    goal_branch_reason = publication_reason(True, 'goal-heading-branch')
     goal_reason = publication_reason(True, 'selected-goal')
     title_reason = publication_reason(True, 'row-title')
     content_reason = publication_reason(True, 'content-ancestry')
@@ -530,23 +533,33 @@ def shortlist_publication_context(tree, index, owner, choice, proof):
     require(region_children and ranked_branch is not None and region_children[0] != ranked_branch, region_reason)
     heading = owned_heading(tree, index, region, region_children[0], SHORTLIST_NAME, region_reason)
 
-    # The goal workspace has an independent leading header. An anonymous
-    # attachment for the shortlist may be traversed only as its direct holder.
-    workspace = index.get(region['parent'])
-    if workspace is not None and structural_layout(workspace) and immediate_children(tree, workspace) == [region]:
-        workspace = index.get(workspace['parent'])
-    require(workspace is not None and workspace['role'] in WORKSPACE_ROLES
-            and structural_layout(workspace, name=GOAL), goal_reason)
-    sections = immediate_children(tree, workspace)
-    shortlist_branch = branch_under(index, workspace, region)
-    require(sections and shortlist_branch is not None and sections[0] != shortlist_branch, goal_reason)
-    goal = owned_heading(tree, index, workspace, sections[0], GOAL, goal_reason)
-
     documents = [candidate for candidate in tree if candidate['role'] in DOCUMENT_ROLES]
     require(len(documents) == 1, publication_reason(True, 'document-count'))
     document = documents[0]
     require(document['role'] == document['native_role'], publication_reason(True, 'document-native-role'))
     require({'VISIBLE', 'SHOWING'} <= document['states'], publication_reason(True, 'document-visibility'))
+
+    workspace = index.get(region['parent'])
+    require(workspace is not None, workspace_reason)
+    if workspace['role'] == 'landmark' and workspace['parent'] == document['id']:
+        # WebKit can flatten the unnamed goal section into its native main landmark.
+        require(structural_layout(workspace) and workspace['actual_parent'] == document['id']
+                and region['role'] == 'landmark' and region['actual_parent'] == workspace['id']
+                and document.get('pid') and region.get('pid') == workspace.get('pid') == document.get('pid'),
+                workspace_reason)
+    else:
+        # The existing layouts can expose one anonymous direct holder of the shortlist.
+        if structural_layout(workspace) and immediate_children(tree, workspace) == [region]:
+            workspace = index.get(workspace['parent'])
+        require(workspace is not None and workspace['role'] in WORKSPACE_ROLES
+                and structural_layout(workspace, name=GOAL), workspace_reason)
+
+    sections = immediate_children(tree, workspace)
+    shortlist_branch = branch_under(index, workspace, region)
+    require(sections and shortlist_branch is not None and sections[0] != shortlist_branch, goal_branch_reason)
+    goal = owned_heading(tree, index, workspace, sections[0], GOAL, goal_reason,
+                         branch_reason=goal_branch_reason)
+
     evidence = [owner, choice, proof.caption, proof.related, proof.leaf, ranked, region, workspace,
                 *title, *heading, *goal]
     for node in evidence:
