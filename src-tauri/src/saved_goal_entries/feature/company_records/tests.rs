@@ -532,14 +532,20 @@ impl Entries {
 
         // Neither loss of identity evidence nor a network failure proves
         // the saved publisher has returned.
-        assert_eq!(recheck(mismatch, observed(None, "Updated official company heading")), json!({"status":"wrong_publisher"}));
+        assert_eq!(
+            recheck(mismatch, observed(None, "Updated official company heading")),
+            json!({"status":"wrong_publisher"})
+        );
         let (inconclusive, status) = read();
         assert_eq!(status, "wrong_publisher");
         assert_eq!(open(inconclusive), WebsiteDecision::STALE);
         let pending = entries.begin_official_check(&main, inconclusive).unwrap();
         let page = block_on(entries.observe_official_page(&pending, refused())).unwrap();
         let reply = entries.finish_official_check(&main, pending, page).unwrap();
-        assert_eq!(serde_json::to_value(reply).unwrap(), json!({"status":"wrong_publisher"}));
+        assert_eq!(
+            serde_json::to_value(reply).unwrap(),
+            json!({"status":"wrong_publisher"})
+        );
         let (held, status) = read();
         assert_eq!(status, "wrong_publisher");
         assert_eq!(open(held), WebsiteDecision::STALE);
@@ -548,8 +554,13 @@ impl Entries {
 
         let pending = entries.begin_official_check(&main, held).unwrap();
         let matching = SourceCheckResponse::Page(original_page.clone());
-        let reply = entries.finish_official_check(&main, pending, matching).unwrap();
-        assert_eq!(serde_json::to_value(reply).unwrap(), json!({"status":"unchanged"}));
+        let reply = entries
+            .finish_official_check(&main, pending, matching)
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(reply).unwrap(),
+            json!({"status":"unchanged"})
+        );
         assert_eq!(open(held), WebsiteDecision::STALE);
         let (last, status) = read();
         assert_eq!(status, "unchanged");

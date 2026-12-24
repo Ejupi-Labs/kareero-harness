@@ -290,7 +290,14 @@ fn existing_source_check_keeps_the_original_follow_and_retains_changed_evidence(
     assert!(unresolved.original == original.original);
     let watch = BeforeSourceEffect::observe(&fixture.pair);
     assert_eq!(
-        fixture.apply(&company, &unresolved.expected, SourceCheckResponse::Page(revised.clone()), &|cut| watch.at(cut)).unwrap(),
+        fixture
+            .apply(
+                &company,
+                &unresolved.expected,
+                SourceCheckResponse::Page(revised.clone()),
+                &|cut| watch.at(cut)
+            )
+            .unwrap(),
         CompanyCheckStatus::Unchanged
     );
     let (_, recovered) = fixture.read(&fixture.original, fixture.receipt);
@@ -361,7 +368,11 @@ fn source_check_rejects_an_intervening_writer_even_when_its_status_is_identical(
     let (_, held) = fixture.read(&fixture.original, fixture.receipt);
     assert!(held == intervening);
     assert_eq!(
-        apply_now(&held.expected, SourceCheckResponse::Page(original.current.clone())).unwrap(),
+        apply_now(
+            &held.expected,
+            SourceCheckResponse::Page(original.current.clone())
+        )
+        .unwrap(),
         CompanyCheckStatus::Unchanged
     );
     let (_, restored) = fixture.read(&fixture.original, fixture.receipt);

@@ -308,9 +308,10 @@ fn conflicting_registrations(retained: &str, observed: &str) -> bool {
         (!value.starts_with("https://")
             && !registry.trim().is_empty()
             && !identifier.trim().is_empty())
-            .then_some((registry, identifier))
+        .then_some((registry, identifier))
     }
-    let (Some((before, left)), Some((after, right))) = (registered(earlier), registered(current)) else {
+    let (Some((before, left)), Some((after, right))) = (registered(earlier), registered(current))
+    else {
         return false;
     };
     retained.jurisdiction == observed.jurisdiction && before == after && left != right
@@ -318,10 +319,13 @@ fn conflicting_registrations(retained: &str, observed: &str) -> bool {
 
 #[test]
 fn different_unqualified_labels_are_not_a_registered_publisher_conflict() {
-    let identity = |value: &str| serde_json::json!({
-        "jurisdiction": "Synthetic jurisdiction",
-        "organization_identifier": value,
-    }).to_string();
+    let identity = |value: &str| {
+        serde_json::json!({
+            "jurisdiction": "Synthetic jurisdiction",
+            "organization_identifier": value,
+        })
+        .to_string()
+    };
     for (old, new) in [
         ("Old department", "New department"),
         (": Local unit", ": Another unit"),

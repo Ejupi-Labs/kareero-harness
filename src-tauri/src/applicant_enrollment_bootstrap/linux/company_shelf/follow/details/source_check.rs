@@ -142,7 +142,9 @@ pub(crate) fn apply_source_check(
     desired.status = match response {
         // A network failure or missing attribution cannot clear a known
         // publisher conflict. Only a verified page can restore the website.
-        SourceCheckResponse::Unavailable if expected.status == CompanyCheckStatus::WrongPublisher => {
+        SourceCheckResponse::Unavailable
+            if expected.status == CompanyCheckStatus::WrongPublisher =>
+        {
             CompanyCheckStatus::WrongPublisher
         }
         SourceCheckResponse::Unavailable => CompanyCheckStatus::Unavailable,
