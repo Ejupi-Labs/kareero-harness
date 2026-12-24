@@ -733,10 +733,38 @@ class DraftArrival:
             text = target.name or (self.presented_text(target) if self.native_count(target) == 0 else None)
             self.need(text not in ARRIVAL_REFUSALS[self.stage], 'refused')
 
+    def flat_file_notification(self, editor, wrappers, target):
+        # The file heading can be an editor sibling of the anonymous feedback
+        # wrapper. Follow the notification's own path and locate only its
+        # preceding heading, without inspecting any sibling's descendants.
+        if any(node.getRoleName() not in WORKSPACE_ROLES or node.name for node in wrappers):
+            return False
+        start = self.editor_title[0] + 1
+        position = wrappers[0].get_index_in_parent()
+        count = self.native_count(editor)
+        self.need(0 <= position < count and position - start <= MAX_PRESENTED_NODES, 'document')
+        for sibling in range(position - 1, start - 1, -1):
+            node = self.native_child(editor, sibling, count, 'document')
+            role = node.getRoleName()
+            if role in DOCUMENT_ROLES:
+                return False
+            if role == 'heading':
+                if not self.heading_matches(node, 'CV file'):
+                    return False
+                break
+        else:
+            return False
+        parent = editor
+        for node in (*wrappers, target):
+            self.need(self.native_child(parent, node.get_index_in_parent(), self.native_count(parent)) == node,
+                      'document')
+            parent = node
+        return True
+
     def reject_save_notification(self, target):
-        # Check a new refusal while its notification is live, even when the
-        # editor is still changing. Follow only the target's ancestor slots.
-        if target is None or target in self.old or target.getRoleName() not in PRESENTED_TEXT:
+        # A retained status can change in place. Check its current exact
+        # refusal while the notification and original editor are still live.
+        if target is None or target.getRoleName() not in PRESENTED_TEXT:
             return
         path = []
         node = target.get_parent()
@@ -755,17 +783,17 @@ class DraftArrival:
                 return
             self.worker_owns(node)
         if len(path) > depth:
-            if self.file_slot is None:
-                # The shared wrapper has no separate file owner to bind
-                # nested notifications. Its full observation checks them.
-                return
-            position, count, role, _ = self.file_slot
-            section = path[depth]
             owner = path[depth - 1] if depth else self.document
-            expected = self.native_count(owner) - 1 if position == count - 1 else position
-            if section.get_index_in_parent() != expected or section.getRoleName() != role:
-                return
-            self.worker_owns(section)
+            if self.file_slot is None:
+                if not self.flat_file_notification(owner, path[depth:], target):
+                    return
+            else:
+                position, count, role, _ = self.file_slot
+                section = path[depth]
+                expected = self.native_count(owner) - 1 if position == count - 1 else position
+                if section.get_index_in_parent() != expected or section.getRoleName() != role:
+                    return
+                self.worker_owns(section)
         if self.has_states(self.presented_state(target), ('VISIBLE', 'SHOWING')):
             text = target.name or (self.presented_text(target) if self.native_count(target) == 0 else None)
             self.need(text not in ARRIVAL_REFUSALS['save'], 'refused')
