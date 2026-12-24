@@ -9,6 +9,9 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use url::{Host, Url};
 
 const API_HOST: &str = "boards-api.greenhouse.io";
+const BOARD_HOST: &str = "boards.greenhouse.io";
+const JOB_BOARD_HOST: &str = "job-boards.greenhouse.io";
+const MAX_SOURCE_URL: usize = 2048;
 const MAX_CONTENT: usize = 192 * 1024;
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -39,7 +42,7 @@ pub struct PostingObservation {
     pub reported_posting_url: Option<String>,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ContactHint {
     pub email: String,
@@ -56,6 +59,68 @@ pub enum VerifyOutcome {
     InvalidResponse,
 }
 
+/// Native evidence that this exact Greenhouse observation reported a canonical employer page.
+pub struct ReportedPage {
+    source_url: String,
+    api_url: String,
+    tenant: String,
+    posting_id: String,
+    title: String,
+    company_name: String,
+    location: Option<String>,
+    reverse_url: String,
+    response_sha256: String,
+    content_len: usize,
+    content_sha256: [u8; 32],
+}
+
+impl ReportedPage {
+    fn from_response(bytes: &[u8], posting: &PostingObservation) -> Option<Self> {
+        let report = crate::company_source::unique_json(bytes)?;
+        let reverse_url = report.get("absolute_url")?.as_str()?;
+        let title = report.get("title")?.as_str()?;
+        let company_name = report.get("company_name")?.as_str()?;
+        if posting.reported_posting_url.as_deref() != Some(reverse_url)
+            || !crate::official_employer::canonical_page(reverse_url)
+            || posting.title != title
+            || posting.company_name.as_deref() != Some(company_name)
+            || [title, company_name]
+                .iter()
+                .any(|value| *value != value.trim() || value.chars().any(char::is_control))
+        {
+            return None;
+        }
+        Some(Self {
+            source_url: posting.source_url.clone(),
+            api_url: posting.api_url.clone(),
+            tenant: posting.tenant.clone(),
+            posting_id: posting.posting_id.clone(),
+            title: title.to_owned(),
+            company_name: company_name.to_owned(),
+            location: posting.location.clone(),
+            reverse_url: reverse_url.to_owned(),
+            response_sha256: posting.response_sha256.clone(),
+            content_len: posting.content.len(),
+            content_sha256: Sha256::digest(posting.content.as_bytes()).into(),
+        })
+    }
+
+    pub(crate) fn matches(&self, posting: &PostingObservation) -> bool {
+        self.source_url == posting.source_url
+            && self.api_url == posting.api_url
+            && self.tenant == posting.tenant
+            && self.posting_id == posting.posting_id
+            && self.title == posting.title
+            && Some(self.company_name.as_str()) == posting.company_name.as_deref()
+            && self.location == posting.location
+            && Some(self.reverse_url.as_str()) == posting.reported_posting_url.as_deref()
+            && self.response_sha256 == posting.response_sha256
+            && self.content_len == posting.content.len()
+            && self.content_sha256 == <[u8; 32]>::from(Sha256::digest(posting.content.as_bytes()))
+            && posting.contact_hints == contact_hints(&posting.content)
+    }
+}
+
 struct Target {
     source: String,
     tenant: String,
@@ -64,14 +129,14 @@ struct Target {
 }
 
 fn target(request: &VerifyRequest) -> std::result::Result<Target, VerifyOutcome> {
-    if request.source_url.len() > 2048 || request.allowed_hosts.len() > 100 {
+    if request.source_url.len() > MAX_SOURCE_URL || request.allowed_hosts.len() > 100 {
         return Err(VerifyOutcome::Refused);
     }
     let url = Url::parse(&request.source_url).map_err(|_| VerifyOutcome::Unsupported)?;
     let Some(Host::Domain(host)) = url.host() else {
         return Err(VerifyOutcome::Unsupported);
     };
-    if !matches!(host, "boards.greenhouse.io" | "job-boards.greenhouse.io") {
+    if !matches!(host, BOARD_HOST | JOB_BOARD_HOST) {
         return Err(VerifyOutcome::Unsupported);
     }
     if url.scheme() != "https"
@@ -115,6 +180,21 @@ fn target(request: &VerifyRequest) -> std::result::Result<Target, VerifyOutcome>
         posting_id: posting_id.to_string(),
         api_url: format!("https://{API_HOST}/v1/boards/{tenant}/jobs/{posting_id}"),
     })
+}
+
+/// Qualify an exact board job URL spelling. The caller still supplies its own host authorization.
+pub(crate) fn canonical_job(input: &str) -> bool {
+    if input.len() > MAX_SOURCE_URL {
+        return false;
+    }
+    let request = VerifyRequest {
+        source_url: input.to_owned(),
+        allowed_hosts: [BOARD_HOST, JOB_BOARD_HOST, API_HOST]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+    };
+    target(&request).is_ok_and(|target| target.source == input)
 }
 
 /// Parse the two board URL forms under the normal Greenhouse reader grammar.
@@ -247,7 +327,7 @@ fn parse(bytes: &[u8], target: &Target) -> VerifyOutcome {
     };
     let reported_posting_url = data["absolute_url"].as_str().and_then(|v| {
         let url = Url::parse(v).ok()?;
-        if v.len() <= 2048
+        if v.len() <= MAX_SOURCE_URL
             && url.scheme() == "https"
             && url.username().is_empty()
             && url.password().is_none()
@@ -274,18 +354,59 @@ fn parse(bytes: &[u8], target: &Target) -> VerifyOutcome {
     }))
 }
 
+fn parse_with_page(
+    bytes: &[u8],
+    target: &Target,
+    selected_source: &str,
+) -> (VerifyOutcome, Option<ReportedPage>) {
+    let outcome = parse(bytes, target);
+    let evidence = match &outcome {
+        VerifyOutcome::Verified(posting) if target.source == selected_source => {
+            ReportedPage::from_response(bytes, posting)
+        }
+        _ => None,
+    };
+    (outcome, evidence)
+}
+
+async fn read(request: &VerifyRequest) -> std::result::Result<(Target, Vec<u8>), VerifyOutcome> {
+    let target = target(request)?;
+    let bytes =
+        official_get::get(API_HOST, &target.api_url)
+            .await
+            .map_err(|error| match error {
+                ReadError::Unavailable => VerifyOutcome::Unavailable,
+                ReadError::InvalidResponse => VerifyOutcome::InvalidResponse,
+                ReadError::Refused => VerifyOutcome::Refused,
+            })?;
+    Ok((target, bytes))
+}
+
 /// A separate reviewed read. Only the fixed official API is contacted; other
 /// leads remain unsupported, so the caller may retain them for another reader.
 pub async fn verify(request: VerifyRequest) -> VerifyOutcome {
-    let target = match target(&request) {
-        Ok(target) => target,
-        Err(outcome) => return outcome,
-    };
-    match official_get::get(API_HOST, &target.api_url).await {
-        Ok(bytes) => parse(&bytes, &target),
-        Err(ReadError::Unavailable) => VerifyOutcome::Unavailable,
-        Err(ReadError::InvalidResponse) => VerifyOutcome::InvalidResponse,
-        Err(ReadError::Refused) => VerifyOutcome::Refused,
+    match read(&request).await {
+        Ok((target, bytes)) => parse(&bytes, &target),
+        Err(outcome) => outcome,
+    }
+}
+
+/// Verify an official posting and qualify its literal reported page from the same API response.
+pub async fn verify_with_page(request: VerifyRequest) -> (VerifyOutcome, Option<ReportedPage>) {
+    match read(&request).await {
+        Ok((target, bytes)) => parse_with_page(&bytes, &target, &request.source_url),
+        Err(outcome) => (outcome, None),
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn observed_page(
+    bytes: &[u8],
+    request: &VerifyRequest,
+) -> (VerifyOutcome, Option<ReportedPage>) {
+    match target(request) {
+        Ok(target) => parse_with_page(bytes, &target, &request.source_url),
+        Err(outcome) => (outcome, None),
     }
 }
 
@@ -462,3 +583,6 @@ mod tests {
         ));
     }
 }
+
+#[cfg(test)]
+mod reported_page_tests;
