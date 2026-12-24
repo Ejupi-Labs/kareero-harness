@@ -1,6 +1,6 @@
 import { mountApplicationPacket, type ApplicationProfile } from './application-packet';
 import { followPacketVisit } from './application-packet-visit';
-import type { CapturedAttachments, Saved } from './local-packets';
+import type { CapturedAttachments } from './local-packets';
 import { savedGroup, savedLabels, savedSourceReads } from './saved-opportunities';
 import { browserAssessmentId, browserSourceLabel, sameListing, validBrowserListing, type BrowserInbox, type BrowserListing } from './browser-listings';
 import { mountVacancyAssessment } from './vacancy-assessment';
@@ -214,7 +214,7 @@ export function mountGoalBrowserListings(
   let assessment: ReturnType<typeof mountVacancyAssessment> | null = null;
   let returnTo: { item: BrowserListing; kind: 'assessment' | 'packet' } | null = null;
   let resuming: {
-    item: BrowserListing; saved: Saved; visit: ReturnType<typeof followPacketVisit>; open?: () => void;
+    item: BrowserListing; review: CapturedAttachments; visit: ReturnType<typeof followPacketVisit>; open?: () => void;
   } | undefined;
 
   function renderRow(item: BrowserListing, label: string) {
@@ -224,7 +224,7 @@ export function mountGoalBrowserListings(
     caption.textContent = label;
     const actions = doc.createElement('div');
     actions.className = 'actions saved-actions';
-    const open = (kind: 'assessment' | 'packet', saved?: Saved) => {
+    const open = (kind: 'assessment' | 'packet', returnReview?: CapturedAttachments) => {
       if (!live || busy || assessment || !group.open || !body.contains(article)) return;
       const retainedItem = structuredClone(item);
       returnTo = { item: retainedItem, kind };
@@ -244,11 +244,11 @@ export function mountGoalBrowserListings(
             && capture && exactCapture(retainedItem, capture)) continueToMail(files, stillHere);
       });
       assessment = kind === 'packet'
-        ? mountApplicationPacket(review, scope, back, undefined, undefined, { origin: 'goal', listing: retainedItem, goalTitle }, mail, saved, profile)
+        ? mountApplicationPacket(review, scope, back, undefined, undefined, { origin: 'goal', listing: retainedItem, goalTitle }, mail, returnReview, profile)
         : mountVacancyAssessment(review, scope, back);
     };
     if (resuming && exactCapture(resuming.item, item)) {
-      const selected = resuming.saved;
+      const selected = resuming.review;
       resuming.open = () => open('packet', selected);
     }
     const assess = control(doc, 'Assess for this goal', () => open('assessment'));
@@ -330,11 +330,12 @@ export function mountGoalBrowserListings(
 
   void refresh();
   return {
-    resume(saved: Saved) {
+    resume(review: CapturedAttachments) {
+      const saved = review.packet;
       const item = saved.reviewed.source.browserObservation;
       if (!live || !busy || resuming || assessment || !group.open || doc.activeElement !== summary
           || !item || saved.operation.goalId !== goalId || saved.operation.vacancyId !== browserAssessmentId(item)) return;
-      resuming = { item, saved, visit: followPacketVisit(group) };
+      resuming = { item, review: structuredClone(review), visit: followPacketVisit(group) };
     },
     dispose() {
       live = false;

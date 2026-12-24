@@ -13,8 +13,10 @@ APPROVAL = "I approve this motivation for the letter"
 CONTRIBUTION_QUESTION = "What did you do?"
 SOURCE_QUESTION = "Source reference"
 ADD = "Add a career fact"
+RESUME = "Resume career fact"
+RETAINED = "Your unfinished fact is kept while this app is open. Finish it before choosing whether to include it."
 GUIDANCE = "Both documents need a confirmed project or job. Add one to your profile, then choose whether to include it."
-EMPTY_RETURN = "No confirmed facts yet. If you just saved one, check again before adding another. Your answers are still here."
+EMPTY_RETURN = "Your answers are here. Resume your unfinished fact when you are ready."
 PROFILE_NOTICE = "Your application stays open. Confirming a fact saves it to Career profile only."
 STAGES = ("packet-opened-without-fact", "application-answers-approved", "fact-draft-entered",
           "application-returned-empty", "fact-draft-resumed", "fact-reviewed", "fact-confirmed",
@@ -75,17 +77,20 @@ def require_initial_include(rows, contribution, viewport, require):
 
 
 def empty_application(window, require, *, returned=False):
-    window.observe('What experience supports this application?', GUIDANCE, reason='first-fact-empty')
+    expected = RESUME if returned else ADD
+    window.observe('What experience supports this application?', RETAINED if returned else GUIDANCE,
+                   reason='first-fact-empty')
     if returned:
         window.observe(EMPTY_RETURN, reason='first-fact-return')
-    window.expect(ADD, reason='first-fact-empty')
+    window.expect(expected, reason='first-fact-empty')
     with form_observation(window, diagnostic="first-fact-return-empty-reader" if returned else None):
         rows = window.snapshot()
         approval = exact_field(rows, APPROVAL, CHECKBOXES, require)
         checked_controls = [row for row in rows if row['role'] == 'check box' and 'VISIBLE' in row['states']]
-        actions = [row for row in rows if row['role'] in ('push button', 'button') and row['name'] == ADD
+        actions = [row['name'] for row in rows if row['role'] in ('push button', 'button')
+                   and row['name'] in (ADD, RESUME, 'Review fact save')
                    and {'VISIBLE', 'ENABLED', 'SENSITIVE'} <= row['states']]
-        require(checked_controls == [approval] and not include_choices(rows) and len(actions) == 1,
+        require(checked_controls == [approval] and not include_choices(rows) and actions == [expected],
                 'first-fact-empty')
 
 
@@ -138,7 +143,7 @@ def first_fact(window, identity, goal, title, contribution, source, motivation, 
     mark(STAGES[3])
 
     identity()
-    window.click(ADD, 'first-fact-profile')
+    window.click(RESUME, 'first-fact-profile')
     profile_editor(window, goal, title)
     with form_observation(window):
         field_value(window, CONTRIBUTION_QUESTION, contribution, 'first-fact-field-contribution', require)

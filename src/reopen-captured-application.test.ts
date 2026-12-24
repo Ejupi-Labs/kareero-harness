@@ -243,29 +243,35 @@ describe('continuing from a saved Browser application to the ordinary email form
     { name: 'CV.docx', bytes: 1824, sha256: 'c'.repeat(64) },
     { name: 'Cover letter.docx', bytes: 1458, sha256: 'd'.repeat(64) },
   ];
-  function withAttachments() {
+  function withAttachments(target = version2) {
     const peer = capturedApplicationPeer(true);
     const read = vi.fn(async (args?: Record<string, unknown>) => {
-      expect(args).toEqual({ input: { operation: version2.operation, version: version2.version } });
-      return structuredClone({ packet: version2, attachments: files });
+      expect(args).toEqual({ input: { operation: target.operation, version: target.version } });
+      return structuredClone({ packet: target, attachments: files });
     });
     let linked: (() => Promise<BrowserListing[]>) | undefined;
+    let packetRead: ((command: string, value: unknown) => Promise<unknown>) | undefined;
     const native = vi.fn(async (command: string, args?: Record<string, unknown>): Promise<unknown> => {
       if (command === 'get_goal_browser_listings' && linked && args?.goalId === goal.id) return linked();
-      return command === 'get_captured_packet_attachments' ? read(args) : peer.native(command, args);
+      if (command === 'get_captured_packet_attachments') return read(args);
+      const nativeValue = await peer.native(command, args);
+      const value = command === 'get_application_packet' && (nativeValue as Saved).operation.operationId === target.operation.operationId
+        ? structuredClone(target) : nativeValue;
+      return packetRead && ['get_packet_context', 'get_application_packet'].includes(command) ? packetRead(command, value) : value;
     });
     const access = { ...peer, native };
     const external = installPeer(access);
-    return { access, external, read, onReturn: (lookup: () => Promise<BrowserListing[]>) => { linked = lookup; } };
+    return { access, external, read, onReturn: (lookup: () => Promise<BrowserListing[]>) => { linked = lookup; },
+      onPacketRead: (lookup: typeof packetRead) => { packetRead = lookup; } };
   }
-  async function openPair(view: ReturnType<typeof mount>, origin: 'goal' | 'agent') {
+  async function openPair(view: ReturnType<typeof mount>, origin: 'goal' | 'agent', target = version2) {
     await view.openGoal();
     if (origin === 'agent') {
       await press(button(view.root, 'Open agent session'));
       await press(button(view.materials(), resume));
     } else await press(button(view.directRow(listing), resume));
-    await press(historyRow(view.panel(), version2));
-    assertSaved(view, version2);
+    await press(historyRow(view.panel(), target));
+    assertSaved(view, target);
     await press(button(view.root, 'Review Word attachments'));
     for (const file of files) expect(view.root.textContent).toContain(file.name);
     expect(view.root.textContent).toContain(listing.commitReceiptId);
@@ -323,6 +329,183 @@ describe('continuing from a saved Browser application to the ordinary email form
       else expect(view.root.textContent).toContain('The previously opened Browser listing could not be matched.');
       expect(access.unexpected).toEqual([]);
     });
+  it.each(['goal', 'agent'] as const)('returns to the same current Word pair from %s with no Gmail account', async origin => {
+    const { access, external, read } = withAttachments();
+    const view = mount(access);
+    await openPair(view, origin);
+    const ordinary = button(view.panel(), 'Back to saved version');
+    await press(ordinary);
+    const cvHeading = [...view.panel().querySelectorAll('h3')].find(item => item.textContent === 'CV')!;
+    expect(cvHeading.compareDocumentPosition(button(view.panel(), 'Review Word attachments')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await press(button(view.panel(), 'Review Word attachments'));
+    await press(button(view.panel(), 'Continue to Gmail in Agent'));
+    await press(button(view.root, 'Use these reviewed documents'));
+    const chosen = access.session();
+    const readCount = read.mock.calls.length;
+    const contextCount = access.requestsBy('get_packet_context').length;
+    await press(button(view.root, 'Return to saved documents'));
+    assertSaved(view, version2);
+    const reviewAgain = button(view.panel(), 'Review Word attachments');
+    expect(view.panel().textContent).toContain('Returned to saved Version 2.');
+    expect(document.activeElement).toBe(reviewAgain);
+    const returnedCV = [...view.panel().querySelectorAll('h3')].find(item => item.textContent === 'CV')!;
+    expect(reviewAgain.compareDocumentPosition(returnedCV) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(reviewAgain.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', repeat: true, cancelable: true, bubbles: true }))).toBe(false);
+    await settle();
+    expect(read).toHaveBeenCalledTimes(readCount);
+    expect(access.requestsBy('get_packet_context')).toHaveLength(contextCount + 1);
+    expect(access.requestsBy('get_application_packet')).toEqual([getRequest(version2)[1], getRequest(version2)[1]]);
+    await press(reviewAgain);
+    expect(read).toHaveBeenCalledTimes(readCount + 1);
+    for (const file of files) expect(view.panel().textContent).toContain(file.sha256);
+    await press(button(view.panel(), 'Back to saved version'));
+    assertSaved(view, version2);
+    const afterReview = button(view.panel(), 'Review Word attachments');
+    expect(document.activeElement).toBe(afterReview);
+    expect(afterReview.compareDocumentPosition([...view.panel().querySelectorAll('h3')].find(item => item.textContent === 'CV')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(access.session()).toEqual(chosen);
+    expect(access.requestsBy('update_goal_agent_session')).toHaveLength(1);
+    expect(access.requestsBy('save_application_packet')).toEqual([]);
+    expect(access.requestsBy('export_application_packet')).toEqual([]);
+    expect(access.saved()).toEqual([version1, version2]);
+    expect(access.unexpected).toEqual([]);
+    expect(external.fetch).not.toHaveBeenCalled();
+  });
+  it.each(['goal', 'agent'] as const)('refuses a changed pair after a newly verified return from %s to the same words', async origin => {
+    const { access, read } = withAttachments();
+    const view = mount(access);
+    await openPair(view, origin);
+    await press(button(view.panel(), 'Continue to Gmail in Agent'));
+    await press(button(view.root, 'Use these reviewed documents'));
+    await press(button(view.root, 'Return to saved documents'));
+    assertSaved(view, version2);
+    const changed = structuredClone(files);
+    changed[0].sha256 = 'f'.repeat(64);
+    read.mockResolvedValueOnce({ packet: version2, attachments: changed });
+    await press(button(view.panel(), 'Review Word attachments'));
+    expect(view.panel().textContent).toContain('Kareero could not confirm these Word attachments.');
+    expect(view.panel().textContent).not.toContain(changed[0].sha256);
+    expect(buttons(view.panel(), 'Continue to Gmail in Agent')).toHaveLength(0);
+    expect(access.requestsBy('update_goal_agent_session')).toHaveLength(1);
+    expect(access.requestsBy('export_application_packet')).toEqual([]);
+  });
+  it('keeps the earlier version and warning without offering the current attachment shortcut', async () => {
+    const { access, read, onPacketRead } = withAttachments();
+    const view = mount(access);
+    await openPair(view, 'agent');
+    await press(button(view.panel(), 'Continue to Gmail in Agent'));
+    await press(button(view.root, 'Use these reviewed documents'));
+    const count = read.mock.calls.length;
+    onPacketRead(async (command, value) => command === 'get_packet_context'
+      ? { ...(value as PacketContext), history: [{ version: 3, savedAt: '2026-12-03T11:01:00.000Z',
+        operationId: '123e4567-e89b-42d3-a456-426614174900' }, ...(value as PacketContext).history] } : value);
+    await press(button(view.root, 'Return to saved documents'));
+    assertSaved(view, version2);
+    expect(view.panel().textContent).toContain('Returned to saved Version 2.');
+    expect(view.panel().textContent).toContain('A newer version is available.');
+    expect(buttons(view.panel(), 'Review Word attachments')).toHaveLength(0);
+    expect(document.activeElement).toBe(view.panel().querySelector('h2'));
+    expect(read).toHaveBeenCalledTimes(count);
+  });
+  it('refuses changed words on the second exact read after attempting the handback', async () => {
+    const { access, onPacketRead } = withAttachments();
+    const view = mount(access);
+    await openPair(view, 'goal');
+    await press(button(view.panel(), 'Continue to Gmail in Agent'));
+    await press(button(view.root, 'Use these reviewed documents'));
+    onPacketRead(async (command, value) => {
+      if (command !== 'get_application_packet') return value;
+      const changed = structuredClone(value as Saved);
+      changed.reviewed.documents.cv.push({ style: 'body', text: 'Changed returned words.' });
+      return changed;
+    });
+    await press(button(view.root, 'Return to saved documents'));
+    expect(view.panel().textContent).toContain('Kareero could not verify this version.');
+    expect(view.panel().textContent).not.toContain('Returned to saved Version 2.');
+    expect(view.panel().textContent).not.toContain('Changed returned words.');
+    expect(buttons(view.panel(), 'Review Word attachments')).toHaveLength(0);
+    expect(historyRow(view.panel(), version2)).toBeTruthy();
+  });
+  it('keeps a long approved application below the returned decision and restores its full words', async () => {
+    const target = structuredClone(version2);
+    const motivation = 'I am applying for this synthetic listing because the verified experience is relevant. '.repeat(24).trim();
+    const paragraph = target.reviewed.documents.letter.find(item => item.text === target.reviewed.draft.narrative)!;
+    paragraph.text = target.reviewed.draft.narrative = motivation;
+    target.operation.digest = 'a'.repeat(64);
+    const { access, read } = withAttachments(target);
+    const view = mount(access);
+    await openPair(view, 'agent', target);
+    await press(button(view.panel(), 'Continue to Gmail in Agent'));
+    await press(button(view.root, 'Use these reviewed documents'));
+    const count = read.mock.calls.length;
+    await press(button(view.root, 'Return to saved documents'));
+    assertSaved(view, target);
+    const control = button(view.panel(), 'Review Word attachments');
+    const full = [...view.panel().querySelectorAll('p')].find(item => item.textContent === motivation)!;
+    expect(control.compareDocumentPosition(full) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(document.activeElement).toBe(control);
+    expect(read).toHaveBeenCalledTimes(count);
+  });
+  it.each(['get_packet_context', 'get_application_packet'] as const)('does not claim the handback after new reading intent during %s', async held => {
+    const { access, onPacketRead } = withAttachments();
+    const view = mount(access);
+    await openPair(view, 'agent');
+    await press(button(view.panel(), 'Continue to Gmail in Agent'));
+    await press(button(view.root, 'Use these reviewed documents'));
+    let finish!: () => void;
+    onPacketRead(async (command, value) => {
+      if (command === held) await new Promise<void>(resolve => { finish = resolve; });
+      return value;
+    });
+    await press(button(view.root, 'Return to saved documents'));
+    expect(finish).toBeTypeOf('function');
+    const panel = view.panel();
+    const reader = panel.querySelector<HTMLElement>('h2')!;
+    const selection = document.getSelection()!;
+    const range = document.createRange();
+    range.selectNodeContents(reader);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    finish();
+    await settle();
+    expect(selection.toString()).toBe(reader.textContent);
+    expect(view.panel()).toBe(panel);
+    expect(panel.textContent).not.toContain('Returned to saved Version 2.');
+    expect(buttons(panel, 'Review Word attachments')).toHaveLength(0);
+    selection.removeAllRanges();
+  });
+  it.each([
+    ['get_packet_context', 'focus'], ['get_packet_context', 'scroll'],
+    ['get_application_packet', 'focus'], ['get_application_packet', 'scroll'],
+  ] as const)('honors later %s reading intent by %s before confirming the handback', async (held, intent) => {
+    const { access, onPacketRead } = withAttachments();
+    const view = mount(access);
+    await openPair(view, 'agent');
+    await press(button(view.panel(), 'Continue to Gmail in Agent'));
+    await press(button(view.root, 'Use these reviewed documents'));
+    let finish!: () => void;
+    onPacketRead(async (command, value) => {
+      if (command === held) await new Promise<void>(resolve => { finish = resolve; });
+      return value;
+    });
+    await press(button(view.root, 'Return to saved documents'));
+    const panel = view.panel();
+    const other = button(panel, 'Back to listing');
+    const owner = panel.parentElement!;
+    const originalFocus = document.activeElement;
+    if (intent === 'focus') other.focus();
+    else {
+      owner.scrollTop = 42;
+      owner.dispatchEvent(new Event('scroll'));
+    }
+    finish();
+    await settle();
+    expect(view.panel()).toBe(panel);
+    expect(document.activeElement).toBe(intent === 'focus' ? other : originalFocus);
+    if (intent === 'scroll') expect(owner.scrollTop).toBe(42);
+    expect(panel.textContent).not.toContain('Returned to saved Version 2.');
+    expect(buttons(panel, 'Review Word attachments')).toHaveLength(0);
+  });
   it.each(['goal', 'agent'] as const)('uses just the confirmed pair from %s for a blank message without reviewing or sending', async origin => {
     const { access, external, read } = withAttachments();
     const prior = access.session();
@@ -1052,9 +1235,9 @@ it.each(['Direct', 'Agent'] as const)('confirms the first career fact in a %s Br
   assertFirstCapturedAnswers(first);
   expect(peer.confirmedFact()).toBeNull();
   expect(peer.requestsBy('confirm_profile_fact')).toEqual([]);
-  expect(document.activeElement).toBe(button(first.panel(), 'Add a career fact'));
+  expect(document.activeElement).toBe(button(first.panel(), 'Resume career fact'));
 
-  await press(button(first.panel(), 'Add a career fact'));
+  await press(button(first.panel(), 'Resume career fact'));
   expect(field(first.root, 'What did you do?').value).toBe(project.contribution);
   setText(first.root, 'Source reference', project.source);
   await press(button(first.root, 'Review fact'));

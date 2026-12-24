@@ -65,6 +65,10 @@ ATTACHMENT_REASONS = {
     "attachment-digest-control", "attachment-file-digest", "attachment-session-offer",
     "attachment-session-confirmation", "attachment-session-files", "attachment-no-account",
 }
+HANDBACK_STEPS = (
+    "attachment-handback-focus", "attachment-handback-version", "attachment-handback-pair-matched",
+    "attachment-handback-returned",
+)
 ATTACHMENT_NAMES = ("CV.docx", "Cover letter.docx")
 ATTACHMENT_SESSION = "Continue with reviewed Word attachments"
 ACCOUNT_GUIDANCE = "Open Connections to connect a Gmail account before reviewing this application."
@@ -549,8 +553,8 @@ def verify_no_account(window):
     require(no_mail_form(window.snapshot()), reason)
 
 
-def review_attachments(window, first, second, original, expected_files, mark):
-    """Third cold launch: compare the original exports, explicitly adopt once, then stop."""
+def review_attachments(window, first, second, original, expected_files, mark, *, handback=False):
+    """Third cold launch: compare the original exports and explicitly adopt once."""
     validate_attachment_input(second, original, expected_files)
     earlier_goal(window)
     mark("attachment-goal-reopened")
@@ -575,3 +579,42 @@ def review_attachments(window, first, second, original, expected_files, mark):
     mark("attachment-session-pair-confirmed")
     verify_no_account(window)
     mark("attachment-no-account")
+    if handback:
+        return_to_saved_pair(window, first, second, original, expected_files, mark)
+
+
+def return_to_saved_pair(window, first, second, original, expected_files, mark):
+    validate_attachment_input(second, original, expected_files)
+    focus = "attachment-handback-focus"
+    version = "attachment-handback-version"
+    pair = "attachment-handback-pair"
+    confirmation = f"Returned to saved Version {original.packet_version}."
+    window.focus("Return to saved documents", BUTTONS, focus)
+    window.focused_in_view("Return to saved documents", BUTTONS, focus)
+    window.key("Return", focus)
+    # Wait passively for the actual read to finish before establishing focus.
+    # Tab, scrolling and opening disclosures would invalidate this observation.
+    window.expect("Review Word attachments", reason=focus)
+    window.focused_in_view("Review Word attachments", BUTTONS, focus)
+    mark("attachment-handback-focus")
+
+    packet_identity(window, second, first, SAVED_HEADING)
+    window.observe(confirmation, reason=version)
+    require(packet_time(window) == original.packet_time, version)
+    mark("attachment-handback-version")
+
+    window.click("Review Word attachments", pair)
+    window.expect("Back to saved version", reason=pair)
+    packet_identity(window, second, first, "Review Word attachments")
+    window.observe(SAVED_HEADING, "Saved operation · " + original.packet_operation, reason=pair)
+    require(packet_time(window) == original.packet_time, pair)
+    read_attachment_pair(window, original, expected_files)
+    mark("attachment-handback-pair-matched")
+
+    window.click("Back to saved version", version)
+    window.expect("Review Word attachments", reason=focus)
+    window.focused_in_view("Review Word attachments", BUTTONS, focus)
+    window.observe(SAVED_HEADING, confirmation, GOAL, second.title, "Receipt " + second.receipt_id, reason=version)
+    require(packet_time(window) == original.packet_time, version)
+    require(not foreign_receipt_visible(window.snapshot(), first), version)
+    mark("attachment-handback-returned")

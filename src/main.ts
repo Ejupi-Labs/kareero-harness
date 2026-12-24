@@ -14,7 +14,7 @@ import { createOnlineDiscovery, type OnlineDiscovery } from './local-online-disc
 import { mountOnlineDiscovery } from './online-discovery';
 import { mountApplicationPacket } from './application-packet';
 import type { CapturedPacketEntry } from './captured-packet';
-import type { CapturedAttachments, Saved } from './local-packets';
+import type { CapturedAttachments } from './local-packets';
 import { samePublication, sameSelection, type PacketEntryTarget } from './campaign-packet-row';
 import { mountGoalMaterialHistory, type HistoryLetterEntry } from './goal-material-history';
 import { mountCampaignPacketPicker } from './campaign-packet-picker';
@@ -63,7 +63,7 @@ type ListingRoute = { kind: 'inbox'; from: Detail | null } | { kind: 'listings';
 type AgentRoute = { entry?: RetainedSearchEntry; kind: 'agent'; from: Detail; goal: Goal; view: AgentView; returnAction?: 'open-saved-search' };
 type AgentTool = { kind: 'verified-openings' } | { kind: 'panta' } | { kind: 'browser-inbox' } | { kind: 'online-discovery' }
   | { kind: 'campaign-packet' } | { kind: 'gmail-approvals' } | { kind: 'assessment'; vacancyId: string }
-  | { kind: 'packet'; vacancyId: string; captured?: Extract<CapturedPacketEntry, { origin: 'agent' }>; resume?: Saved };
+  | { kind: 'packet'; vacancyId: string; captured?: Extract<CapturedPacketEntry, { origin: 'agent' }>; resume?: CapturedAttachments };
 type PriorHistoryRoute = { kind: 'prior-application-history'; from: Detail; posting: SelectedHistoryPosting;
   child: ReturnType<RetainedSearchEntry['openApplicationHistory']> };
 type VerifiedChild = SavedGoalFeatureEntry<'verified_openings'>;
@@ -458,10 +458,10 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
             const saved = mail.review.packet;
             if (mail.origin === 'goal') {
               const { id, origin, expandedSources } = session.from;
-              void openGoal(id, origin, 'browser-documents', expandedSources, saved);
+              void openGoal(id, origin, 'browser-documents', expandedSources, mail.review);
             } else if (mail.vacancy && saved.operation.vacancyId === mail.vacancy.id) {
               openAgentTool(session, {
-                kind: 'packet', vacancyId: mail.vacancy.id, resume: saved,
+                kind: 'packet', vacancyId: mail.vacancy.id, resume: mail.review,
                 captured: { origin: 'agent', vacancy: mail.vacancy, packet },
               });
             }
@@ -1010,7 +1010,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     render(draft.conflict ? 'back-editor' : draft.uncertain ? 'save' : 'title', { top: 0 });
   }
 
-  async function openGoal(id: string, origin: DetailOrigin, returnFocus?: string, expandedSources?: string[], resume?: Saved) {
+  async function openGoal(id: string, origin: DetailOrigin, returnFocus?: string, expandedSources?: string[], resume?: CapturedAttachments) {
     epoch++;
     const owner = epoch;
     refreshAfterToday = false;

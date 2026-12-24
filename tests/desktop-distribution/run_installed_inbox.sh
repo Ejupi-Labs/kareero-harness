@@ -3,7 +3,7 @@
 set -euo pipefail
 umask 077
 
-if [[ $# != 4 && ( $# != 5 || ( ${5:-} != documents && ${5:-} != attachments && ${5:-} != first-fact-attachments ) ) ]]; then exit 2; fi
+if [[ $# != 4 && ( $# != 5 || ( ${5:-} != documents && ${5:-} != attachments && ${5:-} != first-fact-attachments && ${5:-} != first-fact-attachment-handback ) ) ]]; then exit 2; fi
 extra_sources=()
 archive=$(realpath "$1")
 package_receipt=$(realpath "$2")
