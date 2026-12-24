@@ -287,18 +287,19 @@ fn personal_writing_registration_is_only_for_linux() {
 
 fn assert_writing_capabilities_selected(entries: &Value) {
     let entries = entries.as_array().unwrap();
-    assert_eq!(entries.len(), 3);
+    let expected = BTreeSet::from([
+        "main-window",
+        WRITING_CAPABILITY,
+        COMPANY_CAPABILITY,
+        EMAIL_CAPABILITY,
+    ]);
+    assert_eq!(entries.len(), expected.len());
     assert_eq!(
         entries
             .iter()
             .map(|entry| entry.as_str().unwrap())
             .collect::<BTreeSet<_>>(),
-        BTreeSet::from([
-            "main-window",
-            WRITING_CAPABILITY,
-            COMPANY_CAPABILITY,
-            EMAIL_CAPABILITY,
-        ])
+        expected
     );
 }
 
