@@ -25,6 +25,8 @@ SELECTOR = 'campaign::installed_source_input::supply_installed_campaign_source'
 NATIVE = 'source-input-native'
 MARKER = 'source-input-account'
 SCHEMA = 'installed-linux-campaign-cv-v1'
+WORD_COPY = 'word-copy'
+WORD_SCHEMA = 'installed-linux-word-copy-v1'
 PHASES = ('birth-verified', 'goal-and-facts-confirmed', 'inputs-cold-verified', 'controlled-source-verified',
           'campaign-publication-selected', 'campaign-draft-created', 'campaign-file-saved', 'campaign-file-bound',
           'live-file-confirmed', 'live-original-text-compared', 'setup-available', 'setup-cancelled', 'setup-confirmed',
@@ -32,6 +34,11 @@ PHASES = ('birth-verified', 'goal-and-facts-confirmed', 'inputs-cold-verified', 
           'cold-file-confirmed', 'cold-original-text-compared', 'cold-draft-comparison-confirmed',
           'cold-draft-comparison-closed', 'cold-inspection-uninspected', 'cold-retained-verified',
           'all-windows-retired', 'resource-limits')
+WORD_PHASES = PHASES[:PHASES.index('campaign-file-bound') + 1] + (
+    'word-copy-packet-bound', 'word-copy-cancelled', 'word-copy-saved-verified',
+    'word-copy-writer-retired', 'word-copy-cold-source-verified', 'word-copy-cold-match',
+    'word-copy-cold-records-verified', 'all-windows-retired', 'resource-limits',
+)
 REASONS = (windows.REASONS | resources.RESOURCE_FAILURES | {'admission', 'passive', 'selection', 'retirement',
            'birth', 'inputs', 'source-input', 'source-records', 'file-records', 'setup-records', 'later-records',
            'cold-records', 'session', 'receipt', 'cleanup'})
@@ -43,6 +50,25 @@ OUTER_SOURCES = ('tests/desktop-distribution/test_installed_campaign_cv_records.
                  'tests/desktop-distribution/test_installed_campaign_cv_window.py',
                  'tests/desktop-distribution/test_installed_campaign_cv_visit.py',
                  'tests/linux-saved-cv/select_artifact.py', 'src-tauri/src/campaign/installed_source_input.rs')
+WORD_SOURCES = tuple('tests/desktop-distribution/' + name for name in (
+    'installed_word_folder.py', 'installed_word_copy_records.py', 'installed_word_copy_window.py',
+    'installed_word_copy_visit.py',
+))
+WORD_CONTROL_SOURCES = tuple('tests/desktop-distribution/test_' + Path(source).name for source in WORD_SOURCES)
+WORD_CHOOSER_REASONS = frozenset('word-folder-' + stage for stage in (
+    'input', 'owner', 'window', 'focus', 'controls', 'bounds', 'destination', 'timeout', 'retirement',
+))
+WORD_CHOOSER_ACTOR = frozenset(('word-copy-packet', 'word-copy-reader', 'word-copy-panel', 'word-copy-result')) | WORD_CHOOSER_REASONS
+WORD_REASONS = {
+    'campaign-file-bound': frozenset(('word-copy-packet-records', 'word-copy-original', 'word-copy-library',
+                                     'word-copy-review', 'word-copy-save', 'word-copy-packet')),
+    'word-copy-packet-bound': WORD_CHOOSER_ACTOR | {'word-copy-cancel-records'},
+    'word-copy-cancelled': WORD_CHOOSER_ACTOR | {'word-copy-save-records'},
+    'word-copy-saved-verified': {'word-copy-first-exit', 'word-copy-cold-source'},
+    'word-copy-writer-retired': {'word-copy-cold-source'},
+    'word-copy-cold-source-verified': WORD_CHOOSER_ACTOR | {'word-copy-check-records', 'word-copy-restart'},
+    'word-copy-cold-match': {'word-copy-second-exit', 'word-copy-cold-records'},
+}
 SESSION_SECONDS = 860
 NATIVE_OUTPUT = 16384
 
@@ -52,31 +78,36 @@ class Pins:
     first: first.Pins
     campaign: str
     native: str
+    variant: str | None = None
 
     @classmethod
     def parse(cls, values):
-        check(len(values) == 11, 'Wrong campaign pins.')
+        check(len(values) == 11 or len(values) == 12 and values[-1] == WORD_COPY, 'Wrong campaign pins.')
         pins = cls(first.Pins(*values[:9]), *values[9:])
         pins.validate()
         return pins
 
     def validate(self):
         self.first.validate()
-        check(all(re.fullmatch(r'[a-f0-9]{64}', value) for value in (self.campaign, self.native)), 'Invalid campaign pins.')
+        check(self.variant in (None, WORD_COPY)
+              and all(re.fullmatch(r'[a-f0-9]{64}', value) for value in (self.campaign, self.native)), 'Invalid campaign pins.')
 
     def values(self):
-        return (*astuple(self.first), self.campaign, self.native)
+        return (*astuple(self.first), self.campaign, self.native, *((self.variant,) if self.variant else ()))
 
     def fields(self):
         return {**self.first.fields(), 'campaignVerifierSha256': self.campaign, 'sourceInputExecutableSha256': self.native}
 
 
-def checkout_pins(product, revision, tree, archive, ordinary, receipt, native):
+def checkout_pins(product, revision, tree, archive, ordinary, receipt, native, variant=None):
+    check(variant in (None, WORD_COPY), 'Unknown campaign observer.')
     base = first.checkout_pins(product, revision, tree, archive, ordinary, receipt)
-    inputs = {Path(source).name: first.checkout_source(product, revision, source) for source in EXTRA_SOURCES}
-    for source in OUTER_SOURCES:
+    observers = (*EXTRA_SOURCES, *WORD_SOURCES) if variant == WORD_COPY else EXTRA_SOURCES
+    controls = (*OUTER_SOURCES, *WORD_CONTROL_SOURCES) if variant == WORD_COPY else OUTER_SOURCES
+    inputs = {Path(source).name: first.checkout_source(product, revision, source) for source in observers}
+    for source in controls:
         first.checkout_source(product, revision, source)
-    result = Pins(base, first.source_digest(inputs), windows.file_digest(native))
+    result = Pins(base, first.source_digest(inputs), windows.file_digest(native), variant)
     result.validate()
     return result
 
@@ -88,12 +119,17 @@ def staged(path, mode):
           'Untrusted campaign input.')
 
 
+def staged_sources(pins):
+    return (*EXTRA_NAMES, *(Path(source).name for source in WORD_SOURCES)) if pins.variant == WORD_COPY else EXTRA_NAMES
+
+
 def verify_stage(home, archive, receipt, pins):
-    report = first.verify_stage(home, archive, receipt, pins.first, extra_inputs=(*EXTRA_NAMES, NATIVE, MARKER))
+    extra_names = staged_sources(pins)
+    report = first.verify_stage(home, archive, receipt, pins.first, extra_inputs=(*extra_names, NATIVE, MARKER))
     stage = home.parent
-    for name in EXTRA_NAMES:
+    for name in extra_names:
         staged(stage / name, 0o440)
-    extra = {name: first.bounded_regular(stage / name, first.MAX_SOURCE) for name in EXTRA_NAMES}
+    extra = {name: first.bounded_regular(stage / name, first.MAX_SOURCE) for name in extra_names}
     check(first.source_digest(extra) == pins.campaign, 'Wrong campaign observer identity.')
     binary = stage / NATIVE
     staged(binary, 0o550)
@@ -117,20 +153,27 @@ def native_reply(raw, code):
 
 
 class Progress:
-    def __init__(self):
+    def __init__(self, variant=None):
         self.phases = []
         self.reason = 'admission'
+        self.expected = WORD_PHASES if variant == WORD_COPY else PHASES
 
     def mark(self, phase):
-        check(len(self.phases) < len(PHASES) and PHASES[len(self.phases)] == phase, 'Wrong campaign phase.')
+        check(len(self.phases) < len(self.expected) and self.expected[len(self.phases)] == phase, 'Wrong campaign phase.')
         self.phases.append(phase)
 
 
 def result(pins, progress, *, passed, outer=False):
-    check(tuple(progress.phases) == PHASES[:len(progress.phases)], 'Wrong campaign observations.')
-    fields = {'schema': SCHEMA, 'outcome': 'PASS' if passed else 'INCOMPLETE', **pins.fields(), 'observations': list(progress.phases)}
+    word_copy = getattr(pins, 'variant', None) == WORD_COPY
+    expected = WORD_PHASES if word_copy else PHASES
+    check(progress.expected == expected and tuple(progress.phases) == expected[:len(progress.phases)],
+          'Wrong campaign observations.')
+    fields = {'schema': WORD_SCHEMA if word_copy else SCHEMA, 'outcome': 'PASS' if passed else 'INCOMPLETE',
+              **pins.fields(), 'observations': list(progress.phases)}
+    if word_copy:
+        fields['variant'] = WORD_COPY
     if passed:
-        check(tuple(progress.phases) == PHASES, 'Incomplete campaign journey.')
+        check(tuple(progress.phases) == expected, 'Incomplete campaign journey.')
         if outer:
             fields['observations'] = ['passive-installation', 'extraction-removed', *fields['observations'],
                                       'installation-preserved', 'service-processes-retired']
@@ -139,22 +182,25 @@ def result(pins, progress, *, passed, outer=False):
                        and progress.phases[-1:] == ['campaign-publication-selected'])
         original_save = (progress.reason in actor.POST_DRAFT_REASONS
                          and progress.phases[-1:] == ['campaign-draft-created'])
-        live_inspect = (progress.reason in actor.LIVE_INSPECT_REASONS
+        live_inspect = (not word_copy and progress.reason in actor.LIVE_INSPECT_REASONS
                         and progress.phases[-1:] == ['campaign-file-bound'])
-        fields['reason'] = progress.reason if progress.reason in REASONS or draft_entry or original_save or live_inspect else 'receipt'
+        word_failure = (word_copy and progress.phases
+                        and progress.reason in WORD_REASONS.get(progress.phases[-1], ()))
+        fields['reason'] = progress.reason if (progress.reason in REASONS or draft_entry or original_save
+                                               or live_inspect or word_failure) else 'receipt'
     return fields
 
 
 def validate_result(value, pins, code, *, outer=False):
     check(type(value) is dict, 'Wrong campaign result.')
-    progress = Progress()
+    variant = getattr(pins, 'variant', None)
+    progress = Progress(variant)
     if code == 0:
-        progress.phases = list(PHASES)
+        progress.phases = list(progress.expected)
         check(value == result(pins, progress, passed=True, outer=outer), 'Incomplete campaign result.')
     else:
         reason = value.get('reason')
-        allowed = REASONS | actor.DRAFT_ENTRY_REASONS | actor.POST_DRAFT_REASONS | actor.LIVE_INSPECT_REASONS
-        check(code == 1 and isinstance(reason, str) and reason in allowed
+        check(code == 1 and isinstance(reason, str)
               and type(value.get('observations')) is list, 'Wrong campaign failure.')
         progress.reason = value['reason']
         for phase in value['observations']:
@@ -214,6 +260,9 @@ def changed_files(before, after, *, added=(), modified=()):
 def desktop_visit(archive, receipt, pins, progress):
     home = passive.account_home()
     verify_stage(home, archive, receipt, pins)
+    word_copy = pins.variant == WORD_COPY
+    if word_copy:
+        from installed_word_copy_visit import WordCopyVisit
     launcher = home / '.local/bin/kareero'
     workspace = cv.Workspace(home)
     with resources.observe_resources() as sample:
@@ -263,6 +312,11 @@ def desktop_visit(archive, receipt, pins, progress):
             changed_files(sources, saved_state, added=added, modified=(cv.observe.MATERIALS,))
             progress.mark('campaign-file-bound')
 
+            if word_copy:
+                copy = WordCopyVisit(workspace, inputs, scope, source, file, seed, progress, sample, changed_files)
+                copy.live(journey, saved_state)
+                return copy
+
             def saved_is_current():
                 try:
                     return workspace.snapshot() == saved_state
@@ -279,21 +333,35 @@ def desktop_visit(archive, receipt, pins, progress):
             actor.later_order(journey, file, inputs)
             return file, generation, settled
 
-        file, generation, settled = app_session(launcher, pins.first.desktop, sample, modern_saved)
-        later = cv.read_file(workspace, inputs, scope, source, file.document.version, file.document.size, later=True)
-        check((later.document, later.lineage, later.original_revision) == (file.document, file.lineage, file.original_revision)
-              and later.later_revision is not None, 'Original save or later order is unavailable.')
-        before_cold = workspace.snapshot()
-        changed_files(settled, before_cold, modified=(cv.observe.MATERIALS,))
-        check(cv.observe.canonical_uuid(generation), 'Missing verified generation.')
-        progress.mark('later-draft-cold-verified')
+        saved = app_session(launcher, pins.first.desktop, sample, modern_saved)
+        if word_copy:
+            saved.after_writer()
+        else:
+            file, generation, settled = saved
+            later = cv.read_file(workspace, inputs, scope, source, file.document.version, file.document.size, later=True)
+            check((later.document, later.lineage, later.original_revision) == (file.document, file.lineage, file.original_revision)
+                  and later.later_revision is not None, 'Original save or later order is unavailable.')
+            before_cold = workspace.snapshot()
+            changed_files(settled, before_cold, modified=(cv.observe.MATERIALS,))
+            check(cv.observe.canonical_uuid(generation), 'Missing verified generation.')
+            progress.mark('later-draft-cold-verified')
+            progress.reason = 'cold-records'
 
-        progress.reason = 'cold-records'
-        app_session(launcher, pins.first.desktop, sample, lambda app: actor.cold_history(actor.Journey(app, progress.mark), workspace, later, inputs))
-        reread = cv.read_file(workspace, inputs, scope, source, file.document.version, file.document.size, later=True)
-        check(reread == later, 'Cold original evidence changed.')
-        changed_files(before_cold, workspace.snapshot())
-        progress.mark('cold-retained-verified')
+        def reopen(app):
+            journey = actor.Journey(app, progress.mark)
+            if word_copy:
+                saved.cold(journey)
+            else:
+                actor.cold_history(journey, workspace, later, inputs)
+
+        app_session(launcher, pins.first.desktop, sample, reopen)
+        if word_copy:
+            saved.after_reader()
+        else:
+            reread = cv.read_file(workspace, inputs, scope, source, file.document.version, file.document.size, later=True)
+            check(reread == later, 'Cold original evidence changed.')
+            changed_files(before_cold, workspace.snapshot())
+            progress.mark('cold-retained-verified')
         progress.mark('all-windows-retired')
         verify_stage(home, archive, receipt, pins)
     progress.mark('resource-limits')
@@ -358,7 +426,7 @@ def visit(archive, receipt, pins, progress):
 
 
 def summarize(path, code, pins):
-    progress = Progress()
+    progress = Progress(getattr(pins, 'variant', None))
     if code == 97:
         progress.reason = 'cleanup'
         return result(pins, progress, passed=False)
@@ -376,8 +444,9 @@ def summarize(path, code, pins):
 def main():
     action, *args = sys.argv[1:]
     if action == 'bindings':
-        product, revision, tree, archive, ordinary, receipt, native = args
-        pins = checkout_pins(Path(product), revision, tree, Path(archive), Path(ordinary), Path(receipt), Path(native))
+        product, revision, tree, archive, ordinary, receipt, native, *variant = args
+        check(not variant or variant == [WORD_COPY], 'Unknown campaign observer.')
+        pins = checkout_pins(Path(product), revision, tree, Path(archive), Path(ordinary), Path(receipt), Path(native), *variant)
         print(*pins.values())
         return 0
     result_pipe = None
@@ -385,7 +454,7 @@ def main():
         *args, result_pipe = args
     file, other, *pins_args = args
     pins = Pins.parse(pins_args)
-    progress = Progress()
+    progress = Progress(pins.variant)
     try:
         if action == 'summarize':
             value = summarize(Path(file), int(other), pins)

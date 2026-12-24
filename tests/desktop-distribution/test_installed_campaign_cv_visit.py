@@ -14,6 +14,56 @@ if sys.platform == 'linux':
 
 @unittest.skipUnless(sys.platform == 'linux', 'The installed journey uses a disposable Linux service.')
 class VisitControls(unittest.TestCase):
+    def test_word_copy_pin_and_receipt_cannot_be_read_as_the_original_visit(self):
+        legacy = ('1' * 40, '2' * 40, *[str(index) * 64 for index in range(1, 10)])
+        ordinary = visit.Pins.parse(legacy)
+        copy = visit.Pins.parse((*legacy, 'word-copy'))
+        self.assertEqual(ordinary.values(), legacy)
+        self.assertEqual(copy.values(), (*legacy, 'word-copy'))
+        for values in ((*legacy, 'another-mode'), (*legacy, 'word-copy', 'extra')):
+            with self.assertRaises(RuntimeError):
+                visit.Pins.parse(values)
+        observed = visit.Progress('word-copy')
+        for phase in visit.WORD_PHASES:
+            observed.mark(phase)
+        report = visit.result(copy, observed, passed=True, outer=True)
+        self.assertEqual(report['schema'], 'installed-linux-word-copy-v1')
+        self.assertEqual(report['variant'], 'word-copy')
+        self.assertEqual(report['observations'][:2], ['passive-installation', 'extraction-removed'])
+        self.assertEqual(report['observations'][-2:], ['installation-preserved', 'service-processes-retired'])
+        visit.validate_result(report, copy, 0, outer=True)
+        for changed, pins in ((report, ordinary), (dict(report, variant='other'), copy),
+                              (dict(report, observations=[phase for phase in report['observations']
+                                                          if phase != 'word-copy-cancelled']), copy)):
+            with self.assertRaises(RuntimeError):
+                visit.validate_result(changed, pins, 0, outer=True)
+
+    def test_only_the_word_copy_mode_binds_and_stages_the_new_observers(self):
+        legacy = ('1' * 40, '2' * 40, *[str(index) * 64 for index in range(1, 10)])
+        for mode, extras in ((None, ()), ('word-copy', ('installed_word_folder.py', 'installed_word_copy_records.py',
+                'installed_word_copy_window.py', 'installed_word_copy_visit.py'))):
+            pins = visit.Pins.parse((*legacy, mode) if mode else legacy)
+            with self.subTest(mode=mode):
+                self.assertEqual(visit.staged_sources(pins), (*visit.EXTRA_NAMES, *extras))
+        for source in ('test_installed_word_folder.py', 'test_installed_word_copy_records.py',
+                       'test_installed_word_copy_window.py', 'test_installed_word_copy_visit.py'):
+            self.assertIn('tests/desktop-distribution/' + source, visit.WORD_CONTROL_SOURCES)
+
+    def test_word_copy_failures_are_content_free_and_scoped_to_the_current_actor(self):
+        pins = SimpleNamespace(variant='word-copy', fields=lambda: {'syntheticPin': 'a' * 64})
+        count = visit.WORD_PHASES.index('word-copy-packet-bound') + 1
+        for size in (count - 1, count):
+            observed = visit.Progress('word-copy')
+            observed.phases = list(visit.WORD_PHASES[:size])
+            observed.reason = 'word-folder-owner'
+            report = visit.result(pins, observed, passed=False)
+            self.assertEqual(report['reason'], 'receipt' if size < count else 'word-folder-owner')
+            with self.assertRaises(RuntimeError):
+                visit.validate_result(dict(report, reason='word-folder-owner private-value'), pins, 1)
+            if size < count:
+                with self.assertRaises(RuntimeError):
+                    visit.validate_result(dict(report, reason='word-folder-owner'), pins, 1)
+
     def test_only_the_initial_application_session_requires_empty_today(self):
         calls = sorted((node for node in ast.walk(ast.parse(inspect.getsource(visit.desktop_visit)))
                         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
