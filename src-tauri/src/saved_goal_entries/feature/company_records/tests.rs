@@ -112,3 +112,79 @@ fn keep_both_company_owner_checks_through_the_last_published_row() {
         );
     }
 }
+
+#[test]
+fn the_only_page_check_input_is_the_current_saved_detail() {
+    let entry = Uuid::new_v4();
+    let company = Uuid::new_v4();
+    let evidence = Uuid::new_v4();
+    let body = |input| InvokeBody::Json(json!({"input": input}));
+    let valid = json!({"entry":entry,"company":company,"evidence":evidence});
+    let handle = decode::<EvidenceKey>("main", &body(valid.clone())).unwrap();
+    assert_eq!(
+        handle,
+        EvidenceKey {
+            entry,
+            company,
+            evidence
+        }
+    );
+    assert!(decode::<EvidenceKey>("other", &body(valid.clone())).is_err());
+    assert!(decode::<Selected>("main", &body(valid)).is_err());
+    for bad in [
+        json!([entry, company, evidence]),
+        json!({"entry":entry,"company":company}),
+        json!({"entry":entry,"company":company,"evidence":Uuid::nil()}),
+        json!({"entry":entry,"company":company,"evidence":evidence.simple().to_string()}),
+        json!({"entry":entry,"company":company,"evidence":evidence,"reason":"a private note"}),
+        json!({"entry":entry,"company":company,"evidence":evidence,"url":"https://other.example/"}),
+        json!({"entry":entry,"company":company,"evidence":evidence,"status":"changed"}),
+    ] {
+        assert!(decode::<EvidenceKey>("main", &body(bad)).is_err());
+    }
+}
+
+#[test]
+fn leaving_or_replacing_either_namesake_revokes_only_the_current_page_check() {
+    use super::official_page::SourceSelection;
+    let entry = Uuid::new_v4();
+    let company = Uuid::new_v4();
+    let other = Uuid::new_v4();
+    let mut selected = SourceSelection::default();
+    let earlier = selected.begin(entry, company);
+    assert!(selected.claim(earlier).is_err());
+    let current = selected.begin(entry, other);
+    assert!(selected.finish(earlier, 10).is_err());
+    selected.finish(current, 20).unwrap();
+    for displaced in [
+        earlier,
+        EvidenceKey {
+            entry: Uuid::new_v4(),
+            ..current
+        },
+        EvidenceKey { company, ..current },
+        EvidenceKey {
+            evidence: earlier.evidence,
+            ..current
+        },
+    ] {
+        assert!(selected.claim(displaced).is_err());
+        selected.retire(displaced);
+    }
+    assert_eq!(selected.claim(current).unwrap(), 20);
+    assert!(selected.claim(current).is_err());
+    assert!(selected.checking(current));
+    selected.retire(earlier);
+    assert!(selected.checking(current));
+    let successor = selected.begin(entry, other);
+    assert!(!selected.checking(current));
+    assert_ne!(successor.evidence, current.evidence);
+    selected.finish(successor, 30).unwrap();
+    selected.retire(current);
+    assert_eq!(selected.claim(successor).unwrap(), 30);
+    selected.retire(successor);
+    selected.retire(successor);
+    assert!(!selected.checking(successor));
+    assert!(selected.claim(successor).is_err());
+    assert!(selected.finish(successor, 40).is_err());
+}
