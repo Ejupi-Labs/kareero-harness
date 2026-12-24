@@ -1,5 +1,4 @@
 //! Independent native reservation authority for one positively provisioned profile generation.
-#[cfg(test)]
 use super::contract::*;
 #[cfg(all(test, target_os = "linux"))]
 use crate::campaign_materials::historical_inspection::OriginalMaterials;
@@ -13,18 +12,21 @@ use crate::{
     career_document_db::{self, BoundDatabase, StoreKind},
     store_file::{ProfileLifecycle, StoreFile},
 };
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 #[cfg(test)]
-use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 #[cfg(all(test, unix))]
 use std::sync::Arc;
 #[cfg(test)]
 use std::{
     fs::{self, File, OpenOptions},
-    io::{ErrorKind, Read, Write},
-    path::{Path, PathBuf},
+    io::{Read, Write},
     sync::Weak,
+};
+use std::{
+    io::ErrorKind,
+    path::{Path, PathBuf},
 };
 use uuid::Uuid;
 
@@ -32,9 +34,7 @@ const LEAF: &str = "saved-cv-inspection-custody.sqlite3";
 const PROVISION: &str = "saved-cv-inspection-provision.json";
 const APPLICATION: i64 = 0x4b434943;
 const VERSION: i64 = 1;
-#[cfg(test)]
 const MAX_RECORD_BYTES: usize = 8 * 1024;
-#[cfg(test)]
 const MAX_RESERVATIONS: i64 = 4096;
 const PROFILE_SCHEMA: &str = "CREATE TABLE inspection_profile(singleton INTEGER PRIMARY KEY CHECK(singleton=1),generation TEXT NOT NULL,reservations INTEGER NOT NULL CHECK(reservations>=0),first_operation TEXT) STRICT";
 const RESERVATION_SCHEMA: &str = "CREATE TABLE inspection_reservations(ordinal INTEGER PRIMARY KEY,operation TEXT NOT NULL UNIQUE,file_version TEXT NOT NULL,attempt TEXT NOT NULL UNIQUE,payload TEXT NOT NULL,digest TEXT NOT NULL,phase INTEGER NOT NULL CHECK(phase IN (0,1,2))) STRICT";
@@ -66,11 +66,16 @@ struct ProvisionRecord {
 
 /// The profile owner must retain this generation independently for cold recovery.
 /// Opening an existing app directory or an absent custody leaf supplies no provisioning authority.
-#[cfg(test)]
-#[derive(Clone)]
+#[cfg_attr(test, derive(Clone))]
 pub(crate) struct InspectionProfile {
     root: PathBuf,
     record: ProvisionRecord,
+}
+
+impl InspectionProfile {
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
+    }
 }
 
 /// A held physical-profile gate acquired with independent writer authority.
@@ -200,10 +205,6 @@ impl InspectionProfile {
 
     pub(crate) fn generation(&self) -> Uuid {
         self.record.generation
-    }
-
-    pub(crate) fn root(&self) -> &Path {
-        &self.root
     }
 
     pub(crate) fn prepare_saved_draft(
@@ -362,19 +363,17 @@ pub(crate) struct NativeInspectionCustody {
     original: Weak<OriginalMaterials>,
 }
 
-#[cfg(test)]
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct DurableReservation {
+struct DurableReservation<Legacy> {
     generation: Uuid,
     reservation: AdmissionReservation,
-    legacy: Option<LegacySaveProof>,
+    legacy: Option<Legacy>,
 }
 
-#[cfg(test)]
-struct Entry {
+struct Entry<Legacy> {
     value: ReservedAdmission,
-    proof: Option<LegacySaveProof>,
+    proof: Option<Legacy>,
 }
 
 #[cfg(test)]
@@ -408,8 +407,7 @@ fn verify_schema(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
-fn ledger_state(db: &Connection, profile: &ProvisionRecord) -> Result<LedgerState> {
+fn ledger_head(db: &Connection, profile: &ProvisionRecord) -> Result<(i64, Option<String>)> {
     verify_schema(db)?;
     let (generation, count, first): (String, i64, Option<String>) = db.query_row(
         "SELECT generation,reservations,first_operation FROM inspection_profile WHERE singleton=1",
@@ -418,13 +416,19 @@ fn ledger_state(db: &Connection, profile: &ProvisionRecord) -> Result<LedgerStat
     if generation != profile.generation.to_string() || !(0..=MAX_RESERVATIONS).contains(&count) {
         return Err(CustodyUnavailable);
     }
-    let (actual, min, max): (i64, i64, i64) = db.query_row(
-        "SELECT count(*),coalesce(min(ordinal),0),coalesce(max(ordinal),0) FROM inspection_reservations",
-        [], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?)),
+    let (profiles, actual, min, max): (i64, i64, i64, i64) = db.query_row(
+        "SELECT (SELECT count(*) FROM inspection_profile),count(*),coalesce(min(ordinal),0),coalesce(max(ordinal),0) FROM inspection_reservations",
+        [], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?)),
     ).checked()?;
-    if (actual, min, max) != (count, i64::from(count > 0), count) {
+    if (profiles, actual, min, max) != (1, count, i64::from(count > 0), count) {
         return Err(CustodyUnavailable);
     }
+    Ok((count, first))
+}
+
+#[cfg(test)]
+fn ledger_state(db: &Connection, profile: &ProvisionRecord) -> Result<LedgerState> {
+    let (count, first) = ledger_head(db, profile)?;
     let store = match (count, first) {
         (0, None) => None,
         (1.., Some(first)) => {
@@ -440,13 +444,12 @@ fn ledger_state(db: &Connection, profile: &ProvisionRecord) -> Result<LedgerStat
     Ok(LedgerState { count, store })
 }
 
-#[cfg(test)]
-fn read_entry(
+fn read_stored_entry<Legacy: serde::de::DeserializeOwned + Serialize>(
     db: &Connection,
     predicate: &str,
     key: &str,
     profile: &ProvisionRecord,
-) -> Result<Option<Entry>> {
+) -> Result<Option<Entry<Legacy>>> {
     let sql = format!(
         "SELECT operation,file_version,attempt,phase,CASE WHEN length(CAST(payload AS BLOB))<={MAX_RECORD_BYTES} THEN payload END,digest FROM inspection_reservations WHERE {predicate} ORDER BY ordinal DESC LIMIT 1"
     );
@@ -467,7 +470,10 @@ fn read_entry(
         return Ok(None);
     };
     let payload = payload.ok_or(CustodyUnavailable)?;
-    let saved: DurableReservation = serde_json::from_str(&payload).checked()?;
+    let saved: DurableReservation<Legacy> = serde_json::from_str(&payload).checked()?;
+    if serde_json::to_string(&saved).checked()? != payload {
+        return Err(CustodyUnavailable);
+    }
     let reservation = saved.reservation;
     if saved.generation != profile.generation
         || sha256(payload.as_bytes()) != digest
@@ -475,7 +481,6 @@ fn read_entry(
         || operation != reservation.request.operation_id
         || file != reservation.request.binding.file_version_id
         || attempt != reservation.attempt_id
-        || !proof_matches(&reservation.request.binding, saved.legacy.as_ref(), profile)
     {
         return Err(CustodyUnavailable);
     }
@@ -492,6 +497,26 @@ fn read_entry(
 }
 
 #[cfg(test)]
+fn read_entry(
+    db: &Connection,
+    predicate: &str,
+    key: &str,
+    profile: &ProvisionRecord,
+) -> Result<Option<Entry<LegacySaveProof>>> {
+    let entry = read_stored_entry::<LegacySaveProof>(db, predicate, key, profile)?;
+    if entry.as_ref().is_some_and(|entry| {
+        !proof_matches(
+            &entry.value.reservation.request.binding,
+            entry.proof.as_ref(),
+            profile,
+        )
+    }) {
+        return Err(CustodyUnavailable);
+    }
+    Ok(entry)
+}
+
+#[cfg(test)]
 fn reservation_store(reservation: &AdmissionReservation) -> AdmissionStoreCustody {
     AdmissionStoreCustody {
         lock: reservation.lock,
@@ -505,7 +530,7 @@ fn latest_for_file(
     file: &str,
     profile: &ProvisionRecord,
     state: &LedgerState,
-) -> Result<Option<Entry>> {
+) -> Result<Option<Entry<LegacySaveProof>>> {
     let latest = read_entry(db, "file_version=?1", file, profile)?;
     if latest
         .as_ref()
@@ -520,7 +545,6 @@ fn v4(id: Uuid) -> bool {
     id.get_version_num() == 4 && id.get_variant() == uuid::Variant::RFC4122
 }
 
-#[cfg(test)]
 fn valid_reservation(r: &AdmissionReservation, profile: &ProvisionRecord) -> bool {
     r.request.valid()
         && valid_id(&r.attempt_id)
@@ -603,9 +627,8 @@ fn sync_directory(path: &Path) -> Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
 fn leaf_absent(root: &Path, leaf: &str) -> bool {
-    fs::symlink_metadata(root.join(leaf)).is_err_and(|e| e.kind() == ErrorKind::NotFound)
+    std::fs::symlink_metadata(root.join(leaf)).is_err_and(|e| e.kind() == ErrorKind::NotFound)
 }
 
 #[cfg(test)]
@@ -1189,6 +1212,8 @@ mod ordinary_tests;
 #[path = "native_custody/ordinary.rs"]
 mod ordinary;
 #[cfg(target_os = "linux")]
-pub(crate) use ordinary::{ChildWitnesses, check_settled_child, create_reserved_child};
+pub(crate) use ordinary::{
+    ChildWitnesses, SettledInspection, create_reserved_child, read_settled_child,
+};
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use ordinary::{read_first_child, reserve_first_child};

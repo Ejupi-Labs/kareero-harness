@@ -1,10 +1,14 @@
-//! Disposable authority for a single first reservation in the actual settled child.
+//! Exact readback of the first ordinary reservation. Only tests can create one.
 use super::*;
+#[cfg(test)]
 use crate::{
     applicant_enrollment_bootstrap::linux::anchor::workspace_birth::MaterialsOwner,
     campaign_materials::draft_order::original_export::reservation_guard::FirstReservationProof,
+    saved_cv_inspection::contract::{ReservationPhase, ReservationResult},
+};
+use crate::{
     saved_cv_inspection::contract::{
-        AdmissionLockWitness, INSPECTION_LOCK_FILE, ReservationPhase, ReservationResult, valid_id,
+        AdmissionLockWitness, INSPECTION_LOCK_FILE, ReservedAdmission, valid_id,
     },
     store_file::Witness,
 };
@@ -128,6 +132,7 @@ fn with_child<T>(
                 with_file(ledger, |ledger| {
                     require(
                         original(ledger, false)? == expected.ledger
+                            && ledger.metadata().checked()?.len() <= LEDGER_LIMIT
                             && record.version == VERSION
                             && record.generation == generation
                             && named_provision.matches_handle(provision).checked()?
@@ -201,6 +206,7 @@ fn held_flock(file: &File) -> bool {
     })
 }
 
+#[cfg(test)]
 fn with_lock<T>(
     child: &Child<'_>,
     action: impl FnOnce(AdmissionLockWitness, &dyn Fn() -> bool) -> Result<T>,
@@ -264,6 +270,103 @@ fn with_lock<T>(
     })
 }
 
+/// Every component is rejoined when the enclosing workspace seal is released.
+#[derive(Eq, PartialEq)]
+#[cfg_attr(test, derive(Clone, Debug))]
+pub(crate) struct UnpublishedReservation {
+    child: ChildWitnesses,
+    provision: ProvisionRecord,
+    entry: ReservedAdmission,
+}
+
+fn read_unpublished_ledger(
+    child: &Child<'_>,
+    saved: &VerifiedSavedVersion,
+    lock: AdmissionLockWitness,
+    intact: &dyn Fn() -> bool,
+) -> Result<UnpublishedReservation> {
+    use super::super::{ledger_head, read_stored_entry};
+    let root = child.profile.root();
+    let provision = &child.profile.record;
+    let mut bound = career_document_db::open_inspection_custody_read(root, LEAF)
+        .checked()?
+        .ok_or(CustodyUnavailable)?;
+    let result = (|| {
+        require(bound.witness.witness().checked()? == provision.ledger && intact())?;
+        let tx = bound.db.transaction().checked()?;
+        require(career_document_db::original_handle(&tx))?;
+        let (count, first) = ledger_head(&tx, provision)?;
+        let first = first
+            .filter(|first| valid_id(first))
+            .ok_or(CustodyUnavailable)?;
+        require(count == 1)?;
+        let entry = read_stored_entry::<()>(&tx, "ordinal=1 AND operation=?1", &first, provision)?
+            .ok_or(CustodyUnavailable)?;
+        require(entry.proof.is_none())?;
+        let integrity: String = tx
+            .query_row("PRAGMA quick_check(1)", [], |row| row.get(0))
+            .checked()?;
+        require(integrity == "ok")?;
+        InspectionStore::new(root, None)
+            .check_unpublished_first(saved, &entry.value, lock)
+            .checked()?;
+        require(career_document_db::original_handle(&tx) && intact())?;
+        tx.commit().checked()?;
+        career_document_db::check_read_snapshot(&bound.witness, root, LEAF).checked()?;
+        bound.recheck().checked()?;
+        Ok(UnpublishedReservation {
+            child: child.expected.clone(),
+            provision: provision.clone(),
+            entry: entry.value,
+        })
+    })();
+    let closed = bound.db.close().checked();
+    let value = result?;
+    closed?;
+    Ok(value)
+}
+
+pub(super) fn read_unpublished_child(
+    workspace: &File,
+    path: &Path,
+    generation: Uuid,
+    expected: &ChildWitnesses,
+    saved: &VerifiedSavedVersion,
+    current: &dyn Fn() -> bool,
+    observe_lock: &dyn Fn(&File) -> bool,
+) -> Result<UnpublishedReservation> {
+    with_child(workspace, path, generation, expected, current, |child| {
+        with_file(
+            open_at(child.directory, LOCK, libc::O_RDONLY).checked()?,
+            |lock| {
+                let file = lock_identity(child, lock)?;
+                lock.try_lock().checked()?;
+                let witness = AdmissionLockWitness {
+                    file,
+                    nonce: nonce(lock)?,
+                };
+                let intact = || {
+                    child.current().is_ok()
+                        && held_flock(lock)
+                        && lock_identity(child, lock) == Ok(witness.file)
+                        && nonce(lock) == Ok(witness.nonce)
+                };
+                let result = (|| {
+                    require(observe_lock(lock) && intact())?;
+                    read_unpublished_ledger(child, saved, witness, &intact)
+                })();
+                let held = intact();
+                let released = lock.unlock().checked();
+                let proof = result?;
+                require(held)?;
+                released?;
+                Ok(proof)
+            },
+        )
+    })
+}
+
+#[cfg(test)]
 fn exact_custody(
     child: &Child<'_>,
     binding: &SavedBinding,
@@ -347,6 +450,7 @@ fn exact_custody(
     })
 }
 
+#[cfg(test)]
 pub(crate) fn read_first_child(
     owner: &MaterialsOwner<'_>,
     expected: &ChildWitnesses,
@@ -365,6 +469,7 @@ pub(crate) fn read_first_child(
     )
 }
 
+#[cfg(test)]
 fn commit_first(
     child: &Child<'_>,
     saved: &VerifiedSavedVersion,
@@ -464,6 +569,7 @@ fn commit_first(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn reserve_first_child(
     owner: &MaterialsOwner<'_>,
     (expected, generation): (&ChildWitnesses, Uuid),
