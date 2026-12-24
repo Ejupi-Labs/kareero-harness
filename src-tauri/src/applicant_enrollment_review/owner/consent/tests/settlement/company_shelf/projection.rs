@@ -324,6 +324,53 @@ fn fixture_follow_qualified(
     Ok((observation, digest))
 }
 
+fn fixture_distinct_current(
+    rows: &rusqlite::Transaction<'_>,
+    reviewed: Uuid,
+) -> rusqlite::Result<Uuid> {
+    let (association, company, url, publisher, proof): (Vec<u8>, Vec<u8>, String, String, String) =
+        rows.query_row("SELECT association,company,source_url,publisher,source_proof FROM followed_company_observations WHERE id=?1",
+            [reviewed.as_bytes().as_slice()], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)))?;
+    let current = Uuid::new_v4();
+    let excerpt = "Synthetic independent later company statement";
+    let body = [39; 32];
+    let digest_for = |raw: &str| {
+        let canonical = serde_json::to_vec(&(
+            current.simple().to_string(),
+            hex(&association),
+            hex(&company),
+            &url,
+            &url,
+            &publisher,
+            1_700_000_001i64,
+            None::<String>,
+            excerpt,
+            hex(&body),
+            raw,
+            None::<String>,
+            None::<String>,
+            None::<String>,
+            None::<String>,
+        ))
+        .unwrap();
+        let mut digest = Sha256::new();
+        digest.update(b"kareero-company-observation-v1\0");
+        digest.update(canonical);
+        <[u8; 32]>::from(digest.finalize())
+    };
+    let valid = digest_for(&proof);
+    rows.execute("INSERT INTO followed_company_observations VALUES (?1,?2,?3,?4,?4,?5,1700000001,NULL,?6,?7,?8,NULL,NULL,NULL,NULL,?9)",
+        rusqlite::params![current.as_bytes().as_slice(), association, company, url, publisher, excerpt, body.as_slice(), proof, valid.as_slice()])?;
+    rows.execute(
+        "UPDATE followed_company_follows SET current_observation=?1 WHERE reviewed_observation=?2",
+        rusqlite::params![
+            current.as_bytes().as_slice(),
+            reviewed.as_bytes().as_slice()
+        ],
+    )?;
+    Ok(current)
+}
+
 #[test]
 fn original_company_reader_requires_reconciled_lifecycle_and_current_goal() {
     let Some((location, config)) = isolated_application_paths() else {
@@ -441,6 +488,117 @@ fn original_company_reader_requires_reconciled_lifecycle_and_current_goal() {
     fs::remove_file(&journal).unwrap();
     fs::rename(&moved, &journal).unwrap();
     check(first, label("rail.test"), false);
+
+    // A competing writer prevents a snapshot. The same unmodified originals
+    // must work again after it releases the database.
+    let locked = rusqlite::Connection::open_with_flags(
+        pair.directory.join(MAIN),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+    )
+    .unwrap();
+    locked.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    let counts = company_reader_counts();
+    let closes = company_reader_close_counts();
+    check(first, unavailable.clone(), false);
+    assert_eq!(
+        std::array::from_fn::<_, 3, _>(|i| company_reader_counts()[i] - counts[i]),
+        [1, 0, 0]
+    );
+    assert_eq!(company_reader_close_counts(), closes);
+    locked.execute_batch("ROLLBACK").unwrap();
+    locked.close().unwrap();
+    assert_eq!(snapshot(), before);
+    check(first, label("rail.test"), false);
+
+    // Keep an earlier valid result in this exact goal. A missing original
+    // receipt in the second record must withhold both after a guarded close.
+    let mut added = None;
+    pair.write(|rows| {
+        let (original, _) = fixture_follow(rows, first, "Pine Rail", "pine.test")?;
+        added = Some((original, fixture_distinct_current(rows, original)?));
+        Ok(())
+    });
+    let (reviewed, later) = added.unwrap();
+    let both = json!({"status":"available","companies":[
+        {"name":"Alder Works","officialDomain":"rail.test","qualifier":null},
+        {"name":"Pine Rail","officialDomain":"pine.test","qualifier":null}
+    ]});
+    let measure = |expected, reads| {
+        let contents = snapshot();
+        let counts = company_reader_counts();
+        let closes = company_reader_close_counts();
+        check(first, expected, false);
+        assert_eq!(
+            std::array::from_fn::<_, 3, _>(|i| company_reader_counts()[i] - counts[i]),
+            [reads; 3]
+        );
+        assert_eq!(
+            std::array::from_fn::<_, 6, _>(|i| company_reader_close_counts()[i] - closes[i]),
+            [reads; 6]
+        );
+        assert!(pair.originals_current());
+        assert_eq!(snapshot(), contents);
+    };
+    measure(both.clone(), 2);
+    let mut saved = None;
+    pair.write(|rows| {
+        saved = Some(rows.query_row(
+            "DELETE FROM followed_company_follow_outcomes
+             WHERE original_observation=?1 AND outcome='saved'
+             RETURNING request, company, association, intent_digest",
+            [reviewed.as_bytes().as_slice()],
+            |row| {
+                Ok((
+                    row.get::<_, Vec<u8>>(0)?,
+                    row.get::<_, Vec<u8>>(1)?,
+                    row.get::<_, Vec<u8>>(2)?,
+                    row.get::<_, Vec<u8>>(3)?,
+                ))
+            },
+        )?);
+        Ok(())
+    });
+    measure(unavailable.clone(), 1);
+    check(second, label("hospitality.test"), false);
+    let (request, company, association, intent) = saved.unwrap();
+    pair.write(|rows| {
+        rows.execute(
+            "INSERT INTO followed_company_follow_outcomes VALUES (?1,?2,?3,?4,?5,?6,'saved')",
+            rusqlite::params![
+                request,
+                first.as_bytes().as_slice(),
+                company,
+                association,
+                reviewed.as_bytes().as_slice(),
+                intent
+            ],
+        )?;
+        Ok(())
+    });
+    measure(both.clone(), 2);
+
+    // A later Check can supply the current evidence, but an already-followed
+    // reply always belongs to the reviewed observation of the winning save.
+    let duplicate = Uuid::new_v4();
+    pair.write(|rows| {
+        rows.execute("INSERT INTO followed_company_follow_outcomes VALUES (?1,?2,?3,?4,?5,?6,'already_followed')",
+            rusqlite::params![duplicate.as_bytes().as_slice(),first.as_bytes().as_slice(),company,association,reviewed.as_bytes().as_slice(),[81u8;32].as_slice()])?;
+        Ok(())
+    });
+    measure(both.clone(), 2);
+    let point_duplicate_at = |observation: Uuid| {
+        pair.write(|rows| {
+            assert_eq!(rows.execute(
+                "UPDATE followed_company_follow_outcomes SET original_observation=?1 WHERE request=?2",
+                rusqlite::params![observation.as_bytes().as_slice(),duplicate.as_bytes().as_slice()],
+            )?,1);
+            Ok(())
+        });
+    };
+    point_duplicate_at(later);
+    measure(unavailable.clone(), 1);
+    point_duplicate_at(reviewed);
+    measure(both, 2);
 
     let mut malformed = extension;
     malformed.push(0);
