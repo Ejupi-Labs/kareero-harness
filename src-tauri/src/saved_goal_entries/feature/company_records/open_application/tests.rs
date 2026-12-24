@@ -3,6 +3,12 @@ use super::*;
 use serde_json::{Value, json};
 use tauri::ipc::InvokeBody;
 
+#[test]
+fn checking_a_company_source_can_still_suspend_with_its_private_editor() {
+    fn require_sync<T: Sync>() {}
+    require_sync::<super::super::official_page::PendingPageCheck>();
+}
+
 fn invocation() -> Value {
     json!({"request":{
         "operation":"save", "entry":Uuid::new_v4(), "evidence":Uuid::new_v4(),

@@ -158,6 +158,7 @@ fn the_shared_company_shelf_is_passive_and_direct_actions_are_separate() {
             || command.contains("follow_company")
             || command.contains("company_")
             || command.ends_with("_company")
+            || *command == "visit_open_application"
     };
     let expected = BTreeSet::from([
         "enter_followed_companies",

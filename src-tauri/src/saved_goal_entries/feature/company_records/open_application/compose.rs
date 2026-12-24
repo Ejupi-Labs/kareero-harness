@@ -85,12 +85,7 @@ impl Visit<'_> {
         &self,
         review: Option<SavedEmployerReview>,
     ) -> Result<Value, Unavailable> {
-        let mut state = self
-            .detail
-            .draft
-            .0
-            .try_borrow_mut()
-            .map_err(|_| Unavailable)?;
+        let mut state = self.detail.draft.0.try_lock().map_err(|_| Unavailable)?;
         if matches!(*state, Stage::Submitted(_)) {
             return Ok(status("stale"));
         }
@@ -158,12 +153,7 @@ impl Visit<'_> {
     }
 
     pub(super) fn save(&self, intent: Intent) -> Result<Value, Unavailable> {
-        let mut state = self
-            .detail
-            .draft
-            .0
-            .try_borrow_mut()
-            .map_err(|_| Unavailable)?;
+        let mut state = self.detail.draft.0.try_lock().map_err(|_| Unavailable)?;
         let Stage::Offered(review) = &*state else {
             return Ok(status("unconfirmed"));
         };

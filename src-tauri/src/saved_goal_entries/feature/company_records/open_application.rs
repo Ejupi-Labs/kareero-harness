@@ -17,7 +17,7 @@ use crate::{
     store_file::Witness,
 };
 use serde_json::{Value, json};
-use std::cell::{Cell, RefCell};
+use std::{cell::Cell, sync::Mutex};
 use tauri::ipc::InvokeBody;
 use time::OffsetDateTime;
 
@@ -129,7 +129,7 @@ struct Offer {
 /// Stored on the displayed detail. Selecting another row or leaving
 /// the visit drops the review and the frozen input together.
 #[derive(Default)]
-pub(super) struct Session(RefCell<Stage>);
+pub(super) struct Session(Mutex<Stage>);
 
 #[derive(Default)]
 enum Stage {
@@ -202,7 +202,7 @@ impl Visit<'_> {
     }
 
     fn check(&self, intent: Intent) -> Result<Value, Unavailable> {
-        let state = self.detail.draft.0.try_borrow().map_err(|_| Unavailable)?;
+        let state = self.detail.draft.0.try_lock().map_err(|_| Unavailable)?;
         let Stage::Submitted(frozen) = &*state else {
             return Ok(status("unconfirmed"));
         };
