@@ -943,7 +943,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     const { reference, replies, signal } = request;
     const goal = page.from.goal;
     if (route !== page || disposed || signal.aborted || !page.child || !goal) return 'unavailable';
-    if (!request.begin()) return 'held';
+    const hold = request.begin();
+    if (hold) return { hold };
     const parent = page.child.returnToParent();
     const entry = parent?.move('enter_person_agent');
     if (!entry) {

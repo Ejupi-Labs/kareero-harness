@@ -3,9 +3,9 @@ import { listingEnterKey } from './listing-decision';
 import type { CampaignHistoryReply } from './prior-application-history-page';
 import { observeReviewText } from './review-text-interaction';
 
-export type HistoryReplyTransition = 'unavailable' | 'held' | 'moved';
+export type HistoryReplyTransition = 'unavailable' | 'moved' | { hold: string };
 export type HistoryReplyHandoff = (request: {
-  reference: string; replies: CampaignHistoryReply[]; signal: AbortSignal; begin(): boolean;
+  reference: string; replies: CampaignHistoryReply[]; signal: AbortSignal; begin(): string | null;
 }) => Promise<HistoryReplyTransition>;
 
 
@@ -123,9 +123,9 @@ export function mountCampaignHistoryReplies(host: HTMLElement, reference: string
       catch { outcome = 'unavailable'; }
       if (!live() || visit !== opening || transfer !== request || request.signal.aborted) return;
       transfer = undefined;
-      if (outcome === 'held') {
+      if (typeof outcome === 'object') {
         record.removeAttribute('aria-disabled');
-        result.textContent = '';
+        result.textContent = outcome.hold;
       } else if (outcome === 'unavailable') {
         const restore = doc.activeElement === record;
         record.remove();

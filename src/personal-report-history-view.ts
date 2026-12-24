@@ -270,31 +270,32 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
     catch { return null; }
   }
   function personalWorkToFinish() {
+    if (form && !form.completed && !form.request && (!busy || form.preparing)) {
+      return 'Finish or cancel the current application report before recording an employer reply.';
+    }
+    if (busy) return 'Wait for the current personal report action to finish before recording an employer reply.';
     if (edit?.phase === 'uncertain') return 'Check this change before recording an employer reply.';
     if (edit && edit.phase !== 'confirmed') return 'Finish or cancel the current report change before recording an employer reply.';
-    if (form && !form.completed) return form.request
-      ? 'Check this report before recording an employer reply.'
-      : 'Finish or cancel the current application report before recording an employer reply.';
-    if ([...pending.values()].some(card => card.original.state === 'unconfirmed' || card.needsCheck || card.consentId)) {
+    if (form?.request && !form.completed) {
+      const original = pending.get(form.request.requestId);
+      return original?.original.state === 'proved_absent' && !original.needsCheck
+        ? 'Return to the shortlist and reopen this posting to leave this report unsaved.'
+        : 'Check this report before recording an employer reply.';
+    }
+    if ([...pending.values()].some(card => card.original.state === 'unconfirmed' || card.needsCheck)) {
       return 'Check or resolve the pending personal report before recording an employer reply.';
     }
     if (unlisted || changeBlocked) return 'Return to the shortlist and reopen this posting to finish checking your personal report.';
-    if (busy) return 'Wait for the current personal report action to finish before recording an employer reply.';
     return '';
   }
 
   async function transferReply(email: CampaignEmailPort, reference: string, shown: CampaignHistoryReply[],
     transfer: AbortSignal): Promise<HistoryReplyTransition> {
     const current = () => live() && !transfer.aborted;
-    function canMove() {
-      if (!current()) return false;
-      const hold = personalWorkToFinish();
-      if (hold) announce(hold);
-      return !hold;
-    }
     const open = email.openReply;
     if (!open || !current()) return 'unavailable';
-    if (!canMove()) return 'held';
+    const hold = personalWorkToFinish();
+    if (hold) return { hold };
     const replies = await native(async child => {
       const acceptance = await email.read(child);
       return current() && acceptance?.status === 'accepted' && acceptance.reference === reference
@@ -315,10 +316,17 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
       return await open({
         reference, replies, signal: transfer,
         begin() {
-          if (handoffPending || !canMove()) return false;
+          const hold = personalWorkToFinish();
+          if (hold) return hold;
           handoffPending = transfer;
+          for (const card of pending.values()) {
+            if (card.original.state === 'proved_absent' && card.consentId) {
+              card.consentId = null;
+              updateRecovery(card);
+            }
+          }
           renderAction();
-          return true;
+          return null;
         },
       });
     } finally {
