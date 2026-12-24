@@ -3815,6 +3815,106 @@ class FirefoxPopupControls(unittest.TestCase):
                 complete = ["count", ("name", 0)] if action == "delegated" else ["count"]
                 self.assertEqual(reads, complete * 8)
 
+    def permission_question_with_readable_inner_actions(self):
+        menu = self.permission_menu_node(role="popup menu")
+        menu.queryAction.return_value.nActions = 1
+        menu.queryAction.return_value.getName.return_value = "clickAncestor"
+        question = self.permission_question_with_menu(menu, nested=True)
+        panel = question.getChildAtIndex(0)
+        hosts = [panel.getChildAtIndex(index) for index in range(panel.childCount)
+                 if "tag:moz-button" in panel.getChildAtIndex(index).getAttributes()]
+        deny, allow = [host.getChildAtIndex(0) for host in hosts]
+        for choice in (deny, allow):
+            choice.queryAction.return_value.nActions = 1
+            choice.queryAction.return_value.getName.return_value = "press"
+        return question, deny, allow
+
+    def test_the_same_two_inner_names_can_finish_one_passive_offer(self):
+        for initially_empty in ((), ("Allow",), ("Deny", "Allow")):
+            with self.subTest(initially_empty=initially_empty):
+                question, deny, allow = self.permission_question_with_readable_inner_actions()
+                choices = {"Deny": deny, "Allow": allow}
+                for label in initially_empty:
+                    choices[label].name = ""
+                with self.permission_clock() as elapsed, \
+                        self.materialized_permission_session(question, pregrant=True) as session, \
+                        patch.object(firefox, "input_command") as send:
+                    observe = session.observe_permission
+                    samples = []
+
+                    def observe_then_name_one_choice():
+                        result = observe()
+                        samples.append(result[0])
+                        if len(samples) <= len(initially_empty):
+                            label = initially_empty[len(samples) - 1]
+                            choices[label].name = label
+                        return result
+
+                    with patch.object(session, "observe_permission", side_effect=observe_then_name_one_choice):
+                        offer = session.wait_permission_offer(1)
+                    self.assertEqual(len(samples), len(initially_empty) + 2)
+                    self.assertEqual(samples[-2:], ["live", "live"])
+                    self.assertNotIn("live", samples[:-2])
+                    self.assertEqual(offer.target["native_path"], allow.path)
+                    self.assertEqual(elapsed, [0.12 * (len(initially_empty) + 1)])
+                    self.assertFalse(session.permission_click_started)
+                    send.assert_not_called()
+                for choice in choices.values():
+                    choice.queryAction.return_value.doAction.assert_not_called()
+
+    def test_missing_inner_names_do_not_allow_recovery_from_a_contradictory_sample(self):
+        for change in ("unread", "unexpected-name", "unrelated-action", "focus", "complete-regression"):
+            with self.subTest(change=change):
+                question, deny, allow = self.permission_question_with_readable_inner_actions()
+                if change != "complete-regression":
+                    allow.name = ""
+                actions = allow.queryAction.return_value
+                with self.permission_clock(), \
+                        self.materialized_permission_session(question, pregrant=True) as session, \
+                        patch.object(firefox, "input_command") as send:
+                    observe = session.observe_permission
+                    samples = []
+
+                    def observe_then_change():
+                        result = observe()
+                        samples.append(result[0])
+                        if len(samples) == 1:
+                            if change == "unread":
+                                allow.name = None
+                            elif change == "unexpected-name":
+                                allow.name = "Deny"
+                            elif change == "unrelated-action":
+                                actions.getName.return_value = "open"
+                            elif change == "focus":
+                                session.x_focus.return_value = (int(MAIN, 16), 1)
+                            else:
+                                allow.name = ""
+                        elif len(samples) == 2:
+                            allow.name = "Allow"
+                            actions.getName.return_value = "press"
+                            session.x_focus.return_value = (int(MAIN, 16), int(MAIN, 16))
+                        return result
+
+                    with patch.object(session, "observe_permission", side_effect=observe_then_change), \
+                            self.assertRaises(CheckFailure):
+                        session.wait_permission_offer(1)
+                    self.assertEqual(len(samples), 2)
+                    self.assertFalse(session.permission_click_started)
+                    send.assert_not_called()
+                actions.doAction.assert_not_called()
+
+    def test_an_unresolved_inner_name_has_a_bounded_passive_timeout(self):
+        question, _, allow = self.permission_question_with_readable_inner_actions()
+        allow.name = ""
+        with self.permission_clock() as elapsed, self.materialized_permission_session(question, pregrant=True) as session, \
+                patch.object(firefox, "input_command") as send, \
+                self.failure("firefox-permission-offer-choice-name-timeout"):
+            session.wait_permission_offer(0.24)
+        self.assertEqual(elapsed, [0.24])
+        self.assertEqual(session.permission_snapshot.call_count, 2)
+        self.assertFalse(session.permission_click_started)
+        send.assert_not_called()
+
     def test_a_paired_question_with_no_menu_keeps_its_original_offer(self):
         question = self.permission_question_with_menu()
         with self.permission_clock(), self.materialized_permission_session(question, pregrant=True) as session, \
