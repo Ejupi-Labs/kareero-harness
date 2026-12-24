@@ -1,5 +1,5 @@
-//! Original account witnesses for reports and employer decisions.
-//! The two domains share file qualification, never a pair or its first-use proof.
+//! Original account witnesses for reports, employer decisions and private experiences.
+//! These stores share file qualification. Each has its own pair and first-use proof.
 use super::*;
 use crate::{
     applicant_enrollment_review::FreshWritingSetup,
@@ -12,15 +12,24 @@ use writing_store::{absent, append_owner, create_empty, matches, named, read_rec
 // The native caller is integrated separately from first-use qualification.
 #[allow(dead_code)]
 pub(crate) mod exclusion_store;
-
+pub(crate) mod experience_store;
 struct StoreNames {
+    purpose: StorePurpose,
     record: &'static CStr,
     spent: &'static CStr,
     files: &'static [&'static CStr; 4],
     requests: Option<&'static CStr>,
 }
 
+#[derive(Clone, Copy)]
+enum StorePurpose {
+    Reports,
+    Exclusions,
+    Experiences,
+}
+
 const REPORTS: StoreNames = StoreNames {
+    purpose: StorePurpose::Reports,
     record: c"prior-application-reports.owner",
     spent: c"prior-application-reports.spent",
     files: &[
@@ -32,6 +41,7 @@ const REPORTS: StoreNames = StoreNames {
     requests: None,
 };
 const EXCLUSIONS: StoreNames = StoreNames {
+    purpose: StorePurpose::Exclusions,
     record: c"employer-exclusions.owner",
     spent: c"employer-exclusions.spent",
     files: &[
@@ -41,6 +51,18 @@ const EXCLUSIONS: StoreNames = StoreNames {
         c"employer-exclusions.sqlite3-shm",
     ],
     requests: Some(c"employer-exclusions.requests"),
+};
+const EXPERIENCES: StoreNames = StoreNames {
+    purpose: StorePurpose::Experiences,
+    record: c"private-employer-experiences.owner",
+    spent: c"private-employer-experiences.spent",
+    files: &[
+        c"private-employer-experiences.sqlite3",
+        c"private-employer-experiences.sqlite3-journal",
+        c"private-employer-experiences.sqlite3-wal",
+        c"private-employer-experiences.sqlite3-shm",
+    ],
+    requests: None,
 };
 
 #[derive(Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
@@ -102,6 +124,8 @@ struct OwnerRecord {
     settlement: ObjectWitness,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     exclusions: Option<ExclusionIdentity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    private_experience: Option<Uuid>,
     phase: Phase,
 }
 
@@ -110,8 +134,21 @@ impl OwnerRecord {
         owner: &HeldWritingOwner<'_>,
         file: &File,
         exclusions: Option<ExclusionIdentity>,
+        private_experience: Option<Uuid>,
     ) -> Result<Self, Unconfirmed> {
-        if exclusions.is_some_and(|id| !id.valid(owner.receipt)) {
+        if exclusions.is_some_and(|id| !id.valid(owner.receipt))
+            || private_experience.is_some_and(|id| {
+                id.get_version_num() != 4
+                    || id.get_variant() != uuid::Variant::RFC4122
+                    || [
+                        owner.receipt.applicant_id,
+                        owner.receipt.operation_id,
+                        owner.receipt.enrollment_generation,
+                        owner.receipt.selection_generation,
+                    ]
+                    .contains(&id)
+            })
+        {
             return Err(Unconfirmed);
         }
         let profile = ObjectWitness::original(owner.profile, true)?;
@@ -129,6 +166,7 @@ impl OwnerRecord {
             control_parent: owner.control_original.clone(),
             settlement: owner.settlement.clone(),
             exclusions,
+            private_experience,
             phase: Phase::Unused,
         })
     }
@@ -342,19 +380,24 @@ impl<'a> RecordView<'a> {
         let content = OriginalContinuity::new()?;
         content.observe_database(&file)?;
         let bytes = read_record(&file)?;
-        // Only the independently named, pinned account file supplies the two durable IDs.
+        // Only the independently named, pinned account file supplies durable domain IDs.
         // Recreate every other field from today's original account before using them.
-        let binding = if store.requests.is_some() {
+        let previous = || {
             let first = bytes
                 .split(|byte| *byte == b'\n')
                 .next()
                 .ok_or(Unconfirmed)?;
-            let previous: OwnerRecord = serde_json::from_slice(first).map_err(|_| Unconfirmed)?;
-            Some(previous.exclusions.ok_or(Unconfirmed)?)
-        } else {
-            None
+            serde_json::from_slice::<OwnerRecord>(first).map_err(|_| Unconfirmed)
         };
-        let unused = OwnerRecord::unused(owner, &file, binding)?;
+        let (exclusions, experience) = match store.purpose {
+            StorePurpose::Reports => (None, None),
+            StorePurpose::Exclusions => (Some(previous()?.exclusions.ok_or(Unconfirmed)?), None),
+            StorePurpose::Experiences => (
+                None,
+                Some(previous()?.private_experience.ok_or(Unconfirmed)?),
+            ),
+        };
+        let unused = OwnerRecord::unused(owner, &file, exclusions, experience)?;
         let mut expected = unused.line()?;
         let identity = if expected == bytes {
             unused
@@ -526,10 +569,10 @@ fn issue_for(
     with_protected_writing(config, profile, WritingAccess::Write, |owner| {
         let marker = store.observe_requests(owner)?;
         let proof = || {
-            let approved = if store.requests.is_some() {
-                setup.current_for_employer_decisions()
-            } else {
-                setup.current_for_reports()
+            let approved = match store.purpose {
+                StorePurpose::Reports => setup.current_for_reports(),
+                StorePurpose::Exclusions => setup.current_for_employer_decisions(),
+                StorePurpose::Experiences => setup.current_for_private_experiences(),
             };
             approved
                 && setup.receipt() == owner.receipt
@@ -557,6 +600,7 @@ fn issue_for(
             owner,
             &file,
             store.requests.map(|_| ExclusionIdentity::new()),
+            matches!(store.purpose, StorePurpose::Experiences).then(Uuid::new_v4),
         )?;
         let original = OriginalContinuity::new()?;
         original.observe(&file, false)?;
