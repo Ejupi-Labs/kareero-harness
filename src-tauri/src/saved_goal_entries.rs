@@ -9,8 +9,9 @@ use crate::{
 };
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use application_history::tests::{
-    with_fixture_history_child, with_fixture_navigation_during_save, with_fixture_reopened_history,
-    with_fixture_report_form, with_fixture_selected_posting,
+    OrdinaryReportEvidence, read_ordinary_reports, with_fixture_history_child,
+    with_fixture_navigation_during_save, with_fixture_reopened_history, with_fixture_report_form,
+    with_fixture_selected_posting, write_ordinary_reports,
 };
 pub(crate) use application_history::*;
 use goal::OriginalGoal;
