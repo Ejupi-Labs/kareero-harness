@@ -31,3 +31,7 @@
 
 - [ ] CHK012 Does [AC-003b](../acceptance-matrix.md) obtain the exact saved occurrence independently under the original child, distinguish observed from changed, and preserve the namesake, expired preparation and unavailable cases?
 - [ ] CHK013 Do a real conflicting owner, late withdrawal, restored original and independent fresh read demonstrate the [fixed reader's limits](../contracts/prior-application-history.md#resolve-a-direct-campaign-vacancy-during-a-history-read), successful release and unchanged records without extending ordinary authority?
+
+## Campaign email in the personal view
+
+- [ ] CHK014 Does [AC-003c](../contracts/read-the-original-campaign-email.md) release only the verified original or proved channel absence under live custody, including cold return, while preserving personal recovery, other-channel limits and independently verified zero contact?

@@ -6,7 +6,7 @@ import { personalReportChanges } from './personal-report-changes';
 import { isGoalId, waitForNativeResponse, type Invoke } from './local-goals';
 import type { SavedGoalFeatureEntry } from './retained-search-entry';
 
-import { calendarDate, channelLabels, checkedHistoryPage, samePosting, validReport,
+import { calendarDate, channelLabels, checkedCampaignEmail, checkedHistoryPage, samePosting, validReport,
   type ApplicantReport, type Channel, type HistoryPage, type PostingReference, type ReportRequest } from './prior-application-history-page';
 
 export type { ApplicantReport, PostingReference } from './prior-application-history-page';
@@ -56,6 +56,7 @@ export function appendPriorApplicationSummaries(row: HTMLElement, reports: Appli
 export function mountPriorApplicationHistory(
   host: HTMLElement, posting: PostingReference, entry: SavedGoalFeatureEntry<'prior_application_history'> | undefined,
   back: (restorePosting?: boolean) => void, reports?: PriorApplicationReports, call: Invoke = invoke, originalSaves?: PreviousReportSaves,
+  campaignEmailHistory = false,
 ) {
   const doc = host.ownerDocument;
   const personal = personalApplicationReports(call, posting);
@@ -365,13 +366,30 @@ export function mountPriorApplicationHistory(
   doc.addEventListener('focusin', e => { if (e.target !== more) ownsMoreFocus = false; }, { signal: lifetime.signal });
   doc.defaultView?.addEventListener('blur', () => { ownsMoreFocus = false; }, { signal: lifetime.signal });
 
+  function withdrawPersonalHistory() {
+    if (!live) return;
+    const header = title.parentElement;
+    const restoreBack = section.contains(doc.activeElement) && !header?.contains(doc.activeElement) && doc.hasFocus();
+    live = false;
+    lifetime.abort();
+    entry?.close();
+    status.textContent = 'Application history unavailable';
+    leave.onclick = () => back();
+    for (const child of [...section.children]) if (child !== header) child.remove();
+    section.append(status);
+    if (restoreBack) leave.focus({ preventScroll: true });
+  }
+
   function showPage(page: HistoryPage | PersonalReports, after: string | null) {
     loading = false;
     if ('originals' in page) {
       if (entry) {
         leave.onclick = () => back(true);
         mountPersonalReportHistory(section, title, leave, posting, entry, personal, personalReportChanges(call, posting),
-          page, lifetime.signal, currentPosting);
+          page, lifetime.signal, currentPosting, campaignEmailHistory ? {
+            read: async child => checkedCampaignEmail(await call('read_prior_campaign_email', { input: { entry: child } }), posting),
+            withdraw: withdrawPersonalHistory,
+          } : undefined);
       }
       return;
     }

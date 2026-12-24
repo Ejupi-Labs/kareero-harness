@@ -156,7 +156,22 @@ fn exclusive(path: &Path, mode: &str) {
     );
 }
 fn with_exclusive<T>(path: &Path, run: impl FnOnce() -> T) -> T {
-    let mut child = peer(path, "hold")
+    with_held_peer(peer(path, "hold"), run)
+}
+
+/// Borrow the same independent lock control on the current disposable
+/// enrollment. Never change the fixture root in the parent process.
+pub(crate) fn while_enrolled_packet_is_busy<T>(profile: &Path, run: impl FnOnce() -> T) -> T {
+    let account = PathBuf::from(std::env::var_os("KAREERO_ACCOUNT_REVIEW_CASE").unwrap());
+    assert!(account.join("owned-test-case").is_file());
+    assert_eq!(profile, account.join("data/com.ejupilabs.kareero"));
+    let mut process = peer(&profile.join(FILE), "hold");
+    process.env(FIXTURE, profile);
+    with_held_peer(process, run)
+}
+
+fn with_held_peer<T>(mut process: Command, run: impl FnOnce() -> T) -> T {
+    let mut child = process
         .stdout(Stdio::piped())
         .stdin(Stdio::piped())
         .spawn()

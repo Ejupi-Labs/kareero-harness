@@ -73,3 +73,7 @@ The choice and its verification last only through this response. It adds no stor
 For AC-003b, apply the existing [Greenhouse](../../src-tauri/crates/provider-connections/src/greenhouse.rs) and [other official posting](../../src-tauri/crates/provider-connections/src/ats_posting.rs) text rules. Require a title. Employer and location may be absent. Preserve each present value unchanged and require nonblank text of at most 1,024 UTF-8 bytes. Tab, carriage return and line feed are the only permitted control characters.
 
 The [official vacancy writer](../../src-tauri/src/vacancy_store.rs) stores a canonical UTC whole second representable as signed 64-bit nanoseconds. Require a strictly earlier observation with that same instant in all three earlier source times. Preserve recognized URL aliases for the same official posting. These checks establish whether this predecessor is possible. Only the current lead determines the choice.
+
+## Campaign email shown in personal History
+
+[AC-003c](contracts/read-the-original-campaign-email.md) projects one existing mail attempt or a proved empty channel for the current child. Its reference is the original attempt ID, a canonical lowercase hyphenated RFC 4122 version 4 UUID. Its preview is the original reviewed vacancy title. A null receipt carries the existing uncertainty. The public posting fields are a display check only. No added record, durable key, report admission, continuation or access token survives this read.

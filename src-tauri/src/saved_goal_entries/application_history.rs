@@ -124,6 +124,32 @@ impl Entries {
         })
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn read_original_campaign_email(
+        &self,
+        caller: &Caller,
+        child: Uuid,
+        issuer: &dyn ApplicantAuthority,
+    ) -> Result<String, Unavailable> {
+        self.with_original_history_authority(caller, child, issuer, |held, posting, _, selected| {
+            with_report_owner(selected, WritingAccess::Read, |owner| {
+                report_store::with_existing_scoped(
+                    owner,
+                    &|| held.check_current().is_ok(),
+                    |pair, custody| {
+                        crate::prior_application_history::read_campaign_email_page(
+                            pair.as_ref().map(report_store::ReportPair::read),
+                            custody,
+                            held,
+                            posting,
+                        )
+                        .map_err(|_| Unconfirmed)
+                    },
+                )
+            })
+        })
+    }
+
     fn with_original_history_authority<T>(
         &self,
         caller: &Caller,
@@ -380,6 +406,30 @@ fn read_personal_report(
             },
         )
     })
+}
+
+/// The staged Linux handler borrows the same original selection as the
+/// personal history view without joining the complete History command.
+#[cfg(target_os = "linux")]
+#[expect(
+    dead_code,
+    reason = "registration follows independent ordinary-owner verification"
+)]
+#[tauri::command]
+pub(crate) fn read_prior_campaign_email(
+    window: WebviewWindow,
+    state: State<'_, Arc<Entries>>,
+    input: EntryInput,
+) -> Result<tauri::ipc::Response, Unavailable> {
+    let issuer =
+        applicant_issuer(&window, ApplicantPurpose::PriorApplicationHistory).ok_or(Unavailable)?;
+    state
+        .read_original_campaign_email(
+            &Caller::from_window(&window)?,
+            handle(input)?,
+            issuer.as_ref(),
+        )
+        .map(tauri::ipc::Response::new)
 }
 
 /// The ordinary personal section is available independently from the existing

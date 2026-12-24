@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { checkedHistoryPage } from './prior-application-history-page';
+import { checkedCampaignEmail, checkedHistoryPage } from './prior-application-history-page';
 
 const posting = { title: 'Assistant', goalTitle: 'Operations', organization: null, sourceUrl: 'https://work.example.test/1' };
 const report = { reportId: '9135645e-14e4-4a56-ae70-7e2bb3614df2', origin: 'applicant_reported', reportedChannel: 'email',
@@ -33,4 +33,17 @@ it('accepts a complete native page at the inclusive attempt row and UTF-8 byte b
   expect(fromNative({ ...page, attempts })).toBeTruthy();
   attempts[0].preview += 'p';
   expect(fromNative({ ...page, attempts })).toBeNull();
+});
+
+it('Campaign email in personal History respects the exact Unicode title bound and nullable organization', () => {
+  const title = '🍞'.repeat(400);
+  const reference = '9135645e-14e4-4a56-ae70-7e2bb3614df2';
+  const atBound = { ...posting, title };
+  const raw = { status: 'uncertain', posting: atBound, reference, preview: title, receipt: null };
+  expect(checkedCampaignEmail(raw, atBound)).toEqual({ status: 'uncertain', reference, preview: title });
+  for (const invalid of ['', title + 'A', 'An invisible\u0085 control', 'An unpaired \ud800 value']) {
+    const expected = { ...posting, title: invalid };
+    expect(checkedCampaignEmail({ ...raw, posting: expected, preview: invalid }, expected)).toBeNull();
+  }
+  expect(checkedCampaignEmail({ status: 'proved_empty', posting: atBound }, atBound)).toEqual({ status: 'proved_empty' });
 });

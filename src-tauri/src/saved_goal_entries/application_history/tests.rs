@@ -517,6 +517,7 @@ pub(crate) struct OrdinaryReportEvidence {
     campaign: Uuid,
     assessment: Uuid,
     namesake_assessment: Uuid,
+    campaign_attempt: Uuid,
     requests: Vec<Value>,
     receipts: Vec<Value>,
     unrelated: BTreeMap<String, String>,
@@ -625,9 +626,38 @@ pub(crate) fn accept_company_extension_in_report_fixture(
     evidence.unrelated = after;
 }
 
+fn assert_campaign_email(
+    entries: &Entries,
+    caller: &Caller,
+    authority: &dyn ApplicantAuthority,
+    child: Uuid,
+    posting: &Value,
+    attempt: Option<Uuid>,
+) {
+    let body = entries
+        .read_original_campaign_email(caller, child, authority)
+        .unwrap();
+    let actual: Value = serde_json::from_str(&body).unwrap();
+    let expected = match attempt {
+        Some(reference) => {
+            assert_eq!(posting["title"], "Synthetic bakery posting");
+            serde_json::json!({
+                "status": "uncertain", "posting": posting, "reference": reference,
+                "preview": "Synthetic bakery posting", "receipt": null,
+            })
+        }
+        None => serde_json::json!({ "status": "proved_empty", "posting": posting }),
+    };
+    assert!(
+        actual == expected,
+        "Campaign email returned a different posting or attempt"
+    );
+}
+
 pub(crate) fn write_ordinary_reports(profile: &Path, config: &Path) -> OrdinaryReportEvidence {
     use crate::prior_application_history::ReportRequest;
-    let (goal, [row, namesake_row]) = crate::campaign::save_personal_report_occurrences(profile);
+    let (goal, [row, namesake_row], campaign_attempt) =
+        crate::campaign::save_report_email_occurrences(profile);
     assert_eq!(namesake_row.campaign_id, row.campaign_id);
     assert_ne!(namesake_row.assessment_id, row.assessment_id);
     println!("\nKAREERO_REPORT_PROGRESS writer campaign");
@@ -670,6 +700,14 @@ pub(crate) fn write_ordinary_reports(profile: &Path, config: &Path) -> OrdinaryR
     assert_eq!(empty["newReport"], "offered");
     assert_eq!(empty["reports"], serde_json::json!([]));
     assert_eq!(empty["originals"], serde_json::json!([]));
+    assert_campaign_email(
+        &entries,
+        &caller,
+        &authority,
+        child,
+        &empty["posting"],
+        Some(campaign_attempt),
+    );
     println!("\nKAREERO_REPORT_PROGRESS writer empty");
     let first = offer(child);
     assert!(first["posting"] == empty["posting"]);
@@ -689,6 +727,14 @@ pub(crate) fn write_ordinary_reports(profile: &Path, config: &Path) -> OrdinaryR
     assert!(first_receipt["posting"] == first["posting"]);
     assert_eq!(first_receipt["report"]["reportedChannel"], "unknown");
     assert_eq!(first_receipt["report"]["applicationDate"], Value::Null);
+    assert_campaign_email(
+        &entries,
+        &caller,
+        &authority,
+        child,
+        &first_receipt["posting"],
+        Some(campaign_attempt),
+    );
     println!("\nKAREERO_REPORT_PROGRESS writer first_check");
     assert!(effect(child, &first_request, true).unwrap() == first_receipt);
     println!("\nKAREERO_REPORT_PROGRESS writer replay");
@@ -713,6 +759,15 @@ pub(crate) fn write_ordinary_reports(profile: &Path, config: &Path) -> OrdinaryR
     assert_eq!(reports["reports"].as_array().unwrap().len(), 2);
     assert_eq!(reports["originals"].as_array().unwrap().len(), 2);
     println!("\nKAREERO_REPORT_PROGRESS writer retained_pair");
+    assert_campaign_email(
+        &entries,
+        &caller,
+        &authority,
+        child,
+        &reports["posting"],
+        Some(campaign_attempt),
+    );
+    println!("\nKAREERO_REPORT_PROGRESS writer original_email");
     // A real namesake is a distinct selected official occurrence.
     let direct = entries
         .return_to_saved_goal(&caller, child, &authority)
@@ -722,6 +777,20 @@ pub(crate) fn write_ordinary_reports(profile: &Path, config: &Path) -> OrdinaryR
         .unwrap();
     let other = read(namesake);
     assert_empty_namesake(&first["posting"], &other);
+    assert!(
+        entries
+            .read_original_campaign_email(&caller, child, &authority)
+            .is_err()
+    );
+    assert_campaign_email(
+        &entries,
+        &caller,
+        &authority,
+        namesake,
+        &other["posting"],
+        None,
+    );
+    println!("\nKAREERO_REPORT_PROGRESS writer sibling_email");
     for original in [&first_request, &second_request] {
         assert_eq!(
             effect(namesake, original, false).unwrap()["kind"],
@@ -739,6 +808,7 @@ pub(crate) fn write_ordinary_reports(profile: &Path, config: &Path) -> OrdinaryR
         campaign: row.campaign_id,
         assessment: row.assessment_id,
         namesake_assessment: namesake_row.assessment_id,
+        campaign_attempt,
         requests: vec![first_request, second_request],
         receipts: vec![first_receipt, second_receipt],
         unrelated: before,
@@ -812,6 +882,24 @@ pub(crate) fn read_ordinary_reports(
             println!("\nKAREERO_REPORT_PROGRESS reader second_check");
         }
     }
+    // A competing packet owner must not block reading the personal receipts.
+    crate::campaign_document_packet::while_enrolled_packet_is_busy(profile, || {
+        assert!(
+            entries
+                .read_original_campaign_email(&caller, child, &authority)
+                .is_err()
+        );
+        assert!(check(child, &evidence.requests[0]) == evidence.receipts[0]);
+    });
+    assert_campaign_email(
+        &entries,
+        &caller,
+        &authority,
+        child,
+        &projection["posting"],
+        Some(evidence.campaign_attempt),
+    );
+    println!("\nKAREERO_REPORT_PROGRESS reader original_email");
     // Select the sibling from the same real goal in this fresh process and
     // establish its own available empty history and refusal of crossed originals.
     let direct = entries
@@ -836,6 +924,23 @@ pub(crate) fn read_ordinary_reports(
     )
     .unwrap();
     assert_empty_namesake(&projection["posting"], &other);
+    assert!(
+        entries
+            .read_original_campaign_email(&caller, child, &authority)
+            .is_err()
+    );
+    // No original packet is required for a proved absence on the sibling.
+    crate::campaign_document_packet::while_enrolled_packet_is_busy(profile, || {
+        assert_campaign_email(
+            &entries,
+            &caller,
+            &authority,
+            namesake,
+            &other["posting"],
+            None,
+        );
+    });
+    println!("\nKAREERO_REPORT_PROGRESS reader sibling_email");
     for request in &evidence.requests {
         assert_eq!(check(namesake, request)["kind"], "unavailable");
     }
@@ -938,3 +1043,5 @@ fn correction_needs_a_calendar_choice_and_withdrawal_cannot_change_reported_fiel
         assert!(from_value::<ChangeRequestInput>(invalid).is_err());
     }
 }
+
+mod campaign_email;

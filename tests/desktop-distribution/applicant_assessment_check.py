@@ -149,14 +149,15 @@ CHECKS["report-verifier"] = "KAREERO_PERSONAL_APPLICATION_CHECK verifier origina
 REPORT_STEPS = {
     "report-writer": ("enrollment", "unused_witness", "campaign", "applicant", "history", "empty",
                       "offer", "invalid_date", "first_save", "first_check", "replay", "conflict",
-                      "second_offer", "second_save", "retained_pair", "namesake", "unrelated", "handoff"),
+                      "second_offer", "second_save", "retained_pair", "original_email", "sibling_email", "namesake",
+                      "unrelated", "handoff"),
     "report-reader": ("handoff", "applicant", "history", "retained_pair", "first_check", "second_check",
-                      "namesake", "unrelated", "complete"),
+                      "original_email", "sibling_email", "namesake", "unrelated", "complete"),
     "report-editor": ("handoff", "applicant", "history", "originals", "correction_offer",
                       "correction_save", "correction_check", "withdrawal_offer", "withdrawal_check",
-                      "earlier_correction", "namesake", "unrelated", "complete"),
+                      "earlier_correction", "original_email", "sibling_email", "namesake", "unrelated", "complete"),
     "report-verifier": ("handoff", "applicant", "history", "chain", "correction_check", "withdrawal_check",
-                        "originals", "namesake", "unrelated", "complete"),
+                        "originals", "original_email", "sibling_email", "namesake", "unrelated", "complete"),
 }
 REPORT_PROGRESS = "KAREERO_REPORT_PROGRESS"
 COMPANY_EXISTING_PROGRESS = tuple(
@@ -491,11 +492,17 @@ def check_report_record(path):
     data = read_record(path)
     require(path.lstat().st_size <= 64 * 1024 and isinstance(data, dict)
             and set(data) == {"goal", "campaign", "assessment", "namesake_assessment",
-                              "requests", "receipts", "unrelated"})
+                              "campaign_attempt", "requests", "receipts", "unrelated"})
     keys = [data[key] for key in ("goal", "campaign", "assessment", "namesake_assessment")]
     require(all(isinstance(key, str) and UUID(key).int != 0 for key in keys) and len(set(keys)) == 4)
+    attempt = data["campaign_attempt"]
+    require(isinstance(attempt, str) and re.fullmatch(
+        r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", attempt))
+    require(all(UUID(attempt) != UUID(key) for key in keys))
     hashes = data["unrelated"]
     require(isinstance(hashes, dict) and "profile/old-saved-item" in hashes
+            and {"profile/goal-agent.sqlite3", "profile/goal-vacancies.sqlite3",
+                 "profile/campaign-document-packets.sqlite3"}.issubset(hashes)
             and any(key.startswith("config/") for key in hashes)
             and all(isinstance(value, str) and re.fullmatch(r"[a-f0-9]{64}", value) for value in hashes.values()))
     requests, receipts = data["requests"], data["receipts"]
@@ -518,6 +525,7 @@ def check_report_record(path):
         request_ids.add(request_id)
         report_ids.add(report["reportId"])
     require(len(request_ids) == len(report_ids) == 2)
+    require(all(UUID(attempt) != UUID(key) for key in request_ids | report_ids))
 
 
 def prove_report_return(home, binary):

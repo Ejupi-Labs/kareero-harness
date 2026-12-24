@@ -20,14 +20,15 @@ from applicant_assessment_check import (
 REPORT_STEPS = {
     "report-writer": ("enrollment", "unused_witness", "campaign", "applicant", "history", "empty",
                       "offer", "invalid_date", "first_save", "first_check", "replay", "conflict",
-                      "second_offer", "second_save", "retained_pair", "namesake", "unrelated", "handoff"),
+                      "second_offer", "second_save", "retained_pair", "original_email", "sibling_email", "namesake",
+                      "unrelated", "handoff"),
     "report-reader": ("handoff", "applicant", "history", "retained_pair", "first_check", "second_check",
-                      "namesake", "unrelated", "complete"),
+                      "original_email", "sibling_email", "namesake", "unrelated", "complete"),
     "report-editor": ("handoff", "applicant", "history", "originals", "correction_offer",
                       "correction_save", "correction_check", "withdrawal_offer", "withdrawal_check",
-                      "earlier_correction", "namesake", "unrelated", "complete"),
+                      "earlier_correction", "original_email", "sibling_email", "namesake", "unrelated", "complete"),
     "report-verifier": ("handoff", "applicant", "history", "chain", "correction_check", "withdrawal_check",
-                        "originals", "namesake", "unrelated", "complete"),
+                        "originals", "original_email", "sibling_email", "namesake", "unrelated", "complete"),
 }
 
 
@@ -599,8 +600,11 @@ class AssessmentChecks(unittest.TestCase):
                                      applicationDate=item["applicationDate"], revision=1, withdrawn=False))
                     for item in requests]
         return dict(goal=str(uuid4()), campaign=str(uuid4()), assessment=str(uuid4()),
-                    namesake_assessment=str(uuid4()), requests=requests, receipts=receipts,
-                    unrelated={"profile/old-saved-item": "d" * 64, "config/owner": "a" * 64})
+                    namesake_assessment=str(uuid4()), campaign_attempt=str(uuid4()), requests=requests, receipts=receipts,
+                    unrelated={"profile/old-saved-item": "d" * 64, "config/owner": "a" * 64,
+                               "profile/goal-agent.sqlite3": "1" * 64,
+                               "profile/goal-vacancies.sqlite3": "2" * 64,
+                               "profile/campaign-document-packets.sqlite3": "3" * 64})
 
     def test_application_return_refuses_crossed_receipts_or_substituted_dates(self):
         with tempfile.TemporaryDirectory() as name:
@@ -611,6 +615,15 @@ class AssessmentChecks(unittest.TestCase):
             driver.check_report_record(path)
             for change in (
                 lambda d: d.update(namesake_assessment=d["assessment"]),
+                lambda d: d.pop("campaign_attempt"),
+                lambda d: d.update(campaign_attempt=d["assessment"]),
+                lambda d: d.update(campaign_attempt=d["requests"][0]["requestId"]),
+                lambda d: d.update(campaign_attempt=d["receipts"][1]["report"]["reportId"]),
+                lambda d: d.update(campaign_attempt="11111111-2222-1333-8444-555555555555"),
+                lambda d: d.update(campaign_attempt="11111111-2222-4333-8444-55555555ABCD"),
+                lambda d: d["unrelated"].pop("profile/goal-agent.sqlite3"),
+                lambda d: d["unrelated"].pop("profile/goal-vacancies.sqlite3"),
+                lambda d: d["unrelated"].pop("profile/campaign-document-packets.sqlite3"),
                 lambda d: d["receipts"].reverse(),
                 lambda d: d["requests"][0].update(applicationDate="2024-02-29"),
                 lambda d: d["receipts"][0]["report"].update(applicationDate="2024-02-29"),
