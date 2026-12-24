@@ -50,7 +50,12 @@ class VisitControls(unittest.TestCase):
                        'campaign-shortlist-ready', 'campaign-shortlist-identity', 'campaign-shortlist-activation',
                        'campaign-picker-ready', 'campaign-picker-identity', 'campaign-picker-activation',
                        *(f'campaign-{view}-{detail}' for view in ('shortlist', 'picker')
-                         for detail in ('choice', 'description', 'relation', 'caption-projection', 'enclosing-view'))):
+                         for detail in ('choice', 'description', 'relation', 'caption-projection', 'enclosing-view',
+                                        'document-count', 'document-native-role', 'document-visibility', 'document-lineage',
+                                        'embedding-shape', 'embedding-visibility', 'embedding-process', 'embedding-frame-parent',
+                                        'embedding-document-parent', 'embedding-document-position', 'embedding-return-parent',
+                                        'embedding-host-content', 'embedding-forward-content', 'embedding-pane-content',
+                                        'embedding-children', 'embedding-focus', 'embedding-interaction'))):
             progress = visit.Progress()
             progress.mark('birth-verified')
             progress.reason = reason

@@ -218,8 +218,7 @@ class KeyboardEvidence(unittest.TestCase):
                         cv.index_nodes(rows)['caption-text']['text'] += ' changed'
                     else:
                         next(member for member in rows if member['id'] == 'section')['states'].clear()
-                        if shortlist:
-                            issue = 'content-ancestry'
+                        issue = 'content-ancestry' if shortlist else 'embedding-shape'
                     journey = cv.Journey(Mock(), Mock())
                     journey.snapshot = Mock(return_value=(rows, (0, 0, 100, 100)))
                     journey.key = Mock()
@@ -237,29 +236,69 @@ class KeyboardEvidence(unittest.TestCase):
                                                         shortlist=shortlist), [control])
 
     def test_a_real_document_cannot_lend_its_identity_across_a_broken_path(self):
-        for key, changed in (
-                ('document', {'states': {'SHOWING'}}), ('section', {'states': set()}),
-                ('document', {'states': {'VISIBLE'}}), ('document', {'pid': 85}),
-                ('host', {'name': 'Another view'}), ('host', {'description': 'Edit'}),
-                ('host', {'pid': 84}), ('host', {'states': {'FOCUSABLE'}}),
-                ('forward', {'label_ids': ('heading',)}), ('forward', {'states': {'EDITABLE'}}),
-                ('forward', {'states': {'SENSITIVE'}}), ('forward', {'position': 1}),
-                ('forward', {'actual_parent': 'frame'}), ('forward', {'child_count': 2}),
-                ('forward', {'pid': 85}), ('forward', {'native_role': 'panel'}),
-                ('pane', {'actual_parent': 'forward'}), ('pane', {'actual_parent': 'heading'}),
-                ('pane', {'actual_parent': None}), ('pane', {'pid': 42}),
-                ('pane', {'name': 'Editor'}), ('caption', {'states': {'SHOWING'}})):
+        for key, changed, detail in (
+                ('document', {'states': {'SHOWING'}}, 'document-visibility'),
+                ('section', {'states': set()}, 'embedding-visibility'),
+                ('document', {'states': {'VISIBLE'}}, 'embedding-visibility'),
+                ('document', {'pid': 85}, 'embedding-process'),
+                ('document', {'position': 1}, 'embedding-document-position'),
+                ('document', {'actual_parent': 'forward'}, 'embedding-document-parent'),
+                ('host', {'name': 'Another view'}, 'embedding-host-content'),
+                ('host', {'description': 'Edit'}, 'embedding-host-content'),
+                ('host', {'pid': 84}, 'embedding-process'),
+                ('host', {'states': {'FOCUSABLE'}}, 'embedding-focus'),
+                ('host', {'states': {'ACTIVE'}}, 'embedding-focus'),
+                ('forward', {'label_ids': ('heading',)}, 'embedding-forward-content'),
+                ('forward', {'states': {'EDITABLE'}}, 'embedding-visibility'),
+                ('forward', {'states': {'SENSITIVE'}}, 'embedding-interaction'),
+                ('forward', {'position': 1}, 'embedding-children'),
+                ('forward', {'actual_parent': 'frame'}, 'embedding-children'),
+                ('forward', {'child_count': 2}, 'embedding-children'),
+                ('forward', {'pid': 85}, 'embedding-process'),
+                ('forward', {'native_role': 'panel'}, 'embedding-shape'),
+                ('pane', {'actual_parent': 'forward'}, 'embedding-return-parent'),
+                ('pane', {'actual_parent': 'heading'}, 'embedding-return-parent'),
+                ('pane', {'actual_parent': None}, 'embedding-return-parent'),
+                ('pane', {'pid': 42}, 'embedding-process'),
+                ('pane', {'name': 'Editor'}, 'embedding-pane-content'),
+                ('caption', {'states': {'SHOWING'}}, 'caption-projection')):
             for shortlist in (True, False):
                 prefix = 'campaign-shortlist-' if shortlist else 'campaign-picker-'
-                detail = 'caption-projection' if key == 'caption' else 'enclosing-view'
-                if shortlist and key != 'caption':
-                    detail = 'content-ancestry' if key == 'section' else 'document-crossing'
+                if shortlist and key == 'section':
+                    detail = 'content-ancestry'
+                if shortlist and key == 'document' and changed in ({'states': {'VISIBLE'}}, {'states': {'SHOWING'}}):
+                    detail = 'document-visibility'
                 reason = prefix + detail
                 with self.subTest(key=key, changed=changed, shortlist=shortlist):
                     rows = self.embedded_posting(shortlist)
                     cv.index_nodes(rows)[key].update(changed)
                     with self.assertRaisesRegex(cv.WindowFailure, '^' + reason + '$'):
                         cv.publication_control(rows, rows[-1]['name'], rows[-1]['description'], shortlist=shortlist)
+
+    def test_embedding_failure_is_fixed_before_activation_and_stops_input_after_focus(self):
+        for shortlist in (True, False):
+            with self.subTest(shortlist=shortlist):
+                prefix = 'campaign-shortlist-' if shortlist else 'campaign-picker-'
+                original = self.embedded_posting(shortlist)
+                changed = self.embedded_posting(shortlist)
+                cv.index_nodes(changed)['pane']['actual_parent'] = None
+                action, context = original[-1]['name'], original[-1]['description']
+                view = (0, 0, 100, 100)
+                journey = cv.Journey(Mock(), Mock())
+                journey.snapshot = Mock(return_value=(changed, view))
+                journey.key = Mock()
+                with patch.object(cv.time, 'monotonic', side_effect=[0, 1, 16]), \
+                     patch.object(cv.time, 'sleep'), self.assertRaisesRegex(cv.WindowFailure, '^' + prefix + 'embedding-return-parent$'):
+                    cv.activate_publication(journey, action, context, shortlist=shortlist)
+                journey.key.assert_not_called()
+
+                focused = self.embedded_posting(shortlist)
+                focused[-1]['states'].add('FOCUSED')
+                journey.snapshot = Mock(side_effect=[(node, view) for node in
+                    ([original, original, focused, changed] if shortlist else [original, focused, changed])])
+                with patch.object(cv.time, 'sleep'), self.assertRaisesRegex(cv.WindowFailure, '^' + prefix + 'activation$'):
+                    cv.activate_publication(journey, action, context, shortlist=shortlist)
+                journey.key.assert_not_called()
 
     def test_an_extra_filler_inside_or_beside_the_posting_document_is_not_a_bridge(self):
         for parent in ('document', 'host'):
@@ -269,7 +308,7 @@ class KeyboardEvidence(unittest.TestCase):
                 rows.insert(-1, extra)
                 if parent == 'document':
                     cv.index_nodes(rows)['workspace'].update(parent='extra', actual_parent='extra')
-                reason = 'content-ancestry' if parent == 'document' else 'document-crossing'
+                reason = 'content-ancestry' if parent == 'document' else 'embedding-children'
                 with self.assertRaisesRegex(cv.WindowFailure, '^campaign-shortlist-' + reason + '$'):
                     cv.publication_control(rows, rows[-1]['name'], rows[-1]['description'], shortlist=True)
 
@@ -495,7 +534,8 @@ class KeyboardEvidence(unittest.TestCase):
                 else:
                     target = rows[4] if changed == 'separate heading' else rows[5]
                     target.update(parent='document', actual_parent='document')
-                with self.assertRaisesRegex(cv.WindowFailure, '^campaign-picker-enclosing-view$'):
+                detail = 'embedding-shape' if changed == 'hidden caption path' else 'enclosing-view'
+                with self.assertRaisesRegex(cv.WindowFailure, '^campaign-picker-' + detail + '$'):
                     cv.publication_control(rows, action, context)
 
     def test_verified_publication_cannot_move_through_a_retired_action_caption_or_row(self):
