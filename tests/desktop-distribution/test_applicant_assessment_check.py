@@ -331,6 +331,44 @@ class AssessmentChecks(unittest.TestCase):
                 with self.assertRaises(CheckFailed):
                     check_output("company-reader", self.result("company-reader") + marker)
 
+    def test_only_the_summed_existing_applicant_visit_has_an_extended_deadline(self):
+        with patch.object(driver.subprocess, "run") as run:
+            for case, selector in CASES.items():
+                with self.subTest(case=case):
+                    flags = ["--ignored"] if case in driver.REPORT_RETURN else []
+                    inventory = ["--list", *flags, "--exact", selector]
+                    visit = [selector, *flags, "--exact", "--show-output", "--test-threads=1"]
+                    for arguments, limit in (
+                            (inventory, 120), (visit, 360 if case == "company-existing" else 120),
+                            (visit + ["--ignored"], 120)):
+                        run.reset_mock()
+                        driver.invoke("test-binary", "case", {}, arguments)
+                        run.assert_called_once()
+                        self.assertEqual(run.call_args.kwargs["timeout"], limit)
+                        self.assertTrue(run.call_args.kwargs["check"])
+            run.side_effect = subprocess.TimeoutExpired("test-binary", 360)
+            run.reset_mock()
+            with self.assertRaises(subprocess.TimeoutExpired):
+                driver.invoke("test-binary", "case", {}, [
+                    CASES["company-existing"], "--exact", "--show-output", "--test-threads=1",
+                ])
+            run.assert_called_once()
+
+    def test_fresh_home_has_time_for_all_visits_and_remains_bounded_and_isolated(self):
+        root = Path(__file__).resolve().parent.parent.parent
+        workflow = (root / ".github" / "workflows" / "check.yml").read_text(encoding="utf-8")
+        label = "Reopen saved assessments as a fresh Linux applicant"
+        self.assertEqual(workflow.count(label), 1)
+        before, after = workflow.split(label)
+        self.assertIn("timeout-minutes: 50", before)
+        step = after.split("\n      - ", 1)[0]
+        self.assertIn("timeout-minutes: 24\n", step)
+        self.assertEqual(step.count("RuntimeMaxSec="), 1)
+        for setting in ("RuntimeMaxSec=1200s", "TimeoutStopSec=10s", "KillMode=control-group",
+                        "PrivateNetwork=yes", "NoNewPrivileges=yes", "ProtectSystem=strict", "ProtectHome=yes"):
+            self.assertIn("--property=" + setting + " ", step)
+        self.assertIn("trap cleanup EXIT", step)
+
     def test_application_check_observes_each_isolated_owner_and_all_four_processes(self):
         owner = "applicant_enrollment_review::owner::consent::tests::settlement::personal_reports::"
         storage = (
