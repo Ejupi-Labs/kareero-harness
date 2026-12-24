@@ -284,10 +284,45 @@ def attachment_tree():
             heading("Cover letter.docx"), paragraph("2 051 bytes"),
             summary(states={"VISIBLE", "SHOWING", "ENABLED", "SENSITIVE", "FOCUSABLE", "FOCUSED"}),
             paragraph(FILES[1][2]), heading(ORIGINAL.letter[0][1]), paragraph(ORIGINAL.letter[1][1]),
-            record("Continue to Gmail in Agent")]
+            paragraph("Saving creates a new local copy in Kareero’s application data. Nothing is sent."),
+            record("Save both Word files"), record("Continue to Gmail in Agent"), record("Back to saved version")]
 
 
 class CapturedAttachmentControls(unittest.TestCase):
+    def test_letter_stops_at_the_exact_export_explanation_before_the_one_save_button(self):
+        rows = attachment_tree()
+        boundary = len(rows) - 4
+        expected = capture.attachment_observations(rows, None, ORIGINAL, FILES)
+        self.assertIn(("Cover letter.docx", 1), expected)
+        for additions in ([record("unexpected text", role="paragraph")], [rows[boundary]], [rows[boundary + 1]]):
+            with self.assertRaises(CheckFailure):
+                capture.attachment_observations(rows[:boundary] + additions + rows[boundary:], None, ORIGINAL, FILES)
+        for dropped in (boundary, boundary + 1):
+            with self.assertRaises(CheckFailure):
+                capture.attachment_observations(rows[:dropped] + rows[dropped + 1:], None, ORIGINAL, FILES)
+
+    def test_conflicting_focus_or_duplicate_save_never_activates_the_export(self):
+        save = record("Save both Word files",
+                      states={"FOCUSED", "FOCUSABLE", "VISIBLE", "SHOWING", "ENABLED", "SENSITIVE"})
+        operation = record("Saved operation · " + ORIGINAL.packet_operation, role="paragraph")
+        desktop = types.ModuleType("installed_desktop_window")
+        desktop.input_command = Mock(return_value="41")
+        for extra in (dict(save, name="Back to saved version"), dict(save, name="Another field", role="entry"),
+                      dict(save, states=save["states"] - {"FOCUSED"}), None):
+            with self.subTest(extra=extra), patch.dict(sys.modules, {"installed_desktop_window": desktop}), \
+                    patch.multiple(capture, packet_identity=Mock(), packet_time=Mock(return_value=ORIGINAL.packet_time),
+                                   foreign_receipt_visible=Mock(return_value=False), read_reviewed_folder=Mock()):
+                window = Mock(window="29")
+                window.focused_in_view.return_value = save
+                window.snapshot.return_value = [operation, save] + ([extra] if extra else [])
+                if extra:
+                    with self.assertRaises(CheckFailure):
+                        capture.save_reviewed_word_files(window, FIRST, SECOND, ORIGINAL, Mock())
+                    window.key.assert_not_called()
+                else:
+                    capture.save_reviewed_word_files(window, FIRST, SECOND, ORIGINAL, Mock())
+                    window.key.assert_called_once_with("Return", "reviewed-word-save")
+
     def test_reviewed_export_requires_one_complete_visible_read_only_path(self):
         path = "/home/synthetic/application-exports/packet-Ab123/Version 1"
         folder = record("Folder path for this visit", role="entry", text=path,
