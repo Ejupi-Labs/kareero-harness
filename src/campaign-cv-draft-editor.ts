@@ -419,7 +419,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
   }
   function comparisonHold() {
     if (retainedFilePending || retainedRead)
-      return 'Check the earlier file save before comparing layouts.';
+      return 'Check the earlier file save before comparing layouts. Find the confirmed receipt in Document review history.';
     if (pending || filePending || unsettledHeadReceipt || recovery.heldOrders(view).length)
       return 'Check the earlier save before comparing layouts.';
     // A cold read can still describe a pending claim after Check has recovered
