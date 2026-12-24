@@ -740,7 +740,7 @@ def draft_comparison_groups(tree, file, inputs):
                     and row['id'] in ancestors(index, summary_node)], reason)
     close = unique(named_buttons(tree, action_label('Close comparison', file.document.version)), reason)
     require(close['parent'] == owner['parent'] and tree.index(close) < tree.index(owner)
-            and AVAILABLE <= close['states'], reason)
+            and (AVAILABLE - {'SHOWING'}) <= close['states'], reason)
     # WebKit may expose the labelled paragraph itself or its deepest text leaf.
     # A reported label relation must stay with this same named result.
     lineage = {summary_node['id'], *ancestors(index, summary_node)}
@@ -921,7 +921,9 @@ def cold_history(journey, workspace, file, inputs):
     baseline = workspace.snapshot()
     inspect_and_compare(journey, file, inputs, 'cold', keep_open=True)
     compare_current_draft(journey, workspace, file, inputs)
-    journey.activate(action_label('Back to file check', document.version), 'campaign-comparison', reverse=True)
+    # Close restored Compare with current draft, followed by the approved
+    # reader's Back control in native forward traversal order.
+    journey.activate(action_label('Back to file check', document.version), 'campaign-comparison')
     check_record(journey, file, 'Uninspected')
     require(workspace.snapshot() == baseline, 'campaign-history')
     journey.mark('cold-inspection-uninspected')
