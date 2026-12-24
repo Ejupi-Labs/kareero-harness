@@ -84,6 +84,29 @@ fn complete_child_failures_report_fixed_role_and_location_only() {
 }
 
 #[test]
+fn the_empty_success_sections_of_a_failed_single_test_are_not_successful_visits() {
+    let role = RestartChild::Writer;
+    let exact = failed(role, &panic_at(role, CHOICE, 217));
+    let sections = |prefix: &str| captured(
+        &exact.replacen("failures:", &format!("{prefix}failures:"), 1),
+        101 << 8,
+    );
+    let complete = sections("successes:\n\nsuccesses:\n\n");
+    assert_eq!(
+        child_failure(&complete, role).as_deref(),
+        Some("EMPLOYER_CHILD_FAILURE writer employer-choice 217")
+    );
+    for prefix in [
+        "successes:\n",
+        "successes:\nsuccesses:\nsuccesses:\n",
+        "successes:\n    other\nsuccesses:\n",
+        "successes:\nsuccesses:\n    other\n",
+    ] {
+        assert!(child_failure(&sections(prefix), role).is_none());
+    }
+}
+
+#[test]
 fn malformed_or_competing_child_envelopes_keep_the_failure_unknown() {
     let role = RestartChild::Writer;
     let body = panic_at(role, CHOICE, 217);
