@@ -1182,33 +1182,40 @@ def stock_permission_caption(scope, reject):
     caption_roles = {*PERMISSION_PROMPT_ROLES, "text", "static", "section", "paragraph"}
     matching = [row for row in scope if row["role"] in caption_roles and PERMISSION_CAPTION in caption_values(row)]
     if not descriptions:
-        if any(caption_values(row) != {PERMISSION_CAPTION} for row in matching):
-            reject("wording-conflict")
+        for row in matching:
+            if caption_values(row) != {PERMISSION_CAPTION}:
+                reject("wording-conflict", row, "value", "caption", "anchor")
         return matching, []
     description = descriptions[0]
     if any(row is not description and not picker_descendant(row, description) for row in matching):
         reject("duplicates")
     descendants = [row for row in scope if picker_descendant(row, description)]
-    if any(permission_interactive(row) for row in (description, *descendants)):
-        reject("wording-conflict")
+    for row in (description, *descendants):
+        if permission_interactive(row):
+            reject("wording-conflict", row, "interactive", "caption",
+                   "anchor" if row is description else "descendant")
     rows = [row for row in descendants if caption_values(row)]
     # The XUL description may report one flattened string, or the exact
     # bold add-on name and its following localized suffix as separate rows.
     full = {PERMISSION_CAPTION}
     words = caption_values(description)
     if words and words != full:
-        reject("wording-conflict")
+        reject("wording-conflict", description, "value", "caption", "anchor")
     pieces = ({ADDON}, {PERMISSION_CAPTION_SUFFIX})
-    if any(caption_values(row) not in (*pieces, full) for row in rows):
-        reject("wording-conflict")
+    for row in rows:
+        if caption_values(row) not in (*pieces, full):
+            reject("wording-conflict", row, "value", "caption", "descendant")
     split = [row for row in rows if caption_values(row) in pieces]
     if split:
         expected = [next(iter(part)) for part in pieces]
-        values = [next(iter(caption_values(row))) for row in sorted(split, key=lambda row: row["path"])]
+        ordered = sorted(split, key=lambda row: row["path"])
+        values = [next(iter(caption_values(row))) for row in ordered]
         if values != expected:
             if all(word in expected for word in values) and len(values) == len(set(values)) < len(expected):
                 return [], []
-            reject("wording-conflict")
+            index = next(index for index, value in enumerate(values)
+                         if index >= len(expected) or value != expected[index])
+            reject("wording-conflict", ordered[index], "order", "caption", "descendant")
     if not (words or split or matching):
         return [], []
     return [description], rows
@@ -1218,10 +1225,15 @@ def stock_permission_wording(scope, reject):
     caption, evidence = stock_permission_caption(scope, reject)
     headings = [[row for row in scope if row["role"] in ("heading", "label", "section", "static", "text")
                  and title in caption_values(row)] for title in PERMISSION_LABELS[1:3]]
-    for title, matches in zip(PERMISSION_LABELS[1:3], headings, strict=True):
-        if any(permission_interactive(row) or not caption_values(row) <= {title} for heading in matches
-               for row in scope if row is heading or picker_descendant(row, heading)):
-            reject("wording-conflict")
+    for owner, title, matches in zip(("permissions-heading", "collection-heading"),
+                                     PERMISSION_LABELS[1:3], headings, strict=True):
+        for heading in matches:
+            for row in scope:
+                if row is heading or picker_descendant(row, heading):
+                    interactive = permission_interactive(row)
+                    if interactive or not caption_values(row) <= {title}:
+                        reject("wording-conflict", row, "interactive" if interactive else "value", owner,
+                               "anchor" if row is heading else "descendant")
 
     if any(has_permission_mark(row, "permissions") and has_permission_mark(row, "collection") for row in scope):
         reject("permissions")
@@ -1271,8 +1283,10 @@ def stock_permission_buttons(scope, reject):
     result, witnesses = [], []
     for label, mark in zip(PERMISSION_ACTIONS, ("deny", "allow"), strict=True):
         choices = [row for row in scope if row["role"] in BUTTONS and label in caption_values(row)]
-        if any(caption_values(row) != {label} for row in choices):
-            reject("wording-conflict")
+        for row in choices:
+            if caption_values(row) != {label}:
+                position = "container" if has_permission_mark(row, "button-host") else "anchor"
+                reject("wording-conflict", row, "value", mark, position)
         wrappers = [row for row in scope if has_permission_mark(row, "button-host") and has_permission_mark(row, mark)]
         if wrappers:
             if len(wrappers) != 1:
@@ -1280,7 +1294,7 @@ def stock_permission_buttons(scope, reject):
             wrapper = wrappers[0]
             words = caption_values(wrapper)
             if words and words != {label}:
-                reject("wording-conflict")
+                reject("wording-conflict", wrapper, "value", mark, "container")
             direct = [row for row in choices if picker_descendant(row, wrapper)]
             if len(direct) > 1 or any(row is not wrapper and row not in direct for row in choices):
                 reject("duplicates")
@@ -1350,16 +1364,43 @@ def panel_extras(scope, choices, button_hosts, viewport, wording=()):
     return help_links
 
 
-def panel_wording(scope, panel, observed, witnesses, button_hosts, viewport):
+PANEL_WORDING_VALUES = {
+    PERMISSION_CAPTION: "c", ADDON: "a", PERMISSION_CAPTION_SUFFIX: "s",
+    PERMISSION_LABELS[1]: "p", PERMISSION_LABELS[2]: "q",
+    PERMISSION_ITEMS[0]: "i", PERMISSION_ITEMS[1]: "j",
+    PERMISSION_LABELS[3]: "I", PERMISSION_LABELS[4]: "J", "•": "b",
+    "Deny": "d", "Allow": "l", "Learn more": "h",
+}
+PANEL_WORDING_ROLES = {
+    **{role: role for role in ("notification", "link", "heading", "label", "paragraph", "static", "text", "list")},
+    **dict.fromkeys(("panel", "section", "grouping", "filler"), "container"),
+    **dict.fromkeys(BUTTON_ROLES, "button"),
+    **dict.fromkeys(("image", "icon"), "graphic"),
+    "list item": "list-item",
+}
+
+
+def describe_wording_blocker(row, comparison, owner, position):
+    """Keep the one failed comparison and its three independently matched fields."""
+    values = (row["name"], row["text"], row["description"])
+    fields = "".join(PANEL_WORDING_VALUES.get(value, "u") if value.replace("\ufffc", "").strip() else "_"
+                     for value in values)
+    role = PANEL_WORDING_ROLES.get(row["role"], "other")
+    visibility = "visible" if VISIBLE <= row["states"] else "hidden"
+    return ".".join((comparison, owner, position, role, visibility, fields))
+
+
+def panel_wording(scope, root, panel, observed, witnesses, button_hosts, viewport, wording_blocker):
     """Attribute every native word to its one verified place in the question."""
     caption, permissions_heading, collection_heading, *remainder = observed
     permission, collection, deny, allow = remainder
     wording = [
-        (caption, (), {PERMISSION_CAPTION, ADDON, PERMISSION_CAPTION_SUFFIX}),
-        (permissions_heading, (), {PERMISSION_LABELS[1]}),
-        (collection_heading, (), {PERMISSION_LABELS[2]}),
+        ("caption", caption, (), {PERMISSION_CAPTION, ADDON, PERMISSION_CAPTION_SUFFIX}),
+        ("permissions-heading", permissions_heading, (), {PERMISSION_LABELS[1]}),
+        ("collection-heading", collection_heading, (), {PERMISSION_LABELS[2]}),
     ]
-    for item, word in zip((permission, collection), PERMISSION_ITEMS, strict=True):
+    for owner, item, word in zip(("permission-item", "collection-item"), (permission, collection),
+                                 PERMISSION_ITEMS, strict=True):
         # The list may repeat the item or its bullet. Never let a peer leaf
         # borrow the verified item's wording from elsewhere in the branch.
         lists = [row for row in witnesses if picker_descendant(item, row)
@@ -1367,10 +1408,10 @@ def panel_wording(scope, panel, observed, witnesses, button_hosts, viewport):
                       or has_permission_mark(row, "collection"))]
         list_ancestors = [row for row in scope if picker_descendant(item, row)
                           and any(row is container or picker_descendant(row, container) for container in lists)]
-        wording.append((item, list_ancestors, {word, "• " + word, "•"}))
+        wording.append((owner, item, list_ancestors, {word, "• " + word, "•"}))
     for target, label, mark in zip((deny, allow), PERMISSION_ACTIONS, ("deny", "allow"), strict=True):
         hosts = [row for row in button_hosts if has_permission_mark(row, mark)]
-        wording.append((target, hosts, {label}))
+        wording.append((mark, target, hosts, {label}))
 
     try:
         help_links = panel_extras(scope, (deny, allow), button_hosts, viewport, (*observed[:-2], *witnesses))
@@ -1383,11 +1424,24 @@ def panel_wording(scope, panel, observed, witnesses, button_hosts, viewport):
         if not values:
             continue
         if native_identity(row) == panel:
-            allowed = [{ADDON, PERMISSION_CAPTION}]
+            allowed = [("panel", row, {ADDON, PERMISSION_CAPTION})]
         else:
-            allowed = [words for anchor, related, words in wording
+            allowed = [(owner, anchor, words) for owner, anchor, related, words in wording
                        if row is anchor or picker_descendant(row, anchor) or any(row is peer for peer in related)]
-        if len(allowed) != 1 or not values <= allowed[0]:
+        if len(allowed) != 1 or not values <= allowed[0][2]:
+            if wording_blocker is not None:
+                if len(allowed) == 1:
+                    owner, anchor, _ = allowed[0]
+                    position = "anchor" if row is anchor else (
+                        "descendant" if picker_descendant(row, anchor) else "container")
+                elif allowed:
+                    owner, position = "ambiguous", "overlap"
+                else:
+                    owner, position = "unassigned", "outside-panel"
+                    panel_row = next((item for item in scope if native_identity(item) == panel), root)
+                    if picker_descendant(row, panel_row):
+                        position = "panel-child" if row["path"][:-1] == panel_row["path"] else "panel-descendant"
+                wording_blocker.append(describe_wording_blocker(row, "attribution", owner, position))
             return "wording-conflict"
         if not VISIBLE <= row["states"]:
             return "wording-hidden"
@@ -1451,11 +1505,14 @@ def permission_offer(rows, viewport, pid, prior=None, *, detailed=False, baselin
     stock = has_permission_mark(root, "notification") or pair is not None and pair.panel is not None
     if baseline is not None and pair is None and native_identity(root)[1:] != baseline[0].identity[1:]:
         return refusal("paired-baseline")
+    diagnose_panel = pair is not None and pair.panel is not None and detailed and prior is None
+    wording_blocker = [] if diagnose_panel else None
     result = permission_presentation(rows, viewport, pid, prior, root, context, pair,
-                                     stock=stock, detailed=detailed)
-    if pair is not None and pair.panel is not None and detailed and prior is None and result[0] != "live":
+                                     stock=stock, detailed=detailed, wording_blocker=wording_blocker)
+    if diagnose_panel and result[0] != "live":
         reason = refused_pair_diagnostic(rows, context, pid, viewport, root, pair.tree,
-                                         topology=True, outside=False, panel_verdict=result[0])
+                                         topology=True, outside=False, panel_verdict=result[0],
+                                         wording_blocker=wording_blocker)
         return reason, None
     return result
 
@@ -1473,7 +1530,7 @@ def permission_candidates(chrome, notifications, prior):
 
 
 def permission_presentation(rows, viewport, pid, prior, root, context, pair, *,
-                            stock, detailed=False, diagnostic_tree=None):
+                            stock, detailed=False, diagnostic_tree=None, wording_blocker=None):
     """Use the same presentation comparisons for authorization and passive diagnosis."""
     def refusal(detail):
         return ("firefox-permission-offer-" + detail if detailed else PERMISSION_OFFER_AMBIGUOUS), None
@@ -1529,7 +1586,9 @@ def permission_presentation(rows, viewport, pid, prior, root, context, pair, *,
             return PERMISSION_PROMPT_STALE, None
         return incomplete("inactive")
 
-    def reject(detail):
+    def reject(detail, row=None, comparison=None, owner=None, position=None):
+        if wording_blocker is not None and detail == "wording-conflict":
+            wording_blocker.append(describe_wording_blocker(row, comparison, owner, position))
         raise CheckFailure(detail)
 
     witnesses, button_hosts = [], []
@@ -1559,7 +1618,8 @@ def permission_presentation(rows, viewport, pid, prior, root, context, pair, *,
             return incomplete(kind + "-hidden")
     observed = [matches[0] for matches in required]
     if panel is not None:
-        wording_failure = panel_wording(scope, panel, observed, witnesses, button_hosts, viewport)
+        wording_failure = panel_wording(scope, root, panel, observed, witnesses, button_hosts, viewport,
+                                        wording_blocker)
         if wording_failure == "wording-hidden":
             return incomplete(wording_failure)
         if wording_failure is not None:
@@ -1905,7 +1965,8 @@ def paired_permission_surface(rows, context, pid, notifications, baseline, prior
     return PermissionPair(proof, tree, panel), question
 
 
-def refused_pair_diagnostic(rows, context, pid, viewport, question, tree, *, topology, outside, panel_verdict=None):
+def refused_pair_diagnostic(rows, context, pid, viewport, question, tree, *, topology, outside,
+                            panel_verdict=None, wording_blocker=()):
     """Describe a refusal from the captured tree without returning a choice."""
     fallback = "firefox-permission-offer-paired-question"
     try:
@@ -1931,7 +1992,8 @@ def refused_pair_diagnostic(rows, context, pid, viewport, question, tree, *, top
             witnesses = "".join(str(min(count, 3)) for count in counts)
             verdict = panel_verdict.removeprefix("firefox-permission-offer-") if panel_verdict else "withheld"
             flat = flat_duplicate_kind(scope) if unmarked == "duplicates" else "none"
-            reason += ":" + ":".join((witnesses, verdict, flat))
+            finding = wording_blocker if verdict == "wording-conflict" else ()
+            reason += ":" + ":".join((witnesses, *finding, verdict, flat))
         return reason if paired_diagnostic_reason(reason) else fallback
     except Exception:
         return fallback

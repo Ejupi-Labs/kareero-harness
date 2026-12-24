@@ -147,21 +147,79 @@ FIREFOX_QUESTION_PANEL_STATES = frozenset({
 }) | FIREFOX_QUESTION_PRESENTATION - {"eligible"}
 
 
+FIREFOX_WORDING_POSITIONS = {
+    "panel": {"anchor"},
+    "caption": {"anchor", "descendant"},
+    "permissions-heading": {"anchor", "descendant"},
+    "collection-heading": {"anchor", "descendant"},
+    "permission-item": {"anchor", "descendant", "container"},
+    "collection-item": {"anchor", "descendant", "container"},
+    "deny": {"anchor", "descendant", "container"},
+    "allow": {"anchor", "descendant", "container"},
+    "unassigned": {"panel-child", "panel-descendant", "outside-panel"},
+    "ambiguous": {"overlap"},
+}
+FIREFOX_WORDING_ROLES = frozenset({
+    "notification", "container", "button", "link", "heading", "label", "paragraph",
+    "static", "text", "list", "list-item", "graphic", "other",
+})
+# The three slots are name, text and description. Each is empty, unknown or
+# one exact stock phrase (including the bare bullet and prefixed list entries).
+FIREFOX_WORDING_VALUES = frozenset("_ucaspqijIJbdlh")
+FIREFOX_WORDING_EXPECTED = {
+    "panel": "ca", "caption": "cas", "permissions-heading": "p", "collection-heading": "q",
+    "permission-item": "iIb", "collection-item": "jJb", "deny": "d", "allow": "l",
+}
+
+
+def paired_wording_blocker(blocker, counts):
+    fields = blocker.split(".")
+    if len(fields) != 6:
+        return False
+    comparison, owner, position, role, visibility, values = fields
+    if (position not in FIREFOX_WORDING_POSITIONS.get(owner, ())
+            or role not in FIREFOX_WORDING_ROLES or visibility not in ("visible", "hidden")
+            or len(values) != 3 or not set(values) <= FIREFOX_WORDING_VALUES):
+        return False
+    if comparison == "attribution":
+        return (not set(values) <= set("_" + FIREFOX_WORDING_EXPECTED.get(owner, ""))
+                and (position != "outside-panel" or counts[0] == "1"))
+    if comparison == "order":
+        words = set(values[:2]) - {"_"}
+        return (owner, position) == ("caption", "descendant") and words in ({"a"}, {"s"})
+    wording_owner = owner in ("caption", "permissions-heading", "collection-heading")
+    if comparison == "interactive":
+        return wording_owner
+    if comparison == "value" and (wording_owner or owner in ("deny", "allow") and position != "descendant"):
+        words = set(values[:2]) - {"_"}
+        expected = "c" if (owner, position) == ("caption", "anchor") else FIREFOX_WORDING_EXPECTED[owner]
+        return bool(words) and (len(words) > 1 or not words <= set(expected))
+    return False
+
+
 def paired_diagnostic_reason(reason):
     if not isinstance(reason, str) or len(reason) > 215:
         return False
     parts = reason.split(":")
-    if len(parts) not in (7, 10):
+    if len(parts) not in (7, 10, 11):
         return False
     prefix, attributes, topology, markers, candidate, marked, unmarked = parts[:7]
-    if len(parts) == 10:
-        counts, panel, flat = parts[7:]
+    if len(parts) >= 10:
+        counts = parts[7]
+        panel, flat = parts[-2:]
         if (attributes != "complete-unmarked" or len(counts) != 7 or any(count not in "0123" for count in counts)
                 or panel not in FIREFOX_QUESTION_PANEL_STATES
                 or flat not in ("wording", "labels", "choices", "actions", "none")
                 or (flat == "none") == (unmarked == "duplicates")
                 or ((topology != "retained" or markers == "outside") and panel != "withheld")):
             return False
+        if len(parts) == 11:
+            inventory = counts == "0111112" or (counts[0] == "1" and counts[4:] == "112"
+                                               and all(count in "01" for count in counts[1:4]))
+            if (not inventory or (topology, markers, candidate, marked, panel) !=
+                    ("retained", "inside", "eligible", "withheld", "wording-conflict")
+                    or not paired_wording_blocker(parts[8], counts)):
+                return False
     if (prefix != FIREFOX_PAIRED_DIAGNOSTIC or attributes not in FIREFOX_QUESTION_ATTRIBUTES
             or markers not in ("inside", "outside") or candidate not in ("eligible", "ineligible")):
         return False

@@ -3036,8 +3036,8 @@ class FirefoxPopupControls(unittest.TestCase):
 
     def test_anonymous_panels_refuse_passive_wording_outside_the_proved_question_fragments(self):
         for nested in (True, False):
-            for text in ("Other extension requests additional settings", "• Read all website data",
-                         "• " + firefox.PERMISSION_ITEMS[0]):
+            for text, value in (("Other extension requests additional settings", "u"),
+                                ("• Read all website data", "u"), ("• " + firefox.PERMISSION_ITEMS[0], "I")):
                 with self.subTest(nested=nested, words=text):
                     session, _, rows = self.anonymous_paired_stock_permission(nested=nested)
                     panel = (next(item for item in rows if item["native_path"] == "/nested-question")
@@ -3050,9 +3050,60 @@ class FirefoxPopupControls(unittest.TestCase):
                     with patch.object(firefox, "input_command") as send:
                         state, offer = session.observe_permission(rows)
                     self.assertIsNone(offer)
-                    self.assertEqual(state.split(":")[-2], "wording-conflict")
+                    self.assertEqual(state.split(":")[-3:-1],
+                                     [f"attribution.unassigned.panel-child.static.visible.{value}__",
+                                      "wording-conflict"])
                     self.assertNotIn(text, state)
                     send.assert_not_called()
+
+    def test_paired_wording_diagnostic_uses_the_row_and_fields_that_failed(self):
+        private = "Synthetic private wording to withhold"
+        for issue, expected in (
+                ("caption-description", "attribution.caption.descendant.static.visible.a_u"),
+                ("caption-text", "value.caption.descendant.static.visible.su_"),
+                ("caption-order", "order.caption.descendant.static.visible.s__"),
+                ("heading-text", "value.permissions-heading.anchor.heading.visible.pu_"),
+                ("list-description", "attribution.permission-item.container.list.visible.__q"),
+                ("host-description", "attribution.allow.container.button.visible.l_u"),
+                ("foreign-hidden", "attribution.unassigned.panel-child.other.hidden.u__"),
+                ("outside-inner", "attribution.unassigned.outside-panel.graphic.visible.__u"),
+        ):
+            with self.subTest(issue=issue):
+                session, _, rows = self.anonymous_paired_stock_permission(nested=issue == "outside-inner")
+                addon = next(item for item in rows if item["name"] == firefox.ADDON)
+                suffix = next(item for item in rows if item["name"] == firefox.PERMISSION_CAPTION_SUFFIX)
+                if issue == "caption-description":
+                    addon["description"] = private
+                elif issue == "caption-text":
+                    suffix["text"] = private
+                elif issue == "caption-order":
+                    addon["path"], suffix["path"] = suffix["path"], addon["path"]
+                elif issue == "heading-text":
+                    next(item for item in rows if item["name"] == firefox.PERMISSION_LABELS[1])["text"] = private
+                elif issue == "list-description":
+                    next(item for item in rows if item["native_path"] == "/permissions-list")["description"] = (
+                        firefox.PERMISSION_LABELS[2])
+                elif issue == "host-description":
+                    host = next(item for item in rows if item["native_path"] == "/wrapper/allow")
+                    host.update(text="", description=private)
+                else:
+                    question = rows[2]
+                    hidden = issue == "foreign-hidden"
+                    extra = self.anonymous_permission_extra(
+                        rows, question, (*question["path"], 7 if hidden else 1),
+                        role="synthetic private role" if hidden else "image", name=private if hidden else "",
+                        states=set() if hidden else None)
+                    if not hidden:
+                        extra["description"] = private
+                self.extension_structure(rows)
+                with patch.object(firefox, "PermissionOffer") as offer, patch.object(firefox, "input_command") as send:
+                    state, target = session.observe_permission(rows)
+                self.assertIsNone(target)
+                self.assertEqual(state.split(":")[-3:-1], [expected, "wording-conflict"])
+                self.assertNotIn(private, state)
+                self.assertNotIn("synthetic private role", state)
+                offer.assert_not_called()
+                send.assert_not_called()
 
     def test_anonymous_paired_panel_rechecks_markers_before_click_and_before_departure(self):
         session, baseline, rows = self.anonymous_paired_stock_permission(nested=True)
@@ -3083,8 +3134,8 @@ class FirefoxPopupControls(unittest.TestCase):
             "caption": "class:popup-notification-description",
             "list-item": "tag:li",
         }
-        for nested in (True, False):
-            with self.subTest(nested=nested):
+        for nested, blocked in ((True, False), (False, False), (False, True)):
+            with self.subTest(nested=nested, blocked=blocked):
                 _, _, fixture = self.anonymous_paired_stock_permission(nested=nested)
                 root = fixture[2]
                 panel = next(item for item in fixture if item["native_path"] == "/nested-question") if nested else root
@@ -3092,11 +3143,23 @@ class FirefoxPopupControls(unittest.TestCase):
                 self.anonymous_permission_extra(fixture, panel, (*panel["path"], 7), role="link", name="Learn more")
                 self.anonymous_permission_extra(fixture, allow, (*allow["path"], 0), role="label", name="Allow",
                                                 rect=allow["rect"])
+                if blocked:
+                    for item in fixture:
+                        if firefox.has_permission_mark(item, "caption"):
+                            item["name"] = firefox.PERMISSION_CAPTION
+                        elif firefox.has_permission_mark(item, "list-item"):
+                            item["name"] = "• " + item["name"]
+                        elif firefox.has_permission_mark(item, "button-host"):
+                            item.update(role="panel", name="", text="")
+                    extra = self.anonymous_permission_extra(fixture, panel, (*panel["path"], 8),
+                                                            role="static", name="")
+                    extra["description"] = "Synthetic native description"
 
                 def build(row):
                     descendants = [build(child) for child in sorted(fixture, key=lambda item: item["path"])
                                    if child["path"][:-1] == row["path"]]
                     native = native_node(row["role"], row["name"], row["states"], descendants)
+                    native.description = row["description"]
                     x, y, width, height = row["rect"]
                     native.queryComponent.return_value.getExtents.return_value = types.SimpleNamespace(
                         x=x, y=y, width=width, height=height)
@@ -3125,10 +3188,18 @@ class FirefoxPopupControls(unittest.TestCase):
                     session.permission_context = context
                     session.empty_notification = (notice, None)
                     session.permission_request_started = True
-                    state, offer = session.observe_permission()
-                self.assertEqual(state, "live")
-                self.assertEqual(offer.target["permission_marks"], {"inner-button"})
-                self.assertEqual(offer.target["name"], "Allow")
+                    with patch.object(firefox, "input_command") as send:
+                        state, offer = session.observe_permission()
+                send.assert_not_called()
+                if blocked:
+                    self.assertIsNone(offer)
+                    self.assertEqual(state, "firefox-permission-offer-paired-diagnostic:"
+                                     "complete-unmarked:retained:inside:eligible:withheld:eligible:0111112:"
+                                     "attribution.unassigned.panel-child.static.visible.__u:wording-conflict:none")
+                else:
+                    self.assertEqual(state, "live")
+                    self.assertEqual(offer.target["permission_marks"], {"inner-button"})
+                    self.assertEqual(offer.target["name"], "Allow")
 
     def test_native_stock_reader_keeps_descendant_markers_under_anonymous_notification(self):
         states = {"VISIBLE", "SHOWING"}

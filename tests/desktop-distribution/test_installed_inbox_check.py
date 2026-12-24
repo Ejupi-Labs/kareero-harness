@@ -42,6 +42,48 @@ class InstalledInboxReceiptTests(unittest.TestCase):
         self.passed.update(outcome='PASS', reason='complete', observations=list(check.STEPS),
                            viewports=[{'width': 960, 'height': 700}] * 2, recordsSha256='b' * 64)
 
+    def test_paired_wording_diagnostic_is_closed_and_only_describes_a_pregrant_refusal(self):
+        from test_installed_firefox_assets import expected_pins
+
+        options = dict(firefox_assets=expected_pins())
+        stop = check.FIREFOX_VISIT.index('firefox-listing-reviewed') + 1
+        prefix = ('firefox-permission-offer-paired-diagnostic:'
+                  'complete-unmarked:retained:inside:eligible:withheld:eligible:0111112')
+        blocker = 'attribution.unassigned.panel-child.static.visible.__u'
+        reason = f'{prefix}:{blocker}:wording-conflict:none'
+        result = check.new_receipt(self.pins, **options)
+        result.update(observations=list(check.FIREFOX_VISIT[:stop]), reason=reason,
+                      viewports=[{'width': 960, 'height': 700}] * 2)
+
+        def checked(**changes):
+            return check.checked_result({**result, **changes}, self.pins, 0, **options)
+
+        self.assertEqual(checked(), result)
+        self.assertFalse(check.accepted(checked()))
+        self.assertTrue(check.paired_diagnostic_reason(reason.replace('0111112', '1000112')))
+        self.assertTrue(check.paired_diagnostic_reason(f'{prefix}:wording-conflict:none'))
+        for changed in (
+                reason + ':second-finding', reason.replace(blocker, blocker + '.extra'),
+                reason.replace('attribution', 'synthetic-value'), reason.replace('unassigned', 'unknown-owner'),
+                reason.replace('panel-child', 'child-7'), reason.replace('static', 'synthetic-role'),
+                reason.replace('visible', 'showing'), reason.replace('__u', '__X'),
+                reason.replace('__u', '___'), reason.replace('__u', 'secret'),
+                reason.replace('unassigned.panel-child', 'caption.panel-child'),
+                reason.replace(blocker, 'order.caption.descendant.static.visible.__u'),
+                reason.replace(blocker, 'value.caption.descendant.static.visible.__u'),
+                reason.replace(blocker, 'value.caption.anchor.static.visible.c__'),
+                reason.replace(blocker, 'attribution.caption.descendant.static.visible.as_'),
+                reason.replace(blocker, 'attribution.unassigned.outside-panel.static.visible.__u'),
+                reason.replace('inside', 'outside'), reason.replace('retained', 'changed'),
+                reason.replace('0111112', '0111102'), reason.replace('0111112', '0011112'),
+                reason.replace('wording-conflict', 'label-geometry')):
+            with self.subTest(reason=changed):
+                self.assertIsNone(checked(reason=changed))
+        for end in (stop - 1, stop + 1):
+            self.assertIsNone(checked(observations=list(check.FIREFOX_VISIT[:end])))
+        self.assertIsNone(checked(outcome='PASS'))
+        self.assertIsNone(checked(permissionReturn='retained'))
+
     def test_require_the_installed_receiver_and_desktop_and_both_complete_visits(self):
         self.assertIn('receiverSha256', self.pins)
         self.assertEqual(check.checked_result(self.passed, self.pins, 0), self.passed)
