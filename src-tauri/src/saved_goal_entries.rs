@@ -9,8 +9,8 @@ use crate::{
 };
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use application_history::tests::{
-    OrdinaryReportEvidence, change_ordinary_reports, read_ordinary_reports,
-    verify_ordinary_report_changes, with_fixture_history_child,
+    OrdinaryReportEvidence, accept_company_extension_in_report_fixture, change_ordinary_reports,
+    read_ordinary_reports, verify_ordinary_report_changes, with_fixture_history_child,
     with_fixture_navigation_during_save, with_fixture_reopened_history, with_fixture_report_form,
     with_fixture_selected_posting, write_ordinary_reports,
 };
@@ -41,7 +41,9 @@ pub(crate) struct Caller {
 }
 
 impl Caller {
-    pub(crate) fn from_window(window: &WebviewWindow) -> Result<Self, Unavailable> {
+    pub(crate) fn from_window<R: tauri::Runtime>(
+        window: &WebviewWindow<R>,
+    ) -> Result<Self, Unavailable> {
         if window.label() != "main" {
             return Err(Unavailable);
         }

@@ -36,6 +36,7 @@
     "allow-goal-search",
     "allow-goal-vacancies",
     "allow-person-goal-navigation",
+    "allow-read-followed-companies-shelf",
     "allow-prior-application-reports",
     "allow-person-retained-search",
     "allow-goal-model-proposals",
