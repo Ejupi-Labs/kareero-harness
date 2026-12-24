@@ -700,16 +700,33 @@ fn preparation_observed(stage: &str) {
 }
 
 fn company_inputs(frame: &Frame, goal: Uuid) -> [FollowInput; 2] {
-    let proof = PROOF.replace(r#""qualifier":null"#, r#""qualifier":"/works"#);
+    use provider_connections::company_source::CompanyIdentityProof;
     let mut first = input(frame, goal);
-    first.observation.source_proof = proof.clone();
     let mut peer = input(frame, goal);
     peer.reason = PEER_REASON.into();
-    peer.observation.source_proof = proof.replace("alder.example", "other-alder.example");
     peer.observation.source_url = PEER_PAGE.into();
     peer.observation.final_url = PEER_PAGE.into();
     peer.observation.source_body_digest = [73; 32];
     peer.observation.channel = None;
+    for (record, domain) in [
+        (&mut first, "alder.example"),
+        (&mut peer, "other-alder.example"),
+    ] {
+        let source = &mut record.observation;
+        let proof = CompanyIdentityProof {
+            version: 1,
+            name: source.publisher.clone(),
+            official_domain: domain.into(),
+            qualifier: Some("/works".into()),
+            publisher: source.publisher.clone(),
+            source_authority: source.source_url.clone(),
+            jurisdiction: None,
+            organization_identifier: None,
+            corroboration: "Alder Works official company information".into(),
+        };
+        // Use the ordinary source field order for both same-named employers.
+        source.source_proof = serde_json::to_string(&proof).unwrap();
+    }
     [first, peer]
 }
 
