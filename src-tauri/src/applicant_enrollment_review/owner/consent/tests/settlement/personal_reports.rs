@@ -226,3 +226,39 @@ fn a_consumed_unused_witness_cannot_return_to_first_use_after_its_prefix_is_rest
     assert!(!writing.join(JOURNAL).exists());
     assert_eq!(fs::read(&spent).unwrap(), consumed);
 }
+
+#[test]
+fn lost_original_posting_during_first_use_holds_before_any_report_file_can_be_created() {
+    let Some((location, config)) = isolated_application_paths() else {
+        return;
+    };
+    let writing = confirmed(&location, &config);
+    let record = config.join("applicant-enrollment").join(RECORD);
+    let spent = config
+        .join("applicant-enrollment")
+        .join("prior-application-reports.spent");
+    let unused = fs::read(&record).unwrap();
+    let run = |current: &dyn Fn() -> bool| {
+        with_protected_writing(&config, &location, WritingAccess::Write, |owner| {
+            report_store::prepare_first_then(owner, current, |_, _| -> Result<(), Unconfirmed> {
+                panic!("lost original posting reached the report pair")
+            })
+        })
+    };
+    assert!(run(&|| false).is_err());
+    assert!(!spent.exists());
+    assert_eq!(fs::read(&record).unwrap(), unused);
+    // Lose the held posting at the first independent physical effect.
+    assert!(run(&|| !spent.exists()).is_err());
+    assert!(spent.exists());
+    assert!(!writing.join(MAIN).exists());
+    assert!(!writing.join(JOURNAL).exists());
+    assert!(
+        with_protected_writing(&config, &location, WritingAccess::Read, |owner| {
+            report_store::with_existing(owner, |_, _| -> Result<(), Unconfirmed> {
+                panic!("disputed first use supplied a positive read")
+            })
+        })
+        .is_err()
+    );
+}
