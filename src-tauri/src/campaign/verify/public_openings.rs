@@ -44,6 +44,9 @@ mod employer_settlement_tests;
 #[cfg(target_os = "linux")]
 #[path = "public_opening_entry.rs"]
 pub(crate) mod entry;
+#[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
+#[path = "public_opening_reviewed_application.rs"]
+pub(crate) mod reviewed_application;
 #[cfg(all(test, target_os = "linux", feature = "protected-employer-discovery"))]
 #[path = "public_opening_reviewed_application_tests.rs"]
 mod reviewed_application_tests;

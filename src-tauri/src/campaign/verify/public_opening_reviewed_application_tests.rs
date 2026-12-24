@@ -64,11 +64,12 @@ fn the_application_requires_its_exact_assessed_publication_even_among_current_ti
         verified: vec![positive(&peer, AT), selected],
         incomplete: false,
     };
-    let verify = |group, binding, observation| {
-        qualified_employer(group, binding, observation, AT, |_, _| {
-            Some("same employer")
-        })
-    };
+    let verify =
+        |group: &Publications, binding: &AssessmentBinding, observation: &OfficialObservation| {
+            qualified_employer(group, binding, observation, AT, |_, _| {
+                Some("same employer")
+            })
+        };
     assert_eq!(verify(&group, &reviewed, &observation), Ok("same employer"));
     for substituted in [
         AssessmentBinding {

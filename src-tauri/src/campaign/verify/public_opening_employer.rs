@@ -72,6 +72,35 @@ pub(super) struct Protection {
     pub(super) outcomes: BTreeMap<OpeningIdentity, Admission>,
 }
 
+fn company_page(candidate: &Positive) -> Option<&str> {
+    candidate
+        .employer_page
+        .as_ref()
+        .map(|page| page.company_url())
+}
+
+/// A tied publication must independently identify the same employer and
+/// reciprocal page before its particular verification can be used.
+pub(super) fn qualify_current_group<T: PartialEq>(
+    group: &Publications,
+    now: i64,
+    mut identify: impl FnMut(&Positive, i64) -> Option<T>,
+) -> std::result::Result<(&Positive, T), SourceHold> {
+    let current = latest_eligible(group, now)?;
+    let employer = identify(current, now).ok_or(SourceHold::EmployerUnconfirmed)?;
+    let current_page = company_page(current);
+    for other in group.verified.iter().filter(|candidate| {
+        candidate.current_campaign
+            && candidate.origin != current.origin
+            && candidate.observation.observed_at == current.observation.observed_at
+    }) {
+        if identify(other, now).as_ref() != Some(&employer) || company_page(other) != current_page {
+            return Err(SourceHold::EmployerUnconfirmed);
+        }
+    }
+    Ok((current, employer))
+}
+
 impl Discovery<'_> {
     fn identify(&self, candidate: &Positive, now: i64) -> Option<EmployerMatch> {
         let facts = &candidate.observation;
@@ -85,31 +114,11 @@ impl Discovery<'_> {
     }
 
     fn admission(&self, group: &Publications, now: i64) -> Admission {
-        let current = match latest_eligible(group, now) {
-            Ok(positive) => positive,
-            Err(reason) => return Admission::SourceHeld(reason),
-        };
-        let Some(employer) = self.identify(current, now) else {
-            return Admission::Unconfirmed;
-        };
-        // Any tied publication may be addressed by its own reference. The
-        // representative cannot confer its reciprocal proof on another one.
-        for other in group.verified.iter().filter(|candidate| {
-            candidate.current_campaign
-                && candidate.origin != current.origin
-                && candidate.observation.observed_at == current.observation.observed_at
-        }) {
-            if self.identify(other, now) != Some(employer)
-                || other.employer_page.as_ref().map(|page| page.company_url())
-                    != current
-                        .employer_page
-                        .as_ref()
-                        .map(|page| page.company_url())
-            {
-                return Admission::Unconfirmed;
-            }
+        match qualify_current_group(group, now, |candidate, at| self.identify(candidate, at)) {
+            Ok((_, employer)) => Admission::Matched(employer),
+            Err(SourceHold::EmployerUnconfirmed) => Admission::Unconfirmed,
+            Err(reason) => Admission::SourceHeld(reason),
         }
-        Admission::Matched(employer)
     }
 
     pub(super) fn qualify(
