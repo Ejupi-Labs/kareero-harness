@@ -490,6 +490,33 @@ class CapturedAttachmentControls(unittest.TestCase):
                 self.assertEqual(mark.call_args_list, [call("reviewed-word-save-activated"),
                     *([call("reviewed-word-folder-confirmed")] if agrees else [])])
 
+    def test_reader_refusal_is_bound_to_the_actual_keyboard_boundary(self):
+        desktop = types.ModuleType("installed_desktop_window")
+        desktop.CheckFailure = CheckFailure
+        desktop.input_command = Mock(return_value="41")
+        other = types.SimpleNamespace(**(vars(FIRST) | {"digest": "c" * 64}))
+        before, _, _ = reviewed_save_tree("digest")
+        for after_tab in (False, True):
+            with self.subTest(after_tab=after_tab):
+                boundary = "reviewed-word-pre-return" if after_tab else "reviewed-word-pre-tab"
+                refusal = boundary + "-reader-local-parent"
+                driver = Mock(window="0x29", generation="original", process=types.SimpleNamespace(pid=17))
+                mark = Mock()
+
+                def receive(_window, stage):
+                    if stage == boundary:
+                        raise CheckFailure(refusal)
+                    self.assertTrue(after_tab)
+                    self.assertEqual(stage, "reviewed-word-pre-tab")
+                    return strict_reviewed_rows(before, structural_focus=True)
+
+                with (patch.dict(sys.modules, {"installed_desktop_window": desktop}),
+                      patch.object(capture, "reviewed_word_snapshot", side_effect=receive),
+                      self.assertRaisesRegex(CheckFailure, "^" + refusal + "$")):
+                    capture.save_reviewed_word_files(driver, other, SECOND, ORIGINAL, FILES, mark)
+                self.assertEqual(driver.key.call_args_list, [call("Tab", "reviewed-word-tab")] if after_tab else [])
+                mark.assert_not_called()
+
     def test_attachment_comparison_associates_ordered_full_words_and_bytes_with_each_name(self):
         rows = attachment_tree()
         all_marks = {(name, label) for name, _, _ in FILES for label in ("name", "size", "digest", 0, 1)}

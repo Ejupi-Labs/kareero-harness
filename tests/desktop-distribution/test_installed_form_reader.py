@@ -266,6 +266,47 @@ class ReviewedWordReaderTests(unittest.TestCase):
                     else:
                         live.assert_called_once_with(window, check, 'reviewed-word-focus', reviewed_client=view.client)
 
+    def test_reviewed_snapshot_settles_only_one_positive_local_parent_refusal(self):
+        class Failure(Exception):
+            pass
+
+        def check(condition, reason):
+            if not condition:
+                raise Failure(reason)
+
+        client = (0, 0, 960, 700)
+        complete = [{'native': (42, '42', ':1.42', '/org/a11y/atspi/accessible/1'), 'text': 'original'}]
+        stage = 'reviewed-word-pre-tab'
+        for replies, refusal in (
+            ([complete], None),
+            ([None, complete, complete], None),
+            ([None, None], 'reader-local-parent'),
+            ([None, complete, [{**complete[0], 'text': 'changed'}]], 'disagreement'),
+            ([Failure(stage + '-reader-parent-other')], 'reader-parent-other'),
+            ([Failure('private diagnostic')], 'reader-unclassified'),
+        ):
+            with self.subTest(refusal=refusal, count=len(replies)):
+                window = Mock(window='0x12', process=SimpleNamespace(pid=42), generation='42')
+                window.client.return_value = client
+                commands = lambda tool, *_args, **_kwargs: '18' if tool == 'xdotool' else '0x12 0 42 synthetic Kareero'
+                modules = {'installed_desktop_window': SimpleNamespace(input_command=commands),
+                           'installed_inbox_check': SimpleNamespace(CheckFailure=Failure, require=check)}
+                with (patch.dict(sys.modules, modules),
+                      patch.object(reader, 'read_once', side_effect=replies) as observe,
+                      patch.object(reader.time, 'sleep')):
+                    if refusal:
+                        with self.assertRaisesRegex(Failure, '^' + stage + '-' + refusal + '$'):
+                            reader.reviewed_word_snapshot(window, stage)
+                    else:
+                        self.assertEqual(reader.reviewed_word_snapshot(window, stage), complete)
+                self.assertEqual(observe.call_count, len(replies))
+                deadlines = {call.kwargs['deadline'] for call in observe.call_args_list}
+                self.assertEqual(len(deadlines), 1)
+                self.assertEqual([call.kwargs['defer'] for call in observe.call_args_list],
+                                 [True] + [False] * (len(replies) - 1))
+                self.assertTrue(all(call.kwargs['reviewed_client'] == client for call in observe.call_args_list))
+                window.key.assert_not_called()
+
     def test_reader_refuses_native_fields_in_the_ordinary_reply(self):
         row = dict(choice(states=['VISIBLE']), native=[84, '42', ':1.84', '/org/a11y/atspi/accessible/4'])
         raw = json.dumps([row]).encode()
