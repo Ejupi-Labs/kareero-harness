@@ -1,12 +1,19 @@
-import { formatReplyRecordingTime, replyResponseLabels } from './employer-reply';
+import { formatReplyRecordingTime, replyLimit, replyResponseLabels } from './employer-reply';
 import { listingEnterKey } from './listing-decision';
 import type { CampaignHistoryReply } from './prior-application-history-page';
 import { observeReviewText } from './review-text-interaction';
+
+export type HistoryReplyTransition = 'unavailable' | 'moved' | { hold: string };
+export type HistoryReplyHandoff = (request: {
+  reference: string; replies: CampaignHistoryReply[]; signal: AbortSignal; begin(): string | null;
+}) => Promise<HistoryReplyTransition>;
+
 
 type ReplyReader = {
   read(): Promise<CampaignHistoryReply[] | null>;
   currentPosting(): Promise<boolean>;
   withdraw(): void;
+  record?(replies: CampaignHistoryReply[], signal: AbortSignal): Promise<HistoryReplyTransition>;
 };
 
 /** One local disclosure for one already verified acceptance. */
@@ -32,7 +39,11 @@ export function mountCampaignHistoryReplies(host: HTMLElement, reference: string
   status.setAttribute('role', 'status');
   status.setAttribute('aria-atomic', 'true');
   const details = make('div');
-  region.append(heading, status, details);
+  const actions = make('div', undefined, 'actions');
+  const result = make('p', undefined, 'campaign-replies-status');
+  result.setAttribute('role', 'status');
+  result.setAttribute('aria-atomic', 'true');
+  region.append(heading, status, details, actions, result);
   host.append(control, region);
 
   function time(value: string, label = value) {
@@ -63,9 +74,12 @@ export function mountCampaignHistoryReplies(host: HTMLElement, reference: string
 
   type Visit = ReturnType<typeof observeReviewText>;
   let visit: Visit | undefined;
+  let transfer: AbortController | undefined;
   const live = () => !signal.aborted && host.isConnected && host.contains(control) && host.contains(region);
 
   function hide() {
+    transfer?.abort();
+    transfer = undefined;
     visit?.dispose();
     visit = undefined;
     region.hidden = true;
@@ -75,6 +89,53 @@ export function mountCampaignHistoryReplies(host: HTMLElement, reference: string
     status.textContent = '';
     details.removeAttribute('aria-busy');
     details.replaceChildren();
+    actions.replaceChildren();
+    result.textContent = '';
+  }
+
+  function showRecordAction(replies: CampaignHistoryReply[], opening: Visit) {
+    const handoff = reader.record;
+    if (!handoff) return;
+    if (replies.length >= replyLimit) {
+      result.textContent = 'This goal has reached its saved reply limit.';
+      return;
+    }
+    const record = make('button', 'Record reply in Agent', 'button button-secondary');
+    record.type = 'button';
+    record.dataset.replyHistoryNavigation = '';
+    actions.append(record);
+    const unavailable = () => !!transfer || record.getAttribute('aria-disabled') === 'true';
+    let blockedPointer = false;
+    record.addEventListener('pointerdown', event => {
+      if (event.button === 0) blockedPointer = unavailable();
+    }, { signal });
+    record.addEventListener('pointercancel', () => { blockedPointer = false; }, { signal });
+    record.addEventListener('click', async event => {
+      const wasBlocked = event.detail > 0 && blockedPointer;
+      blockedPointer = false;
+      if (!live() || visit !== opening || unavailable() || wasBlocked || event.defaultPrevented || event.detail > 1) return;
+      const request = new AbortController();
+      transfer = request;
+      record.setAttribute('aria-disabled', 'true');
+      result.textContent = 'Checking the original application…';
+      let outcome: HistoryReplyTransition;
+      try { outcome = await handoff(replies, request.signal); }
+      catch { outcome = 'unavailable'; }
+      if (!live() || visit !== opening || transfer !== request || request.signal.aborted) return;
+      transfer = undefined;
+      if (typeof outcome === 'object') {
+        record.removeAttribute('aria-disabled');
+        result.textContent = outcome.hold;
+      } else if (outcome === 'unavailable') {
+        const restore = doc.activeElement === record;
+        record.remove();
+        details.replaceChildren();
+        status.classList.remove('visually-hidden');
+        status.textContent = 'Employer replies unavailable';
+        result.textContent = 'Recording a reply for this application is unavailable. Hide these replies and show them again to check.';
+        if (restore) control.focus({ preventScroll: true });
+      }
+    }, { signal });
   }
 
   async function reveal(opening: Visit) {
@@ -100,6 +161,7 @@ export function mountCampaignHistoryReplies(host: HTMLElement, reference: string
         status.classList.add('visually-hidden');
         status.textContent = replies.length === 1 ? 'One employer reply loaded.' : `${replies.length} employer replies loaded.`;
       }
+      if (replies !== null) showRecordAction(replies, opening);
       opening.dispose();
       return;
     }
