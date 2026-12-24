@@ -9,6 +9,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from uuid import UUID
 
 
@@ -624,6 +625,51 @@ def prove_report_return(home, binary):
         raise CheckFailed()
 
 
+class UnretiredVisit(Exception):
+    """Stop the complete service before any other case may be admitted."""
+
+
+def require_retired_group(leader):
+    deadline = time.monotonic() + 2
+    while True:
+        try:
+            os.killpg(leader, 0)
+        except ProcessLookupError:
+            return
+        except OSError:
+            raise UnretiredVisit() from None
+        if time.monotonic() >= deadline:
+            raise UnretiredVisit()
+        time.sleep(0.02)
+
+
+def employer_visit(command, directory, environment, limit):
+    # The test parent owns two sequential children. Give this visit a private
+    # process group and retire any reader or writer before account disposal.
+    with subprocess.Popen(command, cwd=directory, env=environment, start_new_session=True,
+                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as child:
+        try:
+            output, _ = child.communicate(timeout=limit)
+        except subprocess.TimeoutExpired:
+            try:
+                # The unreaped leader still reserves this process-group ID.
+                if child.returncode is None:
+                    try:
+                        os.killpg(child.pid, 9)
+                    except ProcessLookupError:
+                        pass
+                child.wait(timeout=5)
+            except (OSError, subprocess.SubprocessError):
+                raise UnretiredVisit() from None
+            require_retired_group(child.pid)
+            raise subprocess.TimeoutExpired(command, limit) from None
+        require_retired_group(child.pid)
+        if child.returncode:
+            # The captured output can contain private child diagnostics.
+            raise subprocess.CalledProcessError(child.returncode, command)
+        return output.decode("utf-8")
+
+
 def invoke(binary, directory, environment, arguments):
     # This one visit keeps both writing revisions and all four application
     # roles in the same process, across the company store extension.
@@ -636,6 +682,8 @@ def invoke(binary, directory, environment, arguments):
         limit = 360
     elif arguments == editor:
         limit = 240
+    elif arguments == [CASES[SELECTED_EMPLOYER], "--exact", "--show-output", "--test-threads=1"]:
+        return employer_visit([str(binary), *arguments], directory, environment, limit)
     return subprocess.run(
         [str(binary), *arguments], cwd=directory, env=environment, check=True, timeout=limit,
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
@@ -774,5 +822,5 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, CheckFailed, subprocess.SubprocessError, ValueError, TypeError, KeyError):
+    except (OSError, CheckFailed, UnretiredVisit, subprocess.SubprocessError, ValueError, TypeError, KeyError):
         sys.exit("Applicant assessment proof failed. No case data published.")
