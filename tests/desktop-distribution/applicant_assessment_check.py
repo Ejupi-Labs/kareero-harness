@@ -126,6 +126,12 @@ CASES.update({name: SOURCE_OWNER + ("processes::" if name in SOURCE_PROCESS_CASE
               for name in SOURCE_CHECKS})
 CHECKS.update(SOURCE_CHECKS)
 COMPANY_CASES = (*COMPANY_SHELF, *COMPANY_WRITES, *SOURCE_CHECKS)
+EMPLOYER_STORAGE = (
+    "the_unused_employer_owner_survives_review_without_creating_a_policy",
+    "the_employer_store_is_separate_and_rejects_replaced_request_history_or_journal",
+)
+CASES.update({name: PARENT + "protected_exclusions::" + name for name in EMPLOYER_STORAGE})
+CHECKS.update({name: "KAREERO_EMPLOYER_STORE_CHECK " + name for name in EMPLOYER_STORAGE})
 REPORT_OWNER = PARENT + "personal_reports::"
 REPORT_STORAGE = (
     "fresh_confirmation_proves_unused_report_storage_without_initializing_it",
@@ -184,6 +190,7 @@ COMPANY_PANIC_SOURCES = {
 
 CHECK_SIGNALS = ("KAREERO_ACCOUNT_CHECK", "KAREERO_WRITING_CHECK", "KAREERO_LOCAL_LETTER_CHECK",
                  "KAREERO_REPORT_STORAGE_CHECK", "KAREERO_PERSONAL_APPLICATION_CHECK",
+                 "KAREERO_EMPLOYER_STORE_CHECK",
                  "KAREERO_COMPANY_SHELF_CHECK", "KAREERO_COMPANY_WRITE_CHECK")
 REPORT_EVIDENCE = "ordinary-report-receipts.json"
 WRITING_EVIDENCE = "writing-direction-restart-evidence.json"
@@ -354,7 +361,7 @@ def check_output(case, output):
         require(signals == [WEBSITE_HANDOFF, CHECKS[case]])
     else:
         require(signals == [CHECKS[case]])
-    if case in REPORT_RETURN or case in REPORT_STORAGE or case in COMPANY_CASES:
+    if case in REPORT_RETURN or case in REPORT_STORAGE or case in EMPLOYER_STORAGE or case in COMPANY_CASES:
         header = f"---- {CASES[case]} stdout ----"
         require(lines.count(header) == 1
                 and lines.index(f"test {CASES[case]} ... ok") < lines.index(header)
@@ -364,7 +371,7 @@ def check_output(case, output):
                     < lines.index(FOLLOW_RETRY[1]) < lines.index(CHECKS[case]))
         if case == NAMED_PAGE:
             require(lines.index(header) < lines.index(WEBSITE_HANDOFF) < lines.index(CHECKS[case]))
-        if case in REPORT_RETURN or case in COMPANY_CASES:
+        if case in REPORT_RETURN or case in EMPLOYER_STORAGE or case in COMPANY_CASES:
             require([line for line in lines if line.startswith("---- ") and line.endswith(" ----")] == [header])
             require([line for line in lines if line.startswith("test ") and not line.startswith("test result:")]
                     == [f"test {CASES[case]} ... ok"])
