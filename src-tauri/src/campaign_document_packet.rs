@@ -143,7 +143,8 @@ impl Binding {
         let scope = Scope::from_ids(self.campaign_id, self.panta_context_id, &self.selection)
             .ok_or(Error::StoreUnavailable)?;
         if self.local_preparation.is_some()
-            && (!matches!(scope, Scope::Campaign(_)) || !self.members.iter().any(Member::could_be_edited_cv))
+            && (!matches!(scope, Scope::Campaign(_))
+                || !self.members.iter().any(Member::could_be_edited_cv))
         {
             return Err(Error::StoreUnavailable);
         }
@@ -1188,7 +1189,11 @@ mod tests {
                 assert!(decode(&binding).is_err());
             }
         }
-        for invalid in [Value::Null, serde_json::json!("unknown"), serde_json::json!(true)] {
+        for invalid in [
+            Value::Null,
+            serde_json::json!("unknown"),
+            serde_json::json!(true),
+        ] {
             let mut wrong = ordinary.clone();
             wrong["localPreparation"] = invalid;
             assert!(serde_json::from_value::<Binding>(wrong).is_err());

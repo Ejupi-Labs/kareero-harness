@@ -753,9 +753,11 @@ pub(crate) fn packet_member_blocks_contact(
     root: &Path,
     verified: &career_documents::VerifiedMember,
 ) -> Result<bool, Error> {
-    Ok(generated_packet_review(root, verified)?.is_some_and(|(_, stored)| {
-        stored.draft.authored_wording.is_some() || stored.draft.section_membership.is_some()
-    }))
+    Ok(
+        generated_packet_review(root, verified)?.is_some_and(|(_, stored)| {
+            stored.draft.authored_wording.is_some() || stored.draft.section_membership.is_some()
+        }),
+    )
 }
 
 /// A new packet use must rejoin the original review and all current source revisions.

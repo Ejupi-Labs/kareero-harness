@@ -86,7 +86,11 @@ fn check_original_paragraphs(documents: &DocumentStore, draft: &Draft) -> Result
             authored_wording: None,
             ..draft.clone()
         };
-        if wording.apply(baseline).map_err(|_| Reason::ReviewUnconfirmed)? != *draft {
+        if wording
+            .apply(baseline)
+            .map_err(|_| Reason::ReviewUnconfirmed)?
+            != *draft
+        {
             return Err(Reason::ReviewUnconfirmed);
         }
     } else if deterministic != draft.paragraphs {
@@ -149,7 +153,9 @@ pub(crate) fn read(
         return Err(Reason::ReviewUnconfirmed);
     }
     check_original_paragraphs(&documents, draft)?;
-    let claim = draft.authored_wording.as_ref()
+    let claim = draft
+        .authored_wording
+        .as_ref()
         .map(|_| draft_order::verify_packet_claim(root, &operation, &stored))
         .transpose()
         .map_err(|_| Reason::ReviewUnconfirmed)?;

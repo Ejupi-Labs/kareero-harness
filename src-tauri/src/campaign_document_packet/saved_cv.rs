@@ -178,7 +178,8 @@ impl Reference {
             && !binding.members.iter().any(|other| {
                 other != member
                     && other.could_be_edited_cv()
-                    && packet_saved_cv::read(root, scope, other).is_ok_and(|candidate| candidate.edited())
+                    && packet_saved_cv::read(root, scope, other)
+                        .is_ok_and(|candidate| candidate.edited())
             })
         {
             return Err(Reason::PacketUnconfirmed);

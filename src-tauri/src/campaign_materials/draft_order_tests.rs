@@ -4005,19 +4005,28 @@ fn equal_generated_bytes_keep_edited_packets_local_and_cannot_authorize_contact(
                 &[exact_member(&authored), letter_member],
             )
             .unwrap();
-        assert_eq!(serde_json::to_value(&local).unwrap()["binding"]["localPreparation"], "edited_cv");
+        assert_eq!(
+            serde_json::to_value(&local).unwrap()["binding"]["localPreparation"],
+            "edited_cv"
+        );
         let local = packet.save(root, &local.operation).unwrap();
         let channel = |operation: &packet::Operation| {
-            use crate::goal_agent::companion_delivery::{Packet, PacketContextInput, packet_context};
-            packet_context(root, PacketContextInput {
-                goal_id: Uuid::parse_str(&adoption.selection.goal_id).unwrap(),
-                campaign_id,
-                assessment_id: adoption.assessment,
-                packet: Packet {
-                    packet_version_id: operation.packet_version_id,
-                    review_digest: operation.review_digest.clone(),
+            use crate::goal_agent::companion_delivery::{
+                Packet, PacketContextInput, packet_context,
+            };
+            packet_context(
+                root,
+                PacketContextInput {
+                    goal_id: Uuid::parse_str(&adoption.selection.goal_id).unwrap(),
+                    campaign_id,
+                    assessment_id: adoption.assessment,
+                    packet: Packet {
+                        packet_version_id: operation.packet_version_id,
+                        review_digest: operation.review_digest.clone(),
+                    },
                 },
-            }).unwrap()
+            )
+            .unwrap()
         };
         assert!(channel(&earlier.operation).channel_review.is_some());
         let local_context = channel(&local.operation);
@@ -4032,7 +4041,11 @@ fn equal_generated_bytes_keep_edited_packets_local_and_cannot_authorize_contact(
             packet::check(root, &substituted.operation).unwrap(),
             Some(substituted.clone())
         );
-        assert!(serde_json::to_value(&substituted).unwrap()["binding"].get("localPreparation").is_none());
+        assert!(
+            serde_json::to_value(&substituted).unwrap()["binding"]
+                .get("localPreparation")
+                .is_none()
+        );
         let unmarked_context = channel(&substituted.operation);
         assert!(unmarked_context.reference.is_none() && unmarked_context.inspection_id.is_none());
         assert!(unmarked_context.channel_review.is_none());

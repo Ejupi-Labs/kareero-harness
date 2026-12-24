@@ -204,17 +204,19 @@ fn reviewed_edited_word_and_letter_prepare_one_local_campaign_packet() {
         let bytes = original_bytes(root, &word);
         let letter_bytes = original_bytes(root, &letter);
         assert_eq!(bytes, lookup_in_test(root, &reordered.head.operation).bytes);
-        assert_docx_order(
-            root,
-            &reordered.review,
-            &[OTHER_FACT, REPEATED, CORRECTION],
-        );
+        assert_docx_order(root, &reordered.review, &[OTHER_FACT, REPEATED, CORRECTION]);
         let letter_member = member(&letter, packet::Role::CoverLetter);
         let members = [member(&word, packet::Role::Cv), letter_member.clone()];
 
         let packets = packet::Reviews::default();
         let review = packets
-            .review(root, campaign, adopted.assessment, &adopted.selection, &members)
+            .review(
+                root,
+                campaign,
+                adopted.assessment,
+                &adopted.selection,
+                &members,
+            )
             .expect("the exact edited Word version must be eligible for a local Campaign packet");
         assert_eq!(review.state, packet::State::Reviewed);
         assert_eq!(review.members(), members.as_slice());
@@ -223,7 +225,13 @@ fn reviewed_edited_word_and_letter_prepare_one_local_campaign_packet() {
         drop(packets);
         let reopened = packet::Reviews::default();
         let review_members = |members: &[packet::Member]| {
-            reopened.review(root, campaign, adopted.assessment, &adopted.selection, members)
+            reopened.review(
+                root,
+                campaign,
+                adopted.assessment,
+                &adopted.selection,
+                members,
+            )
         };
         assert!(reopened.save(root, &review.operation).is_err());
         let before = files(root);
@@ -235,8 +243,8 @@ fn reviewed_edited_word_and_letter_prepare_one_local_campaign_packet() {
         assert_eq!(saved.members(), members.as_slice());
         assert_eq!(json!(saved)["binding"], json!(review)["binding"]);
 
-        let ordinary = review_members(&[member(&ordinary_word, packet::Role::Cv), letter_member])
-            .unwrap();
+        let ordinary =
+            review_members(&[member(&ordinary_word, packet::Role::Cv), letter_member]).unwrap();
         let ordinary = reopened.save(root, &ordinary.operation).unwrap();
         assert!(json!(ordinary)["binding"].get("localPreparation").is_none());
         contact_paths(root, &adopted, campaign, &saved, &ordinary);
@@ -254,13 +262,23 @@ fn reviewed_edited_word_and_letter_prepare_one_local_campaign_packet() {
             fact_paragraphs(&current),
             [OTHER_FACT, REPEATED, LATER_CORRECTION]
         );
-        assert!(check_file(root, export(&current)).unwrap().document.is_none());
+        assert!(
+            check_file(root, export(&current))
+                .unwrap()
+                .document
+                .is_none()
+        );
         assert_eq!(check_file(root, file).unwrap().document, Some(word.clone()));
 
         let goal = Uuid::parse_str(&adopted.selection.goal_id).unwrap();
         let earlier = reference(&saved, goal, campaign, 0);
         let original_review = Reviews::default()
-            .list_goal(root, goal, None, Some(reordered.head.operation.operation_id))
+            .list_goal(
+                root,
+                goal,
+                None,
+                Some(reordered.head.operation.operation_id),
+            )
             .unwrap();
         let [retained] = original_review.reviews.as_slice() else {
             panic!("expected one exact retained review");
@@ -340,7 +358,12 @@ fn reviewed_edited_word_and_letter_prepare_one_local_campaign_packet() {
             "campaignId":campaign,"assessmentId":adopted.assessment,"selection":adopted.selection,
             "members":members,"localPreparation":"edited_cv"
         });
-        assert!(serde_json::from_value::<crate::campaign_document_packet_commands::ReviewInput>(injected).is_err());
+        assert!(
+            serde_json::from_value::<crate::campaign_document_packet_commands::ReviewInput>(
+                injected
+            )
+            .is_err()
+        );
         assert_eq!(files(root), before);
 
         for sql in [
@@ -354,9 +377,15 @@ fn reviewed_edited_word_and_letter_prepare_one_local_campaign_packet() {
                 &reordered.head.operation.operation_id.to_string(),
                 || {
                     assert_unavailable(identify(root, &earlier));
-                    assert_unavailable(compare(root, &compare_input(&earlier, &original_read["review"])));
+                    assert_unavailable(compare(
+                        root,
+                        &compare_input(&earlier, &original_read["review"]),
+                    ));
                     assert!(review_members(&members).is_err());
-                    assert_eq!(packet::check(root, &saved.operation).unwrap(), Some(saved.clone()));
+                    assert_eq!(
+                        packet::check(root, &saved.operation).unwrap(),
+                        Some(saved.clone())
+                    );
                 },
             );
         }
@@ -388,7 +417,10 @@ fn reviewed_edited_word_and_letter_prepare_one_local_campaign_packet() {
         );
         let substituted = reference(&substitute, goal, campaign, 0);
         assert_unavailable(identify(root, &substituted));
-        assert_unavailable(compare(root, &compare_input(&substituted, &original_read["review"])));
+        assert_unavailable(compare(
+            root,
+            &compare_input(&substituted, &original_read["review"]),
+        ));
 
         let awaiting = review_members(&members).unwrap();
         let changed_fact = ConfirmationInput {
@@ -409,10 +441,21 @@ fn reviewed_edited_word_and_letter_prepare_one_local_campaign_packet() {
         assert!(reopened.present(root, &awaiting.operation).is_err());
         assert!(reopened.save(root, &awaiting.operation).is_err());
         assert!(review_members(&members).is_err());
-        assert_eq!(packet::check(root, &awaiting.operation).unwrap(), Some(awaiting));
-        assert_eq!(packet::Reviews::default().save(root, &saved.operation).unwrap(), saved);
+        assert_eq!(
+            packet::check(root, &awaiting.operation).unwrap(),
+            Some(awaiting)
+        );
+        assert_eq!(
+            packet::Reviews::default()
+                .save(root, &saved.operation)
+                .unwrap(),
+            saved
+        );
         assert_eq!(identify(root, &earlier), original_read);
-        assert_eq!(compare(root, &compare_input(&earlier, &original_read["review"])), original_words);
+        assert_eq!(
+            compare(root, &compare_input(&earlier, &original_read["review"])),
+            original_words
+        );
         assert_eq!(files(root), before);
         assert_eq!(original_bytes(root, &word), bytes);
         assert_eq!(original_bytes(root, &letter), letter_bytes);
