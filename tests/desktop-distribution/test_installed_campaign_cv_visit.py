@@ -3,6 +3,8 @@
 import ast
 import inspect
 import json
+from pathlib import Path
+import subprocess
 import sys
 import unittest
 from types import SimpleNamespace
@@ -14,6 +16,34 @@ if sys.platform == 'linux':
 
 @unittest.skipUnless(sys.platform == 'linux', 'The installed journey uses a disposable Linux service.')
 class VisitControls(unittest.TestCase):
+    def test_only_the_reviewed_manual_branch_can_choose_each_installed_route(self):
+        source = Path(__file__).with_name('run_installed_cv_workspace.sh').read_text()
+        gate, separator, _ = source.partition('[[ $RUNNER_ENVIRONMENT')
+        self.assertTrue(separator)
+        original = 'feature/verify-original-saved-cv'
+        saved = 'feature/read-the-original-cv-in-a-saved-campaign-packet'
+
+        def admitted(branch, *mode, **override):
+            env = dict(GITHUB_REPOSITORY='Ejupi-Labs/kareero-harness',
+                       GITHUB_REF='refs/heads/' + branch, CHECK_ENVIRONMENT='github-hosted',
+                       GITHUB_EVENT_NAME='workflow_dispatch', GITHUB_RUN_ATTEMPT='1')
+            env.update(override)
+            command = gate + '\n' + 'printf "%s" "$visit"'
+            run = subprocess.run(['/bin/bash', '-c', command, 'gate', 'archive', 'revision', *mode],
+                                 env=env, capture_output=True, timeout=3, text=True)
+            return run.stdout if run.returncode == 0 else None
+
+        self.assertEqual(admitted(original, 'campaign-original'), 'campaign-original')
+        self.assertEqual(admitted(saved, 'word-copy'), 'word-copy')
+        for branch, mode in ((original, 'word-copy'), (saved, 'campaign-original'),
+                             ('main', 'word-copy'), (saved + '-other', 'word-copy')):
+            self.assertIsNone(admitted(branch, mode))
+        self.assertIsNone(admitted(saved))
+        self.assertIsNone(admitted(saved, 'word-copy', 'campaign-original'))
+        for key, value in (('GITHUB_EVENT_NAME', 'pull_request'), ('GITHUB_RUN_ATTEMPT', '2'),
+                           ('GITHUB_REPOSITORY', 'fork/repo'), ('CHECK_ENVIRONMENT', 'other')):
+            self.assertIsNone(admitted(saved, 'word-copy', **{key: value}))
+
     def test_word_copy_pin_and_receipt_cannot_be_read_as_the_original_visit(self):
         legacy = ('1' * 40, '2' * 40, *[str(index) * 64 for index in range(1, 10)])
         ordinary = visit.Pins.parse(legacy)
