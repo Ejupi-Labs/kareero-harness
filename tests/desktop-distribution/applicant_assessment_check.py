@@ -130,18 +130,24 @@ CASES.update({name: SOURCE_OWNER + ("processes::" if name in SOURCE_PROCESS_CASE
               for name in SOURCE_CHECKS})
 CHECKS.update(SOURCE_CHECKS)
 COMPANY_CASES = (*COMPANY_SHELF, *COMPANY_WRITES, *SOURCE_CHECKS)
-OPENING_FEATURE = "verified-employer-openings"
+DISCOVERY_FEATURE = "protected-employer-discovery"
+# Cargo emits the package features in this order, including the dependency.
+DISCOVERY_FEATURES = (DISCOVERY_FEATURE, "verified-employer-openings")
 OPENING_CASES = (
     "unchanged_text_refreshes_and_withdraws_the_verified_opening",
     "legacy_shelf_stays_writable_without_opening_evidence",
     "missing_or_substituted_company_openings_refuse_cold_reuse",
 )
 OPENING_REVIEW = "the_approved_page_stays_with_its_own_job_without_exposing_a_second_source"
-OPTED_IN_CASES = (*OPENING_CASES, OPENING_REVIEW)
+ENROLLED_DISCOVERY = "discovery_joins_the_real_enrolled_company_and_policy_owners"
+DISCOVERY_CONFIRMED = "PROTECTED_EMPLOYER_DISCOVERY_ENROLLED_OWNER_CONFIRMED"
+OPTED_IN_CASES = (*OPENING_CASES, OPENING_REVIEW, ENROLLED_DISCOVERY)
 CASES.update({name: SOURCE_OWNER + "openings::" + name for name in OPENING_CASES})
 CASES[OPENING_REVIEW] = "saved_goal_entries::feature::company_follow::tests::" + OPENING_REVIEW
+CASES[ENROLLED_DISCOVERY] = "saved_goal_entries::feature::tests::employer_discovery::" + ENROLLED_DISCOVERY
 CHECKS.update({name: "KAREERO_COMPANY_WRITE_CHECK " + name for name in OPENING_CASES})
 CHECKS[OPENING_REVIEW] = "KAREERO_COMPANY_WRITE_CHECK verified-opening=1 private=1"
+CHECKS[ENROLLED_DISCOVERY] = DISCOVERY_CONFIRMED
 PRIVATE_EXPERIENCE_CASES = (
     "private_experience_first_save_and_editor_revisions_are_independent",
     "private_experience_missing_or_substituted_witness_never_provisions",
@@ -163,6 +169,7 @@ EMPLOYER_TRANSACTION_CASES = {
     "deliberate_employer_transaction_reopens_the_original_and_closes_only_its_decision": "transaction_tests",
 }
 EMPLOYER_STORAGE = (*ENROLLED_EMPLOYER_CASES, *EMPLOYER_TRANSACTION_CASES)
+COMPANY_FAILURE_CASES = (*COMPANY_CASES, *EMPLOYER_TRANSACTION_CASES, *OPTED_IN_CASES)
 CASES.update({name: PARENT + "protected_exclusions::" + name for name in ENROLLED_EMPLOYER_CASES})
 CASES.update({name: EMPLOYER_STORE_OWNER + module + "::" + name
               for name, module in EMPLOYER_TRANSACTION_CASES.items()})
@@ -218,13 +225,15 @@ COMPANY_PANIC_SOURCES = {
         case for case, module in EMPLOYER_TRANSACTION_CASES.items() if module == "transaction_tests")),
     "src/saved_goal_entries/feature/company_records/employer_tests.rs": ("employer-choice", 512, (SELECTED_EMPLOYER,)),
     "src/saved_goal_entries/feature/company_records/tests.rs": ("company-website", 1024, (NAMED_PAGE,)),
-    "src/saved_goal_entries/feature/company_follow/tests.rs": ("company-retry", 1024, ("company-direct",)),
+    "src/saved_goal_entries/feature/company_follow/tests.rs": ("company-retry", 1024, ("company-direct", OPENING_REVIEW)),
+    "src/saved_goal_entries/feature/tests/employer_discovery.rs": ("employer-discovery", 1024, (ENROLLED_DISCOVERY,)),
     COMPANY_FIXTURE_SOURCE + ".rs": ("company-fixture", 512, COMPANY_CASES),
     COMPANY_FIXTURE_SOURCE + "/projection.rs": ("company-projection", 1024, ("company-reader",)),
     "src/saved_goal_entries/feature/tests/company_shelf.rs": ("company-wire", 512, ("company-reader",)),
     COMPANY_FIXTURE_SOURCE + "/writer.rs": ("company-writer", 1024, COMPANY_WRITES),
     COMPANY_FIXTURE_SOURCE + "/writer/source_check.rs": ("source-check", 1024, tuple(SOURCE_CHECKS)),
     COMPANY_FIXTURE_SOURCE + "/writer/source_check/processes.rs": ("source-process", 1024, SOURCE_PROCESS_CASES),
+    COMPANY_FIXTURE_SOURCE + "/writer/source_check/openings.rs": ("company-openings", 1024, OPENING_CASES),
     "src/saved_goal_entries/application_history/tests.rs": ("report-fixture", 1200, ("company-existing",)),
     "src/saved_goal_entries/application_history/tests/report_revisions_visit.rs":
         ("report-revisions", 512, ("company-existing",)),
@@ -234,7 +243,7 @@ CHECK_SIGNALS = ("KAREERO_ACCOUNT_CHECK", "KAREERO_WRITING_CHECK", "KAREERO_LOCA
                  "KAREERO_REPORT_STORAGE_CHECK", "KAREERO_PERSONAL_APPLICATION_CHECK",
                  "KAREERO_EMPLOYER_STORE_CHECK",
                  "KAREERO_COMPANY_SHELF_CHECK", "KAREERO_COMPANY_WRITE_CHECK",
-                 "KAREERO_PRIVATE_EXPERIENCE_CHECK")
+                 "KAREERO_PRIVATE_EXPERIENCE_CHECK", DISCOVERY_CONFIRMED)
 REPORT_EVIDENCE = "ordinary-report-receipts.json"
 WRITING_EVIDENCE = "writing-direction-restart-evidence.json"
 OLDER_ITEM = b"synthetic existing saved item"
@@ -332,7 +341,7 @@ def failed_case_capture(case, output):
                          r"[0-9]+ filtered out; finished in [0-9]+(?:\.[0-9]+)?s", results[0]))
     prefix = [line for line in lines[:start] if line]
     # The pinned libtest prints two empty success headings with --show-output.
-    if case == SELECTED_EMPLOYER or case in EMPLOYER_TRANSACTION_CASES:
+    if case == SELECTED_EMPLOYER or case in (*EMPLOYER_TRANSACTION_CASES, *OPTED_IN_CASES):
         require("successes:" not in "\n".join(lines[start:]))
         if prefix == ["running 1 test", failed, "successes:", "successes:", "failures:"]:
             prefix = ["running 1 test", failed, "failures:"]
@@ -400,7 +409,7 @@ def child_failure_location(case, lines, start, finish, markers):
 
 
 def company_failure_evidence(case, output):
-    if case not in COMPANY_CASES and case not in EMPLOYER_TRANSACTION_CASES:
+    if case not in COMPANY_FAILURE_CASES:
         return None, None
     try:
         lines, start, finish = failed_case_capture(case, output)
@@ -426,6 +435,8 @@ def check_output(case, output):
     require(len(results) == 1 and results[0].startswith(
         "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; "))
     require(not any("EMPLOYER_CHILD_FAILURE" in line for line in lines))
+    if case != ENROLLED_DISCOVERY:
+        require(not any(DISCOVERY_CONFIRMED in line for line in lines))
     signals = [line for line in lines if line.startswith(CHECK_SIGNALS)]
     if case in LOCAL_LETTER_CASES:
         require(not signals)
@@ -713,10 +724,13 @@ class EmployerVisitFailed(subprocess.CalledProcessError):
     def __init__(self, status, command, output):
         super().__init__(status, command)
         self.evidence = (None, None)
-        if status != 101 or len(output) > 1024 * 1024 or command[1] != CASES[SELECTED_EMPLOYER]:
+        if status != 101 or len(output) > 1024 * 1024 or len(command) < 2:
+            return
+        case = next((name for name in RETIRED_VISITS if CASES[name] == command[1]), None)
+        if case not in COMPANY_FAILURE_CASES:
             return
         try:
-            self.evidence = company_failure_evidence(SELECTED_EMPLOYER, output.decode("utf-8"))
+            self.evidence = company_failure_evidence(case, output.decode("utf-8"))
         except UnicodeError:
             pass
 
@@ -773,7 +787,7 @@ CASE_FAILURES = (OSError, CheckFailed, subprocess.SubprocessError, ValueError, T
 
 
 def prove_case(home, binary, case):
-    company = case in COMPANY_CASES or case in EMPLOYER_TRANSACTION_CASES
+    company = case in COMPANY_FAILURE_CASES
     stage = "prepare failed"
     diagnostic = None
     try:
@@ -797,7 +811,7 @@ def prove_case(home, binary, case):
                         if not company:
                             raise
                         stage = "native failed"
-                        if case == SELECTED_EMPLOYER and isinstance(error, EmployerVisitFailed):
+                        if isinstance(error, EmployerVisitFailed):
                             progress, location = error.evidence
                         else:
                             progress, location = (company_failure_evidence(case, error.output)
@@ -897,20 +911,21 @@ def prove_opening_cases(home, binary):
 
 
 def main():
-    if sys.argv[1:] in (["select"], ["select", OPENING_FEATURE]):
+    arguments = sys.argv[1:]
+    if arguments in (["select"], ["select", DISCOVERY_FEATURE]):
         manifest = Path("src-tauri/Cargo.toml").resolve(strict=True)
-        binary = select_binary(sys.stdin, manifest, tuple(sys.argv[2:]))
+        binary = select_binary(sys.stdin, manifest, DISCOVERY_FEATURES if len(arguments) == 2 else ())
         require(binary.is_absolute() and binary.resolve(strict=True) == binary
                 and binary.parent == manifest.parent / "target/debug/deps"
                 and re.fullmatch(r"kareero_lib-[a-f0-9]+", binary.name)
                 and binary.is_file() and os.access(binary, os.X_OK))
         print(binary)
         return
-    require(sys.argv[1:] == ["prove"])
+    require(arguments == ["prove"])
     os.umask(0o077)
     home = checked_home()
     prove_all_cases(home, home.parent / "assessment-tests")
-    prove_opening_cases(home, home.parent / "assessment-tests-verified-employer-openings")
+    prove_opening_cases(home, home.parent / "assessment-tests-protected-employer-discovery")
 
 
 if __name__ == "__main__":
