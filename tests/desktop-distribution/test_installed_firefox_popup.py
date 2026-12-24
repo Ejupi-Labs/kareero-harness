@@ -2919,6 +2919,31 @@ class FirefoxPopupControls(unittest.TestCase):
         self.assertEqual(send.call_args.args[:2], ("xdotool", "mousemove"))
         self.assertFalse(session.permission_click_started)
 
+    def test_paired_question_diagnoses_compound_refusal_without_constructing_an_offer(self):
+        session, _, rows = self.paired_stock_permission()
+        rows[2].update(permission_attributes="complete-unmarked", permission_marks_complete=True)
+        rows[2].pop("permission_marks")
+        rows[-1]["path"] = (0, 0, 3)
+        rows.append(dict(rows[-1], role="panel", native_path="/unexpected", path=(0, 0, 2),
+                         permission_marks=frozenset({"caption"})))
+        self.extension_structure(rows)
+        expected = ("firefox-permission-offer-paired-diagnostic:"
+                    "complete-unmarked:changed:outside:eligible:withheld:withheld")
+        with patch.object(firefox, "PermissionOffer") as offer, patch.object(firefox, "input_command") as send:
+            self.assertEqual(session.observe_permission(rows), (expected, None))
+        offer.assert_not_called()
+        send.assert_not_called()
+
+    def test_paired_question_diagnostic_checks_both_presentations_on_one_complete_tree(self):
+        session, _, rows = self.paired_stock_permission()
+        question = rows[2]
+        question.update(permission_attributes="duplicate", permission_marks_complete=False)
+        expected = ("firefox-permission-offer-paired-diagnostic:"
+                    "duplicate:retained:inside:eligible:eligible:root")
+        with patch.object(firefox, "PermissionOffer") as offer:
+            self.assertEqual(session.observe_permission(rows), (expected, None))
+        offer.assert_not_called()
+
     def test_native_permission_attributes_keep_only_the_exact_stock_markers(self):
         visible = {"VISIBLE", "SHOWING", "ENABLED", "SENSITIVE"}
         allow = native_node("button", "Allow", visible)
