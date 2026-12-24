@@ -3157,6 +3157,8 @@ it.each([
   { settlement: 'recorded', later: 'inside', expected: 'Edit note' },
   { settlement: 'recorded', later: 'outside', expected: 'Go back to the list' },
   { settlement: 'recorded', later: 'hidden', expected: null },
+  { settlement: 'recorded', later: 'reading', expected: null },
+  { settlement: 'invalid', later: 'wheel', expected: null },
 ] as const)('keeps delayed ordinary note focus after Tab $later with $settlement', async ({ settlement, later, expected }) => {
   enableCompanyNotes();
   const response = deferred<unknown>();
@@ -3191,11 +3193,22 @@ it.each([
   // jsdom requires an explicit focus move for the browser's Tab action.
   next.focus();
   expect(document.activeElement).toBe(next);
+  if (later === 'reading') {
+    const reason = root.querySelector('[data-company-reason]')!;
+    document.getSelection()!.collapse(reason.firstChild!, 2);
+    document.dispatchEvent(new Event('selectionchange'));
+  }
+  if (later === 'wheel') next.dispatchEvent(new WheelEvent('wheel', { bubbles: true }));
   response.resolve(settlement === 'recorded' ? { status: settlement, editor: id(421) } : { status: settlement });
   const outcome = later === 'hidden' ? 'The change is not confirmed.'
     : settlement === 'recorded' ? 'Private note saved.' : 'The note could not be saved.';
   await vi.waitFor(() => expect(root.querySelector('.private-experience-status')?.textContent).toContain(outcome));
   expect(document.activeElement).toBe(expected ? companyButton(expected) : document.body);
+  if (later === 'reading') {
+    expect(document.getSelection()!.anchorNode).toBe(root.querySelector('[data-company-reason]')!.firstChild);
+    expect(document.getSelection()!.anchorOffset).toBe(2);
+    document.getSelection()!.removeAllRanges();
+  }
   expect(requests()).toHaveLength(2);
 });
 

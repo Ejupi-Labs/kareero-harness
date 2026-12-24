@@ -41,7 +41,7 @@ export function mountPrivateExperience(options: {
   port: PrivateExperiencePort;
   current: () => boolean;
   ordinary?: {
-    captureFocus: (trigger: HTMLElement) => { owns(): boolean; release(): void };
+    captureFocus: (trigger: HTMLElement, duringFocusIn?: boolean) => { owns(): boolean; release(): void };
     protectActivation: (controls: ReadonlySet<EventTarget>, signal: AbortSignal) => void;
   };
 }): { dispose(): void; mayLeave(): boolean } {
@@ -258,7 +258,7 @@ export function mountPrivateExperience(options: {
         focus?.release();
         focused = event.target instanceof HTMLElement ? event.target : null;
         focus = !interrupted && !doc.hidden && focused instanceof HTMLElement && panel.contains(focused)
-          ? ordinary.captureFocus(focused) : undefined;
+          ? ordinary.captureFocus(focused, true) : undefined;
       }, { signal: focusTracking.signal });
     }
     active = action;
