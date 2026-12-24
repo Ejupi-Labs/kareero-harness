@@ -20,6 +20,8 @@
 - [ ] T004c Keep exact reinstatement available when the operation allowance is exhausted. Derive complete bounded proposal evidence for longer valid histories and verify the original decision after restart. [Capacity and eligibility cases](contracts/reinstatement-at-capacity.md)
 - [ ] T005 [P] In native tests use the saved-goal and worker fixture patterns for two applicants, two goals for A, verified employers, retained evidence and a prior application. Include the verified shared-domain namesakes and insufficient-cue controls. For each exercised route provide durable owner accounting readback, an actual sender-entry barrier before arrival, an independently counted synthetic receiver and separate held- and lost-reply controls. Record substituted dependencies. [AC-01–AC-08]
 
+- [ ] T005a Integrate the [verified saved company and exact exclusion](contracts/exclude-a-verified-saved-employer.md) with the actual current Linux applicant, goal, original company, applicant-owned decision custody and frozen request. Exercise separate process recovery, live detail withdrawal, independent scopes and closure capacity. Verify the controlled Direct entry and shelf under T006–T008 and T013–T014. Preserve the existing hold on ordinary access until filtering, delivery and route verification.
+
 ## Phase 3 — User Story 1 · Exclude the intended employer (P1)
 
 **Independent test** Apply one scope, then both. Cold-read the original decision and compare the namesake, unresolved lead, proven alias, second applicant and a new goal.
