@@ -127,7 +127,13 @@ impl OriginalCompanyWriter<'_> {
         effect: impl FnOnce(&PreparedRows<'_>, &ReadyShelf, bool) -> Result<(), PrivateStoreUnavailable>,
         confirm: impl Fn(&PreparedRows<'_>, &ReadyShelf, bool) -> Result<T, PrivateStoreUnavailable>,
     ) -> Result<T, Unconfirmed> {
-        self.write_follow(follow, current_goal, Some((expected, refused_before_effect)), effect, confirm)
+        self.write_follow(
+            follow,
+            current_goal,
+            Some((expected, refused_before_effect)),
+            effect,
+            confirm,
+        )
     }
 
     fn write_follow<T>(

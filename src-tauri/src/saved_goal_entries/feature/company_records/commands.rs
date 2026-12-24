@@ -134,20 +134,22 @@ async fn decision<R: tauri::Runtime>(
     entries: Arc<Entries>,
     entry: Uuid,
     review: Uuid,
-    operation: impl FnOnce(&Entries, &WebviewWindow<R>) -> Result<super::super::company_follow::FollowCheck, Unavailable>
+    operation: impl FnOnce(
+        &Entries,
+        &WebviewWindow<R>,
+    ) -> Result<super::super::company_follow::FollowCheck, Unavailable>
     + Send
     + 'static,
 ) -> Result<Decision, Failure> {
     tauri::async_runtime::spawn_blocking(move || {
-        let result = operation(&entries, &window)
-            .and_then(|checked| match checked {
-                super::super::company_follow::FollowCheck::Receipt(receipt) => {
-                    entries.publish_company_decision(&window, entry, review, receipt)
-                }
-                super::super::company_follow::FollowCheck::NotSaved(retry) => {
-                    Ok(Decision::NotSaved { retry })
-                }
-            });
+        let result = operation(&entries, &window).and_then(|checked| match checked {
+            super::super::company_follow::FollowCheck::Receipt(receipt) => {
+                entries.publish_company_decision(&window, entry, review, receipt)
+            }
+            super::super::company_follow::FollowCheck::NotSaved(retry) => {
+                Ok(Decision::NotSaved { retry })
+            }
+        });
         match result {
             Ok(decision) => Ok(decision),
             Err(_) if failure(&window, &entries, entry) == StaleParent => Err(StaleParent),
@@ -176,7 +178,8 @@ pub(crate) async fn submit_company_follow<R: tauri::Runtime>(
         entry,
         review,
         move |entries, window| {
-            entries.submit_company_follow(window, entry, review, reason, retry)
+            entries
+                .submit_company_follow(window, entry, review, reason, retry)
                 .map(super::super::company_follow::FollowCheck::Receipt)
         },
     )

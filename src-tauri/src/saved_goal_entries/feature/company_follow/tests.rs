@@ -407,37 +407,53 @@ pub(crate) fn assert_direct_company_follow(
         0
     );
     let visited = std::cell::Cell::new(false);
-    assert!(with_original_company_writer(config, profile, |_| {
-        visited.set(true);
-        Ok(())
-    }).is_err());
+    assert!(
+        with_original_company_writer(config, profile, |_| {
+            visited.set(true);
+            Ok(())
+        })
+        .is_err()
+    );
     assert!(!visited.get());
-    assert!(entries.submit_company_follow_for(
-        config, &caller, first_child, issuer, token, REASON.into()
-    ).is_err());
-    entries.with_locked_entry(&caller, first_child, |entry| {
-        let saved = entry.company_visit.lock().unwrap().submitted(token)?;
-        assert_eq!(saved.reason(), REASON);
-        Ok(())
-    }).unwrap();
+    assert!(
+        entries
+            .submit_company_follow_for(config, &caller, first_child, issuer, token, REASON.into())
+            .is_err()
+    );
+    entries
+        .with_locked_entry(&caller, first_child, |entry| {
+            let saved = entry.company_visit.lock().unwrap().submitted(token)?;
+            assert_eq!(saved.reason(), REASON);
+            Ok(())
+        })
+        .unwrap();
     drop(reader);
-    assert!(entries.submit_company_follow_for(
-        config, &caller, first_child, issuer, token, REASON.into()
-    ).is_err());
-    let choice = || match entries.deliberate_company_follow_check(
-        &caller, first_child, issuer, token
-    ).unwrap() {
+    assert!(
+        entries
+            .submit_company_follow_for(config, &caller, first_child, issuer, token, REASON.into())
+            .is_err()
+    );
+    let choice = || match entries
+        .deliberate_company_follow_check(&caller, first_child, issuer, token)
+        .unwrap()
+    {
         FollowCheck::NotSaved(Some(retry)) => retry,
         _ => panic!("a settled original refusal can offer a retry"),
     };
-    let deadline = |replace| entries.with_locked_entry(&caller, first_child, |entry| {
-        let mut visit = entry.company_visit.lock().unwrap();
-        let record = visit.record_mut(token)?;
-        Ok(std::mem::replace(&mut record.ticket.expires, replace))
-    }).unwrap();
+    let deadline = |replace| {
+        entries
+            .with_locked_entry(&caller, first_child, |entry| {
+                let mut visit = entry.company_visit.lock().unwrap();
+                let record = visit.record_mut(token)?;
+                Ok(std::mem::replace(&mut record.ticket.expires, replace))
+            })
+            .unwrap()
+    };
     let original_deadline = deadline(Instant::now());
     assert!(matches!(
-        entries.deliberate_company_follow_check(&caller, first_child, issuer, token).unwrap(),
+        entries
+            .deliberate_company_follow_check(&caller, first_child, issuer, token)
+            .unwrap(),
         FollowCheck::NotSaved(None)
     ));
     deadline(original_deadline);
@@ -445,16 +461,44 @@ pub(crate) fn assert_direct_company_follow(
     let retry = choice();
     assert_ne!(stale, retry);
     for (proof, reason) in [(stale, REASON), (retry, REASON.trim())] {
-        assert!(entries.submit_company_follow_attempt(
-            config, &caller, first_child, issuer, token, reason.into(), Some(proof)
-        ).is_err());
+        assert!(
+            entries
+                .submit_company_follow_attempt(
+                    config,
+                    &caller,
+                    first_child,
+                    issuer,
+                    token,
+                    reason.into(),
+                    Some(proof)
+                )
+                .is_err()
+        );
     }
-    let lost = entries.submit_company_follow_attempt(
-        config, &caller, first_child, issuer, token, REASON.into(), Some(retry)
-    ).unwrap();
-    assert!(entries.submit_company_follow_attempt(
-        config, &caller, first_child, issuer, token, REASON.into(), Some(retry)
-    ).is_err());
+    let lost = entries
+        .submit_company_follow_attempt(
+            config,
+            &caller,
+            first_child,
+            issuer,
+            token,
+            REASON.into(),
+            Some(retry),
+        )
+        .unwrap();
+    assert!(
+        entries
+            .submit_company_follow_attempt(
+                config,
+                &caller,
+                first_child,
+                issuer,
+                token,
+                REASON.into(),
+                Some(retry)
+            )
+            .is_err()
+    );
     println!("\nKAREERO_COMPANY_SHELF_CHECK exact retry refusal=1 recovered=1");
     assert!(
         entries
@@ -521,11 +565,21 @@ pub(crate) fn assert_direct_company_follow(
         0
     );
     let other_reason = "A reason for the other goal";
-    assert!(entries
-        .submit_company_follow_for(config, &caller, other_child, issuer, other_token, other_reason.into())
-        .is_err());
+    assert!(
+        entries
+            .submit_company_follow_for(
+                config,
+                &caller,
+                other_child,
+                issuer,
+                other_token,
+                other_reason.into()
+            )
+            .is_err()
+    );
     drop(reader);
-    let check_other = || entries.deliberate_company_follow_check(&caller, other_child, issuer, other_token);
+    let check_other =
+        || entries.deliberate_company_follow_check(&caller, other_child, issuer, other_token);
     let FollowCheck::NotSaved(Some(other_retry)) = check_other().unwrap() else {
         panic!("a company followed on the other goal cannot consume this goal's key");
     };
@@ -543,28 +597,59 @@ pub(crate) fn assert_direct_company_follow(
             "The later winner's unchanged reason".into(),
         )
         .unwrap();
-    assert!(entries
-        .submit_company_follow_attempt(
-            config, &caller, other_child, issuer, other_token, other_reason.into(), Some(other_retry)
-        ).is_err());
-    assert!(entries
-        .submit_company_follow_for(config, &caller, other_child, issuer, other_token, other_reason.into())
-        .is_err());
-    assert!(matches!(check_other().unwrap(), FollowCheck::NotSaved(None)));
+    assert!(
+        entries
+            .submit_company_follow_attempt(
+                config,
+                &caller,
+                other_child,
+                issuer,
+                other_token,
+                other_reason.into(),
+                Some(other_retry)
+            )
+            .is_err()
+    );
+    assert!(
+        entries
+            .submit_company_follow_for(
+                config,
+                &caller,
+                other_child,
+                issuer,
+                other_token,
+                other_reason.into()
+            )
+            .is_err()
+    );
+    assert!(matches!(
+        check_other().unwrap(),
+        FollowCheck::NotSaved(None)
+    ));
     let purpose = ApplicantPurpose::CompanyFollowCheck;
-    let (pending, frozen) = entries.with_company_review_owner(
-        &caller, other_child, issuer, purpose, |entry, root, _, held, _| {
-            let frozen = entry.company_visit.lock().unwrap().submitted(other_token)?;
-            // This projection fails if the competing retry left even a duplicate receipt.
-            let pending = PendingFollowRetry::read(root, other_goal, held, &frozen)?;
-            Ok((pending, frozen))
-        }
-    ).unwrap();
-    let released = entries.with_company_review_owner(
-        &caller, other_child, issuer, purpose, |_, root, _, held, _| {
-            pending.release(root, other_goal, held, &frozen)
-        }
-    ).unwrap();
+    let (pending, frozen) = entries
+        .with_company_review_owner(
+            &caller,
+            other_child,
+            issuer,
+            purpose,
+            |entry, root, _, held, _| {
+                let frozen = entry.company_visit.lock().unwrap().submitted(other_token)?;
+                // This projection fails if the competing retry left even a duplicate receipt.
+                let pending = PendingFollowRetry::read(root, other_goal, held, &frozen)?;
+                Ok((pending, frozen))
+            },
+        )
+        .unwrap();
+    let released = entries
+        .with_company_review_owner(
+            &caller,
+            other_child,
+            issuer,
+            purpose,
+            |_, root, _, held, _| pending.release(root, other_goal, held, &frozen),
+        )
+        .unwrap();
     assert!(!released.finish().unwrap());
     println!("\nKAREERO_COMPANY_SHELF_CHECK exact retry winner=1 extra_receipt=0");
     assert!(matches!(other.outcome, follow::FollowOutcome::Saved));

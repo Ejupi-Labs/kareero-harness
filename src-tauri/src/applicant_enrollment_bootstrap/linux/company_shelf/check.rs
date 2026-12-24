@@ -181,7 +181,8 @@ enum RetryRelease {
 
 fn empty_namespace(root: &CompanyWritingRoot<'_>) -> Result<NamespaceContinuity, Unavailable> {
     let names = NamespaceContinuity::observe_all(root.directory).map_err(|_| Unavailable)?;
-    if !no_apparent_company_namespace(root.directory).map_err(|_| Unavailable)? || !names.current() {
+    if !no_apparent_company_namespace(root.directory).map_err(|_| Unavailable)? || !names.current()
+    {
         return Err(Unavailable);
     }
     Ok(names)
@@ -209,10 +210,12 @@ impl PendingFollowRetry {
                 namespace,
                 migration_operation,
                 migration_intent,
-            } => follow
-                .migration_digest(*namespace, *migration_operation)
-                .map_err(|_| Unavailable)?
-                != *migration_intent,
+            } => {
+                follow
+                    .migration_digest(*namespace, *migration_operation)
+                    .map_err(|_| Unavailable)?
+                    != *migration_intent
+            }
             ShelfAttestation::Unavailable => return Err(Unavailable),
         };
         let names = empty_namespace(root)?;
@@ -233,14 +236,18 @@ impl PendingFollowRetry {
             return Err(Unavailable);
         }
         let released = match self.0 {
-            RetryRead::Ready(prior) => RetryRelease::Ready(
-                prior.release(root, goal, owner_current, |rows, ready| {
+            RetryRead::Ready(prior) => {
+                RetryRelease::Ready(prior.release(root, goal, owner_current, |rows, ready| {
                     follow::retry_available(rows, ready, follow)
-                })?,
-            ),
+                })?)
+            }
             RetryRead::First(prior, names, eligible) => {
                 let fresh = empty_namespace(root)?;
-                RetryRelease::First(prior.release(root, goal, owner_current), [names, fresh], eligible)
+                RetryRelease::First(
+                    prior.release(root, goal, owner_current),
+                    [names, fresh],
+                    eligible,
+                )
             }
         };
         Ok(ReleasedFollowRetry(released))
@@ -257,7 +264,6 @@ impl ReleasedFollowRetry {
                     .then_some(eligible)
                     .ok_or(Unavailable)
             }
-
         }
     }
 }

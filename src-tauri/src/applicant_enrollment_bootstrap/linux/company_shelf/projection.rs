@@ -490,7 +490,11 @@ const STORE_LIMITS: [(&str, u32); 4] = [
 ];
 
 fn row_count(rows: &PreparedRows<'_>, table: &str) -> Result<u32> {
-    Ok(rows.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| row.get(0))?)
+    Ok(
+        rows.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+            row.get(0)
+        })?,
+    )
 }
 
 pub(super) fn has_follow_capacity(rows: &PreparedRows<'_>, new_identity: bool) -> Result<bool> {

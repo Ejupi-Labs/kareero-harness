@@ -686,7 +686,10 @@ impl Entries {
                     || !record.ticket.accepts(token, now)
                     || !remained_current(&record.review_continuity)
                     || record.follow.reason() != reason
-                    || record.choice.as_ref().is_none_or(|choice| choice.handle != retry)
+                    || record
+                        .choice
+                        .as_ref()
+                        .is_none_or(|choice| choice.handle != retry)
                 {
                     return Err(Unavailable);
                 }
@@ -733,7 +736,14 @@ impl Entries {
         let visited = Cell::new(false);
         let refused_before_effect = Cell::new(false);
         let candidate = self.commit_company_follow_for(
-            config, caller, child, token, attempt, expected.as_ref(), &visited, &refused_before_effect,
+            config,
+            caller,
+            child,
+            token,
+            attempt,
+            expected.as_ref(),
+            &visited,
+            &refused_before_effect,
         );
         self.with_locked_entry(caller, child, |entry| {
             let mut visit = entry.company_visit.lock().map_err(|_| Unavailable)?;
@@ -741,11 +751,12 @@ impl Entries {
             if record.attempt != attempt || record.disposition != AttemptDisposition::Running {
                 return Err(Unavailable);
             }
-            record.disposition = if candidate.is_err() && (!visited.get() || refused_before_effect.get()) {
-                AttemptDisposition::Stopped
-            } else {
-                AttemptDisposition::Uncertain
-            };
+            record.disposition =
+                if candidate.is_err() && (!visited.get() || refused_before_effect.get()) {
+                    AttemptDisposition::Stopped
+                } else {
+                    AttemptDisposition::Uncertain
+                };
             Ok(())
         })?;
         let candidate = match candidate {
@@ -1061,7 +1072,10 @@ impl Entries {
                 return Ok(FollowCheck::NotSaved(None));
             }
             let handle = Uuid::new_v4();
-            record.choice = Some(RetryChoice { handle, attestation });
+            record.choice = Some(RetryChoice {
+                handle,
+                attestation,
+            });
             Ok(FollowCheck::NotSaved(Some(handle)))
         })
     }
@@ -1079,13 +1093,13 @@ impl Entries {
             child,
             ApplicantPurpose::CompanyFollowCheck,
         )?;
-        let result = self.deliberate_company_follow_check(&caller, child, issuer.as_ref(), token)?;
+        let result =
+            self.deliberate_company_follow_check(&caller, child, issuer.as_ref(), token)?;
         if Caller::from_window(window)? != caller {
             return Err(Unavailable);
         }
         Ok(result)
     }
-
 }
 
 #[cfg(test)]
