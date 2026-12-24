@@ -146,7 +146,9 @@ class IntegratedVisitControls(unittest.TestCase):
         self.assertIn('run_installed_inbox.sh "$1" "$output/package.json" "$EXPECTED_REVISION" "$tree" "$route"', standard)
         self.assertLess(standard.index('first-fact-attachment-handback'), standard.index('exit "$entered"', standard.index('first-fact-attachment-handback')))
         self.assertIn('fail-fast: false', workflow)
-        self.assertIn('ecac59e0ff92a88ddde30b94bdc04d70b9c086da', workflow)
+        self.assertIn('d56b32d5f2e4c8de960e006acbff6c52eab3ccf6', workflow)
+        self.assertIn('4cfb7e87e27a12fcb82cbcec468d8537bda8d14a', workflow)
+        self.assertIn('inputs.saved_search != true', workflow)
 
 
 if __name__ == '__main__':
