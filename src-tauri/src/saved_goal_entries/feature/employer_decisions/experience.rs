@@ -275,7 +275,6 @@ impl NoteVisit<'_> {
                     {
                         return Ok(json!({"status":"conflict"}));
                     }
-                    editing.key = Uuid::new_v4();
                     editing.revision = current.revision;
                     editing.populated = current.text.is_some();
                     return Ok(ready(editing.key, current));
@@ -303,7 +302,7 @@ impl NoteVisit<'_> {
                 Ok(CommitOutcome::Recorded(current)) if change.confirms(&current) => {
                     editing.revision = current.revision;
                     editing.populated = current.text.is_some();
-                    Ok(ready(editing.key, current))
+                    Ok(json!({"status":"recorded","editor":editing.key}))
                 }
                 Ok(CommitOutcome::Conflict) => Ok(json!({"status":"conflict"})),
                 _ => Ok(json!({"status":"not-confirmed"})),
