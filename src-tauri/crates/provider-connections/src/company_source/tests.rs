@@ -76,8 +76,9 @@ fn attributes_the_visible_identity_and_publisher_date_to_the_selected_page() {
         found.source_proof.organization_identifier.as_deref(),
         Some("Trade register: Synthetic 47")
     );
-    assert!(found.excerpt.contains("Alder Works"));
-    assert!(!found.excerpt.contains("<span>"));
+    assert_eq!(found.excerpt, "We build rail equipment.");
+    assert!(found.source_proof.corroboration.contains("Alder Works"));
+    assert!(!found.source_proof.corroboration.contains("<span>"));
     assert_eq!(
         found.source_body_digest,
         <[u8; 32]>::from(Sha256::digest(body))

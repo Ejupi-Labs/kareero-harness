@@ -19,6 +19,9 @@ const FRENCH_SCOPE: &[&str] = &["candidatures spontanées", "candidature spontan
 
 const ENGLISH_BEFORE: &[&str] = &[
     "send your",
+    "please send your",
+    "please submit your",
+    "please email your",
     "send us your",
     "send us an",
     "send an",
@@ -50,6 +53,7 @@ const ENGLISH_AFTER: &[&str] = &[
 ];
 const ITALIAN_BEFORE: &[&str] = &[
     "invia la tua",
+    "per favore invia la tua",
     "invia una",
     "inviare una",
     "inviare la propria",
@@ -77,6 +81,7 @@ const ITALIAN_AFTER: &[&str] = &[
 ];
 const FRENCH_BEFORE: &[&str] = &[
     "envoyez votre",
+    "veuillez envoyer votre",
     "envoyez nous votre",
     "envoyer votre",
     "envoyer une",
@@ -229,18 +234,63 @@ fn any_phrase(words: &[Word], literals: &[&str]) -> bool {
         .any(|literal| phrase(words, literal).is_some())
 }
 
-fn directs(words: &[Word], (start, end): (usize, usize), before: &[&str], after: &[&str]) -> bool {
-    before.iter().any(|literal| {
-        let length = literal.split_ascii_whitespace().count();
-        start
-            .checked_sub(length)
-            .is_some_and(|earlier| matches_words(&words[earlier..start], literal))
-    }) || after.iter().any(|literal| {
-        let length = literal.split_ascii_whitespace().count();
-        words
-            .get(end..end + length)
-            .is_some_and(|following| matches_words(following, literal))
-    })
+fn affirmative_surface(text: &str) -> bool {
+    let mut previous = None;
+    let mut next = text.chars().peekable();
+    while let Some(c) = next.next() {
+        let quoted = matches!(
+            c,
+            '"' | '“' | '”' | '„' | '«' | '»' | '‹' | '›' | '「' | '」' | '『' | '』' | '\u{0060}'
+        ) || matches!(c, '\'' | '‘' | '’')
+            && !(previous.is_some_and(char::is_alphanumeric)
+                && next.peek().is_some_and(|c| c.is_alphanumeric()));
+        if quoted || matches!(c, '?' | '¿' | '؟' | '？') {
+            return false;
+        }
+        previous = Some(c);
+    }
+    true
+}
+
+fn directs(
+    text: &str,
+    words: &[Word],
+    (start, end): (usize, usize),
+    before: &[&str],
+    after: &[&str],
+) -> bool {
+    if !affirmative_surface(text) || words.first().is_none_or(|first| first.start != 0) {
+        return false;
+    }
+    // A matched invitation must be the clause's own assertion, not an
+    // affirmation embedded in a question, quotation or historical preface.
+    before
+        .iter()
+        .any(|literal| matches_words(&words[..start], literal))
+        || (start == 0 || start == 1 && words[0].folded == "for")
+            && after.iter().any(|literal| {
+                let length = literal.split_ascii_whitespace().count();
+                words
+                    .get(end..end + length)
+                    .is_some_and(|following| matches_words(following, literal))
+            })
+}
+
+fn explicit_closure(text: &str) -> bool {
+    let tokens = words(text);
+    [
+        "no we are closed",
+        "we are closed",
+        "applications are closed",
+        "no applications are accepted",
+        "we are not accepting applications",
+        "non accettiamo candidature",
+        "le candidature sono chiuse",
+        "nous n acceptons pas de candidatures",
+        "les candidatures sont closes",
+    ]
+    .iter()
+    .any(|literal| matches_words(&tokens, literal))
 }
 
 fn email(value: &str) -> Option<String> {
@@ -507,7 +557,7 @@ fn binds(text: &str, scope_end: usize, next: Option<&str>, witness: &Witness<'_>
     {
         // A separate sentence must itself direct the person to the exact
         // witness. An unrelated contact or policy link cannot complete it.
-        return adjacent_instruction(next[..offset].trim());
+        return affirmative_surface(next) && adjacent_instruction(next[..offset].trim());
     }
     false
 }
@@ -519,6 +569,9 @@ pub(super) fn from_passages<'a>(
     let mut channel = None;
     for (passage, department) in passages {
         let text_clauses = clauses(&passage.text);
+        if text_clauses.iter().any(|clause| explicit_closure(clause)) {
+            return None;
+        }
         let mut invitation = None;
         for (index, clause) in text_clauses.iter().enumerate() {
             let tokens = words(clause);
@@ -545,7 +598,7 @@ pub(super) fn from_passages<'a>(
                     return None;
                 }
                 let span = tokens[scope.0].start..tokens[scope.1 - 1].end;
-                let bound = directs(&tokens, scope, before, after);
+                let bound = directs(clause, &tokens, scope, before, after);
                 invitation = Some((index, span, bound));
             }
         }

@@ -166,6 +166,10 @@ fn block(tag: &str) -> bool {
     )
 }
 
+fn quoted_markup(tag: &str) -> bool {
+    matches!(tag, "blockquote" | "q" | "cite" | "del" | "s" | "strike")
+}
+
 fn unsafe_text(c: char) -> bool {
     (c.is_control() && !c.is_ascii_whitespace())
         || matches!(c, '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
@@ -193,7 +197,7 @@ impl State {
                 continue;
             };
             if capture.overflow || capture.nested {
-                if matches!(kind, CaptureKind::Heading(_)) {
+                if capture.overflow && matches!(kind, CaptureKind::Heading(_)) {
                     self.overflow = true;
                 }
                 continue;
@@ -369,15 +373,19 @@ impl State {
         }
         let visible = !hidden && self.has("body");
         let primary_content = visible
-            && !["aside", "footer", "nav", "form"]
-                .iter()
-                .any(|tag| self.has(tag));
+            && !quoted_markup(name)
+            && !self.elements.iter().any(|element| {
+                quoted_markup(&element.tag)
+                    || matches!(element.tag.as_str(), "aside" | "footer" | "nav" | "form")
+            });
         if visible && name == "main" {
             self.visible_mains += 1;
         }
-        if visible && block(name) {
+        if visible && (block(name) || quoted_markup(name)) {
             for element in &mut self.elements {
-                if let Some((CaptureKind::Passage, capture)) = element.capture.as_mut() {
+                if let Some((kind, capture)) = element.capture.as_mut()
+                    && (matches!(kind, CaptureKind::Passage) || quoted_markup(name))
+                {
                     capture.nested = true;
                 }
             }
@@ -796,8 +804,8 @@ fn publisher_matches(value: &Value, company: &Organization, page: &Url) -> bool 
         })
 }
 
-fn page_node(value: &Value, final_url: &Url) -> bool {
-    schema_type(
+fn page_node(value: &Value, final_url: &Url) -> Result<bool, ReadError> {
+    if !schema_type(
         value,
         &[
             "WebPage",
@@ -806,16 +814,39 @@ fn page_node(value: &Value, final_url: &Url) -> bool {
             "CollectionPage",
             "ProfilePage",
         ],
-    ) && ["url", "@id"].iter().any(|key| {
-        value
-            .get(key)
-            .and_then(Value::as_str)
-            .and_then(|value| same_site(value, final_url))
-            .is_some_and(|mut value| {
-                value.set_fragment(None);
-                value == *final_url
-            })
-    })
+    ) {
+        return Ok(false);
+    }
+    let references: Vec<_> = ["url", "@id"]
+        .iter()
+        .filter_map(|key| value.get(key))
+        .map(|value| {
+            let name = value.as_str().filter(|name| safe_reference(name))?;
+            let mut document = final_url.join(name).ok()?;
+            // A JSON-LD page identifier can use a local fragment, but it never
+            // becomes an outbound URL or a retained public navigation target.
+            document.set_fragment(None);
+            checked_url(document.as_str())
+        })
+        .collect();
+    if references
+        .iter()
+        .any(|reference| reference.as_ref() == Some(final_url))
+    {
+        if references
+            .iter()
+            .all(|reference| reference.as_ref() == Some(final_url))
+        {
+            return Ok(true);
+        }
+        return Err(ReadError::Unattributable);
+    }
+    if (value.get("publisher").is_some() || value.get("datePublished").is_some())
+        && (references.is_empty() || references.iter().any(Option::is_none))
+    {
+        return Err(ReadError::Unattributable);
+    }
+    Ok(false)
 }
 
 fn publisher_date(value: &str) -> Option<String> {
@@ -929,7 +960,10 @@ pub(super) fn parse_page(
             return Err(ReadError::Unattributable);
         }
     }
-    for node in nodes.iter().filter(|node| page_node(node, final_url)) {
+    for node in nodes {
+        if !page_node(node, final_url)? {
+            continue;
+        }
         if node
             .get("publisher")
             .is_some_and(|value| !publisher_matches(value, &company, final_url))
@@ -951,24 +985,27 @@ pub(super) fn parse_page(
         date = Some(supplied);
     }
     let brand_owned = named.any(brand);
+    let mut passages = state
+        .passages
+        .iter()
+        .filter(|passage| state.visible_mains == 0 || passage.in_main)
+        .filter_map(|passage| {
+            passage_scope(passage, &company, brand_owned).map(|scope| (passage, scope))
+        })
+        .peekable();
+    // Generic contacts and other official text remain evidence even when
+    // they establish no unsolicited application channel.
+    let first_excerpt = passages.peek().map(|(passage, _)| passage.text.as_str());
+    let fallback = first_excerpt.unwrap_or(&visible.text).to_owned();
     let evidence = if state.visible_mains <= 1 {
-        channel::from_passages(
-            state
-                .passages
-                .iter()
-                .filter(|passage| state.visible_mains == 0 || passage.in_main)
-                .filter_map(|passage| {
-                    passage_scope(passage, &company, brand_owned).map(|scope| (passage, scope))
-                }),
-            final_url,
-        )
+        channel::from_passages(passages, final_url)
     } else {
         None
     };
     let excerpt = evidence
         .as_ref()
         .map(|channel| channel.excerpt.clone())
-        .unwrap_or_else(|| visible.text.clone());
+        .unwrap_or(fallback);
     let corroboration = format!(
         "Structured Organization website {} with visible company identity {}",
         company.official, visible.text
