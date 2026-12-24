@@ -2794,12 +2794,14 @@ class FirefoxPopupControls(unittest.TestCase):
 
     def paired_stock_permission(self):
         rows = self.stock_permission_rows()
+        rows[2]["permission_marks_complete"] = True
         baseline = self.no_layout_notification(False)
         tab = next(item for item in rows if item["role"] == "page tab")
         baseline.append(dict(tab))
-        baseline[2]["native_path"] = "/original-empty"
+        baseline[2].update(native_path="/original-empty", permission_marks_complete=True)
         self.extension_structure(baseline)
         session = self.empty_notification_session(baseline)
+        session.x_focus = Mock(return_value=(int(MAIN, 16), int(MAIN, 16)))
         session.capture_empty_notification_baseline()
         session.permission_context = firefox.permission_context(baseline, PID)
         session.empty_notification = (firefox.empty_chrome_surface(baseline), None)
@@ -2831,7 +2833,8 @@ class FirefoxPopupControls(unittest.TestCase):
         for changed in (
                 {"native_path": "/replacement"}, {"owner": PID + 1}, {"empty_native": False},
                 {"empty_action": "click"}, {"states": {"VISIBLE", "SHOWING", "ACTIVE"}},
-                {"permission_marks": frozenset({"caption"})}, {"empty_layout": "unproved"},
+                {"permission_marks": frozenset({"caption"})}, {"permission_marks_complete": False},
+                {"empty_layout": "unproved"},
         ):
             with self.subTest(field=tuple(changed)):
                 session, _, rows = self.paired_stock_permission()
@@ -2839,6 +2842,54 @@ class FirefoxPopupControls(unittest.TestCase):
                 self.extension_structure(rows)
                 self.assertEqual(session.observe_permission(rows),
                                  ("firefox-permission-offer-paired-baseline", None))
+
+    def test_paired_offer_refuses_extra_or_nested_roots_and_unaccounted_inventory(self):
+        for shape, detail in (("third", "count"), ("nested", "baseline"), ("inventory", "inventory"),
+                              ("unmarked", "question"), ("hidden-child", "baseline"),
+                              ("changed-topology", "topology")):
+            with self.subTest(shape=shape):
+                session, _, rows = self.paired_stock_permission()
+                question, empty = rows[2], rows[-1]
+                extra = dict(empty, path=(0, 0, 3), native_path="/unexpected")
+                if shape == "third":
+                    rows.append(extra)
+                elif shape in ("nested", "hidden-child"):
+                    child_ancestors = (*empty["ancestors"], ("notification", ""))
+                    if shape == "nested":
+                        path = question["path"]
+                        empty["path"] = path
+                        for item in rows:
+                            if item is question or item is not empty and item["path"][:len(path)] == path:
+                                item["path"] = (*empty["path"], 0, *item["path"][len(path):])
+                                item["ancestors"] = (*child_ancestors, *item["ancestors"][len(child_ancestors)-1:])
+                    else:
+                        rows.append(dict(extra, role="static", path=(*empty["path"], 0),
+                                         ancestors=child_ancestors, states=set()))
+                elif shape == "unmarked":
+                    question.pop("permission_marks")
+                elif shape == "changed-topology":
+                    rows.append(dict(extra, role="panel"))
+                self.extension_structure(rows)
+                if shape == "inventory":
+                    rows[1].pop("native_tree")
+                self.assertEqual(session.observe_permission(rows),
+                                 ("firefox-permission-offer-paired-" + detail, None))
+
+    def test_paired_offer_reproof_after_pointer_movement_precedes_any_click(self):
+        session, _, rows = self.paired_stock_permission()
+        state, offer = session.observe_permission(rows)
+        self.assertEqual(state, "live")
+        session.permission_prior = offer
+        changed = [dict(item) for item in rows]
+        changed[-1]["native_path"] = "/replacement"
+        self.extension_structure(changed)
+        session.permission_snapshot.side_effect = [rows, changed]
+        with self.permission_clock(), self.failure("firefox-permission-offer-paired-baseline"), \
+                patch.object(firefox, "input_command") as send:
+            session.click_permission_offer(offer, 10)
+        self.assertEqual(send.call_count, 1)
+        self.assertEqual(send.call_args.args[:2], ("xdotool", "mousemove"))
+        self.assertFalse(session.permission_click_started)
 
     def test_native_permission_attributes_keep_only_the_exact_stock_markers(self):
         visible = {"VISIBLE", "SHOWING", "ENABLED", "SENSITIVE"}

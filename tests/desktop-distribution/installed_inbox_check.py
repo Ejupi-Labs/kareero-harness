@@ -123,6 +123,8 @@ FIREFOX_EMPTY_PRESENTATION_REASONS = frozenset("firefox-permission-before-" + de
 FIREFOX_OFFER_DISPUTES = frozenset("firefox-permission-offer-" + detail for detail in (
     "context", "window", "fragments", "notifications", "root", "ownership", "subtree",
     "permissions", "duplicates", "wording-conflict", "overlap",
+    "paired-inventory", "paired-count", "paired-baseline", "paired-topology", "paired-question",
+    "paired-departure",
 ))
 FIREFOX_PENDING_OFFER = frozenset({
     *FIREFOX_OFFER_DISPUTES,
