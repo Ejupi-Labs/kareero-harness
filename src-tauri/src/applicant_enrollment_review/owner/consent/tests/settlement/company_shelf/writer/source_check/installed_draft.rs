@@ -4,6 +4,7 @@ use crate::{
     applicant_enrollment_bootstrap::linux::anchor::read_returning,
     applicant_enrollment_commands::EnrollmentReceipt,
     career_documents::{DocumentMember, DocumentOrigin, DocumentStore, inspect},
+    saved_goal_entries::Entries,
 };
 use serde::{Deserialize, Serialize};
 use std::{

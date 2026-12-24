@@ -17,6 +17,11 @@ def document(end):
 
 
 class CompanyDraftWindowTests(unittest.TestCase):
+    def test_both_company_cues_include_the_verified_path(self):
+        for domain in ("alder.example", "other-alder.example"):
+            self.assertEqual(driver.identity_label(domain), domain + " · /works")
+            self.assertEqual(driver.company_heading(domain), "Alder Works · " + domain + " · /works")
+
     def test_selects_an_exact_version_from_namesakes_and_refuses_substitutes(self):
         target, peer = document(1), document(2)
         options = [row((0, 0), 'menu item', 'Choose a CV version'),

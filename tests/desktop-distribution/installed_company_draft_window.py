@@ -238,8 +238,12 @@ def type_into(app, heading, label, text, *, replace=False):
     wait(app, lambda tree: True if scoped_control(tree, heading, label, ENTRIES)['text'] == text else None, 'control')
 
 
+def identity_label(domain):
+    return f'{domain} · /works'
+
+
 def company_heading(domain):
-    return f'{COMPANY} · {domain}'
+    return f'{COMPANY} · {identity_label(domain)}'
 
 
 def open_company(app, domain):
@@ -251,7 +255,7 @@ def open_company(app, domain):
         found = {}
         for candidate in (ORIGINAL, PEER):
             rows = [row for row in shelf if row['role'] in BUTTONS and 'VISIBLE' in row['states']
-                    and row['name'] in (f'{COMPANY} {candidate}', company_heading(candidate))]
+                    and row['name'] in (f'{COMPANY} {identity_label(candidate)}', company_heading(candidate))]
             need(len(rows) <= 1, 'company')
             if rows:
                 found[candidate] = rows[0]['name']
@@ -259,7 +263,7 @@ def open_company(app, domain):
 
     label = wait(app, selected_label, 'company')
     press(app, 'Followed companies', label)
-    evidence(app, heading, 'company', domain, 'Original source confirmed.')
+    evidence(app, heading, 'company', identity_label(domain), 'Original source confirmed.')
     app._word_draft_company = heading
     return heading
 
