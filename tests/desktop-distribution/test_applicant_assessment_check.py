@@ -164,7 +164,7 @@ class AssessmentChecks(unittest.TestCase):
         self.assertEqual(len(COMMANDS), 13)
         self.assertEqual(len(SETUP), 4)
         self.assertEqual(len(COEXISTENCE), 2)
-        self.assertEqual(len(CASES), 81)
+        self.assertEqual(len(CASES), 82)
         self.assertEqual(len(set(CASES.values())), 81)
         self.assertEqual(set(CHECKS), set(CASES))
         for case in (*SETUP, *COEXISTENCE, *COMMANDS, "writing-return"):
@@ -215,6 +215,9 @@ class AssessmentChecks(unittest.TestCase):
                                 "settled passive=1"),
             "company-reader": ("projection::original_company_reader_requires_reconciled_lifecycle_and_current_goal",
                                "reader scoped=1"),
+            "company-draft-follows": (
+                "writer::source_check::installed_draft::tests::installed_company_follow_uses_the_admitted_original_owner_and_first_confirmation",
+                "draft original=1 peer=1"),
         }
         self.assertEqual(driver.COMPANY_SHELF, tuple(expected))
         # The nested visit executes the four ordinary helpers together. The
@@ -254,6 +257,21 @@ class AssessmentChecks(unittest.TestCase):
                                 check_output(case, output.replace(signal, extra + "\n" + signal))
             with self.assertRaises(CheckFailed):
                 check_output("two-goals", self.result("two-goals") + signal)
+
+    def test_company_draft_follows_admits_only_the_exact_disposable_case_and_marker(self):
+        case = "company-draft-follows"
+        signal = CHECKS[case]
+        output = self.result(case)
+        self.assertIn(case, driver.COMPANY_CASES)
+        check_output(case, output)
+        for bad in (output.replace(signal, ""), output.replace(signal, signal + "\n" + signal),
+                    output.replace(signal, "extra " + signal), output.replace(signal, signal + " extra"),
+                    output.replace(signal, CHECKS["company-reader"]),
+                    output.replace(CASES[case], CASES["company-reader"])):
+            with self.assertRaises(CheckFailed):
+                check_output(case, bad)
+        with self.assertRaises(CheckFailed):
+            check_output("company-reader", self.result("company-reader") + "\n" + signal)
 
     def test_only_the_authorized_company_reader_reports_its_wire_assertion(self):
         path = "src/saved_goal_entries/feature/tests/company_shelf.rs"
