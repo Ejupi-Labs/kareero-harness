@@ -65,6 +65,9 @@ impl PreparedPairCustody for EmptyReports {
     }
 }
 impl ReportWritingNamespace for EmptyReports {
+    fn original_profile(&self) -> &File {
+        &self.profile
+    }
     fn selection(&self) -> ApplicantSelection {
         self.applicant
     }

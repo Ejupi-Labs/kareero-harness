@@ -24,6 +24,17 @@ pub(crate) trait HeldApplicantSelection {
     fn assessment_writing_root(&self) -> Option<&File> {
         None
     }
+    /// Lend the independently held writing owner for exactly the History purpose.
+    #[cfg(target_os = "linux")]
+    fn with_report_owner(
+        &self,
+        _access: crate::applicant_enrollment_bootstrap::linux::anchor::WritingAccess,
+        _visit: &mut dyn FnMut(
+            &crate::applicant_enrollment_bootstrap::linux::anchor::HeldWritingOwner<'_>,
+        ) -> Result<(), Unavailable>,
+    ) -> Result<(), Unavailable> {
+        Err(Unavailable)
+    }
 }
 
 /// A pending response may retain a deny-only witness, but never a selection

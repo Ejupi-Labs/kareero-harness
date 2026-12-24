@@ -6,7 +6,9 @@ use super::{
 use crate::campaign::prior_application_history::{
     OriginalPosting, OwnedPosting, PostingReference, ShortlistRow,
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
+#[cfg(target_os = "linux")]
+use serde::Serialize;
 use std::sync::Arc;
 use tauri::{State, WebviewWindow};
 use uuid::Uuid;
@@ -20,6 +22,20 @@ pub(crate) struct HistoryEntryInput {
 
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use tests::compare_history_before_and_after_reassessment;
+
+#[cfg(target_os = "linux")]
+use super::HeldApplicantSelection;
+#[cfg(target_os = "linux")]
+use crate::{
+    applicant_enrollment_bootstrap::linux::{
+        Unconfirmed,
+        anchor::{HeldWritingOwner, WritingAccess, report_store},
+    },
+    prior_application_history::{
+        OriginalReportForm, ReportAdmission, ReportRequest, ReportResult, ReportSettlementLease,
+        initialize_original, read_personal_reports, read_recorded_original,
+    },
+};
 
 impl Entries {
     fn open_application_history(
@@ -100,6 +116,23 @@ impl Entries {
             &OriginalPosting,
         ) -> Result<T, Unavailable>,
     ) -> Result<T, Unavailable> {
+        self.with_original_history_authority(caller, child, issuer, |held, posting, original, _| {
+            use_original(held, posting, original)
+        })
+    }
+
+    fn with_original_history_authority<T>(
+        &self,
+        caller: &Caller,
+        child: Uuid,
+        issuer: &dyn ApplicantAuthority,
+        use_original: impl FnOnce(
+            &HeldSavedGoal<'_>,
+            &OwnedPosting,
+            &OriginalPosting,
+            &dyn super::HeldApplicantSelection,
+        ) -> Result<T, Unavailable>,
+    ) -> Result<T, Unavailable> {
         self.with_applicant_route(
             caller,
             child,
@@ -142,6 +175,7 @@ impl Entries {
                             },
                             posting,
                             original,
+                            selection,
                         )
                     },
                 )?;
@@ -201,6 +235,7 @@ pub(crate) fn read_prior_application_posting(
     )
 }
 
+#[cfg(target_os = "linux")]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ReportFormOffer {
@@ -208,25 +243,61 @@ pub(crate) struct ReportFormOffer {
     posting: PostingReference,
 }
 
+#[cfg(target_os = "linux")]
+fn with_report_owner<T>(
+    selected: &dyn HeldApplicantSelection,
+    access: WritingAccess,
+    visit: impl FnOnce(&HeldWritingOwner<'_>) -> Result<T, Unconfirmed>,
+) -> Result<T, Unavailable> {
+    let mut visit = Some(visit);
+    let mut output = None;
+    selected.with_report_owner(access, &mut |owner| {
+        output = Some(visit.take().ok_or(Unavailable)?(owner).map_err(|_| Unavailable)?);
+        Ok(())
+    })?;
+    output.ok_or(Unavailable)
+}
+
+#[cfg(target_os = "linux")]
+fn serialized(value: impl Serialize) -> Result<tauri::ipc::Response, Unconfirmed> {
+    serde_json::to_string(&value)
+        .map(tauri::ipc::Response::new)
+        .map_err(|_| Unconfirmed)
+}
+
 #[tauri::command]
 pub(crate) fn offer_prior_application_report(
     window: WebviewWindow,
     state: State<'_, Arc<Entries>>,
     input: EntryInput,
-) -> Result<ReportFormOffer, Unavailable> {
+) -> Result<tauri::ipc::Response, Unavailable> {
     #[cfg(target_os = "linux")]
     {
         let issuer = applicant_issuer(&window, ApplicantPurpose::PriorApplicationHistory)
             .ok_or(Unavailable)?;
-        state.with_original_application_history(
+        state.with_original_history_authority(
             &Caller::from_window(&window)?,
             handle(input)?,
             issuer.as_ref(),
-            |held, posting, original| {
-                let request_id = original.form.offer(held, posting)?;
-                Ok(ReportFormOffer {
-                    request_id,
-                    posting: posting.reference(held.goal),
+            |held, posting, original, selected| {
+                with_report_owner(selected, WritingAccess::Read, |owner| {
+                    report_store::with_existing(owner, |pair, custody| {
+                        let projection = read_personal_reports(
+                            pair.as_ref().map(report_store::ReportPair::read),
+                            custody,
+                            held,
+                            posting,
+                        )
+                        .map_err(|_| Unconfirmed)?;
+                        let request_id = original
+                            .form
+                            .offer_fresh(held, posting, &projection)
+                            .map_err(|_| Unconfirmed)?;
+                        serialized(ReportFormOffer {
+                            request_id,
+                            posting: posting.reference(held.goal),
+                        })
+                    })
                 })
             },
         )
@@ -234,6 +305,205 @@ pub(crate) fn offer_prior_application_report(
     #[cfg(not(target_os = "linux"))]
     {
         let _ = (window, state, input);
+        Err(Unavailable)
+    }
+}
+
+/// The ordinary personal section is available independently from the existing
+/// all-attempt reader. No empty result is inferred from that reader's failure.
+#[tauri::command]
+pub(crate) fn read_personal_application_reports(
+    window: WebviewWindow,
+    state: State<'_, Arc<Entries>>,
+    input: EntryInput,
+) -> Result<tauri::ipc::Response, Unavailable> {
+    #[cfg(target_os = "linux")]
+    {
+        let issuer = applicant_issuer(&window, ApplicantPurpose::PriorApplicationHistory)
+            .ok_or(Unavailable)?;
+        state.with_original_history_authority(
+            &Caller::from_window(&window)?,
+            handle(input)?,
+            issuer.as_ref(),
+            |held, posting, original, selected| {
+                with_report_owner(selected, WritingAccess::Read, |owner| {
+                    report_store::with_existing(owner, |pair, custody| {
+                        let mut projection = read_personal_reports(
+                            pair.as_ref().map(report_store::ReportPair::read),
+                            custody,
+                            held,
+                            posting,
+                        )
+                        .map_err(|_| Unconfirmed)?;
+                        original
+                            .form
+                            .limit_offer_to_current(held, posting, &mut projection)
+                            .map_err(|_| Unconfirmed)?;
+                        serialized(projection)
+                    })
+                })
+            },
+        )
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (window, state, input);
+        Err(Unavailable)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct PersonalReportInput {
+    entry: Uuid,
+    #[cfg(target_os = "linux")]
+    request: ReportRequest,
+    #[cfg(not(target_os = "linux"))]
+    request: serde_json::Value,
+}
+
+#[cfg(target_os = "linux")]
+fn check_personal_report(
+    held: &HeldSavedGoal<'_>,
+    posting: &OwnedPosting,
+    selected: &dyn HeldApplicantSelection,
+    request: &ReportRequest,
+) -> Result<tauri::ipc::Response, Unavailable> {
+    request.validate_for(held, posting)?;
+    with_report_owner(selected, WritingAccess::Read, |owner| {
+        report_store::with_existing(owner, |pair, custody| {
+            let result = match pair {
+                Some(pair) => read_recorded_original(pair.read(), custody, held, posting, request),
+                None => ReportResult::Unconfirmed,
+            };
+            serialized(result)
+        })
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn save_to_pair(
+    pair: report_store::ReportPair<'_>,
+    custody: &report_store::ReportCustody<'_>,
+    held: &HeldSavedGoal<'_>,
+    posting: &OwnedPosting,
+    form: &OriginalReportForm,
+    request: &ReportRequest,
+) -> Result<tauri::ipc::Response, Unconfirmed> {
+    if !read_personal_reports(Some(pair.read()), custody, held, posting)
+        .map_err(|_| Unconfirmed)?
+        .new_report_offered()
+    {
+        return serialized(ReportResult::Unavailable);
+    }
+    let admission = form
+        .claim(held, posting, custody, &pair.read(), request)
+        .map_err(|_| Unconfirmed)?;
+    let current = |_| held.check_current().is_ok();
+    let settlement =
+        ReportSettlementLease::hold(held, posting, &current).map_err(|_| Unconfirmed)?;
+    let result = match admission {
+        ReportAdmission::First(admitted) => {
+            admitted.record(custody, &settlement, pair.write()?, pair.read())
+        }
+        ReportAdmission::ReadOriginal => {
+            read_recorded_original(pair.read(), custody, held, posting, request)
+        }
+    };
+    serialized(result)
+}
+
+#[cfg(target_os = "linux")]
+fn save_personal_report(
+    held: &HeldSavedGoal<'_>,
+    posting: &OwnedPosting,
+    original: &OriginalPosting,
+    selected: &dyn HeldApplicantSelection,
+    request: &ReportRequest,
+) -> Result<tauri::ipc::Response, Unavailable> {
+    // Freeze the deliberate request at the original child before obtaining
+    // any first-use authority. Another matching invocation can only Check.
+    if !original.form.validate_save(held, posting, request)? {
+        return check_personal_report(held, posting, selected, request);
+    }
+    with_report_owner(selected, WritingAccess::Write, |owner| {
+        let existing = report_store::with_existing(owner, |pair, custody| {
+            if let Some(pair) = pair {
+                return save_to_pair(pair, custody, held, posting, &original.form, request)
+                    .map(Some);
+            }
+            // Even the first-use path must establish current affirmative
+            // empty storage and report admission before consuming the witness.
+            let empty =
+                read_personal_reports(None, custody, held, posting).map_err(|_| Unconfirmed)?;
+            if !empty.new_report_offered() {
+                return Err(Unconfirmed);
+            }
+            Ok(None)
+        })?;
+        if let Some(response) = existing {
+            return Ok(response);
+        }
+        report_store::prepare_first_then(owner, |pair, custody| {
+            if !matches!(
+                initialize_original(pair.write()?, custody, held, posting),
+                private_sqlite::PreparedPairResult::CommittedCandidate(())
+            ) {
+                return serialized(ReportResult::Unconfirmed);
+            }
+            save_to_pair(pair, custody, held, posting, &original.form, request)
+        })
+    })
+}
+
+#[tauri::command]
+pub(crate) fn save_prior_application_report(
+    window: WebviewWindow,
+    state: State<'_, Arc<Entries>>,
+    input: PersonalReportInput,
+) -> Result<tauri::ipc::Response, Unavailable> {
+    #[cfg(target_os = "linux")]
+    {
+        let issuer = applicant_issuer(&window, ApplicantPurpose::PriorApplicationHistory)
+            .ok_or(Unavailable)?;
+        state.with_original_history_authority(
+            &Caller::from_window(&window)?,
+            input.entry,
+            issuer.as_ref(),
+            |held, posting, original, selected| {
+                save_personal_report(held, posting, original, selected, &input.request)
+            },
+        )
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (window, state, input.entry, input.request);
+        Err(Unavailable)
+    }
+}
+
+#[tauri::command]
+pub(crate) fn check_prior_application_report(
+    window: WebviewWindow,
+    state: State<'_, Arc<Entries>>,
+    input: PersonalReportInput,
+) -> Result<tauri::ipc::Response, Unavailable> {
+    #[cfg(target_os = "linux")]
+    {
+        let issuer = applicant_issuer(&window, ApplicantPurpose::PriorApplicationHistory)
+            .ok_or(Unavailable)?;
+        state.with_original_history_authority(
+            &Caller::from_window(&window)?,
+            input.entry,
+            issuer.as_ref(),
+            |held, posting, _, selected| {
+                check_personal_report(held, posting, selected, &input.request)
+            },
+        )
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (window, state, input.entry, input.request);
         Err(Unavailable)
     }
 }

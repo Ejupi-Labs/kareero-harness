@@ -12,6 +12,7 @@ use uuid::Uuid;
 
 mod allocation;
 mod continuity;
+pub(crate) mod report_store;
 mod returning;
 pub(super) mod settlement;
 pub(crate) mod writing_store;

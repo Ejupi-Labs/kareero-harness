@@ -1,7 +1,7 @@
 //! The ordinary first applicant owns a separately evidenced report namespace.
 use super::*;
 use crate::applicant_enrollment_bootstrap::linux::anchor::{
-    report_store, FirstApplicantAuthority, WritingAccess, with_protected_writing,
+    FirstApplicantAuthority, WritingAccess, report_store, with_protected_writing,
 };
 use crate::saved_goal_entries::{ApplicantAuthority, ApplicantPurpose};
 use std::os::unix::fs::MetadataExt;
@@ -13,8 +13,13 @@ const JOURNAL: &str = "prior-application-reports.sqlite3-journal";
 fn confirmed(location: &Path, config: &Path) -> PathBuf {
     let reviews = ApplicantSetupReviews::default();
     let (_, original) = begin_named_window(&reviews, location, config);
-    assert!(matches!(reviews.confirm_named(config, location, original.review_id),
-        NamedEnrollmentResult::Confirmed { restart_verified:true, .. }));
+    assert!(matches!(
+        reviews.confirm_named(config, location, original.review_id),
+        NamedEnrollmentResult::Confirmed {
+            restart_verified: true,
+            ..
+        }
+    ));
     let settled = completed_body(&config.join("applicant-enrollment").join(PUBLISHED)).unwrap();
     let id = Uuid::parse_str(settled["enrollment"]["writing_child"].as_str().unwrap()).unwrap();
     reserved_child(config, location).join(format!("applicant-writing-{}", id.simple()))
@@ -22,7 +27,9 @@ fn confirmed(location: &Path, config: &Path) -> PathBuf {
 
 #[test]
 fn fresh_confirmation_proves_unused_report_storage_without_initializing_it() {
-    let Some((location, config)) = isolated_application_paths() else { return };
+    let Some((location, config)) = isolated_application_paths() else {
+        return;
+    };
     let writing = confirmed(&location, &config);
     let record = config.join("applicant-enrollment").join(RECORD);
     let bytes = fs::read(&record).unwrap();
@@ -36,51 +43,87 @@ fn fresh_confirmation_proves_unused_report_storage_without_initializing_it() {
             assert!(pair.is_none());
             let profile = namespace.original_profile().metadata().unwrap();
             let allocated = namespace.original_workspace().metadata().unwrap();
-            assert_ne!((profile.dev(),profile.ino()), (allocated.dev(),allocated.ino()));
+            assert_ne!(
+                (profile.dev(), profile.ino()),
+                (allocated.dev(), allocated.ino())
+            );
             Ok(())
         })
-    }).unwrap();
+    })
+    .unwrap();
     assert_eq!(fs::read(&record).unwrap(), bytes);
     assert!(!writing.join(MAIN).exists());
 }
 
 #[test]
 fn report_purpose_lends_only_its_original_writing_owner_and_never_assessment_access() {
-    let Some((location, config)) = isolated_application_paths() else { return };
+    let Some((location, config)) = isolated_application_paths() else {
+        return;
+    };
     let _writing = confirmed(&location, &config);
     let authority = FirstApplicantAuthority::new(config.clone());
     let goal = Uuid::new_v4();
-    authority.with_purpose_hold(ApplicantPurpose::PriorApplicationHistory, &location, goal, &mut |held| {
-        assert!(held.assessment_writing_root().is_none());
-        held.with_report_owner(WritingAccess::Read, &mut |owner| {
-            assert!(owner.current());
+    authority
+        .with_purpose_hold(
+            ApplicantPurpose::PriorApplicationHistory,
+            &location,
+            goal,
+            &mut |held| {
+                assert!(held.assessment_writing_root().is_none());
+                held.with_report_owner(WritingAccess::Read, &mut |owner| {
+                    assert!(owner.current());
+                    Ok(())
+                })
+            },
+        )
+        .unwrap();
+    authority
+        .with_purpose_hold(ApplicantPurpose::Capture, &location, goal, &mut |held| {
+            assert!(
+                held.with_report_owner(WritingAccess::Read, &mut |_| {
+                    panic!("Capture lent report storage")
+                })
+                .is_err()
+            );
             Ok(())
         })
-    }).unwrap();
-    authority.with_purpose_hold(ApplicantPurpose::Capture, &location, goal, &mut |held| {
-        assert!(held.with_report_owner(WritingAccess::Read, &mut |_| {
-            panic!("Capture lent report storage")
-        }).is_err());
-        Ok(())
-    }).unwrap();
+        .unwrap();
 }
 
 #[test]
 fn a_lost_or_replaced_unused_witness_cannot_be_rebuilt_by_open_or_save() {
-    let Some((location, config)) = isolated_application_paths() else { return };
+    let Some((location, config)) = isolated_application_paths() else {
+        return;
+    };
     let writing = confirmed(&location, &config);
     let record = config.join("applicant-enrollment").join(RECORD);
     let original = fs::read(&record).unwrap();
     fs::rename(&record, record.with_extension("moved")).unwrap();
-    let read = || with_protected_writing(&config, &location, WritingAccess::Read, |owner| {
-        report_store::with_existing(owner, |_,_| panic!("lost receipt authorized storage"))
-    });
-    let save = || with_protected_writing(&config, &location, WritingAccess::Write, report_store::prepare_first);
+    let read = || {
+        with_protected_writing(&config, &location, WritingAccess::Read, |owner| {
+            report_store::with_existing(owner, |_, _| -> Result<(), Unconfirmed> {
+                panic!("lost receipt authorized storage")
+            })
+        })
+    };
+    let save = || {
+        with_protected_writing(
+            &config,
+            &location,
+            WritingAccess::Write,
+            report_store::prepare_first,
+        )
+    };
     assert!(read().is_err());
     assert!(save().is_err());
     assert!(!record.exists());
     use std::os::unix::fs::OpenOptionsExt;
-    let mut substitute = fs::OpenOptions::new().create_new(true).write(true).mode(0o600).open(&record).unwrap();
+    let mut substitute = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&record)
+        .unwrap();
     std::io::Write::write_all(&mut substitute, &original).unwrap();
     drop(substitute);
     assert!(read().is_err());
@@ -91,11 +134,20 @@ fn a_lost_or_replaced_unused_witness_cannot_be_rebuilt_by_open_or_save() {
 
 #[test]
 fn deliberate_first_use_commits_the_two_original_names_and_never_recreates_a_missing_file() {
-    let Some((location, config)) = isolated_application_paths() else { return };
+    let Some((location, config)) = isolated_application_paths() else {
+        return;
+    };
     let writing = confirmed(&location, &config);
     let record = config.join("applicant-enrollment").join(RECORD);
     let unused = fs::read(&record).unwrap();
-    let prepare = || with_protected_writing(&config, &location, WritingAccess::Write, report_store::prepare_first);
+    let prepare = || {
+        with_protected_writing(
+            &config,
+            &location,
+            WritingAccess::Write,
+            report_store::prepare_first,
+        )
+    };
     prepare().unwrap();
     let main = writing.join(MAIN);
     let journal = writing.join(JOURNAL);
@@ -106,15 +158,21 @@ fn deliberate_first_use_commits_the_two_original_names_and_never_recreates_a_mis
     assert!(complete.starts_with(&unused) && complete.len() > unused.len());
     assert!(prepare().is_err());
     with_protected_writing(&config, &location, WritingAccess::Read, |owner| {
-        report_store::with_existing(owner, |pair,_| {
+        report_store::with_existing(owner, |pair, _| {
             assert!(pair.is_some());
             Ok(())
         })
-    }).unwrap();
+    })
+    .unwrap();
     fs::rename(&journal, journal.with_extension("moved")).unwrap();
-    assert!(with_protected_writing(&config, &location, WritingAccess::Read, |owner| {
-        report_store::with_existing(owner, |_,_| panic!("lost journal authorized storage"))
-    }).is_err());
+    assert!(
+        with_protected_writing(&config, &location, WritingAccess::Read, |owner| {
+            report_store::with_existing(owner, |_, _| -> Result<(), Unconfirmed> {
+                panic!("lost journal authorized storage")
+            })
+        })
+        .is_err()
+    );
     assert!(prepare().is_err());
     assert!(!journal.exists());
     assert_eq!(fs::metadata(&main).unwrap().ino(), original_main.ino());
