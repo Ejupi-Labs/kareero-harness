@@ -95,6 +95,7 @@ type Options = {
   adapter?: GoalAdapter;
   retainedInvoke?: Invoke;
   officialCompanyChecks?: boolean;
+  officialCompanyWebsites?: boolean;
   profileAdapter?: ProfileAdapter;
   writingPreferences?: WritingPreferenceAdapter;
   writingPreferenceInvoke?: Invoke;
@@ -850,7 +851,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         if (restoreBack && !doc.hidden) {
           content.querySelector<HTMLButtonElement>('[data-action="back-from-followed-companies"]')?.focus();
         }
-      }, options.officialCompanyChecks);
+      }, options.officialCompanyChecks, options.officialCompanyWebsites);
       void native.readShelf().then(result => {
         if (!currentCompanyVisit()) return;
         if (!result) { showStatus(heldStatus); return; }
