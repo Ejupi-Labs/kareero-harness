@@ -11,7 +11,7 @@ type WordCopyOptions = {
   onClose: () => void;
 };
 
-type FolderRequest = { trigger: HTMLButtonElement; interrupted: boolean; retireFinish?: () => void };
+type FolderRequest = { trigger: HTMLButtonElement; interrupted: boolean };
 type FolderPress = {
   key: string;
   trigger: HTMLButtonElement;
@@ -25,7 +25,7 @@ function physicalActivation(event: KeyboardEvent) {
   if (event.key === ' ' || event.code === 'Space') return 'Space';
 }
 
-const finishDeadlineMs = 10_000;
+const resultDeadlineMs = 10_000;
 
 const messages: Record<Exclude<WordCopyResult['state'], 'unconfirmed'>, string> = {
   unavailable: 'The original Word files or the chosen folder could not be verified.',
@@ -75,7 +75,6 @@ export function mountCampaignWordCopy({ slot, opener, original, service, current
   function close(restore: boolean) {
     const ownsFocus = restore && active() && doc.hasFocus() && doc.activeElement === back;
     lifetime.abort();
-    request?.retireFinish?.();
     clearTimeout(releaseTimer);
     press = undefined;
     panel.remove();
@@ -154,6 +153,22 @@ export function mountCampaignWordCopy({ slot, opener, original, service, current
     press = undefined;
   }, inputOptions);
 
+  async function boundedReply<T>(operation: () => Promise<T>, unavailable: T): Promise<T> {
+    if (lifetime.signal.aborted) return unavailable;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let retire!: () => void;
+    const deadline = new Promise<T>(resolve => {
+      retire = () => resolve(unavailable);
+      timer = setTimeout(retire, resultDeadlineMs);
+    });
+    lifetime.signal.addEventListener('abort', retire, { once: true });
+    try { return await Promise.race([operation(), deadline]); }
+    finally {
+      clearTimeout(timer);
+      lifetime.signal.removeEventListener('abort', retire);
+    }
+  }
+
   async function start(trigger: HTMLButtonElement, action: WordCopyAction) {
     if (!active() || request || !ready || !doc.hasFocus() || doc.getSelection()?.isCollapsed === false) return;
     focusWithoutMovingReadingPosition(trigger);
@@ -168,7 +183,6 @@ export function mountCampaignWordCopy({ slot, opener, original, service, current
     feedback = undefined;
     status.textContent = action === 'save' ? 'Choose a folder for these Word files.' : 'Choose the parent folder to check.';
     updateControls();
-    let timer: ReturnType<typeof setTimeout> | undefined;
     let finishing = false;
     try {
       const choice = await service.choose(original, selected, action);
@@ -180,11 +194,8 @@ export function mountCampaignWordCopy({ slot, opener, original, service, current
       if (choice.state !== 'chosen') { status.textContent = messages.unavailable; return; }
       finishing = true;
       status.textContent = action === 'save' ? 'Saving the selected Word files…' : 'Checking the selected Word files…';
-      const noResult = new Promise<WordCopyResult>(resolve => {
-        pending.retireFinish = () => resolve({ state: 'unconfirmed' });
-        timer = setTimeout(pending.retireFinish, finishDeadlineMs);
-      });
-      const result = await Promise.race([service.finish(original, selected, action, choice.ticket), noResult]);
+      const result = await boundedReply(() => service.finish(original, selected, action, choice.ticket),
+        { state: 'unconfirmed' });
       if (retained() && request === pending) publishResult(result.state, selected, action);
     } catch {
       if (retained() && request === pending) {
@@ -192,7 +203,6 @@ export function mountCampaignWordCopy({ slot, opener, original, service, current
         else status.textContent = messages.unavailable;
       }
     } finally {
-      clearTimeout(timer);
       if (request === pending) {
         request = undefined;
         if (retained()) updateControls();
@@ -261,9 +271,9 @@ export function mountCampaignWordCopy({ slot, opener, original, service, current
 
   async function reviewFiles() {
     try {
-      const result = await service.review(original);
+      const result = await boundedReply(() => service.review(original), { state: 'unavailable' });
       if (!retained()) return;
-      if (result.state !== 'ready') { status.textContent = messages.unavailable; return; }
+      if (result.state !== 'ready') { status.textContent = 'The original Word files could not be verified.'; return; }
       letterIndex = result.letterIndex;
       if (letterIndex !== null) {
         const letter = reference.packet.binding.members[letterIndex];
@@ -274,7 +284,7 @@ export function mountCampaignWordCopy({ slot, opener, original, service, current
       status.textContent = '';
       updateControls();
     } catch {
-      if (retained()) status.textContent = messages.unavailable;
+      if (retained()) status.textContent = 'The original Word files could not be verified.';
     }
   }
   if (active()) void reviewFiles();
