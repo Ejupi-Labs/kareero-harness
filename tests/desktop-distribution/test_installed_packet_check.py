@@ -1,0 +1,209 @@
+"""Test the package identity and the two intentional installed launches."""
+
+import copy
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+import installed_packet_check as check
+
+
+class InstalledApplicationRetirementTests(unittest.TestCase):
+    def test_external_failure_keeps_the_private_route_identity_until_the_exit_trap(self):
+        # Run only each subshell's declarations with an inert observer.
+        # An external command can unwind function locals before EXIT.
+        for route in ("packet", "inbox"):
+            with self.subTest(route=route):
+                script = Path(__file__).with_name(f"run_installed_{route}.sh").read_text()
+                preamble = script.split("run_route() (", 1)[1].split("    cleanup() {", 1)[0]
+                self.assertIn("trap 'cleanup' EXIT", preamble)
+                probe = """
+cleanup() {
+    local status=$?
+    trap - EXIT
+    echo "$status $account $unit $stage $uid $created $service"
+    exit "$status"
+}
+run_route() (
+""" + preamble + """
+    unit=selected
+    stage=ephemeral
+    uid=42
+    created=yes
+    service=yes
+    /usr/bin/false
+)
+set +e
+# The actual route redirects its output for the whole call.
+run_route 2>&1
+"""
+                result = subprocess.run(['/usr/bin/bash', '--noprofile', '--norc', '-c', probe],
+                                        env={}, capture_output=True, text=True, timeout=5)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stderr, "")
+                self.assertEqual(result.stdout, f"1 kareero-{route}-check selected ephemeral 42 yes yes\n")
+
+
+class InstalledPacketReceiptTests(unittest.TestCase):
+    def setUp(self):
+        self.pins = {name: "a" * width for name, width in check.PIN_LENGTHS.items()}
+        self.passed = check.new_receipt(self.pins)
+        self.passed.update(outcome="PASS", reason="complete", observations=list(check.STEPS),
+                           viewports=[{"width": 960, "height": 700}, {"width": 960, "height": 700}],
+                           recordsSha256="b" * 64)
+
+    def test_first_fact_receipt_has_a_distinct_exact_order_and_cannot_reuse_baseline(self):
+        first = check.new_receipt(self.pins, first_fact=True)
+        first.update(outcome="PASS", reason="complete", observations=list(check.FIRST_FACT_STEPS),
+                     viewports=self.passed['viewports'], recordsSha256='b' * 64)
+        self.assertEqual(first['schema'], 'installed-local-first-fact-packet-v1')
+        start = first['observations'].index('packet-opened-without-fact')
+        self.assertEqual(first['observations'][start:start + 9], [
+            'packet-opened-without-fact', 'application-answers-approved', 'fact-draft-entered',
+            'application-returned-empty', 'fact-draft-resumed', 'fact-reviewed', 'fact-confirmed',
+            'application-returned-unchecked', 'fact-explicitly-included'])
+        self.assertEqual(check.checked_result(first, self.pins, 0, first_fact=True), first)
+        self.assertIsNone(check.checked_result(first, self.pins, 0))
+        self.assertIsNone(check.checked_result(self.passed, self.pins, 0, first_fact=True))
+        for index in range(len(first['observations'])):
+            broken = copy.deepcopy(first)
+            del broken['observations'][index]
+            self.assertIsNone(check.checked_result(broken, self.pins, 0, first_fact=True))
+
+    def test_first_fact_reader_failure_is_admitted_only_after_the_unconfirmed_fact_draft(self):
+        from installed_form_reader import FIRST_FACT_READER_FAILURES
+        route = check.new_receipt(self.pins, first_fact=True)
+        steps = check.FIRST_FACT_STEPS
+        at = steps.index('fact-draft-entered') + 1
+        for reason in sorted(FIRST_FACT_READER_FAILURES):
+            with self.subTest(reason=reason):
+                valid = {**route, 'reason': reason, 'observations': list(steps[:at]),
+                         'viewports': [{'width': 960, 'height': 700}]}
+                result = check.checked_result(valid, self.pins, 0, first_fact=True)
+                self.assertEqual(result, valid)
+                self.assertFalse(check.accepted(result))
+                self.assertEqual(check.summary_exit(result), 42)
+                for end in (at - 1, at + 1, steps.index('assessment-returned') + 1):
+                    wrong = {**valid, 'observations': list(steps[:end])}
+                    result = check.checked_result(wrong, self.pins, 0, first_fact=True)
+                    self.assertIsNone(result)
+                    self.assertEqual(check.summary_exit(result), 1)
+                self.assertIsNone(check.checked_result({**valid, 'recordsSha256': 'b' * 64}, self.pins, 0, first_fact=True))
+                older = check.new_receipt(self.pins)
+                older.update(reason=reason, observations=list(check.STEPS[:check.STEPS.index('assessment-returned') + 1]),
+                             viewports=valid['viewports'])
+                self.assertIsNone(check.checked_result(older, self.pins, 0))
+                self.assertEqual(check.summary_exit(check.checked_result(valid, self.pins, 97, first_fact=True)), 1)
+                retired = check.checked_result({**valid, 'reason': 'packet-form-reader-retirement'}, self.pins, 0, first_fact=True)
+                self.assertEqual(check.summary_exit(retired), 1)
+
+    def test_require_the_installed_release_and_both_complete_visits(self):
+        self.assertEqual(check.checked_result(self.passed, self.pins, 0), self.passed)
+        for key in self.pins:
+            with self.subTest(pin=key):
+                data = copy.deepcopy(self.passed)
+                data["package"][key] = "f" * len(self.pins[key])
+                self.assertIsNone(check.checked_result(data, self.pins, 0))
+        for index, step in enumerate(check.STEPS):
+            with self.subTest(missing=step):
+                data = copy.deepcopy(self.passed)
+                del data["observations"][index]
+                self.assertIsNone(check.checked_result(data, self.pins, 0))
+        self.assertIsNone(check.checked_result(self.passed, self.pins, 1))
+
+    def test_do_not_publish_unvalidated_fields_or_partial_receipts(self):
+        for changed in (
+            {"observations": list(reversed(check.STEPS))},
+            {"observations": list(check.STEPS) + ["unexpected"]},
+            {"notes": "private text"}, {"reason": "private text"},
+            {"recordsSha256": "short"}, {"recordsSha256": None},
+            {"viewports": [{"width": 960, "height": 700}]},
+            {"viewports": [{"width": 600, "height": 480, "extra": 0}] * 2},
+            {"viewports": [{"width": 1, "height": 480}] * 2},
+            {"outcome": "FAIL"}, {"outcome": "HELD"},
+        ):
+            with self.subTest(changed=changed):
+                self.assertIsNone(check.checked_result(self.passed | changed, self.pins, 0))
+
+    def test_a_bounded_failure_is_evidence_of_an_interruption_only(self):
+        partial = check.new_receipt(self.pins)
+        partial.update(observations=list(check.STEPS[:2]), reason="window-start", outcome="FAIL")
+        self.assertEqual(check.checked_result(partial, self.pins, 0), partial)
+        self.assertFalse(check.accepted(partial))
+        self.assertFalse(check.accepted(None))
+        self.assertTrue(check.accepted(check.checked_result(self.passed, self.pins, 0)))
+        self.assertIsNone(check.checked_result(partial | {"reason": "complete"}, self.pins, 0))
+
+    def test_only_a_retired_validated_visit_can_preserve_a_failure_and_continue(self):
+        partial = check.new_receipt(self.pins)
+        first = check.STEPS.index("assessment-returned") + 1
+        partial.update(observations=list(check.STEPS[:first]), reason="packet-motivation-question",
+                       viewports=[{"width": 960, "height": 700}])
+        self.assertEqual(check.summary_exit(check.checked_result(partial, self.pins, 0)), 42)
+        self.assertEqual(check.summary_exit(check.checked_result(self.passed, self.pins, 0)), 0)
+        for unresolved in (check.checked_result(partial, self.pins, 97),
+                           check.checked_result(partial, self.pins | {"tree": "d" * 40}, 0),
+                           check.checked_result(partial | {"reason": "scope-retirement"}, self.pins, 0),
+                           check.checked_result(partial | {"reason": "window-close"}, self.pins, 0),
+                           check.checked_result(partial | {"reason": "unexpected-failure"}, self.pins, 0),
+                           check.checked_result(partial | {"reason": "unknown"}, self.pins, 0)):
+            self.assertEqual(check.summary_exit(unresolved), 1)
+
+    def test_packet_failure_codes_are_explicit_and_never_qualify_a_partial_run(self):
+        reasons = (
+            "packet-open-control", "packet-open-editor", "packet-motivation",
+            "packet-form-reader-unavailable", "packet-form-reader-retirement", "packet-fact-relation",
+            "packet-fact-empty-list", "packet-fact-caption-only",
+            "packet-fact-include-changed", "packet-fact-include-session-note",
+            "packet-fact-include-saved-vacancy", "packet-fact-include-unrelated-both",
+            "packet-fact-include-duplicate-wording", "packet-fact-include-extra-prefix",
+            "packet-fact-include-extra-suffix", "packet-fact-include-extra-around",
+            "packet-fact-include-replacement", "packet-fact-include-empty-name", "packet-fact-next-unnamed",
+            "packet-fact-next-review", "packet-fact-next-choice",
+            "packet-fact-next-other", "packet-fact-next-unfocused",
+            "packet-fact-deadline",
+            "packet-fact-name", "packet-fact-duplicate", "packet-motivation-approval-readback",
+            "packet-cv-wording-state", "packet-letter-wording-focus",
+            "packet-motivation-control", "packet-motivation-focus", "packet-motivation-clipped",
+            "packet-motivation-entry", "packet-motivation-readback",
+            "packet-motivation-role", "packet-motivation-relation",
+            "packet-motivation-approval", "packet-fact-selection", "packet-fact-control",
+            "packet-fact-focus", "packet-fact-clipped", "packet-fact-key",
+            "packet-fact-readback", "packet-cv-wording",
+            "packet-letter-wording", "packet-preview-action", "packet-preview-ready",
+            "packet-overview-scan", "packet-overview-heading", "packet-overview-listing",
+            "packet-overview-address", "packet-overview-excerpt", "packet-overview-provenance",
+            "packet-document-scan", "packet-documents-unseen", "packet-cv-contribution",
+            "packet-letter-document", "packet-letter-motivation", "packet-letter-contribution",
+            "packet-evidence-disclosure", "packet-evidence-scan",
+            "packet-evidence-contribution", "packet-evidence-source",
+            "packet-save-action", "packet-save-ready", "packet-save-timestamp",
+            "reopen-packet-control", "reopen-packet-history", "reopen-packet-version",
+            "reopen-packet-open", "reopen-packet-ready", "reopen-packet-timestamp",
+            "reopen-packet-receipt-mismatch", "packet-export-action", "packet-export-scan",
+            "packet-export-confirmation", "packet-export-cv", "packet-export-letter",
+        )
+        partial = check.new_receipt(self.pins)
+        end = check.STEPS.index("assessment-returned") + 1
+        partial.update(observations=list(check.STEPS[:end]),
+                       viewports=[{"width": 960, "height": 700}])
+        for reason in reasons:
+            with self.subTest(reason=reason):
+                failed = partial | {"reason": reason}
+                self.assertEqual(check.checked_result(failed, self.pins, 0), failed)
+                self.assertFalse(check.accepted(failed))
+                self.assertIsNone(check.checked_result(self.passed | {"reason": reason}, self.pins, 0))
+        for value in ("packet-cv-wording: private text", "packet-document-scan /private/path"):
+            self.assertIsNone(check.checked_result(partial | {"reason": value}, self.pins, 0))
+
+    def test_recovery_refuses_a_second_result_and_an_extra_link(self):
+        with tempfile.TemporaryDirectory() as path:
+            home = Path(path)
+            check.write_private_result(home, self.passed)
+            self.assertEqual(check.read_private_result(home), self.passed)
+            with self.assertRaises(FileExistsError):
+                check.write_private_result(home, self.passed)
+            (home / "linked").hardlink_to(home / check.RESULT_NAME)
+            with self.assertRaises(check.CheckFailure):
+                check.read_private_result(home)

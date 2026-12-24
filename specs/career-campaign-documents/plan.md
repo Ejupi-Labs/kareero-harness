@@ -51,3 +51,39 @@ Use the reviewed packet and listing navigation revision and the reviewed saved-d
 Keep renderer reconciliation at these joins and use the accepted editor behavior for drafted and authored CVs, membership, ordering, personal letters, file decisions and History. Preserve the existing native implementations and registration, persisted records, browser bridge and approval boundaries from the approved inputs. Treat a subsequent order action revision as a separate review input and incorporate its accepted delta once in a later candidate. Recovery of this comparison is by returning to the two exact inputs and replaying only the reviewed join.
 
 Use the [verification matrix](acceptance.md) for reproduction and independent review. Capture separate results per route, source revision, file version and operation. Compare observed command envelopes and passive store evidence before claiming any native behavior.
+
+## Resume the captured listing documents
+
+Use the [captured application contract](contracts/resume-captured-application.md) before changing code. Keep one local packet editor in `src/application-packet.ts`. Refine `src/local-packets.ts` for the Browser entry's exact source, selection and saved-row checks. Bind the existing calls from `src/browser-inbox.ts`, `src/agent-session.ts` and `src/main.ts` to their actual Direct capture or selected Agent summary. Use the existing Browser identity and goal session actions. Assessment remains a separate optional decision.
+
+1. Establish failing adapter and packet tests for the Browser source tuple, unique newest-first history, exact version read, title-only historical recovery, missing or contradictory replies, unresolved save priority, stale facts and explicit fresh start. Freeze the existing native request and stored-version shapes. Exercise the genuine native attachment, save replay, stale evidence, fact and latest-version checks in the existing packet and goal session tests.
+2. Reproduce the actual mounted Direct and Agent entry problems before changing the controls. Verify the new label and action order, Inspect and explicit Use, the same saved packet across both parents and the older Agent choice. Keep the existing same-title negative controls and existing manual, Campaign and Panta entries.
+3. Implement resume-first presentation and the exact current and historical view checks. After valid context, use one pending or saved-version entry state before the editor. Reuse the current draft, preview, approval, Save, Check and Revise functions. Keep the scoped pending operation marker and existing local packet commands. Use the existing current-context read for deliberate Revise and recovery, retain frozen old wording in its saved version and put the latest version in the new draft's existing `baseVersion`.
+4. Bind delayed results to their initiating action, exact goal and capture, visit and unchanged editor intent. Reuse the existing local status, focus and reading-position helpers as applicable. Keep the initiating controls and live text where a result can arrive during reading. Make Back usable and restore its exact parent action or existing fallback. Verify command counts and later focus before visual refinements. Scope styles to this packet if changes are needed.
+5. Run the focused adapter, packet, Browser inbox, goal session and existing Campaign and Panta tests, followed by the full renderer, TypeScript, build and applicable native packet and session checks. The [acceptance sequence](acceptance.md#resume-the-captured-listing-documents) is the independent review basis. Follow controlled mounted comparisons with separate installed processes and read-only version and session checks. Preserve the existing packet store, native registrations, permission, Browser protocol, fact source and delivery interfaces.
+
+This delivery uses the native `application_packet`, `packet_store`, `assessment_store` and `goal_agent` boundaries already registered by the runtime. No new persistence or command is necessary. A rollback of the resume presentation leaves the saved packet history and exact Check operation readable through the existing native interfaces.
+
+## One editor across the inbox and an entered job
+
+Integrate the independently reviewed Browser history, public observation and entered-job save handling in one working tree. Preserve their existing protocols. Share operation reservation, passive recovery and presentation in the application editor. Validate each source at its own boundary. Add a separate installed Browser document journey alongside the two earlier installed checks. See [return and export](contracts/finish-a-captured-application.md).
+
+## Connect saved Browser documents to email preparation
+
+Use the [local attachment contract](contracts/captured-word-attachments.md). The existing exporter writes files and the existing email review creates an application. Neither is a passive preview. Share the in-memory file builder with the current Gmail path. Add the read at the goal session boundary and register it in the existing command list. Preserve the current session action format, journal, attachment order, command checks and ordinary version selection. No migration or external dependency.
+
+In the renderer validate the typed response with the existing saved-packet checks. Use the shared packet view, Browser shelf, goal navigation and person-operated Agent session. Keep the temporary comparison and confirmation distinct from the existing deferred selection action. Bind confirmation to the exact revision the person saw. The account form continues to use its existing local connection choices. No email text, recipient or file identity is derived from arbitrary page content.
+
+Verify native parity and no writes with disposable data and a local mail double. Use focused mounted tests for both parent routes, deterministic asynchronous failures and conflicting drafts before the production build and broader client, native and platform checks. Check physical keyboard and visual evidence separately from simulated interactions. Keep installed recovery and any unavailable platform open.
+
+## Keep the email form in place
+
+Use the existing session view and its frozen comparison. Present a local read-only disclosure for each file with the same paragraph order and text as the saved view. Keep the form and disclosure nodes mounted during ordinary updates. Retain the current protection when leaving would discard unsaved fields. Do not cache a second packet or recipient, introduce a route, or call the session or mail adapter when opening a file.
+
+## Check the same pair across both entries
+
+Reuse the [installed public application visit](contracts/finish-a-captured-application.md) and its ordinary package, account, capture and document readers. Compare visible file receipts to the two independently inspected exports before changing the session. Use only visible desktop controls for interaction. Keep inspection, selection, account guidance, application review and submission as separate observations.
+
+### A separate current-context read
+
+Reuse the [recovery boundary](contracts/finish-a-captured-application.md) without changing receipt lookup. Load the real packet context through the existing guarded read. Require exact entry and saved operation, version and time in the real history. Reuse the current capture, selection and fact checks for use in Agent or email. Never preview, edit or infer history as part of this read. Ignore departed views and later reservations. Keep the saved copy visible on a refusal. Account choices load separately. Preserve an unsent message across temporary account failure.

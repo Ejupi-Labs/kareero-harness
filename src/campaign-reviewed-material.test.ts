@@ -965,7 +965,7 @@ describe('document review history from the goal detail', () => {
       expect(root.textContent).toContain(fact.source);
       expect(root.textContent).toContain(fact.revision);
       expect(root.textContent).not.toContain('Save this document');
-      find('Back to goal').click();
+      find('Back to goal').click(); await flush();
       expect(document.activeElement).toBe(action('open-material-history'));
       shell.dispose(); root.remove();
     }

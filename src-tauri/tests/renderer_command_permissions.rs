@@ -17,6 +17,7 @@ const WRITING_COMMAND: &str = "manage_writing_preference";
 const WRITING_PERMISSION: &str = "allow-manage-writing-preference";
 const WRITING_CAPABILITY: &str = "personal-writing-linux";
 const EMAIL_COMMAND: &str = "read_prior_campaign_email";
+const REPLIES_COMMAND: &str = "read_prior_campaign_replies";
 const EMAIL_PERMISSION: &str = "allow-read-prior-campaign-email";
 const EMAIL_CAPABILITY: &str = "prior-campaign-email-linux";
 
@@ -118,6 +119,7 @@ fn registered_main_commands_have_bundled_permissions() {
     // These commands have separate Linux-only registration and access checks.
     registered.remove(WRITING_COMMAND);
     registered.remove(EMAIL_COMMAND);
+    registered.remove(REPLIES_COMMAND);
     for command in direct_company_commands() {
         assert!(registered.remove(command));
         assert!(!granted.contains(command));
@@ -488,6 +490,7 @@ fn agent_renderer_receives_only_the_typed_session_and_mandate_commands() {
         allowed,
         BTreeSet::from([
             "get_goal_agent_session",
+            "get_captured_packet_attachments",
             "get_goal_agent_choices",
             "update_goal_agent_session",
             "run_goal_agent_turn",
@@ -712,49 +715,50 @@ fn campaign_email_has_one_local_linux_main_read_and_no_other_grant() {
     assert_eq!(cap["permissions"], serde_json::json!([EMAIL_PERMISSION]));
     assert_eq!(
         allow(&manifests, EMAIL_PERMISSION).collect::<Vec<_>>(),
-        [EMAIL_COMMAND]
+        [EMAIL_COMMAND, REPLIES_COMMAND]
     );
     assert!(!permission_ids(&capabilities).contains(EMAIL_PERMISSION));
-    let grants = manifests["__app-acl__"]["permissions"]
-        .as_object()
-        .unwrap()
-        .keys()
-        .filter(|id| allow(&manifests, id).any(|command| command == EMAIL_COMMAND))
-        .map(String::as_str)
-        .collect::<Vec<_>>();
-    assert_eq!(grants, [EMAIL_PERMISSION]);
-    let handler = format!("#[cfg(target_os = \"linux\")]\nsaved_goal_entries::{EMAIL_COMMAND}");
-    assert_eq!(
-        main_handler_entries()
-            .filter(|item| item.rsplit("::").next() == Some(EMAIL_COMMAND))
-            .map(|item| item.lines().map(str::trim).collect::<Vec<_>>().join("\n"))
-            .collect::<Vec<_>>(),
-        [handler]
-    );
-    let command = EMAIL_COMMAND;
-    let mut context: tauri::Context<tauri::test::MockRuntime> = tauri::generate_context!();
-    let authority = context.runtime_authority_mut();
-    assert_eq!(
-        authority
-            .resolve_access(command, "main", "main", &Origin::Local)
-            .is_some(),
-        cfg!(target_os = "linux")
-    );
-    for (window, webview) in [("other", "other"), ("other", "main")] {
+    for command in [EMAIL_COMMAND, REPLIES_COMMAND] {
+        let grants = manifests["__app-acl__"]["permissions"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .filter(|id| allow(&manifests, id).any(|allowed| allowed == command))
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        assert_eq!(grants, [EMAIL_PERMISSION]);
+        let handler = format!("#[cfg(target_os = \"linux\")]\nsaved_goal_entries::{command}");
+        assert_eq!(
+            main_handler_entries()
+                .filter(|item| item.rsplit("::").next() == Some(command))
+                .map(|item| item.lines().map(str::trim).collect::<Vec<_>>().join("\n"))
+                .collect::<Vec<_>>(),
+            [handler]
+        );
+        let mut context: tauri::Context<tauri::test::MockRuntime> = tauri::generate_context!();
+        let authority = context.runtime_authority_mut();
+        assert_eq!(
+            authority
+                .resolve_access(command, "main", "main", &Origin::Local)
+                .is_some(),
+            cfg!(target_os = "linux")
+        );
+        for (window, webview) in [("other", "other"), ("other", "main")] {
+            assert!(
+                authority
+                    .resolve_access(command, window, webview, &Origin::Local)
+                    .is_none()
+            );
+        }
+        let remote = Origin::Remote {
+            url: "https://example.test/".parse().unwrap(),
+        };
         assert!(
             authority
-                .resolve_access(command, window, webview, &Origin::Local)
+                .resolve_access(command, "main", "main", &remote)
                 .is_none()
         );
     }
-    let remote = Origin::Remote {
-        url: "https://example.test/".parse().unwrap(),
-    };
-    assert!(
-        authority
-            .resolve_access(command, "main", "main", &remote)
-            .is_none()
-    );
 }
 
 #[test]

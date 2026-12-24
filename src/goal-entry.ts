@@ -149,7 +149,7 @@ function savedGoal(goal: GoalSummary, action: string, description: string, prima
   const open = button('Open goal', action, {
     secondary: !primary, extra: `data-goal-id="${goal.id}" aria-label="Open goal, ${title}, ${description}" aria-describedby="${action}-date"`,
   });
-  return `<article class="saved-goal ${primary ? 'goal-choice' : 'goal-alternative'}" data-focus-context>
+  return `<article class="goal-row saved-goal ${primary ? 'goal-choice' : 'goal-alternative'}" data-focus-context>
     <div>
       <h2><bdi>${title}</bdi></h2>
       <p id="${action}-date" class="goal-date">${description} · ${savedTime(goal)}</p>
@@ -165,10 +165,12 @@ function goalChoices({ recent, confirmed, draft, todayRead, notice }: TodayState
   const other = confirmed && recent?.id !== confirmed.id
     ? savedGoal(confirmed, 'open-confirmed', 'Confirmed goal', !draft && !recent, notice) : '';
   if (!draft && !current && !other) {
-    return `<div class="goal-choice" data-focus-context>
-      <h2>What work would you like to find?</h2>
-      <p>A title is enough to start. Try “Materials research”.</p>
-      <div class="actions">${button('Create a goal', 'create')}</div>
+    return `<div class="goal-choice goal-row" data-focus-context>
+      <div>
+        <h2>What work would you like to find?</h2>
+        <p class="goal-example">A title is enough. Try “Materials research”.</p>
+      </div>
+      ${button('Create a goal', 'create')}
     </div>`;
   }
   return (draft ? draftMarkup(draft) : '') + current + other;
@@ -194,15 +196,22 @@ function destination(label: string, action: string, text: string) {
 
 function todayDestinations() {
   return `<div class="today-destinations">
-    <section aria-labelledby="saved-heading">
+    <section class="today-saved" aria-labelledby="saved-heading">
       <h2 id="saved-heading">Saved work</h2>
       <ul>
-        ${destination('Browser inbox', 'browser-inbox', 'Review a listing sent from your browser.')}
+        ${destination('Browser inbox', 'browser-inbox', 'Check for a listing sent to this device. You choose whether to link it to a goal.')}
         ${destination('Listings', 'listings', 'Enter a vacancy or link one to a goal.')}
         ${destination('Applications', 'applications', 'Check outcomes and follow up.')}
       </ul>
     </section>
-    <section aria-labelledby="planning-heading">
+    <section class="today-goals" aria-labelledby="goals-heading" hidden>
+      <h2 id="goals-heading">Your goals</h2>
+      <div class="goal-tools">
+        <div class="earlier-goals"></div>
+        <div class="new-goal"></div>
+      </div>
+    </section>
+    <section class="today-planning" aria-labelledby="planning-heading">
       <h2 id="planning-heading">Profile and plans</h2>
       <ul>
         ${destination('Career profile', 'open-profile', 'Keep your experience and skills together.')}
@@ -261,14 +270,11 @@ export function renderToday(content: HTMLElement, state: TodayState) {
     content.innerHTML = `<div class="today-summary">
       <h1>Today</h1>
       <div class="goal-choices"></div>
-      <div class="goal-tools">
-        <div class="earlier-goals"></div>
-        <div class="new-goal"></div>
-      </div>
       <div class="goal-read-state"></div>
     </div>${todayDestinations()}`;
   }
   updateRegion(content, '.goal-choices', goalChoices(state));
+  content.querySelector<HTMLElement>('.today-goals')!.hidden = !state.recent && !state.confirmed;
   renderEarlierGoals(content, state);
   updateRegion(content, '.new-goal', !state.draft && (state.recent || state.confirmed)
     ? button('Create a goal', 'create', { secondary: true }) : '');

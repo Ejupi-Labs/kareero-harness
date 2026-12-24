@@ -1,6 +1,7 @@
 //! Read the original Campaign mail attempt under an already held native scope.
 use super::{
     delivery::{delivery_key, review_digest},
+    employer_replies,
     history::{SubmissionIdentity, posting_key},
     store::Store,
     types::{
@@ -34,6 +35,14 @@ pub(crate) enum OriginalCampaignMail {
     ProvedEmpty,
 }
 
+pub(crate) use super::employer_replies::CampaignReply;
+
+pub(crate) struct OriginalCampaignReplies {
+    pub(crate) reference: String,
+    pub(crate) preview: String,
+    pub(crate) replies: Vec<CampaignReply>,
+}
+
 pub(crate) type ReadOriginalCampaignPacket<'a> =
     Box<dyn FnOnce(&Receipt, &dyn Fn() -> Result<()>) -> Result<()> + 'a>;
 
@@ -49,6 +58,76 @@ pub(crate) fn with_original_campaign_mail<T>(
     with_packet: impl FnOnce(&Operation, ReadOriginalCampaignPacket<'_>) -> Result<()>,
     publish: impl FnOnce(OriginalCampaignMail, &dyn Fn() -> Result<()>) -> Result<T>,
 ) -> Result<T> {
+    let posting = original_posting_key(&scope)?;
+    Store::new(root).with_complete_mail_population(
+        &scope.selection.goal_id,
+        is_current,
+        |db, applications, current| {
+            with_mail_in_snapshot(
+                db,
+                &applications,
+                &scope,
+                &posting,
+                current,
+                with_packet,
+                |attempt, _, current| publish(attempt, current),
+            )
+        },
+    )
+}
+
+/// Read a reply ledger only for the already proved accepted email. The
+/// acceptance, whole session, requests and replies share one held snapshot.
+pub(crate) fn with_original_campaign_replies<T>(
+    root: &Path,
+    scope: OriginalCampaignMailScope<'_>,
+    is_current: impl Fn() -> bool,
+    with_packet: impl FnOnce(&Operation, ReadOriginalCampaignPacket<'_>) -> Result<()>,
+    publish: impl FnOnce(OriginalCampaignReplies, &dyn Fn() -> Result<()>) -> Result<T>,
+) -> Result<T> {
+    let posting = original_posting_key(&scope)?;
+    Store::new(root).with_complete_campaign_reply_session(
+        &scope.selection.goal_id,
+        is_current,
+        |db, session, current| {
+            with_mail_in_snapshot(
+                db,
+                &session.applications,
+                &scope,
+                &posting,
+                current,
+                with_packet,
+                |attempt, application, current| {
+                    let OriginalCampaignMail::Accepted { reference, preview } = attempt else {
+                        return Err(unavailable());
+                    };
+                    let application = application.ok_or_else(unavailable)?;
+                    let receipt = application.receipt.as_ref().ok_or_else(unavailable)?;
+                    employer_replies::verify_accepted_application(session, application, receipt)?;
+                    let verified = employer_replies::read(db, session)?;
+                    let replies = employer_replies::select_campaign_replies(
+                        verified,
+                        &session.goal_id,
+                        &application.id,
+                        &application.review_digest,
+                        receipt,
+                    )?;
+                    current()?;
+                    publish(
+                        OriginalCampaignReplies {
+                            reference,
+                            preview,
+                            replies,
+                        },
+                        current,
+                    )
+                },
+            )
+        },
+    )
+}
+
+fn original_posting_key(scope: &OriginalCampaignMailScope<'_>) -> Result<String> {
     let goal = scope.binding.goal_id.to_string();
     let version = scope.version;
     let identity = &version.identity;
@@ -61,75 +140,92 @@ pub(crate) fn with_original_campaign_mail<T>(
     {
         return Err(unavailable());
     }
-    let posting = posting_key(
+    posting_key(
         &format!("{}:{}", identity.authority, identity.tenant),
         &identity.posting_id,
     )
-    .ok_or_else(unavailable)?;
-    Store::new(root).with_complete_mail_population(&goal, is_current, |db, applications, history_current| {
-        let mut ids = HashSet::new();
-        let mut attempts = HashSet::new();
-        let mut matched = None;
-        for app in &applications {
-            uuid(&app.id)?;
-            if !ids.insert(&app.id) {
-                return Err(unavailable());
-            }
-            if let Some(attempt) = app.attempt_id.as_deref() {
-                uuid(attempt)?;
-                if !attempts.insert(attempt) {
-                    return Err(unavailable());
-                }
-            }
-            if !owns_possible_attempt(app, &scope, &posting)? {
-                continue;
-            }
-            if matched.is_some() {
-                return Err(unavailable());
-            }
-            matched = Some(app);
+    .ok_or_else(unavailable)
+}
+
+fn with_mail_in_snapshot<T>(
+    db: &Connection,
+    applications: &[Application],
+    scope: &OriginalCampaignMailScope<'_>,
+    posting: &str,
+    history_current: &dyn Fn() -> Result<()>,
+    with_packet: impl FnOnce(&Operation, ReadOriginalCampaignPacket<'_>) -> Result<()>,
+    publish: impl FnOnce(
+        OriginalCampaignMail,
+        Option<&Application>,
+        &dyn Fn() -> Result<()>,
+    ) -> Result<T>,
+) -> Result<T> {
+    let goal = &scope.selection.goal_id;
+    let mut ids = HashSet::new();
+    let mut attempts = HashSet::new();
+    let mut matched = None;
+    for app in applications {
+        uuid(&app.id)?;
+        if !ids.insert(&app.id) {
+            return Err(unavailable());
         }
-        let mut statement = db.prepare("SELECT attempt_id FROM delivery_claims WHERE goal_id=?1")?;
-        let mut claims = statement.query([&goal])?;
-        while let Some(row) = claims.next()? {
-            let attempt: String = row.get(0)?;
-            if !attempts.contains(attempt.as_str()) {
+        if let Some(attempt) = app.attempt_id.as_deref() {
+            uuid(attempt)?;
+            if !attempts.insert(attempt) {
                 return Err(unavailable());
             }
         }
-        if let Some(app) = matched {
-            let operation = &campaign_packet(app)?.operation;
-            let mut result = None;
-            history_current()?;
-            with_packet(operation, Box::new(|packet, packet_current| {
+        if !owns_possible_attempt(app, scope, posting)? {
+            continue;
+        }
+        if matched.is_some() {
+            return Err(unavailable());
+        }
+        matched = Some(app);
+    }
+    let mut statement = db.prepare("SELECT attempt_id FROM delivery_claims WHERE goal_id=?1")?;
+    let mut claims = statement.query([goal])?;
+    while let Some(row) = claims.next()? {
+        let attempt: String = row.get(0)?;
+        if !attempts.contains(attempt.as_str()) {
+            return Err(unavailable());
+        }
+    }
+    if let Some(app) = matched {
+        let operation = &campaign_packet(app)?.operation;
+        let mut result = None;
+        history_current()?;
+        with_packet(
+            operation,
+            Box::new(|packet, packet_current| {
                 let joined = || {
                     history_current()?;
                     packet_current()
                 };
                 joined()?;
-                let attempt = original_attempt(db, app, &scope, packet)?;
+                let attempt = original_attempt(db, app, scope, packet)?;
                 joined()?;
-                let value = publish(attempt, &joined)?;
+                let value = publish(attempt, Some(app), &joined)?;
                 joined()?;
                 result = Some(value);
                 Ok(())
-            }))?;
-            history_current()?;
-            return result.ok_or_else(unavailable);
-        }
-        let reserved: bool = db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM submission_sources WHERE posting_key=?1 AND goal=?2 AND channel='mail')",
-            params![posting, goal],
-            |row| row.get(0),
+            }),
         )?;
-        if reserved {
-            return Err(unavailable());
-        }
         history_current()?;
-        let result = publish(OriginalCampaignMail::ProvedEmpty, history_current)?;
-        history_current()?;
-        Ok(result)
-    })
+        return result.ok_or_else(unavailable);
+    }
+    let reserved: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM submission_sources WHERE posting_key=?1 AND goal=?2 AND channel='mail')",
+        params![posting, goal],
+        |row| row.get(0),
+    )?;
+    if reserved {
+        return Err(unavailable());
+    }
+    history_current()?;
+    let result = publish(OriginalCampaignMail::ProvedEmpty, None, history_current)?;
+    history_current()?;
+    Ok(result)
 }
 
 fn owns_possible_attempt(

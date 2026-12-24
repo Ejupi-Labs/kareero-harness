@@ -8,8 +8,9 @@ use crate::{
     goal_agent::{
         AgentError,
         campaign_history::{
-            OriginalCampaignMail, OriginalCampaignMailScope, ReadOriginalCampaignPacket,
-            with_original_campaign_mail,
+            OriginalCampaignMail, OriginalCampaignMailScope, OriginalCampaignReplies,
+            ReadOriginalCampaignPacket, with_original_campaign_mail,
+            with_original_campaign_replies,
         },
     },
     saved_goal_entries::{HeldSavedGoal, Unavailable},
@@ -56,6 +57,36 @@ pub(crate) fn with_saved_campaign_mail(
             |operation, read| lend_packet(held, posting, choice, operation, read, current),
             |attempt, verify| {
                 publish(attempt, &|| verify().map_err(|_| Unavailable)).map_err(|_| unavailable())
+            },
+        )
+        .map_err(|_| Unavailable)
+    })
+}
+
+/// Lend recorded responses only through the already held posting and its
+/// selected vacancy. The original email, packet and reply ledger must agree.
+pub(crate) fn with_saved_campaign_replies(
+    held: &HeldSavedGoal<'_>,
+    posting: &OwnedPosting,
+    publish: impl FnOnce(
+        OriginalCampaignReplies,
+        &dyn Fn() -> Result<(), Unavailable>,
+    ) -> Result<(), Unavailable>,
+) -> Result<(), Unavailable> {
+    with_saved_choice(held, posting, |choice, current| {
+        let scope = OriginalCampaignMailScope {
+            assessment_id: posting.assessment_id,
+            binding: &posting.binding,
+            version: &posting.version,
+            selection: &choice.selection,
+        };
+        with_original_campaign_replies(
+            held.profile,
+            scope,
+            || current().is_ok(),
+            |operation, read| lend_packet(held, posting, choice, operation, read, current),
+            |replies, verify| {
+                publish(replies, &|| verify().map_err(|_| Unavailable)).map_err(|_| unavailable())
             },
         )
         .map_err(|_| Unavailable)

@@ -159,8 +159,8 @@ ACCEPTED_RETURN = ("mail-writer", "mail-reader")
 ACCEPTED_OWNER = REPORT_OWNER + "accepted_campaign_mail::"
 CASES["mail-writer"] = ACCEPTED_OWNER + "save_the_accepted_campaign_email_from_the_selected_goal"
 CASES["mail-reader"] = ACCEPTED_OWNER + "read_the_accepted_campaign_email_in_a_new_process"
-CHECKS["mail-writer"] = "KAREERO_ACCEPTED_CAMPAIGN_MAIL_CHECK writer originals=1 namesakes=1"
-CHECKS["mail-reader"] = "KAREERO_ACCEPTED_CAMPAIGN_MAIL_CHECK reader originals=1 namesakes=1"
+CHECKS["mail-writer"] = "KAREERO_ACCEPTED_CAMPAIGN_MAIL_CHECK writer originals=1 namesakes=1 replies=2"
+CHECKS["mail-reader"] = "KAREERO_ACCEPTED_CAMPAIGN_MAIL_CHECK reader originals=1 namesakes=1 replies=2"
 ACCEPTED_EVIDENCE = "accepted-campaign-mail-evidence.json"
 REPORT_STEPS = {
     "report-writer": ("enrollment", "unused_witness", "campaign", "applicant", "history", "empty",

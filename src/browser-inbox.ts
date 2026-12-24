@@ -1,6 +1,8 @@
-import { mountApplicationPacket } from './application-packet';
+import { mountApplicationPacket, type ApplicationProfile } from './application-packet';
+import { followPacketVisit } from './application-packet-visit';
+import type { CapturedAttachments } from './local-packets';
 import { savedGroup, savedLabels, savedSourceReads } from './saved-opportunities';
-import { browserAssessmentId, sameListing, validBrowserListing, type BrowserInbox, type BrowserListing } from './browser-listings';
+import { browserAssessmentId, browserSourceLabel, sameListing, validBrowserListing, type BrowserInbox, type BrowserListing } from './browser-listings';
 import { mountVacancyAssessment } from './vacancy-assessment';
 import type { GoalSummary } from './local-goals';
 import { listingDecision, listingGoalChoice, type ListingEnterPress, type ListingGoals } from './listing-decision';
@@ -15,19 +17,23 @@ function control(doc: Document, label: string, action: () => void, primary = fal
 }
 
 function evidence(doc: Document, item: BrowserListing) {
+  const { payload } = item;
+  const publicPosting = payload.schemaVersion === 2;
   const article = doc.createElement('article');
   article.className = 'detail-body browser-observation';
   const heading = doc.createElement('h3');
-  heading.textContent = item.payload.title;
+  heading.textContent = payload.title;
   const excerpt = doc.createElement('p');
-  excerpt.textContent = item.payload.excerpt ?? 'No excerpt was available when this listing was read.';
+  excerpt.textContent = publicPosting ? 'The job description was not captured.'
+    : payload.excerpt ?? 'No excerpt was available when this listing was read.';
   const source = doc.createElement('dl');
   source.className = 'vacancy-facts';
   const pairs = [
-    ['Employer', item.payload.employer ?? 'Unknown'],
-    ['Source', item.payload.source.kind === 'odoo-recruitment' ? 'Odoo recruitment' : item.payload.source.kind],
-    ['Original listing', item.payload.source.originalUrl],
-    ['Read in the browser', item.payload.observedAt],
+    ['Employer', publicPosting ? 'Not captured' : payload.employer ?? 'Unknown'],
+    ['Source', browserSourceLabel(payload)],
+    ['Original listing', payload.source.originalUrl],
+    ...(publicPosting ? [['Public posting ID', payload.source.listingId]] : []),
+    ['Read in the browser', payload.observedAt],
   ];
   for (const [label, value] of pairs) {
     const term = doc.createElement('dt');
@@ -42,9 +48,10 @@ function evidence(doc: Document, item: BrowserListing) {
 
 export { evidence as browserListingEvidence, consistentListings as consistentBrowserListings };
 
-function exactCapture(a: BrowserListing, b: BrowserListing) {
+export function exactCapture(a: BrowserListing, b: BrowserListing) {
   const left = a.payload, right = b.payload;
-  return sameListing(a, b) && left.observedAt === right.observedAt && left.title === right.title
+  return sameListing(a, b) && left.schemaVersion === right.schemaVersion
+    && left.observedAt === right.observedAt && left.title === right.title
     && left.employer === right.employer && left.excerpt === right.excerpt
     && left.source.kind === right.source.kind && left.source.origin === right.source.origin
     && left.source.originalUrl === right.source.originalUrl && left.source.listingId === right.source.listingId;
@@ -56,12 +63,13 @@ function consistentListings(items: BrowserListing[]) {
 }
 
 export function mountBrowserInbox(
-  host: HTMLElement, api: BrowserInbox, goals: ListingGoals, back: () => void, openingPress?: ListingEnterPress,
+  host: HTMLElement, api: BrowserInbox, goals: ListingGoals, back: (exit: HTMLButtonElement) => void, openingPress?: ListingEnterPress,
 ) {
   const doc = host.ownerDocument;
   const exit = control(doc, 'Back', () => {
-    if (screen.hasBack() && available(exit)) leave();
+    if (screen.hasBack() && available(exit)) leave(exit);
   });
+  exit.dataset.inboxExit = '';
   if ('sessionGoalId' in goals) exit.setAttribute('aria-label', 'Back to agent session');
   const screen = listingDecision(host, 'browser-inbox', exit, openingPress);
   const title = 'Browser inbox';
@@ -69,9 +77,9 @@ export function mountBrowserInbox(
   let busy = false;
   let continuation: HTMLButtonElement | undefined;
 
-  function leave() {
+  function leave(exit: HTMLButtonElement) {
     screen.stopInboxRead();
-    back();
+    back(exit);
   }
 
   function available(button: HTMLButtonElement) {
@@ -94,11 +102,10 @@ export function mountBrowserInbox(
   function review(item: BrowserListing, finish: ReturnType<typeof screen.beginInboxRead>) {
     const article = evidence(doc, item);
     const payload = item.payload;
-    const origin = payload.source.kind === 'odoo-recruitment' ? 'Odoo recruitment' : payload.source.kind;
     article.querySelector('h3')!.textContent = 'Listing details';
     const observation = {
       title: payload.title, evidence: article,
-      source: [payload.employer, origin, 'Job ' + payload.source.listingId].filter(Boolean).join(' · '),
+      source: [payload.employer, browserSourceLabel(payload), 'Job ' + payload.source.listingId].filter(Boolean).join(' · '),
     };
     function present(message: string, controls: HTMLElement[] = []) {
       screen.show(title, message, { item: observation, controls });
@@ -157,7 +164,8 @@ export function mountBrowserInbox(
       present('', chooser.controls);
       void chooser.load(focus);
     });
-    const defer = screen.action('Review later', leave);
+    const defer = screen.action('Review later', () => leave(defer));
+    defer.dataset.inboxExit = '';
     finish(title, 'Received on this device. This listing is waiting for a goal.', {
       item: observation, controls: [choose], exit: { label: 'Review later' },
     }, choose, defer);
@@ -188,9 +196,13 @@ export function mountBrowserInbox(
 
 export function mountGoalBrowserListings(
   host: HTMLElement, goalId: string, api: BrowserInbox, openInbox: () => void, entry: HTMLElement = host,
+  goalTitle?: string,
+  continueToMail?: (review: CapturedAttachments, stillHere?: () => boolean) => void,
+  profile?: ApplicationProfile,
 ) {
   const doc = host.ownerDocument;
   const { group, summary, body, report } = savedGroup(doc, 'From your browser');
+  summary.dataset.focus = 'browser-documents';
   const reads = savedSourceReads(group);
   const inbox = control(doc, 'Review browser inbox', openInbox);
   inbox.dataset.focus = 'review-inbox';
@@ -201,6 +213,9 @@ export function mountGoalBrowserListings(
   let busy = false;
   let assessment: ReturnType<typeof mountVacancyAssessment> | null = null;
   let returnTo: { item: BrowserListing; kind: 'assessment' | 'packet' } | null = null;
+  let resuming: {
+    item: BrowserListing; review: CapturedAttachments; visit: ReturnType<typeof followPacketVisit>; open?: () => void;
+  } | undefined;
 
   function renderRow(item: BrowserListing, label: string) {
     const article = evidence(doc, item);
@@ -209,21 +224,35 @@ export function mountGoalBrowserListings(
     caption.textContent = label;
     const actions = doc.createElement('div');
     actions.className = 'actions saved-actions';
-    const open = (kind: 'assessment' | 'packet') => {
+    const open = (kind: 'assessment' | 'packet', returnReview?: CapturedAttachments) => {
       if (!live || busy || assessment || !group.open || !body.contains(article)) return;
-      returnTo = { item, kind };
+      const retainedItem = structuredClone(item);
+      returnTo = { item: retainedItem, kind };
       const review = doc.createElement('section');
       review.className = 'vacancy-search';
       body.replaceChildren(review);
-      const mount = kind === 'packet' ? mountApplicationPacket : mountVacancyAssessment;
-      assessment = mount(review, { goalId, vacancyId: browserAssessmentId(item) }, () => {
-        if (!live) return;
+      const scope = { goalId, vacancyId: browserAssessmentId(retainedItem) };
+      const back = () => {
+        if (!live || !body.contains(review)) return;
         const owner = doc.activeElement;
         void refresh(owner instanceof HTMLElement && review.contains(owner) ? owner : undefined);
+      };
+      const mail = continueToMail && ((files: CapturedAttachments, current?: () => boolean) => {
+        const stillHere = () => live && body.contains(review) && (!current || current());
+        const capture = files.packet.reviewed.source.browserObservation;
+        if (stillHere() && files.packet.operation.goalId === goalId && files.packet.operation.vacancyId === scope.vacancyId
+            && capture && exactCapture(retainedItem, capture)) continueToMail(files, stillHere);
       });
+      assessment = kind === 'packet'
+        ? mountApplicationPacket(review, scope, back, undefined, undefined, { origin: 'goal', listing: retainedItem, goalTitle }, mail, returnReview, profile)
+        : mountVacancyAssessment(review, scope, back);
     };
+    if (resuming && exactCapture(resuming.item, item)) {
+      const selected = resuming.review;
+      resuming.open = () => open('packet', selected);
+    }
     const assess = control(doc, 'Assess for this goal', () => open('assessment'));
-    const packet = control(doc, 'Prepare application packet', () => open('packet'));
+    const packet = control(doc, 'Prepare or reopen CV and letter', () => open('packet'));
     for (const button of [assess, packet]) {
       button.setAttribute('aria-label', `${button.textContent} for ${item.payload.title}, from your browser, ${label}`);
     }
@@ -236,7 +265,7 @@ export function mountGoalBrowserListings(
     decision.append(identity, actions);
     article.prepend(decision);
     body.append(article);
-    return returnTo && sameListing(returnTo.item, item) ? (returnTo.kind === 'packet' ? packet : assess) : null;
+    return returnTo && exactCapture(returnTo.item, item) ? (returnTo.kind === 'packet' ? packet : assess) : null;
   }
 
   async function refresh(owner?: HTMLElement) {
@@ -261,9 +290,16 @@ export function mountGoalBrowserListings(
       })));
       read.update(() => {
         body.replaceChildren();
-        for (const [i, item] of items.entries()) target = renderRow(item, labels[i]) ?? target;
+        for (const [i, item] of items.entries()) {
+          const label = item.payload.schemaVersion === 2
+            ? [browserSourceLabel(item.payload), item.payload.source.listingId, labels[i]].join(' · ')
+            : labels[i];
+          target = renderRow(item, label) ?? target;
+        }
+        const missing = (returnTo && target === summary) || (resuming && !resuming.open);
         returnTo = null;
-        report(items.length ? `${items.length} linked` : 'No browser listings linked to this goal.');
+        const count = items.length ? `${items.length} linked` : 'No browser listings linked to this goal.';
+        report(missing ? 'The previously opened Browser listing could not be matched. ' + count : count);
         if (!items.length) body.append('Review the browser inbox to link a listing to this goal.');
       });
     } catch {
@@ -282,9 +318,32 @@ export function mountGoalBrowserListings(
     } finally {
       busy = false;
       read.finish(live ? (group.open ? target : summary) : undefined);
+      const requested = resuming;
+      resuming = undefined;
+      if (requested) {
+        const current = requested.visit.current();
+        requested.visit.stop();
+        if (current && live && group.open) requested.open?.();
+      }
     }
   }
 
   void refresh();
-  return { dispose() { live = false; reads.dispose(); assessment?.dispose(); assessment = null; } };
+  return {
+    resume(review: CapturedAttachments) {
+      const saved = review.packet;
+      const item = saved.reviewed.source.browserObservation;
+      if (!live || !busy || resuming || assessment || !group.open || doc.activeElement !== summary
+          || !item || saved.operation.goalId !== goalId || saved.operation.vacancyId !== browserAssessmentId(item)) return;
+      resuming = { item, review: structuredClone(review), visit: followPacketVisit(group) };
+    },
+    dispose() {
+      live = false;
+      resuming?.visit.stop();
+      resuming = undefined;
+      reads.dispose();
+      assessment?.dispose();
+      assessment = null;
+    },
+  };
 }

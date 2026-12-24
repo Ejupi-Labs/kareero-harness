@@ -1,4 +1,5 @@
 import { isGoalId } from './local-goals';
+import { replyLimit, replyResponseLabels, validReplyNote, type ReplyDraft } from './employer-reply';
 
 export type PostingReference = { goalTitle: string; title: string; organization: string | null; sourceUrl: string };
 
@@ -73,7 +74,7 @@ export function checkedCampaignEmail(raw: unknown, posting: PostingReference): C
     if (row.receipt !== null) return null;
     fields.push('receipt');
   }
-  if (!exactFields(row, fields) || !isGoalId(row.reference) || typeof row.preview !== 'string' ||
+  if (!exactFields(row, fields) || !isGoalId(row.reference) || row.reference.length !== 36 || typeof row.preview !== 'string' ||
       row.preview !== posting.title || !row.preview.length || row.preview.length > 800 ||
       [...row.preview].length > 400 || /[\p{Cc}\p{Cs}]/u.test(row.preview)) return null;
   return { status: row.status, reference: row.reference, preview: row.preview };
@@ -83,6 +84,30 @@ export function calendarDate(value: string) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith('0000-')) return false;
   const date = new Date(value + 'T00:00:00Z');
   return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
+export type CampaignHistoryReply = ReplyDraft & { revision: number; recordedAt: string };
+const replyRecording = /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{0,8}[1-9])?Z$/u;
+
+export function checkedCampaignHistoryReplies(raw: unknown, posting: PostingReference, attempt: string): CampaignHistoryReply[] | null {
+  if (!exactFields(raw, ['posting', 'reference', 'replies']) || !isGoalId(attempt) || attempt.length !== 36 || raw.reference !== attempt
+      || !exactFields(raw.posting, ['goalTitle', 'title', 'organization', 'sourceUrl']) || !samePosting(raw.posting, posting)
+      || !Array.isArray(raw.replies) || raw.replies.length > replyLimit) return null;
+  const replies: CampaignHistoryReply[] = [];
+  let previous: number | undefined;
+  for (const row of raw.replies) {
+    if (!exactFields(row, ['revision', 'response', 'receivedOn', 'note', 'recordedAt'])
+        || typeof row.revision !== 'number' || !Number.isSafeInteger(row.revision) || row.revision < 2
+        || (previous !== undefined && row.revision >= previous)
+        || typeof row.response !== 'string' || !Object.hasOwn(replyResponseLabels, row.response)
+        || !(row.receivedOn === null || typeof row.receivedOn === 'string' && calendarDate(row.receivedOn))
+        || !validReplyNote(row.note) || typeof row.recordedAt !== 'string' || replyRecording.exec(row.recordedAt)?.[0] !== row.recordedAt
+        || !calendarDate(row.recordedAt.slice(0, 10))) return null;
+    replies.push({ revision: row.revision, response: row.response as ReplyDraft['response'],
+      receivedOn: row.receivedOn, note: row.note, recordedAt: row.recordedAt });
+    previous = row.revision;
+  }
+  return replies;
 }
 
 export function validReport(row: ApplicantReport): boolean {
