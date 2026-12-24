@@ -3197,7 +3197,8 @@ class FirefoxPopupControls(unittest.TestCase):
                     extra["description"] = "Synthetic native description"
 
                 question = self.materialized_permission_question(fixture)
-                with self.materialized_permission_session(question) as session, +                        patch.object(firefox, "input_command") as send:
+                with self.materialized_permission_session(question) as session, \
+                        patch.object(firefox, "input_command") as send:
                     state, offer = session.observe_permission()
                 send.assert_not_called()
                 if blocked:
