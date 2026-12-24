@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { draftFixture, fixtureId as id } from './campaign-cv-draft.test-fixture';
 import { occurrence, type WordingReceipt } from './campaign-cv-wording';
@@ -302,6 +304,28 @@ it.each(routes)('returns passive Check feedback alongside the exact paragraph ac
   expect(app.native.mock.calls.map(([command]) => command)).toEqual(['campaign_cv_wording', 'read_campaign_cv_draft']);
 });
 
+it.each(routes)('keeps focus clearance below both file decisions on the %s', async route => {
+  const app = await openAuthoredDraft(route);
+  const css = document.createElement('style');
+  css.textContent = readFileSync(join(import.meta.dirname, 'styles.css'), 'utf8');
+  document.head.append(css);
+  try {
+    const review = app.find('Review CV file')!;
+    review.focus();
+    const check = (button: HTMLButtonElement) => {
+      expect(document.activeElement).toBe(button);
+      const section = button.closest<HTMLElement>('.campaign-cv-file')!;
+      const end = getComputedStyle(section).getPropertyValue('padding-block-end');
+      expect(parseFloat(end) * (end.endsWith('rem') ? 16 : 1)).toBeGreaterThanOrEqual(8);
+    };
+    check(review);
+    await app.click('Review CV file');
+    check(app.find('Save this document')!);
+    expect(app.present).toHaveBeenCalledTimes(1);
+    expect(app.save).not.toHaveBeenCalled();
+  } finally { css.remove(); }
+});
+
 it.each(routes)('reviews the exact authored revision before a separate file Save from the %s', async route => {
   const app = await openAuthoredDraft(route);
   expect(app.find('Save this document')).toBeUndefined();
@@ -437,6 +461,7 @@ it.each(routes)('requires a refresh after a stale Review and keeps an earlier pe
   compare.click();
   expect(app.root.querySelector('.campaign-cv-comparison')).toBeNull();
   expect(app.find('Save this document')).toBeUndefined();
+  expect(app.find('Check this file save')).toBeTruthy();
   expect(app.save).not.toHaveBeenCalled();
   expect(app.check).not.toHaveBeenCalled();
 });
@@ -489,7 +514,7 @@ it.each(routes.flatMap(route => (['Review', 'later focus', 'outside focus', 'sel
       if (attention === 'selected progress') expect(selected.hidden).toBe(true);
     }
     expect(app.find('Save this document')).toBeUndefined();
-    expect(app.find('Check this file save')).toBeUndefined();
+    expect(app.find('Check this file save')).toBeTruthy();
     review.click();
     expect(app.native.mock.calls).toEqual([['present_campaign_cv_draft_export', { input: app.input }]]);
     expect(app.find('Restore previous order')?.hasAttribute('aria-disabled')).toBe(false);

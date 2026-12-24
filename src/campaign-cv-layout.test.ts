@@ -162,7 +162,7 @@ const mutations: [string, (value: LayoutPreview) => unknown][] = [
   ['an extra layout field', v => { Object.assign(v.layout, { words: 'Other' }); return v; }],
   ['omitted repeated words', v => { v.paragraphs.splice(5, 1); return v; }],
   ['duplicated words', v => { v.paragraphs.splice(5, 0, v.paragraphs[5]); return v; }],
-  ['changed word punctuation', v => { v.paragraphs[4].text = repeated.replace('&', 'and'); return v; }],
+  ['changed word punctuation', v => { v.paragraphs[4].text = 'I organized l’atelier — café and <stock>.'; return v; }],
   ['reordered sections', v => { [v.paragraphs[6], v.paragraphs[7]] = [v.paragraphs[7], v.paragraphs[6]]; return v; }],
   ['equal words with the other fact provenance', v => { v.paragraphs[4].provenance = v.paragraphs[6].provenance; return v; }],
   ['changed narrative digest', v => { Object.assign(v.paragraphs[1].provenance, { contentDigest: 'e'.repeat(64) }); return v; }],

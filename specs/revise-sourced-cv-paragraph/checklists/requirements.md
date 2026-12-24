@@ -11,3 +11,4 @@
 - [ ] Can the person scroll, move the caret, form or copy a selection and still release the opening key without changing the proposal, while retaining independent typing and later reading?
 - [ ] Does each paragraph action show the full outline on Tab and Shift+Tab, with clear, selectable wording and source at both widths and text sizes in both themes?
 - [ ] Can a reviewer verify the complete accuracy label, checkbox and painted focus on real forward and reverse keyboard arrival, with explicit confirmation and Save and no delayed reply overriding later reading?
+- [ ] Can a person deliberately Check the exact unconfirmed plain or authored Word file after reopening, distinguish an absent and unavailable confirmation, continue editing or return, and recover the original separately after a newer head? Are existing membership, same-visit pending Save and History behaviors preserved?
