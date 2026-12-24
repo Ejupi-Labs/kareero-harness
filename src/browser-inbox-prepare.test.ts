@@ -153,12 +153,12 @@ describe('preparing the exact Browser job immediately after assignment', () => {
       expect(view.packets.mock.calls.map(([command]) => command)).toEqual(['get_packet_context']);
       if (saved) {
         await view.click('Open saved version 1', packet);
-        expect(packet.textContent).toContain(view.review.reviewed.draft.narrative);
+        expect(view.root.querySelector('.captured-packet')?.textContent).toContain(view.review.reviewed.draft.narrative);
         expect(view.packets.mock.calls.map(([command]) => command)).toEqual(['get_packet_context', 'get_application_packet']);
       } else {
         expect(packet.textContent).toContain('Name (optional)');
       }
-      await view.click('Back to listing', packet);
+      await view.click('Back to listing', view.root.querySelector<HTMLElement>('.captured-packet')!);
       expect(document.activeElement?.textContent).toBe(prepare);
       if (surface === 'Agent') {
         await view.click('Back', confirmation);
