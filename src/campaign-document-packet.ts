@@ -16,6 +16,7 @@ export type PacketReceipt = {
   operation: PacketOperation;
   state: 'reviewed' | 'saved';
   binding: { campaignId?: string; pantaContextId?: string; assessmentId: string; selection: PacketSelection; members: PacketMember[];
+    localPreparation?: 'edited_cv';
     eligibility: { goalId: string; assessmentId: string; vacancySourceIdentity: SourceIdentity; observationRevision: { identity: SourceIdentity; verificationId: string; responseSha256: string; contentSha256: string; textSha256: string }; selectedFacts: { id: string; revision: string }[] };
     source: { goalId: string; vacancyId: string; listingTitle: string; officialSource: SourceVersion } };
 };
@@ -52,7 +53,8 @@ function safeIdentity(i: SourceIdentity) { return !!i && [i.authority, i.tenant,
 function sameIdentity(a: SourceIdentity, b: SourceIdentity) { return a.authority === b.authority && a.tenant === b.tenant && a.postingId === b.postingId; }
 function sameBinding(a: PacketReceipt, b: PacketReceipt) {
   const x = a.binding, y = b.binding, p = x.source.officialSource, q = y.source.officialSource;
-  return x.campaignId === y.campaignId && x.pantaContextId === y.pantaContextId && x.assessmentId === y.assessmentId && sameSelection(x.selection, y.selection) && sameMembers(x.members, y.members)
+  return x.campaignId === y.campaignId && x.pantaContextId === y.pantaContextId && x.assessmentId === y.assessmentId &&
+    x.localPreparation === y.localPreparation && sameSelection(x.selection, y.selection) && sameMembers(x.members, y.members)
     && x.source.goalId === y.source.goalId && x.source.vacancyId === y.source.vacancyId && x.source.listingTitle === y.source.listingTitle
     && sameIdentity(p, q) && p.verificationId === q.verificationId && p.responseSha256 === q.responseSha256 && p.contentSha256 === q.contentSha256 && p.textSha256 === q.textSha256
     && x.eligibility.goalId === y.eligibility.goalId && x.eligibility.assessmentId === y.eligibility.assessmentId
@@ -77,7 +79,9 @@ function validReceipt(value: PacketReceipt, context: PacketContext): boolean {
     && b.source.officialSource.contentSha256 === b.eligibility.observationRevision.contentSha256
     && b.source.officialSource.textSha256 === b.eligibility.observationRevision.textSha256
     && Array.isArray(b.members) && b.members.length > 0 && b.members.length <= 32 && b.members.every(validMember)
-    && new Set(b.members.map(m => m.fileVersionId)).size === b.members.length;
+    && new Set(b.members.map(m => m.fileVersionId)).size === b.members.length
+    && (!('localPreparation' in b) || (Object.hasOwn(b, 'localPreparation') && b.localPreparation === 'edited_cv'
+      && !!b.campaignId && b.members.some(member => member.role === 'cv')));
 }
 export function validGoalReceipt(value: PacketReceipt, goalId: string): boolean {
   const b = value?.binding;
@@ -311,6 +315,11 @@ export function createCampaignPacket(options: Options) {
     if (review) {
       const blocked = held(review);
       const card = doc.createElement('section'); const title = doc.createElement('h2'); title.tabIndex = -1; title.dataset.packetFocus = 'review'; title.textContent = review.state === 'saved' ? 'Saved packet' : 'Review your packet'; card.append(title);
+      if (review.binding.localPreparation === 'edited_cv') {
+        const scope = doc.createElement('p');
+        scope.textContent = 'Local preparation only. This packet includes a CV with edited wording. You can save and read it here. Sending is unavailable.';
+        card.append(scope);
+      }
       const packetId = doc.createElement('p');
       packetId.textContent = 'Packet version ' + review.operation.packetVersionId; card.append(packetId);
       const source = doc.createElement('p'); source.textContent = `Opportunity: ${review.binding.source.listingTitle}`; card.append(source);
@@ -341,10 +350,10 @@ export function createCampaignPacket(options: Options) {
         card.append(warning);
       } else if (review.state === 'reviewed') {
         card.append(button(doc, 'Save this packet', 'save', () => void save(), !canUse(review)));
-      } else if (scoped(review)) {
+      } else if (scoped(review) && !review.binding.localPreparation) {
         const saved = review;
         const next = options.onReviewDelivery ?? options.onReviewEmail;
-        const continueReview = () => { if (canUse(saved)) next?.(saved); };
+        const continueReview = () => { if (canUse(saved) && !saved.binding.localPreparation) next?.(saved); };
         if (options.onReviewDelivery) {
           card.append(button(doc, 'Review application channels', 'review-delivery', continueReview, !canUse(saved)));
         } else if (options.onReviewEmail) {
@@ -425,7 +434,8 @@ export function createCampaignPacket(options: Options) {
       const id = item.operation.packetVersionId, active = scoped(item);
       const state = active ? item.state === 'saved' ? 'Saved' : 'Review'
         : item.state === 'saved' ? 'Earlier saved packet, review again before use' : 'Earlier review, needs a new review';
-      const name = doc.createElement('p'); name.textContent = state + ' · Packet version ' + id;
+      const name = doc.createElement('p');
+      name.textContent = state + (item.binding.localPreparation ? ' · Local preparation only' : '') + ' · Packet version ' + id;
       const members = doc.createElement('ul'); members.id = prefix + 'members-' + id;
       for (const member of item.binding.members) {
         const file = doc.createElement('li');

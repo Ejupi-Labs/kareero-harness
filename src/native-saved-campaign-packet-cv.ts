@@ -90,7 +90,8 @@ function validReference(reference: unknown): reference is SavedPacketCvReference
       typeof reference.memberIndex !== 'number' || !Number.isSafeInteger(reference.memberIndex) || reference.memberIndex < 0 ||
       !keys(reference.packet, 'operation', 'state', 'binding') || reference.packet.state !== 'saved' ||
       !keys(reference.packet.operation, 'packetVersionId', 'reviewDigest') ||
-      !keys(reference.packet.binding, 'campaignId', 'assessmentId', 'selection', 'members', 'eligibility', 'source')) return false;
+      !closed(reference.packet.binding, ['campaignId', 'assessmentId', 'selection', 'members', 'eligibility', 'source'],
+        ['localPreparation'])) return false;
   const binding = reference.packet.binding;
   return binding.campaignId === reference.entry.campaignId &&
     keys(binding.selection, 'goalId', 'vacancyId', 'postingIndex', 'revision') &&
@@ -107,11 +108,19 @@ function validOriginal(value: unknown, reference: SavedPacketCvReference): value
       !keys(value.operation, 'operationId', 'reviewDigest') || !keys(value.document, ...documentFields) ||
       !isGoalId(value.operation.operationId) || !digest(value.operation.reviewDigest) || !digest(value.contentDigest) ||
       !(value.document.duplicateOf === null || isGoalId(value.document.duplicateOf)) ||
-      !keys(value.draft, 'request', 'eligibility', 'source', 'facts', 'paragraphs') ||
+      !closed(value.draft, ['request', 'eligibility', 'source', 'facts', 'paragraphs'],
+        reference.packet.binding.localPreparation === 'edited_cv' ? ['authoredWording'] : []) ||
       !closed(value.draft.request, ['campaignId', 'assessmentId', 'selection', 'kind', 'language', 'facts', 'narrative'], ['operationId']) ||
       value.draft.request.kind !== 'cv' || !evidenceFields(value.draft.eligibility, value.draft.source)) return false;
   const binding = reference.packet.binding, member = binding.members[reference.memberIndex];
   const request = value.draft.request, document = value.document;
+  // A local packet may also contain an unedited CV. Only an actual authored
+  // review can add wording, and its root must be a different operation.
+  if ('authoredWording' in value.draft) {
+    const wording = value.draft.authoredWording;
+    if (!object(wording) || !keys(wording.root, 'operationId', 'reviewDigest') ||
+        wording.root.operationId === value.operation.operationId) return false;
+  }
   return request.campaignId === binding.campaignId && request.assessmentId === binding.assessmentId &&
     exactSavedPacketValue(request.selection, binding.selection) && exactSavedPacketValue(value.draft.eligibility, binding.eligibility) &&
     exactSavedPacketValue(value.draft.source, binding.source) && document.fileVersionId === member.fileVersionId &&
@@ -242,6 +251,8 @@ function validComparisonDraft(view: DraftView, scope: DraftScope, original: Conf
       !keys(view.requests, 'saves', 'nextBefore') || !validReview(view.review) ||
       !validDraftView(view, scope.context, validReview) ||
       (view.review.draft.sectionMembership === undefined && !validDraftSaveHistory(view, view.requests.saves))) return false;
+  const authored = original.review.draft.authoredWording;
+  if (authored && (authored.draftId !== view.binding.draftId || !exactSavedPacketValue(authored.root, view.root))) return false;
   const operation = original.review.operation;
   const known = [view.root, view.head.operation, view.head.parent, view.previous?.operation, view.previous?.parent,
     ...view.requests.saves.flatMap(({ request, outcome }) => [request.parent,
