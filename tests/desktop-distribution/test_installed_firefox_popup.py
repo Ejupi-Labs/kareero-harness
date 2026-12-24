@@ -3875,6 +3875,8 @@ class FirefoxPopupControls(unittest.TestCase):
                         return acquire_desktop(index)
 
                     firefox.pyatspi.Registry.getDesktop.side_effect = acquire
+                    # Keep the counter while letting the native reader classify an incomplete tree.
+                    session.permission_snapshot.side_effect = lambda: firefox.FirefoxSession.permission_snapshot(session)
                     with self.failure(firefox.PERMISSION_EVIDENCE):
                         session.wait_permission_offer(1)
                     self.assertEqual(list(acquisitions), [True, True])
