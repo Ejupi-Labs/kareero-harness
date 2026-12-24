@@ -138,13 +138,27 @@ FIREFOX_QUESTION_PRESENTATION = frozenset({
 })
 
 
+FIREFOX_QUESTION_PANEL_STATES = frozenset({
+    "withheld", "attributes", "ownership", "container", "identifiers", "containment",
+    "wording-witnesses", "choice-witnesses", "competing-choice",
+}) | FIREFOX_QUESTION_PRESENTATION - {"eligible"}
+
+
 def paired_diagnostic_reason(reason):
-    if not isinstance(reason, str) or len(reason) > 160:
+    if not isinstance(reason, str) or len(reason) > 215:
         return False
     parts = reason.split(":")
-    if len(parts) != 7:
+    if len(parts) not in (7, 10):
         return False
-    prefix, attributes, topology, markers, candidate, marked, unmarked = parts
+    prefix, attributes, topology, markers, candidate, marked, unmarked = parts[:7]
+    if len(parts) == 10:
+        counts, panel, flat = parts[7:]
+        if (attributes != "complete-unmarked" or len(counts) != 7 or any(count not in "0123" for count in counts)
+                or panel not in FIREFOX_QUESTION_PANEL_STATES
+                or flat not in ("wording", "labels", "choices", "actions", "none")
+                or (flat == "none") == (unmarked == "duplicates")
+                or ((topology != "retained" or markers == "outside") and panel != "withheld")):
+            return False
     if (prefix != FIREFOX_PAIRED_DIAGNOSTIC or attributes not in FIREFOX_QUESTION_ATTRIBUTES
             or markers not in ("inside", "outside") or candidate not in ("eligible", "ineligible")):
         return False

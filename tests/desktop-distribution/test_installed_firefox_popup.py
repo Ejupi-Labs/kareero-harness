@@ -2671,6 +2671,15 @@ class FirefoxPopupControls(unittest.TestCase):
             self.assertIsNone(checked(dict(paired, reason=invalid)))
         self.assertIsNone(check.checked_result(dict(check.new_receipt(pins), reason=reason), pins, 0))
 
+        reason = ("firefox-permission-offer-paired-diagnostic:"
+                  "complete-unmarked:retained:inside:eligible:withheld:duplicates:0111112:attributes:labels")
+        paired = dict(receipt, reason=reason)
+        self.assertEqual(checked(paired), paired)
+        self.assertIsNone(checked(dict(paired, reason=reason.replace("0111112", "0111119"))))
+        self.assertIsNone(checked(dict(paired, reason=reason.replace("labels", "none"))))
+        self.assertIsNone(checked(dict(paired, reason=reason.replace("attributes", "eligible"))))
+        self.assertIsNone(checked(dict(paired, observations=list(check.FIREFOX_VISIT[:index + 1]))))
+
         baseline = check.FIREFOX_VISIT.index("firefox-fixture-opened") + 1
         self.assertIsNone(checked(dict(receipt, reason="firefox-permission-preopen-first-object-changed",
                                        observations=list(check.FIREFOX_VISIT[:baseline]))))
@@ -2865,6 +2874,119 @@ class FirefoxPopupControls(unittest.TestCase):
                     session.permission_snapshot.return_value = baseline
                     self.assertEqual(session.observe_permission(baseline), ("absent", None))
                 send.assert_not_called()
+
+    def test_anonymous_paired_panel_refuses_incomplete_markers_and_hidden_competing_choices(self):
+        for issue, diagnostic in (
+                ("attributes", "attributes"), ("list", "wording-witnesses"),
+                ("target", "choice-witnesses"), ("duplicate", "identifiers"),
+                ("outside", "containment"), ("hidden", "competing-choice"),
+                ("overlap", "overlap"), ("owner", "ownership"),
+        ):
+            with self.subTest(issue=issue):
+                session, _, rows = self.anonymous_paired_stock_permission(nested=issue in ("duplicate", "outside"))
+                question = rows[2]
+                allow = next(item for item in rows if item["native_path"] == "/notification/6")
+                deny_host = next(item for item in rows if item["native_path"] == "/wrapper/deny")
+                if issue == "attributes":
+                    allow.update(permission_marks_complete=False, permission_attributes="duplicate")
+                elif issue == "list":
+                    next(item for item in rows if item["native_path"] == "/permissions-list").pop("permission_marks")
+                elif issue == "target":
+                    allow.pop("permission_marks")
+                elif issue in ("duplicate", "outside", "hidden"):
+                    extra = dict(row("Allow" if issue != "duplicate" else "", "button" if issue == "hidden" else "panel",
+                                     ancestors=(*question["ancestors"], ("notification", ""))),
+                                 owner=PID, native_path="/unexpected", permission_marks_complete=True,
+                                 permission_attributes="complete-unmarked",
+                                 path=(*question["path"], 7 if issue == "hidden" else 1))
+                    if issue == "duplicate":
+                        extra.update(permission_marks=frozenset({"notification"}),
+                                     permission_attributes="complete-marked")
+                    if issue == "hidden":
+                        extra["states"] = set()
+                    rows.append(extra)
+                elif issue == "overlap":
+                    allow["rect"] = deny_host["rect"]
+                    next(item for item in rows if item["native_path"] == "/wrapper/allow")["rect"] = allow["rect"]
+                else:
+                    allow["owner"] = PID + 1
+                self.extension_structure(rows)
+                with patch.object(firefox, "input_command") as send:
+                    state, offer = session.observe_permission(rows)
+                    self.assertIsNone(offer)
+                    self.assertEqual(state.split(":")[-2], diagnostic)
+                send.assert_not_called()
+
+    def test_anonymous_paired_panel_rechecks_markers_before_click_and_before_departure(self):
+        session, baseline, rows = self.anonymous_paired_stock_permission(nested=True)
+        state, offer = session.observe_permission(rows)
+        self.assertEqual(state, "live")
+        session.permission_prior = offer
+        changed = [dict(item) for item in rows]
+        inner = next(item for item in changed if item["native_path"] == "/nested-question")
+        inner["permission_attributes"] = "malformed"
+        self.extension_structure(changed)
+        session.permission_snapshot.side_effect = [rows, changed]
+        with self.permission_clock(), self.failure(firefox.PERMISSION_OFFER_CHANGED), \
+                patch.object(firefox, "input_command") as send:
+            session.click_permission_offer(offer, 10)
+        self.assertEqual([call.args[:2] for call in send.call_args_list], [("xdotool", "mousemove")])
+        self.assertFalse(session.permission_click_started)
+        session.permission_click_started = session.permission_click_completed = True
+        self.assertEqual(session.observe_permission(changed), (firefox.PERMISSION_PROMPT_UNSETTLED, None))
+        session.permission_snapshot.side_effect = None
+        session.permission_snapshot.return_value = baseline
+        self.assertEqual(session.observe_permission(baseline), ("absent", None))
+
+    def test_both_anonymous_shapes_are_proved_from_the_installed_native_reader(self):
+        attributes = {
+            "notification": "id:addon-webext-permissions-notification",
+            "permissions": "id:addon-webext-perm-list-required",
+            "collection": "id:addon-webext-perm-list-data-collection",
+            "caption": "class:popup-notification-description",
+            "list-item": "tag:li",
+        }
+        for nested in (True, False):
+            with self.subTest(nested=nested):
+                _, _, fixture = self.anonymous_paired_stock_permission(nested=nested)
+                root = fixture[2]
+
+                def build(row):
+                    descendants = [build(child) for child in sorted(fixture, key=lambda item: item["path"])
+                                   if child["path"][:-1] == row["path"]]
+                    native = native_node(row["role"], row["name"], row["states"], descendants)
+                    x, y, width, height = row["rect"]
+                    native.queryComponent.return_value.getExtents.return_value = types.SimpleNamespace(
+                        x=x, y=y, width=width, height=height)
+                    native.queryText.return_value.characterCount = len(row["text"])
+                    native.queryText.return_value.getText.return_value = row["text"]
+                    marks = row.get("permission_marks", ())
+                    values = [attributes[mark] for mark in marks if mark in attributes]
+                    if "button-host" in marks:
+                        side = "primary" if "allow" in marks else "secondary"
+                        values += ["tag:moz-button", f"class:popup-notification-{side}-button"]
+                    if "inner-button" in marks:
+                        values += ["tag:button", "id:main-button"]
+                    native.getAttributes.return_value = values
+                    return native
+
+                question = build(root)
+                empty = native_node("notification", "", {"VISIBLE", "SHOWING"})
+                empty.get_interfaces.return_value = ["Accessible", "Component"]
+                before = self.permission_desktop(empty)
+                during = self.permission_desktop(empty, question)
+                with self.acquired_permissions(before, before, during, held_desktop=before):
+                    session = self.empty_notification_session(None)
+                    session.permission_snapshot.side_effect = lambda: firefox.firefox_tree(PID)
+                    session.capture_empty_notification_baseline()
+                    context, notice = session.preopen_notification
+                    session.permission_context = context
+                    session.empty_notification = (notice, None)
+                    session.permission_request_started = True
+                    state, offer = session.observe_permission()
+                self.assertEqual(state, "live")
+                self.assertEqual(offer.target["permission_marks"], {"inner-button"})
+                self.assertEqual(offer.target["name"], "Allow")
 
     def test_native_stock_reader_keeps_descendant_markers_under_anonymous_notification(self):
         states = {"VISIBLE", "SHOWING"}
