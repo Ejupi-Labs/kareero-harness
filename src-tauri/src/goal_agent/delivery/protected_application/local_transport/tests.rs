@@ -99,7 +99,11 @@ fn counts_the_guarded_transfer_and_verified_arrival_separately() {
     assert_eq!((counts.entries(), counts.arrivals()), (0, 0));
     transfer.enter(super::super::EntryGuard(&mut ())).unwrap();
     assert_eq!((counts.entries(), counts.arrivals()), (1, 0));
-    let arrival = receiver.observe().unwrap().unwrap();
+    let arrival = std::thread::spawn(move || receiver.observe())
+        .join()
+        .unwrap()
+        .unwrap()
+        .unwrap();
     assert_eq!((observer.entries(), observer.arrivals()), (1, 1));
     let reference = arrival
         .into_reference(original.attempt_id.as_deref().unwrap())
