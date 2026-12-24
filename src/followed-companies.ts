@@ -3,7 +3,7 @@ import { captureDocumentScroll } from './document-recovery-feedback';
 import { verifiedOpeningActivationKey } from './verified-openings';
 import { focusWorkspaceControl } from './workspace-focus';
 import { mountSavedEmployerExclusion, type SavedEmployerExclusionPort } from './excluded-employers';
-import { mountPrivateExperience } from './private-experience';
+import { mountPrivateExperience, type PrivateExperiencePort } from './private-experience';
 import {
   companyText, officialPageUrl, type CompanyDetails, type CompanyFollowResult,
   type CompanyReview, type CompanyShelf, type CompanySource, type CompanySourceCheck,
@@ -119,6 +119,7 @@ export function mountFollowedCompanies(
   goalTitle: string,
   current: () => boolean,
   exclusionPort?: SavedEmployerExclusionPort,
+  companyNote?: PrivateExperiencePort,
 ) {
   const doc = host.ownerDocument;
   const view = doc.defaultView!;
@@ -592,26 +593,32 @@ export function mountFollowedCompanies(
         </div>
         ${exclusionPort ? '<div data-company-exclusion-action></div>' : ''}`;
 
-      if (exclusionPort && (value.checkStatus === 'confirmed' || value.checkStatus === 'unchanged')) {
+      const verified = value.checkStatus === 'confirmed' || value.checkStatus === 'unchanged';
+      if (exclusionPort && verified) {
         exclusion = mountSavedEmployerExclusion({
           opener: find('exclusion-action'), panel: find('exclusion-review'), source: detail,
           evidence: value.evidence, port: exclusionPort, current: admits,
         });
         detailSignal.addEventListener('abort', retireExclusion, { once: true });
-        if (exclusionPort.privateExperience) {
-          const noteRoot = doc.createElement('div');
-          noteRoot.className = 'company-private-note';
-          find('reason').closest('.company-reason')!.after(noteRoot);
-          const openedNote = mountPrivateExperience({
-            root: noteRoot, target: { kind: 'company', evidence: value.evidence },
-            employer: identity, port: exclusionPort.privateExperience, current: admits,
-          });
-          privateNote = openedNote;
-          detailSignal.addEventListener('abort', () => {
-            openedNote.dispose();
-            if (privateNote === openedNote) privateNote = undefined;
-          }, { once: true });
-        }
+      }
+      const notePort = companyNote ?? exclusionPort?.privateExperience;
+      if (notePort && verified) {
+        const noteRoot = doc.createElement('div');
+        noteRoot.className = 'company-private-note';
+        find('reason').closest('.company-reason')!.after(noteRoot);
+        const openedNote = mountPrivateExperience({
+          root: noteRoot, target: { kind: 'company', evidence: value.evidence },
+          employer: identity, port: notePort, current: admits,
+          ordinary: companyNote ? {
+            captureFocus: trigger => focusLease(trigger, detailSignal, true),
+            protectActivation: (controls, noteSignal) => protectActivationKeys(controls, noteSignal, true),
+          } : undefined,
+        });
+        privateNote = openedNote;
+        detailSignal.addEventListener('abort', () => {
+          openedNote.dispose();
+          if (privateNote === openedNote) privateNote = undefined;
+        }, { once: true });
       }
 
       let resolution: CompanySourceCheck | undefined;
@@ -749,7 +756,7 @@ export function mountFollowedCompanies(
           void reread(focusLease(trigger, detailSignal, true), trigger, 'website');
         });
         listen('open-source', detailSignal, trigger => {
-          if (!admits()) return;
+          if (!admits() || (companyNote && !mayLeave())) return;
           disable(trigger, true);
           disable(checkOfficial, true);
           websiteNotice.textContent = 'Opening the saved page…';

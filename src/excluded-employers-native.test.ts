@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
 import { createEmployerExclusionOption } from './excluded-employers-native';
+import { createCompanyNotePort } from './private-experience-native';
 import type { ExclusionScope, ExclusionSelector } from './excluded-employers-port';
 import type { Goal, GoalAdapter, Invoke } from './local-goals';
 import { mountApp } from './main';
@@ -525,4 +526,22 @@ it.each(['goal', 'company'] as const)('keeps a private draft through top-level %
   await press(label('Discard changes'));
   await press(leave);
   expect(root.querySelector('.private-experience')).toBeNull();
+});
+
+it('refuses history and extra selectors in the ordinary note adapter', async () => {
+  const editor = handle(70);
+  const call = vi.fn<Invoke>().mockResolvedValue({ status: 'ready', editor, text: null });
+  const port = createCompanyNotePort(call, work => work(companyEntry), document, vi.fn());
+  const view = new AbortController().signal;
+  expect(await port.open({ kind: 'history', note: evidence }, view)).toEqual({ status: 'unavailable' });
+  const extraTarget = { kind: 'company', evidence, note: decision } as const;
+  expect(await port.open(extraTarget, view)).toEqual({ status: 'unavailable' });
+  expect(await port.save(editor, 'Unauthorized note', view)).toEqual({ status: 'unavailable' });
+  expect(call).not.toHaveBeenCalled();
+  expect(await port.open({ kind: 'company', evidence }, view)).toEqual({ status: 'ready', editor, text: null });
+  expect(call.mock.calls).toEqual([
+    ['visit_company_note', { input: { entry: companyEntry, action: 'open-company', evidence } }],
+  ]);
+  expect(await port.remove(editor, new AbortController().signal)).toEqual({ status: 'unavailable' });
+  expect(call).toHaveBeenCalledTimes(1);
 });

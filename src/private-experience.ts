@@ -40,8 +40,13 @@ export function mountPrivateExperience(options: {
   employer: string;
   port: PrivateExperiencePort;
   current: () => boolean;
+  ordinary?: {
+    captureFocus: (trigger: HTMLElement) => { owns(): boolean; release(): void };
+    protectActivation: (controls: ReadonlySet<EventTarget>, signal: AbortSignal) => void;
+  };
 }): { dispose(): void; mayLeave(): boolean } {
-  const { root, target, employer, port, current } = options;
+  const { root, target, employer, port, current, ordinary } = options;
+  const doc = root.ownerDocument;
   const section = document.createElement('section');
   section.className = 'private-experience';
   section.setAttribute('aria-label', 'Private note for ' + employer);
@@ -63,13 +68,15 @@ export function mountPrivateExperience(options: {
   let conflict = false;
   let discard = false;
   const lifetime = new AbortController();
-  let active = false;
+  let active: Action | null = null;
+  const activationControls = new Set<EventTarget>();
+  ordinary?.protectActivation(activationControls, lifetime.signal);
   let disposed = false;
 
   function dispose() {
     disposed = true;
     lifetime.abort();
-    active = false;
+    active = null;
     note = null;
     draft = null;
     section.replaceChildren();
@@ -106,15 +113,16 @@ export function mountPrivateExperience(options: {
     panel.querySelector<HTMLElement>('[data-note-focus]')?.focus();
   }
 
-  function render(focus = false) {
+  function render(focus = false, preferredAction?: string) {
     if (!live()) return;
     panel.replaceChildren();
+    activationControls.clear();
     panel.setAttribute('aria-busy', active ? 'true' : 'false');
     const actions = document.createElement('div');
     actions.className = 'private-experience-actions';
     function action(label: string, activate: () => void, primary = false) {
       const button = control(label, () => {
-        if (live() && !active) activate();
+        if (live() && !active && (!ordinary || !doc.hidden)) activate();
       });
       if (primary) button.setAttribute('data-note-focus', '');
       button.disabled = !!active;
@@ -212,11 +220,19 @@ export function mountPrivateExperience(options: {
       }));
       panel.append(choices);
     }
-    if (focus) focusPrimary();
+    let preferred: HTMLButtonElement | undefined;
+    for (const button of panel.querySelectorAll('button')) {
+      activationControls.add(button);
+      if (preferredAction && button.textContent === preferredAction) preferred = button;
+    }
+    if (focus) {
+      if (preferred) preferred.focus();
+      else focusPrimary();
+    }
   }
 
   async function run(action: Action) {
-    if (!live() || active) return;
+    if (!live() || active || (ordinary && doc.hidden)) return;
     const editor = note?.editor ?? '';
     const text = draft ?? '';
     if (action !== 'open' && !editor) return;
@@ -225,12 +241,34 @@ export function mountPrivateExperience(options: {
       focusPrimary();
       return;
     }
-    active = true;
+    const trigger = doc.activeElement;
+    const startedIn = view;
+    const focusTracking = new AbortController();
+    let interrupted = doc.hidden;
+    let focused = trigger;
+    let focus = trigger instanceof HTMLElement && panel.contains(trigger)
+      ? ordinary?.captureFocus(trigger) : undefined;
+    if (ordinary) {
+      doc.addEventListener('visibilitychange', () => {
+        if (doc.hidden) interrupted = true;
+      }, { signal: focusTracking.signal });
+      // Follow a deliberate move within the busy note while it still owns the
+      // visible view. The document listener runs after the old focus lease retires.
+      doc.addEventListener('focusin', event => {
+        focus?.release();
+        focused = event.target instanceof HTMLElement ? event.target : null;
+        focus = !interrupted && !doc.hidden && focused instanceof HTMLElement && panel.contains(focused)
+          ? ordinary.captureFocus(focused) : undefined;
+      }, { signal: focusTracking.signal });
+    }
+    active = action;
     status.textContent = '';
     // Keep the initiating element in place while the native request is held.
     panel.setAttribute('aria-busy', 'true');
     for (const element of panel.querySelectorAll<HTMLButtonElement | HTMLTextAreaElement>('button,textarea')) {
-      element.disabled = true;
+      if (!ordinary) element.disabled = true;
+      else if (element instanceof HTMLTextAreaElement) element.readOnly = true;
+      else element.setAttribute('aria-disabled', 'true');
     }
     let reply: NoteResult;
     try {
@@ -242,8 +280,11 @@ export function mountPrivateExperience(options: {
     } catch {
       reply = { status: action === 'open' ? 'unavailable' : 'not-confirmed' };
     }
+    const restoreFocus = !ordinary || (!interrupted && focus?.owns() === true);
+    focusTracking.abort();
+    focus?.release();
     if (!live() || lifetime.signal.aborted) return;
-    active = false;
+    active = null;
     if (reply.status === 'ready') {
       const settled = action === 'check' ? pending : action;
       note = reply;
@@ -273,7 +314,9 @@ export function mountPrivateExperience(options: {
       view = 'reload';
       status.textContent = 'The private note is unavailable.';
     }
-    render(true);
+    const preferredAction = restoreFocus && startedIn === view && focused !== trigger && focused instanceof HTMLButtonElement
+      ? focused.textContent ?? undefined : undefined;
+    render(restoreFocus, preferredAction);
   }
 
   section.addEventListener('keydown', event => {
@@ -293,7 +336,7 @@ export function mountPrivateExperience(options: {
     dispose,
     mayLeave() {
       if (!live()) return true;
-      if (active) return false;
+      if (active && !(ordinary && active === 'open' && !dirty() && !pending)) return false;
       if (!dirty() && !pending) return true;
       discard = true;
       render(true);
