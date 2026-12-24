@@ -2287,6 +2287,7 @@ class FirefoxPopupControls(unittest.TestCase):
                 events.emit(events.event(session.preopen_notification[0][0]))
 
         session._send_click = Mock(side_effect=click)
+        session.click = Mock(wraps=session.click)
         return session
 
     def assert_popup_listener_retired(self, session, *, clicks=2):
