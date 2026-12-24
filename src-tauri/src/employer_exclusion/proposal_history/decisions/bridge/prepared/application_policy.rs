@@ -28,6 +28,42 @@ pub(crate) enum ApplicationDecision {
 #[derive(Clone, Eq, PartialEq)]
 pub(crate) struct ApplicationStamp(StampFields);
 
+impl ApplicationStamp {
+    /// Recover original linkage without interpreting a historical stamp as
+    /// permission. A live policy comparison is still required for every use.
+    pub(crate) fn belongs_to(
+        &self,
+        applicant: Uuid,
+        enrollment: Uuid,
+        goal: Uuid,
+        application: Uuid,
+        authority: Uuid,
+    ) -> bool {
+        let binding = self.0.policy.original;
+        self.0.valid()
+            && self.0.enrollment == EnrollmentGeneration(enrollment)
+            && binding.target.goal.owner.applicant == ApplicantId(applicant)
+            && binding.target.goal.goal == GoalId(goal)
+            && binding.proposal == ProposalId(application)
+            && binding.authorization == AuthorizationId(authority)
+    }
+
+    /// The new mandate may be issued after unrelated policy revisions. It
+    /// cannot authorize a different review, owner or employer observation.
+    pub(crate) fn follows_review(&self, review: &Self) -> bool {
+        let newer = &self.0;
+        let prior = &review.0;
+        newer.policy.original.proposal == prior.policy.original.proposal
+            && newer.policy.original.authorization != prior.policy.original.authorization
+            && newer.policy.original.target == prior.policy.original.target
+            && newer.policy.lineage == prior.policy.lineage
+            && newer.policy.revision >= prior.policy.revision
+            && newer.enrollment == prior.enrollment
+            && newer.observation == prior.observation
+            && newer.observed_at == prior.observed_at
+    }
+}
+
 #[derive(Clone, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct StampFields {

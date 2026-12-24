@@ -148,6 +148,13 @@ impl HeldSavedGoal<'_> {
         )
     }
 
+    /// History can rejoin a previously claimed attempt without granting
+    /// another contact. It still belongs to this typed native child.
+    pub(crate) fn check_campaign_application(&self) -> Result<(), Unavailable> {
+        self.application_selection.ok_or(Unavailable)?;
+        self.check_current()
+    }
+
     /// Expose settled proposal history only under the current Campaign child.
     pub(crate) fn with_campaign_employer<T>(
         &self,

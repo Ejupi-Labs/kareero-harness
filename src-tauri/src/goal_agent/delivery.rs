@@ -1,3 +1,6 @@
+#[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
+pub(crate) mod protected_application;
+
 use super::material_claim::MaterialClaim;
 use super::{
     LiveOperations,

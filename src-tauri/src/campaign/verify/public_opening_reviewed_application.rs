@@ -129,6 +129,16 @@ impl ReviewedApplication<'_> {
         })
     }
 
+    /// Repeat both age and publication checks after any slower material
+    /// or history checks, with the original Campaign reservation still held.
+    pub(crate) fn confirm_current(&self, employer: ProposalEmployer, at: i64) -> Result<()> {
+        self.current()?;
+        if self.qualify(at)? != employer {
+            return Err(Error::StaleEvidence);
+        }
+        self.current()
+    }
+
     /// The caller compares this exact positive identity against its retained
     /// application policy. The Campaign reservation supplies no contact grant.
     pub(crate) fn employer(&self, verification_id: Uuid, now: i64) -> Result<ProposalEmployer> {

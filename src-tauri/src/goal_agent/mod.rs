@@ -3,6 +3,8 @@ pub(crate) mod campaign_history;
 pub(crate) mod companion_application;
 pub mod companion_delivery;
 mod delivery;
+#[cfg(all(test, target_os = "linux", feature = "protected-employer-discovery"))]
+pub(crate) use delivery::protected_application as controlled_campaign;
 pub(crate) mod gmail_mandate;
 pub(crate) mod history;
 mod history_storage;
