@@ -54,7 +54,17 @@ describe('reviewing the sources of the original packet CV', () => {
   it.each([['Direct', false], ['Agent', true]] as const)(
     'reads ordered original source occurrences from %s and returns to the same Word comparison', async (path, inspection) => {
       const f = mount(inspection);
-      await f.open(path);
+      const chosen = () => f.root.querySelector<HTMLInputElement>(`[data-packet-focus="doc-${f.other.fileVersionId}"]`)!;
+      const role = () => f.root.querySelector<HTMLSelectElement>(`[data-packet-focus="role-${f.other.fileVersionId}"]`)!;
+      await f.open(path, async () => {
+        await vi.waitFor(() => expect(chosen()?.disabled).toBe(false));
+        chosen().click();
+        role().value = 'cover_letter';
+        role().dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      const letter = chosen(), letterRole = role();
+      expect(letter.checked).toBe(true);
+      expect(letterRole.value).toBe('cover_letter');
       expect(f.commands().map(([name]) => name)).toEqual([packetRead]);
       if (inspection) {
         await f.press('Check inspection record');
@@ -103,6 +113,10 @@ describe('reviewing the sources of the original packet CV', () => {
       expect(document.activeElement).toBe(opener);
       expect(f.sources()).toBeNull();
       expect(f.root.querySelector('.saved-cv-text')).toBe(words);
+      expect(chosen()).toBe(letter);
+      expect(role()).toBe(letterRole);
+      expect(letter.checked).toBe(true);
+      expect(letterRole.value).toBe('cover_letter');
       expect(f.root.textContent).toContain('Text matches');
       if (inspection) expect(f.root.textContent).toContain('Setup available');
       expect(f.call.mock.calls.slice(calls)).toEqual([[packetRead, { input: f.confirmed.reference }]]);
@@ -189,6 +203,35 @@ describe('reviewing the sources of the original packet CV', () => {
     await f.press(reviewLabel);
     await vi.waitFor(() => expect(f.sources()).toBeTruthy());
     expect(f.commands().map(([name]) => name)).toEqual([packetRead, 'compare_saved_campaign_packet_cv_text', packetRead, packetRead]);
+  });
+
+  it.each(['hidden owner', 'deadline'] as const)('rejects a late sources reply after a %s', async loss => {
+    const f = mount(false);
+    await f.open();
+    let deliver!: (value: unknown) => void;
+    f.reads.mockImplementationOnce(() => new Promise(resolve => { deliver = resolve; }));
+    const reader = f.root.querySelector<HTMLElement>('[data-saved-packet-cv-reader]')!;
+    const control = f.button(reviewLabel)!;
+    vi.useFakeTimers();
+    control.focus();
+    control.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(deliver).toBeTypeOf('function');
+    if (loss === 'hidden owner') reader.hidden = true;
+    else {
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(f.root.textContent).toContain('Could not read the saved CV sources');
+    }
+    deliver(f.confirmed);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.sources()).toBeNull();
+    expect(f.reads).toHaveBeenCalledTimes(2);
+    reader.hidden = false;
+    control.focus();
+    control.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.sources()).toBeTruthy();
+    expect(f.reads).toHaveBeenCalledTimes(3);
   });
 
   it('cancels the pending disclosure on Back and admits a cold reopen only after a new deliberate read', async () => {

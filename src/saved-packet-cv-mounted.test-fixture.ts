@@ -105,7 +105,7 @@ export function mountSavedPacketFixture(disposals: Array<() => void>, {
   }
   const readOriginal = () => press('Read saved CV for the exact saved version',
     () => root.querySelector(`[data-packet-focus="read-cv-${doc.fileVersionId}"]`));
-  async function open(path: 'Direct' | 'Agent' | 'reader' = 'reader') {
+  async function open(path: 'Direct' | 'Agent' | 'reader' = 'reader', beforeReview?: () => Promise<void>) {
     if (path === 'reader') {
       const controller = createNativeCampaignPacket({ call, context: earlier, onBack: vi.fn() });
       controller.mount(root); disposals.push(controller.dispose);
@@ -128,6 +128,7 @@ export function mountSavedPacketFixture(disposals: Array<() => void>, {
         await press(candidate.title + ' · Publication ' + [identity.authority, identity.tenant, identity.postingId].join(' / '));
       }
     }
+    await beforeReview?.();
     await press('Open review for the exact saved packet',
       () => root.querySelector(`[data-packet-focus="open-${packet.operation.packetVersionId}"]`));
     await readOriginal();
