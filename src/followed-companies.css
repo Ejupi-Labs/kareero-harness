@@ -53,3 +53,9 @@
   .company-source-facts div { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .company-source-facts div + div { margin-block-start: .45rem; }
 }
+
+.company-source-state { color: var(--muted); margin-block-start: 1.25rem; }
+.company-source-check { margin-block-start: 1rem; }
+.company-source-check .hint { margin-block-start: .65rem; }
+.company-source-notice:not(:empty) { margin-block-start: 1rem; }
+.company-source-notice { overflow-wrap: anywhere; }

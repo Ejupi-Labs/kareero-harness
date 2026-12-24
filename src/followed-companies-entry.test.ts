@@ -1368,7 +1368,7 @@ const currentSource = {
   ...source, observedAt: source.observedAt + 3600, excerpt: 'Rail careers information was updated.', channel: null,
 };
 const detail = {
-  company: railCompany, reason: '  My original reason for rail.\n', original: source, current: currentSource,
+  company: railCompany, evidence: id(25), reason: '  My original reason for rail.\n', original: source, current: currentSource,
   checkStatus: 'changed', history: [source], more: id(24),
 };
 function expectCompanyIdentity(element: Element | null, company: typeof railCompany, action = '') {
@@ -1572,4 +1572,375 @@ it('closes private company evidence when the exact native reply retires the Dire
   expect(root.querySelector('[data-company-reason]')).toBeNull();
   expect(root.textContent).not.toContain(source.excerpt);
   expect(document.activeElement).toBe(action('back-from-followed-companies'));
+});
+
+const beforeOfficialCheck = { ...detail, current: source, checkStatus: 'confirmed', history: [], more: null };
+const afterOfficialCheck = { ...detail, evidence: id(26) };
+const sourceInput = (company: typeof railCompany, evidence: string) => ({
+  input: { entry: id(3), company: company.company, evidence },
+});
+
+async function openCompanyDetail(call: Invoke, company = railCompany) {
+  await openSavedGoal(call);
+  action('open-followed-companies').click();
+  const selector = `[data-company-row="${company.company}"]`;
+  await vi.waitFor(() => expect(root.querySelector(selector)).toBeTruthy());
+  root.querySelector<HTMLButtonElement>(selector)!.click();
+}
+
+it('checks only the saved official page and shows a withdrawn invitation in dated history', async () => {
+  const settlement = deferred<unknown>();
+  let reads = 0;
+  const call = vi.fn<Invoke>(async command => {
+    switch (command) {
+      case 'read_followed_companies_shelf': return { status: 'available', companies: [railCompany] };
+      case 'read_followed_company': return ++reads === 1 ? beforeOfficialCheck : afterOfficialCheck;
+      case 'check_company_official_source': return settlement.promise;
+      case 'retire_company_evidence': return null;
+      default: return nativeCompanyRoute(command);
+    }
+  });
+  await openCompanyDetail(call);
+  await vi.waitFor(() => expect(companyButton('Check official source')).toBeTruthy());
+  const button = companyButton('Check official source');
+  expectCompanyIdentity(button, railCompany, 'Check official source');
+  expect(root.textContent).toContain(source.sourceUrl);
+  expect(root.textContent).toContain('No application is sent');
+  expect(root.querySelector('.followed-companies a')).toBeNull();
+  expect(call.mock.calls.filter(([name]) => name === 'check_company_official_source')).toHaveLength(0);
+  button.focus();
+  button.click();
+  button.click();
+  await vi.waitFor(() => expect(call.mock.calls.filter(([name]) => name === 'check_company_official_source'))
+    .toEqual([['check_company_official_source', sourceInput(railCompany, beforeOfficialCheck.evidence)]]));
+  expect(root.textContent).toContain('Checking the official page');
+  expect(root.textContent).toContain(source.excerpt);
+  expect(reads).toBe(1);
+  settlement.resolve({ status: 'changed' });
+  await vi.waitFor(() => expect(root.querySelector('[data-company-current-source]')?.textContent)
+    .toContain(currentSource.excerpt));
+  expect(root.querySelector('[data-company-current-source]')?.textContent).toContain('Application channel unknown');
+  expect(root.querySelector('[data-company-current-source]')?.textContent).not.toContain(source.channel.excerpt);
+  const history = root.querySelector('[data-company-history]');
+  expect(history?.textContent).toContain(source.channel.excerpt);
+  expect(history?.querySelector('time')?.dateTime).toBe(new Date(source.observedAt * 1000).toISOString());
+  expect(root.querySelector('[data-company-reason]')?.textContent).toBe(detail.reason);
+  expect(document.activeElement).toBe(companyButton('Check official source'));
+  expect(root.textContent).toContain('Official source changed for Alder Works');
+  expect(call).toHaveBeenCalledWith('retire_company_evidence', sourceInput(railCompany, beforeOfficialCheck.evidence));
+  expect(reads).toBe(2);
+});
+
+it('keeps the previous dated view and later selection, then reads the confirmed result locally', async () => {
+  const settlement = deferred<unknown>();
+  let reads = 0;
+  const call = vi.fn<Invoke>(async command => {
+    switch (command) {
+      case 'read_followed_companies_shelf': return { status: 'available', companies: [railCompany, hotelCompany] };
+      case 'read_followed_company': return ++reads === 1 ? beforeOfficialCheck : afterOfficialCheck;
+      case 'check_company_official_source': return settlement.promise;
+      case 'retire_company_evidence': return null;
+      default: return nativeCompanyRoute(command);
+    }
+  });
+  await openCompanyDetail(call);
+  await vi.waitFor(() => expect(companyButton('Check official source')).toBeTruthy());
+  const button = companyButton('Check official source');
+  button.focus();
+  button.click();
+  await vi.waitFor(() => expect(call).toHaveBeenCalledWith('check_company_official_source',
+    sourceInput(railCompany, beforeOfficialCheck.evidence)));
+  const laterFocus = companyButton('Go back to the list');
+  laterFocus.focus();
+  const quote = root.querySelector('[data-company-current-source] blockquote')!;
+  const selected = document.createRange();
+  selected.selectNodeContents(quote);
+  const selection = document.getSelection()!;
+  selection.removeAllRanges();
+  selection.addRange(selected);
+  document.dispatchEvent(new Event('selectionchange'));
+  settlement.resolve({ status: 'changed' });
+  await vi.waitFor(() => expect(companyButton('View saved result')).toBeTruthy());
+  expect(root.querySelector('[data-company-current-source] blockquote')).toBe(quote);
+  expect(selection.toString()).toBe(source.excerpt);
+  expect(document.activeElement).toBe(laterFocus);
+  expect(reads).toBe(1);
+  selection.removeAllRanges();
+  const local = companyButton('View saved result');
+  local.focus();
+  local.click();
+  await vi.waitFor(() => expect(root.querySelector('[data-company-current-source]')?.textContent)
+    .toContain(currentSource.excerpt));
+  expect(call.mock.calls.filter(([name]) => name === 'check_company_official_source')).toHaveLength(1);
+  expect(reads).toBe(2);
+});
+
+it.each(['lost reply', 'unexpected response'] as const)('offers a local recovery from a %s without claiming it saved', async problem => {
+  let reads = 0;
+  const call = vi.fn<Invoke>(async command => {
+    switch (command) {
+      case 'read_followed_companies_shelf': return { status: 'available', companies: [railCompany] };
+      case 'read_followed_company': return ++reads === 1 ? beforeOfficialCheck : afterOfficialCheck;
+      case 'check_company_official_source':
+        if (problem === 'lost reply') throw new Error('No response');
+        return { status: 'changed', source: currentSource };
+      case 'retire_company_evidence': return null;
+      default: return nativeCompanyRoute(command);
+    }
+  });
+  await openCompanyDetail(call);
+  await vi.waitFor(() => expect(companyButton('Check official source')).toBeTruthy());
+  const official = companyButton('Check official source');
+  official.focus();
+  official.click();
+  await vi.waitFor(() => expect(companyButton('Read saved evidence')).toBeTruthy());
+  expect(root.textContent).not.toContain('Official source changed for Alder Works');
+  expect(reads).toBe(1);
+  const local = companyButton('Read saved evidence');
+  local.focus();
+  local.click();
+  await vi.waitFor(() => expect(root.querySelector('[data-company-current-source]')?.textContent)
+    .toContain(currentSource.excerpt));
+  expect(root.textContent).toContain('Showing saved evidence');
+  expect(root.textContent).not.toContain('Official source changed for Alder Works');
+  expect(call.mock.calls.filter(([name]) => name === 'check_company_official_source')).toHaveLength(1);
+  expect(reads).toBe(2);
+});
+
+it('retires the departing exact action immediately and ignores its late answer over a namesake', async () => {
+  const settlement = deferred<unknown>();
+  const hotelSource = {
+    ...source, name: hotelCompany.name, officialDomain: hotelCompany.officialDomain, qualifier: hotelCompany.qualifier,
+    sourceUrl: 'https://hotel.example/work', finalUrl: 'https://hotel.example/work',
+  };
+  const hotelDetail = { ...beforeOfficialCheck, company: hotelCompany, evidence: id(27), original: hotelSource, current: hotelSource };
+  const call = vi.fn<Invoke>(async (command, args) => {
+    switch (command) {
+      case 'read_followed_companies_shelf': return { status: 'available', companies: [railCompany, hotelCompany] };
+      case 'read_followed_company': return (args?.input as { company: string }).company === hotelCompany.company
+        ? hotelDetail : beforeOfficialCheck;
+      case 'check_company_official_source': return settlement.promise;
+      case 'retire_company_evidence': return null;
+      default: return nativeCompanyRoute(command);
+    }
+  });
+  await openCompanyDetail(call);
+  await vi.waitFor(() => expect(companyButton('Check official source')).toBeTruthy());
+  companyButton('Check official source').click();
+  await vi.waitFor(() => expect(call).toHaveBeenCalledWith('check_company_official_source',
+    sourceInput(railCompany, beforeOfficialCheck.evidence)));
+  companyButton('Go back to the list').click();
+  expect(document.activeElement).toBe(root.querySelector(`[data-company-row="${railCompany.company}"]`));
+  root.querySelector<HTMLButtonElement>(`[data-company-row="${hotelCompany.company}"]`)!.click();
+  await vi.waitFor(() => expectCompanyIdentity(companyButton('Check official source'), hotelCompany, 'Check official source'));
+  await vi.waitFor(() => expect(call).toHaveBeenCalledWith('retire_company_evidence',
+    sourceInput(railCompany, beforeOfficialCheck.evidence)));
+  settlement.resolve({ status: 'changed' });
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(root.textContent).not.toContain('View saved result');
+  expect(root.textContent).not.toContain('Official source changed for Alder Works');
+  expect(call.mock.calls.filter(([name]) => name === 'read_followed_company')).toHaveLength(2);
+  expect(call.mock.calls.filter(([name]) => name === 'retire_company_evidence')).toEqual([
+    ['retire_company_evidence', sourceInput(railCompany, beforeOfficialCheck.evidence)],
+  ]);
+});
+
+it.each(['unavailable', 'wrong_publisher'] as const)('keeps the last successful observation when the check records %s', async checkStatus => {
+  let reads = 0;
+  const call = vi.fn<Invoke>(async command => {
+    switch (command) {
+      case 'read_followed_companies_shelf': return { status: 'available', companies: [railCompany] };
+      case 'read_followed_company': return ++reads === 1 ? beforeOfficialCheck :
+        { ...beforeOfficialCheck, evidence: id(26), checkStatus };
+      case 'check_company_official_source': return { status: checkStatus };
+      case 'retire_company_evidence': return null;
+      default: return nativeCompanyRoute(command);
+    }
+  });
+  await openCompanyDetail(call);
+  await vi.waitFor(() => expect(companyButton('Check official source')).toBeTruthy());
+  const button = companyButton('Check official source');
+  button.focus();
+  button.click();
+  const expected = checkStatus === 'unavailable' ? 'Could not verify the official page' : 'Could not confirm the same publisher';
+  await vi.waitFor(() => expect(root.textContent).toContain(expected));
+  await vi.waitFor(() => expect(root.querySelector('[data-company-current-source]')?.textContent).toContain('Last successful observation'));
+  const current = root.querySelector('[data-company-current-source]');
+  expect(current?.querySelector('time')?.dateTime).toBe(new Date(source.observedAt * 1000).toISOString());
+  expect(current?.textContent).toContain(source.channel.excerpt);
+  expect(root.querySelector('[data-company-reason]')?.textContent).toBe(beforeOfficialCheck.reason);
+  expect(reads).toBe(2);
+});
+
+it.each([null, 'missing-hyphens', '00000000-0000-0000-0000-000000000000'])('holds detail with invalid evidence authority %s', async evidence => {
+  const call = vi.fn<Invoke>(async command => {
+    switch (command) {
+      case 'read_followed_companies_shelf': return { status: 'available', companies: [railCompany] };
+      case 'read_followed_company': return { ...beforeOfficialCheck, evidence };
+      default: return nativeCompanyRoute(command);
+    }
+  });
+  await openCompanyDetail(call);
+  await vi.waitFor(() => expect(root.textContent).toContain('The saved company evidence is unavailable.'));
+  expect(root.textContent).not.toContain('Check official source');
+  expect(root.querySelector('[data-company-reason]')).toBeNull();
+});
+
+it('reports an unchanged page at its existing observation date and requires fresh evidence for a later check', async () => {
+  let reads = 0;
+  let checks = 0;
+  const call = vi.fn<Invoke>(async command => {
+    switch (command) {
+      case 'read_followed_companies_shelf': return { status: 'available', companies: [railCompany] };
+      case 'read_followed_company': return ++reads === 1 ? beforeOfficialCheck :
+        { ...beforeOfficialCheck, evidence: id(26), checkStatus: 'unchanged' };
+      case 'check_company_official_source': return ++checks === 1 ? { status: 'unchanged' } : { status: 'unconfirmed' };
+      case 'retire_company_evidence': return null;
+      default: return nativeCompanyRoute(command);
+    }
+  });
+  await openCompanyDetail(call);
+  await vi.waitFor(() => expect(companyButton('Check official source')).toBeTruthy());
+  const first = companyButton('Check official source');
+  first.focus();
+  first.click();
+  await vi.waitFor(() => expect(root.textContent).toContain('Official source unchanged for Alder Works'));
+  const current = root.querySelector('[data-company-current-source]');
+  expect(current?.querySelector('time')?.dateTime).toBe(new Date(source.observedAt * 1000).toISOString());
+  expect(root.querySelector('[data-company-history]')).toBeNull();
+  const next = companyButton('Check official source');
+  expect(next).not.toBe(first);
+  expect(next.getAttribute('aria-disabled')).not.toBe('true');
+  next.click();
+  await vi.waitFor(() => expect(companyButton('Read saved evidence')).toBeTruthy());
+  expect(call.mock.calls.filter(([name]) => name === 'check_company_official_source')).toEqual([
+    ['check_company_official_source', sourceInput(railCompany, beforeOfficialCheck.evidence)],
+    ['check_company_official_source', sourceInput(railCompany, id(26))],
+  ]);
+  expect(reads).toBe(2);
+});
+
+it('treats a contradictory saved reread as unconfirmed and does not replace the previous view', async () => {
+  let reads = 0;
+  const call = vi.fn<Invoke>(async command => {
+    switch (command) {
+      case 'read_followed_companies_shelf': return { status: 'available', companies: [railCompany] };
+      case 'read_followed_company': return ++reads === 1 ? beforeOfficialCheck :
+        { ...afterOfficialCheck, checkStatus: 'wrong_publisher' };
+      case 'check_company_official_source': return { status: 'changed' };
+      case 'retire_company_evidence': return null;
+      default: return nativeCompanyRoute(command);
+    }
+  });
+  await openCompanyDetail(call);
+  await vi.waitFor(() => expect(companyButton('Check official source')).toBeTruthy());
+  const first = companyButton('Check official source');
+  first.focus();
+  first.click();
+  await vi.waitFor(() => expect(companyButton('Read saved evidence')).toBeTruthy());
+  expect(root.textContent).not.toContain('Official source changed for Alder Works');
+  expect(root.querySelector('[data-company-current-source]')?.textContent).toContain(source.excerpt);
+  expect(reads).toBe(2);
+  expect(call.mock.calls.filter(([name]) => name === 'check_company_official_source')).toHaveLength(1);
+});
+
+it.each(['nested scroll', 'manual wheel', 'collapsed selection', 'collapsed selection without event', 'stable selection notification'] as const)(
+  'uses the exact reading position at check settlement after a %s', async interaction => {
+    const settlement = deferred<unknown>();
+    let reads = 0;
+    const call = vi.fn<Invoke>(async command => {
+      switch (command) {
+        case 'read_followed_companies_shelf': return { status: 'available', companies: [railCompany] };
+        case 'read_followed_company': return ++reads === 1 ? beforeOfficialCheck : afterOfficialCheck;
+        case 'check_company_official_source': return settlement.promise;
+        case 'retire_company_evidence': return null;
+        default: return nativeCompanyRoute(command);
+      }
+    });
+    await openCompanyDetail(call);
+    await vi.waitFor(() => expect(companyButton('Check official source')).toBeTruthy());
+    const official = companyButton('Check official source');
+    const sourcePane = root.querySelector<HTMLElement>('[data-company-current-source]')!;
+    const quote = sourcePane.querySelector('blockquote')!;
+    const text = quote.firstChild!;
+    const selection = document.getSelection()!;
+    official.focus();
+    selection.collapse(text, 1);
+    try {
+      official.click();
+      await vi.waitFor(() => expect(call).toHaveBeenCalledWith(
+        'check_company_official_source', sourceInput(railCompany, beforeOfficialCheck.evidence),
+      ));
+      if (interaction === 'nested scroll') {
+        sourcePane.scrollTop = 42;
+        sourcePane.dispatchEvent(new Event('scroll'));
+      } else if (interaction === 'manual wheel') {
+        sourcePane.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 40 }));
+      } else {
+        if (interaction !== 'stable selection notification') selection.collapse(text, 2);
+        if (interaction !== 'collapsed selection without event') document.dispatchEvent(new Event('selectionchange'));
+      }
+      settlement.resolve({ status: 'changed' });
+      if (interaction === 'stable selection notification') {
+        await vi.waitFor(() => expect(root.querySelector('[data-company-current-source]')?.textContent)
+          .toContain(currentSource.excerpt));
+        expect(reads).toBe(2);
+      } else {
+        await vi.waitFor(() => expect(companyButton('View saved result')).toBeTruthy());
+        expect(root.querySelector('[data-company-current-source] blockquote')).toBe(quote);
+        expect(sourcePane.querySelector('time')?.dateTime).toBe(new Date(source.observedAt * 1000).toISOString());
+        expect(document.activeElement).toBe(official);
+        expect(selection.anchorNode).toBe(text);
+        expect(selection.anchorOffset).toBe(interaction.startsWith('collapsed') ? 2 : 1);
+        expect(selection.isCollapsed).toBe(true);
+        expect(sourcePane.scrollTop).toBe(interaction === 'nested scroll' ? 42 : 0);
+        expect(reads).toBe(1);
+      }
+      expect(call.mock.calls.filter(([name]) => name === 'check_company_official_source')).toHaveLength(1);
+    } finally {
+      selection.removeAllRanges();
+    }
+  },
+);
+
+it('keeps an explicit local read after the official check deadline and ignores its late answer', async () => {
+  const settlement = deferred<unknown>();
+  let reads = 0;
+  const call = vi.fn<Invoke>(async command => {
+    switch (command) {
+      case 'read_followed_companies_shelf': return { status: 'available', companies: [railCompany] };
+      case 'read_followed_company': return ++reads === 1 ? beforeOfficialCheck : afterOfficialCheck;
+      case 'check_company_official_source': return settlement.promise;
+      case 'retire_company_evidence': return null;
+      default: return nativeCompanyRoute(command);
+    }
+  });
+  await openCompanyDetail(call);
+  await vi.waitFor(() => expect(companyButton('Check official source')).toBeTruthy());
+  vi.useFakeTimers();
+  try {
+    const official = companyButton('Check official source');
+    official.focus();
+    official.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(call.mock.calls.filter(([name]) => name === 'check_company_official_source')).toEqual([
+      ['check_company_official_source', sourceInput(railCompany, beforeOfficialCheck.evidence)],
+    ]);
+    await vi.advanceTimersByTimeAsync(20_001);
+    const local = companyButton('Read saved evidence');
+    expect(reads).toBe(1);
+    local.focus();
+    local.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reads).toBe(2);
+    expect(root.querySelector('[data-company-current-source]')?.textContent).toContain(currentSource.excerpt);
+    settlement.resolve({ status: 'changed' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(root.textContent).toContain('Showing saved evidence');
+    expect(root.textContent).not.toContain('Official source changed for Alder Works');
+    expect(call.mock.calls.filter(([name]) => name === 'check_company_official_source')).toHaveLength(1);
+  } finally {
+    vi.useRealTimers();
+  }
 });
