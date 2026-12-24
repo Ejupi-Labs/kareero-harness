@@ -123,7 +123,7 @@ fn installed_company_follow_uses_the_admitted_original_owner_and_first_confirmat
     crossed.owner.writing_child = Uuid::new_v4();
     let seen = std::cell::RefCell::new(Vec::new());
     assert!(
-        seed_company_follow(&config, &profile, exact_goal, crossed, |stage| {
+        seed_company_follow(&config, &profile, exact_goal, crossed, true, |stage| {
             seen.borrow_mut().push(stage)
         })
         .is_err()
@@ -134,7 +134,7 @@ fn installed_company_follow_uses_the_admitted_original_owner_and_first_confirmat
     first.observation.source_proof =
         PROOF.replace(r#""qualifier":null"#, r#""qualifier":"/works""#);
     let exact_request = first.request;
-    let saved = seed_company_follow(&config, &profile, exact_goal, first, |stage| {
+    let saved = seed_company_follow(&config, &profile, exact_goal, first, true, |stage| {
         seen.borrow_mut().push(stage)
     })
     .unwrap();

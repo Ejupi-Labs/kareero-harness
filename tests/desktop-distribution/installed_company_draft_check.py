@@ -22,7 +22,9 @@ PREFIX = "KAREERO_COMPANY_FIXTURE "
 CONFIRMED = "KAREERO_COMPANY_DRAFTS_CONFIRMED"
 PREPARATION = "KAREERO_COMPANY_PREPARATION "
 SEED_STAGES = (
-    "invocation", "account", "owner", "unused", "goal", "original-follow", "peer-follow",
+    "invocation", "account", "owner", "unused", "goal",
+    "original-writer", "original-proof", "original-save", "original-confirmation", "original-follow",
+    "peer-writer", "peer-proof", "peer-save", "peer-confirmation", "peer-follow",
     "documents", "originals", "empty-histories", "handoff",
 )
 SEED_GRAMMAR = "fixture-seed-result"

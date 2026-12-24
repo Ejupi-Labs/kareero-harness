@@ -8,6 +8,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    cell::Cell,
     collections::BTreeMap,
     ffi::{CStr, OsStr},
     io::{self, Read},
@@ -698,6 +699,89 @@ fn preparation_observed(stage: &str) {
     println!("KAREERO_COMPANY_PREPARATION {stage}");
 }
 
+fn seed_company_follow(
+    config: &Path,
+    profile: &Path,
+    expected_goal: Uuid,
+    mut input: FollowInput,
+    first: bool,
+    observe: impl Fn(&'static str),
+) -> Result<FollowReceipt, crate::applicant_enrollment_bootstrap::linux::Unconfirmed> {
+    use crate::applicant_enrollment_bootstrap::linux::Unconfirmed;
+
+    with_original_company_writer(config, profile, |writer| {
+        observe("writer");
+        let selection = writer.selection();
+        let held_owner = writer.owner();
+        if held_owner != &input.owner
+            || input.goal != expected_goal
+            || selection.applicant_id != input.owner.applicant
+            || selection.enrollment_generation != input.owner.enrollment
+            || selection.selection_generation != input.owner.selection
+        {
+            return Err(Unconfirmed);
+        }
+        let goals = GoalStore::new(profile)
+            .list_saved_goals(None)
+            .map_err(|_| Unconfirmed)?;
+        if goals.next_goal_id.is_some()
+            || goals.goals.len() != 1
+            || goals.goals[0].id != expected_goal.to_string()
+            || goals.goals[0].title != GOAL
+        {
+            return Err(Unconfirmed);
+        }
+        input.owner = held_owner.clone();
+        let frozen = input.freeze()?;
+        observe("proof");
+        let saved = Cell::new(false);
+        let confirmations = Cell::new(0_u8);
+        let receipt = writer.write_company_follow(
+            &frozen,
+            &|current, goal| current == &selection && goal == expected_goal,
+            |rows, ready, fresh| {
+                if fresh != first || saved.get() {
+                    return Err(PrivateStoreUnavailable);
+                }
+                follow::save(rows, ready, &frozen, fresh)?;
+                saved.set(true);
+                observe("save");
+                Ok(())
+            },
+            |rows, ready, fresh| {
+                if fresh != first || !saved.get() {
+                    return Err(PrivateStoreUnavailable);
+                }
+                let receipt = if fresh {
+                    follow::confirm_first(rows, ready, &frozen)?
+                } else {
+                    follow::confirm(rows, ready, &frozen)?
+                };
+                if receipt.outcome != FollowOutcome::Saved
+                    || receipt.request != frozen.request()
+                    || receipt.goal != expected_goal
+                {
+                    return Err(PrivateStoreUnavailable);
+                }
+                // The first confirmation is inside the write transaction.
+                // Only the subsequent cold read can report confirmation.
+                let count = confirmations.get();
+                confirmations.set(count + 1);
+                if count == 1 {
+                    observe("confirmation");
+                }
+                Ok(receipt)
+            },
+        )?;
+        let expected_confirmations = if first { 3 } else { 2 };
+        if confirmations.get() != expected_confirmations {
+            return Err(Unconfirmed);
+        }
+        observe("follow");
+        Ok(receipt)
+    })
+}
+
 #[test]
 #[ignore = "requires the closed, registered installed company-draft account"]
 fn seed_installed_open_application_companies() {
@@ -760,12 +844,18 @@ fn seed_installed_open_application_companies() {
     peer.observation.final_url = PEER_PAGE.into();
     peer.observation.source_body_digest = [73; 32];
     peer.observation.channel = None;
-    let follows = [(first, "original-follow"), (peer, "peer-follow")].map(|(input, stage)| {
-        let saved = submit_follow(&account.config, &account.profile, &input.freeze().unwrap())
-            .expect("save the real scoped Follow in the original shelf");
-        assert!(saved.outcome == FollowOutcome::Saved);
-        preparation_observed(stage);
-        saved
+    let follows = [(first, "original", true), (peer, "peer", false)].map(|(input, name, first)| {
+        seed_company_follow(
+            &account.config,
+            &account.profile,
+            goal,
+            input,
+            first,
+            |stage| {
+                preparation_observed(&format!("{name}-{stage}"));
+            },
+        )
+        .expect("save the real scoped Follow in the original shelf")
     });
     let library = DocumentStore::new(&account.profile);
     let documents = PDFS.map(|bytes| imported_cv(&library, bytes));
