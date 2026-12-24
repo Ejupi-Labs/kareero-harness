@@ -8,7 +8,11 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
+mod accepted_campaign_mail;
 mod report_revisions_visit;
+pub(crate) use accepted_campaign_mail::{
+    AcceptedCampaignMailEvidence, read_accepted_campaign_mail, write_accepted_campaign_mail,
+};
 pub(crate) use report_revisions_visit::{change_ordinary_reports, verify_ordinary_report_changes};
 
 struct ControlledApplicant {
@@ -535,6 +539,23 @@ fn report_entry(
     crate::applicant_enrollment_bootstrap::linux::anchor::FirstApplicantAuthority,
     Uuid,
 ) {
+    open_report_entry(profile, config, goal, row, |phase| {
+        println!("\nKAREERO_REPORT_PROGRESS {role} {phase}");
+    })
+}
+
+fn open_report_entry(
+    profile: &Path,
+    config: &Path,
+    goal: Uuid,
+    row: ShortlistRow,
+    mut progress: impl FnMut(&str),
+) -> (
+    Entries,
+    Caller,
+    crate::applicant_enrollment_bootstrap::linux::anchor::FirstApplicantAuthority,
+    Uuid,
+) {
     use crate::applicant_enrollment_bootstrap::linux::anchor::FirstApplicantAuthority;
     let authority = FirstApplicantAuthority::new(config.to_path_buf());
     let entries = Entries::default();
@@ -558,7 +579,7 @@ fn report_entry(
             },
         )
         .unwrap();
-    println!("\nKAREERO_REPORT_PROGRESS {role} applicant");
+    progress("applicant");
     let child = entries
         .open_application_history(&caller, direct, row, &authority)
         .unwrap();
@@ -570,7 +591,7 @@ fn report_entry(
             held.check_current()
         })
         .unwrap();
-    println!("\nKAREERO_REPORT_PROGRESS {role} history");
+    progress("history");
     (entries, caller, authority, child)
 }
 

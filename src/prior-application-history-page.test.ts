@@ -41,9 +41,18 @@ it('Campaign email in personal History respects the exact Unicode title bound an
   const atBound = { ...posting, title };
   const raw = { status: 'uncertain', posting: atBound, reference, preview: title, receipt: null };
   expect(checkedCampaignEmail(raw, atBound)).toEqual({ status: 'uncertain', reference, preview: title });
+  const accepted = { status: 'accepted', posting: atBound, reference, preview: title };
+  expect(checkedCampaignEmail(accepted, atBound)).toEqual({ status: 'accepted', reference, preview: title });
+  for (const change of [
+    { receipt: null }, { receipt: 'Synthetic receipt' }, { acceptedAt: '2026-03-01T10:00:00Z' },
+    { providerRef: 'Synthetic reference' }, { reference: undefined }, { reference: reference.toUpperCase() },
+    { preview: 'A different reviewed vacancy' }, { posting: { ...atBound, sourceUrl: posting.sourceUrl + '0' } },
+    { posting: { ...atBound, private: 'Internal value' } }, { status: 'sent' }, { status: 'uncertain' },
+  ]) expect(checkedCampaignEmail({ ...accepted, ...change }, atBound)).toBeNull();
   for (const invalid of ['', title + 'A', 'An invisible\u0085 control', 'An unpaired \ud800 value']) {
     const expected = { ...posting, title: invalid };
     expect(checkedCampaignEmail({ ...raw, posting: expected, preview: invalid }, expected)).toBeNull();
+    expect(checkedCampaignEmail({ ...accepted, posting: expected, preview: invalid }, expected)).toBeNull();
   }
   expect(checkedCampaignEmail({ status: 'proved_empty', posting: atBound }, atBound)).toEqual({ status: 'proved_empty' });
 });

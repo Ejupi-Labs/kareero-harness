@@ -173,9 +173,31 @@ enum CampaignEmailPage {
         preview: String,
         receipt: (),
     },
+    Accepted {
+        posting: PostingReference,
+        reference: String,
+        preview: String,
+    },
     ProvedEmpty {
         posting: PostingReference,
     },
+}
+
+#[cfg(target_os = "linux")]
+fn check_campaign_email_cues(
+    posting: &PostingReference,
+    reference: &str,
+    preview: &str,
+) -> Result<(), Unavailable> {
+    crate::goals::validate_id(reference).map_err(|_| Unavailable)?;
+    if preview != posting.title
+        || preview.trim().is_empty()
+        || preview.chars().count() > 400
+        || preview.chars().any(char::is_control)
+    {
+        return Err(Unavailable);
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]
@@ -186,19 +208,20 @@ pub(crate) fn original_campaign_email_body(
     use crate::goal_agent::campaign_history::OriginalCampaignMail;
     let page = match original {
         OriginalCampaignMail::Uncertain { reference, preview } => {
-            crate::goals::validate_id(&reference).map_err(|_| Unavailable)?;
-            if preview != posting.title
-                || preview.trim().is_empty()
-                || preview.chars().count() > 400
-                || preview.chars().any(char::is_control)
-            {
-                return Err(Unavailable);
-            }
+            check_campaign_email_cues(&posting, &reference, &preview)?;
             CampaignEmailPage::Uncertain {
                 posting,
                 reference,
                 preview,
                 receipt: (),
+            }
+        }
+        OriginalCampaignMail::Accepted { reference, preview } => {
+            check_campaign_email_cues(&posting, &reference, &preview)?;
+            CampaignEmailPage::Accepted {
+                posting,
+                reference,
+                preview,
             }
         }
         OriginalCampaignMail::ProvedEmpty => CampaignEmailPage::ProvedEmpty { posting },
