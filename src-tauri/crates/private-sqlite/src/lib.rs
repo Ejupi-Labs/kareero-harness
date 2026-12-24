@@ -1026,7 +1026,7 @@ pub use linux::{
     read_snapshot, read_snapshot_with_campaign_assessments,
     read_snapshot_with_campaign_held_witness, read_snapshot_with_file_check,
     read_snapshot_with_held_witness, with_existing_mail_snapshots, with_original_mail_catalog,
-    with_original_mail_history, write_prepared_pair,
+    with_original_mail_history, write_first_employer_pair, write_prepared_pair,
 };
 
 #[cfg(all(test, target_os = "linux"))]

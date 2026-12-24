@@ -54,6 +54,42 @@ fn observation() -> CompanyObservation {
 }
 
 #[test]
+fn the_approved_page_stays_with_its_own_job_without_exposing_a_second_source() {
+    const JOB: &str = "https://alder.example/teams/rail/jobs/engineer";
+    let page = br##"<html><head><script type="application/ld+json">
+    {"@context":"https://schema.org","@graph":[
+      {"@context":"https://schema.org","@type":"Organization","name":"Alder Works",
+       "@id":"https://alder.example/teams/rail#organization","url":"https://alder.example/teams/rail",
+       "identifier":{"@type":"PropertyValue","propertyID":"Trade register","value":"Synthetic 47"}},
+      {"@type":"JobPosting","title":"Rail engineer",
+       "hiringOrganization":{"@id":"https://alder.example/teams/rail#organization"},
+       "mainEntityOfPage":"https://alder.example/teams/rail/jobs/engineer",
+       "url":"https://boards.greenhouse.io/alder/jobs/41"},
+      {"@type":"WebPage","url":"https://alder.example/teams/rail/jobs/engineer","datePublished":"2026-03-01"}
+    ]}</script></head><body><main><h1>Alder Works</h1><p>Open position.</p></main></body></html>"##;
+    let read = || company_source::observed_opening(page, JOB, 1_800_000_000).unwrap();
+    let (observed, job) = read();
+    assert!(job.is_some());
+    let ordinary = ReviewedObservation::from_source(observed.clone()).unwrap();
+    let public = serde_json::to_value(CompanySourcePreview::from(observed.clone())).unwrap();
+    let (retained, preview) = review_selected_page((observed.clone(), job)).unwrap();
+    let controlled = cfg!(feature = "verified-employer-openings");
+    assert_eq!(retained.opening().is_some(), controlled);
+    assert_eq!(retained != ordinary, controlled);
+    assert_eq!(serde_json::to_value(&preview).unwrap(), public);
+    assert!(!public.to_string().contains("greenhouse.io"));
+    let (plain, preview) = review_selected_page((observed, None)).unwrap();
+    assert!(plain == ordinary);
+    assert_eq!(serde_json::to_value(preview).unwrap(), public);
+    let (mut replaced, job) = read();
+    replaced.source_body_digest[0] ^= 1;
+    assert!(review_selected_page((replaced, job)).is_err());
+    if controlled {
+        println!("KAREERO_COMPANY_WRITE_CHECK verified-opening=1 private=1");
+    }
+}
+
+#[test]
 fn the_exact_review_consumes_once_and_response_loss_cannot_write_again() {
     let now = Instant::now();
     let mut visit = CompanyVisit::default();
@@ -319,7 +355,7 @@ fn actual_current_company_entry_binds_the_original_goal_and_discards_late_eviden
         .begin_company_lookup_for(&caller, child, &authority, URL.into())
         .unwrap();
     let visible = entries
-        .finish_company_lookup_for(&caller, child, &authority, admitted, observation())
+        .finish_company_lookup_for(&caller, child, &authority, admitted, (observation(), None))
         .unwrap();
     assert_eq!(visible.goal, "Original goal");
     assert_eq!(visible.source.source_url, URL);
@@ -330,7 +366,7 @@ fn actual_current_company_entry_binds_the_original_goal_and_discards_late_eviden
     let newer = enter(replacement);
     assert!(
         entries
-            .finish_company_lookup_for(&caller, child, &authority, old, observation())
+            .finish_company_lookup_for(&caller, child, &authority, old, (observation(), None))
             .is_err()
     );
     assert!(
@@ -344,7 +380,7 @@ fn actual_current_company_entry_binds_the_original_goal_and_discards_late_eviden
     authority.continuity.0.store(false, Ordering::Release);
     assert!(
         entries
-            .finish_company_lookup_for(&caller, newer, &authority, next, observation())
+            .finish_company_lookup_for(&caller, newer, &authority, next, (observation(), None))
             .is_err()
     );
 }
@@ -387,7 +423,7 @@ pub(crate) fn assert_direct_company_follow(
         let reply =
             tauri::async_runtime::block_on(entries.observe_company_source(&pending, async {
                 transports.set(transports.get() + 1);
-                ready(Ok(observation())).await
+                ready(Ok((observation(), None))).await
             }))
             .unwrap();
         entries
@@ -714,4 +750,78 @@ fn retry_lifecycle_does_not_restore_an_earlier_namespace_phase() {
         &empty,
         &ShelfAttestation::Unavailable
     ));
+}
+
+fn interview_employer() -> CompanyObservation {
+    // Let the same page reader as a person following an employer attribute
+    // the organization. The job and its interview belong to a different source.
+    let page = br#"<html><head><script type="application/ld+json">
+    {"@context":"https://schema.org","@type":"Organization","name":"Alder Works",
+     "url":"https://alder.example/works"}
+    </script></head><body><main><h1>Alder Works</h1>
+    <p>An official view of the workshop.</p></main></body></html>"#;
+    let (observed, job) = company_source::observed_opening(page, URL, 1_700_000_000).unwrap();
+    assert!(job.is_none());
+    observed
+}
+
+#[test]
+fn the_interview_follow_has_an_attributed_organization_path() {
+    let source = interview_employer();
+    assert_eq!(source.source_url, URL);
+    assert_eq!(source.source_proof.source_authority, URL);
+    assert_eq!(source.source_proof.qualifier.as_deref(), Some("/works"));
+    assert!(source.source_proof.organization_identifier.is_none());
+    // The existing generic observation alone cannot supply an employer cue.
+    assert!(observation().source_proof.qualifier.is_none());
+    assert!(observation().source_proof.organization_identifier.is_none());
+}
+
+// Only the external company-page response is supplied by the fixture.
+#[cfg(feature = "protected-employer-discovery")]
+impl Entries {
+    pub(crate) fn follow_company_for_interview_history(
+        profile: &Path,
+        config: &Path,
+        issuer: &dyn ApplicantAuthority,
+        goal: Uuid,
+        source: (CompanyObservation, Option<company_source::CompanyJob>),
+        first_use: bool,
+    ) -> follow::FollowReceipt {
+        let entries = Self::default();
+        let caller = Caller {
+            window: "main".into(),
+            profile: profile.to_owned(),
+        };
+        let parent = entries.begin_open().unwrap();
+        entries
+            .accept_goal_with_applicant(&caller, parent, goal, Some(issuer))
+            .unwrap();
+        let child = entries
+            .change_feature(
+                &caller,
+                parent,
+                SavedGoalFeature::FollowedCompanies,
+                false,
+                issuer,
+            )
+            .unwrap();
+        let pending = entries
+            .begin_company_lookup_for(&caller, child, issuer, source.0.source_url.clone())
+            .unwrap();
+        let reply = tauri::async_runtime::block_on(
+            entries.observe_company_source(&pending, async { Ok(source) }),
+        )
+        .unwrap();
+        let review = entries
+            .finish_company_lookup_for(&caller, child, issuer, pending, reply)
+            .unwrap();
+        assert_eq!(review.first_use, first_use);
+        let receipt = entries
+            .submit_company_follow_for(config, &caller, child, issuer, review.review, REASON.into())
+            .unwrap();
+        assert_eq!(receipt.goal, goal);
+        assert!(receipt.outcome == follow::FollowOutcome::Saved);
+        receipt
+    }
 }

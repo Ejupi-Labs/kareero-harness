@@ -412,18 +412,26 @@ fn only_the_current_detail_can_update_the_original_official_page() {
     // The durable projection accepts this attributed legacy page, but the
     // narrower public-page policy must refuse its unsupported query field.
     let unsafe_address = "https://other-alder.example/works?token=synthetic";
-    let mut namesake = input(&fixture.initial, fixture.original.goal());
-    namesake.observation.source_proof = PROOF.replace("alder.example", "other-alder.example");
-    namesake.observation.source_url = unsafe_address.into();
-    namesake.observation.final_url = "https://other-alder.example/works".into();
-    namesake.observation.channel = None;
-    let namesake = namesake.freeze().unwrap();
-    let namesake_receipt = submit_follow(&fixture.config, &fixture.location, &namesake).unwrap();
-    assert_eq!(namesake_receipt.outcome, FollowOutcome::Saved);
-    assert_ne!(namesake_receipt.company, fixture.receipt.company);
+    install_namesake(&fixture, unsafe_address, PROOF);
     let issuer = FirstApplicantAuthority::new(fixture.config.clone());
-    let (_, prior) = fixture.read(&fixture.original, fixture.receipt);
+    let (company, prior) = fixture.read(&fixture.original, fixture.receipt);
     let saved = fixture.store();
+    // A verified company page by itself never proves a particular job.
+    let employer = write_company_follow(
+        &fixture.config,
+        &fixture.location,
+        &fixture.original,
+        &|selection, goal| held(&fixture.original, selection, goal),
+        |_, _, _| panic!("the previously committed Follow must remain passive"),
+        |rows, ready| {
+            follow::read_verified_employer(rows, ready, fixture.original.goal(), &company)
+                .map(|(_, evidence)| evidence)
+        },
+    )
+    .unwrap();
+    assert_eq!(employer.company, fixture.receipt.company);
+    assert!(employer.opening().is_none());
+    assert_eq!(fixture.store(), saved);
     crate::saved_goal_entries::Entries::verify_official_page(
         &fixture.location,
         &issuer,
@@ -441,3 +449,31 @@ fn only_the_current_detail_can_update_the_original_official_page() {
     assert!(detail.current.channel.is_some());
     println!("\nKAREERO_COMPANY_SHELF_CHECK source named=1 withdrawn=1");
 }
+
+fn install_namesake(fixture: &OriginalSourceFixture, address: &str, proof: &str) -> FollowReceipt {
+    let mut namesake = input(&fixture.initial, fixture.original.goal());
+    namesake.observation.source_proof = proof.replace("alder.example", "other-alder.example");
+    namesake.observation.source_url = address.into();
+    namesake.observation.final_url = "https://other-alder.example/works".into();
+    namesake.observation.channel = None;
+    let namesake = namesake.freeze().unwrap();
+    let namesake_receipt = submit_follow(&fixture.config, &fixture.location, &namesake).unwrap();
+    assert_eq!(namesake_receipt.outcome, FollowOutcome::Saved);
+    assert_ne!(namesake_receipt.company, fixture.receipt.company);
+    namesake_receipt
+}
+
+mod employer_restart;
+
+#[test]
+fn only_the_selected_company_can_be_excluded_and_restored_under_the_original_goal() {
+    let Some((location, config)) = isolated_application_paths() else {
+        return;
+    };
+    employer_restart::prove(&location, &config);
+    println!("KAREERO_EMPLOYER_STORE_CHECK selected=1 withdrawn=1 restored=1 remaining=1");
+    println!("KAREERO_EMPLOYER_STORE_CHECK cold=1 originals=3 active=1 closed=1");
+}
+
+#[cfg(feature = "verified-employer-openings")]
+mod openings;

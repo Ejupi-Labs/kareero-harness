@@ -16,7 +16,7 @@ permissions:
 jobs:
   linux-native:
     runs-on: ubuntu-26.04
-    timeout-minutes: 50
+    timeout-minutes: 70
     env:
       RUSTUP_TOOLCHAIN: 1.96.0
     steps:
@@ -49,7 +49,7 @@ jobs:
           untracked=$(git ls-files --others --exclude-standard)
           test -z "$untracked"
       - name: Reopen saved assessments as a fresh Linux applicant
-        timeout-minutes: 24
+        timeout-minutes: 48
         env:
           CHECK_ENVIRONMENT: ${{ runner.environment }}
         run: |
@@ -58,8 +58,12 @@ jobs:
           test "$(id -u)" != 0
           driver=tests/desktop-distribution/applicant_assessment_check.py
           python3 -ISB -m unittest discover -s tests/desktop-distribution -p test_applicant_assessment_check.py
-          binary="$(cargo test --manifest-path src-tauri/Cargo.toml --workspace --locked --no-run --message-format=json |
+          binary="$(cargo test --manifest-path src-tauri/Cargo.toml --workspace --locked --no-run --message-format=json-render-diagnostics |
             python3 -ISB "$driver" select)"
+          discovery_binary="$(cargo test --manifest-path src-tauri/Cargo.toml --locked --lib \
+            --features protected-employer-discovery --no-run --message-format=json-render-diagnostics |
+            python3 -ISB "$driver" select protected-employer-discovery)"
+          test "$binary" != "$discovery_binary"
 
           # Use a fresh registered home. The hosted runner's own home is never modified.
           account=kareero-check
@@ -80,16 +84,38 @@ jobs:
           created=yes
           sudo -n install -d -m 0700 -o "$account" -g "$account" "$stage/home"
           sudo -n install -m 0550 -g "$account" "$binary" "$stage/assessment-tests"
+          sudo -n install -m 0550 -g "$account" "$discovery_binary" "$stage/assessment-tests-protected-employer-discovery"
           sudo -n install -m 0440 -g "$account" "$driver" "$stage/check.py"
           sudo -n chgrp "$account" "$stage"
           sudo -n chmod 0750 "$stage"
-          # The service owns the entire process group, including the writer and reader.
-          sudo -n systemd-run --quiet --wait --pipe --collect --uid="$account" --gid="$account" \
+          home_identity="$(sudo -n stat --format='%d:%i' -- "$stage/home")"
+          readonly home_identity
+          check_empty_home() {
+            local identity entry
+            identity="$(sudo -n -u "$account" /usr/bin/stat --format='%d:%i' -- "$stage/home" 2>/dev/null)"
+            test "$identity" = "$home_identity"
+            entry="$(sudo -n -u "$account" /usr/bin/find -P "$stage/home" -mindepth 1 -maxdepth 1 -printf x -quit 2>/dev/null)"
+            test -z "$entry"
+          }
+          # Each service owns its full control group and checks the original home from inside.
+          readonly -a proof_service=(
+            --quiet --wait --pipe --collect --uid="$account" --gid="$account"
             --working-directory="$stage/home" --property=RuntimeMaxSec=1320s --property=TimeoutStopSec=10s \
             --property=KillMode=control-group --property=PrivateNetwork=yes --property=NoNewPrivileges=yes \
-            --property=ProtectSystem=strict --property=ProtectHome=yes --property=ReadWritePaths="$stage/home" \
-            /usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 HOME="$stage/home" \
-            /usr/bin/python3 -ISB "$stage/check.py" prove
+            --property=ProtectSystem=strict --property=ProtectHome=yes --property=ReadWritePaths="$stage/home"
+            /usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 HOME="$stage/home"
+          )
+          # Require the empty home again after each service and its control group retire.
+          check_empty_home
+          sudo -n systemd-run "${proof_service[@]}" \
+            /usr/bin/python3 -ISB "$stage/check.py" prove default "$home_identity"
+          check_empty_home
+          sudo -n systemd-run "${proof_service[@]}" \
+            /usr/bin/python3 -ISB "$stage/check.py" prove history "$home_identity"
+          check_empty_home
+          sudo -n systemd-run "${proof_service[@]}" \
+            /usr/bin/python3 -ISB "$stage/check.py" prove protected "$home_identity"
+          check_empty_home
       - run: cargo clippy --manifest-path src-tauri/crates/panta-source/Cargo.toml --locked --all-features --all-targets -- -D warnings
       - run: cargo test --manifest-path src-tauri/crates/panta-source/Cargo.toml --locked --all-features
       - run: python3 -B -m unittest discover -s tests/desktop-distribution -p 'test_*.py' -v

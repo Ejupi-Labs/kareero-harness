@@ -2677,3 +2677,330 @@ it('never offers an original-form retry from a saved-row Check', async () => {
   expect(root.querySelector('[data-company-reason]')?.textContent).toBe(detail.reason);
   expect(call.mock.calls.some(([name]) => name === 'submit_company_follow')).toBe(false);
 });
+
+it('reviews employers as a sibling of Direct search and reopens the same query at a fresh first page', async () => {
+  const continuation = { offset: 20, seal: 'd'.repeat(64) };
+  const refreshed = deferred<{ openings: unknown[]; next: null; unavailableSources: string[] }>();
+  const opening = { reference: 'a'.repeat(64), title: 'Earlier search row', employer: 'Exact Works',
+    identity: { authority: 'greenhouse', tenant: 'exact-works', postingId: '44' }, verificationId: id(10),
+    apiUrl: 'https://boards-api.greenhouse.io/v1/boards/exact-works/jobs/44',
+    sourceUrl: 'https://boards.greenhouse.io/exact-works/jobs/44', observedAt: 1760700000,
+    responseSha256: 'b'.repeat(64), contentSha256: 'c'.repeat(64), textSha256: 'e'.repeat(64), originGoalLabel: null };
+  const call = vi.fn<Invoke>(async (command, args) => {
+    const input = args?.input as { entry: string; request?: { terms: string; continuation: unknown } };
+    switch (command) {
+      case 'open_saved_goal_entry': return { goal, entry: id(2) };
+      case 'enter_verified_openings': return input.entry === id(2) ? id(3) : id(7);
+      case 'return_from_verified_openings': return id(4);
+      case 'enter_followed_companies': return id(5);
+      case 'read_followed_companies_shelf': return { status: 'unavailable' };
+      case 'return_from_followed_companies': return id(6);
+      case 'leave_saved_goal_entry': return null;
+      case 'goal_campaign_search':
+        if (input.entry === id(7)) return refreshed.promise;
+        if (input.request?.continuation) return { openings: [], next: null, unavailableSources: ['employer_unconfirmed'] };
+        if (input.request?.terms) return { openings: [opening], next: continuation, unavailableSources: [] };
+        return { openings: [], next: null, unavailableSources: [] };
+      default: throw new Error(`Unexpected navigation command: ${command}`);
+    }
+  });
+  const control = (label: string) => {
+    const matching = [...root.querySelectorAll('button')].find(button => button.textContent === label);
+    if (!matching) throw new Error(`Missing control: ${label}`);
+    return matching;
+  };
+  await openSavedGoal(call);
+  action('verified-openings').click();
+  const input = root.querySelector<HTMLInputElement>('#verified-opening-terms')!;
+  input.value = 'Rail electronics';
+  input.dispatchEvent(new Event('input'));
+  input.form!.requestSubmit();
+  await vi.waitFor(() => expect(root.textContent).toContain(opening.title));
+  control('Next page of verified openings').click();
+  const review = await vi.waitFor(() => control('Review followed companies'));
+  review.focus();
+  review.click();
+  await vi.waitFor(() => expect(status()).toBe('Saved company records are unavailable.'));
+  expect(root.querySelector('#verified-opening-terms')).toBeNull();
+  expect(root.querySelector('#followed-companies-goal')?.textContent).toBe(goal.title);
+  expect(root.textContent).not.toContain(opening.employer);
+  expect(call).toHaveBeenCalledWith('return_from_verified_openings', entryInput(id(3)));
+  expect(call).toHaveBeenCalledWith('enter_followed_companies', entryInput(id(4)));
+  expect(call).toHaveBeenCalledWith('read_followed_companies_shelf', entryInput(id(5)));
+  expect(action('back-from-followed-companies').textContent).toBe('Back to search results');
+  action('back-from-followed-companies').click();
+  await vi.waitFor(() => expect(call).toHaveBeenCalledWith('goal_campaign_search', { input: {
+    action: 'current_verified_opening', entry: id(7), request: { action: 'search', terms: 'Rail electronics', continuation: null },
+  } }));
+  expect(call).toHaveBeenCalledWith('return_from_followed_companies', entryInput(id(5)));
+  expect(call).toHaveBeenCalledWith('enter_verified_openings', entryInput(id(6)));
+  expect(call.mock.calls.filter(([command]) => command === 'open_saved_goal_entry')).toHaveLength(1);
+  expect(root.querySelector<HTMLInputElement>('#verified-opening-terms')?.value).toBe('Rail electronics');
+  expect(root.querySelector('.verified-opening-results li')).toBeNull();
+  expect(root.textContent).not.toContain(opening.title);
+  refreshed.resolve({ openings: [], next: null, unavailableSources: [] });
+  await vi.waitFor(() => expect(root.textContent).toContain('No verified openings match this search.'));
+});
+
+function enableCompanyNotes(marker: unknown = 1, desktop = true) {
+  vi.stubGlobal('isTauri', desktop);
+  vi.stubGlobal('__KAREERO_PRIVATE_COMPANY_NOTE__', marker);
+}
+
+function pressPrivateNote(label: string) {
+  const button = root.querySelector('.private-experience') &&
+    [...root.querySelectorAll<HTMLButtonElement>('.private-experience button')].find(item => item.textContent === label);
+  if (!button) throw new Error('Missing private note action: ' + label);
+  button.focus();
+  button.click();
+  return button;
+}
+
+it.each(['save', 'check'] as const)('retires the ordinary private company note after a stale %s', async loss => {
+  enableCompanyNotes();
+  const text = 'Private text belonging to the original company';
+  const actions: string[] = [];
+  const call = vi.fn<Invoke>(async (command, args) => {
+    if (command === 'read_followed_companies_shelf') return { status: 'available', companies: [railCompany] };
+    if (command === 'read_followed_company') return beforeOfficialCheck;
+    if (command === 'visit_company_note') {
+      const input = args?.input as { action: string };
+      actions.push(input.action);
+      if (input.action === 'open-company') return { status: 'ready', editor: id(451), text: null };
+      if (input.action === loss) throw 'stale_parent';
+      throw 'unavailable';
+    }
+    return nativeCompanyRoute(command);
+  });
+  await openCompanyDetail(call, railCompany, false);
+  await vi.waitFor(() => expect(companyButton('Open private note')).toBeTruthy());
+  pressPrivateNote('Open private note');
+  await vi.waitFor(() => expect(companyButton('Add note')).toBeTruthy());
+  pressPrivateNote('Add note');
+  companyField<HTMLTextAreaElement>('Your private note', text);
+  pressPrivateNote('Save note');
+  if (loss === 'check') {
+    await vi.waitFor(() => expect(companyButton('Check')).toBeTruthy());
+    pressPrivateNote('Check');
+  }
+  await vi.waitFor(() => expect(status()).toBe('Followed companies are unavailable for this goal.'));
+  expect(root.querySelector('.private-experience')).toBeNull();
+  expect(root.querySelector('[data-company-current-source]')).toBeNull();
+  expect(root.textContent).not.toContain(text);
+  expect(document.activeElement).toBe(action('back-from-followed-companies'));
+  expect(actions).toEqual(loss === 'save' ? ['open-company', 'save'] : ['open-company', 'save', 'check']);
+});
+
+it('opens an ordinary private note on Direct only by choice and checks the exact lost save', async () => {
+  enableCompanyNotes();
+  const text = '  Private rail note.\n<literal>  ';
+  const call = vi.fn<Invoke>(async (command, args) => {
+    if (command === 'read_followed_companies_shelf') return { status: 'available', companies: [railCompany, hotelCompany] };
+    if (command === 'read_followed_company') return beforeOfficialCheck;
+    if (command === 'visit_company_note') {
+      const input = args?.input as { action: string; editor?: string };
+      if (input.action === 'open-company') return { status: 'ready', editor: id(401), text: null };
+      if (input.action === 'save') return { status: 'not-confirmed' };
+      if (input.action === 'check') return { status: 'ready', editor: id(402), text };
+      if (input.action === 'remove') return { status: 'recorded', editor: id(403) };
+    }
+    return nativeCompanyRoute(command);
+  });
+  await openCompanyDetail(call, railCompany, false);
+  await vi.waitFor(() => expect(companyButton('Open private note')).toBeTruthy());
+  expect(root.querySelector('.private-experience')?.getAttribute('aria-label')).toContain('Alder Works · alder.example · Rail');
+  expect(root.querySelector('[data-company-exclusion-action]')).toBeNull();
+  const requests = () => call.mock.calls.filter(([name]) => name === 'visit_company_note');
+  expect(requests()).toEqual([]);
+  pressPrivateNote('Open private note');
+  await vi.waitFor(() => expect(companyButton('Add note')).toBeTruthy());
+  pressPrivateNote('Add note');
+  const field = companyField<HTMLTextAreaElement>('Your private note', text);
+  expect(document.activeElement).toBe(field);
+  action('back-from-followed-companies').click();
+  expect(root.textContent).toContain('Discard your unsaved note changes?');
+  pressPrivateNote('Keep editing');
+  expect(root.querySelector<HTMLTextAreaElement>('.private-experience textarea')?.value).toBe(text);
+  pressPrivateNote('Save note');
+  await vi.waitFor(() => expect(companyButton('Check')).toBeTruthy());
+  action('back-from-followed-companies').click();
+  expect(root.textContent).toContain('Leave without checking this note change?');
+  pressPrivateNote('Stay here');
+  pressPrivateNote('Check');
+  await vi.waitFor(() => expect(root.querySelector('.private-experience-text')?.textContent).toBe(text));
+  expect(root.querySelector('.private-experience literal')).toBeNull();
+  for (const live of root.querySelectorAll('[role=status], [aria-live]')) expect(live.textContent).not.toContain(text);
+  expect(call.mock.calls.filter(([name, args]) => name !== 'visit_company_note' && JSON.stringify(args ?? {}).includes('Private rail note'))).toEqual([]);
+  pressPrivateNote('Remove note');
+  pressPrivateNote('Cancel');
+  expect(requests()).toHaveLength(3);
+  pressPrivateNote('Remove note');
+  pressPrivateNote('Confirm removal');
+  await vi.waitFor(() => expect(root.textContent).toContain('Private note removed.'));
+  pressPrivateNote('Close private note');
+  expect(document.activeElement).toBe(companyButton('Open private note'));
+  const entry = id(3);
+  expect(requests()).toEqual([
+    ['visit_company_note', { input: { entry, action: 'open-company', evidence: beforeOfficialCheck.evidence } }],
+    ['visit_company_note', { input: { entry, action: 'save', editor: id(401), location: 'company', text } }],
+    ['visit_company_note', { input: { entry, action: 'check', editor: id(401), location: 'company' } }],
+    ['visit_company_note', { input: { entry, action: 'remove', editor: id(402), location: 'company' } }],
+  ]);
+});
+
+it.each([['changed', 1, true], ['unavailable', 1, true], ['wrong_publisher', 1, true],
+  [undefined, 1, true], ['confirmed', '1', true], ['confirmed', 1, false]] as const)(
+  'holds the ordinary note at source %s, capability %s, desktop %s', async (checkStatus, marker, desktop) => {
+    enableCompanyNotes(marker, desktop);
+    const call = vi.fn<Invoke>(async command => {
+      if (command === 'read_followed_companies_shelf') return { status: 'available', companies: [railCompany] };
+      if (command === 'read_followed_company') return { ...beforeOfficialCheck, checkStatus };
+      return nativeCompanyRoute(command);
+    });
+    await openCompanyDetail(call, railCompany, false);
+    await vi.waitFor(() => expect(call.mock.calls.some(([name]) => name === 'read_followed_company')).toBe(true));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(root.querySelector('.private-experience')).toBeNull();
+    expect(call.mock.calls.some(([name]) => name.includes('note') || name === 'visit_private_experience')).toBe(false);
+  });
+
+it.each(['hidden and returned', 'a same-name company'] as const)(
+  'does not disclose an old ordinary private note after %s replaces its open', async loss => {
+    enableCompanyNotes();
+    const response = deferred<unknown>();
+    const hotel = { ...hotelCompany, officialDomain: railCompany.officialDomain };
+    const hotelSource = { ...source, officialDomain: hotel.officialDomain, qualifier: hotel.qualifier };
+    const hotelEvidence = id(404);
+    const call = vi.fn<Invoke>(async (command, args) => {
+      if (command === 'read_followed_companies_shelf') return { status: 'available', companies: [railCompany, hotel] };
+      if (command === 'read_followed_company') return (args?.input as { company: string }).company === railCompany.company
+        ? beforeOfficialCheck : { ...beforeOfficialCheck, company: hotel, evidence: hotelEvidence, current: hotelSource, original: hotelSource };
+      if (command === 'visit_company_note') return (args?.input as { evidence: string }).evidence === hotelEvidence
+        ? { status: 'ready', editor: id(405), text: 'Hospitality note' } : response.promise;
+      return nativeCompanyRoute(command);
+    });
+    await openCompanyDetail(call, railCompany, false);
+    await vi.waitFor(() => expect(companyButton('Open private note')).toBeTruthy());
+    pressPrivateNote('Open private note');
+    await vi.waitFor(() => expect(call.mock.calls.filter(([name]) => name === 'visit_company_note')).toHaveLength(1));
+    if (loss === 'hidden and returned') {
+      const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+      try { document.dispatchEvent(new Event('visibilitychange')); }
+      finally { hidden.mockRestore(); }
+      document.dispatchEvent(new Event('visibilitychange'));
+      companyButton('Go back to the list').focus();
+    } else {
+      companyButton('Go back to the list').click();
+      root.querySelector<HTMLButtonElement>(`[data-company-row="${hotel.company}"]`)!.click();
+      await vi.waitFor(() => expect(root.querySelector('.private-experience')?.getAttribute('aria-label')).toContain('Hospitality'));
+      pressPrivateNote('Open private note');
+      await vi.waitFor(() => expect(root.textContent).toContain('Hospitality note'));
+    }
+    response.resolve({ status: 'ready', editor: id(406), text: 'Private old rail note' });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(root.textContent).not.toContain('Private old rail note');
+    if (loss === 'hidden and returned') expect(document.activeElement).toBe(companyButton('Go back to the list'));
+  });
+
+it('keeps the original ordinary Check when a save settles after hiding', async () => {
+  enableCompanyNotes();
+  const response = deferred<unknown>();
+  const text = 'Private text from the original edit';
+  const editor = id(410);
+  const call = vi.fn<Invoke>(async (command, args) => {
+    if (command === 'read_followed_companies_shelf') return { status: 'available', companies: [railCompany] };
+    if (command === 'read_followed_company') return { ...beforeOfficialCheck, checkStatus: 'unchanged' };
+    if (command === 'visit_company_note') {
+      const input = args?.input as { action: string };
+      if (input.action === 'open-company') return { status: 'ready', editor, text: null };
+      if (input.action === 'save') return response.promise;
+      if (input.action === 'check') return { status: 'ready', editor: id(412), text };
+    }
+    return nativeCompanyRoute(command);
+  });
+  const requests = () => call.mock.calls.filter(([name]) => name === 'visit_company_note');
+  await openCompanyDetail(call, railCompany, false);
+  await vi.waitFor(() => expect(companyButton('Open private note')).toBeTruthy());
+  pressPrivateNote('Open private note');
+  await vi.waitFor(() => expect(companyButton('Add note')).toBeTruthy());
+  pressPrivateNote('Add note');
+  companyField<HTMLTextAreaElement>('Your private note', text);
+  pressPrivateNote('Save note');
+  await vi.waitFor(() => expect(requests()).toHaveLength(2));
+  const laterFocus = companyButton('Go back to the list');
+  laterFocus.focus();
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+  try { document.dispatchEvent(new Event('visibilitychange')); }
+  finally { hidden.mockRestore(); }
+  document.dispatchEvent(new Event('visibilitychange'));
+  response.resolve({ status: 'recorded', editor: id(411) });
+  await vi.waitFor(() => expect(companyButton('Check')).toBeTruthy());
+  expect(document.activeElement).toBe(laterFocus);
+  expect(root.querySelector('.private-experience-text')).toBeNull();
+  expect(requests()).toHaveLength(2);
+  pressPrivateNote('Check');
+  await vi.waitFor(() => expect(root.querySelector('.private-experience-text')?.textContent).toBe(text));
+  expect(requests().at(-1)).toEqual([
+    'visit_company_note', { input: { entry: id(3), action: 'check', location: 'company', editor } },
+  ]);
+});
+
+it.each([
+  { settlement: 'invalid', later: 'inside', expected: 'Cancel' },
+  { settlement: 'recorded', later: 'inside', expected: 'Edit note' },
+  { settlement: 'recorded', later: 'outside', expected: 'Go back to the list' },
+  { settlement: 'recorded', later: 'hidden', expected: null },
+  { settlement: 'recorded', later: 'reading', expected: null },
+  { settlement: 'invalid', later: 'wheel', expected: null },
+] as const)('keeps delayed ordinary note focus after Tab $later with $settlement', async ({ settlement, later, expected }) => {
+  enableCompanyNotes();
+  const response = deferred<unknown>();
+  const call = vi.fn<Invoke>(async (command, args) => {
+    if (command === 'read_followed_companies_shelf') return { status: 'available', companies: [railCompany] };
+    if (command === 'read_followed_company') return beforeOfficialCheck;
+    if (command === 'visit_company_note') {
+      const input = args?.input as { action: string };
+      if (input.action === 'open-company') return { status: 'ready', editor: id(420), text: null };
+      if (input.action === 'save') return response.promise;
+    }
+    return nativeCompanyRoute(command);
+  });
+  const requests = () => call.mock.calls.filter(([name]) => name === 'visit_company_note');
+  await openCompanyDetail(call, railCompany, false);
+  await vi.waitFor(() => expect(companyButton('Open private note')).toBeTruthy());
+  pressPrivateNote('Open private note');
+  await vi.waitFor(() => expect(companyButton('Add note')).toBeTruthy());
+  pressPrivateNote('Add note');
+  companyField<HTMLTextAreaElement>('Your private note', 'Private text entered before using Tab');
+  const save = pressPrivateNote('Save note');
+  await vi.waitFor(() => expect(requests()).toHaveLength(2));
+  expect(document.activeElement).toBe(save);
+  const next = companyButton(later === 'outside' ? 'Go back to the list' : 'Cancel');
+  if (later === 'hidden') {
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    try { document.dispatchEvent(new Event('visibilitychange')); }
+    finally { hidden.mockRestore(); }
+    document.dispatchEvent(new Event('visibilitychange'));
+  }
+  save.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+  // jsdom requires an explicit focus move for the browser's Tab action.
+  next.focus();
+  expect(document.activeElement).toBe(next);
+  if (later === 'reading') {
+    const reason = root.querySelector('[data-company-reason]')!;
+    document.getSelection()!.collapse(reason.firstChild!, 2);
+    document.dispatchEvent(new Event('selectionchange'));
+  }
+  if (later === 'wheel') next.dispatchEvent(new WheelEvent('wheel', { bubbles: true }));
+  response.resolve(settlement === 'recorded' ? { status: settlement, editor: id(421) } : { status: settlement });
+  const outcome = later === 'hidden' ? 'The change is not confirmed.'
+    : settlement === 'recorded' ? 'Private note saved.' : 'The note could not be saved.';
+  await vi.waitFor(() => expect(root.querySelector('.private-experience-status')?.textContent).toContain(outcome));
+  expect(document.activeElement).toBe(expected ? companyButton(expected) : document.body);
+  if (later === 'reading') {
+    expect(document.getSelection()!.anchorNode).toBe(root.querySelector('[data-company-reason]')!.firstChild);
+    expect(document.getSelection()!.anchorOffset).toBe(2);
+    document.getSelection()!.removeAllRanges();
+  }
+  expect(requests()).toHaveLength(2);
+});

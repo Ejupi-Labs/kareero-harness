@@ -1,14 +1,16 @@
 //! The native owner lends an already qualified connection and live authority.
 //! This component neither opens a profile nor establishes physical custody.
 use super::*;
-use rusqlite::{Connection, MAIN_DB, TransactionBehavior, params};
+use rusqlite::{Connection, MAIN_DB, OptionalExtension, Params, Row, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, time::Duration};
 use time::{UtcOffset, format_description::well_known::Rfc3339};
 
 const VERSION: i64 = 1;
-// Preserve complete history or refuse. There is no implicit compaction or reset.
-const MAX_OPERATIONS: usize = 8192;
+// Above the ordinary allowance, each new operation must close an active
+// decision. At most one such decision can have been opened per ordinary operation.
+const ORDINARY_OPERATION_LIMIT: usize = 8192;
+const MAX_OPERATIONS: usize = 2 * ORDINARY_OPERATION_LIMIT;
 const MAX_RECORD_BYTES: usize = 4096;
 const MAX_CUE_BYTES: usize = 256;
 const META: &str = "CREATE TABLE employer_exclusion_meta (
@@ -65,6 +67,64 @@ type Result<T> = std::result::Result<T, Unavailable>;
 impl From<rusqlite::Error> for Unavailable {
     fn from(_: rusqlite::Error) -> Self {
         Self
+    }
+}
+
+trait DecisionRows {
+    fn execute(&self, sql: &str, params: impl Params) -> rusqlite::Result<usize>;
+
+    fn query_row<T>(
+        &self,
+        sql: &str,
+        params: impl Params,
+        read: impl FnOnce(&Row<'_>) -> rusqlite::Result<T>,
+    ) -> rusqlite::Result<T>;
+
+    fn read_events(&self, count: i64, custody: Custody, ledger: &mut Ledger) -> Result<()>;
+}
+
+impl DecisionRows for Connection {
+    fn execute(&self, sql: &str, params: impl Params) -> rusqlite::Result<usize> {
+        self.execute(sql, params)
+    }
+
+    fn query_row<T>(
+        &self,
+        sql: &str,
+        params: impl Params,
+        read: impl FnOnce(&Row<'_>) -> rusqlite::Result<T>,
+    ) -> rusqlite::Result<T> {
+        self.query_row(sql, params, read)
+    }
+
+    fn read_events(&self, count: i64, custody: Custody, ledger: &mut Ledger) -> Result<()> {
+        let sql = format!("{EVENT_FACTS} ORDER BY sequence LIMIT ?1");
+        let mut statement = self.prepare(&sql)?;
+        let mut rows =
+            statement.query([i64::try_from(MAX_OPERATIONS + 1).map_err(|_| Unavailable)?])?;
+        while let Some(row) = rows.next()? {
+            ledger.read_fact(row, count, custody)?;
+        }
+        Ok(())
+    }
+}
+
+impl DecisionRows for rusqlite::Transaction<'_> {
+    fn execute(&self, sql: &str, params: impl Params) -> rusqlite::Result<usize> {
+        Connection::execute(self, sql, params)
+    }
+
+    fn query_row<T>(
+        &self,
+        sql: &str,
+        params: impl Params,
+        read: impl FnOnce(&Row<'_>) -> rusqlite::Result<T>,
+    ) -> rusqlite::Result<T> {
+        Connection::query_row(self, sql, params, read)
+    }
+
+    fn read_events(&self, count: i64, custody: Custody, ledger: &mut Ledger) -> Result<()> {
+        Connection::read_events(self, count, custody, ledger)
     }
 }
 
@@ -278,6 +338,8 @@ struct Recovery {
     original: Recorded,
     decision: DecisionRecord,
     currently_excluded: bool,
+    applicant_excluded: bool,
+    goal_excluded: bool,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -361,16 +423,58 @@ struct Ledger {
     requests: BTreeMap<RequestId, Fact>,
     decisions: BTreeMap<DecisionId, PolicyDecision>,
     active: BTreeMap<DecisionScope, DecisionId>,
+    #[cfg(target_os = "linux")]
+    head: [u8; 32],
+    #[cfg(target_os = "linux")]
+    previous_head: [u8; 32],
+    #[cfg(target_os = "linux")]
+    latest: Option<Fact>,
 }
 
 impl Ledger {
+    fn apply_event(&mut self, fact: Fact, _event_digest: [u8; 32], custody: Custody) -> Result<()> {
+        self.apply(fact, custody)?;
+        #[cfg(target_os = "linux")]
+        {
+            self.previous_head = self.head;
+            self.head = Sha256::new()
+                .chain_update(b"employer exclusion history v1\0")
+                .chain_update(self.head)
+                .chain_update(_event_digest)
+                .finalize()
+                .into();
+            self.latest = Some(fact);
+        }
+        Ok(())
+    }
+
+    fn read_fact(&mut self, row: &Row<'_>, count: i64, custody: Custody) -> Result<Fact> {
+        let sequence: i64 = row.get(0)?;
+        if sequence != i64::try_from(self.requests.len() + 1).map_err(|_| Unavailable)?
+            || sequence > count
+        {
+            return Err(Unavailable);
+        }
+        let fact = fact_from_row(row)?;
+        let digest = read_digest(row, 13)?;
+        if fact_digest(sequence, fact, &read_digest(row, 14)?)? != digest {
+            return Err(Unavailable);
+        }
+        self.apply_event(fact, digest, custody)?;
+        Ok(fact)
+    }
+
     fn outcome(
         &self,
         scope: DecisionScope,
         action: Action,
         new_decision: DecisionId,
     ) -> Result<Outcome> {
-        match action {
+        let count = self.requests.len();
+        if count >= MAX_OPERATIONS {
+            return Err(Unavailable);
+        }
+        let outcome = match action {
             Action::Open => match self.active.get(&scope) {
                 Some(id) => Ok(Outcome::AlreadyExcluded(*id)),
                 None if new_decision.valid() && !self.decisions.contains_key(&new_decision) => {
@@ -391,7 +495,11 @@ impl Ledger {
                     Err(Unavailable)
                 }
             }
+        }?;
+        if count >= ORDINARY_OPERATION_LIMIT && !matches!(outcome, Outcome::Reinstated(_)) {
+            return Err(Unavailable);
         }
+        Ok(outcome)
     }
 
     fn next_revision(&self, outcome: Outcome) -> Result<Revision> {
@@ -406,7 +514,6 @@ impl Ledger {
     fn apply(&mut self, fact: Fact, custody: Custody) -> Result<()> {
         if !fact.valid(custody)
             || self.requests.contains_key(&fact.request)
-            || self.requests.len() >= MAX_OPERATIONS
             || self.outcome(fact.scope, fact.action, fact.outcome.decision())? != fact.outcome
             || self.next_revision(fact.outcome)? != fact.revision
         {
@@ -436,7 +543,7 @@ impl Ledger {
 
     fn recovery(
         &self,
-        connection: &Connection,
+        connection: &impl DecisionRows,
         request: &Request,
         entry: LiveEntry,
     ) -> Result<Check> {
@@ -471,19 +578,28 @@ impl Ledger {
             Some(closure) => Some(read_record(connection, closure)?),
             None => None,
         };
-        let scope = request.decision_scope();
-        let currently_excluded = self.active.contains_key(&DecisionScope {
-            scope: Scope::ApplicantWide,
-            ..scope
-        }) || self.active.contains_key(&DecisionScope {
-            scope: Scope::Goal(entry.goal.goal),
-            ..scope
-        });
+        let (applicant_excluded, goal_excluded) =
+            self.active_scopes(request.decision_scope(), entry.goal.goal);
         Ok(Check::Recorded(Box::new(Recovery {
             original: record,
             decision: DecisionRecord { original, closure },
-            currently_excluded,
+            currently_excluded: applicant_excluded || goal_excluded,
+            applicant_excluded,
+            goal_excluded,
         })))
+    }
+
+    fn active_scopes(&self, scope: DecisionScope, goal: GoalId) -> (bool, bool) {
+        (
+            self.active.contains_key(&DecisionScope {
+                scope: Scope::ApplicantWide,
+                ..scope
+            }),
+            self.active.contains_key(&DecisionScope {
+                scope: Scope::Goal(goal),
+                ..scope
+            }),
+        )
     }
 }
 
@@ -581,19 +697,11 @@ fn read_digest(row: &rusqlite::Row<'_>, column: usize) -> Result<[u8; 32]> {
         .map_err(|_| Unavailable)
 }
 
-fn read_record(connection: &Connection, fact: Fact) -> Result<Recorded> {
-    let mut statement = connection.prepare("SELECT sequence,fact_digest,receipt_digest,CASE WHEN length(CAST(record AS BLOB)) BETWEEN 1 AND 4096 THEN record END FROM main.employer_exclusion_events WHERE request=?1")?;
-    let mut rows = statement.query([fact.request.0.to_string()])?;
-    let row = rows.next()?.ok_or(Unavailable)?;
-    let sequence: i64 = row.get(0)?;
-    let actual_receipt = read_digest(row, 2)?;
-    let encoded: String = row.get(3)?;
-    if fact_digest(sequence, fact, &actual_receipt)? != read_digest(row, 1)?
-        || receipt_digest(&encoded) != actual_receipt
-    {
+fn decode_record(encoded: &str, expected: &[u8; 32], fact: Fact) -> Result<Recorded> {
+    if receipt_digest(encoded) != *expected {
         return Err(Unavailable);
     }
-    let record: Recorded = serde_json::from_str(&encoded).map_err(|_| Unavailable)?;
+    let record: Recorded = serde_json::from_str(encoded).map_err(|_| Unavailable)?;
     if !record.request.valid()
         || !valid_date(&record.committed_at)
         || Fact::from_record(&record) != fact
@@ -604,20 +712,43 @@ fn read_record(connection: &Connection, fact: Fact) -> Result<Recorded> {
     Ok(record)
 }
 
-fn schema(connection: &Connection) -> Result<bool> {
-    let mut statement = connection.prepare("SELECT type,CASE WHEN length(CAST(name AS BLOB))<=128 THEN name END,CASE WHEN length(CAST(sql AS BLOB))<=4096 THEN sql END
-        FROM main.sqlite_schema WHERE name GLOB 'employer_exclusion_*'
-        OR tbl_name IN ('employer_exclusion_meta','employer_exclusion_events') ORDER BY name LIMIT 4")?;
-    let definitions = statement
-        .query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, Option<String>>(2)?,
-            ))
-        })?
+fn read_record(connection: &impl DecisionRows, fact: Fact) -> Result<Recorded> {
+    connection.query_row(
+        "SELECT sequence,fact_digest,receipt_digest,CASE WHEN length(CAST(record AS BLOB)) BETWEEN 1 AND 4096 THEN record END FROM main.employer_exclusion_events WHERE request=?1",
+        [fact.request.0.to_string()],
+        |row| {
+            Ok((|| {
+                let sequence: i64 = row.get(0)?;
+                let expected = read_digest(row, 2)?;
+                if fact_digest(sequence, fact, &expected)? != read_digest(row, 1)? {
+                    return Err(Unavailable);
+                }
+                let encoded = row.get_ref(3)?.as_str().map_err(|_| Unavailable)?;
+                decode_record(encoded, &expected, fact)
+            })())
+        },
+    )?
+}
+
+fn schema(connection: &impl DecisionRows) -> Result<bool> {
+    let sql = "SELECT type,CASE WHEN length(CAST(name AS BLOB))<=128 THEN name END,CASE WHEN length(CAST(sql AS BLOB))<=4096 THEN sql END
+        FROM main.sqlite_schema WHERE substr(name, 1, length('employer_exclusion_')) = 'employer_exclusion_'
+        OR tbl_name IN ('employer_exclusion_meta','employer_exclusion_events') ORDER BY name LIMIT 1 OFFSET ?1";
+    let definitions = (0_i64..4)
+        .map(|offset| {
+            connection
+                .query_row(sql, [offset], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                    ))
+                })
+                .optional()
+        })
         .collect::<std::result::Result<Vec<_>, _>>()?;
-    if definitions.is_empty() {
+    let mut definitions = definitions.iter().flatten().peekable();
+    if definitions.peek().is_none() {
         return Ok(false);
     }
     let expected = [
@@ -630,7 +761,6 @@ fn schema(connection: &Connection) -> Result<bool> {
         ),
     ];
     if !definitions
-        .iter()
         .map(|(kind, name, sql)| (kind.as_str(), name.as_str(), sql.as_deref()))
         .eq(expected)
     {
@@ -639,7 +769,7 @@ fn schema(connection: &Connection) -> Result<bool> {
     Ok(true)
 }
 
-fn initialize(connection: &Connection, custody: Custody) -> Result<()> {
+fn initialize(connection: &impl DecisionRows, custody: Custody) -> Result<()> {
     connection.execute(META, [])?;
     connection.execute(EVENTS, [])?;
     let owner = custody.entry.goal.owner;
@@ -655,7 +785,10 @@ fn initialize(connection: &Connection, custody: Custody) -> Result<()> {
     Ok(())
 }
 
-fn load(connection: &Connection, custody: Custody) -> Result<Option<Ledger>> {
+const EVENT_FACTS: &str = "SELECT sequence,request,workspace,applicant,lineage,employer,origin_goal,scope_goal,action,target,outcome,decision,revision,fact_digest,receipt_digest
+        FROM main.employer_exclusion_events";
+
+fn load(connection: &impl DecisionRows, custody: Custody) -> Result<Option<Ledger>> {
     if !schema(connection)? {
         return if custody.availability == Availability::Fresh {
             Ok(None)
@@ -712,24 +845,9 @@ fn load(connection: &Connection, custody: Custody) -> Result<Option<Ledger>> {
     }
     // The complete bounded original sequence is necessary to distinguish an
     // empty history from missing intervals, including non-revision outcomes.
+    // The extra row is an overflow sentinel, rejected before decoding its fact.
     let mut ledger = Ledger::default();
-    let mut statement = connection.prepare("SELECT sequence,request,workspace,applicant,lineage,employer,origin_goal,scope_goal,action,target,outcome,decision,revision,fact_digest,receipt_digest
-        FROM main.employer_exclusion_events ORDER BY sequence LIMIT ?1")?;
-    let mut rows =
-        statement.query([i64::try_from(MAX_OPERATIONS + 1).map_err(|_| Unavailable)?])?;
-    while let Some(row) = rows.next()? {
-        let sequence: i64 = row.get(0)?;
-        if sequence != i64::try_from(ledger.requests.len() + 1).map_err(|_| Unavailable)?
-            || sequence > count
-        {
-            return Err(Unavailable);
-        }
-        let fact = fact_from_row(row)?;
-        if fact_digest(sequence, fact, &read_digest(row, 14)?)? != read_digest(row, 13)? {
-            return Err(Unavailable);
-        }
-        ledger.apply(fact, custody)?;
-    }
+    connection.read_events(count, custody, &mut ledger)?;
     if i64::try_from(ledger.requests.len()).map_err(|_| Unavailable)? != count
         || ledger.revision != u64::try_from(revision).map_err(|_| Unavailable)?
     {
@@ -747,7 +865,7 @@ fn encode(record: &Recorded) -> Result<String> {
 }
 
 fn append(
-    connection: &Connection,
+    connection: &impl DecisionRows,
     ledger: &mut Ledger,
     custody: Custody,
     request: &Request,
@@ -770,7 +888,7 @@ fn append(
     let fact = Fact::from_record(&record);
     let receipt_hash = receipt_digest(&encoded);
     let fact_hash = fact_digest(previous_count + 1, fact, &receipt_hash)?;
-    ledger.apply(fact, custody)?;
+    ledger.apply_event(fact, fact_hash, custody)?;
     let scope_goal = match fact.scope.scope {
         Scope::ApplicantWide => None,
         Scope::Goal(goal) => Some(goal.0.to_string()),
@@ -805,17 +923,29 @@ fn admit(
     if !request.valid() || request.entry != custody.entry || request.lineage != custody.lineage {
         return Err(Unavailable);
     }
-    let mut ledger = match load(connection, custody)? {
+    let ledger = load(connection, custody)?;
+    Ok(admit_loaded(connection, custody, request, ledger, clock)?.0)
+}
+
+fn admit_loaded(
+    connection: &impl DecisionRows,
+    custody: Custody,
+    request: &Request,
+    ledger: Option<Ledger>,
+    clock: impl FnOnce() -> OffsetDateTime,
+) -> Result<(Check, Ledger)> {
+    let mut ledger = match ledger {
         Some(ledger) => ledger,
-        None => {
+        None if request.action == Action::Open => {
             initialize(connection, custody)?;
             Ledger::default()
         }
+        None => return Err(Unavailable),
     };
     if !ledger.requests.contains_key(&request.id) {
         append(connection, &mut ledger, custody, request, clock)?;
     }
-    ledger.recovery(connection, request, custody.entry)
+    Ok((ledger.recovery(connection, request, custody.entry)?, ledger))
 }
 
 fn qualify_connection(connection: &Connection, writable: bool) -> Result<()> {
@@ -944,71 +1074,106 @@ fn with_history<T>(
     employer: &EmployerResolution,
     project: impl FnOnce(&CurrentEvidence<'_>) -> T,
 ) -> Result<T> {
+    let verified = verified_for(source, employer)?;
+    with_read(
+        connection,
+        owner,
+        |_, _| Ok(()),
+        |_, custody, ledger| {
+            let ledger = ledger.as_ref().ok_or(Unavailable)?;
+            project_history(custody, ledger, source, employer, verified, project)
+        },
+    )
+}
+
+fn verified_for(source: SourceId, employer: &EmployerResolution) -> Result<&VerifiedEmployer> {
     let EmployerResolution::Verified(verified) = employer else {
         return Err(Unavailable);
     };
     if !verified.valid_for(source) {
         return Err(Unavailable);
     }
-    with_read(
-        connection,
-        owner,
-        |_, _| Ok(()),
-        |_, custody, ledger| {
-            let ledger = ledger.ok_or(Unavailable)?;
-            let policy = PolicyRead {
-                entry: custody.entry,
-                lineage: custody.lineage,
-                floor: Revision(0),
-                current: Revision(ledger.revision),
-            };
-            let applicant_scope = DecisionScope {
-                owner: custody.entry.goal.owner,
-                employer: verified.employer,
-                scope: Scope::ApplicantWide,
-            };
-            let goal_scope = DecisionScope {
-                scope: Scope::Goal(custody.entry.goal.goal),
-                ..applicant_scope
-            };
-            let (mut applicant, mut goal) = (Vec::new(), Vec::new());
-            for decision in ledger.decisions.values() {
-                let interval = decision.interval();
-                if interval.scope == applicant_scope {
-                    applicant.push(interval);
-                } else if interval.scope == goal_scope {
-                    goal.push(interval);
-                }
-                if applicant.len() + goal.len() > MAX_INTERVALS {
-                    return Err(Unavailable);
-                }
-            }
-            applicant.sort_unstable_by_key(|interval| interval.opened);
-            goal.sort_unstable_by_key(|interval| interval.opened);
-            let history = ApplicableHistory {
-                applicant: Coverage::Complete {
-                    read: &policy,
-                    scope: applicant_scope,
-                    intervals: &applicant,
-                },
-                goal: Coverage::Complete {
-                    read: &policy,
-                    scope: goal_scope,
-                    intervals: &goal,
-                },
-            };
-            let evidence = CurrentEvidence {
-                requested: &custody.entry,
-                held: Some(&custody.entry),
-                source,
-                employer,
-                policy: Some(&policy),
-                history: Some(&history),
-            };
-            Ok(project(&evidence))
-        },
-    )
+    Ok(verified)
 }
+
+fn project_history<T>(
+    custody: Custody,
+    ledger: &Ledger,
+    source: SourceId,
+    employer: &EmployerResolution,
+    verified: &VerifiedEmployer,
+    project: impl FnOnce(&CurrentEvidence<'_>) -> T,
+) -> Result<T> {
+    let applicant_scope = DecisionScope {
+        owner: custody.entry.goal.owner,
+        employer: verified.employer,
+        scope: Scope::ApplicantWide,
+    };
+    let goal_scope = DecisionScope {
+        scope: Scope::Goal(custody.entry.goal.goal),
+        ..applicant_scope
+    };
+    let (mut applicant, mut goal) = (Vec::new(), Vec::new());
+    for decision in ledger.decisions.values() {
+        let interval = decision.interval();
+        if interval.scope == applicant_scope {
+            applicant.push(interval);
+        } else if interval.scope == goal_scope {
+            goal.push(interval);
+        }
+    }
+    let interval_count = applicant.len() + goal.len();
+    let excess = interval_count.saturating_sub(MAX_INTERVALS);
+    let floor = if excess == 0 {
+        Revision(0)
+    } else {
+        // Both scopes share one revision order. Only closures can remove
+        // intervals without losing coverage at the resulting floor.
+        let mut closures: Vec<_> = applicant
+            .iter()
+            .chain(&goal)
+            .filter_map(|interval| interval.closed())
+            .collect();
+        closures.sort_unstable();
+        *closures.get(excess - 1).ok_or(Unavailable)?
+    };
+    for intervals in [&mut applicant, &mut goal] {
+        intervals.retain(|interval| interval.closed().is_none_or(|closed| closed > floor));
+        intervals.sort_unstable_by_key(|interval| interval.opened);
+    }
+    if applicant.len() + goal.len() != interval_count.min(MAX_INTERVALS) {
+        return Err(Unavailable);
+    }
+    let policy = PolicyRead {
+        entry: custody.entry,
+        lineage: custody.lineage,
+        floor,
+        current: Revision(ledger.revision),
+    };
+    let history = ApplicableHistory {
+        applicant: Coverage::Complete {
+            read: &policy,
+            scope: applicant_scope,
+            intervals: &applicant,
+        },
+        goal: Coverage::Complete {
+            read: &policy,
+            scope: goal_scope,
+            intervals: &goal,
+        },
+    };
+    let evidence = CurrentEvidence {
+        requested: &custody.entry,
+        held: Some(&custody.entry),
+        source,
+        employer,
+        policy: Some(&policy),
+        history: Some(&history),
+    };
+    Ok(project(&evidence))
+}
+
+pub(crate) mod bridge;
 
 #[cfg(test)]
 mod tests;

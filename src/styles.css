@@ -779,6 +779,10 @@ textarea[data-material-focus="excerpt"] { margin-block-start: .4rem; }
 .verified-opening-row-primary { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem 1.2rem; min-inline-size: 0; }
 .verified-opening-row-identity { flex: 1 1 18rem; min-inline-size: 0; overflow-wrap: anywhere; }
 .verified-opening-row-primary > .button { min-inline-size: 0; max-inline-size: 100%; }
+.verified-opening-row-primary > .button[aria-disabled="true"] { color: var(--muted); background: var(--soft); border-color: var(--border); cursor: not-allowed; }
+@media (forced-colors: active) {
+  .verified-opening-row-primary > .button[aria-disabled="true"] { color: GrayText; border-color: GrayText; }
+}
 .verified-opening-row-posting { margin-block-start: .2rem; color: var(--muted); }
 .verified-opening-row-secondary { margin-block-start: .65rem; min-inline-size: 0; overflow-wrap: anywhere; }
 .verified-openings .vacancy-list h3 { margin-block-end: .25rem; }

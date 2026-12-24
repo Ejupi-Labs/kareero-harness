@@ -18,6 +18,10 @@ use std::{
 use uuid::Uuid;
 
 mod check;
+#[cfg(feature = "protected-employer-discovery")]
+mod discovery;
+#[cfg(feature = "protected-employer-discovery")]
+pub(crate) use discovery::{DiscoveryCompanies, with_discovery_companies};
 pub(crate) mod follow;
 pub(crate) use check::{
     CompanyAnswer, CompanyRead, EvidenceWatch, PendingFollowCheck, PendingFollowRetry,
@@ -134,6 +138,12 @@ pub(super) fn initialize_company_store(
 ) -> Result<(), private_sqlite::PrivateStoreUnavailable> {
     schema::initialize(rows, ready)?;
     qualify_company_store(rows, ready)
+}
+
+pub(super) fn stores_openings(
+    rows: &private_sqlite::PreparedRows<'_>,
+) -> Result<bool, private_sqlite::PrivateStoreUnavailable> {
+    Ok(schema::StoreVersion::read(rows)? == schema::StoreVersion::Openings)
 }
 
 pub(super) fn qualify_company_store(
@@ -388,6 +398,31 @@ impl ReleasedCompanyRead {
             CompanyListing::Unavailable
         }
     }
+}
+
+/// Check the displayed employer in the held original files, close its read
+/// snapshot and keep observing both files through the consumer's transaction.
+/// No second SQLite snapshot runs inside this read.
+pub(crate) fn with_verified_employer<T>(
+    root: &CompanyWritingRoot<'_>,
+    owner_current: &dyn Fn() -> Result<(), Unavailable>,
+    verify: impl FnOnce(&private_sqlite::PreparedRows<'_>, &ReadyShelf) -> Result<(), Unavailable>,
+    visit: impl FnOnce(&dyn Fn() -> bool) -> Result<T, Unavailable>,
+) -> Result<T, Unavailable> {
+    let ShelfAttestation::Ready(ready) = &root.attestation else {
+        return Err(Unavailable);
+    };
+    owner_current()?;
+    let original = CompanyPair::open(root, ready, owner_current).map_err(|_| Unavailable)?;
+    let pair = original.prepared().map_err(|_| Unavailable)?;
+    read_prepared_pair(pair, &original, |rows| Ok(verify(rows, ready)))
+        .map_err(|_| Unavailable)??;
+    let current = || original.current() && root.review_continuity.current();
+    if !current() {
+        return Err(Unavailable);
+    }
+    let outcome = visit(&current)?;
+    current().then_some(outcome).ok_or(Unavailable)
 }
 
 struct CompanyPair<'a> {

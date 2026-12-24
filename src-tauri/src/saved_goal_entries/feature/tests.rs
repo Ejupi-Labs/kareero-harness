@@ -7,6 +7,9 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+#[cfg(feature = "protected-employer-discovery")]
+mod employer_discovery;
+
 struct Fixture {
     _temp: tempfile::TempDir,
     caller: Caller,
@@ -327,6 +330,43 @@ fn a_general_applicant_visitor_cannot_supply_a_private_assessment_action() {
     entries
         .with_feature_for(&f.caller, child, feature, &f.authority, |held| {
             assert!(held.assessment_root().is_err());
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[cfg(feature = "protected-employer-discovery")]
+#[test]
+fn a_general_applicant_visitor_cannot_supply_a_campaign_application_policy() {
+    let f = Fixture::new();
+    let entries = Entries::default();
+    let parent = f.open(&entries, Some(&f.authority));
+    let feature = SavedGoalFeature::VerifiedOpenings;
+    let child = entries
+        .change_feature(&f.caller, parent, feature, false, &f.authority)
+        .unwrap();
+    for handle in [parent, child] {
+        assert!(
+            entries
+                .with_feature_purpose_for::<()>(
+                    &f.caller,
+                    handle,
+                    feature,
+                    ApplicantPurpose::CampaignApplication,
+                    &f.authority,
+                    |_| panic!("a selection without an application grant reached the visitor"),
+                )
+                .is_err()
+        );
+    }
+    entries
+        .with_feature_for(&f.caller, child, feature, &f.authority, |held| {
+            assert!(
+                held.with_campaign_employer::<()>(|_, _, _| {
+                    panic!("the ordinary feature reached an application policy")
+                })
+                .is_err()
+            );
             Ok(())
         })
         .unwrap();

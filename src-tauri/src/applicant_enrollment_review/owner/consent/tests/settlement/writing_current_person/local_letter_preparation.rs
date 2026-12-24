@@ -419,7 +419,12 @@ pub(crate) mod local_letter_test_owner {
         DirectionRevision, Unconfirmed, direction, initialized_command_applicant, save_direction,
         withdraw_intent,
     };
-    use crate::applicant_enrollment_commands::EnrollmentReceipt;
+    use crate::{
+        applicant_enrollment_bootstrap::linux::anchor::{
+            WritingAccess, exclusion_store, with_protected_writing,
+        },
+        applicant_enrollment_commands::EnrollmentReceipt,
+    };
     use std::path::PathBuf;
     use uuid::Uuid;
 
@@ -436,6 +441,26 @@ pub(crate) mod local_letter_test_owner {
     pub(crate) fn initialized() -> Option<Fixture> {
         let (root, config, receipt) = initialized_command_applicant()?;
         eprintln!("LOCAL_LETTER_MATERIAL_OWNER_FIXTURE_ENTERED");
+        Some(Fixture {
+            root,
+            config,
+            receipt,
+        })
+    }
+
+    pub(crate) fn enrolled_for_employer_decisions() -> Option<Fixture> {
+        let (root, config, receipt) = super::super::protected_operation::first_original()?;
+        with_protected_writing(&config, &root, WritingAccess::Read, |owner| {
+            assert_eq!(owner.receipt, &receipt);
+            exclusion_store::with_existing(owner, &|| true, |pair, custody| {
+                assert!(pair.is_none());
+                let identity = custody.identity();
+                assert!(!identity.workspace.is_nil() && !identity.lineage.is_nil());
+                assert_ne!(identity.workspace, identity.lineage);
+                Ok(())
+            })
+        })
+        .expect("the original enrollment must have its unused employer decision owner");
         Some(Fixture {
             root,
             config,

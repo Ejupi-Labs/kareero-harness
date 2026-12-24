@@ -16,9 +16,22 @@ pub(crate) use company_follow::{
 #[cfg(target_os = "linux")]
 mod company_records;
 #[cfg(target_os = "linux")]
+// Exclusion decisions and historical note access remain controlled.
+#[allow(dead_code)]
+mod employer_decisions;
+#[cfg(target_os = "linux")]
 pub(crate) use company_records::*;
+#[cfg(target_os = "linux")]
+pub(crate) use employer_decisions::experience::*;
 mod company_shelf;
 pub(crate) use company_shelf::*;
+#[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
+mod employer_discovery;
+#[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
+pub(crate) use employer_discovery::{
+    AssessmentPublicationVisit, DeferredCompanyVisit, DeferredDiscovery, DiscoveryEvidence,
+    DiscoveryMatch, DiscoveryOwnerVisit, HeldAssessmentPublication,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct ApplicantSelection {
@@ -58,6 +71,41 @@ pub(crate) trait HeldApplicantSelection {
         _visit: &mut dyn FnMut(
             &crate::applicant_enrollment_bootstrap::linux::anchor::HeldWritingOwner<'_>,
         ) -> Result<(), Unavailable>,
+    ) -> Result<(), Unavailable> {
+        Err(Unavailable)
+    }
+    /// Lend the independently held writing owner for one explicit employer decision or history visit.
+    #[cfg(target_os = "linux")]
+    fn with_exclusion_owner(
+        &self,
+        _access: crate::applicant_enrollment_bootstrap::linux::anchor::WritingAccess,
+        _visit: &mut dyn FnMut(
+            &crate::applicant_enrollment_bootstrap::linux::anchor::HeldWritingOwner<'_>,
+        ) -> Result<(), Unavailable>,
+    ) -> Result<(), Unavailable> {
+        Err(Unavailable)
+    }
+    /// Lend the same original writing directory only for passive discovery.
+    #[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
+    fn with_discovery_owner(
+        &self,
+        _visit: &mut employer_discovery::DiscoveryOwnerVisit<'_>,
+    ) -> Result<(), Unavailable> {
+        Err(Unavailable)
+    }
+
+    #[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
+    fn with_campaign_application_owner(
+        &self,
+        _visit: &mut DiscoveryOwnerVisit<'_>,
+    ) -> Result<(), Unavailable> {
+        Err(Unavailable)
+    }
+
+    #[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
+    fn with_assessment_writer(
+        &self,
+        _visit: &mut AssessmentPublicationVisit<'_>,
     ) -> Result<(), Unavailable> {
         Err(Unavailable)
     }
@@ -119,6 +167,16 @@ pub(crate) enum ApplicantPurpose {
     #[cfg(target_os = "linux")]
     CompanyFollowCheck,
     PriorApplicationHistory,
+    #[cfg(target_os = "linux")]
+    SavedEmployerDecision,
+    #[cfg(target_os = "linux")]
+    EmployerDecisionHistory,
+    #[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
+    EmployerDiscovery,
+    #[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
+    CampaignApplication,
+    #[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
+    OpeningRetire,
 }
 
 /// The callback borrows the native selection fence for its entire action.
@@ -149,8 +207,17 @@ pub(crate) trait ApplicantAuthority: Send + Sync {
                 ApplicantPurpose::CompanyShelf
                     | ApplicantPurpose::CompanyReview
                     | ApplicantPurpose::CompanyFollowCheck
+                    | ApplicantPurpose::SavedEmployerDecision
+                    | ApplicantPurpose::EmployerDecisionHistory
             )
         {
+            return Err(Unavailable);
+        }
+        #[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
+        if matches!(
+            purpose,
+            ApplicantPurpose::EmployerDiscovery | ApplicantPurpose::CampaignApplication
+        ) {
             return Err(Unavailable);
         }
         if !self.permits(purpose) {
@@ -163,10 +230,27 @@ pub(crate) trait ApplicantAuthority: Send + Sync {
 #[cfg(target_os = "linux")]
 impl ApplicantPurpose {
     fn personal_opening(self) -> bool {
+        #[cfg(feature = "protected-employer-discovery")]
+        if self == Self::OpeningRetire {
+            return true;
+        }
         matches!(
             self,
             Self::OpeningFacts | Self::OpeningReview | Self::OpeningCommit | Self::OpeningHistory
         )
+    }
+
+    #[cfg(feature = "protected-employer-discovery")]
+    fn reads_discovery(self) -> bool {
+        matches!(
+            self,
+            Self::EmployerDiscovery | Self::OpeningFacts | Self::OpeningReview
+        )
+    }
+
+    #[cfg(feature = "protected-employer-discovery")]
+    fn protects_opening(self) -> bool {
+        self.reads_discovery() || matches!(self, Self::OpeningCommit | Self::CampaignApplication)
     }
 }
 
@@ -275,6 +359,12 @@ pub(crate) struct HeldSavedGoal<'a> {
     pub(crate) assessment_facts_allowed: bool,
     #[cfg(target_os = "linux")]
     pub(super) assessment_directory: Option<&'a File>,
+    #[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
+    pub(super) discovery_selection: Option<&'a dyn HeldApplicantSelection>,
+    #[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
+    pub(super) application_selection: Option<&'a dyn HeldApplicantSelection>,
+    #[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
+    pub(super) publication_selection: Option<&'a dyn HeldApplicantSelection>,
     pub(super) continuity: Continuity,
     #[cfg(test)]
     pub(crate) parent: FeatureParent,
@@ -419,6 +509,18 @@ impl Entries {
                                 check_file().inspect_err(|_| lost.set(true))
                             };
                             let recheck_held = || {
+                                #[cfg(all(
+                                    target_os = "linux",
+                                    feature = "protected-employer-discovery"
+                                ))]
+                                if purpose.protects_opening() {
+                                    if !continuity.as_ref().is_some_and(|witness| witness.current())
+                                    {
+                                        lost.set(true);
+                                        return Err(Unavailable);
+                                    }
+                                    return held_file().inspect_err(|_| lost.set(true));
+                                }
                                 if !current() {
                                     return Err(Unavailable);
                                 }
@@ -574,18 +676,36 @@ impl Entries {
         // A different operation cannot borrow a feature’s original navigation grant.
         let opening_only =
             purpose.personal_opening() || purpose == ApplicantPurpose::AssessmentHistory;
+        #[cfg(feature = "protected-employer-discovery")]
+        let opening_only = opening_only || purpose.protects_opening();
         if !(purpose == ApplicantPurpose::Feature(feature)
             || (opening_only && feature == SavedGoalFeature::VerifiedOpenings))
             || !issuer.permits(ApplicantPurpose::Feature(feature))
         {
             return Err(Unavailable);
         }
-        self.with_applicant_route(
+        self.with_applicant_route_checks(
             caller,
             handle,
             issuer,
             purpose,
-            |entry, applicant, goal, selection, recheck, continuity| {
+            |entry, applicant, goal, selection, full, held_file, continuity| {
+                // Outer route checks bracket the operation. Nested prepared
+                // readers must not re-enter the original goal pager.
+                #[cfg(feature = "protected-employer-discovery")]
+                let recheck = if purpose.protects_opening() {
+                    if continuity.is_none() {
+                        return Err(Unavailable);
+                    }
+                    held_file
+                } else {
+                    full
+                };
+                #[cfg(not(feature = "protected-employer-discovery"))]
+                let recheck = {
+                    let _ = held_file;
+                    full
+                };
                 let Route::Feature(child) = entry.route else {
                     return Err(Unavailable);
                 };
@@ -613,6 +733,14 @@ impl Entries {
                     child_generation: entry.handle,
                     profile: &entry.caller.profile,
                     original_profile: selection.original_profile(),
+                    #[cfg(feature = "protected-employer-discovery")]
+                    discovery_selection: purpose.reads_discovery().then_some(selection),
+                    #[cfg(feature = "protected-employer-discovery")]
+                    application_selection: (purpose == ApplicantPurpose::CampaignApplication)
+                        .then_some(selection),
+                    #[cfg(feature = "protected-employer-discovery")]
+                    publication_selection: (purpose == ApplicantPurpose::OpeningCommit)
+                        .then_some(selection),
                     recheck,
                     goal,
                     applicant,
@@ -648,9 +776,11 @@ impl Entries {
         handle: Uuid,
         purpose: ApplicantPurpose,
     ) -> Result<(), Unavailable> {
-        if purpose != ApplicantPurpose::Feature(SavedGoalFeature::VerifiedOpenings)
-            && !purpose.personal_opening()
-        {
+        let active = purpose == ApplicantPurpose::Feature(SavedGoalFeature::VerifiedOpenings)
+            || purpose.personal_opening();
+        #[cfg(feature = "protected-employer-discovery")]
+        let active = active || purpose.protects_opening();
+        if !active {
             return Ok(());
         }
         let mut state = self.0.lock().map_err(|_| Unavailable)?;

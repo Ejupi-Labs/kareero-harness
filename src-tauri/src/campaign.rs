@@ -28,10 +28,16 @@ mod verify;
 pub(crate) use verify::public_openings::assessment::personal::{
     ComputedPersonalOpening, personal_opening_fixture,
 };
+#[cfg(all(test, target_os = "linux", feature = "protected-employer-discovery"))]
+pub(crate) use verify::public_openings::employer_search_tests::settle_employer_job;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use verify::public_openings::entry::{
     ComputedPublicRead, add_public_read_fixture_opening, complete_read, public_read_fixture,
     public_read_fixture_bytes, read_error,
+};
+#[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
+pub(crate) use verify::public_openings::reviewed_application::{
+    ReviewedApplication, with_reviewed_application,
 };
 pub(crate) mod worker;
 
@@ -1988,6 +1994,8 @@ where
 pub(crate) mod draft_order_fixture;
 #[cfg(test)]
 mod tests;
+#[cfg(all(test, target_os = "linux", feature = "protected-employer-discovery"))]
+pub(crate) use tests::review_employer_packets;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use tests::{
     save_accepted_report_email_occurrences, save_personal_report_occurrences,

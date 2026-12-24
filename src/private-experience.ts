@@ -1,0 +1,346 @@
+import './private-experience.css';
+
+export type NoteTarget = { kind: 'company', evidence: string } | { kind: 'history', note: string };
+export type OpenNote = { status: 'ready', editor: string, text: string | null };
+export type NoteResult = OpenNote | { status: 'conflict' | 'not-confirmed' | 'unavailable' | 'invalid' };
+export interface PrivateExperiencePort {
+  open(target: NoteTarget, signal: AbortSignal): Promise<NoteResult>;
+  save(editor: string, text: string, signal: AbortSignal): Promise<NoteResult>;
+  remove(editor: string, signal: AbortSignal): Promise<NoteResult>;
+  check(editor: string, signal: AbortSignal): Promise<NoteResult>;
+}
+
+type View = 'closed' | 'reading' | 'editing' | 'remove' | 'check' | 'reload';
+type Action = 'open' | 'save' | 'remove' | 'check';
+
+function paragraph(text: string, className = '') {
+  const element = document.createElement('p');
+  element.textContent = text;
+  element.className = className;
+  return element;
+}
+
+function control(text: string, activate: () => void) {
+  const element = document.createElement('button');
+  element.type = 'button';
+  element.textContent = text;
+  element.addEventListener('click', activate);
+  return element;
+}
+
+function validNote(text: string) {
+  return !!text.trim() &&
+    new TextEncoder().encode(text).length <= 4096 &&
+    !/[\x00-\x08\x0b-\x1f\x7f-\x9f\p{Cs}]/u.test(text);
+}
+
+export function mountPrivateExperience(options: {
+  root: HTMLElement;
+  target: NoteTarget;
+  employer: string;
+  port: PrivateExperiencePort;
+  current: () => boolean;
+  ordinary?: {
+    captureFocus: (trigger: HTMLElement, duringFocusIn?: boolean) => { owns(): boolean; release(): void };
+    protectActivation: (controls: ReadonlySet<EventTarget>, signal: AbortSignal) => void;
+  };
+}): { dispose(): void; mayLeave(): boolean } {
+  const { root, target, employer, port, current, ordinary } = options;
+  const doc = root.ownerDocument;
+  const section = document.createElement('section');
+  section.className = 'private-experience';
+  section.setAttribute('aria-label', 'Private note for ' + employer);
+  const title = document.createElement('h3');
+  title.textContent = 'Private note';
+  const employerLabel = paragraph(employer, 'private-experience-employer');
+  const privacy = paragraph('Only you see this note. Saving it has no effect on searches.');
+  const status = paragraph('', 'private-experience-status');
+  status.setAttribute('role', 'status');
+  status.setAttribute('aria-atomic', 'true');
+  const panel = document.createElement('div');
+  section.append(title, employerLabel, privacy, panel, status);
+  root.append(section);
+
+  let view: View = 'closed';
+  let note: OpenNote | null = null;
+  let draft: string | null = null;
+  let pending: 'save' | 'remove' | null = null;
+  let conflict = false;
+  let discard = false;
+  const lifetime = new AbortController();
+  let active: Action | null = null;
+  const activationControls = new Set<EventTarget>();
+  ordinary?.protectActivation(activationControls, lifetime.signal);
+  let disposed = false;
+
+  function dispose() {
+    disposed = true;
+    lifetime.abort();
+    active = null;
+    note = null;
+    draft = null;
+    section.replaceChildren();
+    section.remove();
+  }
+
+  function live() {
+    if (disposed) return false;
+    if (current()) return true;
+    dispose();
+    return false;
+  }
+
+  function readView() {
+    draft = null;
+    conflict = false;
+    pending = null;
+    discard = false;
+    view = note ? 'reading' : 'closed';
+  }
+
+  function dirty() {
+    return draft !== null && draft !== (note?.text ?? '');
+  }
+
+  function cancel() {
+    if (!live() || active) return;
+    if (dirty()) discard = true;
+    else readView();
+    render(true);
+  }
+
+  function focusPrimary() {
+    panel.querySelector<HTMLElement>('[data-note-focus]')?.focus();
+  }
+
+  function render(focus = false, preferredAction?: string) {
+    if (!live()) return;
+    panel.replaceChildren();
+    activationControls.clear();
+    panel.setAttribute('aria-busy', active ? 'true' : 'false');
+    const actions = document.createElement('div');
+    actions.className = 'private-experience-actions';
+    function action(label: string, activate: () => void, primary = false) {
+      const button = control(label, () => {
+        if (live() && !active && (!ordinary || !doc.hidden)) activate();
+      });
+      if (primary) button.setAttribute('data-note-focus', '');
+      button.disabled = !!active;
+      actions.append(button);
+      return button;
+    }
+
+    if (view === 'closed') {
+      action('Open private note', () => void run('open'), true);
+    } else if (view === 'reading' && note) {
+      panel.append(paragraph(note.text ?? 'No private note saved.', 'private-experience-text'));
+      action(note.text === null ? 'Add note' : 'Edit note', () => {
+        view = 'editing';
+        draft = note?.text ?? '';
+        status.textContent = '';
+        render(true);
+      }, true);
+      if (note.text !== null) action('Remove note', () => {
+        view = 'remove';
+        render(true);
+      });
+      action('Close private note', () => {
+        note = null;
+        readView();
+        status.textContent = '';
+        render(true);
+      });
+    } else if (view === 'editing' && !discard) {
+      if (conflict) {
+        const latest = document.createElement('div');
+        latest.className = 'private-experience-latest';
+        latest.append(paragraph('Current saved note'),
+          paragraph(note?.text ?? 'No private note saved.', 'private-experience-text'));
+        panel.append(latest);
+      }
+      const form = document.createElement('form');
+      const label = document.createElement('label');
+      label.textContent = 'Your private note';
+      const input = document.createElement('textarea');
+      input.value = draft ?? '';
+      input.rows = 5;
+      input.autocomplete = 'off';
+      input.spellcheck = false;
+      input.disabled = !!active;
+      input.setAttribute('data-note-focus', '');
+      input.addEventListener('input', () => { draft = input.value; });
+      label.append(input);
+      const save = action('Save note', () => {});
+      save.type = 'submit';
+      action('Cancel', cancel);
+      form.addEventListener('submit', event => {
+        event.preventDefault();
+        if (live() && !active && !discard) void run('save');
+      });
+      form.append(label, actions);
+      panel.append(form);
+    } else if (view === 'remove') {
+      panel.append(paragraph('Remove the private note for ' + employer + '?'));
+      action('Cancel', cancel, true);
+      action('Confirm removal', () => void run('remove'));
+    } else if (view === 'check') {
+      action('Check', () => void run('check'), true);
+    } else if (view === 'reload') {
+      action('Read current note', () => void run('open'), true);
+      action('Close private note', () => {
+        if (draft !== null) {
+          discard = true;
+          render(true);
+        } else {
+          note = null;
+          readView();
+          status.textContent = '';
+          render(true);
+        }
+      });
+    }
+    if (actions.childElementCount && !actions.parentElement && !discard) panel.append(actions);
+
+    if (discard) {
+      panel.replaceChildren(paragraph(pending
+        ? 'Leave without checking this note change?'
+        : 'Discard your unsaved note changes?'));
+      const choices = document.createElement('div');
+      choices.className = 'private-experience-actions';
+      const stay = control(view === 'editing' ? 'Keep editing' : 'Stay here', () => {
+        discard = false;
+        render(true);
+      });
+      stay.setAttribute('data-note-focus', '');
+      choices.append(stay, control(pending ? 'Leave without checking' : 'Discard changes', () => {
+        if (pending || view === 'reload') note = null;
+        readView();
+        status.textContent = '';
+        render(true);
+      }));
+      panel.append(choices);
+    }
+    let preferred: HTMLButtonElement | undefined;
+    for (const button of panel.querySelectorAll('button')) {
+      activationControls.add(button);
+      if (preferredAction && button.textContent === preferredAction) preferred = button;
+    }
+    if (focus) {
+      if (preferred) preferred.focus();
+      else focusPrimary();
+    }
+  }
+
+  async function run(action: Action) {
+    if (!live() || active || (ordinary && doc.hidden)) return;
+    const editor = note?.editor ?? '';
+    const text = draft ?? '';
+    if (action !== 'open' && !editor) return;
+    if (action === 'save' && !validNote(text)) {
+      status.textContent = 'Enter a note of up to 4096 UTF-8 bytes. Use plain text with line breaks or tabs.';
+      focusPrimary();
+      return;
+    }
+    const trigger = doc.activeElement;
+    const startedIn = view;
+    const focusTracking = new AbortController();
+    let interrupted = doc.hidden;
+    let focused = trigger;
+    let focus = trigger instanceof HTMLElement && panel.contains(trigger)
+      ? ordinary?.captureFocus(trigger) : undefined;
+    if (ordinary) {
+      doc.addEventListener('visibilitychange', () => {
+        if (doc.hidden) interrupted = true;
+      }, { signal: focusTracking.signal });
+      // Follow a deliberate move within the busy note while it still owns the
+      // visible view. The document listener runs after the old focus lease retires.
+      doc.addEventListener('focusin', event => {
+        focus?.release();
+        focused = event.target instanceof HTMLElement ? event.target : null;
+        focus = !interrupted && !doc.hidden && focused instanceof HTMLElement && panel.contains(focused)
+          ? ordinary.captureFocus(focused, true) : undefined;
+      }, { signal: focusTracking.signal });
+    }
+    active = action;
+    status.textContent = '';
+    // Keep the initiating element in place while the native request is held.
+    panel.setAttribute('aria-busy', 'true');
+    for (const element of panel.querySelectorAll<HTMLButtonElement | HTMLTextAreaElement>('button,textarea')) {
+      if (!ordinary) element.disabled = true;
+      else if (element instanceof HTMLTextAreaElement) element.readOnly = true;
+      else element.setAttribute('aria-disabled', 'true');
+    }
+    let reply: NoteResult;
+    try {
+      const signal = lifetime.signal;
+      if (action === 'open') reply = await port.open(target, signal);
+      else if (action === 'save') reply = await port.save(editor, text, signal);
+      else if (action === 'remove') reply = await port.remove(editor, signal);
+      else reply = await port.check(editor, signal);
+    } catch {
+      reply = { status: action === 'open' ? 'unavailable' : 'not-confirmed' };
+    }
+    const restoreFocus = !ordinary || (!interrupted && focus?.owns() === true);
+    focusTracking.abort();
+    focus?.release();
+    if (!live() || lifetime.signal.aborted) return;
+    active = null;
+    if (reply.status === 'ready') {
+      const settled = action === 'check' ? pending : action;
+      note = reply;
+      if (action === 'open' && draft !== null) {
+        view = 'editing';
+        conflict = true;
+        status.textContent = 'Current note loaded. Review it before saving your draft.';
+      } else {
+        readView();
+        status.textContent = settled === 'save' ? 'Private note saved.'
+          : settled === 'remove' ? 'Private note removed.' : '';
+      }
+    } else if (reply.status === 'conflict') {
+      note = null;
+      pending = null;
+      view = 'reload';
+      status.textContent = 'The private note changed. Read the current note before making another change.';
+    } else if (reply.status === 'invalid' && action === 'save') {
+      status.textContent = 'The note could not be saved. Check its length and use plain text.';
+    } else if ((reply.status === 'not-confirmed' || action === 'check') && action !== 'open') {
+      if (action === 'save' || action === 'remove') pending = action;
+      if (note) note = { ...note, text: null };
+      view = 'check';
+      status.textContent = 'The change is not confirmed. Check the current note.';
+    } else {
+      note = null;
+      view = 'reload';
+      status.textContent = 'The private note is unavailable.';
+    }
+    const preferredAction = restoreFocus && startedIn === view && focused !== trigger && focused instanceof HTMLButtonElement
+      ? focused.textContent ?? undefined : undefined;
+    render(restoreFocus, preferredAction);
+  }
+
+  section.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || active) return;
+    if (discard) {
+      event.stopPropagation();
+      discard = false;
+      render(true);
+    } else if (view === 'editing' || view === 'remove') {
+      event.stopPropagation();
+      cancel();
+    }
+  });
+
+  render();
+  return {
+    dispose,
+    mayLeave() {
+      if (!live()) return true;
+      if (active && !(ordinary && active === 'open' && !dirty() && !pending)) return false;
+      if (!dirty() && !pending) return true;
+      discard = true;
+      render(true);
+      return false;
+    },
+  };
+}

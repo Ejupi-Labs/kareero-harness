@@ -13,10 +13,13 @@ use uuid::Uuid;
 mod allocation;
 mod continuity;
 pub(crate) mod report_store;
+pub(crate) use report_store::exclusion_store;
 mod returning;
 pub(super) mod settlement;
 pub(crate) mod writing_store;
 use crate::applicant_enrollment_commands::EnrollmentReceipt;
+#[cfg(feature = "protected-employer-discovery")]
+pub(crate) use allocation::AssessmentWritingOwner;
 #[cfg(test)]
 pub(crate) use allocation::write_company_follow;
 pub(crate) use allocation::{HeldWritingOwner, PendingWritingOwner, WritingAccess};
@@ -406,6 +409,7 @@ struct HeldControl<'a> {
     path: HeldPath,
     control: File,
     original: PublishedControl,
+    publication_bytes: Vec<u8>,
     review: Box<dyn HeldApplicantReview + 'a>,
     context: [u8; 16],
 }
@@ -417,9 +421,13 @@ struct AdmittedOriginalEffect<'a> {
 impl ProvisionalEffectCustody for AdmittedOriginalEffect<'_> {}
 
 fn lock_original(file: &File) -> Result<File, Unconfirmed> {
+    lock_original_with_mode(file, libc::LOCK_EX)
+}
+
+fn lock_original_with_mode(file: &File, mode: i32) -> Result<File, Unconfirmed> {
     let held = File::open(descriptor_path(file))?;
     if !same_object(file, &held)?
-        || unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0
+        || unsafe { libc::flock(held.as_raw_fd(), mode | libc::LOCK_NB) } != 0
     {
         return Err(Unconfirmed);
     }
@@ -457,7 +465,7 @@ impl HeldControl<'_> {
         }
         let rejoin = || -> Result<(), Unconfirmed> {
             self.path.recheck()?;
-            let (control, publication) = recover(&self.path, self.review.as_ref())?;
+            let (control, publication, _) = recover(&self.path, self.review.as_ref())?;
             if publication != self.original
                 || !same_object(&self.control, &control)?
                 || ObjectWitness::original(&receipt, false)? != self.original.receipt
@@ -687,9 +695,17 @@ fn initialize(
 fn recover(
     path: &HeldPath,
     scope: &dyn HeldApplicantReview,
-) -> Result<(File, PublishedControl), Unconfirmed> {
+) -> Result<(File, PublishedControl, Vec<u8>), Unconfirmed> {
     let receipt = open_child(path.last(), ORIGINAL, libc::O_RDONLY | libc::O_NONBLOCK)?;
-    let (control, original, _) = read_published_control(path, &receipt)?;
+    let (control, original, bytes) = read_published_control(path, &receipt)?;
+    require_original_scope(&original, scope)?;
+    Ok((control, original, bytes))
+}
+
+fn require_original_scope(
+    original: &PublishedControl,
+    scope: &dyn HeldApplicantReview,
+) -> Result<(), Unconfirmed> {
     if scope.expects_allocated_registry() != (original.version == 2)
         || original.reviewed != *scope.reviewed()
         || original.recovery_context != scope.recovery_context()
@@ -698,18 +714,21 @@ fn recover(
     {
         return Err(Unconfirmed);
     }
-    Ok((control, original))
+    Ok(())
+}
+
+fn publication_witness(path: &HeldPath, receipt: &File) -> Result<ObjectWitness, Unconfirmed> {
+    if observed_leaf(path.last(), PENDING)?.is_some() {
+        return Err(Unconfirmed);
+    }
+    ObjectWitness::original(receipt, false)
 }
 
 fn read_published_control(
     path: &HeldPath,
     receipt: &File,
-) -> Result<(File, PublishedControl, [u8; 32]), Unconfirmed> {
-    let parent = path.last();
-    if observed_leaf(parent, PENDING)?.is_some() {
-        return Err(Unconfirmed);
-    }
-    let fingerprint = ObjectWitness::original(receipt, false)?;
+) -> Result<(File, PublishedControl, Vec<u8>), Unconfirmed> {
+    let fingerprint = publication_witness(path, receipt)?;
     let mut bytes = Vec::new();
     receipt
         .take(MAX_ORIGINAL_BYTES + 1)
@@ -718,6 +737,16 @@ fn read_published_control(
         return Err(Unconfirmed);
     }
     let original: PublishedControl = serde_json::from_slice(&bytes).map_err(|_| Unconfirmed)?;
+    let control = open_original_control(path, fingerprint, &original)?;
+    Ok((control, original, bytes))
+}
+
+fn open_original_control(
+    path: &HeldPath,
+    fingerprint: ObjectWitness,
+    original: &PublishedControl,
+) -> Result<File, Unconfirmed> {
+    let parent = path.last();
     if !matches!(original.version, 1 | 2)
         || (original.version == 2) != original.child_reservation.is_some()
         || original.child_reservation == Some([0; 16])
@@ -735,7 +764,41 @@ fn read_published_control(
     if ObjectWitness::original(&control, false)? != original.origin.control {
         return Err(Unconfirmed);
     }
-    Ok((control, original, Sha256::digest(bytes).into()))
+    Ok(control)
+}
+
+// SQLite can ask for custody on every page. Re-read all the original
+// bytes including EOF, without moving an append owner's shared offset or
+// decoding a second copy of a publication we have already verified.
+fn matches_original_bytes(file: &File, expected: &[u8]) -> bool {
+    use std::os::unix::fs::FileExt;
+    let mut buffer = [0u8; 4096];
+    let mut offset = 0u64;
+    for chunk in expected.chunks(buffer.len()) {
+        let current = &mut buffer[..chunk.len()];
+        if file.read_exact_at(current, offset).is_err() || current != chunk {
+            return false;
+        }
+        offset += chunk.len() as u64;
+    }
+    matches!(file.read_at(&mut buffer[..1], offset), Ok(0))
+}
+
+impl HeldControl<'_> {
+    fn rejoin_publication(&self) -> Result<File, Unconfirmed> {
+        let receipt = open_child(
+            self.path.last(),
+            ORIGINAL,
+            libc::O_RDONLY | libc::O_NONBLOCK,
+        )?;
+        let fingerprint = publication_witness(&self.path, &receipt)?;
+        if !matches_original_bytes(&receipt, &self.publication_bytes) {
+            return Err(Unconfirmed);
+        }
+        let current = open_original_control(&self.path, fingerprint, &self.original)?;
+        require_original_scope(&self.original, self.review.as_ref())?;
+        Ok(current)
+    }
 }
 
 struct ControlRequest {
@@ -833,7 +896,7 @@ fn hold_below_home<'a>(
     }
     let receipt = open_child(path.last(), ORIGINAL, libc::O_RDONLY | libc::O_NONBLOCK)?;
     scope.observe_original(&receipt, true)?;
-    let (control, original) = recover(&path, scope.as_ref())?;
+    let (control, original, publication_bytes) = recover(&path, scope.as_ref())?;
     if ObjectWitness::original(&receipt, false)? != original.receipt {
         return Err(Unconfirmed);
     }
@@ -844,6 +907,7 @@ fn hold_below_home<'a>(
         path,
         control,
         original,
+        publication_bytes,
         review: scope,
         context,
     };

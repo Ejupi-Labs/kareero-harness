@@ -95,7 +95,12 @@ struct Work {
     facts: Vec<ProfileFact>,
 }
 
-fn active_plan(tx: &Transaction<'_>, campaign_id: Uuid, revision: i64, at: i64) -> Result<Plan> {
+pub(super) fn active_plan(
+    tx: &Transaction<'_>,
+    campaign_id: Uuid,
+    revision: i64,
+    at: i64,
+) -> Result<Plan> {
     read_active_plan(tx, campaign_id, revision, at, Error::ReviewUnavailable)
 }
 

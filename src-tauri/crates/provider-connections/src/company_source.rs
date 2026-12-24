@@ -22,6 +22,8 @@ mod page;
 #[cfg(test)]
 mod tests;
 
+use page::parse_observed_page;
+#[cfg(test)]
 use page::parse_page;
 
 const MAX_BODY_BYTES: usize = 1024 * 1024;
@@ -63,6 +65,41 @@ pub struct CompanyObservation {
     pub channel: Option<ApplicationChannel>,
 }
 
+/// Reciprocal opening evidence qualified from one attributable company response.
+pub struct CompanyJob {
+    observation: CompanyObservation,
+    board_url: String,
+    title: String,
+}
+
+impl CompanyJob {
+    /// Return the exact opening fields only for the complete original observation.
+    pub fn fields_for(&self, company: &CompanyObservation) -> Option<(&str, &str)> {
+        self.matches(company)
+            .then_some((self.board_url(), self.title()))
+    }
+
+    /// Check the spelling and bounds of stored fields without qualifying a proof.
+    pub fn canonical_fields(page: &str, board_url: &str, title: &str) -> bool {
+        crate::official_employer::canonical_page(page)
+            && crate::greenhouse::canonical_job(board_url)
+            && page::clean_text(title, 256).as_deref() == Some(title)
+            && !title.contains(['<', '>'])
+    }
+
+    pub(crate) fn matches(&self, company: &CompanyObservation) -> bool {
+        &self.observation == company
+    }
+
+    pub(crate) fn board_url(&self) -> &str {
+        &self.board_url
+    }
+
+    pub(crate) fn title(&self) -> &str {
+        &self.title
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReadError {
@@ -86,6 +123,30 @@ struct PageReply {
 pub async fn read(source_url: &str) -> Result<CompanyObservation, ReadError> {
     let deadline = Instant::now() + Duration::from_secs(MAX_SECONDS);
     read_with(source_url, deadline, resolve, fetch).await
+}
+
+/// Read the same company observation and qualify a local opening proof when present.
+pub async fn read_with_opening(
+    source_url: &str,
+) -> Result<(CompanyObservation, Option<CompanyJob>), ReadError> {
+    let deadline = Instant::now() + Duration::from_secs(MAX_SECONDS);
+    read_observation_with(source_url, deadline, resolve, fetch, true).await
+}
+
+pub(crate) fn unique_json(bytes: &[u8]) -> Option<serde_json::Value> {
+    page::unique_json(bytes)
+}
+
+/// Parse controlled fixture bytes through the production opening parser.
+#[cfg(any(test, feature = "campaign-network-fixture"))]
+pub fn observed_opening(
+    bytes: &[u8],
+    url: &str,
+    observed_at: i64,
+) -> Result<(CompanyObservation, Option<CompanyJob>), ReadError> {
+    let mut final_url = checked_url(url).ok_or(ReadError::Refused)?;
+    final_url.set_fragment(None);
+    parse_observed_page(bytes, url, &final_url, observed_at, true)
 }
 
 async fn resolve(host: String) -> Result<Vec<SocketAddr>, ReadError> {
@@ -191,7 +252,7 @@ fn public_page_fields(url: &Url) -> bool {
     })
 }
 
-fn checked_url(value: &str) -> Option<Url> {
+pub(crate) fn checked_url(value: &str) -> Option<Url> {
     if !safe_reference(value) || !value.get(..8)?.eq_ignore_ascii_case("https://") {
         return None;
     }
@@ -332,9 +393,27 @@ fn is_html(content_type: &str) -> bool {
 async fn read_with<R, Rf, F, Ff>(
     source_url: &str,
     deadline: Instant,
+    resolve: R,
+    fetch: F,
+) -> Result<CompanyObservation, ReadError>
+where
+    R: FnMut(String) -> Rf,
+    Rf: Future<Output = Result<Vec<SocketAddr>, ReadError>>,
+    F: FnMut(Url, Vec<SocketAddr>, usize) -> Ff,
+    Ff: Future<Output = Result<PageReply, ReadError>>,
+{
+    read_observation_with(source_url, deadline, resolve, fetch, false)
+        .await
+        .map(|(observation, _)| observation)
+}
+
+async fn read_observation_with<R, Rf, F, Ff>(
+    source_url: &str,
+    deadline: Instant,
     mut resolve: R,
     mut fetch: F,
-) -> Result<CompanyObservation, ReadError>
+    with_opening: bool,
+) -> Result<(CompanyObservation, Option<CompanyJob>), ReadError>
 where
     R: FnMut(String) -> Rf,
     Rf: Future<Output = Result<Vec<SocketAddr>, ReadError>>,
@@ -382,7 +461,13 @@ where
                     .ok()
                     .and_then(|value| i64::try_from(value.as_secs()).ok())
                     .ok_or(ReadError::Unavailable)?;
-                return parse_page(&response.body, source_url, &current, observed_at);
+                return parse_observed_page(
+                    &response.body,
+                    source_url,
+                    &current,
+                    observed_at,
+                    with_opening && redirects == 0,
+                );
             }
         }
         Err(ReadError::Refused)

@@ -1,4 +1,5 @@
 //! One live official-page action under the exact saved Direct detail.
+use super::super::company_follow::{OfficialSourceRead, read_selected_page};
 use super::*;
 use crate::applicant_enrollment_bootstrap::linux::company_shelf::{
     EvidenceWatch, follow::SourceEvidence,
@@ -7,7 +8,7 @@ use crate::applicant_enrollment_bootstrap::linux::{
     anchor::with_original_source_writer,
     company_shelf::follow::{CompanyCheckStatus, SourceCheckCut, SourceCheckResponse},
 };
-use provider_connections::company_source::{self, CompanyObservation, ReadError};
+use provider_connections::company_source::{self, ReadError};
 use std::{
     cell::Cell,
     future::{Future, poll_fn},
@@ -46,6 +47,13 @@ impl<T> SourceSelection<T> {
         }
         *self = Self::Ready(key, value);
         Ok(publish())
+    }
+
+    fn ready(&self, key: EvidenceKey) -> Result<&T, Unavailable> {
+        match self {
+            Self::Ready(active, value) if *active == key => Ok(value),
+            _ => Err(Unavailable),
+        }
     }
 
     pub(super) fn claim(&mut self, key: EvidenceKey) -> Result<T, Unavailable> {
@@ -134,6 +142,144 @@ impl Entries {
             records.source.retire(key);
             Ok(())
         })
+    }
+}
+
+/// A native review of the exact displayed detail. The evidence projection is
+/// inert and callers must repeat admission before using it for an effect.
+pub(crate) struct SavedEmployerReview {
+    caller: Caller,
+    key: EvidenceKey,
+    shown: SourceEvidence,
+    evidence: follow::VerifiedEmployerEvidence,
+    witness: DetailWitness,
+}
+
+impl SavedEmployerReview {
+    pub(crate) fn evidence(&self) -> &follow::VerifiedEmployerEvidence {
+        &self.evidence
+    }
+
+    pub(in crate::saved_goal_entries::feature) fn official_domain(&self) -> &str {
+        &self.shown.saved().label().official_domain
+    }
+
+    pub(in crate::saved_goal_entries::feature) fn require_live(
+        &self,
+        visit: &CompanyVisit,
+        caller: &Caller,
+        entry: Uuid,
+        goal: Uuid,
+    ) -> Result<(), Unavailable> {
+        if &self.caller != caller
+            || self.key.entry != entry
+            || self.evidence.goal != goal
+            || !self.witness.current()
+            || visit.records.shown_employer(self.key)?.expected != self.shown
+        {
+            return Err(Unavailable);
+        }
+        Ok(())
+    }
+}
+
+impl CompanyRecords {
+    fn shown_employer(&self, key: EvidenceKey) -> Result<&SourceDetail, Unavailable> {
+        let detail = self.source.ready(key)?;
+        let row = self.handles.get(&key.company).ok_or(Unavailable)?;
+        if row.child != key.entry
+            || &row.saved != detail.expected.saved()
+            || !detail.witness.current()
+        {
+            return Err(Unavailable);
+        }
+        Ok(detail)
+    }
+}
+
+impl Entries {
+    pub(in crate::saved_goal_entries::feature) fn selected_employer<R: tauri::Runtime>(
+        &self,
+        window: &WebviewWindow<R>,
+        entry: Uuid,
+        evidence: Uuid,
+    ) -> Result<SavedEmployerReview, Unavailable> {
+        let caller = Caller::from_window(window)?;
+        let company = self.with_company_records(&caller, entry, |records| {
+            let SourceSelection::Ready(key, _) = &records.source else {
+                return Err(Unavailable);
+            };
+            (key.entry == entry && key.evidence == evidence)
+                .then_some(key.company)
+                .ok_or(Unavailable)
+        })?;
+        self.review_saved_employer(window, entry, company, evidence)
+    }
+
+    pub(crate) fn review_saved_employer<R: tauri::Runtime>(
+        &self,
+        window: &WebviewWindow<R>,
+        entry: Uuid,
+        company: Uuid,
+        evidence: Uuid,
+    ) -> Result<SavedEmployerReview, Unavailable> {
+        let caller = Caller::from_window(window)?;
+        let key = EvidenceKey {
+            entry,
+            company,
+            evidence,
+        };
+        let shown = self.with_company_records(&caller, entry, |records| {
+            Ok(records.shown_employer(key)?.expected.clone())
+        })?;
+        self.answer_company_query(
+            window,
+            &caller,
+            entry,
+            CompanyRead::Employer(shown.saved()),
+            |visit, answer, witness| {
+                let CompanyAnswer::Employer(actual) = answer else {
+                    return Err(Unavailable);
+                };
+                let (current, evidence) = *actual;
+                if current != shown
+                    || visit.records.shown_employer(key)?.expected != shown
+                    || !witness.current()
+                {
+                    return Err(Unavailable);
+                }
+                Ok(SavedEmployerReview {
+                    caller: caller.clone(),
+                    key,
+                    shown: current,
+                    evidence,
+                    witness,
+                })
+            },
+        )
+    }
+}
+
+impl CompanyVisit {
+    /// The caller already holds original applicant, navigation, goal and
+    /// company read custody. Reuse those rows and this visit; do not reopen
+    /// the original owner or either pager while admitting an exclusion.
+    pub(crate) fn require_saved_employer_at_admission(
+        &self,
+        review: &SavedEmployerReview,
+        caller: &Caller,
+        entry: Uuid,
+        goal: Uuid,
+        rows: &private_sqlite::PreparedRows<'_>,
+        ready: &crate::applicant_enrollment_bootstrap::linux::company_lifecycle::ReadyShelf,
+    ) -> Result<(), Unavailable> {
+        review.require_live(self, caller, entry, goal)?;
+        let (current, evidence) =
+            follow::read_verified_employer(rows, ready, goal, review.shown.saved())?;
+        if current != review.shown || evidence != review.evidence {
+            return Err(Unavailable);
+        }
+        review.require_live(self, caller, entry, goal)
     }
 }
 
@@ -352,9 +498,9 @@ impl PendingPageCheck {
 
     fn response(
         &self,
-        result: Result<CompanyObservation, ReadError>,
+        result: Result<OfficialSourceRead, ReadError>,
     ) -> Result<SourceCheckResponse, Unavailable> {
-        let Ok(value) = result else {
+        let Ok((value, job)) = result else {
             return Ok(SourceCheckResponse::Unavailable);
         };
         if value.source_url != self.source_url() {
@@ -364,7 +510,7 @@ impl PendingPageCheck {
         let other = value.source_proof.name != label.name
             || value.source_proof.official_domain != label.official_domain
             || value.publisher != self.detail.expected.current().publisher;
-        let Ok(reviewed) = ReviewedObservation::from_source(value) else {
+        let Ok(reviewed) = ReviewedObservation::from_source_with_opening(value, job) else {
             return Ok(SourceCheckResponse::Unavailable);
         };
         let retained = &self.detail.expected.current().source_proof;
@@ -441,7 +587,7 @@ impl Entries {
     pub(super) async fn observe_official_page(
         &self,
         pending: &PendingPageCheck,
-        transport: impl Future<Output = Result<CompanyObservation, ReadError>>,
+        transport: impl Future<Output = Result<OfficialSourceRead, ReadError>>,
     ) -> Result<SourceCheckResponse, Unavailable> {
         let mut transport = std::pin::pin!(transport);
         let key = pending.key;
@@ -611,7 +757,7 @@ impl Entries {
                 .await
                 .map_err(|_| Unavailable)??;
         let reply = self
-            .observe_official_page(&pending, company_source::read(pending.source_url()))
+            .observe_official_page(&pending, read_selected_page(pending.source_url()))
             .await?;
         let entries = Arc::clone(self);
         let current = (*window).clone();

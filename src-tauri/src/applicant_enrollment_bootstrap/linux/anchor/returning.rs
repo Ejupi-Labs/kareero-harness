@@ -143,7 +143,8 @@ pub(super) fn with_account_control<T>(
     let receipt_file = open_child(path.last(), ORIGINAL, libc::O_RDONLY | libc::O_NONBLOCK)?;
     ancestry.observe(&receipt_file, true)?;
     let control_names = AbsentReadNames::observe(path.last(), &[PENDING, settlement::STAGED])?;
-    let (control, origin, digest) = read_published_control(&path, &receipt_file)?;
+    let (control, origin, publication_bytes) = read_published_control(&path, &receipt_file)?;
+    let digest: [u8; 32] = Sha256::digest(&publication_bytes).into();
     let settlement = HeldSettlement::open(path.last(), &digest)?;
     let evidence = settlement.evidence();
     if origin.version != 2
@@ -173,6 +174,7 @@ pub(super) fn with_account_control<T>(
         path,
         control,
         original: origin.clone(),
+        publication_bytes,
         review: Box::new(scope),
         context: origin.recovery_context,
     };
@@ -218,6 +220,15 @@ impl FirstApplicantAuthority {
 impl crate::saved_goal_entries::ApplicantAuthority for FirstApplicantAuthority {
     fn permits(&self, purpose: crate::saved_goal_entries::ApplicantPurpose) -> bool {
         use crate::saved_goal_entries::{ApplicantPurpose, SavedGoalFeature};
+        #[cfg(feature = "protected-employer-discovery")]
+        if matches!(
+            purpose,
+            ApplicantPurpose::EmployerDiscovery
+                | ApplicantPurpose::OpeningRetire
+                | ApplicantPurpose::CampaignApplication
+        ) {
+            return true;
+        }
         matches!(
             purpose,
             ApplicantPurpose::Capture
@@ -226,6 +237,8 @@ impl crate::saved_goal_entries::ApplicantAuthority for FirstApplicantAuthority {
                 | ApplicantPurpose::CompanyShelf
                 | ApplicantPurpose::CompanyReview
                 | ApplicantPurpose::CompanyFollowCheck
+                | ApplicantPurpose::SavedEmployerDecision
+                | ApplicantPurpose::EmployerDecisionHistory
                 | ApplicantPurpose::OpeningFacts
                 | ApplicantPurpose::OpeningReview
                 | ApplicantPurpose::OpeningCommit
@@ -281,20 +294,42 @@ impl crate::saved_goal_entries::ApplicantAuthority for FirstApplicantAuthority {
             return Err(Unavailable);
         }
         let access = match purpose {
-            ApplicantPurpose::OpeningHistory | ApplicantPurpose::OpeningCommit => {
-                allocation::DirectoryAccess::PersonalDecision
-            }
+            #[cfg(feature = "protected-employer-discovery")]
+            ApplicantPurpose::OpeningCommit => allocation::DirectoryAccess::PersonalPublication,
+            #[cfg(not(feature = "protected-employer-discovery"))]
+            ApplicantPurpose::OpeningCommit => allocation::DirectoryAccess::PersonalDecision,
+            ApplicantPurpose::OpeningHistory => allocation::DirectoryAccess::PersonalDecision,
             ApplicantPurpose::PriorApplicationHistory => {
                 allocation::DirectoryAccess::PersonalReport
             }
             ApplicantPurpose::CompanyShelf => allocation::DirectoryAccess::CompanyShelf,
             ApplicantPurpose::CompanyReview => allocation::DirectoryAccess::CompanyReview,
             ApplicantPurpose::CompanyFollowCheck => allocation::DirectoryAccess::CompanyFollowCheck,
+            ApplicantPurpose::SavedEmployerDecision => {
+                allocation::DirectoryAccess::SavedEmployerDecision
+            }
+            ApplicantPurpose::EmployerDecisionHistory => {
+                allocation::DirectoryAccess::EmployerDecisionHistory
+            }
+            #[cfg(feature = "protected-employer-discovery")]
+            ApplicantPurpose::EmployerDiscovery
+            | ApplicantPurpose::OpeningFacts
+            | ApplicantPurpose::OpeningReview => allocation::DirectoryAccess::EmployerDiscovery,
+            #[cfg(feature = "protected-employer-discovery")]
+            ApplicantPurpose::CampaignApplication => {
+                allocation::DirectoryAccess::CampaignApplication
+            }
             _ => return self.with_hold(profile, goal, visit),
         };
-        with_returning_control(
+        let mode = if access.exclusion() {
+            libc::LOCK_EX
+        } else {
+            libc::LOCK_SH
+        };
+        with_account_control(
             &self.config,
             profile,
+            mode,
             |original, settlement, ancestry, control_names| {
                 allocation::with_first_active(
                     original,

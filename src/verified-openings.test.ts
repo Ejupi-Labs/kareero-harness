@@ -24,12 +24,13 @@ function deferred<T>() {
   const promise = new Promise<T>(done => { resolve = done; });
   return { promise, resolve };
 }
-function mount(reader?: Partial<VerifiedOpeningReader>, backLabel = 'Back to goal', entryKey?: string) {
+function mount(reader?: Partial<VerifiedOpeningReader>, backLabel = 'Back to goal', entryKey?: string,
+  visit?: Parameters<typeof mountVerifiedOpenings>[7]) {
   const host = document.createElement('main');
   document.body.append(host);
   const target = mountVerifiedOpenings(host, goal, reader && {
     search: async () => page(), preview: async () => { throw new Error('Unscheduled preview'); }, ...reader,
-  }, backLabel, () => {}, undefined, entryKey);
+  }, backLabel, () => {}, undefined, entryKey, visit);
   dispose.push(target.dispose);
   const button = (text: string) => Array.from(host.querySelectorAll('button')).find(b => b.textContent === text)!;
   return { host, button, input: host.querySelector('input')!, close: target.dispose };
@@ -172,6 +173,59 @@ it('preserves the later focused row and exposes a fresh search when its pending 
   button('Restart search').click(); await flush();
   expect(search.mock.calls.at(-1)).toEqual([{ terms: '', continuation: null }]);
   expect(host.textContent).toContain('No verified openings match');
+});
+
+it('retires old Review actions on a stale continuation and admits the refreshed first page only', async () => {
+  const preview = vi.fn<VerifiedOpeningReader['preview']>().mockRejectedValue(new Error('Read held'));
+  let reject!: () => void;
+  const nextPage = new Promise<ReturnType<typeof page>>((_, fail) => { reject = () => fail('stale_revision'); });
+  const search = vi.fn<VerifiedOpeningReader['search']>().mockResolvedValueOnce(page([opening], cursor))
+    .mockReturnValueOnce(nextPage).mockResolvedValueOnce(page([opening]));
+  const { host, button } = mount({ search, preview });
+  await flush();
+  const prior = button('Review opening');
+  button('Next page of verified openings').click();
+  prior.focus();
+  reject(); await flush();
+  expect(document.activeElement).toBe(prior);
+  expect(prior.getAttribute('aria-disabled')).toBe('true');
+  expect(prior.getAttribute('aria-describedby')).toBe(host.querySelector('[role=status]')?.id);
+  expect(host.querySelector('[role=status]')?.textContent).toContain('Review is unavailable');
+  prior.click(); await flush();
+  expect(preview).not.toHaveBeenCalled();
+  button('Restart search').click(); await flush();
+  const current = button('Review opening');
+  expect(current).not.toBe(prior);
+  expect(current.hasAttribute('aria-disabled')).toBe(false);
+  prior.click(); current.click(); await flush();
+  expect(preview).toHaveBeenCalledTimes(1);
+  expect(preview).toHaveBeenCalledWith({ reference: opening.reference });
+});
+
+it('retries the exact next page after a busy read while keeping the prior review unavailable', async () => {
+  const preview = vi.fn<VerifiedOpeningReader['preview']>().mockRejectedValue(new Error('Read held'));
+  let reject!: () => void;
+  const pending = new Promise<ReturnType<typeof page>>((_, fail) => { reject = () => fail('review_unavailable'); });
+  const search = vi.fn<VerifiedOpeningReader['search']>().mockResolvedValueOnce(page([opening], cursor))
+    .mockReturnValueOnce(pending).mockResolvedValueOnce(page([opening]));
+  const { host, button } = mount({ search, preview });
+  await flush();
+  const next = button('Next page of verified openings'), prior = button('Review opening');
+  next.focus(); next.click(); prior.focus();
+  reject(); await flush();
+  expect(document.activeElement).toBe(prior);
+  expect(prior.getAttribute('aria-disabled')).toBe('true');
+  expect(host.querySelector('[role=status]')?.textContent).toContain('Retry Next');
+  prior.click(); await flush();
+  expect(preview).not.toHaveBeenCalled();
+  expect(button('Next page of verified openings')).toBe(next);
+  next.focus(); next.click(); await flush();
+  expect(search.mock.calls.slice(-2)).toEqual(Array(2).fill([{ terms: '', continuation: cursor }]));
+  const current = button('Review opening');
+  expect(current).not.toBe(prior);
+  expect(current.hasAttribute('aria-disabled')).toBe(false);
+  prior.click(); current.click(); await flush();
+  expect(preview).toHaveBeenCalledTimes(1);
 });
 
 it('distinguishes an unavailable local read from an empty search and keeps retry possible', async () => {
@@ -1565,4 +1619,86 @@ it('names the lost exact selection when Back returns a replacement with the same
   old.click(); back.click(); await flush();
   expect(preview).toHaveBeenCalledTimes(1);
   expect(search).toHaveBeenCalledTimes(2);
+});
+
+
+it('separates employer confirmation from eligible counts on the first and next page', async () => {
+  const review = vi.fn();
+  const search = vi.fn<VerifiedOpeningReader['search']>()
+    .mockResolvedValueOnce({ ...page([opening], cursor), unavailableSources: ['employer_unconfirmed'] })
+    .mockResolvedValueOnce({ ...page([]), unavailableSources: ['employer_unconfirmed', 'expired'] });
+  const { host, input, button } = mount({ search }, 'Back to goal', undefined, { terms: 'Firmware', reviewCompanies: review });
+  await flush();
+  expect(search).toHaveBeenNthCalledWith(1, { terms: 'Firmware', continuation: null });
+  expect(host.querySelector('[role=status]')?.textContent).toContain('Showing 1 opening, number 1.');
+  expect(host.querySelector('[role=status]')?.textContent).toContain('Some matching employers need confirmation.');
+  const earlierReview = button('Review followed companies');
+  button('Next page of verified openings').click();
+  await flush();
+  expect(search).toHaveBeenNthCalledWith(2, { terms: 'Firmware', continuation: cursor });
+  expect(host.querySelector('[role=status]')?.textContent).toContain('Some matching employers need confirmation.');
+  expect(host.querySelector('[role=status]')?.textContent).toContain('their verification expired');
+  expect(host.querySelector('[role=status]')?.textContent).not.toContain('No verified openings match');
+  expect(host.querySelector('li')).toBeNull();
+  expect(button('Edit search')).toBeUndefined();
+  earlierReview.click();
+  expect(review).not.toHaveBeenCalled();
+  const currentReview = button('Review followed companies');
+  currentReview.click();
+  expect(review.mock.calls).toEqual([['Firmware']]);
+  input.value = 'Changed';
+  input.dispatchEvent(new Event('input'));
+  currentReview.click();
+  expect(review).toHaveBeenCalledTimes(1);
+});
+
+it('leaves Agent navigation intact while explaining where to confirm the employer', async () => {
+  const { host, button } = mount({ search: async () => ({ ...page([]), unavailableSources: ['employer_unconfirmed'] }) }, 'Back to agent session');
+  await flush();
+  expect(host.querySelector('[role=status]')?.textContent).toContain('Followed companies from your saved goal');
+  expect(button('Review followed companies')).toBeUndefined();
+  expect(button('Back to agent session')).toBeTruthy();
+});
+
+it('presents the unconfirmed exact preview as held and permits only its original citation and company review', async () => {
+  const review = vi.fn();
+  const facts = vi.fn();
+  const personalAssessment = {
+    historyPage: vi.fn(), check: vi.fn(), facts, review: vi.fn(), retire: vi.fn(), assess: vi.fn(),
+  };
+  const observation = { ...opening, text: 'Retained exact posting text.' };
+  const preview = vi.fn<VerifiedOpeningReader['preview']>()
+    .mockResolvedValueOnce({ status: 'held', reason: 'employer_unconfirmed', citation: observation })
+    .mockResolvedValueOnce({ status: 'available', opening, observation });
+  const { host, button } = mount({ preview, personalAssessment }, 'Back to goal', undefined, { reviewCompanies: review });
+  await flush();
+  button('Review opening').click();
+  await flush();
+  expect(host.querySelector('blockquote')?.textContent).toBe(observation.text);
+  expect(host.textContent).toContain('This opening’s employer could not be confirmed.');
+  expect(host.querySelector('section[aria-label^="Assessment for"]')).toBeNull();
+  expect(facts).not.toHaveBeenCalled();
+  const heldReview = button('Review followed companies');
+  heldReview.click();
+  expect(review.mock.calls).toEqual([['']]);
+  button('Back to search results').click();
+  await flush();
+  heldReview.click();
+  expect(review).toHaveBeenCalledTimes(1);
+  button('Review opening').click();
+  await flush();
+  expect(host.textContent).toContain('Original verification available.');
+  expect(button('Review followed companies')).toBeUndefined();
+});
+
+it('recognizes the protected hold at the native boundary without accepting an attached eligible result', async () => {
+  const child: SavedGoalFeatureEntry<'verified_openings'> = { feature: 'verified_openings',
+    useCurrent: work => work('child'), returnToParent: () => undefined, close: () => {} };
+  const held = { status: 'held', reason: 'employer_unconfirmed', citation: { ...opening, text: 'Exact source.' } };
+  const call = vi.fn().mockResolvedValueOnce({ ...page([]), unavailableSources: ['employer_unconfirmed'] })
+    .mockResolvedValueOnce(held).mockResolvedValueOnce({ ...held, opening });
+  const reader = nativeVerifiedOpenings(child, call)!;
+  await expect(reader.search({ terms: '', continuation: null })).resolves.toMatchObject({ unavailableSources: ['employer_unconfirmed'] });
+  await expect(reader.preview({ reference: opening.reference })).resolves.toEqual(held);
+  await expect(reader.preview({ reference: opening.reference })).rejects.toThrow('unavailable');
 });

@@ -172,7 +172,7 @@ impl Workspace {
                 assert_eq!(rc, ffi::SQLITE_OK);
                 let _guard = Trace(db);
                 let projection =
-                    openings::project_snapshot(db, witness, self.goal.clone(), 2_000, None)
+                    openings::project_snapshot(db, witness, self.goal.clone(), 2_000, None, None)
                         .map_err(|_| Unavailable)?;
                 let page = openings::page_from_snapshot(
                     Some(projection),

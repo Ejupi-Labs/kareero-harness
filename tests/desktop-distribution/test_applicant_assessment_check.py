@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import DEFAULT, Mock, call, patch
 from uuid import uuid4
 
 import applicant_assessment_check as driver
@@ -46,7 +46,7 @@ class AssessmentChecks(unittest.TestCase):
         manifest = Path("/source/src-tauri/Cargo.toml")
         executable = "/source/src-tauri/target/debug/deps/kareero_lib-1234"
         item = dict(reason="compiler-artifact", target={"name": "kareero_lib"},
-                    manifest_path=str(manifest), profile={"test": True}, executable=executable)
+                    manifest_path=str(manifest), profile={"test": True}, executable=executable, features=[])
         valid = json.dumps(item)
         production = json.dumps(dict(item, profile={"test": False}))
         different = json.dumps(dict(item, manifest_path="/other/Cargo.toml"))
@@ -55,6 +55,26 @@ class AssessmentChecks(unittest.TestCase):
                       [json.dumps(dict(item, executable=None))]):
             with self.assertRaises(CheckFailed):
                 select_binary(lines, manifest)
+
+    def test_selects_an_exact_feature_set_for_each_protected_binary(self):
+        manifest = Path("/source/src-tauri/Cargo.toml")
+        artifact = dict(reason="compiler-artifact", target={"name": "kareero_lib"},
+                        manifest_path=str(manifest), profile={"test": True},
+                        executable="/source/src-tauri/target/debug/deps/kareero_lib-1234")
+        ordinary = json.dumps(dict(artifact, features=[]))
+        features = ("protected-employer-discovery", "verified-employer-openings")
+        opted_in = json.dumps(dict(artifact, features=list(features)))
+        expected = Path(artifact["executable"])
+        self.assertEqual(select_binary([ordinary], manifest), expected)
+        self.assertEqual(select_binary([opted_in], manifest, features), expected)
+        wrong_features = ([features[0]], [features[1]], [*features, "extra"],
+                          [*features, features[1]], list(reversed(features)))
+        invalid = [([ordinary], features), ([opted_in], ()), ([ordinary, opted_in], ()),
+                   ([ordinary, opted_in], features), ([json.dumps(artifact)], features)]
+        invalid.extend(([json.dumps(dict(artifact, features=wrong))], features) for wrong in wrong_features)
+        for records, wanted in invalid:
+            with self.assertRaises(CheckFailed):
+                select_binary(records, manifest, wanted)
 
     def test_only_one_exact_test_may_run(self):
         name = CASES["two-goals"]
@@ -144,8 +164,8 @@ class AssessmentChecks(unittest.TestCase):
         self.assertEqual(len(COMMANDS), 13)
         self.assertEqual(len(SETUP), 4)
         self.assertEqual(len(COEXISTENCE), 2)
-        self.assertEqual(len(CASES), 62)
-        self.assertEqual(len(set(CASES.values())), 62)
+        self.assertEqual(len(CASES), 81)
+        self.assertEqual(len(set(CASES.values())), 81)
         self.assertEqual(set(CHECKS), set(CASES))
         for case in (*SETUP, *COEXISTENCE, *COMMANDS, "writing-return"):
             lines = [] if case == "writing-return" else ["WRITING_CURRENT_PERSON_FIXTURE_ENTERED"]
@@ -285,6 +305,137 @@ class AssessmentChecks(unittest.TestCase):
         self.assertEqual(driver.company_failure_evidence("company-reader", self.failed_report("company-reader", [known])),
                          (None, None))
 
+    def test_only_one_complete_employer_failure_identifies_a_writer_or_reader(self):
+        case = driver.SELECTED_EMPLOYER
+        restart = driver.COMPANY_FIXTURE_SOURCE + "/writer/source_check/employer_restart.rs"
+        panic = f"thread '{CASES[case]}' (401) panicked at {restart}:148:24:"
+        for role, source in (("writer", "employer-choice"), ("reader", "employer-restart"),
+                             ("writer", "source-check")):
+            marker = f"EMPLOYER_CHILD_FAILURE {role} {source} 217"
+            failure = self.failed_report(case, [marker, "", panic, "an exact employer restart child failed"])
+            evidence = ((role, "failed"), (source, 217))
+            self.assertEqual(driver.company_failure_evidence(case, failure), evidence)
+            with_empty_successes = failure.replace("failures:", "successes:\n\nsuccesses:\n\nfailures:", 1)
+            self.assertEqual(driver.company_failure_evidence(case, with_empty_successes), evidence)
+            for insert in ("successes:\n", "successes:\nsuccesses:\nsuccesses:\n",
+                           "successes:\n    unrelated\nsuccesses:\n", "successes:\nsuccesses:\n    other\n"):
+                crossed = failure.replace("failures:", insert + "failures:", 1)
+                self.assertEqual(driver.company_failure_evidence(case, crossed), (None, None))
+            for other in ("EMPLOYER_RESTART_ORIGINALS private", "EMPLOYER_RESTART_READ_COMPLETE", "successes:"):
+                conflicting = failure.replace(marker, other + "\n" + marker)
+                self.assertEqual(driver.company_failure_evidence(case, conflicting), (None, None))
+            for bad in (failure.replace("an exact employer restart child failed", "unrelated"),
+                        failure.replace(marker, marker + "\n" + marker),
+                        failure.replace(marker, marker + " /private"),
+                        failure.replace(marker, marker.replace(role, "other")),
+                        failure.replace(marker, marker.replace(source, "private")),
+                        failure.replace(marker, marker.replace("217", "1025")),
+                        failure.replace(marker, marker.replace("217", "01")),
+                        self.failed_report(case, [panic, marker]),
+                        self.failed_report(case, [marker, panic, panic]),
+                        self.failed_report(case, [CHECKS[case], marker, panic]),
+                        failure.replace("running 1 test\n", "").replace(marker, "running 1 test\n" + marker),
+                        failure.replace("0.01s", "0.01s unexpected"),
+                        failure.replace("826 filtered out; finished in 0.01s", "partial"),
+                        failure + "/private/more\n",
+                        failure.replace(restart, "/private/" + restart)):
+                self.assertEqual(driver.company_failure_evidence(case, bad), (None, None))
+        self.assertEqual(driver.company_failure_evidence(case, self.failed_report(case, [panic])),
+                         (None, ("employer-restart", 148)))
+
+    def test_child_failure_is_classified_after_group_retirement_and_disposal_without_its_output(self):
+        case = driver.SELECTED_EMPLOYER
+        path = driver.COMPANY_FIXTURE_SOURCE + "/writer/source_check/employer_restart.rs"
+        report = self.failed_report(case, [
+            "EMPLOYER_CHILD_FAILURE reader employer-choice 347",
+            f"thread '{CASES[case]}' panicked at {path}:82:23:",
+            "an exact employer restart child failed",
+            "private original decision and owner",
+        ])
+        with tempfile.TemporaryDirectory() as name:
+            home = Path(name)
+            with patch.object(driver.subprocess, "Popen") as launch, \
+                    patch.object(driver.subprocess, "run", return_value=Mock(stdout=CASES[case] + ": test\n")), \
+                    patch.object(driver, "require_retired_group") as retired, patch("builtins.print") as printed:
+                child = launch.return_value.__enter__.return_value
+                child.pid = 901
+                child.returncode = 101
+                child.communicate.return_value = (report.encode(), None)
+                with self.assertRaises(CheckFailed):
+                    driver.prove_case(home, Path("tests"), case)
+                retired.assert_called_once_with(901)
+                self.assertEqual(printed.call_count, 2)
+                self.assertRegex(printed.call_args_list[0].args[0],
+                                 rf"^Applicant proof elapsed {case} [0-9]+\.[0-9]{{3}}s$")
+                printed.assert_called_with(
+                    f"Company assessment {case} native failed last reader failed panic employer-choice line 347",
+                    flush=True)
+                self.assertEqual(list(home.iterdir()), [])
+                for invalid in (b"\xff", b"private", report.encode() + b"x" * (1024 * 1024)):
+                    child.communicate.return_value = (invalid, None)
+                    with self.assertRaises(subprocess.CalledProcessError) as raised:
+                        driver.employer_visit(["tests", CASES[case]], home, {}, 120)
+                    self.assertIsNone(raised.exception.output)
+                    self.assertEqual(raised.exception.evidence, (None, None))
+
+    def test_protected_native_failure_reports_only_an_allowed_location_after_retirement(self):
+        case = driver.ENROLLED_DISCOVERY
+        path = "src/saved_goal_entries/feature/tests/employer_discovery.rs"
+        panic = f"thread '{CASES[case]}' (401) panicked at {path}:308:19:"
+        result = self.failed_report(case, [panic, "private observation and path /private/owner"])
+        result = result.replace("failures:", "successes:\n\nsuccesses:\n\nfailures:", 1)
+        self.assertEqual(driver.company_failure_evidence(case, result), (None, ("employer-discovery", 308)))
+        for denied in (result.replace(path, f"/private/{path}"), result.replace(":308:", ":1025:"),
+                       result.replace(panic, f"{panic}\n{panic}"), result.replace(panic, CHECKS[case]),
+                       result.replace(panic, f"{panic}\nEMPLOYER_CHILD_FAILURE reader employer-choice 17"),
+                       result + "trailing output\n"):
+            self.assertEqual(driver.company_failure_evidence(case, denied), (None, None))
+        with tempfile.TemporaryDirectory() as name:
+            home = Path(name)
+            with patch.object(driver.subprocess, "Popen") as launch, \
+                    patch.object(driver.subprocess, "run", return_value=Mock(stdout=CASES[case] + ": test\n")), \
+                    patch.object(driver, "require_retired_group") as retired, patch("builtins.print") as printed:
+                child = launch.return_value.__enter__.return_value
+                child.pid = 901
+                child.returncode = 101
+                child.communicate.return_value = (result.encode(), None)
+                with self.assertRaises(CheckFailed):
+                    driver.prove_case(home, Path("tests"), case)
+                retired.assert_called_once_with(901)
+                self.assertEqual(list(home.iterdir()), [])
+                self.assertEqual(printed.call_count, 2)
+                self.assertRegex(printed.call_args_list[0].args[0],
+                                 rf"^Applicant proof elapsed {case} [0-9]+\.[0-9]{{3}}s$")
+                printed.assert_called_with(
+                    f"Company assessment {case} native failed last unknown panic employer-discovery line 308",
+                    flush=True)
+                for invalid in (b"\xff", b"private", result.encode() + b"x" * (1024 * 1024)):
+                    child.communicate.return_value = (invalid, None)
+                    with self.assertRaises(subprocess.CalledProcessError) as raised:
+                        driver.employer_visit(["tests", CASES[case]], home, {}, 120)
+                    self.assertIsNone(raised.exception.output)
+                    self.assertEqual(raised.exception.evidence, (None, None))
+
+    def test_pending_decision_failures_cannot_borrow_the_cold_company_case(self):
+        case = "original_account_reopens_the_pending_request_and_anchors_its_exact_successor"
+        path = "src/applicant_enrollment_bootstrap/linux/anchor/report_store/exclusion_store/tests.rs"
+        panic = f"thread '{CASES[case]}' panicked at {path}:129:21:"
+        result = self.failed_report(case, [panic])
+        self.assertEqual(driver.company_failure_evidence(case, result), (None, ("employer-original", 129)))
+        for denied in (self.failed_report(case, ["EMPLOYER_CHILD_FAILURE reader employer-choice 347", panic]),
+                       result.replace("tests.rs", "transaction_tests.rs"), result.replace(":129:", ":1025:")):
+            self.assertEqual(driver.company_failure_evidence(case, denied), (None, None))
+        with tempfile.TemporaryDirectory() as name:
+            home = Path(name)
+            with patch.object(driver, "invoke", side_effect=[CASES[case] + ": test\n",
+                    subprocess.CalledProcessError(101, ["tests"], output=result)]), patch("builtins.print") as printed:
+                with self.assertRaises(CheckFailed):
+                    driver.prove_case(home, Path("tests"), case)
+                self.assertEqual(list(home.iterdir()), [])
+                printed.assert_called_once_with(
+                    f"Company assessment {case} native failed last unknown panic employer-original line 129",
+                    flush=True)
+
     def test_company_case_emits_fixed_native_failure_after_disposing_the_case(self):
         case = "company-existing"
         source = "src/saved_goal_entries/application_history/tests.rs"
@@ -315,9 +466,10 @@ class AssessmentChecks(unittest.TestCase):
             )
 
     def test_company_failure_cannot_credit_completion_and_other_cases_still_use_an_empty_home(self):
-        for dirty in (False, True):
-            with self.subTest(dirty=dirty), tempfile.TemporaryDirectory() as name:
-                home = Path(name)
+        for state in ("clean", "dirty", "replaced"):
+            with self.subTest(state=state), tempfile.TemporaryDirectory() as name:
+                home = Path(name) / "home"
+                home.mkdir(mode=0o700)
                 observed = []
                 first, second = "company-existing", "company-reader"
                 checks = {case: CASES[case] for case in (first, second, "two-goals", *driver.REPORT_RETURN)}
@@ -327,8 +479,11 @@ class AssessmentChecks(unittest.TestCase):
                     self.assertEqual(list(path.iterdir()), [])
                     observed.append(case)
                     if case == first:
-                        if dirty:
+                        if state == "dirty":
                             (home / "unretired").mkdir()
+                        elif state == "replaced":
+                            home.rename(home.with_name("original"))
+                            home.mkdir(mode=0o700)
                         raise CheckFailed()
 
                 with patch.object(driver, "CASES", checks), patch.object(driver, "prove_case", side_effect=prove), \
@@ -339,7 +494,7 @@ class AssessmentChecks(unittest.TestCase):
                 accepted.assert_not_called()
                 printed.assert_any_call("Checking", first, flush=True)
                 self.assertFalse(any(args.args == (CHECKS[first],) for args in printed.call_args_list))
-                if dirty:
+                if state != "clean":
                     self.assertEqual(observed, [first])
                     report.assert_not_called()
                 else:
@@ -349,13 +504,14 @@ class AssessmentChecks(unittest.TestCase):
                     for case in driver.REPORT_RETURN:
                         printed.assert_any_call(CHECKS[case], flush=True)
 
-    def test_complete_registered_proof_runs_both_history_restarts_once_in_order(self):
+    def test_default_and_history_services_run_separate_groups_in_order(self):
         for failure in (None, "report", "mail"):
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as name:
                 home = Path(name)
                 binary = home.parent / "assessment-tests"
                 order = []
-                standalone = [case for case in CASES if case not in (*driver.REPORT_RETURN, *driver.ACCEPTED_RETURN)]
+                standalone = [case for case in CASES if case not in
+                              (*driver.REPORT_RETURN, *driver.ACCEPTED_RETURN, *driver.EMPLOYER_RETURN, *driver.OPTED_IN_CASES)]
 
                 def prove(path, chosen, case):
                     self.assertEqual((path, chosen), (home, binary))
@@ -371,11 +527,13 @@ class AssessmentChecks(unittest.TestCase):
                         patch.object(driver, "prove_report_return", side_effect=lambda *args: restart(*args, "report")), \
                         patch.object(driver, "prove_accepted_mail_return", side_effect=lambda *args: restart(*args, "mail")), \
                         patch("builtins.print") as published:
+                    driver.prove_all_cases(home, binary)
+                    self.assertEqual(order, standalone)
                     if failure is None:
-                        driver.prove_all_cases(home, binary)
+                        driver.prove_history_cases(home, binary)
                     else:
                         with self.assertRaises(CheckFailed):
-                            driver.prove_all_cases(home, binary)
+                            driver.prove_history_cases(home, binary)
                 self.assertEqual(order, [*standalone, "report", *([] if failure == "report" else ["mail"])])
                 signals = [arguments.args[0] for arguments in published.call_args_list if len(arguments.args) == 1]
                 restarts = [signal for signal in signals if signal in
@@ -430,11 +588,14 @@ class AssessmentChecks(unittest.TestCase):
                 "KAREERO_COMPANY_WRITE_CHECK source_check_rejects_stale_evidence_held_by_another_process",
             "first_source_check_can_commit_before_a_later_check":
                 "KAREERO_COMPANY_WRITE_CHECK first_source_check_can_commit_before_a_later_check",
+            "only_the_selected_company_can_be_excluded_and_restored_under_the_original_goal":
+                "KAREERO_EMPLOYER_STORE_CHECK selected=1 withdrawn=1 restored=1 remaining=1",
             "only_the_current_detail_can_update_the_original_official_page":
                 "KAREERO_COMPANY_SHELF_CHECK source named=1 withdrawn=1",
         }
         self.assertEqual(set(CASES) - set(CHECKS), set())
-        self.assertEqual({name for name, value in CASES.items() if value.startswith(owner)}, set(expected))
+        self.assertEqual({name for name, value in CASES.items() if value.startswith(owner)},
+                         set(expected) | set(driver.OPENING_CASES))
         for case, marker in expected.items():
             with self.subTest(case=case):
                 process_case = case in (
@@ -446,6 +607,19 @@ class AssessmentChecks(unittest.TestCase):
                 self.assertEqual(CASES[case], owner + nested + case)
                 self.assertEqual(CHECKS[case], marker)
                 output = self.result(case)
+                if case == "only_the_selected_company_can_be_excluded_and_restored_under_the_original_goal":
+                    cold = "KAREERO_EMPLOYER_STORE_CHECK cold=1 originals=3 active=1 closed=1"
+                    with self.assertRaises(CheckFailed):
+                        check_output(case, output)
+                    output = output.replace(marker, marker + "\n" + cold)
+                    for bad in (output.replace("originals=3", "originals=2"), output.replace("cold=1", "cold=0"),
+                                output.replace("active=1", "active=2"), output.replace("closed=1", "closed=0"),
+                                output.replace(cold, cold + "\n" + cold),
+                                output.replace(marker + "\n" + cold, cold + "\n" + marker),
+                                output.replace(cold, "") + cold + "\n",
+                                output.replace(cold, cold + " extra")):
+                        with self.assertRaises(CheckFailed):
+                            check_output(case, bad)
                 if case == "only_the_current_detail_can_update_the_original_official_page":
                     opening = "KAREERO_COMPANY_SHELF_CHECK website exact=1 crossed=0 withdrawn=0"
                     with self.assertRaises(CheckFailed):
@@ -465,20 +639,44 @@ class AssessmentChecks(unittest.TestCase):
                     with self.assertRaises(CheckFailed):
                         check_output(case, bad)
 
-    def test_only_the_complete_company_visit_and_restart_editor_have_extended_deadlines(self):
-        with patch.object(driver.subprocess, "run") as run:
+    def test_only_exact_compound_visits_and_the_restart_editor_have_extended_deadlines(self):
+        compound_employer_cases = (
+            "deliberate_employer_transaction_reopens_the_original_and_closes_only_its_decision",
+            "only_the_selected_company_can_be_excluded_and_restored_under_the_original_goal",
+            "discovery_joins_the_real_enrolled_company_and_policy_owners",
+            "an_original_campaign_approval_cannot_resume_after_reinstatement",
+            "an_exclusion_after_claim_keeps_both_reservations_without_contact",
+            "a_later_exclusion_preserves_the_original_application_arrival",
+        )
+        with patch.object(driver.subprocess, "run") as run, patch.object(driver, "employer_visit") as employer, \
+                patch("builtins.print"):
             for case, selector in CASES.items():
                 with self.subTest(case=case):
-                    flags = ["--ignored"] if case in (*driver.REPORT_RETURN, *driver.ACCEPTED_RETURN) else []
+                    flags = ["--ignored"] if case in (*driver.REPORT_RETURN, *driver.ACCEPTED_RETURN,
+                                                        *driver.EMPLOYER_RETURN) else []
                     inventory = ["--list", *flags, "--exact", selector]
                     visit = [selector, *flags, "--exact", "--show-output", "--test-threads=1"]
                     expected = {"company-existing": 360, "report-editor": 240}.get(case, 120)
                     for arguments, limit in (
                             (inventory, 120), (visit, expected), (visit + ["--ignored"], 120),
                             (visit[:-1], 120), (visit[:-1] + ["--test-threads=2"], 120),
-                            (visit[:1] + visit[2:], 120), (visit[:1] + visit[1:][::-1], 120)):
+                            (visit[:1] + visit[2:], 120), (visit[:1] + visit[1:][::-1], 120),
+                            ([selector + "_lookalike", *visit[1:]], 120),
+                            ([selector.rsplit("::", 1)[-1], *visit[1:]], 120)):
                         run.reset_mock()
+                        employer.reset_mock()
                         driver.invoke("test-binary", "case", {}, arguments)
+                        if case in driver.EMPLOYER_RETURN and arguments == visit:
+                            run.assert_not_called()
+                            employer.assert_called_once_with(["test-binary", *visit], "case", {},
+                                                             360 if case == "restored-writer" else 120)
+                            continue
+                        if case in driver.RETIRED_VISITS and arguments == visit:
+                            run.assert_not_called()
+                            employer.assert_called_once_with(["test-binary", *visit], "case", {},
+                                                             360 if case in compound_employer_cases else 120)
+                            continue
+                        employer.assert_not_called()
                         run.assert_called_once()
                         self.assertEqual(run.call_args.kwargs["timeout"], limit)
                         self.assertTrue(run.call_args.kwargs["check"])
@@ -490,20 +688,419 @@ class AssessmentChecks(unittest.TestCase):
                 ])
             run.assert_called_once()
 
-    def test_fresh_home_has_time_for_all_visits_and_remains_bounded_and_isolated(self):
+    def test_entire_reinstatement_transaction_uses_the_retired_process_group(self):
+        case = "deliberate_employer_transaction_reopens_the_original_and_closes_only_its_decision"
+        selector = ("applicant_enrollment_bootstrap::linux::anchor::report_store::"
+                    "exclusion_store::transaction_tests::" + case)
+        self.assertEqual(CASES[case], selector)
+        arguments = [selector, "--exact", "--show-output", "--test-threads=1"]
+        with patch.object(driver, "employer_visit") as employer, patch.object(driver.subprocess, "run") as run, \
+                patch.object(driver.time, "monotonic", side_effect=[2, 134.25]), patch("builtins.print") as printed:
+            employer.return_value = "result"
+            self.assertEqual(driver.invoke("test-binary", "case", {}, arguments), "result")
+            run.assert_not_called()
+            employer.assert_called_once_with(["test-binary", *arguments], "case", {}, 360)
+            printed.assert_called_once_with(f"Applicant proof elapsed {case} 132.250s", flush=True)
+
+    def test_original_employer_visit_retires_nested_reader_before_returning_a_timeout(self):
+        visit = [CASES[driver.SELECTED_EMPLOYER], "--exact", "--show-output", "--test-threads=1"]
+        with patch.object(driver.subprocess, "Popen") as launch, \
+                patch.object(driver.os, "killpg", create=True) as group, \
+                patch.object(driver.time, "monotonic", side_effect=[100.0, 460.0, 460.25]), \
+                patch("builtins.print") as printed:
+            child = launch.return_value.__enter__.return_value
+            child.pid = 901
+            child.returncode = None
+            child.communicate.side_effect = subprocess.TimeoutExpired("private", 360, output=b"partial")
+            group.side_effect = [None, ProcessLookupError()]
+            with self.assertRaises(subprocess.TimeoutExpired) as raised:
+                driver.invoke("test-binary", "case", {}, visit)
+            self.assertEqual(raised.exception.timeout, 360)
+            self.assertIsNone(raised.exception.output)
+            printed.assert_called_once_with(f"Applicant proof elapsed {driver.SELECTED_EMPLOYER} 360.250s", flush=True)
+            self.assertTrue(launch.call_args.kwargs["start_new_session"])
+            self.assertEqual([call.args for call in group.call_args_list], [(901, 9), (901, 0)])
+            child.wait.assert_called_once_with(timeout=5)
+            child.communicate.assert_called_once_with(timeout=360)
+
+    def test_original_employer_visit_withholds_a_pass_if_retirement_cannot_be_proved(self):
+        visit = [CASES[driver.SELECTED_EMPLOYER], "--exact", "--show-output", "--test-threads=1"]
+        with patch.object(driver.subprocess, "Popen") as launch, \
+                patch.object(driver.os, "killpg", create=True, side_effect=PermissionError()):
+            child = launch.return_value.__enter__.return_value
+            child.pid = 902
+            child.returncode = 0
+            child.communicate.return_value = (b"partial observation", None)
+            with self.assertRaises(driver.UnretiredVisit):
+                driver.invoke("test-binary", "case", {}, visit)
+
+    def test_checked_home_identity_requires_the_original_owned_empty_directory(self):
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name).resolve()
+            home = root / "home"
+            home.mkdir(mode=0o700)
+            original = home.lstat()
+            identity = f"{original.st_dev}:{original.st_ino}"
+            driver.check_home_identity(home, original.st_uid, identity)
+            with self.assertRaises(CheckFailed):
+                driver.check_home_identity(home, original.st_uid, f"{original.st_dev + 1}:{original.st_ino}")
+            with self.assertRaises(CheckFailed):
+                driver.check_home_identity(home, original.st_uid + 1, identity)
+            (home / "leftover").touch()
+            with self.assertRaises(CheckFailed):
+                driver.check_home_identity(home, original.st_uid, identity)
+            (home / "leftover").unlink()
+            moved = home.rename(root / "original")
+            home.symlink_to(moved, target_is_directory=True)
+            with self.assertRaises(CheckFailed):
+                driver.check_home_identity(home, original.st_uid, identity)
+            home.unlink()
+            home.mkdir(mode=0o700)
+            with self.assertRaises(CheckFailed):
+                driver.check_home_identity(home, original.st_uid, identity)
+
+    def test_each_fixed_proof_mode_checks_the_same_home_around_only_its_own_binary(self):
+        home = Path("/var/lib/kareero-assessment.Synthetic1/home")
+        identity = "49:301"
+        modes = {
+            "default": ("prove_all_cases", "assessment-tests"),
+            "history": ("prove_history_cases", "assessment-tests"),
+            "protected": ("prove_opening_cases", "assessment-tests-protected-employer-discovery"),
+        }
+        for mode, (selected, binary) in modes.items():
+            with self.subTest(mode=mode), \
+                    patch.object(driver.sys, "argv", ["check.py", "prove", mode, identity]), \
+                    patch.object(driver.os, "umask"), \
+                    patch.multiple(driver, **{function: DEFAULT for function, _ in modes.values()
+                                             if function != selected}) as skipped:
+                events = []
+
+                def verified(witness):
+                    events.append(("home", witness))
+                    return home
+
+                def visit(path, executable):
+                    events.append(("visit", path, executable))
+
+                with patch.object(driver, "checked_home", side_effect=verified), \
+                        patch.object(driver, selected, side_effect=visit):
+                    driver.main()
+                self.assertEqual(events, [("home", identity), ("visit", home, home.parent / binary),
+                                          ("home", identity)])
+                for visit in skipped.values():
+                    visit.assert_not_called()
+
+    def test_proof_refuses_wrong_modes_home_replacement_and_failed_visits(self):
+        home = Path("/var/lib/kareero-assessment.Synthetic1/home")
+        identity = "49:301"
+        with patch.object(driver.os, "umask"), patch.object(driver, "checked_home") as checked, \
+                patch.object(driver, "prove_all_cases") as original, patch.object(driver, "prove_opening_cases") as protected:
+            for arguments in (["prove"], ["prove", "default"], ["prove", "default", "49:"],
+                              ["prove", "protected", ""], ["prove", "history", "49:"],
+                              ["prove", "History", identity], ["prove", "history", identity, "report"],
+                              ["prove", "assessment-tests", identity],
+                              ["prove", driver.ENROLLED_DISCOVERY, identity],
+                              ["prove", "default", identity, driver.SELECTED_EMPLOYER]):
+                with self.subTest(arguments=arguments), patch.object(driver.sys, "argv", ["check.py", *arguments]):
+                    with self.assertRaises(CheckFailed):
+                        driver.main()
+            checked.assert_not_called()
+            original.assert_not_called()
+            protected.assert_not_called()
+            with patch.object(driver.sys, "argv", ["check.py", "prove", "default", identity]):
+                checked.side_effect = CheckFailed()
+                with self.assertRaises(CheckFailed):
+                    driver.main()
+                original.assert_not_called()
+                checked.side_effect = [home, CheckFailed()]
+                with self.assertRaises(CheckFailed):
+                    driver.main()
+                checked.side_effect = [home, home.with_name("replacement")]
+                with self.assertRaises(CheckFailed):
+                    driver.main()
+                checked.reset_mock(side_effect=True, return_value=True)
+                checked.return_value = home
+                original.side_effect = CheckFailed()
+                with self.assertRaises(CheckFailed):
+                    driver.main()
+                checked.assert_called_once_with(identity)
+            protected.assert_not_called()
+
+    def test_fresh_home_has_three_sequential_bounded_and_isolated_services(self):
         root = Path(__file__).resolve().parent.parent.parent
         workflow = (root / ".github" / "workflows" / "check.yml").read_text(encoding="utf-8")
         label = "Reopen saved assessments as a fresh Linux applicant"
         self.assertEqual(workflow.count(label), 1)
         before, after = workflow.split(label)
-        self.assertIn("timeout-minutes: 50", before)
+        self.assertIn("  linux-native:\n    runs-on: ubuntu-26.04\n    timeout-minutes: 70\n", before)
         step = after.split("\n      - ", 1)[0]
-        self.assertIn("timeout-minutes: 24\n", step)
+        self.assertIn("timeout-minutes: 48\n", step)
         self.assertEqual(step.count("RuntimeMaxSec="), 1)
         for setting in ("RuntimeMaxSec=1320s", "TimeoutStopSec=10s", "KillMode=control-group",
                         "PrivateNetwork=yes", "NoNewPrivileges=yes", "ProtectSystem=strict", "ProtectHome=yes"):
             self.assertIn("--property=" + setting + " ", step)
-        self.assertIn("trap cleanup EXIT", step)
+        self.assertEqual(step.split("        run: |\n", 1)[1].splitlines()[0].strip(), "set -euo pipefail")
+        self.assertLess(step.index("trap cleanup EXIT"), step.index("sudo -n /usr/sbin/useradd"))
+        self.assertIn('test "$(getent passwd "$account" | cut -d: -f6)" = "$stage/home"', step)
+        self.assertIn('sudo -n /usr/sbin/userdel "$account"', step)
+        self.assertIn('sudo -n rm -rf --one-file-system -- "$stage"', step)
+        default = 'python3 -ISB "$driver" select)"'
+        opted_in = 'python3 -ISB "$driver" select protected-employer-discovery)"'
+        self.assertIn('--workspace --locked --no-run --message-format=json-render-diagnostics |', step)
+        self.assertIn('--locked --lib', step)
+        self.assertEqual(step.count('cargo test --manifest-path'), 2)
+        self.assertEqual(step.count('--features protected-employer-discovery --no-run --message-format=json-render-diagnostics |'), 1)
+        self.assertNotIn('--features verified-employer-openings', step)
+        self.assertLess(step.index(default), step.index(opted_in))
+        self.assertIn('test "$binary" != "$discovery_binary"', step)
+        self.assertIn(
+            'install -m 0550 -g "$account" "$discovery_binary" "$stage/assessment-tests-protected-employer-discovery"',
+            step,
+        )
+        self.assertIn('install -m 0550 -g "$account" "$binary" "$stage/assessment-tests"', step)
+        settings = step.split("readonly -a proof_service=(\n", 1)[1].split(")", 1)[0]
+        self.assertEqual(settings.replace(chr(92), "").split(), [
+            "--quiet", "--wait", "--pipe", "--collect", '--uid="$account"', '--gid="$account"',
+            '--working-directory="$stage/home"', "--property=RuntimeMaxSec=1320s", "--property=TimeoutStopSec=10s",
+            "--property=KillMode=control-group", "--property=PrivateNetwork=yes", "--property=NoNewPrivileges=yes",
+            "--property=ProtectSystem=strict", "--property=ProtectHome=yes", '--property=ReadWritePaths="$stage/home"',
+            "/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "LANG=C.UTF-8", 'HOME="$stage/home"',
+        ])
+        witness = 'home_identity="$(sudo -n stat --format=\'%d:%i\' -- "$stage/home")"'
+        self.assertEqual(step.count(witness), 1)
+        self.assertLess(step.index(witness), step.index("readonly home_identity"))
+        service = 'sudo -n systemd-run "${proof_service[@]}" \\'
+        self.assertEqual(step.count("systemd-run"), 3)
+        home_check = step.split("check_empty_home() {\n", 1)[1].split("\n          }", 1)[0]
+        self.assertEqual([line.strip() for line in home_check.splitlines()], [
+            "local identity entry",
+            'identity="$(sudo -n -u "$account" /usr/bin/stat --format=\'%d:%i\' -- "$stage/home" 2>/dev/null)"',
+            'test "$identity" = "$home_identity"',
+            'entry="$(sudo -n -u "$account" /usr/bin/find -P "$stage/home" -mindepth 1 -maxdepth 1 -printf x -quit 2>/dev/null)"',
+            'test -z "$entry"',
+        ])
+        commands = [line.strip() for line in step[step.index("          check_empty_home\n"):].splitlines()
+                    if line.strip()]
+        self.assertEqual(commands, [
+            "check_empty_home",
+            service, '/usr/bin/python3 -ISB "$stage/check.py" prove default "$home_identity"',
+            "check_empty_home",
+            service, '/usr/bin/python3 -ISB "$stage/check.py" prove history "$home_identity"',
+            "check_empty_home",
+            service, '/usr/bin/python3 -ISB "$stage/check.py" prove protected "$home_identity"',
+            "check_empty_home",
+        ])
+
+    def test_require_the_original_exclusion_owner_on_each_fresh_visit(self):
+        names = (
+            "the_unused_employer_owner_survives_review_without_creating_a_policy",
+            "the_employer_store_is_separate_and_rejects_replaced_request_history_or_journal",
+            "the_exclusion_owner_requires_its_own_selection_and_only_a_review_reads_the_company",
+        )
+        transactions = {
+            "original_account_reopens_the_pending_request_and_anchors_its_exact_successor": "tests",
+            "an_unsettled_original_stays_checkable_across_a_read_and_blocks_a_second_stage": "tests",
+            "deliberate_employer_transaction_reopens_the_original_and_closes_only_its_decision": "transaction_tests",
+        }
+        owner = "applicant_enrollment_bootstrap::linux::anchor::report_store::exclusion_store::"
+        self.assertEqual(driver.EMPLOYER_STORAGE, (*names, *transactions))
+        for case in (*names, *transactions):
+            parent = (owner + transactions[case] + "::" if case in transactions
+                      else driver.PARENT + "protected_exclusions::")
+            self.assertEqual(CASES[case], parent + case)
+            marker = "KAREERO_EMPLOYER_STORE_CHECK " + case
+            self.assertEqual(CHECKS[case], marker)
+            observed = self.result(case)
+            check_output(case, observed)
+            for changed in (observed.replace(marker, ""), observed.replace(marker, CHECKS[names[0 if case == names[1] else 1]]),
+                            observed.replace(" stdout ----", " other ----"), observed + marker,
+                            observed + "\ntest unrelated ... ok\n", observed.replace("0 ignored", "1 ignored")):
+                with self.assertRaises(CheckFailed):
+                    check_output(case, changed)
+
+    def test_real_opening_and_note_cases_require_only_their_own_captured_marker(self):
+        opening_cases = (
+            "unchanged_text_refreshes_and_withdraws_the_verified_opening",
+            "legacy_shelf_stays_writable_without_opening_evidence",
+            "missing_or_substituted_company_openings_refuse_cold_reuse",
+        )
+        note_cases = (
+            "private_experience_first_save_and_editor_revisions_are_independent",
+            "private_experience_missing_or_substituted_witness_never_provisions",
+        )
+        self.assertEqual(driver.OPENING_CASES, opening_cases)
+        self.assertEqual(driver.PRIVATE_EXPERIENCE_CASES, note_cases)
+        for case in (*opening_cases, *note_cases):
+            with self.subTest(case=case):
+                if case in opening_cases:
+                    selector = driver.SOURCE_OWNER + "openings::" + case
+                    marker = "KAREERO_COMPANY_WRITE_CHECK " + case
+                else:
+                    selector = ("applicant_enrollment_bootstrap::linux::anchor::report_store::"
+                                "experience_store::tests::" + case)
+                    marker = "KAREERO_PRIVATE_EXPERIENCE_CHECK " + case
+                self.assertEqual(CASES[case], selector)
+                self.assertEqual(CHECKS[case], marker)
+                output = self.result(case)
+                check_output(case, output)
+                for bad in (output.replace(marker, ""), output.replace(marker, CHECKS["company-reader"]),
+                            output.replace(" stdout ----", " other ----"),
+                            output + "\n " + marker, output + "\ntest unrelated ... ok\n",
+                            output.replace(f"test {selector} ... ok\n", "") + f"test {selector} ... ok\n"):
+                    with self.assertRaises(CheckFailed):
+                        check_output(case, bad)
+
+    def test_opted_in_binary_runs_both_original_owners_and_preserves_every_opening_case(self):
+        focused = driver.OPENING_REVIEW
+        selector = ("saved_goal_entries::feature::company_follow::tests::"
+                    "the_approved_page_stays_with_its_own_job_without_exposing_a_second_source")
+        self.assertEqual(CASES[focused], selector)
+        self.assertEqual(CHECKS[focused], "KAREERO_COMPANY_WRITE_CHECK verified-opening=1 private=1")
+        outcome = self.result(focused)
+        check_output(focused, outcome)
+        for bad in (outcome.replace(CHECKS[focused], ""), outcome.replace("... ok", "... FAILED"),
+                    outcome + f"\ntest {selector} ... ok\n",
+                    outcome + f"\n---- {selector} stdout ----\n",
+                    outcome.replace("running 1 test", "running 2 tests"),
+                    outcome + CHECKS[driver.OPENING_CASES[0]]):
+            with self.assertRaises(CheckFailed):
+                check_output(focused, bad)
+
+        enrolled = driver.ENROLLED_DISCOVERY
+        self.assertEqual(CASES[enrolled], "saved_goal_entries::feature::tests::employer_discovery::"
+                         "discovery_joins_the_real_enrolled_company_and_policy_owners")
+        marker = "PROTECTED_EMPLOYER_DISCOVERY_ENROLLED_OWNER_CONFIRMED"
+        self.assertEqual(CHECKS[enrolled], marker)
+        self.assertIn(enrolled, driver.RETIRED_VISITS)
+        self.assertEqual(driver.OPTED_IN_CASES, (*driver.OPENING_CASES, focused, enrolled, *driver.CAMPAIGN_CASES))
+        outcome = self.result(enrolled)
+        check_output(enrolled, outcome)
+        for bad in (outcome.replace(marker, ""), outcome.replace(marker, marker + " incomplete"),
+                    outcome.replace(marker, marker + "\n" + marker), outcome.replace("0 ignored", "1 ignored"),
+                    outcome.replace(marker, CHECKS[focused]), outcome.replace(marker, "") + "\n" + marker,
+                    marker + "\n" + outcome.replace(marker, ""), outcome + "\n " + marker,
+                    outcome.replace("running 1 test", "running 2 tests"),
+                    outcome + f"\ntest {CASES[focused]} ... ok\n"):
+            with self.assertRaises(CheckFailed):
+                check_output(enrolled, bad)
+        for case in ("two-goals", focused):
+            with self.assertRaises(CheckFailed):
+                check_output(case, self.result(case) + "\n " + marker)
+
+        campaign_markers = {
+            "an_original_campaign_approval_cannot_resume_after_reinstatement": "PROTECTED_CAMPAIGN_REVIEW_RETAINED",
+            "an_exclusion_after_claim_keeps_both_reservations_without_contact": "PROTECTED_CAMPAIGN_CONTACT_PREVENTED",
+            "a_later_exclusion_preserves_the_original_application_arrival": "PROTECTED_CAMPAIGN_CONTACT_OBSERVED",
+        }
+        self.assertEqual(driver.CAMPAIGN_CASES, tuple(campaign_markers))
+        for case, marker in campaign_markers.items():
+            self.assertEqual(CASES[case], "saved_goal_entries::feature::tests::employer_discovery::deferred_application::" + case)
+            self.assertIn(case, driver.RETIRED_VISITS)
+            self.assertEqual(CHECKS[case], marker)
+            outcome = self.result(case)
+            check_output(case, outcome)
+            for bad in (outcome.replace(marker, ""), outcome.replace(marker, marker + " incomplete"),
+                        outcome.replace(marker, marker + "\n" + marker),
+                        outcome.replace(marker, CHECKS[enrolled]), outcome.replace(marker, "") + "\n" + marker,
+                        marker + "\n" + outcome.replace(marker, ""), outcome + "\n " + marker):
+                with self.assertRaises(CheckFailed):
+                    check_output(case, bad)
+            for other in (enrolled, *driver.CAMPAIGN_CASES):
+                if other != case:
+                    with self.assertRaises(CheckFailed):
+                        check_output(other, self.result(other) + "\n " + marker)
+
+        with tempfile.TemporaryDirectory() as name:
+            home = Path(name)
+            default_binary = home.parent / "assessment-tests"
+            proof_binary = home.parent / "assessment-tests-protected-employer-discovery"
+            visits = []
+
+            def observe(path, binary, case):
+                self.assertEqual(path, home)
+                self.assertEqual(list(path.iterdir()), [])
+                visits.append((binary, case))
+
+            with patch.object(driver, "prove_case", side_effect=observe), \
+                    patch.object(driver, "prove_protected_unit") as units, \
+                    patch.object(driver, "prove_report_return") as report, \
+                    patch.object(driver, "prove_accepted_mail_return") as accepted, \
+                    patch.object(driver, "prove_history_return") as joined, patch("builtins.print"):
+                driver.prove_all_cases(home, default_binary)
+                driver.prove_history_cases(home, default_binary)
+                driver.prove_opening_cases(home, proof_binary)
+            self.assertEqual([call.args for call in units.call_args_list],
+                             [(home, proof_binary, selector) for selector in driver.PROTECTED_UNITS])
+            self.assertEqual([case for binary, case in visits if binary == default_binary],
+                             [case for case in CASES if case not in
+                              (*driver.REPORT_RETURN, *driver.ACCEPTED_RETURN, *driver.EMPLOYER_RETURN, *driver.OPTED_IN_CASES)])
+            self.assertEqual([case for binary, case in visits if binary == proof_binary],
+                             [*driver.OPENING_CASES, focused, enrolled, *campaign_markers])
+            report.assert_called_once_with(home, default_binary)
+            accepted.assert_called_once_with(home, default_binary)
+            joined.assert_called_once_with(home, proof_binary, driver.EMPLOYER_RETURN, driver.ACCEPTED_EVIDENCE,
+                                           driver.check_accepted_mail_record, "Restored employer application restart")
+
+    def test_protected_controls_require_the_exact_test_before_admitting_an_applicant(self):
+        expected = (
+            "goal_agent::store::protected_application::tests::original_history_and_the_controlled_profile_never_adopt_one_another",
+            "goal_agent::store::protected_application::tests::a_replaced_file_or_a_version_number_with_incomplete_tables_cannot_claim",
+            "goal_agent::store::protected_application::tests::the_final_original_file_check_and_commit_share_the_writer",
+            "goal_agent::delivery::protected_application::local_transport::tests::counts_the_guarded_transfer_and_verified_arrival_separately",
+            "goal_agent::delivery::protected_application::local_transport::tests::dropped_transfer_proves_no_local_arrival_but_an_open_channel_does_not",
+            "goal_agent::delivery::protected_application::local_transport::tests::mismatched_claim_or_transport_data_never_produces_a_sender",
+            "goal_agent::delivery::protected_application::local_transport::tests::receiver_checks_transferred_bytes_even_after_sender_preparation",
+            "goal_agent::delivery::protected_application::local_transport::tests::an_arrival_can_be_dropped_or_consumed_only_for_its_original_attempt",
+            "campaign::verify::public_openings::reviewed_application_tests::the_application_requires_its_exact_assessed_publication_even_among_current_ties",
+            "campaign::verify::public_openings::reviewed_application_tests::campaign_and_company_age_must_each_pass_at_the_final_second",
+            "campaign::verify::public_openings::reviewed_application_tests::the_final_cut_refuses_an_expired_campaign_even_when_both_observations_and_ties_are_fresh",
+        )
+        self.assertEqual(driver.PROTECTED_UNITS, expected)
+        self.assertTrue(set(expected).isdisjoint(CASES.values()))
+        selector = expected[0]
+        listing = selector + ": test\n\n1 test, 0 benchmarks\n"
+        passed = ("\nrunning 1 test\ntest " + selector + " ... ok\n\n"
+                  "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 19 filtered out; finished in 0.02s\n\n")
+        with tempfile.TemporaryDirectory() as name:
+            home = Path(name)
+            binary = home.parent / "assessment-tests-protected-employer-discovery"
+            def prove(answers, requested=selector):
+                with patch.object(driver, "employer_visit", side_effect=answers) as visit:
+                    driver.prove_protected_unit(home, binary, requested)
+                return visit.call_args_list
+
+            calls = prove([listing, passed])
+            self.assertEqual([call.args[0] for call in calls], [
+                [str(binary), "--list", "--exact", selector],
+                [str(binary), selector, "--exact", "--test-threads=1"],
+            ])
+            for call in calls:
+                self.assertEqual(call.args[1].parent, home)
+                self.assertFalse(call.args[1].exists())
+                self.assertEqual(call.args[2]["HOME"], str(home))
+                self.assertEqual(call.args[3], 120)
+            for wrong in ("", selector.split("::")[-1], CASES[driver.CAMPAIGN_CASES[0]]):
+                with self.assertRaises(CheckFailed):
+                    prove([], wrong)
+            for bad in (listing.replace(selector, expected[1]), listing + listing, "", selector + ": benchmark"):
+                with self.assertRaises(CheckFailed):
+                    prove([bad])
+            for bad in (passed.replace(selector, expected[1]), passed.replace("... ok", "... ignored"),
+                        passed.replace("1 passed", "0 passed"), passed.replace("0 ignored", "1 ignored"),
+                        passed.replace("running 1 test", "running 2 tests"), passed * 2, "",
+                        passed + CHECKS[driver.CAMPAIGN_CASES[0]]):
+                with self.assertRaises(CheckFailed):
+                    prove([listing, bad])
+            with self.assertRaises(driver.UnretiredVisit):
+                prove([listing, driver.UnretiredVisit()])
+            with self.assertRaises(subprocess.TimeoutExpired):
+                prove([listing, subprocess.TimeoutExpired("private", 120)])
+            self.assertEqual(list(home.iterdir()), [])
+            with patch.object(driver, "prove_protected_unit", side_effect=CheckFailed), \
+                    patch.object(driver, "prove_case") as enrolled, patch("builtins.print"):
+                with self.assertRaises(CheckFailed):
+                    driver.prove_opening_cases(home, binary)
+                enrolled.assert_not_called()
 
     def test_application_check_observes_each_isolated_owner_and_all_four_processes(self):
         owner = "applicant_enrollment_review::owner::consent::tests::settlement::personal_reports::"
@@ -596,7 +1193,7 @@ class AssessmentChecks(unittest.TestCase):
                     self.assertIsNone(driver.report_failure_step(case, bad))
                 self.assertIsNone(driver.report_failure_step(case, None))
 
-    def test_report_return_emits_only_a_fixed_failure_stage_and_never_credits_a_partial_visit(self):
+    def test_report_return_emits_fixed_role_and_failure_labels_without_partial_credit(self):
         writer, reader, editor, verifier = driver.REPORT_RETURN[:4]
         for fault, expected, count in (
             ("writer_failed", "Personal application restart writer last step unused_witness", 1),
@@ -668,7 +1265,10 @@ class AssessmentChecks(unittest.TestCase):
                 with patch.object(driver, "invoke", side_effect=invoke), patch.object(driver.tempfile, "TemporaryDirectory", side_effect=directory), patch("builtins.print") as printed:
                     with self.assertRaises(CheckFailed):
                         driver.prove_report_return(root_home, Path("tests"))
-                    printed.assert_called_once_with(expected, flush=True)
+                    self.assertEqual(printed.call_args_list, [
+                        *(call("Starting native history role", role, flush=True) for role in visits),
+                        call(expected, flush=True),
+                    ])
                 self.assertEqual(visits, list(driver.REPORT_RETURN[:count]))
                 self.assertFalse(any(root_home.iterdir()))
 
@@ -795,6 +1395,149 @@ class AssessmentChecks(unittest.TestCase):
                         good.replace(signal, signal + "\nKAREERO_REPORT_PROGRESS writer enrollment")):
                 with self.assertRaises(CheckFailed):
                     check_output(case, bad)
+
+    def test_restoring_an_employer_requires_the_same_dated_interview_and_cold_read(self):
+        owner = ("applicant_enrollment_review::owner::consent::tests::settlement::"
+                 "personal_reports::accepted_campaign_mail::")
+        self.assertEqual(driver.EMPLOYER_RETURN, ("restored-writer", "restored-reader"))
+        for case, name, ordinary in zip(driver.EMPLOYER_RETURN, (
+            "restore_the_selected_employer_after_recording_the_interview",
+            "return_to_the_original_interview_after_restoring_the_employer",
+        ), driver.ACCEPTED_RETURN):
+            self.assertEqual(CASES[case], owner + name)
+            signal = CHECKS[ordinary] + " restored=1"
+            self.assertEqual(CHECKS[case], signal)
+            good = self.result(case)
+            check_output(case, good)
+            for bad in (good.replace(signal, CHECKS[ordinary]), good + signal,
+                        good.replace(" restored=1", " restored=0"), good.replace(" replies=2", ""),
+                        good.replace(" replies=2", " replies=1"), good.replace(CASES[case], CASES[ordinary]),
+                        good.replace(" stdout ----", " other ----"), good.replace("0 ignored", "1 ignored"),
+                        good + "test another_case ... ok\n", good + "\n---- another stdout ----\n",
+                        good.replace(signal, "unrelated " + signal + "\n" + signal)):
+                with self.assertRaises(CheckFailed):
+                    check_output(case, bad)
+
+    def test_restored_employer_diagnostics_require_an_exact_bounded_failure(self):
+        writer, reader = driver.EMPLOYER_RETURN
+        sources = (
+            ("src/saved_goal_entries/feature/company_follow/tests.rs",
+             "employer-follow", 764, 1024, (writer,)),
+            ("src/saved_goal_entries/feature/company_records/employer_tests.rs",
+             "employer-decision", 825, 1024, (writer, reader)),
+            ("src/saved_goal_entries/application_history/tests/accepted_campaign_mail.rs",
+             "accepted-mail-history", 483, 768, (writer, reader)),
+            ("src/applicant_enrollment_review/owner/consent/tests/settlement/personal_reports/"
+             "accepted_campaign_mail.rs", "registered-accepted-mail", 90, 256, (writer, reader)),
+        )
+
+        def visit(case, output, status=101, selector=None, show="--show-output"):
+            command = ["/private/test-binary", selector or CASES[case],
+                       "--ignored", "--exact", show, "--test-threads=1"]
+            error = driver.EmployerVisitFailed(status, command, output)
+            self.assertIsNone(error.output)
+            self.assertIsNone(error.stderr)
+            return error.evidence
+
+        for source, label, line, maximum, roles in sources:
+            for case in (writer, reader):
+                with self.subTest(case=case, source=source):
+                    header = f"thread '{CASES[case]}' (401) panicked at {source}:{line}:19:"
+                    failure = self.failed_report(case, [header])
+                    expected = (None, (label, line)) if case in roles else (None, None)
+                    self.assertEqual(visit(case, failure.encode()), expected)
+                    with_success_headings = failure.replace(
+                        "failures:", "successes:\n\nsuccesses:\n\nfailures:", 1)
+                    self.assertEqual(visit(case, with_success_headings.encode()), expected)
+                    absolute_checkout = failure.replace(source, "/private/checkout/" + source)
+                    for bad in (
+                        absolute_checkout,
+                        failure.replace(source, "src/other/accepted_campaign_mail.rs"),
+                        failure.replace(f":{line}:", f":{maximum + 1}:"),
+                        failure.replace(":19:", ":257:"),
+                        failure.replace(header, header + " private value"),
+                        failure.replace(header, f"{header}\n{header}"),
+                        failure.replace(header, header.replace(CASES[case],
+                                                                CASES[reader if case == writer else writer])),
+                        failure.replace(header, CHECKS[case]),
+                        failure.replace(header, f"{header}\n{CHECKS[case]}"),
+                        failure.replace(header, f"{header}\nEMPLOYER_CHILD_FAILURE reader employer-choice 17"),
+                        failure.replace(" stdout ----", " other ----"),
+                        failure.replace("0 ignored", "1 ignored"),
+                        failure.replace("running 1 test", "running 2 tests"),
+                        failure.rsplit("test result:", 1)[0],
+                        failure + "/private/trailing",
+                    ):
+                        self.assertEqual(visit(case, bad.encode()), (None, None))
+                    self.assertEqual(visit(case, failure.encode(), status=1), (None, None))
+                    self.assertEqual(visit(case, failure.encode(), show="--nocapture"), (None, None))
+                    self.assertEqual(visit(case, b"\xff"), (None, None))
+                    self.assertEqual(visit(case, failure.encode() + b"x" * (1024 * 1024)), (None, None))
+
+    def test_restored_employer_reports_closed_failures_after_disposing_the_visit(self):
+        writer, reader = driver.EMPLOYER_RETURN
+        for role, fault, stage in (
+            (writer, "panic", "writer native failed panic employer-follow line 764"),
+            (reader, "panic", "reader native failed panic employer-decision line 825"),
+            (reader, "crossed", "reader observation failed"),
+            (reader, "missing marker", "reader observation failed"),
+            (reader, "timeout", "reader native timeout"),
+            (reader, "changed handoff", "reader handoff failed"),
+            (writer, "launch", "writer launch failed"),
+        ):
+            with self.subTest(role=role, fault=fault), tempfile.TemporaryDirectory() as name:
+                home = Path(name)
+                roots = []
+
+                def invoke(binary, root, env, arguments):
+                    if "--list" in arguments:
+                        return arguments[-1] + ": test\n"
+                    case = driver.EMPLOYER_RETURN[len(roots)]
+                    roots.append(root)
+                    handoff = root / driver.ACCEPTED_EVIDENCE
+                    if case == role:
+                        if fault == "timeout":
+                            raise subprocess.TimeoutExpired(arguments, 120, output=b"/private/timeout")
+                        if fault == "launch":
+                            raise OSError("/private/launch")
+                        if fault == "missing marker":
+                            return self.result(case).replace(CHECKS[case], "")
+                        if fault == "changed handoff":
+                            handoff.write_text(json.dumps({**self.accepted_mail(), "stateDigest": "a" * 64}))
+                        if fault in ("panic", "crossed"):
+                            observed = writer if fault == "crossed" else case
+                            source = ("company_follow/tests.rs:764" if observed == writer else
+                                      "company_records/employer_tests.rs:825")
+                            panic = (f"thread '{CASES[observed]}' panicked at "
+                                     f"src/saved_goal_entries/feature/{source}:12:")
+                            report = self.failed_report(observed, [panic])
+                            command = [str(binary), CASES[observed], *arguments[1:]]
+                            raise driver.EmployerVisitFailed(101, command, report.encode())
+                    if case == writer:
+                        handoff.write_text(json.dumps(self.accepted_mail()))
+                        handoff.chmod(0o600)
+                    return self.result(case)
+
+                with patch.object(driver, "invoke", side_effect=invoke), patch("builtins.print") as announced:
+                    with self.assertRaises(CheckFailed):
+                        driver.prove_history_return(home, Path("tests"), driver.EMPLOYER_RETURN,
+                                                    driver.ACCEPTED_EVIDENCE, driver.check_accepted_mail_record,
+                                                    "Restored employer application restart")
+                self.assertEqual(len(roots), 1 if role == writer else 2)
+                self.assertFalse(any(root.exists() for root in roots))
+                self.assertEqual(list(home.iterdir()), [])
+                announced.assert_called_once_with("Restored employer application restart " + stage, flush=True)
+
+    def test_reader_failure_cannot_publish_the_writer_as_a_restored_interview(self):
+        with tempfile.TemporaryDirectory() as name:
+            home = Path(name)
+            binary = home.parent / "assessment-tests-protected-employer-discovery"
+            with patch.object(driver, "prove_case"), patch.object(driver, "prove_protected_unit"), \
+                    patch.object(driver, "prove_history_return", side_effect=CheckFailed), \
+                    patch("builtins.print") as announced, self.assertRaises(CheckFailed):
+                driver.prove_opening_cases(home, binary)
+            for role in driver.EMPLOYER_RETURN:
+                self.assertNotIn(CHECKS[role], [call.args[0] for call in announced.call_args_list])
 
     def test_mail_handoff_has_only_distinct_public_ids_and_the_private_state_digest(self):
         with tempfile.TemporaryDirectory() as name:

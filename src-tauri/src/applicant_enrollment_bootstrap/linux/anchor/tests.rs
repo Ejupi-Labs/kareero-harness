@@ -702,7 +702,7 @@ fn verify_passive_registry_read() {
         edges: Vec::new(),
         private_from: 0,
     };
-    let read = |withdrawn| {
+    let read_with_check = |withdrawn, inspect: fn(&HeldControl<'_>)| {
         let parent = ReviewWorkspace::below_home(&workspace, &account, account_path()).unwrap();
         let withdrawal = std::rc::Rc::new(Withdrawal::default());
         if withdrawn {
@@ -737,8 +737,10 @@ fn verify_passive_registry_read() {
             },
             |_| {},
         )?;
+        inspect(&held);
         allocation::read_initialized_registry(&held)
     };
+    let read = |withdrawn| read_with_check(withdrawn, |_| {});
 
     run(root, "confirm", "allocate-original", "original_reserved", 0);
     assert!(read(false).is_err());
@@ -794,4 +796,50 @@ fn verify_passive_registry_read() {
     assert!(read(false).unwrap());
     assert_eq!(fs::read(main_path).unwrap(), original_bytes);
     assert_eq!(fs::read(journal_path).unwrap(), original_journal);
+
+    // This is the unextended registry. A change to the publication must
+    // hold even if JSON decoding would produce an identical object.
+    assert!(
+        read_with_check(false, |held| {
+            assert!(held.rejoin_publication().is_ok());
+            let mut wrong = held.original.clone();
+            wrong.reviewed.applicant[0] ^= 1;
+            assert!(require_original_scope(&wrong, held.review.as_ref()).is_err());
+            let mut file =
+                open_child(held.path.last(), ORIGINAL, libc::O_WRONLY | libc::O_APPEND).unwrap();
+            file.write_all(b" ").unwrap();
+            drop(file);
+            let receipt = open_child(held.path.last(), ORIGINAL, libc::O_RDONLY).unwrap();
+            let (_, same, _) = read_published_control(&held.path, &receipt).unwrap();
+            assert!(same == held.original);
+            assert!(held.rejoin_publication().is_err());
+        })
+        .is_err()
+    );
+}
+
+#[test]
+fn the_complete_original_is_compared_without_moving_the_control_cursor() {
+    use std::{io::SeekFrom, os::unix::fs::FileExt};
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("observed-control");
+    let mut file = File::create_new(&path).unwrap();
+    let expected = vec![93u8; 20_017];
+    file.write_all(&expected).unwrap();
+    file.seek(SeekFrom::Start(7)).unwrap();
+    assert!(matches_original_bytes(&file, &expected));
+    assert_eq!(file.stream_position().unwrap(), 7);
+    file.write_all_at(&[92], 18_000).unwrap();
+    assert!(!matches_original_bytes(&file, &expected));
+    file.write_all_at(&[93], 18_000).unwrap();
+    assert!(matches_original_bytes(&file, &expected));
+    file.write_all_at(&[0], expected.len() as u64).unwrap();
+    assert!(!matches_original_bytes(&file, &expected));
+    file.set_len(expected.len() as u64 - 1).unwrap();
+    assert!(!matches_original_bytes(&file, &expected));
+    assert_eq!(file.stream_position().unwrap(), 7);
+    file.set_len(0).unwrap();
+    assert!(matches_original_bytes(&file, &[]));
+    let unreadable = OpenOptions::new().write(true).open(&path).unwrap();
+    assert!(!matches_original_bytes(&unreadable, &[]));
 }

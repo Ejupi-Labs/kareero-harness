@@ -691,10 +691,8 @@ fn compatible_unrelated_state_survives_and_damaged_or_unsupported_policy_never_c
 }
 
 #[test]
-fn complete_combined_history_bound_refuses_overflow_without_truncating() {
+fn combined_history_retains_exact_coverage_at_and_beyond_the_interval_limit() {
     let f = Fixture::new();
-    // Batch the setup on a real single transaction so the full ledger is not
-    // repeatedly reread from disk. Every interval uses the same append routine.
     let mut writer = f.open();
     let transaction = writer
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -702,7 +700,7 @@ fn complete_combined_history_bound_refuses_overflow_without_truncating() {
     let initial = f.custody.get();
     initialize(&transaction, initial).unwrap();
     let mut ledger = Ledger::default();
-    for number in 0..MAX_INTERVALS {
+    for number in 0..MAX_INTERVALS - 1 {
         let scope = if number % 2 == 0 {
             Scope::ApplicantWide
         } else {
@@ -717,26 +715,139 @@ fn complete_combined_history_bound_refuses_overflow_without_truncating() {
     transaction.commit().unwrap();
     drop(writer);
     f.establish();
-    let (a, g, revision) = f
-        .policy(41, 31, |evidence| {
+
+    let coverage = || {
+        f.policy(41, 31, |evidence| {
             let history = evidence.history.unwrap();
-            let policy = evidence.policy.unwrap();
-            let lengths = [&history.applicant, &history.goal].map(|coverage| match coverage {
-                Coverage::Complete { intervals, .. } => intervals.len(),
-                Coverage::Unavailable => panic!("expected coverage"),
-            });
-            (lengths[0], lengths[1], policy.current)
+            let policy = *evidence.policy.unwrap();
+            let scope = DecisionScope {
+                owner: policy.entry.goal.owner,
+                employer: EmployerId(id(31)),
+                scope: Scope::ApplicantWide,
+            };
+            let applicant = covered(&history.applicant, &policy, scope).unwrap();
+            let goal = covered(
+                &history.goal,
+                &policy,
+                DecisionScope {
+                    scope: f.goal(),
+                    ..scope
+                },
+            )
+            .unwrap();
+            (applicant.to_vec(), goal.to_vec(), policy)
         })
-        .unwrap();
-    assert_eq!((a, g, revision), (128, 128, Revision(512)));
+        .unwrap()
+    };
+    let (a, g, policy) = coverage();
+    assert_eq!((a.len(), g.len()), (128, 127));
+    assert_eq!((policy.floor, policy.current), (Revision(0), Revision(510)));
+    let first = a[0];
+    assert_eq!(
+        (first.opened, first.closed()),
+        (Revision(1), Some(Revision(2)))
+    );
+
+    let next = f.request(20_000, f.goal(), Action::Open);
+    let next_id = decision(&f.submit(&next, 4_000));
+    f.submit(&f.request(20_001, f.goal(), Action::Close(next_id)), 4_001);
+    let (a, g, policy) = coverage();
+    assert_eq!((a.len(), g.len()), (128, 128));
+    assert_eq!((policy.floor, policy.current), (Revision(0), Revision(512)));
     assert_eq!(f.policy(41, 31, discovery).unwrap(), DiscoveryPolicy::Clear);
-    let overflow = f.request(20_000, f.goal(), Action::Open);
-    let result = f.submit(&overflow, 4_000);
+
+    let opening = f.request(20_002, f.goal(), Action::Open);
+    let result = f.submit(&opening, 4_002);
     assert_eq!(result.original.revision, Revision(513));
-    assert!(f.policy(41, 31, discovery).is_err());
-    assert!(recorded(f.check(&overflow).unwrap()).currently_excluded);
+    let active = decision(&result);
+    let (applicant, goal, policy) = coverage();
+    assert_eq!((policy.floor, policy.current), (Revision(2), Revision(513)));
+    assert_eq!(applicant, a[1..]);
+    assert_eq!(goal[..g.len()], g);
+    assert_eq!(
+        goal.last().unwrap(),
+        &Interval {
+            decision: active,
+            scope: opening.decision_scope(),
+            opened: Revision(513),
+            closure: None,
+        }
+    );
+    assert_eq!(
+        f.policy(41, 31, discovery).unwrap(),
+        DiscoveryPolicy::Excluded
+    );
+    assert!(recorded(f.check(&opening).unwrap()).currently_excluded);
+    let original_request = f.request(10_000, Scope::ApplicantWide, Action::Open);
+    assert_eq!(
+        recorded(f.check(&original_request).unwrap())
+            .decision
+            .interval(),
+        first
+    );
     assert_eq!(f.policy(42, 32, discovery).unwrap(), DiscoveryPolicy::Clear);
+
+    f.submit(&f.request(20_003, f.goal(), Action::Close(active)), 4_003);
+    let (applicant, goal, policy) = coverage();
+    assert_eq!((policy.floor, policy.current), (Revision(2), Revision(514)));
+    assert_eq!(applicant, a[1..]);
+    assert_eq!(goal.last().unwrap().closed(), Some(Revision(514)));
+    assert_eq!(f.policy(41, 31, discovery).unwrap(), DiscoveryPolicy::Clear);
+    let original = OriginalProposal {
+        proposal: ProposalId(id(501)),
+        authorization: AuthorizationId(id(502)),
+        target: Target {
+            goal: f.custody.get().entry.goal,
+            employer: EmployerId(id(31)),
+            source: SourceId(id(41)),
+        },
+    };
+    let lineage = f.custody.get().lineage;
+    for (revision, expected) in [
+        (Revision(1), ProposalPolicy::Held),
+        (Revision(2), ProposalPolicy::FreshProposalRequired),
+        (Revision(3), ProposalPolicy::Held),
+        (Revision(4), ProposalPolicy::FreshProposalRequired),
+    ] {
+        let previous = ProposalStamp {
+            original,
+            lineage,
+            revision,
+        };
+        assert_eq!(
+            f.policy(41, 31, |evidence| queued(
+                &original,
+                Some(&previous),
+                evidence
+            ))
+            .unwrap(),
+            expected
+        );
+    }
+    f.policy(41, 31, |evidence| {
+        let new_original = OriginalProposal {
+            proposal: ProposalId(id(503)),
+            authorization: AuthorizationId(id(504)),
+            ..original
+        };
+        let fresh = stamp(
+            FreshAuthorization {
+                original: new_original,
+                entry: f.custody.get().entry,
+            },
+            evidence,
+        )
+        .unwrap();
+        assert_eq!(fresh.revision, Revision(514));
+        assert_eq!(
+            queued(&new_original, Some(&fresh), evidence),
+            ProposalPolicy::Clear
+        );
+    })
+    .unwrap();
 }
+
+mod capacity;
 
 const CHILD_MODE: &str = "EMPLOYER_DECISION_CHILD_MODE";
 const CHILD_PATH: &str = "EMPLOYER_DECISION_CHILD_PATH";
@@ -1439,5 +1550,212 @@ fn custody_must_not_regress_after_admission_or_before_disclosure() {
         );
         drop(reader);
         assert_eq!(material(f.root.path()), before);
+    }
+}
+
+#[test]
+fn native_bridge_recovers_the_exact_closure_and_remaining_scope_from_a_cold_handle() {
+    use super::bridge::*;
+
+    struct AccountHold<'a> {
+        fixture: &'a Fixture,
+        connection: *mut rusqlite::ffi::sqlite3,
+        live: Option<Vec<u8>>,
+        retained: Option<Vec<u8>>,
+    }
+    impl HeldAccount for AccountHold<'_> {
+        fn current(&self, connection: &Connection) -> Option<Account> {
+            if unsafe { connection.handle() } != self.connection {
+                return None;
+            }
+            let custody = self.fixture.custody.get();
+            Some(Account {
+                applicant: custody.entry.goal.owner.applicant.0,
+                workspace: custody.entry.goal.owner.workspace.0,
+                lineage: custody.lineage.0,
+                enrollment: custody.entry.enrollment.0,
+                selection: custody.entry.selection.0,
+                entry: custody.entry.entry.0,
+                goal: custody.entry.goal.goal.0,
+                availability: if custody.availability == Availability::Fresh {
+                    StoreAvailability::Fresh
+                } else {
+                    StoreAvailability::Established
+                },
+            })
+        }
+        fn holds_intent(&self, _: &Connection, intent: Intent, bytes: &[u8]) -> bool {
+            (match intent {
+                Intent::LiveReview => &self.live,
+                Intent::RetainedOriginal => &self.retained,
+            })
+            .as_deref()
+                == Some(bytes)
+        }
+    }
+    struct Supplier {
+        foreign: bool,
+    }
+    impl EmployerEvidence for Supplier {
+        fn verified(&self, _: &Connection, account: &Account) -> Option<VerifiedEmployerEvidence> {
+            let mut owner = *account;
+            if self.foreign {
+                owner.applicant = id(400);
+            }
+            Some(VerifiedEmployerEvidence {
+                account: owner,
+                company: id(31),
+                association: id(41),
+                observation: id(141),
+                observed_at: at(1_000),
+                cue: "Verified synthetic employer".into(),
+            })
+        }
+    }
+
+    for closing in [DecisionScopeChoice::ThisGoal, DecisionScopeChoice::AllGoals] {
+        let fixture = Fixture::new();
+        let mut writer = fixture.open();
+        let mut owner = AccountHold {
+            fixture: &fixture,
+            connection: unsafe { writer.handle() },
+            live: None,
+            retained: None,
+        };
+        assert!(
+            freeze_exclusion(
+                &writer,
+                &owner,
+                &Supplier { foreign: true },
+                DecisionScopeChoice::ThisGoal
+            )
+            .is_err()
+        );
+        let local = freeze_exclusion(
+            &writer,
+            &owner,
+            &Supplier { foreign: false },
+            DecisionScopeChoice::ThisGoal,
+        )
+        .unwrap();
+        owner.live = Some(local.as_bytes().to_vec());
+        let first = fixture.custody.get();
+        let mut changed = first;
+        changed.entry.selection = SelectionGeneration(id(500));
+        fixture.custody.set(changed);
+        assert!(bridge::submit(&mut writer, &owner, &local, || at(2_000)).is_err());
+        fixture.custody.set(first);
+        assert!(bridge::submit(&mut writer, &owner, &local, || at(2_000)).is_err());
+        let local = freeze_exclusion(
+            &writer,
+            &owner,
+            &Supplier { foreign: false },
+            DecisionScopeChoice::ThisGoal,
+        )
+        .unwrap();
+        owner.live = Some(local.as_bytes().to_vec());
+        assert!(
+            bridge::submit(&mut writer, &owner, &local, || at(2_000))
+                .unwrap()
+                .is_some()
+        );
+        fixture.custody.set(Custody {
+            availability: Availability::Established,
+            ..first
+        });
+        assert!(
+            bridge::submit(&mut writer, &owner, &local, || panic!(
+                "a review is consumed once"
+            ))
+            .is_err()
+        );
+        let wide = freeze_exclusion(
+            &writer,
+            &owner,
+            &Supplier { foreign: false },
+            DecisionScopeChoice::AllGoals,
+        )
+        .unwrap();
+        owner.live = Some(wide.as_bytes().to_vec());
+        assert!(
+            bridge::submit(&mut writer, &owner, &wide, || at(2_001))
+                .unwrap()
+                .is_some()
+        );
+        let mut reader = fixture.read();
+        let mut reader_owner = AccountHold {
+            fixture: &fixture,
+            connection: unsafe { reader.handle() },
+            live: None,
+            retained: None,
+        };
+        let rows = shelf(&mut reader, &reader_owner, None).unwrap().rows;
+        assert_eq!(rows.len(), 2);
+        let local_row = rows.iter().find(|row| row.scope == closing).unwrap();
+        let closure = freeze_reinstatement(&writer, &owner, local_row).unwrap();
+        owner.live = Some(closure.as_bytes().to_vec());
+        drop(bridge::submit(&mut writer, &owner, &closure, || at(2_002)).unwrap());
+        drop(writer);
+        drop(reader);
+        fixture.custody.set(Custody {
+            entry: entry(1, 21, 200),
+            availability: Availability::Established,
+            ..first
+        });
+        reader = fixture.read();
+        reader_owner.connection = unsafe { reader.handle() };
+        reader_owner.retained = Some(closure.as_bytes().to_vec());
+        let baseline = material(fixture.root.path());
+        let recovered = bridge::check_original(&mut reader, &reader_owner, closure.as_bytes())
+            .unwrap()
+            .unwrap();
+        assert_eq!(recovered.outcome, ReceiptOutcome::Reinstated);
+        assert!(!recovered.decision.active);
+        assert_eq!(
+            recovered.decision.coverage.all_goals,
+            closing == DecisionScopeChoice::ThisGoal
+        );
+        assert_eq!(
+            recovered.decision.coverage.this_goal,
+            closing == DecisionScopeChoice::AllGoals
+        );
+        assert!(bridge::check_original(&mut reader, &reader_owner, local.as_bytes()).is_err());
+        assert_eq!(material(fixture.root.path()), baseline);
+        if closing == DecisionScopeChoice::ThisGoal {
+            for offset in 0..31 {
+                fixture.submit(
+                    &fixture.request_for(
+                        800 + offset,
+                        Scope::ApplicantWide,
+                        Action::Open,
+                        900 + offset,
+                        1_000 + offset,
+                    ),
+                    3_000,
+                );
+            }
+            fixture.reenter(22, 300);
+            fixture.submit(
+                &fixture.request(999, Scope::Goal(GoalId(id(22))), Action::Open),
+                3_001,
+            );
+            fixture.reenter(21, 200);
+            let first = shelf(&mut reader, &reader_owner, None).unwrap();
+            assert_eq!(first.rows.len(), 32);
+            let cursor = first.next.unwrap();
+            let second = shelf(&mut reader, &reader_owner, Some(&cursor)).unwrap();
+            assert_eq!(second.rows.len(), 1);
+            assert_eq!(second.rows[0].scope, DecisionScopeChoice::ThisGoal);
+            assert!(second.next.is_none());
+            let no_effect = fixture.submit(
+                &fixture.request(1_100, Scope::ApplicantWide, Action::Open),
+                3_002,
+            );
+            assert!(matches!(
+                no_effect.original.outcome,
+                Outcome::AlreadyExcluded(_)
+            ));
+            assert!(shelf(&mut reader, &reader_owner, Some(&cursor)).is_err());
+        }
     }
 }

@@ -418,7 +418,7 @@ fn require_outcome(
                 AND (SELECT count(*) FROM followed_company_identities)=1
                 AND (SELECT count(*) FROM followed_company_observations)=1
                 AND (SELECT count(*) FROM followed_company_follow_outcomes)=1)))",
-        rusqlite::params![follow.request().as_bytes().as_slice(), follow.goal().as_bytes().as_slice(), follow.intent_digest().as_slice(), first],
+        rusqlite::params![follow.request().as_bytes().as_slice(), follow.goal().as_bytes().as_slice(), follow.intent_for_store(rows)?.as_slice(), first],
         |row| row.get(0),
     )?;
     exact.then_some(()).ok_or(PrivateStoreUnavailable)

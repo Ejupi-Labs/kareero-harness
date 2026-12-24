@@ -420,3 +420,172 @@ fn personal_decision_requires_a_live_source_after_the_last_scope_scan() {
     assert_eq!(result.unwrap_err(), Error::StaleEvidence);
     assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
 }
+
+#[test]
+fn an_expiring_company_or_board_observation_cannot_publish_the_staged_receipt() {
+    use super::super::super::{entry::confirm_qualified_second, positive_age};
+    for (company, board) in [(0, 60), (60, 0)] {
+        let (temp, locked) = writing_root();
+        let original = File::open(temp.path()).unwrap();
+        assert_eq!(
+            unsafe { libc::flock(locked.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+            0
+        );
+        let operation = Uuid::new_v4();
+        let now = Cell::new(86_398);
+        let qualified = Cell::new(now.get());
+        let writer = with_test_lock(&original, &locked, scope(), || {
+            confirm_qualified_second(
+                &qualified,
+                || now.get(),
+                |at| {
+                    assert!(positive_age(at, company) && positive_age(at, board));
+                    // The other source would still be usable after the last
+                    // physical custody check. Both must cover publication.
+                    now.set(86_400);
+                    Ok(())
+                },
+            )
+            .map_err(|_| Error::StaleEvidence)
+        });
+        let result = writer.publish_with_sync(
+            operation,
+            payload(operation, "reviewed"),
+            now.get(),
+            &|value, id, at| {
+                assert_eq!(at, 86_398);
+                assert_eq!(value.operation, id);
+                Ok(())
+            },
+            same,
+            |file| {
+                file.sync_all()?;
+                now.set(86_399);
+                Ok(())
+            },
+        );
+        assert_eq!(now.get(), 86_400);
+        assert_ne!(
+            positive_age(now.get(), company),
+            positive_age(now.get(), board)
+        );
+        assert_eq!(result.unwrap_err(), Error::StaleEvidence);
+        assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
+    }
+}
+
+#[test]
+fn borrowed_personal_decision_keeps_the_original_lock_for_read_and_publication() {
+    let (temp, locked) = writing_root();
+    let (_unrelated_directory, unrelated) = writing_root();
+    let original = File::open(temp.path()).unwrap();
+    assert_eq!(
+        unsafe { libc::flock(locked.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+        0
+    );
+    assert!(matches!(
+        clone_held_directory(&original, &unrelated),
+        Err(Error::StoreUnavailable)
+    ));
+    let scope = scope();
+    let operation = Uuid::new_v4();
+    let writer = with_test_lock(&original, &locked, scope, current);
+    assert!(matches!(
+        Store::new(&original, scope, false, current),
+        Err(Error::StoreUnavailable)
+    ));
+    assert!(
+        writer
+            .check(operation, &validate, |_| Ok(true))
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        writer
+            .publish(
+                operation,
+                payload(operation, "intent"),
+                100,
+                &validate,
+                same
+            )
+            .unwrap(),
+        payload(operation, "intent")
+    );
+    assert_eq!(
+        writer
+            .check(operation, &validate, |_| Ok(false))
+            .unwrap_err(),
+        Error::RequestConflict
+    );
+    drop(writer);
+    assert!(matches!(
+        Store::new(&original, scope, true, current),
+        Err(Error::StoreUnavailable)
+    ));
+    assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 1);
+    drop(locked);
+    let reader = Store::new(&original, scope, false, current).unwrap();
+    assert_eq!(
+        reader.check(operation, &validate, |_| Ok(true)).unwrap(),
+        Some(payload(operation, "intent"))
+    );
+}
+
+#[test]
+fn borrowed_personal_decision_rechecks_physical_custody_immediately_before_publication() {
+    let (temp, locked) = writing_root();
+    let original = File::open(temp.path()).unwrap();
+    assert_eq!(
+        unsafe { libc::flock(locked.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+        0
+    );
+    let scope = scope();
+    let operation = Uuid::new_v4();
+    let staged = Cell::new(false);
+    let scanned = Cell::new(false);
+    let current = || {
+        if staged.get() && scanned.replace(true) {
+            fs::set_permissions(temp.path(), fs::Permissions::from_mode(0o750)).unwrap();
+        }
+        Ok(())
+    };
+    let writer = with_test_lock(&original, &locked, scope, current);
+    let sync = |file: &File| {
+        file.sync_all()?;
+        staged.set(true);
+        Ok(())
+    };
+    let result = writer.publish_with_sync(
+        operation,
+        payload(operation, "reviewed"),
+        100,
+        &validate,
+        same,
+        sync,
+    );
+    fs::set_permissions(temp.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(result.unwrap_err(), Error::StoreUnavailable);
+    assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
+}
+
+// Only the enrolled caller's tests can construct the production grant. These
+// controls exercise the held file description and store engine under a real lock.
+fn with_test_lock<'a, C: Fn() -> Result<()>>(
+    original: &'a File,
+    held: &'a File,
+    scope: Scope,
+    current: C,
+) -> Store<'a, C> {
+    let (root, identity) = clone_held_directory(original, held).unwrap();
+    let store = Store {
+        original,
+        root,
+        identity,
+        scope,
+        exclusive: true,
+        current,
+    };
+    store.rejoin().unwrap();
+    store
+}

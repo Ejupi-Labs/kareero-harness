@@ -9,6 +9,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from uuid import UUID
 
 
@@ -114,7 +115,10 @@ SOURCE_PROCESS_CASES = (
     "source_check_rejects_stale_evidence_held_by_another_process",
     "first_source_check_can_commit_before_a_later_check",
 )
+SELECTED_EMPLOYER = "only_the_selected_company_can_be_excluded_and_restored_under_the_original_goal"
+COLD_EMPLOYER = "KAREERO_EMPLOYER_STORE_CHECK cold=1 originals=3 active=1 closed=1"
 SOURCE_CHECKS = {
+    SELECTED_EMPLOYER: "KAREERO_EMPLOYER_STORE_CHECK selected=1 withdrawn=1 restored=1 remaining=1",
     "existing_source_check_keeps_the_original_follow_and_retains_changed_evidence":
         "KAREERO_COMPANY_SHELF_CHECK source original=1 history=1",
     "source_check_rejects_an_intervening_writer_even_when_its_status_is_identical":
@@ -126,6 +130,60 @@ CASES.update({name: SOURCE_OWNER + ("processes::" if name in SOURCE_PROCESS_CASE
               for name in SOURCE_CHECKS})
 CHECKS.update(SOURCE_CHECKS)
 COMPANY_CASES = (*COMPANY_SHELF, *COMPANY_WRITES, *SOURCE_CHECKS)
+DISCOVERY_FEATURE = "protected-employer-discovery"
+# Cargo emits the package features in this order, including the dependency.
+DISCOVERY_FEATURES = (DISCOVERY_FEATURE, "verified-employer-openings")
+OPENING_CASES = (
+    "unchanged_text_refreshes_and_withdraws_the_verified_opening",
+    "legacy_shelf_stays_writable_without_opening_evidence",
+    "missing_or_substituted_company_openings_refuse_cold_reuse",
+)
+OPENING_REVIEW = "the_approved_page_stays_with_its_own_job_without_exposing_a_second_source"
+ENROLLED_DISCOVERY = "discovery_joins_the_real_enrolled_company_and_policy_owners"
+DISCOVERY_CONFIRMED = "PROTECTED_EMPLOYER_DISCOVERY_ENROLLED_OWNER_CONFIRMED"
+CAMPAIGN_MARKERS = {
+    "an_original_campaign_approval_cannot_resume_after_reinstatement": "PROTECTED_CAMPAIGN_REVIEW_RETAINED",
+    "an_exclusion_after_claim_keeps_both_reservations_without_contact": "PROTECTED_CAMPAIGN_CONTACT_PREVENTED",
+    "a_later_exclusion_preserves_the_original_application_arrival": "PROTECTED_CAMPAIGN_CONTACT_OBSERVED",
+}
+CAMPAIGN_CASES = tuple(CAMPAIGN_MARKERS)
+OPTED_IN_CASES = (*OPENING_CASES, OPENING_REVIEW, ENROLLED_DISCOVERY, *CAMPAIGN_CASES)
+CASES.update({name: SOURCE_OWNER + "openings::" + name for name in OPENING_CASES})
+CASES[OPENING_REVIEW] = "saved_goal_entries::feature::company_follow::tests::" + OPENING_REVIEW
+CASES[ENROLLED_DISCOVERY] = "saved_goal_entries::feature::tests::employer_discovery::" + ENROLLED_DISCOVERY
+CHECKS.update({name: "KAREERO_COMPANY_WRITE_CHECK " + name for name in OPENING_CASES})
+CHECKS[OPENING_REVIEW] = "KAREERO_COMPANY_WRITE_CHECK verified-opening=1 private=1"
+CHECKS[ENROLLED_DISCOVERY] = DISCOVERY_CONFIRMED
+CASES.update({name: "saved_goal_entries::feature::tests::employer_discovery::deferred_application::" + name for name in CAMPAIGN_CASES})
+CHECKS.update(CAMPAIGN_MARKERS)
+PRIVATE_EXPERIENCE_CASES = (
+    "private_experience_first_save_and_editor_revisions_are_independent",
+    "private_experience_missing_or_substituted_witness_never_provisions",
+)
+EXPERIENCE_OWNER = "applicant_enrollment_bootstrap::linux::anchor::report_store::experience_store::tests::"
+CASES.update({name: EXPERIENCE_OWNER + name for name in PRIVATE_EXPERIENCE_CASES})
+CHECKS.update({name: "KAREERO_PRIVATE_EXPERIENCE_CHECK " + name for name in PRIVATE_EXPERIENCE_CASES})
+EXACT_OWNER_CASES = (*OPTED_IN_CASES, *PRIVATE_EXPERIENCE_CASES)
+REINSTATEMENT_TRANSACTION = "deliberate_employer_transaction_reopens_the_original_and_closes_only_its_decision"
+RETIRED_VISITS = (SELECTED_EMPLOYER, REINSTATEMENT_TRANSACTION, *OPTED_IN_CASES, *PRIVATE_EXPERIENCE_CASES)
+COMPOUND_EMPLOYER_CASES = (SELECTED_EMPLOYER, REINSTATEMENT_TRANSACTION, ENROLLED_DISCOVERY, *CAMPAIGN_CASES)
+ENROLLED_EMPLOYER_CASES = (
+    "the_unused_employer_owner_survives_review_without_creating_a_policy",
+    "the_employer_store_is_separate_and_rejects_replaced_request_history_or_journal",
+    "the_exclusion_owner_requires_its_own_selection_and_only_a_review_reads_the_company",
+)
+EMPLOYER_STORE_OWNER = "applicant_enrollment_bootstrap::linux::anchor::report_store::exclusion_store::"
+EMPLOYER_TRANSACTION_CASES = {
+    "original_account_reopens_the_pending_request_and_anchors_its_exact_successor": "tests",
+    "an_unsettled_original_stays_checkable_across_a_read_and_blocks_a_second_stage": "tests",
+    REINSTATEMENT_TRANSACTION: "transaction_tests",
+}
+EMPLOYER_STORAGE = (*ENROLLED_EMPLOYER_CASES, *EMPLOYER_TRANSACTION_CASES)
+COMPANY_FAILURE_CASES = (*COMPANY_CASES, *EMPLOYER_TRANSACTION_CASES, *OPTED_IN_CASES)
+CASES.update({name: PARENT + "protected_exclusions::" + name for name in ENROLLED_EMPLOYER_CASES})
+CASES.update({name: EMPLOYER_STORE_OWNER + module + "::" + name
+              for name, module in EMPLOYER_TRANSACTION_CASES.items()})
+CHECKS.update({name: "KAREERO_EMPLOYER_STORE_CHECK " + name for name in EMPLOYER_STORAGE})
 REPORT_OWNER = PARENT + "personal_reports::"
 REPORT_STORAGE = (
     "fresh_confirmation_proves_unused_report_storage_without_initializing_it",
@@ -162,6 +220,13 @@ CASES["mail-reader"] = ACCEPTED_OWNER + "read_the_accepted_campaign_email_in_a_n
 CHECKS["mail-writer"] = "KAREERO_ACCEPTED_CAMPAIGN_MAIL_CHECK writer originals=1 namesakes=1 replies=2"
 CHECKS["mail-reader"] = "KAREERO_ACCEPTED_CAMPAIGN_MAIL_CHECK reader originals=1 namesakes=1 replies=2"
 ACCEPTED_EVIDENCE = "accepted-campaign-mail-evidence.json"
+# The second registered applicant uses ordinary History in the opt-in build.
+# The separate protected stores have no ordinary reply ledger.
+EMPLOYER_RETURN = ("restored-writer", "restored-reader")
+CASES["restored-writer"] = ACCEPTED_OWNER + "restore_the_selected_employer_after_recording_the_interview"
+CASES["restored-reader"] = ACCEPTED_OWNER + "return_to_the_original_interview_after_restoring_the_employer"
+CHECKS["restored-writer"] = CHECKS["mail-writer"] + " restored=1"
+CHECKS["restored-reader"] = CHECKS["mail-reader"] + " restored=1"
 REPORT_STEPS = {
     "report-writer": ("enrollment", "unused_witness", "campaign", "applicant", "history", "empty",
                       "offer", "invalid_date", "first_save", "first_check", "replay", "conflict",
@@ -190,24 +255,47 @@ COMPANY_EXISTING_PROGRESS = tuple(
 COMPANY_FIXTURE_SOURCE = "src/applicant_enrollment_review/owner/consent/tests/settlement/company_shelf"
 # Only these checked fixture files can supply a bounded line number. Keep
 # checkout paths, compiler output, payloads and process IDs private.
+EMPLOYER_FIXTURE_SOURCE = "src/applicant_enrollment_bootstrap/linux/anchor/report_store/exclusion_store/"
 COMPANY_PANIC_SOURCES = {
+    COMPANY_FIXTURE_SOURCE + "/writer/source_check/employer_restart.rs": ("employer-restart", 1024, (SELECTED_EMPLOYER,)),
+    EMPLOYER_FIXTURE_SOURCE + "tests.rs": ("employer-original", 1024, tuple(
+        case for case, module in EMPLOYER_TRANSACTION_CASES.items() if module == "tests")),
+    EMPLOYER_FIXTURE_SOURCE + "transaction_tests.rs": ("employer-transaction", 1024, tuple(
+        case for case, module in EMPLOYER_TRANSACTION_CASES.items() if module == "transaction_tests")),
+    "src/saved_goal_entries/feature/company_records/employer_tests.rs": ("employer-choice", 512, (SELECTED_EMPLOYER,)),
     "src/saved_goal_entries/feature/company_records/tests.rs": ("company-website", 1024, (NAMED_PAGE,)),
-    "src/saved_goal_entries/feature/company_follow/tests.rs": ("company-retry", 1024, ("company-direct",)),
+    "src/saved_goal_entries/feature/company_follow/tests.rs": ("company-retry", 1024, ("company-direct", OPENING_REVIEW)),
+    "src/saved_goal_entries/feature/tests/employer_discovery.rs": ("employer-discovery", 1024, (ENROLLED_DISCOVERY,)),
+    "src/saved_goal_entries/feature/tests/employer_discovery/deferred_application.rs": ("campaign-application", 1024, CAMPAIGN_CASES),
     COMPANY_FIXTURE_SOURCE + ".rs": ("company-fixture", 512, COMPANY_CASES),
     COMPANY_FIXTURE_SOURCE + "/projection.rs": ("company-projection", 1024, ("company-reader",)),
     "src/saved_goal_entries/feature/tests/company_shelf.rs": ("company-wire", 512, ("company-reader",)),
     COMPANY_FIXTURE_SOURCE + "/writer.rs": ("company-writer", 1024, COMPANY_WRITES),
     COMPANY_FIXTURE_SOURCE + "/writer/source_check.rs": ("source-check", 1024, tuple(SOURCE_CHECKS)),
     COMPANY_FIXTURE_SOURCE + "/writer/source_check/processes.rs": ("source-process", 1024, SOURCE_PROCESS_CASES),
+    COMPANY_FIXTURE_SOURCE + "/writer/source_check/openings.rs": ("company-openings", 1024, OPENING_CASES),
     "src/saved_goal_entries/application_history/tests.rs": ("report-fixture", 1200, ("company-existing",)),
     "src/saved_goal_entries/application_history/tests/report_revisions_visit.rs":
         ("report-revisions", 512, ("company-existing",)),
 }
 
+EMPLOYER_RETURN_PANIC_SOURCES = {
+    "src/saved_goal_entries/feature/company_follow/tests.rs":
+        ("employer-follow", 1024, ("restored-writer",)),
+    "src/saved_goal_entries/feature/company_records/employer_tests.rs":
+        ("employer-decision", 1024, EMPLOYER_RETURN),
+    "src/saved_goal_entries/application_history/tests/accepted_campaign_mail.rs":
+        ("accepted-mail-history", 768, EMPLOYER_RETURN),
+    ("src/applicant_enrollment_review/owner/consent/tests/settlement/personal_reports/"
+     "accepted_campaign_mail.rs"): ("registered-accepted-mail", 256, EMPLOYER_RETURN),
+}
+
 CHECK_SIGNALS = ("KAREERO_ACCOUNT_CHECK", "KAREERO_WRITING_CHECK", "KAREERO_LOCAL_LETTER_CHECK",
                  "KAREERO_REPORT_STORAGE_CHECK", "KAREERO_PERSONAL_APPLICATION_CHECK",
+                 "KAREERO_EMPLOYER_STORE_CHECK",
                  "KAREERO_COMPANY_SHELF_CHECK", "KAREERO_COMPANY_WRITE_CHECK",
-                 "KAREERO_ACCEPTED_CAMPAIGN_MAIL_CHECK")
+                 "KAREERO_ACCEPTED_CAMPAIGN_MAIL_CHECK", "KAREERO_PRIVATE_EXPERIENCE_CHECK",
+                 DISCOVERY_CONFIRMED, *CAMPAIGN_MARKERS.values())
 REPORT_EVIDENCE = "ordinary-report-receipts.json"
 WRITING_EVIDENCE = "writing-direction-restart-evidence.json"
 OLDER_ITEM = b"synthetic existing saved item"
@@ -224,7 +312,7 @@ def require(condition):
         raise CheckFailed()
 
 
-def select_binary(lines, manifest):
+def select_binary(lines, manifest, features=()):
     matches = []
     for line in lines:
         event = json.loads(line)
@@ -232,9 +320,10 @@ def select_binary(lines, manifest):
                 and event["manifest_path"] == str(manifest)
                 and event["target"]["name"] == "kareero_lib"
                 and event["profile"]["test"] is True and event.get("executable")):
-            matches.append(Path(event["executable"]))
+            matches.append(event)
     require(len(matches) == 1)
-    return matches[0]
+    require(matches[0].get("features") == list(features))
+    return Path(matches[0]["executable"])
 
 
 def check_inventory(selector, listing):
@@ -300,9 +389,22 @@ def failed_case_capture(case, output):
                 "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; ")
             and len(summaries) == 2)
     start, finish, result = lines.index(header), summaries[1], lines.index(results[0])
-    require(lines.index(failed) < summaries[0] < start < finish < result
-            and [line.strip() for line in lines[finish + 1:result] if line.strip()] == [selector])
+    require(re.fullmatch(r"test result: FAILED\. 0 passed; 1 failed; 0 ignored; 0 measured; "
+                         r"[0-9]+ filtered out; finished in [0-9]+(?:\.[0-9]+)?s", results[0]))
+    prefix = [line for line in lines[:start] if line]
+    # The pinned libtest prints two empty success headings with --show-output.
+    if case == SELECTED_EMPLOYER or case in (*EMPLOYER_TRANSACTION_CASES, *OPTED_IN_CASES, *EMPLOYER_RETURN):
+        require("successes:" not in "\n".join(lines[start:]))
+        if prefix == ["running 1 test", failed, "successes:", "successes:", "failures:"]:
+            prefix = ["running 1 test", failed, "failures:"]
+    require(prefix == ["running 1 test", failed, "failures:"]
+            and lines.index(failed) < summaries[0] < start < finish < result
+            and [line.strip() for line in lines[finish + 1:result] if line.strip()] == [selector]
+            and not any(lines[result + 1:]))
     require(not any(signal in line for line in lines for signal in CHECK_SIGNALS))
+    if case == SELECTED_EMPLOYER:
+        reserved = ("EMPLOYER_RESTART_ORIGINALS", "EMPLOYER_RESTART_READ_COMPLETE")
+        require(not any(marker in line for line in lines for marker in reserved))
     return lines, start, finish
 
 
@@ -336,7 +438,8 @@ def company_panic_location(case, lines, start, finish):
     if header is None:
         return None
     path, line, column = header.groups()
-    source = COMPANY_PANIC_SOURCES.get(path.removeprefix("src-tauri/"))
+    sources = EMPLOYER_RETURN_PANIC_SOURCES if case in EMPLOYER_RETURN else COMPANY_PANIC_SOURCES
+    source = sources.get(path.removeprefix("src-tauri/"))
     if source is None:
         return None
     label, maximum, cases = source
@@ -344,8 +447,31 @@ def company_panic_location(case, lines, start, finish):
     return (label, number) if case in cases and number <= maximum and int(column) <= 256 else None
 
 
+def employer_return_failure_location(case, output):
+    try:
+        lines, start, finish = failed_case_capture(case, output)
+        require(not any(REPORT_PROGRESS in line or "EMPLOYER_CHILD_FAILURE" in line for line in lines))
+        return company_panic_location(case, lines, start, finish)
+    except CheckFailed:
+        return None
+
+
+def child_failure_location(case, lines, start, finish, markers):
+    require(case == SELECTED_EMPLOYER and len(markers) == 1)
+    at = markers[0]
+    parent = company_panic_location(case, lines, start, finish)
+    require(parent is not None and parent[0] == "employer-restart")
+    panic = next(index for index, line in enumerate(lines) if " panicked at " in line)
+    require(start < at < panic < finish - 1 and not any(lines[at + 1:panic])
+            and lines[panic + 1] == "an exact employer restart child failed")
+    match = re.fullmatch(r"EMPLOYER_CHILD_FAILURE (writer|reader) "
+                         r"(employer-choice|employer-restart|source-check) ([1-9][0-9]{0,3})", lines[at])
+    require(match is not None and int(match[3]) <= 1024)
+    return (match[1], "failed"), (match[2], int(match[3]))
+
+
 def company_failure_evidence(case, output):
-    if case not in COMPANY_CASES:
+    if case not in COMPANY_FAILURE_CASES:
         return None, None
     try:
         lines, start, finish = failed_case_capture(case, output)
@@ -354,6 +480,9 @@ def company_failure_evidence(case, output):
         else:
             require(not any(REPORT_PROGRESS in line for line in lines))
             progress = None
+        markers = [index for index, line in enumerate(lines) if "EMPLOYER_CHILD_FAILURE" in line]
+        if markers:
+            return child_failure_location(case, lines, start, finish, markers)
         return progress, company_panic_location(case, lines, start, finish)
     except CheckFailed:
         return None, None
@@ -367,6 +496,10 @@ def check_output(case, output):
     results = [line for line in lines if line.startswith("test result:")]
     require(len(results) == 1 and results[0].startswith(
         "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; "))
+    require(not any("EMPLOYER_CHILD_FAILURE" in line for line in lines))
+    for role, marker in ((ENROLLED_DISCOVERY, DISCOVERY_CONFIRMED), *CAMPAIGN_MARKERS.items()):
+        if case != role:
+            require(not any(marker in line for line in lines))
     signals = [line for line in lines if line.startswith(CHECK_SIGNALS)]
     if case in LOCAL_LETTER_CASES:
         require(not signals)
@@ -375,9 +508,18 @@ def check_output(case, output):
         require(signals == [*FOLLOW_RETRY, CHECKS[case]])
     elif case == NAMED_PAGE:
         require(signals == [WEBSITE_HANDOFF, CHECKS[case]])
+    elif case == SELECTED_EMPLOYER:
+        require(signals == [CHECKS[case], COLD_EMPLOYER])
+    elif case in EXACT_OWNER_CASES:
+        require([line for line in lines if any(signal in line for signal in CHECK_SIGNALS)]
+                == [CHECKS[case]]
+                and lines.index("running 1 test") < lines.index(f"test {CASES[case]} ... ok"))
     else:
         require(signals == [CHECKS[case]])
-    if case in REPORT_RETURN or case in ACCEPTED_RETURN or case in REPORT_STORAGE or case in COMPANY_CASES:
+    if case in EMPLOYER_RETURN:
+        require([line for line in lines if any(signal in line for signal in CHECK_SIGNALS)] == [CHECKS[case]])
+    if case in (*REPORT_RETURN, *ACCEPTED_RETURN, *EMPLOYER_RETURN, *REPORT_STORAGE, *EMPLOYER_STORAGE,
+                *COMPANY_CASES, *EXACT_OWNER_CASES):
         header = f"---- {CASES[case]} stdout ----"
         require(lines.count(header) == 1
                 and lines.index(f"test {CASES[case]} ... ok") < lines.index(header)
@@ -387,7 +529,10 @@ def check_output(case, output):
                     < lines.index(FOLLOW_RETRY[1]) < lines.index(CHECKS[case]))
         if case == NAMED_PAGE:
             require(lines.index(header) < lines.index(WEBSITE_HANDOFF) < lines.index(CHECKS[case]))
-        if case in REPORT_RETURN or case in ACCEPTED_RETURN or case in COMPANY_CASES:
+        if case == SELECTED_EMPLOYER:
+            require(lines.index(CHECKS[case]) < lines.index(COLD_EMPLOYER) < lines.index(results[0]))
+        if case in (*REPORT_RETURN, *ACCEPTED_RETURN, *EMPLOYER_RETURN,
+                    *EMPLOYER_STORAGE, *COMPANY_CASES, *EXACT_OWNER_CASES):
             require([line for line in lines if line.startswith("---- ") and line.endswith(" ----")] == [header])
             require([line for line in lines if line.startswith("test ") and not line.startswith("test result:")]
                     == [f"test {CASES[case]} ... ok"])
@@ -414,6 +559,18 @@ def check_directory(path, owner):
     info = path.lstat()
     require(stat.S_ISDIR(info.st_mode) and info.st_uid == owner
             and stat.S_IMODE(info.st_mode) == 0o700 and path.resolve(strict=True) == path)
+    return info
+
+
+def check_home_identity(home, uid, expected_identity):
+    info = check_directory(home, uid)
+    require(f"{info.st_dev}:{info.st_ino}" == expected_identity)
+    directory = os.open(home, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        require(os.path.samestat(info, os.fstat(directory)) and not os.listdir(directory))
+        require(os.path.samestat(info, home.lstat()))
+    finally:
+        os.close(directory)
 
 
 def require_readable_ancestor(path):
@@ -429,7 +586,7 @@ def require_readable_ancestor(path):
         os.close(directory)
 
 
-def checked_home():
+def checked_home(expected_identity):
     import pwd
     uid = os.geteuid()
     account = pwd.getpwuid(uid)
@@ -438,10 +595,9 @@ def checked_home():
             and account.pw_shell == "/usr/sbin/nologin" and os.environ["HOME"] == str(home))
     require(home.name == "home" and home.parent.parent == Path("/var/lib")
             and re.fullmatch(r"kareero-assessment\.[a-zA-Z0-9]{10}", home.parent.name))
-    check_directory(home, uid)
     for ancestor in home.parents:
         require_readable_ancestor(ancestor)
-    require(not any(home.iterdir()))
+    check_home_identity(home, uid, expected_identity)
     return home
 
 
@@ -605,15 +761,26 @@ def prove_history_return(home, binary, roles, evidence, validate, journey):
                     label = role.rsplit("-", 1)[1]
                     stage = label + " launch failed"
                     arguments = [CASES[role], "--ignored", "--exact", "--show-output", "--test-threads=1"]
+                    if role in REPORT_RETURN:
+                        print("Starting native history role", role, flush=True)
                     try:
                         output = invoke(binary, root, environment, arguments)
                     except subprocess.CalledProcessError as error:
-                        step = (report_failure_step(role, error.output)
-                                if role in REPORT_RETURN and error.returncode == 101 else None)
-                        stage = label + (" last step " + step if step else " observation failed")
+                        stage = label + " observation failed"
+                        if role in REPORT_RETURN and error.returncode == 101:
+                            step = report_failure_step(role, error.output)
+                            if step is not None:
+                                stage = label + " last step " + step
+                        elif (role in EMPLOYER_RETURN and isinstance(error, EmployerVisitFailed)
+                              and error.cmd[1:] == arguments):
+                            _, location = error.evidence
+                            if location is not None:
+                                source, line = location
+                                stage = f"{label} native failed panic {source} line {line}"
                         raise CheckFailed() from None
                     except subprocess.TimeoutExpired:
-                        stage = label + (" native timeout" if role in REPORT_RETURN else " observation failed")
+                        timed = (*REPORT_RETURN, *EMPLOYER_RETURN)
+                        stage = label + (" native timeout" if role in timed else " observation failed")
                         raise CheckFailed() from None
                     except UnicodeError:
                         stage = label + " observation failed"
@@ -650,6 +817,73 @@ def prove_history_return(home, binary, roles, evidence, validate, journey):
         raise CheckFailed()
 
 
+class UnretiredVisit(Exception):
+    """Stop the complete service before any other case may be admitted."""
+
+
+def require_retired_group(leader):
+    deadline = time.monotonic() + 2
+    while True:
+        try:
+            os.killpg(leader, 0)
+        except ProcessLookupError:
+            return
+        except OSError:
+            raise UnretiredVisit() from None
+        if time.monotonic() >= deadline:
+            raise UnretiredVisit()
+        time.sleep(0.02)
+
+
+class EmployerVisitFailed(subprocess.CalledProcessError):
+    """Keep the original output inside the retired visit."""
+
+    def __init__(self, status, command, output):
+        super().__init__(status, command)
+        self.evidence = (None, None)
+        if status != 101 or len(output) > 1024 * 1024 or len(command) < 2:
+            return
+        case = next((name for name in (*RETIRED_VISITS, *EMPLOYER_RETURN)
+                     if CASES[name] == command[1]), None)
+        if case not in (*COMPANY_FAILURE_CASES, *EMPLOYER_RETURN):
+            return
+        try:
+            if case in EMPLOYER_RETURN:
+                if command[2:] == ["--ignored", "--exact", "--show-output", "--test-threads=1"]:
+                    self.evidence = None, employer_return_failure_location(case, output.decode("utf-8"))
+            else:
+                self.evidence = company_failure_evidence(case, output.decode("utf-8"))
+        except UnicodeError:
+            pass
+
+
+def employer_visit(command, directory, environment, limit):
+    # A fixture can own a fresh reader or writer. Retire its private process
+    # group before disposing of the account directories.
+    with subprocess.Popen(command, cwd=directory, env=environment, start_new_session=True,
+                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as child:
+        try:
+            output, _ = child.communicate(timeout=limit)
+        except subprocess.TimeoutExpired:
+            try:
+                # The unreaped leader still reserves this process-group ID.
+                if child.returncode is None:
+                    try:
+                        os.killpg(child.pid, 9)
+                    except ProcessLookupError:
+                        pass
+                child.wait(timeout=5)
+            except (OSError, subprocess.SubprocessError):
+                raise UnretiredVisit() from None
+            require_retired_group(child.pid)
+            raise subprocess.TimeoutExpired(command, limit) from None
+        require_retired_group(child.pid)
+        if child.returncode:
+            # The captured output can contain private child diagnostics.
+            raise EmployerVisitFailed(child.returncode, command, output)
+        return output.decode("utf-8")
+
+
 def invoke(binary, directory, environment, arguments):
     # This one visit keeps both writing revisions and all four application
     # roles in the same process, across the company store extension.
@@ -662,6 +896,22 @@ def invoke(binary, directory, environment, arguments):
         limit = 360
     elif arguments == editor:
         limit = 240
+    elif arguments[1:] == ["--ignored", "--exact", "--show-output", "--test-threads=1"] and (
+            arguments[0] in (CASES["restored-writer"], CASES["restored-reader"])):
+        # The writer follows one employer, excludes it, restores it, and
+        # reopens the original application at each decision.
+        limit = 360 if arguments[0] == CASES["restored-writer"] else 120
+        return employer_visit([str(binary), *arguments], directory, environment, limit)
+    elif arguments[1:] == ["--exact", "--show-output", "--test-threads=1"]:
+        case = next((name for name in RETIRED_VISITS if CASES[name] == arguments[0]), None)
+        if case in COMPOUND_EMPLOYER_CASES:
+            started = time.monotonic()
+            try:
+                return employer_visit([str(binary), *arguments], directory, environment, 360)
+            finally:
+                print(f"Applicant proof elapsed {case} {time.monotonic() - started:.3f}s", flush=True)
+        if case is not None:
+            return employer_visit([str(binary), *arguments], directory, environment, limit)
     return subprocess.run(
         [str(binary), *arguments], cwd=directory, env=environment, check=True, timeout=limit,
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
@@ -672,7 +922,7 @@ CASE_FAILURES = (OSError, CheckFailed, subprocess.SubprocessError, ValueError, T
 
 
 def prove_case(home, binary, case):
-    company = case in COMPANY_CASES
+    company = case in COMPANY_FAILURE_CASES
     stage = "prepare failed"
     diagnostic = None
     try:
@@ -696,7 +946,11 @@ def prove_case(home, binary, case):
                         if not company:
                             raise
                         stage = "native failed"
-                        progress, location = company_failure_evidence(case, error.output) if error.returncode == 101 else (None, None)
+                        if isinstance(error, EmployerVisitFailed):
+                            progress, location = error.evidence
+                        else:
+                            progress, location = (company_failure_evidence(case, error.output)
+                                                  if error.returncode == 101 else (None, None))
                         diagnostic = stage, progress, location
                         raise CheckFailed() from None
                     except subprocess.TimeoutExpired:
@@ -751,8 +1005,13 @@ def prove_case(home, binary, case):
 def prove_all_cases(home, binary):
     original_home = home.lstat()
     company_failed = False
+
+    def readmit_home():
+        check_directory(home, os.geteuid())
+        require(os.path.samestat(original_home, home.lstat()) and not any(home.iterdir()))
+
     for case in CASES:
-        if case in REPORT_RETURN or case in ACCEPTED_RETURN:
+        if case in (*REPORT_RETURN, *ACCEPTED_RETURN, *EMPLOYER_RETURN, *OPTED_IN_CASES):
             continue
         print("Checking", case, flush=True)
         try:
@@ -763,8 +1022,7 @@ def prove_all_cases(home, binary):
             company_failed = True
             # Proceed only after the failed case's disposal and positive fresh
             # admission of the original owned, empty home.
-            check_directory(home, os.geteuid())
-            require(os.path.samestat(original_home, home.lstat()) and not any(home.iterdir()))
+            readmit_home()
         else:
             if case == "company-direct":
                 for signal in FOLLOW_RETRY:
@@ -772,35 +1030,112 @@ def prove_all_cases(home, binary):
             if case == NAMED_PAGE:
                 print(WEBSITE_HANDOFF, flush=True)
             print(CHECKS[case], flush=True)
+            if case == SELECTED_EMPLOYER:
+                print(COLD_EMPLOYER, flush=True)
+    if company_failed:
+        readmit_home()
+        prove_personal_history(home, binary)
+        raise CheckFailed()
+
+
+def prove_personal_history(home, binary):
     print("Checking personal application restart", flush=True)
     prove_report_return(home, binary)
     for case in REPORT_RETURN:
         print(CHECKS[case], flush=True)
-    require(not company_failed)
+
+
+def prove_history_cases(home, binary):
+    prove_personal_history(home, binary)
     print("Checking accepted Campaign email restart", flush=True)
     prove_accepted_mail_return(home, binary)
     for case in ACCEPTED_RETURN:
         print(CHECKS[case], flush=True)
 
 
+# These controls need the non-default binary but do not claim enrollment.
+# No selector, result, or process group is shared with the applicant cases.
+PROTECTED_UNITS = (
+    "goal_agent::store::protected_application::tests::original_history_and_the_controlled_profile_never_adopt_one_another",
+    "goal_agent::store::protected_application::tests::a_replaced_file_or_a_version_number_with_incomplete_tables_cannot_claim",
+    "goal_agent::store::protected_application::tests::the_final_original_file_check_and_commit_share_the_writer",
+    "goal_agent::delivery::protected_application::local_transport::tests::counts_the_guarded_transfer_and_verified_arrival_separately",
+    "goal_agent::delivery::protected_application::local_transport::tests::dropped_transfer_proves_no_local_arrival_but_an_open_channel_does_not",
+    "goal_agent::delivery::protected_application::local_transport::tests::mismatched_claim_or_transport_data_never_produces_a_sender",
+    "goal_agent::delivery::protected_application::local_transport::tests::receiver_checks_transferred_bytes_even_after_sender_preparation",
+    "goal_agent::delivery::protected_application::local_transport::tests::an_arrival_can_be_dropped_or_consumed_only_for_its_original_attempt",
+    "campaign::verify::public_openings::reviewed_application_tests::the_application_requires_its_exact_assessed_publication_even_among_current_ties",
+    "campaign::verify::public_openings::reviewed_application_tests::campaign_and_company_age_must_each_pass_at_the_final_second",
+    "campaign::verify::public_openings::reviewed_application_tests::the_final_cut_refuses_an_expired_campaign_even_when_both_observations_and_ties_are_fresh",
+)
+
+
+def prove_protected_unit(home, binary, selector):
+    require(selector in PROTECTED_UNITS and binary == home.parent / "assessment-tests-protected-employer-discovery")
+    with tempfile.TemporaryDirectory(prefix="kareero-account-review-", dir=home) as directory:
+        root = Path(directory)
+        environment = prepare_case(home, root)
+        listing = employer_visit([str(binary), "--list", "--exact", selector], root, environment, 120)
+        check_inventory(selector, listing)
+        output = employer_visit([str(binary), selector, "--exact", "--test-threads=1"], root, environment, 120)
+        lines = [line for line in output.splitlines() if line]
+        require(len(lines) == 3 and lines[:2] == ["running 1 test", f"test {selector} ... ok"]
+                and re.fullmatch(r"test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; "
+                                 r"[0-9]+ filtered out; finished in [0-9]+(?:\.[0-9]+)?s", lines[2]))
+    require(not os.path.lexists(root) and not any(home.iterdir()))
+
+
+def prove_opening_cases(home, binary):
+    original_home = home.lstat()
+    identity = f"{original_home.st_dev}:{original_home.st_ino}"
+    for selector in PROTECTED_UNITS:
+        check_home_identity(home, os.geteuid(), identity)
+        print("Checking protected unit", selector, flush=True)
+        prove_protected_unit(home, binary, selector)
+        check_home_identity(home, os.geteuid(), identity)
+        print("KAREERO_PROTECTED_UNIT_CHECK", selector, flush=True)
+    for case in OPTED_IN_CASES:
+        check_directory(home, os.geteuid())
+        require(os.path.samestat(original_home, home.lstat()) and not any(home.iterdir()))
+        print("Checking", case, flush=True)
+        prove_case(home, binary, case)
+        print(CHECKS[case], flush=True)
+    check_home_identity(home, os.geteuid(), identity)
+    print("Checking original interview after employer reinstatement", flush=True)
+    prove_history_return(home, binary, EMPLOYER_RETURN, ACCEPTED_EVIDENCE, check_accepted_mail_record,
+                         "Restored employer application restart")
+    check_home_identity(home, os.geteuid(), identity)
+    for case in EMPLOYER_RETURN:
+        print(CHECKS[case], flush=True)
+
+
 def main():
-    if sys.argv[1:] == ["select"]:
+    arguments = sys.argv[1:]
+    if arguments in (["select"], ["select", DISCOVERY_FEATURE]):
         manifest = Path("src-tauri/Cargo.toml").resolve(strict=True)
-        binary = select_binary(sys.stdin, manifest)
+        binary = select_binary(sys.stdin, manifest, DISCOVERY_FEATURES if len(arguments) == 2 else ())
         require(binary.is_absolute() and binary.resolve(strict=True) == binary
                 and binary.parent == manifest.parent / "target/debug/deps"
                 and re.fullmatch(r"kareero_lib-[a-f0-9]+", binary.name)
                 and binary.is_file() and os.access(binary, os.X_OK))
         print(binary)
         return
-    require(sys.argv[1:] == ["prove"])
+    require(len(arguments) == 3 and arguments[0] == "prove"
+            and arguments[1] in ("default", "history", "protected") and re.fullmatch(r"[0-9]+:[0-9]+", arguments[2]))
+    _, mode, expected_identity = arguments
     os.umask(0o077)
-    home = checked_home()
-    prove_all_cases(home, home.parent / "assessment-tests")
+    home = checked_home(expected_identity)
+    if mode == "default":
+        prove_all_cases(home, home.parent / "assessment-tests")
+    elif mode == "history":
+        prove_history_cases(home, home.parent / "assessment-tests")
+    else:
+        prove_opening_cases(home, home.parent / "assessment-tests-protected-employer-discovery")
+    require(checked_home(expected_identity) == home)
 
 
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, CheckFailed, subprocess.SubprocessError, ValueError, TypeError, KeyError):
+    except (OSError, CheckFailed, UnretiredVisit, subprocess.SubprocessError, ValueError, TypeError, KeyError):
         sys.exit("Applicant assessment proof failed. No case data published.")

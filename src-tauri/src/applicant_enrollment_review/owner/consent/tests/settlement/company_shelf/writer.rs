@@ -49,6 +49,7 @@ fn input(initial: &Frame, goal: Uuid) -> FollowInput {
             excerpt: EXCERPT.into(),
             source_body_digest: BODY,
             source_proof: PROOF.into(),
+            opening: None,
             channel: Some(ReviewedChannel {
                 destination: "jobs@alder.example".into(),
                 scope: "Unsolicited applications".into(),
@@ -246,6 +247,60 @@ fn explicit_follow_provisions_one_original_and_a_later_owner_read_recovers_it() 
     fs::copy(&held, &journal).unwrap();
     blocked();
     assert_eq!(fs::read(&journal).unwrap(), fs::read(&held).unwrap());
+    assert_eq!(original_bytes(&config), ready);
+    fs::remove_file(&journal).unwrap();
+    fs::rename(&held, &journal).unwrap();
+
+    let controlled = cfg!(feature = "verified-employer-openings");
+    if !controlled {
+        // Model the exact same v2 layout the opt-in build creates. The no-proof
+        // original receipt and current observation have identical legacy bytes.
+        edit_controlled_company_pair(&directory, |rows| {
+            let marker: (Vec<u8>, Vec<u8>, Vec<u8>) = rows.query_row(
+                "SELECT scope,applicant,enrollment FROM followed_company_store WHERE version=1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?;
+            rows.execute_batch(
+                "DROP TABLE followed_company_store;
+                 CREATE TABLE followed_company_store (
+    slot INTEGER PRIMARY KEY CHECK (slot = 1),
+    signature TEXT NOT NULL CHECK (signature = 'kareero-followed-companies'),
+    version INTEGER NOT NULL CHECK (version = 2),
+    scope BLOB NOT NULL CHECK (length(scope) = 32),
+    applicant BLOB NOT NULL CHECK (length(applicant) = 16),
+    enrollment BLOB NOT NULL CHECK (length(enrollment) = 16)
+) STRICT;
+                 CREATE TABLE followed_company_openings (
+    observation BLOB PRIMARY KEY CHECK (length(observation) = 16),
+    association BLOB NOT NULL CHECK (length(association) = 16),
+    company BLOB NOT NULL CHECK (length(company) = 16),
+    version INTEGER NOT NULL CHECK (version = 1),
+    board_url TEXT NOT NULL CHECK (length(CAST(board_url AS BLOB)) BETWEEN 1 AND 2048),
+    title TEXT NOT NULL CHECK (length(CAST(title AS BLOB)) BETWEEN 1 AND 256),
+    FOREIGN KEY (observation, association, company) REFERENCES followed_company_observations (id, association, company)
+) STRICT",
+            )?;
+            rows.execute(
+                "INSERT INTO followed_company_store VALUES (1,'kareero-followed-companies',2,?1,?2,?3)",
+                rusqlite::params![marker.0, marker.1, marker.2],
+            )?;
+            Ok(())
+        });
+    }
+    let database = directory.join("followed-companies.sqlite3");
+    let shelf_bytes = || (fs::read(&database).unwrap(), fs::read(&journal).unwrap());
+    let before_read = shelf_bytes();
+    let replayed = write_company_follow(
+        &config,
+        &location,
+        &follow,
+        &current,
+        |_, _, _| panic!("the v2 Follow probe reached a mutation"),
+        |rows, ready| confirm(rows, ready, &follow),
+    );
+    assert_eq!(replayed.is_ok(), controlled);
+    assert_eq!(shelf_bytes(), before_read);
     assert_eq!(original_bytes(&config), ready);
     println!(
         "\nKAREERO_COMPANY_WRITE_CHECK explicit_follow_provisions_one_original_and_a_later_owner_read_recovers_it"

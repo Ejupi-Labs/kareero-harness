@@ -8,7 +8,7 @@ use crate::{
         GuardedDeliveryOutcome,
     },
     gmail_handoff::MailHandoff,
-    greenhouse::{self, VerifyOutcome, VerifyRequest},
+    greenhouse::{self, ReportedPage, VerifyOutcome, VerifyRequest},
     vault::{SecretRef, Vault},
 };
 use std::{path::Path, sync::Mutex, time::SystemTime};
@@ -112,6 +112,20 @@ impl Receiver {
             return VerifyOutcome::Refused;
         }
         greenhouse::verify_over_loopback(&request, self.port).await
+    }
+
+    pub async fn verify_posting_with_page(
+        &self,
+        request: VerifyRequest,
+    ) -> (VerifyOutcome, Option<ReportedPage>) {
+        // One full page of excluded jobs, a full eligible page, a final result
+        // and a job still awaiting confirmation. Only this loopback fixture expands.
+        if !(42..=83).any(|posting| {
+            request.source_url == format!("https://boards.greenhouse.io/synthetic/jobs/{posting}")
+        }) {
+            return (VerifyOutcome::Refused, None);
+        }
+        greenhouse::verify_page_over_loopback(&request, self.port).await
     }
 
     pub async fn verify_account(&self) -> Result<()> {

@@ -6,6 +6,9 @@ const PAGE: &str = "https://alder.example/teams/rail/careers?language=en#applica
 const FINAL: &str = "https://alder.example/teams/rail/careers?language=en";
 const OFFICIAL: &str = "https://alder.example/teams/rail";
 const NAME: &str = "Alder Works";
+const OPENING_PAGE: &str = "https://alder.example/teams/rail/jobs/engineer";
+const BOARD_JOB: &str = "https://boards.greenhouse.io/alder/jobs/41";
+const OPENING_TITLE: &str = "Rail engineer";
 
 fn organization() -> serde_json::Value {
     json!({
@@ -44,6 +47,279 @@ fn reply(status: u16, location: Option<&str>, body: impl Into<Vec<u8>>) -> PageR
         location: location.map(str::to_owned),
         content_type: Some("text/html; charset=utf-8".into()),
         body: body.into(),
+    }
+}
+
+fn opening_graph() -> serde_json::Value {
+    json!({
+        "@context": "https://schema.org",
+        "@graph": [
+            organization(),
+            {"@type": "JobPosting", "title": OPENING_TITLE,
+             "hiringOrganization": {"@id": "https://alder.example/teams/rail#organization"},
+             "mainEntityOfPage": OPENING_PAGE, "url": BOARD_JOB},
+            {"@type": "WebPage", "url": OPENING_PAGE, "datePublished": "2026-03-01"}
+        ],
+    })
+}
+
+fn opening_html(graph: &serde_json::Value) -> String {
+    html(graph, "<h1>Alder Works</h1>", "<p>Open position.</p>")
+}
+
+#[test]
+fn supplies_an_opening_only_with_its_precise_standalone_company_observation() {
+    let mut graph = opening_graph();
+    for location in [json!(OPENING_PAGE), json!({"@id": OPENING_PAGE})] {
+        graph["@graph"][1]["mainEntityOfPage"] = location;
+        let body = opening_html(&graph);
+        let bytes = body.as_bytes();
+        let (company, opening) = observed_opening(bytes, OPENING_PAGE, 1).unwrap();
+        let opening = opening.unwrap();
+        assert_eq!(opening.board_url(), BOARD_JOB);
+        assert_eq!(opening.title(), OPENING_TITLE);
+        assert!(opening.matches(&company));
+        assert_eq!(
+            company,
+            parse_page(bytes, OPENING_PAGE, &Url::parse(OPENING_PAGE).unwrap(), 1).unwrap()
+        );
+        let (later, _) = observed_opening(bytes, OPENING_PAGE, 2).unwrap();
+        assert!(!opening.matches(&later));
+        let (different_bytes, _) =
+            observed_opening(format!("{body} ").as_bytes(), OPENING_PAGE, 1).unwrap();
+        assert!(!opening.matches(&different_bytes));
+        let mut substituted = company.clone();
+        substituted.source_proof.qualifier = Some("Different authority".into());
+        assert!(!opening.matches(&substituted));
+        let mut edited = company;
+        edited.excerpt.clear();
+        assert!(!opening.matches(&edited));
+    }
+}
+
+#[test]
+fn preserves_the_ordinary_company_without_exact_opening_evidence() {
+    let variants: &[(&str, usize, &str, serde_json::Value)] = &[
+        ("identifier is an address", 0, "identifier", json!(OFFICIAL)),
+        (
+            "identifier is a host",
+            0,
+            "identifier",
+            json!("alder.example"),
+        ),
+        ("title is not exact", 1, "title", json!(" Rail engineer")),
+        (
+            "hiring organization is a namesake",
+            1,
+            "hiringOrganization",
+            json!({"@id": "https://alder.example/teams/rail#publisher"}),
+        ),
+        (
+            "hiring organization has an extra claim",
+            1,
+            "hiringOrganization",
+            json!({"@id": "https://alder.example/teams/rail#organization", "name": NAME}),
+        ),
+        (
+            "hiring organization is only display text",
+            1,
+            "hiringOrganization",
+            json!(NAME),
+        ),
+        ("page differs", 1, "mainEntityOfPage", json!(OFFICIAL)),
+        (
+            "page contains a fragment",
+            1,
+            "mainEntityOfPage",
+            json!(format!("{OPENING_PAGE}#jobs")),
+        ),
+        (
+            "board is not canonical",
+            1,
+            "url",
+            json!(format!("{BOARD_JOB}?source=other")),
+        ),
+        (
+            "posting uses an ambiguous type",
+            1,
+            "@type",
+            json!(["JobPosting", "WebPage"]),
+        ),
+        (
+            "contact page is not the opening",
+            2,
+            "@type",
+            json!("ContactPage"),
+        ),
+        (
+            "collection is not the opening",
+            2,
+            "@type",
+            json!("CollectionPage"),
+        ),
+    ];
+    for (problem, index, field, value) in variants {
+        let mut graph = opening_graph();
+        graph["@graph"][index][field] = value.clone();
+        let body = opening_html(&graph);
+        let (company, proof) = observed_opening(body.as_bytes(), OPENING_PAGE, 1).unwrap();
+        assert_eq!(company.publisher, NAME, "{problem}");
+        assert!(proof.is_none(), "{problem}");
+    }
+
+    let mut absent = opening_graph();
+    absent["@graph"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("identifier");
+    let mut no_id = opening_graph();
+    no_id["@graph"][0].as_object_mut().unwrap().remove("@id");
+    let mut nested = opening_graph();
+    let job = nested["@graph"].as_array_mut().unwrap().remove(1);
+    nested["@graph"][1]["mainEntity"] = job;
+    let mut duplicate_organization = opening_graph();
+    duplicate_organization["@graph"]
+        .as_array_mut()
+        .unwrap()
+        .push(organization());
+    let mut duplicate_posting = opening_graph();
+    duplicate_posting["@graph"]
+        .as_array_mut()
+        .unwrap()
+        .push(opening_graph()["@graph"][1].clone());
+    let mut conflicting_reference = opening_graph();
+    conflicting_reference["@graph"][1]["@id"] = json!(format!("{OPENING_PAGE}#jobs"));
+    conflicting_reference["@graph"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"@id":"#jobs", "title":"Different position"}));
+    let mut aliased_company = opening_graph();
+    aliased_company["@graph"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"@id":"/teams/rail#organization", "name":"Different publisher"}));
+    for graph in [
+        absent,
+        no_id,
+        nested,
+        duplicate_organization,
+        duplicate_posting,
+        conflicting_reference,
+        aliased_company,
+    ] {
+        let (company, proof) =
+            observed_opening(opening_html(&graph).as_bytes(), OPENING_PAGE, 1).unwrap();
+        assert_eq!(company.publisher, NAME);
+        assert!(proof.is_none(), "{graph}");
+    }
+}
+
+#[test]
+fn alternate_properties_and_contexts_cannot_redefine_the_hiring_organization() {
+    for (field, value) in [
+        (
+            "https://schema.org/hiringOrganization",
+            json!({"@id":"#other"}),
+        ),
+        ("schema:hiringOrganization", json!({"@id":"#other"})),
+        (
+            "https://schema.org/url",
+            json!("https://alder.example/another"),
+        ),
+        (
+            "company",
+            json!({"@context":{"name":"https://schema.org/hiringOrganization"},"name":"Other"}),
+        ),
+        (
+            "different",
+            json!({"@context":["https://schema.org",{"@vocab":"https://other.example/"}]}),
+        ),
+    ] {
+        let mut graph = opening_graph();
+        graph["@graph"][1][field] = value;
+        let (company, proof) =
+            observed_opening(opening_html(&graph).as_bytes(), OPENING_PAGE, 1).unwrap();
+        assert_eq!(company.publisher, NAME);
+        assert!(proof.is_none(), "{field}");
+    }
+}
+
+#[test]
+fn withholds_opening_evidence_from_normalized_sources_and_the_company_home() {
+    let html = opening_html(&opening_graph());
+    for source in [
+        OPENING_PAGE.replace("alder.example", "ALDER.example"),
+        OPENING_PAGE.replace("alder.example", "alder.example:443"),
+        format!("{OPENING_PAGE}?language=en"),
+        format!("{OPENING_PAGE}#jobs"),
+    ] {
+        let (_, proof) = observed_opening(html.as_bytes(), &source, 1).unwrap();
+        assert!(proof.is_none(), "{source}");
+    }
+    let home = format!("{OFFICIAL}/");
+    let body = html.replace(OPENING_PAGE, &home);
+    let (_, proof) = observed_opening(body.as_bytes(), &home, 1).unwrap();
+    assert!(proof.is_none());
+}
+
+#[test]
+fn detects_repeated_json_keys_at_every_depth() {
+    assert!(unique_json(br#"{"outer":[{"id":1,"id":2}]}"#).is_none());
+    assert!(unique_json(br#"{"outer":[{"id":1}]} null"#).is_none());
+    assert_eq!(
+        unique_json(br#"{"outer":[{"id":1}]}"#),
+        Some(json!({"outer": [{"id": 1}]}))
+    );
+}
+
+#[tokio::test]
+async fn uses_the_original_transport_and_refuses_proof_after_redirecting_back_to_the_same_page() {
+    for redirected in [false, true] {
+        let requests = RefCell::new(Vec::new());
+        let resolutions = RefCell::new(Vec::new());
+        let html = opening_html(&opening_graph());
+        let (observed, proof) = read_observation_with(
+            OPENING_PAGE,
+            Instant::now() + Duration::from_secs(8),
+            |host| {
+                resolutions.borrow_mut().push(host);
+                ready(Ok(vec![peer()]))
+            },
+            |url, _, remaining| {
+                let mut requests = requests.borrow_mut();
+                requests.push((url.to_string(), remaining));
+                ready(Ok(match (redirected, requests.len()) {
+                    (true, 1) => reply(302, Some("/teams/rail/temporary"), Vec::new()),
+                    (true, 2) => reply(302, Some(OPENING_PAGE), Vec::new()),
+                    _ => reply(200, None, html.as_bytes().to_vec()),
+                }))
+            },
+            true,
+        )
+        .await
+        .unwrap();
+        let expected = if redirected {
+            vec![
+                OPENING_PAGE,
+                "https://alder.example/teams/rail/temporary",
+                OPENING_PAGE,
+            ]
+        } else {
+            vec![OPENING_PAGE]
+        };
+        assert_eq!(
+            resolutions.into_inner(),
+            vec!["alder.example"; expected.len()]
+        );
+        assert_eq!(
+            requests.into_inner(),
+            expected
+                .into_iter()
+                .map(|url| (url.to_owned(), MAX_BODY_BYTES))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(observed.final_url, OPENING_PAGE);
+        assert_eq!(proof.is_some(), !redirected);
     }
 }
 

@@ -1,0 +1,372 @@
+//! A local note is independent from following, excluding and reinstating.
+//! The live editor retains a selector and revisions, never the applicant's words.
+use super::*;
+use crate::applicant_enrollment_bootstrap::linux::anchor::report_store::experience_store::{
+    self as notes, Change, CommitOutcome, Current,
+};
+use request::opaque;
+use selectors::NoteRowKey;
+use serde::Deserialize;
+use std::{collections::VecDeque, time::Duration};
+
+const MAX_EDITORS: usize = 16;
+const EDITOR_LIFETIME: Duration = Duration::from_secs(5 * 60);
+
+#[derive(Clone, Copy, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Location {
+    Company,
+    History,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "kebab-case", deny_unknown_fields)]
+pub(super) enum NoteAction {
+    OpenCompany {
+        #[serde(deserialize_with = "opaque")]
+        entry: Uuid,
+        #[serde(deserialize_with = "opaque")]
+        evidence: Uuid,
+    },
+    OpenHistory {
+        #[serde(deserialize_with = "opaque")]
+        entry: Uuid,
+        #[serde(deserialize_with = "opaque")]
+        note: NoteRowKey,
+    },
+    Save {
+        #[serde(deserialize_with = "opaque")]
+        entry: Uuid,
+        #[serde(deserialize_with = "opaque")]
+        editor: Uuid,
+        location: Location,
+        text: String,
+    },
+    Remove {
+        #[serde(deserialize_with = "opaque")]
+        entry: Uuid,
+        #[serde(deserialize_with = "opaque")]
+        editor: Uuid,
+        location: Location,
+    },
+    Check {
+        #[serde(deserialize_with = "opaque")]
+        entry: Uuid,
+        #[serde(deserialize_with = "opaque")]
+        editor: Uuid,
+        location: Location,
+    },
+}
+
+impl NoteAction {
+    pub(super) fn entry(&self) -> Uuid {
+        match self {
+            Self::OpenCompany { entry, .. }
+            | Self::OpenHistory { entry, .. }
+            | Self::Save { entry, .. }
+            | Self::Remove { entry, .. }
+            | Self::Check { entry, .. } => *entry,
+        }
+    }
+
+    fn location(&self) -> Location {
+        match self {
+            Self::OpenCompany { .. } => Location::Company,
+            Self::OpenHistory { .. } => Location::History,
+            Self::Save { location, .. }
+            | Self::Remove { location, .. }
+            | Self::Check { location, .. } => *location,
+        }
+    }
+
+    pub(super) fn purpose(&self) -> ApplicantPurpose {
+        match self.location() {
+            Location::Company => ApplicantPurpose::SavedEmployerDecision,
+            Location::History => ApplicantPurpose::EmployerDecisionHistory,
+        }
+    }
+
+    pub(super) fn access(&self) -> WritingAccess {
+        match self {
+            Self::Save { .. } | Self::Remove { .. } => WritingAccess::Write,
+            _ => WritingAccess::Read,
+        }
+    }
+}
+
+enum Target {
+    Company(Box<SavedEmployerReview>),
+    History(NoteRowKey),
+}
+
+impl Target {
+    fn location(&self) -> Location {
+        match self {
+            Self::Company(_) => Location::Company,
+            Self::History(_) => Location::History,
+        }
+    }
+}
+
+struct Pending {
+    editor: Uuid,
+    intended: Uuid,
+    removed: bool,
+}
+
+struct Editing {
+    key: Uuid,
+    revision: Option<Uuid>,
+    populated: bool,
+    previous: Option<Pending>,
+}
+
+struct Editor {
+    target: Target,
+    expires: Instant,
+    editing: Editing,
+}
+
+#[derive(Default)]
+pub(super) struct Editors(VecDeque<Editor>);
+
+fn ready(editor: Uuid, current: Current) -> Value {
+    json!({"status":"ready","editor":editor,"text":current.text})
+}
+
+pub(super) struct NoteVisit<'a> {
+    pub owner: &'a HeldWritingOwner<'a>,
+    pub entry: store::Entry,
+    pub live: &'a dyn Fn() -> bool,
+    pub views: &'a DecisionViews,
+    pub selected: Option<Selection<'a>>,
+}
+
+impl NoteVisit<'_> {
+    /// A closed decision can identify the original company for private history.
+    /// Its old evidence grants neither reinstatement nor a new public action.
+    fn historical_employer(&self, key: NoteRowKey) -> Result<Uuid, Unavailable> {
+        let account =
+            store::selected_account(self.owner, self.entry, self.live).map_err(|_| Unavailable)?;
+        let row = self
+            .views
+            .0
+            .try_borrow()
+            .map_err(|_| Unavailable)?
+            .note_row(account, key, Instant::now())?;
+        let original = row.decision.original_request();
+        let facts = prepared::inspect_original(original, account).map_err(|_| Unavailable)?;
+        let CheckOutcome::Recorded {
+            receipt, employer, ..
+        } = store::check(self.owner, self.entry, self.live, original).map_err(|_| Unavailable)?
+        else {
+            return Err(Unavailable);
+        };
+        let observed = &receipt.decision;
+        if facts.closing
+            || receipt.outcome != decisions::ReceiptOutcome::Excluded
+            || employer != row.employer
+            || observed.original_request() != original
+            || observed.cue != row.decision.cue
+            || observed.excluded_at != row.decision.excluded_at
+            || observed.scope != row.decision.scope
+            || observed.closure_request() != row.decision.closure_request()
+        {
+            return Err(Unavailable);
+        }
+        Ok(facts.company)
+    }
+
+    fn admitted<T>(
+        &self,
+        target: &Target,
+        expires: Instant,
+        run: impl FnOnce(Uuid, &dyn Fn() -> bool) -> Result<T, Unavailable>,
+    ) -> Result<T, Unavailable> {
+        let live = || Instant::now() < expires && (self.live)();
+        if !live() {
+            return Err(Unavailable);
+        }
+        let result = match target {
+            Target::Company(review) => self
+                .selected
+                .as_ref()
+                .ok_or(Unavailable)?
+                .verify(review, |current| {
+                    run(review.evidence().company, &|| live() && current())
+                })?,
+            Target::History(key) => run(self.historical_employer(*key)?, &live)?,
+        };
+        live().then_some(result).ok_or(Unavailable)
+    }
+
+    fn open(&self, editors: &mut VecDeque<Editor>, target: Target) -> Result<Value, Unavailable> {
+        let expires = Instant::now() + EDITOR_LIFETIME;
+        let current = self.admitted(&target, expires, |company, live| {
+            notes::read(self.owner, company, live).map_err(|_| Unavailable)
+        })?;
+        let key = Uuid::new_v4();
+        if editors.len() == MAX_EDITORS {
+            editors.pop_front();
+        }
+        editors.push_back(Editor {
+            target,
+            expires,
+            editing: Editing {
+                key,
+                revision: current.revision,
+                populated: current.text.is_some(),
+                previous: None,
+            },
+        });
+        Ok(ready(key, current))
+    }
+
+    pub(super) fn perform(
+        &self,
+        action: NoteAction,
+        review: Option<SavedEmployerReview>,
+    ) -> Result<Value, Unavailable> {
+        let mut state = self.views.1.try_borrow_mut().map_err(|_| Unavailable)?;
+        let editors = &mut state.0;
+        let now = Instant::now();
+        editors.retain(|editor| editor.expires > now);
+        let location = action.location();
+        let key = match action {
+            NoteAction::OpenCompany { .. } => {
+                return self.open(
+                    editors,
+                    Target::Company(Box::new(review.ok_or(Unavailable)?)),
+                );
+            }
+            NoteAction::OpenHistory { note, .. } => {
+                return self.open(editors, Target::History(note));
+            }
+            NoteAction::Save { editor, .. }
+            | NoteAction::Remove { editor, .. }
+            | NoteAction::Check { editor, .. } => editor,
+        };
+        let removing = matches!(action, NoteAction::Remove { .. });
+        let checking = matches!(action, NoteAction::Check { .. });
+        let editor = editors
+            .iter_mut()
+            .find(|editor| {
+                let state = &editor.editing;
+                editor.target.location() == location
+                    && if checking {
+                        state
+                            .previous
+                            .as_ref()
+                            .is_some_and(|pending| pending.editor == key)
+                    } else {
+                        state.key == key
+                    }
+            })
+            .ok_or(Unavailable)?;
+        let editing = &mut editor.editing;
+        self.admitted(&editor.target, editor.expires, |company, live| {
+            let change = match action {
+                NoteAction::Check { .. } => {
+                    let intended = editing.previous.as_ref().ok_or(Unavailable)?;
+                    let current =
+                        notes::read(self.owner, company, live).map_err(|_| Unavailable)?;
+                    if current.revision != Some(intended.intended)
+                        || current.text.is_none() != intended.removed
+                    {
+                        return Ok(json!({"status":"conflict"}));
+                    }
+                    editing.revision = current.revision;
+                    editing.populated = current.text.is_some();
+                    return Ok(ready(editing.key, current));
+                }
+                NoteAction::Save { text, .. } => {
+                    let Ok(change) = Change::save(editing.revision, text) else {
+                        return Ok(json!({"status":"invalid"}));
+                    };
+                    change
+                }
+                NoteAction::Remove { .. } if editing.populated => {
+                    Change::remove(editing.revision.ok_or(Unavailable)?)
+                }
+                _ => return Err(Unavailable),
+            };
+            // Consume only this editor before entering the writer. A lost
+            // response can recover its intended revision with a passive read.
+            editing.previous = Some(Pending {
+                editor: key,
+                intended: change.revision(),
+                removed: removing,
+            });
+            editing.key = Uuid::new_v4();
+            match notes::commit(self.owner, company, live, &change) {
+                Ok(CommitOutcome::Recorded(current)) if change.confirms(&current) => {
+                    editing.revision = current.revision;
+                    editing.populated = current.text.is_some();
+                    Ok(json!({"status":"recorded","editor":editing.key}))
+                }
+                Ok(CommitOutcome::Conflict) => Ok(json!({"status":"conflict"})),
+                _ => Ok(json!({"status":"not-confirmed"})),
+            }
+        })
+    }
+}
+
+/// Ordinary Direct can use only the verified company currently in view.
+/// No historical selector or mutation reaches an issuer through this command.
+#[tauri::command]
+pub(crate) fn visit_company_note<R: tauri::Runtime>(
+    window: WebviewWindow<R>,
+    state: State<'_, Arc<Entries>>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<Value, FollowedCompanyShelfError> {
+    use FollowedCompanyShelfError::{StaleParent, Unavailable as Held};
+    let caller = Caller::from_window(&window).map_err(|_| StaleParent)?;
+    let action: NoteAction =
+        company_shelf::company_envelope(window.label(), request.body()).map_err(|_| Held)?;
+    if action.location() != Location::Company {
+        return Err(Held);
+    }
+    let entry = action.entry();
+    let result = visit_note(&window, &state, &caller, action);
+    // Retire text on a lost parent even if the operation completed. A live
+    // child can still check an uncertain result without repeating its write.
+    if Caller::from_window(&window).map_err(|_| StaleParent)? != caller
+        || state.current_company_child(&caller, entry).is_err()
+    {
+        return Err(StaleParent);
+    }
+    result.map_err(|_| Held)
+}
+
+/// Only the controlled integration host registers both company and history actions.
+#[cfg(test)]
+#[tauri::command]
+pub(crate) fn visit_private_experience<R: tauri::Runtime>(
+    window: WebviewWindow<R>,
+    state: State<'_, Arc<Entries>>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<Value, Unavailable> {
+    let caller = Caller::from_window(&window)?;
+    let action: NoteAction =
+        company_shelf::company_envelope(window.label(), request.body()).map_err(|_| Unavailable)?;
+    visit_note(&window, &state, &caller, action)
+}
+
+fn visit_note<R: tauri::Runtime>(
+    window: &WebviewWindow<R>,
+    state: &Entries,
+    caller: &Caller,
+    action: NoteAction,
+) -> Result<Value, Unavailable> {
+    let review = match &action {
+        NoteAction::OpenCompany { entry, evidence } => {
+            Some(state.selected_employer(window, *entry, *evidence)?)
+        }
+        _ => None,
+    };
+    if caller != &Caller::from_window(window)? {
+        return Err(Unavailable);
+    }
+    let issuer = applicant_issuer(window, action.purpose()).ok_or(Unavailable)?;
+    state.visit_employer(caller, issuer.as_ref(), VisitAction::Note(action), review)
+}

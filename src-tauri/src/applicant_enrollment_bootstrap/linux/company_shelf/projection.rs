@@ -1,15 +1,17 @@
-//! The bounded current-goal projection from one independently held version-one
+//! The bounded current-goal projection from one independently held
 //! company pair. Private reasons, proofs, observations and receipts are used only
 //! to verify the result and never cross the renderer boundary.
 use super::{
     super::{
-        company_consent::{ReviewedChannel, ReviewedObservation},
+        company_consent::{ReviewedChannel, ReviewedObservation, ReviewedOpening},
         company_lifecycle::{Hex, ReadyShelf},
     },
-    schema,
+    schema::{self, StoreVersion},
+    stores_openings,
 };
 use crate::saved_goal_entries::CompanyLabel;
 use private_sqlite::{PreparedRows, PrivateStoreUnavailable};
+use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -97,6 +99,107 @@ impl IdentityProof {
     }
 }
 
+#[cfg(test)]
+fn exclusion_cue(proof: &str) -> Result<String> {
+    qualifying_cue(proof)?.ok_or(PrivateStoreUnavailable)
+}
+
+fn qualifying_cue(proof: &str) -> Result<Option<String>> {
+    let proof = IdentityProof::parse(proof)?;
+    let authority =
+        url::Url::parse(&proof.source_authority).map_err(|_| PrivateStoreUnavailable)?;
+    if authority.scheme() != "https"
+        || authority.host_str() != Some(proof.official_domain.as_str())
+        || !authority.username().is_empty()
+        || authority.password().is_some()
+    {
+        return Err(PrivateStoreUnavailable);
+    }
+    let cue = if let Some(registration) = proof
+        .organization_identifier
+        .as_deref()
+        .filter(|value| label_text(value, 256) && !value.contains("://"))
+    {
+        match proof.jurisdiction.as_deref() {
+            Some(jurisdiction) => format!(
+                "{} · {jurisdiction} · {registration}",
+                proof.official_domain
+            ),
+            None => format!("{} · {registration}", proof.official_domain),
+        }
+    } else {
+        // A node URL and a shared hostname are not a registration. Accept a
+        // separately attributed, exact organization path when it is the cue
+        // actually recorded in the verified company label.
+        if authority.path() == "/" || proof.qualifier.as_deref() != Some(authority.path()) {
+            return Ok(None);
+        }
+        format!("{}{}", proof.official_domain, authority.path())
+    };
+    Ok(label_text(&cue, 256).then_some(cue))
+}
+
+pub(super) fn unique_exclusion_cue(
+    rows: &PreparedRows<'_>,
+    company: Uuid,
+    current: &ReviewedObservation,
+    label: &CompanyLabel,
+) -> Result<String> {
+    qualifying_exclusion_cue(rows, company, current, label)?.ok_or(PrivateStoreUnavailable)
+}
+
+pub(super) fn qualifying_exclusion_cue(
+    rows: &PreparedRows<'_>,
+    company: Uuid,
+    current: &ReviewedObservation,
+    label: &CompanyLabel,
+) -> Result<Option<String>> {
+    if reviewed_company_label(current)? != *label {
+        return Err(PrivateStoreUnavailable);
+    }
+    let Some(cue) = qualifying_cue(&current.source_proof)? else {
+        return Ok(None);
+    };
+    let count: u32 = rows.query_row(
+        "SELECT count(*) FROM followed_company_identities WHERE name=?1 AND official_domain=?2",
+        rusqlite::params![label.name, label.official_domain],
+        |row| row.get(0),
+    )?;
+    if count == 0 {
+        return Err(PrivateStoreUnavailable);
+    }
+    if count > ACTIVE_GOAL_LIMIT {
+        return Ok(None);
+    }
+    let mut matched = false;
+    let mut ambiguous = false;
+    for offset in 0..count {
+        let (id, proof): (Vec<u8>, String) = rows.query_row(
+            "SELECT id,identity_proof FROM followed_company_identities
+             WHERE name=?1 AND official_domain=?2 AND length(CAST(identity_proof AS BLOB)) BETWEEN 1 AND 8192
+             ORDER BY id LIMIT 1 OFFSET ?3",
+            rusqlite::params![label.name, label.official_domain, offset],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let peer = IdentityProof::parse(&proof)?;
+        if peer.name != label.name || peer.official_domain != label.official_domain {
+            return Err(PrivateStoreUnavailable);
+        }
+        if Uuid::from_bytes(self::id(id)?) == company {
+            if matched || proof != current.source_proof {
+                return Err(PrivateStoreUnavailable);
+            }
+            matched = true;
+        } else if qualifying_cue(&proof)?.is_none_or(|peer| peer == cue) {
+            ambiguous = true;
+        }
+    }
+    if !matched {
+        return Err(PrivateStoreUnavailable);
+    }
+    Ok((!ambiguous).then_some(cue))
+}
+
 pub(super) fn check_reviewed_observation(value: &ReviewedObservation) -> Result<()> {
     reviewed_company_label(value).map(|_| ())
 }
@@ -133,6 +236,14 @@ pub(super) fn reviewed_company_label(value: &ReviewedObservation) -> Result<Comp
             || !bounded_text(&channel.scope, 1024)
             || !bounded_text(&channel.instructions, 16384)
             || !bounded_text(&channel.excerpt, 16384))
+    {
+        return Err(PrivateStoreUnavailable);
+    }
+    if value.opening().is_some()
+        && (value.source_url != value.final_url
+            || value.source_url == proof.source_authority
+            || value.publisher != proof.name
+            || proof.organization_identifier.is_none())
     {
         return Err(PrivateStoreUnavailable);
     }
@@ -246,6 +357,7 @@ struct Observation {
     channel_instructions: Option<String>,
     channel_excerpt: Option<String>,
     evidence_digest: Vec<u8>,
+    opening: Option<ReviewedOpening>,
 }
 
 impl Observation {
@@ -263,7 +375,7 @@ impl Observation {
         if count != 1 {
             return Err(PrivateStoreUnavailable);
         }
-        Ok(rows.query_row(
+        let mut observed = rows.query_row(
             "SELECT id,association,company,source_url,final_url,publisher,observed_at,publisher_date,excerpt,
                     source_body_digest,source_proof,channel_destination,channel_scope,channel_instructions,
                     channel_excerpt,evidence_digest
@@ -288,8 +400,30 @@ impl Observation {
                 body_digest: row.get(9)?, source_proof: row.get(10)?, channel_destination: row.get(11)?,
                 channel_scope: row.get(12)?, channel_instructions: row.get(13)?, channel_excerpt: row.get(14)?,
                 evidence_digest: row.get(15)?,
+                opening: None,
             }),
-        )?)
+        )?;
+        if stores_openings(rows)? {
+            let companion: Option<(i64, String, String)> = rows
+                .query_row(
+                    "SELECT version,board_url,title FROM followed_company_openings
+                     WHERE observation=?1 AND association=?2 AND company=?3",
+                    rusqlite::params![id.as_slice(), association.as_slice(), company.as_slice()],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .optional()?;
+            if let Some((version, board_url, title)) = companion {
+                if version != 1 {
+                    return Err(PrivateStoreUnavailable);
+                }
+                observed.opening = Some(ReviewedOpening::read_fields(
+                    &observed.final_url,
+                    board_url,
+                    title,
+                )?);
+            }
+        }
+        Ok(observed)
     }
 
     fn verify(
@@ -351,7 +485,11 @@ impl Observation {
             source_body_digest: body_digest,
             source_proof: self.source_proof,
             channel,
+            opening: self.opening,
         };
+        if observed.opening().is_some() {
+            check_reviewed_observation(&observed)?;
+        }
         if evidence_digest(&observed, expected, association, company)? != expected_digest {
             return Err(PrivateStoreUnavailable);
         }
@@ -403,7 +541,17 @@ pub(super) fn evidence_digest(
     let mut actual = Sha256::new();
     actual.update(b"kareero-company-observation-v1\0");
     actual.update(canonical);
-    Ok(actual.finalize().into())
+    let legacy: [u8; 32] = actual.finalize().into();
+    let Some(opening) = observed.opening() else {
+        return Ok(legacy);
+    };
+    let mut positive = Sha256::new();
+    positive.update(b"kareero-company-observation-opening-v2\0");
+    positive.update(
+        serde_json::to_vec(&(Hex(legacy), 1u8, opening.board_url(), opening.title()))
+            .map_err(|_| PrivateStoreUnavailable)?,
+    );
+    Ok(positive.finalize().into())
 }
 
 fn require_outcomes(
@@ -460,19 +608,35 @@ fn require_outcomes(
 }
 
 pub(super) fn qualify_store(rows: &PreparedRows<'_>, ready: &ReadyShelf) -> Result<()> {
-    schema::require(rows)?;
+    let version = schema::require(rows)?;
     let owner_count: u32 =
         rows.query_row("SELECT count(*) FROM followed_company_store", [], |row| {
             row.get(0)
         })?;
     let owner: bool = rows.query_row(
         "SELECT EXISTS(SELECT 1 FROM followed_company_store WHERE slot=1 AND signature='kareero-followed-companies'
-            AND version=1 AND scope=?1 AND applicant=?2 AND enrollment=?3)",
-        rusqlite::params![ready.scope.as_slice(), ready.applicant.as_bytes().as_slice(), ready.enrollment.as_bytes().as_slice()],
+            AND version=?1 AND scope=?2 AND applicant=?3 AND enrollment=?4)",
+        rusqlite::params![version as i64, ready.scope.as_slice(), ready.applicant.as_bytes().as_slice(), ready.enrollment.as_bytes().as_slice()],
         |row| row.get(0),
     )?;
     if owner_count != 1 || !owner {
         return Err(PrivateStoreUnavailable);
+    }
+    if version == StoreVersion::Openings {
+        let invalid: bool = rows.query_row(
+            "SELECT EXISTS(SELECT 1 FROM followed_company_openings AS o
+                LEFT JOIN followed_company_observations AS evidence
+                  ON (evidence.id,evidence.association,evidence.company)
+                   = (o.observation,o.association,o.company)
+               WHERE evidence.id IS NULL OR o.version!=1
+                  OR length(CAST(o.board_url AS BLOB)) NOT BETWEEN 1 AND 2048
+                  OR length(CAST(o.title AS BLOB)) NOT BETWEEN 1 AND 256)",
+            [],
+            |row| row.get(0),
+        )?;
+        if invalid {
+            return Err(PrivateStoreUnavailable);
+        }
     }
     for (table, limit) in STORE_LIMITS {
         if row_count(rows, table)? > limit {
@@ -573,4 +737,79 @@ pub(super) fn read_scope(
     }
     super::follow::verify_duplicate_decisions(rows, ready, goal)?;
     Ok(companies)
+}
+
+#[cfg(test)]
+mod employer_cue_tests {
+    use super::*;
+    use provider_connections::company_source::{CompanyIdentityProof, CompanyObservation};
+
+    fn observed(
+        identifier: Option<&str>,
+        authority: &str,
+        qualifier: Option<&str>,
+    ) -> ReviewedObservation {
+        ReviewedObservation::from_source(CompanyObservation {
+            source_url: "https://alder.example/teams/rail/office".into(),
+            final_url: "https://alder.example/teams/rail/office".into(),
+            publisher: "Alder Works".into(),
+            observed_at: 1_700_000_000,
+            publisher_date: None,
+            excerpt: "Public company evidence.".into(),
+            source_body_digest: [17; 32],
+            source_proof: CompanyIdentityProof {
+                version: 1,
+                name: "Alder Works".into(),
+                official_domain: "alder.example".into(),
+                qualifier: qualifier.map(str::to_owned),
+                publisher: "Alder Works".into(),
+                source_authority: authority.into(),
+                jurisdiction: Some("Synthetic jurisdiction".into()),
+                organization_identifier: identifier.map(str::to_owned),
+                corroboration: "Independently attributed company evidence.".into(),
+            },
+            channel: None,
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn exact_registrations_distinguish_same_name_and_domain_without_using_private_reason() {
+        let registration = |id| {
+            let page = observed(Some(id), "https://alder.example/", Some(id));
+            exclusion_cue(&page.source_proof).unwrap()
+        };
+        let rail = registration("Trade register: Synthetic 47");
+        let maritime = registration("Trade register: Synthetic 91");
+        assert_ne!(rail, maritime);
+        assert!(rail.contains("Trade register: Synthetic 47"));
+        assert!(maritime.contains("Trade register: Synthetic 91"));
+        assert!(rail.len() <= 256 && maritime.len() <= 256);
+    }
+
+    #[test]
+    fn a_root_hostname_or_url_fragment_is_not_a_positive_organization_cue() {
+        for identifier in [None, Some("https://alder.example/#organization")] {
+            let page = observed(identifier, "https://alder.example/", identifier);
+            assert!(exclusion_cue(&page.source_proof).is_err());
+        }
+        let page = observed(
+            None,
+            "https://alder.example/teams/rail",
+            Some("/teams/rail"),
+        );
+        assert_eq!(
+            exclusion_cue(&page.source_proof).unwrap(),
+            "alder.example/teams/rail"
+        );
+        let page = observed(
+            None,
+            "https://alder.example/teams/rail",
+            Some("/teams/maritime"),
+        );
+        assert!(exclusion_cue(&page.source_proof).is_err());
+        let registration = "é".repeat(120);
+        let page = observed(Some(&registration), "https://alder.example/", None);
+        assert!(exclusion_cue(&page.source_proof).is_err());
+    }
 }

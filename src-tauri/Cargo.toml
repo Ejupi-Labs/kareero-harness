@@ -10,6 +10,8 @@ edition = "2024"
 enrollment-custody-proof = []
 owned-portal-qualification = ["provider-connections/owned-portal-keychain"]
 local-letter-counter = []
+verified-employer-openings = []
+protected-employer-discovery = ["verified-employer-openings"]
 
 [workspace]
 members = ["crates/listing-inbox", "crates/controlled-portal", "crates/windows-distribution", "crates/provider-connections", "crates/campaign-launcher"]

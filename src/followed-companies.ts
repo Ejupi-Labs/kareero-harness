@@ -2,6 +2,8 @@ import { escapeHtml } from './workspace-controls';
 import { captureDocumentScroll } from './document-recovery-feedback';
 import { verifiedOpeningActivationKey } from './verified-openings';
 import { focusWorkspaceControl } from './workspace-focus';
+import { mountSavedEmployerExclusion, type SavedEmployerExclusionPort } from './excluded-employers';
+import { mountPrivateExperience, type PrivateExperiencePort } from './private-experience';
 import {
   companyText, officialPageUrl, type CompanyDetails, type CompanyFollowResult,
   type CompanyReview, type CompanyShelf, type CompanySource, type CompanySourceCheck,
@@ -116,12 +118,19 @@ export function mountFollowedCompanies(
   native: FollowedCompaniesNative,
   goalTitle: string,
   current: () => boolean,
+  exclusionPort?: SavedEmployerExclusionPort,
+  companyNote?: PrivateExperiencePort,
 ) {
   const doc = host.ownerDocument;
   const view = doc.defaultView!;
   let companies = initial.status === 'available' ? initial.companies : [];
   let pane: AbortController | undefined;
   let disposed = false;
+  let privateNote: ReturnType<typeof mountPrivateExperience> | undefined;
+
+  function mayLeave() {
+    return privateNote?.mayLeave() ?? true;
+  }
 
   function begin(markup: string) {
     pane?.abort();
@@ -184,7 +193,9 @@ export function mountFollowedCompanies(
     doc.addEventListener('visibilitychange', () => { if (doc.hidden) releaseKeys(); }, { signal });
   }
 
-  function focusLease(trigger: HTMLElement, paneSignal: AbortSignal, ignoreBlockedRepeat = false) {
+  function focusLease(
+    trigger: HTMLElement, paneSignal: AbortSignal, ignoreBlockedRepeat = false, duringFocusIn = false,
+  ) {
     const temporary = new AbortController();
     const { signal } = temporary;
     const left = view.scrollX, top = view.scrollY;
@@ -196,11 +207,23 @@ export function mountFollowedCompanies(
       selection?.rangeCount, selection?.isCollapsed,
     ] as const;
     const selection = doc.getSelection();
-    const startingSelection = selectionPosition(selection);
+    let startingSelection = selectionPosition(selection);
     const sameSelection = () => selectionPosition(doc.getSelection())
       .every((value, index) => value === startingSelection[index]);
     let owns = doc.activeElement === trigger && doc.hasFocus() && selection?.isCollapsed !== false;
     const retire = () => { owns = false; };
+    if (duringFocusIn && trigger instanceof HTMLButtonElement) {
+      // A browser can move the collapsed caret onto a button just after
+      // focusin. Accept only that move in this turn, keeping the scroll,
+      // selection and input listeners active throughout the transfer.
+      queueMicrotask(() => {
+        if (!owns || signal.aborted || doc.activeElement !== trigger || !sameScroll()) return;
+        const caret = doc.getSelection();
+        if (caret?.isCollapsed && caret.rangeCount === 1 && caret.anchorNode === trigger && caret.anchorOffset === 0) {
+          startingSelection = selectionPosition(caret);
+        }
+      });
+    }
     for (const event of ['focusin', 'pointerdown', 'visibilitychange']) {
       doc.addEventListener(event, retire, { signal });
     }
@@ -493,9 +516,10 @@ export function mountFollowedCompanies(
         <p data-company-note role="status" aria-live="polite" aria-atomic="true">Reading saved company evidence…</p>
         <div class="actions">${companyButton('Go back to the list', 'back')}</div>
         <div data-company-detail></div>
+        ${exclusionPort ? '<div data-company-exclusion-review></div>' : ''}
         <p class="company-source-notice" data-company-source-note role="status" aria-live="polite" aria-atomic="true"></p>
       </section>`);
-    listen('back', signal, () => returnToList(company));
+    listen('back', signal, () => { if (mayLeave()) returnToList(company); });
     host.querySelector<HTMLElement>('#company-detail-heading')!.focus();
     const note = find('note');
     const detail = find('detail');
@@ -506,8 +530,17 @@ export function mountFollowedCompanies(
     if (native.officialCompanyChecks || native.officialCompanyWebsites) protectActivationKeys(sourceActions, signal, true);
     let rendered: AbortController | undefined;
     let activeEvidence: string | null = null;
+    let exclusion: ReturnType<typeof mountSavedEmployerExclusion> | undefined;
+
+    function retireExclusion() {
+      exclusion?.dispose();
+      exclusion = undefined;
+    }
 
     function retireEvidence() {
+      retireExclusion();
+      privateNote?.dispose();
+      privateNote = undefined;
       if (activeEvidence === null) return;
       const evidence = activeEvidence;
       activeEvidence = null;
@@ -571,7 +604,36 @@ export function mountFollowedCompanies(
             ${companyButton('View saved result', 'read-saved', false, 'hidden')}
           </div>
           <p data-company-kept-source class="hint" hidden></p>
-        </div>`;
+        </div>
+        ${exclusionPort ? '<div data-company-exclusion-action></div>' : ''}`;
+
+      const verified = value.checkStatus === 'confirmed' || value.checkStatus === 'unchanged';
+      if (exclusionPort && verified) {
+        exclusion = mountSavedEmployerExclusion({
+          opener: find('exclusion-action'), panel: find('exclusion-review'), source: detail,
+          evidence: value.evidence, port: exclusionPort, current: admits,
+        });
+        detailSignal.addEventListener('abort', retireExclusion, { once: true });
+      }
+      const notePort = companyNote ?? exclusionPort?.privateExperience;
+      if (notePort && verified) {
+        const noteRoot = doc.createElement('div');
+        noteRoot.className = 'company-private-note';
+        find('reason').closest('.company-reason')!.after(noteRoot);
+        const openedNote = mountPrivateExperience({
+          root: noteRoot, target: { kind: 'company', evidence: value.evidence },
+          employer: identity, port: notePort, current: admits,
+          ordinary: companyNote ? {
+            captureFocus: (trigger, duringFocusIn) => focusLease(trigger, detailSignal, true, duringFocusIn),
+            protectActivation: (controls, noteSignal) => protectActivationKeys(controls, noteSignal, true),
+          } : undefined,
+        });
+        privateNote = openedNote;
+        detailSignal.addEventListener('abort', () => {
+          openedNote.dispose();
+          if (privateNote === openedNote) privateNote = undefined;
+        }, { once: true });
+      }
 
       let resolution: CompanySourceCheck | undefined;
       let refreshing = false;
@@ -616,6 +678,7 @@ export function mountFollowedCompanies(
 
       async function reread(focus: ReturnType<typeof focusLease>, button: HTMLButtonElement,
         attempted: CompanySourceCheck | 'website', deliberate = false) {
+        if (!mayLeave()) { focus.release(); return; }
         refreshing = true;
         disable(button, true);
         retainHistory();
@@ -672,7 +735,10 @@ export function mountFollowedCompanies(
       }
 
       const checkOfficial = listen('check-official', detailSignal, trigger => {
-        if (!native.officialCompanyChecks || !admits()) return;
+        if (!native.officialCompanyChecks || !admits() || !mayLeave()) return;
+        retireExclusion();
+        privateNote?.dispose();
+        privateNote = undefined;
         disable(trigger, true);
         if (website) disable(website, true);
         const focus = focusLease(trigger, detailSignal, true);
@@ -704,7 +770,7 @@ export function mountFollowedCompanies(
           void reread(focusLease(trigger, detailSignal, true), trigger, 'website');
         });
         listen('open-source', detailSignal, trigger => {
-          if (!admits()) return;
+          if (!admits() || (companyNote && !mayLeave())) return;
           disable(trigger, true);
           disable(checkOfficial, true);
           websiteNotice.textContent = 'Opening the saved page…';
@@ -775,5 +841,5 @@ export function mountFollowedCompanies(
   }
 
   returnToList();
-  return { dispose() { disposed = true; pane?.abort(); host.replaceChildren(); } };
+  return { mayLeave, dispose() { disposed = true; pane?.abort(); host.replaceChildren(); } };
 }

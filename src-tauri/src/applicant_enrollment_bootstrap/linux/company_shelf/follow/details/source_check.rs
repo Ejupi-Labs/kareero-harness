@@ -3,7 +3,10 @@ use super::{
     CompanyCheckStatus, CompanyObservation, ReadyShelf, Result, SavedCompany, current_row,
     read_observation,
 };
-use crate::applicant_enrollment_bootstrap::linux::company_consent::ReviewedObservation;
+use crate::applicant_enrollment_bootstrap::linux::{
+    company_consent::{ReviewedObservation, ReviewedOpening},
+    company_shelf::stores_openings,
+};
 use private_sqlite::{PreparedRows, PrivateStoreUnavailable};
 use rusqlite::params;
 use uuid::Uuid;
@@ -43,6 +46,35 @@ impl SourceEvidence {
     }
 }
 
+/// Public facts of the verified employer. No Follow reason, original
+/// request, transport evidence, or renderer authority accompanies this value.
+#[derive(Clone, Eq, PartialEq)]
+pub(crate) struct VerifiedEmployerEvidence {
+    pub(crate) company: Uuid,
+    pub(crate) association: Uuid,
+    pub(crate) observation: Uuid,
+    pub(crate) goal: Uuid,
+    pub(crate) observed_at: i64,
+    pub(crate) name: String,
+    pub(crate) cue: String,
+    opening: Option<(String, ReviewedOpening)>,
+}
+
+impl VerifiedEmployerEvidence {
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "The later two-owner join consumes this native readback"
+        )
+    )]
+    pub(crate) fn opening(&self) -> Option<(&str, &str, &str)> {
+        self.opening
+            .as_ref()
+            .map(|(page, opening)| (page.as_str(), opening.board_url(), opening.title()))
+    }
+}
+
 /// A native connector may supply a qualified observation, or a separately
 /// observed failure without new evidence. This type has no renderer decoder.
 #[allow(clippy::large_enum_variant)]
@@ -68,6 +100,89 @@ fn read_source_evidence(
     let current = read_observation(rows, ready, goal, &linked, linked.current)?;
     let status = CompanyCheckStatus::from_record(&linked.status)?;
     Ok(SourceEvidence::new(saved, current, status))
+}
+
+pub(crate) fn read_verified_employer(
+    rows: &PreparedRows<'_>,
+    ready: &ReadyShelf,
+    goal: Uuid,
+    saved: &SavedCompany,
+) -> Result<(SourceEvidence, VerifiedEmployerEvidence)> {
+    let current = read_source_evidence(rows, ready, goal, saved)?;
+    let original = saved.original_receipt().receipt();
+    if !exclusion_status(
+        current.status(),
+        current.current.id() == original.observation,
+    ) {
+        return Err(PrivateStoreUnavailable);
+    }
+    let observation = current.current();
+    let cue = super::projection::unique_exclusion_cue(
+        rows,
+        original.company,
+        observation,
+        saved.label(),
+    )?;
+    let evidence = VerifiedEmployerEvidence::from_current(&current.current, saved.label(), cue);
+    Ok((current, evidence))
+}
+
+impl VerifiedEmployerEvidence {
+    fn from_current(
+        current: &CompanyObservation,
+        label: &crate::saved_goal_entries::CompanyLabel,
+        cue: String,
+    ) -> Self {
+        let observation = current.observation();
+        Self {
+            company: current.company,
+            association: current.association,
+            observation: current.id(),
+            goal: current.goal,
+            observed_at: observation.observed_at,
+            name: label.name.clone(),
+            cue,
+            opening: observation
+                .opening()
+                .cloned()
+                .filter(|_| cfg!(feature = "verified-employer-openings"))
+                .map(|opening| (observation.final_url.clone(), opening)),
+        }
+    }
+}
+
+#[cfg(feature = "protected-employer-discovery")]
+mod discovery;
+#[cfg(feature = "protected-employer-discovery")]
+pub(crate) use discovery::{DiscoveryCompany, read_discovery_companies};
+
+fn exclusion_status(status: CompanyCheckStatus, original: bool) -> bool {
+    matches!(
+        (status, original),
+        (CompanyCheckStatus::Confirmed, true)
+            | (CompanyCheckStatus::Changed, false)
+            | (CompanyCheckStatus::Unchanged, _)
+    )
+}
+
+#[cfg(test)]
+#[test]
+fn exclusion_refuses_crossed_or_disputed_observation_status() {
+    use CompanyCheckStatus::*;
+    for (status, original, allowed) in [
+        (Confirmed, true, true),
+        (Confirmed, false, false),
+        (Changed, true, false),
+        (Changed, false, true),
+        (Unchanged, false, true),
+        (Unchanged, true, true),
+        (Unavailable, true, false),
+        (Unavailable, false, false),
+        (WrongPublisher, true, false),
+        (WrongPublisher, false, false),
+    ] {
+        assert_eq!(exclusion_status(status, original), allowed);
+    }
 }
 
 pub(crate) fn require_source_evidence(
@@ -126,6 +241,13 @@ fn same_material(saved: &ReviewedObservation, new: &ReviewedObservation) -> bool
         && saved.channel == new.channel
 }
 
+fn opening_advances(saved: &ReviewedObservation, new: &ReviewedObservation) -> bool {
+    saved.opening() != new.opening()
+        || (new.opening().is_some()
+            && (saved.observed_at != new.observed_at
+                || saved.source_body_digest != new.source_body_digest))
+}
+
 /// Waited-for network outcomes are interpreted only in the rejoined original
 /// Ready transaction. Changed evidence receives one new native observation.
 pub(crate) fn apply_source_check(
@@ -149,37 +271,45 @@ pub(crate) fn apply_source_check(
         }
         SourceCheckResponse::Unavailable => CompanyCheckStatus::Unavailable,
         SourceCheckResponse::WrongPublisher => CompanyCheckStatus::WrongPublisher,
-        SourceCheckResponse::Page(page) => {
+        SourceCheckResponse::Page(mut page) => {
+            if page.opening().is_some() && !stores_openings(rows)? {
+                page.opening = None;
+            }
             if page.source_url != old.source_url {
                 return Err(PrivateStoreUnavailable);
             }
             super::projection::check_reviewed_observation(&page)?;
             if page.source_proof != old.source_proof || page.publisher != old.publisher {
                 CompanyCheckStatus::WrongPublisher
-            } else if same_material(old, &page) {
-                CompanyCheckStatus::Unchanged
             } else {
-                let id = Uuid::new_v4();
-                let original = saved.original_receipt().receipt();
-                let association = original.association;
-                let company = original.company;
-                let evidence = super::projection::evidence_digest(
-                    &page,
-                    *id.as_bytes(),
-                    *association.as_bytes(),
-                    *company.as_bytes(),
-                )?;
-                super::super::insert_observation(rows, association, company, id, &page)?;
-                desired.current = CompanyObservation {
-                    id,
-                    scope: ready.scope,
-                    goal,
-                    association,
-                    company,
-                    evidence,
-                    observation: page,
+                let status = if same_material(old, &page) {
+                    CompanyCheckStatus::Unchanged
+                } else {
+                    CompanyCheckStatus::Changed
                 };
-                CompanyCheckStatus::Changed
+                if status == CompanyCheckStatus::Changed || opening_advances(old, &page) {
+                    let id = Uuid::new_v4();
+                    let original = saved.original_receipt().receipt();
+                    let association = original.association;
+                    let company = original.company;
+                    let evidence = super::projection::evidence_digest(
+                        &page,
+                        *id.as_bytes(),
+                        *association.as_bytes(),
+                        *company.as_bytes(),
+                    )?;
+                    super::super::insert_observation(rows, association, company, id, &page)?;
+                    desired.current = CompanyObservation {
+                        id,
+                        scope: ready.scope,
+                        goal,
+                        association,
+                        company,
+                        evidence,
+                        observation: page,
+                    };
+                }
+                status
             }
         }
     };
