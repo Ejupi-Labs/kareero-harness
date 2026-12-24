@@ -281,13 +281,21 @@ fn existing_source_check_keeps_the_original_follow_and_retains_changed_evidence(
                 &|cut| watch.at(cut)
             )
             .unwrap(),
-        CompanyCheckStatus::Unavailable
+        CompanyCheckStatus::WrongPublisher
     );
-    let (_, unavailable) = fixture.read(&fixture.original, fixture.receipt);
-    assert_eq!(unavailable.check_status, CompanyCheckStatus::Unavailable);
-    assert_eq!(unavailable.reason, REASON);
-    assert!(unavailable.current == revised && unavailable.history == changed.history);
-    assert!(unavailable.original == original.original);
+    let (_, unresolved) = fixture.read(&fixture.original, fixture.receipt);
+    assert_eq!(unresolved.check_status, CompanyCheckStatus::WrongPublisher);
+    assert_eq!(unresolved.reason, REASON);
+    assert!(unresolved.current == revised && unresolved.history == changed.history);
+    assert!(unresolved.original == original.original);
+    let watch = BeforeSourceEffect::observe(&fixture.pair);
+    assert_eq!(
+        fixture.apply(&company, &unresolved.expected, SourceCheckResponse::Page(revised.clone()), &|cut| watch.at(cut)).unwrap(),
+        CompanyCheckStatus::Unchanged
+    );
+    let (_, recovered) = fixture.read(&fixture.original, fixture.receipt);
+    assert_eq!(recovered.check_status, CompanyCheckStatus::Unchanged);
+    assert!(recovered.current == revised && recovered.history == changed.history);
     assert!(fixture.read(&other, other_receipt).1 == other_before);
     assert_eq!(original_bytes(&fixture.config), account_before);
     println!("\nKAREERO_COMPANY_SHELF_CHECK source original=1 history=1");
@@ -348,6 +356,17 @@ fn source_check_rejects_an_intervening_writer_even_when_its_status_is_identical(
     let (_, intervening) = fixture.read(&fixture.original, fixture.receipt);
     assert_eq!(
         apply_now(&intervening.expected, SourceCheckResponse::Unavailable).unwrap(),
+        CompanyCheckStatus::WrongPublisher
+    );
+    let (_, held) = fixture.read(&fixture.original, fixture.receipt);
+    assert!(held == intervening);
+    assert_eq!(
+        apply_now(&held.expected, SourceCheckResponse::Page(original.current.clone())).unwrap(),
+        CompanyCheckStatus::Unchanged
+    );
+    let (_, restored) = fixture.read(&fixture.original, fixture.receipt);
+    assert_eq!(
+        apply_now(&restored.expected, SourceCheckResponse::Unavailable).unwrap(),
         CompanyCheckStatus::Unavailable
     );
     let after_round_trip = fixture.store();
@@ -392,20 +411,20 @@ fn only_the_current_detail_can_update_the_original_official_page() {
     assert_eq!(namesake_receipt.outcome, FollowOutcome::Saved);
     assert_ne!(namesake_receipt.company, fixture.receipt.company);
     let issuer = FirstApplicantAuthority::new(fixture.config.clone());
+    let (_, prior) = fixture.read(&fixture.original, fixture.receipt);
     let saved = fixture.store();
     crate::saved_goal_entries::Entries::verify_official_page(
         &fixture.location,
         &issuer,
         fixture.original.goal(),
-        (address, final_address),
-        unsafe_address,
-        REASON,
+        (address, final_address, unsafe_address),
+        (REASON, &prior.current),
         registration,
         || assert_eq!(fixture.store(), saved),
     );
     let (_, detail) = fixture.read(&fixture.original, fixture.receipt);
     assert_ne!(saved, fixture.store());
-    assert_eq!(detail.check_status, CompanyCheckStatus::Unavailable);
+    assert_eq!(detail.check_status, CompanyCheckStatus::Unchanged);
     assert_eq!(detail.reason, REASON);
     assert!(detail.current == detail.original && detail.history.is_empty());
     assert!(detail.current.channel.is_some());

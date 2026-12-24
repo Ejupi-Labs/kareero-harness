@@ -311,6 +311,22 @@ fn conflicting_registrations(retained: &str, observed: &str) -> bool {
         && earlier != current
 }
 
+#[test]
+fn different_unqualified_labels_are_not_a_registered_publisher_conflict() {
+    let identity = |value: &str| serde_json::json!({
+        "jurisdiction": "Synthetic jurisdiction",
+        "organization_identifier": value,
+    }).to_string();
+    for (old, new) in [
+        ("Old department", "New department"),
+        (": Local unit", ": Another unit"),
+        ("Register: First unit", "Other register: Another unit"),
+        ("Register: ", "Register: Another unit"),
+    ] {
+        assert!(!conflicting_registrations(&identity(old), &identity(new)));
+    }
+}
+
 impl PendingPageCheck {
     pub(super) fn source_url(&self) -> &str {
         &self.detail.expected.current().source_url

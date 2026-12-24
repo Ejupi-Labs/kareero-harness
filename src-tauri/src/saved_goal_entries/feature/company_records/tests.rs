@@ -244,13 +244,13 @@ impl Entries {
         profile: &std::path::Path,
         issuer: &dyn ApplicantAuthority,
         goal: Uuid,
-        addresses: (&str, &str),
-        unsafe_address: &str,
-        reason: &str,
+        addresses: (&str, &str, &str),
+        reviewed: (&str, &ReviewedObservation),
         registration: &str,
         assert_saved_unchanged: impl FnOnce(),
     ) {
-        let (url, final_url) = addresses;
+        let (url, final_url, unsafe_address) = addresses;
+        let (reason, original_page) = reviewed;
         use crate::applicant_enrollment_bootstrap::linux::company_shelf::follow::SourceCheckResponse;
         use provider_connections::company_source::{
             CompanyIdentityProof, CompanyObservation, ReadError,
@@ -530,16 +530,32 @@ impl Entries {
         assert_eq!(handed_off.borrow().as_slice(), [url, url, url]);
         assert_eq!(calls.get(), 2);
 
-        // A separate deliberate Check still works after a withheld Open.
-        let pending = entries.begin_official_check(&main, mismatch).unwrap();
-        let reply = entries
-            .finish_official_check(&main, pending, SourceCheckResponse::Unavailable)
-            .unwrap();
-        assert_eq!(
-            serde_json::to_value(reply).unwrap(),
-            json!({"status":"unavailable"})
-        );
-        let (last, _) = read();
+        // Neither loss of identity evidence nor a network failure proves
+        // the saved publisher has returned.
+        assert_eq!(recheck(mismatch, observed(None, "Updated official company heading")), json!({"status":"wrong_publisher"}));
+        let (inconclusive, status) = read();
+        assert_eq!(status, "wrong_publisher");
+        assert_eq!(open(inconclusive), WebsiteDecision::STALE);
+        let pending = entries.begin_official_check(&main, inconclusive).unwrap();
+        let page = block_on(entries.observe_official_page(&pending, refused())).unwrap();
+        let reply = entries.finish_official_check(&main, pending, page).unwrap();
+        assert_eq!(serde_json::to_value(reply).unwrap(), json!({"status":"wrong_publisher"}));
+        let (held, status) = read();
+        assert_eq!(status, "wrong_publisher");
+        assert_eq!(open(held), WebsiteDecision::STALE);
+        assert_eq!(calls.get(), 3);
+        assert_eq!(handed_off.borrow().as_slice(), [url, url, url]);
+
+        let pending = entries.begin_official_check(&main, held).unwrap();
+        let matching = SourceCheckResponse::Page(original_page.clone());
+        let reply = entries.finish_official_check(&main, pending, matching).unwrap();
+        assert_eq!(serde_json::to_value(reply).unwrap(), json!({"status":"unchanged"}));
+        assert_eq!(open(held), WebsiteDecision::STALE);
+        let (last, status) = read();
+        assert_eq!(status, "unchanged");
+        assert_eq!(handed_off.borrow().as_slice(), [url, url, url]);
+        assert_eq!(open(last), WebsiteDecision::HANDED_OFF);
+        assert_eq!(handed_off.borrow().as_slice(), [url, url, url, url]);
         println!("\nKAREERO_COMPANY_SHELF_CHECK website exact=1 crossed=0 withdrawn=0");
         entries
             .change_feature(
