@@ -33,11 +33,31 @@ export type PacketDraftComparison =
 type PacketDraftComparisonControl = { signal: AbortSignal; phase(state: PacketDraftComparisonPhase): void };
 export type PacketCvInspection = { state: InspectionRecordRead['state'] | 'superseded' } | PacketCvFailure;
 type CheckPacketCvInspection = (original: ConfirmedPacketCv, owned: () => boolean, signal: AbortSignal) => Promise<PacketCvInspection>;
+type WordCopyRefusal = { state: 'unavailable' };
+export type WordCopyAction = 'save' | 'check';
+export type WordCopyResult = WordCopyRefusal | {
+  state: 'saved' | 'exists' | 'matches' | 'missing' | 'different' | 'unconfirmed';
+};
+export type CampaignWordCopyService = {
+  review(original: ConfirmedPacketCv): Promise<WordCopyRefusal | { state: 'ready'; letterIndex: number | null }>;
+  choose(original: ConfirmedPacketCv, letterIndex: number | null, action: WordCopyAction): Promise<
+    WordCopyRefusal | { state: 'cancelled' } | { state: 'chosen'; ticket: string }
+  >;
+  finish(original: ConfirmedPacketCv, letterIndex: number | null, action: WordCopyAction, ticket: string): Promise<WordCopyResult>;
+};
+
+declare global {
+  interface Window { __KAREERO_CAMPAIGN_WORD_COPY__?: boolean }
+}
+
+export const campaignWordCopyEnabled = () => typeof window !== 'undefined' && window.__KAREERO_CAMPAIGN_WORD_COPY__ === true;
+
 export type SavedPacketCvService = {
   read(reference: SavedPacketCvReference): Promise<PacketCvRead>;
   compare(original: ConfirmedPacketCv): Promise<PacketCvComparison>;
   compareDraft?(original: ConfirmedPacketCv, current: () => boolean, control?: PacketDraftComparisonControl): Promise<PacketDraftComparison>;
   inspectionFor?(goalId: string): CheckPacketCvInspection | undefined;
+  wordCopy?: CampaignWordCopyService;
 };
 type Call = (command: string, args: Record<string, unknown>) => Promise<unknown>;
 const encoder = new TextEncoder();
@@ -427,11 +447,91 @@ function packetInspection(goalId: string, call: Call, read: SavedPacketCvService
   };
 }
 
-/** Passive reads only. Every response is rejoined to the frozen packet and saved review. */
+function wordCopyLetter(reference: SavedPacketCvReference, index: unknown): index is number | null {
+  if (index === null) return true;
+  if (typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0 || index === reference.memberIndex) return false;
+  const members = reference.packet.binding.members;
+  const selected = members[index];
+  return selected?.role === 'cover_letter' &&
+    members.filter(member => member.fileVersionId === selected.fileVersionId).length === 1;
+}
+
+function wordCopyOriginal(original: ConfirmedPacketCv) {
+  const confirmed = campaignWordCopyEnabled() && freezeOriginal(original);
+  return confirmed && confirmed.review.document.format === 'docx' ? confirmed : undefined;
+}
+
+function wordCopySelection(original: ConfirmedPacketCv, letterIndex: number | null, action: WordCopyAction) {
+  const confirmed = wordCopyOriginal(original);
+  if (!confirmed || !wordCopyLetter(confirmed.reference, letterIndex) || (action !== 'save' && action !== 'check')) return;
+  return { reference: confirmed.reference, letterIndex, action };
+}
+
+function wordCopyEcho(reply: Record<string, unknown>, input: NonNullable<ReturnType<typeof wordCopySelection>>) {
+  return reply.letterIndex === input.letterIndex && reply.action === input.action &&
+    exactSavedPacketValue(reply.reference, input.reference);
+}
+
+function nativeCampaignWordCopy(call: Call): CampaignWordCopyService {
+  const unavailable: WordCopyRefusal = { state: 'unavailable' };
+  const unconfirmed: WordCopyResult = { state: 'unconfirmed' };
+
+  async function send(command: string, input: object): Promise<unknown> {
+    if (!bounded({ input }, requestLimit)) return unavailable;
+    const reply = await call(command, { input: structuredClone(input) });
+    return bounded(reply, responseLimit) ? reply : undefined;
+  }
+
+  return {
+    async review(original) {
+      try {
+        const confirmed = wordCopyOriginal(original);
+        if (!confirmed) return unavailable;
+        const { reference } = confirmed;
+        const reply = await send('review_campaign_word_copy', { reference });
+        if (keys(reply, 'state', 'reference', 'letterIndex') && reply.state === 'ready' &&
+            exactSavedPacketValue(reply.reference, reference) && wordCopyLetter(reference, reply.letterIndex)) {
+          return { state: 'ready', letterIndex: reply.letterIndex };
+        }
+      } catch { return unavailable; }
+      return unavailable;
+    },
+    async choose(original, letterIndex, action) {
+      try {
+        const input = wordCopySelection(original, letterIndex, action);
+        if (!input) return unavailable;
+        const reply = await send('choose_campaign_word_copy_folder', input);
+        if (keys(reply, 'state') && reply.state === 'cancelled') return { state: 'cancelled' };
+        if (keys(reply, 'state', 'reference', 'letterIndex', 'action', 'ticket') && reply.state === 'chosen' &&
+            wordCopyEcho(reply, input) && isGoalId(reply.ticket)) return { state: 'chosen', ticket: reply.ticket };
+      } catch { return unavailable; }
+      return unavailable;
+    },
+    async finish(original, letterIndex, action, ticket) {
+      let input;
+      try { input = wordCopySelection(original, letterIndex, action); }
+      catch { return unavailable; }
+      if (!input || !isGoalId(ticket)) return unavailable;
+      try {
+        const reply = await send('finish_campaign_word_copy', { ...input, ticket });
+        if (keys(reply, 'state') && reply.state === 'unavailable') return unavailable;
+        if (keys(reply, 'state', 'reference', 'letterIndex', 'action') && wordCopyEcho(reply, input)) {
+          const { state } = reply;
+          if (state === 'unconfirmed' || (action === 'save' && (state === 'saved' || state === 'exists')) ||
+              (action === 'check' && (state === 'matches' || state === 'missing' || state === 'different'))) return { state };
+        }
+      } catch { return unconfirmed; }
+      return unconfirmed;
+    },
+  };
+}
+
+/** Rejoin native responses to the frozen packet and original saved review. */
 export function createNativeSavedPacketCvService(call: Call): SavedPacketCvService {
   const readers = savedPacketCvReaders(call);
   return {
     ...readers,
+    wordCopy: campaignWordCopyEnabled() ? nativeCampaignWordCopy(call) : undefined,
     compareDraft: (original, current, control) => compareDraftWithPacket(original, current, call, control),
     inspectionFor: goalId => savedCvInspectionEnabled() ? packetInspection(goalId, call, readers.read) : undefined,
   };

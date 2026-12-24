@@ -32,8 +32,8 @@ export function bindingFor({ reference, review }: ConfirmedPacketCv, root = revi
 }
 
 export function mountSavedPacketFixture(disposals: Array<() => void>, {
-  enabled = true, data = savedPacketCvFixture(),
-}: { enabled?: boolean; data?: ReturnType<typeof savedPacketCvFixture> } = {}) {
+  enabled = true, data = savedPacketCvFixture(), wordCopy,
+}: { enabled?: boolean; data?: ReturnType<typeof savedPacketCvFixture>; wordCopy?: Invoke } = {}) {
   Object.defineProperty(window, '__KAREERO_CV_INSPECTION_RECORDS__', { configurable: true, value: enabled });
   const { packet, review, confirmed, matched, earlier } = data;
   const goal: Goal = { id: earlier.selection.goalId, title: 'Earlier goal', aim: null, createdAt: '2026-12-01T10:00:00.000Z' };
@@ -64,6 +64,11 @@ export function mountSavedPacketFixture(disposals: Array<() => void>, {
       case receiptRead: return files();
       case checkRecord: return checks();
       case compareText: return matched;
+      case 'review_campaign_word_copy':
+      case 'choose_campaign_word_copy_folder':
+      case 'finish_campaign_word_copy':
+        if (wordCopy) return wordCopy(command, args);
+        throw new Error('Unexpected Word copy request');
       default: throw new Error('Unexpected request ' + command);
     }
   });

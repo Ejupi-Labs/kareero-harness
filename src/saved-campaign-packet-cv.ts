@@ -3,7 +3,8 @@ import { presentDraftComparison } from './saved-cv-draft-comparison';
 import { revealSavedCvControl } from './saved-cv-receipt-view';
 import { presentPacketCvSources } from './saved-packet-cv-sources';
 import { focusWithoutMovingReadingPosition } from './workspace-focus';
-import { exactSavedPacketValue } from './native-saved-campaign-packet-cv';
+import { campaignWordCopyEnabled, exactSavedPacketValue } from './native-saved-campaign-packet-cv';
+import { mountCampaignWordCopy } from './campaign-word-copy';
 import type { ConfirmedPacketCv, PacketCvComparison, PacketCvFailure, PacketDraftComparison, PacketDraftComparisonPhase, SavedPacketCvReference, SavedPacketCvService } from './native-saved-campaign-packet-cv';
 
 const cannotRead: Record<PacketCvFailure['reason'], string> = {
@@ -96,7 +97,7 @@ export function mountSavedPacketCvReader(options: ReaderOptions) {
   const references = doc.createElement('details'), label = doc.createElement('summary'), packet = doc.createElement('p');
   const actions = doc.createElement('div'), progress = doc.createElement('p'), comparison = doc.createElement('div');
   const inspection = doc.createElement('div'), inspectionStatus = doc.createElement('p');
-  const sourceSlot = doc.createElement('div'), sourceStatus = doc.createElement('p');
+  const sourceSlot = doc.createElement('div'), sourceStatus = doc.createElement('p'), wordCopySlot = doc.createElement('div');
   const member = reference.packet.binding.members[reference.memberIndex];
   const sourcesId = 'packet-cv-sources-' + reference.packet.operation.packetVersionId + '-' + reference.memberIndex;
   sourceSlot.id = sourcesId;
@@ -122,20 +123,24 @@ export function mountSavedPacketCvReader(options: ReaderOptions) {
   let retry: HTMLButtonElement | undefined, compare: HTMLButtonElement | undefined, draftAction: HTMLButtonElement | undefined;
   let inspectionAction: HTMLButtonElement | undefined, sourcesAction: HTMLButtonElement | undefined;
   let sourceReview: { close(restore: boolean): void } | undefined;
+  let wordCopyAction: HTMLButtonElement | undefined, wordCopy: ReturnType<typeof mountCampaignWordCopy> | undefined;
   const current = () => !owner.signal.aborted && panel.isConnected && opener.isConnected && options.current();
   function button(label: string, key: string, action: () => void) {
     const node = doc.createElement('button'); node.type = 'button'; node.className = 'button button-secondary';
     node.textContent = label; node.dataset.packetCvAction = key;
     node.onclick = event => {
-      if ((node === inspectionAction || node === sourcesAction) && event.detail > 1) return;
-      if (current() && panel.contains(node) && !node.hidden && node.getAttribute('aria-disabled') !== 'true') action();
+      if ((node === inspectionAction || node === sourcesAction || node === wordCopyAction) && event.detail > 1) return;
+      if (current() && panel.contains(node) && !node.hidden && node.getAttribute('aria-disabled') !== 'true') {
+        if (node !== wordCopyAction) wordCopy?.close(false);
+        action();
+      }
     };
     return node;
   }
   const back = button('Back to packet', 'back', options.onBack);
   panel.append(heading, identity);
   if (inspect) panel.append(inspection);
-  panel.append(references, back, status, actions, progress, sourceStatus, sourceSlot, comparison, text); slot.append(panel);
+  panel.append(references, back, status, actions, wordCopySlot, progress, sourceStatus, sourceSlot, comparison, text); slot.append(panel);
   opener.setAttribute('aria-expanded', 'true');
 
   function selecting(node: HTMLElement) {
@@ -266,6 +271,8 @@ export function mountSavedPacketCvReader(options: ReaderOptions) {
   function retireOriginal(keepRetry?: HTMLButtonElement) {
     draftAction?.remove(); draftAction = undefined;
     sourceReview?.close(false);
+    wordCopy?.close(false);
+    wordCopyAction?.remove(); wordCopyAction = undefined;
     sourcesAction?.remove(); sourcesAction = undefined;
     sourceStatus.hidden = true; sourceStatus.textContent = '';
     inspectionAction?.remove(); inspectionAction = undefined;
@@ -304,6 +311,21 @@ export function mountSavedPacketCvReader(options: ReaderOptions) {
       const changes = button('Compare with current draft', 'draft', () => startDraftComparison(changes));
       changes.setAttribute('aria-expanded', 'false');
       draftAction = changes; actions.append(changes);
+    }
+    if (service.wordCopy && campaignWordCopyEnabled() && saved.format === 'docx') {
+      const copyService = service.wordCopy;
+      const copy = button('Save a Word copy…', 'word-copy', () => {
+        if (!current() || pending || original !== confirmed || wordCopy || selecting(panel) || !campaignWordCopyEnabled()) return;
+        sourceReview?.close(false);
+        focusWithoutMovingReadingPosition(copy);
+        if (!current() || original !== confirmed || doc.activeElement !== copy || !doc.hasFocus()) return;
+        wordCopy = mountCampaignWordCopy({ slot: wordCopySlot, opener: copy, original: confirmed, service: copyService,
+          current: () => current() && original === confirmed && wordCopyAction === copy && !pending,
+          onClose: () => { wordCopy = undefined; },
+        });
+      });
+      copy.setAttribute('aria-expanded', 'false');
+      wordCopyAction = copy; actions.append(copy);
     }
     if (inspect) {
       const check = button('Check inspection record', 'inspection', () => startInspection(check));
@@ -481,7 +503,7 @@ export function mountSavedPacketCvReader(options: ReaderOptions) {
   return {
     opener, reference, panel, startRead, repeatsRead,
     dispose() {
-      retire(true); sourceReview?.close(false); owner.abort(); panel.remove(); opener.setAttribute('aria-expanded', 'false');
+      retire(true); sourceReview?.close(false); wordCopy?.close(false); owner.abort(); panel.remove(); opener.setAttribute('aria-expanded', 'false');
     },
     focusBack() {
       if (!opener.isConnected) return;

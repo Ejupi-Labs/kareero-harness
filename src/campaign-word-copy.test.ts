@@ -1,0 +1,245 @@
+// @vitest-environment jsdom
+import { afterEach, expect, it, vi } from 'vitest';
+import { createNativeSavedPacketCvService } from './native-saved-campaign-packet-cv';
+import { savedPacketCvFixture } from './saved-campaign-packet-cv.test-fixture';
+import { mountSavedPacketFixture } from './saved-packet-cv-mounted.test-fixture';
+import type { Invoke } from './local-goals';
+
+const review = 'review_campaign_word_copy', choose = 'choose_campaign_word_copy_folder', finish = 'finish_campaign_word_copy';
+const offer = 'Save a Word copy…', save = 'Choose folder and save', check = 'Check saved copy', back = 'Back to saved CV';
+const ticket = 'e88243f1-5d49-41bb-bdb8-8ee00f0f9f09';
+const disposals: Array<() => void> = [];
+afterEach(() => {
+  for (const dispose of disposals.splice(0)) dispose();
+  Reflect.deleteProperty(window, '__KAREERO_CAMPAIGN_WORD_COPY__');
+  Reflect.deleteProperty(window, '__KAREERO_CV_INSPECTION_RECORDS__');
+  document.body.replaceChildren();
+});
+function enable() {
+  Object.defineProperty(window, '__KAREERO_CAMPAIGN_WORD_COPY__', { configurable: true, value: true });
+}
+
+it.each(['Direct', 'Agent'] as const)('saves the original Word files explicitly from the mounted %s reader', async route => {
+  enable();
+  const data = savedPacketCvFixture(), reference = data.confirmed.reference;
+  let cancel = true;
+  const wordCopy = vi.fn<Invoke>(async (command, args) => {
+    const input = args?.input as Record<string, unknown>;
+    if (command === review) return { state: 'ready', reference, letterIndex: 1 };
+    if (command === choose) return cancel ? { state: 'cancelled' } : { state: 'chosen', ...input, ticket };
+    return { state: 'saved', reference, letterIndex: input.letterIndex, action: input.action };
+  });
+  const f = mountSavedPacketFixture(disposals, { data, wordCopy });
+  await f.open(route);
+  expect(wordCopy).not.toHaveBeenCalled();
+  await f.press(offer);
+  const panel = await vi.waitFor(() => {
+    const current = f.root.querySelector<HTMLElement>('[data-packet-word-copy]');
+    expect(current).toBeTruthy();
+    return current!;
+  });
+  expect(panel.textContent).toContain(data.review.draft.source.listingTitle);
+  expect(panel.textContent).toContain(data.review.document.fileVersionId);
+  expect(panel.textContent).toContain('Kareero application ' + data.packet.operation.packetVersionId);
+  expect(panel.textContent).toContain('Cover letter.docx');
+  expect(panel.textContent).toContain('shared or synced');
+  const letter = panel.querySelector<HTMLInputElement>('input[type=checkbox]')!;
+  expect(letter.checked).toBe(false);
+  await f.press(save);
+  await vi.waitFor(() => expect(panel.textContent).toContain('No files were changed'));
+  expect(wordCopy.mock.calls).toEqual([[review, { input: { reference } }],
+    [choose, { input: { reference, letterIndex: null, action: 'save' } }]]);
+  letter.click();
+  await f.press(save);
+  await vi.waitFor(() => expect(wordCopy).toHaveBeenCalledTimes(3));
+  expect(letter.checked).toBe(true);
+  cancel = false;
+  await f.press(save);
+  await vi.waitFor(() => expect(panel.textContent).toContain('Word copy saved'));
+  const selection = { reference, letterIndex: 1, action: 'save' };
+  expect(wordCopy.mock.calls.slice(-2)).toEqual([[choose, { input: selection }], [finish, { input: { ...selection, ticket } }]]);
+  await f.press(back);
+  expect(document.activeElement).toBe(f.button(offer));
+  expect(f.root.querySelector('[data-packet-word-copy]')).toBeNull();
+});
+
+it('withholds the Word-copy control without the independent native capability', async () => {
+  const wordCopy = vi.fn<Invoke>();
+  const f = mountSavedPacketFixture(disposals, { wordCopy });
+  await f.open();
+  expect(f.button(offer)).toBeUndefined();
+  expect(wordCopy).not.toHaveBeenCalled();
+});
+
+it('abandons late chooser authority on Back and checks after an uncertain Save without retrying', async () => {
+  enable();
+  const data = savedPacketCvFixture(), reference = data.confirmed.reference;
+  let release: ((response: unknown) => void) | undefined, delay = true;
+  const wordCopy = vi.fn<Invoke>(async (command, args) => {
+    const input = args?.input as Record<string, unknown>;
+    if (command === review) return { state: 'ready', reference, letterIndex: null };
+    if (command === choose) {
+      if (delay) return new Promise(resolve => { release = resolve; });
+      return { state: 'chosen', ...input, ticket };
+    }
+    if (input.action === 'save') return { state: 'saved', reference, letterIndex: null, action: 'check' };
+    return { state: 'matches', reference, letterIndex: null, action: 'check' };
+  });
+  const f = mountSavedPacketFixture(disposals, { data, wordCopy });
+  await f.open();
+  await f.press(offer);
+  await f.press(save);
+  await f.press(back);
+  release?.({ state: 'chosen', reference, letterIndex: null, action: 'save', ticket });
+  await Promise.resolve();
+  expect(wordCopy.mock.calls.map(([command]) => command)).toEqual([review, choose]);
+  delay = false;
+  await f.press(offer);
+  await f.press(save);
+  await vi.waitFor(() => expect(f.root.textContent).toContain('could not confirm whether the files were saved'));
+  await f.press(check);
+  await vi.waitFor(() => expect(f.root.textContent).toContain('expected files match'));
+  expect(wordCopy.mock.calls.map(([command]) => command)).toEqual([review, choose, review, choose, finish, choose, finish]);
+  expect(wordCopy.mock.calls.at(-1)).toEqual([finish, { input: { reference, letterIndex: null, action: 'check', ticket } }]);
+});
+
+it('preserves later focus and does not finish a chooser after a held or superseding action', async () => {
+  enable();
+  const data = savedPacketCvFixture(), reference = data.confirmed.reference;
+  let release: ((response: unknown) => void) | undefined;
+  const wordCopy = vi.fn<Invoke>(async command => {
+    if (command === review) return { state: 'ready', reference, letterIndex: null };
+    if (command === choose) return new Promise(resolve => { release = resolve; });
+    throw new Error('Unowned choice must never finish');
+  });
+  const f = mountSavedPacketFixture(disposals, { data, wordCopy });
+  await f.open();
+  const opener = f.button(offer)!;
+  opener.focus();
+  opener.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }));
+  opener.click();
+  const saveButton = await vi.waitFor(() => {
+    const node = f.button(save);
+    expect(node?.getAttribute('aria-disabled')).toBe('false');
+    return node!;
+  });
+  saveButton.focus();
+  const repeated = new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', repeat: true, bubbles: true, cancelable: true });
+  saveButton.dispatchEvent(repeated);
+  expect(repeated.defaultPrevented).toBe(true);
+  expect(wordCopy.mock.calls.map(([command]) => command)).toEqual([review]);
+  saveButton.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true }));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  saveButton.click();
+  const checkButton = f.button(check)!;
+  checkButton.focus();
+  checkButton.click();
+  release?.({ state: 'chosen', reference, letterIndex: null, action: 'save', ticket });
+  await vi.waitFor(() => expect(f.root.textContent).toContain('Folder choice ended'));
+  expect(document.activeElement).toBe(checkButton);
+  expect(wordCopy.mock.calls.map(([command]) => command)).toEqual([review, choose]);
+});
+
+it.each(['Enter', 'NumpadEnter', 'Space', 'pointer', 'accessibility'] as const)(
+  'hands off the folder chooser once after deliberate %s activation', async device => {
+    enable();
+    const data = savedPacketCvFixture(), reference = data.confirmed.reference;
+    const wordCopy = vi.fn<Invoke>(async command => command === review
+      ? { state: 'ready', reference, letterIndex: null } : { state: 'cancelled' });
+    const f = mountSavedPacketFixture(disposals, { data, wordCopy });
+    await f.open();
+    await f.press(offer);
+    const control = await vi.waitFor(() => {
+      const current = f.button(save);
+      expect(current?.getAttribute('aria-disabled')).toBe('false');
+      return current!;
+    });
+    control.focus();
+    if (device === 'pointer') {
+      control.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
+    } else if (device === 'accessibility') {
+      control.click();
+    } else {
+      const key = device === 'Space' ? ' ' : 'Enter';
+      const options = { key, code: device, bubbles: true, cancelable: true };
+      control.dispatchEvent(new KeyboardEvent('keydown', options));
+      if (device !== 'Space') control.click();
+      const repeat = new KeyboardEvent('keydown', { ...options, repeat: true });
+      control.dispatchEvent(repeat);
+      expect(repeat.defaultPrevented).toBe(true);
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(wordCopy.mock.calls.map(([command]) => command)).toEqual([review]);
+      control.dispatchEvent(new KeyboardEvent('keyup', options));
+      if (device === 'Space') control.click();
+    }
+    await vi.waitFor(() => expect(f.root.textContent).toContain('Folder choice cancelled'));
+    expect(wordCopy.mock.calls.map(([command]) => command)).toEqual([review, choose]);
+  });
+
+it.each(['Back', 'focus away and back', 'new reader visit'] as const)(
+  'abandons the held keyboard choice on %s before release', async activity => {
+    enable();
+    const data = savedPacketCvFixture(), reference = data.confirmed.reference;
+    const wordCopy = vi.fn<Invoke>(async command => command === review
+      ? { state: 'ready', reference, letterIndex: null } : { state: 'cancelled' });
+    const f = mountSavedPacketFixture(disposals, { data, wordCopy });
+    await f.open();
+    await f.press(offer);
+    const control = await vi.waitFor(() => {
+      const current = f.button(save);
+      expect(current?.getAttribute('aria-disabled')).toBe('false');
+      return current!;
+    });
+    const options = { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true };
+    control.focus();
+    control.dispatchEvent(new KeyboardEvent('keydown', options));
+    control.click();
+    expect(wordCopy.mock.calls.map(([command]) => command)).toEqual([review]);
+    if (activity === 'focus away and back') {
+      f.button(check)!.focus();
+      control.focus();
+    } else if (activity === 'Back') {
+      await f.press(back);
+    } else {
+      await f.press('Back to packet');
+      await f.readOriginal();
+    }
+    document.activeElement?.dispatchEvent(new KeyboardEvent('keyup', options));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(wordCopy.mock.calls.map(([command]) => command)).toEqual([review]);
+  });
+
+it('rejects non-v4 tickets, compromised echoes, invalid letter indexes, and leaked native metadata', async () => {
+  enable();
+  const { confirmed } = savedPacketCvFixture(), reference = confirmed.reference;
+  const input = { reference, letterIndex: null, action: 'save' as const };
+  const call = vi.fn<Invoke>();
+  const service = createNativeSavedPacketCvService(call).wordCopy!;
+  for (const payload of [
+    { state: 'ready', reference, letterIndex: 0 },
+    { state: 'ready', reference, letterIndex: 1, path: '/private' },
+    { state: 'ready', reference: { ...reference, memberIndex: 2 }, letterIndex: 1 },
+  ]) {
+    call.mockResolvedValue(payload);
+    expect(await service.review(confirmed)).toEqual({ state: 'unavailable' });
+  }
+  for (const payload of [
+    { state: 'chosen', ...input, ticket: ticket.replace('-41bb-', '-51bb-') },
+    { state: 'chosen', ...input, ticket, letterIndex: 1 },
+    { state: 'chosen', ...input, ticket, directory: '/private' },
+    { state: 'chosen', reference, ticket, action: 'save' },
+    { state: 'cancelled', path: '/private' },
+  ]) {
+    call.mockResolvedValue(payload);
+    expect(await service.choose(confirmed, null, 'save')).toEqual({ state: 'unavailable' });
+  }
+  for (const payload of [
+    { state: 'saved', ...input, action: 'check' },
+    { state: 'matches', ...input },
+    { state: 'saved', ...input, path: '/private' },
+    { state: 'unavailable', reason: 'native failure' },
+  ]) {
+    call.mockResolvedValue(payload);
+    expect(await service.finish(confirmed, null, 'save', ticket)).toEqual({ state: 'unconfirmed' });
+  }
+});

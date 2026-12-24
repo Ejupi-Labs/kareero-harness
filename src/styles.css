@@ -431,6 +431,10 @@ textarea[data-material-focus="excerpt"] { margin-block-start: .4rem; }
 .saved-packet-cv-reader .packet-cv-actions { display: flex; flex-wrap: wrap; gap: .75rem; }
 .saved-packet-cv-reader .packet-cv-actions:not(:empty) { margin-block: .75rem; }
 .saved-packet-cv-reader .packet-cv-actions .button { margin: 0; min-inline-size: 0; }
+.saved-packet-cv-reader .packet-word-copy { margin-block: .75rem; padding: .8rem 1rem; border: 1px solid var(--border); min-inline-size: 0; }
+.saved-packet-cv-reader .packet-word-copy h4 { margin-block: 0 .45rem; }
+.saved-packet-cv-reader .packet-word-copy label { line-height: 1.5; }
+.saved-packet-cv-reader .packet-word-copy input { margin-inline-end: .4rem; }
 .saved-packet-cv-reader [data-draft-comparison] > p:first-child { width: fit-content; max-width: 100%; }
 
 :is(.campaign-document-packet, .history-draft-staging, .prior-application-report) .button[aria-disabled="true"] { background: var(--soft); color: var(--muted); border-color: var(--border); cursor: not-allowed; }
