@@ -422,3 +422,26 @@ it('validates history note selectors across the shelf and withholds malformed pr
     ['visit_private_experience', input(goalEntry, 'open-history', { note: closedNote })],
   ]);
 });
+
+it('accepts text only on authorized reads and projects recorded writes from the approved input', async () => {
+  const opening = handle(50);
+  const saved = handle(51);
+  const removed = handle(52);
+  const text = 'Synthetic note';
+  const recorded = (editor: string) => ({ status: 'recorded', editor });
+  const call = vi.fn<Invoke>().mockResolvedValueOnce(recorded(opening))
+    .mockResolvedValueOnce({ status: 'ready', editor: opening, text: null })
+    .mockResolvedValueOnce(recorded(saved))
+    .mockResolvedValueOnce(recorded(removed))
+    .mockResolvedValueOnce({ status: 'ready', editor: handle(53), text })
+    .mockResolvedValueOnce(recorded(handle(54)));
+  const port = createEmployerExclusionOption(call).forSavedCompany(child()).privateExperience!;
+  const view = new AbortController().signal;
+  expect(await port.open({ kind: 'company', evidence }, view)).toEqual({ status: 'unavailable' });
+  expect(await port.open({ kind: 'company', evidence }, view)).toEqual({ status: 'ready', editor: opening, text: null });
+  expect(await port.save(opening, text, view)).toEqual({ status: 'ready', editor: saved, text });
+  expect(await port.remove(saved, view)).toEqual({ status: 'ready', editor: removed, text: null });
+  expect(await port.save(removed, text, view)).toEqual({ status: 'not-confirmed' });
+  expect(await port.check(removed, view)).toEqual({ status: 'not-confirmed' });
+  expect(call).toHaveBeenCalledTimes(6);
+});

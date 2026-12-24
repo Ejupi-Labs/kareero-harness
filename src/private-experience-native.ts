@@ -13,6 +13,20 @@ type Request =
   | { action: 'save'; editor: string; location: Location; text: string }
   | { action: 'remove' | 'check'; editor: string; location: Location };
 
+function projectReply(request: Request, value: unknown): NoteResult | null {
+  const writing = request.action === 'save' || request.action === 'remove';
+  if (writing && object(value) && exact(value, ['status', 'editor'])
+    && value.status === 'recorded' && isSelector(value.editor)) {
+    return {
+      status: 'ready',
+      editor: value.editor,
+      text: request.action === 'save' ? request.text : null,
+    };
+  }
+  if (!isPrivateNoteResult(value) || writing && value.status === 'ready') return null;
+  return value;
+}
+
 const unavailable = { status: 'unavailable' } as const;
 const unconfirmed = { status: 'not-confirmed' } as const;
 const invalid = { status: 'invalid' } as const;
@@ -67,8 +81,9 @@ export function createPrivateExperiencePort(
     let allowed = true;
     const pending = Promise.resolve().then(() => useEntry(async entry => {
       if (!allowed || view.aborted || !isSelector(entry) || !admit(entry)) return null;
-      const value = await invoke('visit_private_experience', { input: { entry, ...request } });
-      return isPrivateNoteResult(value) ? { entry, value } : null;
+      const received = await invoke('visit_private_experience', { input: { entry, ...request } });
+      const value = projectReply(request, received);
+      return value ? { entry, value } : null;
     }));
     return awaitReply(pending, view).finally(() => { allowed = false; });
   }
@@ -85,11 +100,6 @@ export function createPrivateExperiencePort(
     const reply = await send(request, view, entry => held.entry === entry && editors.get(editor) === held);
     if (view.aborted || editors.get(editor) !== held) return unavailable;
     if (!reply || reply.value.status === 'not-confirmed') {
-      held.state = 'check';
-      return unconfirmed;
-    }
-    if (reply.value.status === 'ready'
-      && (action === 'save' && reply.value.text !== text || action === 'remove' && reply.value.text !== null)) {
       held.state = 'check';
       return unconfirmed;
     }
