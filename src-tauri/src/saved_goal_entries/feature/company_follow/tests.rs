@@ -399,10 +399,51 @@ pub(crate) fn assert_direct_company_follow(
     let token = first_review.review;
     // Keep the accepted inner result out of the caller's response. Check
     // must independently read the exact receipt without replaying the write.
-    let lost = entries
-        .commit_company_follow_for(config, &caller, first_child, token, REASON)
-        .unwrap()
-        .unwrap();
+    use std::{fs::File, os::fd::AsRawFd};
+    let reader = File::open(config).unwrap();
+    assert_eq!(
+        unsafe { libc::flock(reader.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) },
+        0
+    );
+    let visited = std::cell::Cell::new(false);
+    assert!(with_original_company_writer(config, profile, |_| {
+        visited.set(true);
+        Ok(())
+    }).is_err());
+    assert!(!visited.get());
+    assert!(entries.submit_company_follow_for(
+        config, &caller, first_child, issuer, token, REASON.into()
+    ).is_err());
+    entries.with_locked_entry(&caller, first_child, |entry| {
+        let saved = entry.company_visit.lock().unwrap().submitted(token)?;
+        assert_eq!(saved.reason(), REASON);
+        Ok(())
+    }).unwrap();
+    drop(reader);
+    assert!(entries.submit_company_follow_for(
+        config, &caller, first_child, issuer, token, REASON.into()
+    ).is_err());
+    let choice = || match entries.deliberate_company_follow_check(
+        &caller, first_child, issuer, token
+    ).unwrap() {
+        FollowCheck::NotSaved(Some(retry)) => retry,
+        _ => panic!("a settled original refusal can offer a retry"),
+    };
+    let stale = choice();
+    let retry = choice();
+    assert_ne!(stale, retry);
+    for (proof, reason) in [(stale, REASON), (retry, REASON.trim())] {
+        assert!(entries.submit_company_follow_attempt(
+            config, &caller, first_child, issuer, token, reason.into(), Some(proof)
+        ).is_err());
+    }
+    let lost = entries.submit_company_follow_attempt(
+        config, &caller, first_child, issuer, token, REASON.into(), Some(retry)
+    ).unwrap();
+    assert!(entries.submit_company_follow_attempt(
+        config, &caller, first_child, issuer, token, REASON.into(), Some(retry)
+    ).is_err());
+    println!("\nKAREERO_COMPANY_SHELF_CHECK exact retry refusal=1 recovered=1");
     assert!(
         entries
             .begin_company_lookup_for(&caller, first_child, issuer, URL.into())
