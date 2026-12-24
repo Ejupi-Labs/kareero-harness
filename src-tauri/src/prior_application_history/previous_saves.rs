@@ -329,29 +329,10 @@ pub(crate) fn read_personal_reports(
         let physical = physical_scope(&pair, custody)?;
         read_prepared_pair(pair, &PassiveCustody(custody), |rows| {
             schema::validate(rows, selection.applicant, &physical)?;
-            let originals = previous_for(rows, selection, held, posting)?;
-            let (reports, continuation) = page_for(rows, selection, None)?;
-            // Every personal report must join one original retained receipt, and
-            // every committed original must have its current report in this page.
-            let committed: Vec<_> = originals
-                .iter()
-                .filter_map(|original| match &original.receipt {
-                    Some(ReportResult::CommittedOriginal { report, .. }) => Some(report.report_id),
-                    _ => None,
-                })
-                .collect();
-            if continuation.is_some()
-                || reports.len() != committed.len()
-                || reports
-                    .iter()
-                    .any(|report| !committed.contains(&report.report_id))
-            {
-                return Err(PrivateStoreUnavailable);
-            }
+            let (reports, originals) = personal_for(rows, selection, held, posting)?;
             let offered = originals.len() < MAX_PREVIOUS_SAVES
-                && originals
-                    .iter()
-                    .all(|original| matches!(original.state, PreviousSaveState::CommittedOriginal));
+                && schema::operation_append_available(rows)?
+                && originals_settled(&originals);
             Ok((reports, originals, offered))
         })?
     } else {
@@ -371,6 +352,50 @@ pub(crate) fn read_personal_reports(
         originals,
         new_report: offered.then_some(NewReport::Offered),
     })
+}
+
+fn personal_for(
+    rows: &PreparedRows<'_>,
+    selection: &ReportSelection,
+    held: &HeldSavedGoal<'_>,
+    posting: &OwnedPosting,
+) -> Result<(Vec<ReportSummary>, Vec<PreviousReportSave>), PrivateStoreUnavailable> {
+    let originals = previous_for(rows, selection, held, posting)?;
+    let (reports, continuation) = page_for(rows, selection, None)?;
+    // Every personal report must join one original retained receipt, and every
+    // committed original must have its current report in this page.
+    let committed: Vec<_> = originals
+        .iter()
+        .filter_map(|original| match &original.receipt {
+            Some(ReportResult::CommittedOriginal { report, .. }) => Some(report.report_id),
+            _ => None,
+        })
+        .collect();
+    if continuation.is_some()
+        || reports.len() != committed.len()
+        || reports
+            .iter()
+            .any(|report| !committed.contains(&report.report_id))
+    {
+        return Err(PrivateStoreUnavailable);
+    }
+    Ok((reports, originals))
+}
+
+fn originals_settled(originals: &[PreviousReportSave]) -> bool {
+    originals
+        .iter()
+        .all(|original| matches!(original.state, PreviousSaveState::CommittedOriginal))
+}
+
+pub(super) fn editing_ready(
+    rows: &PreparedRows<'_>,
+    selection: &ReportSelection,
+    held: &HeldSavedGoal<'_>,
+    posting: &OwnedPosting,
+) -> Result<bool, PrivateStoreUnavailable> {
+    let (_, originals) = personal_for(rows, selection, held, posting)?;
+    Ok(originals_settled(&originals))
 }
 
 /// Keep the provider's original pair and the current child joined until the

@@ -146,6 +146,8 @@ pub(crate) struct OriginalPosting {
     #[cfg(target_os = "linux")]
     pub(crate) form: crate::prior_application_history::OriginalReportForm,
     #[cfg(target_os = "linux")]
+    pub(crate) changes: crate::prior_application_history::ReportChangeForm,
+    #[cfg(target_os = "linux")]
     pub(crate) pages: crate::prior_application_history::HistoryContinuations,
     #[cfg(target_os = "linux")]
     parent: File,
@@ -198,6 +200,7 @@ impl OriginalPosting {
         )?;
         Ok(Self {
             form: Default::default(),
+            changes: Default::default(),
             pages: Default::default(),
             parent,
             campaign,
