@@ -1906,6 +1906,100 @@ class FirefoxPopupControls(unittest.TestCase):
                 self.assertEqual(session.click.call_count, 1 if phase == "reacquire" else 2)
                 self.assertIsNone(session.preopen_popup)
 
+    def test_primary_on_unchanged_topology_cannot_wait_for_the_real_menu(self):
+        for returning in (False, True):
+            with self.subTest(returning=returning):
+                before, changed = (self.extension_menu_surface("before") for _ in range(2))
+                for rows, name in ((before, "Other toolbar control"), (changed, firefox.ADDON)):
+                    toolbar = self.native_menu_row(rows, "/extensions")
+                    rows.append(dict(toolbar, name=name, path=(0, 0, 0, 1), native_path="/other-control"))
+                    self.extension_structure(rows)
+                menu = self.structured_extension_menu()
+                session = (self.returning_menu_session(before, changed, menu) if returning else
+                           self.extension_menu_session(before, before, changed, menu))
+                phase = "return-menu" if returning else "preopen-menu"
+                with self.permission_clock(), self.failure(f"firefox-permission-{phase}-choice"):
+                    session.open_popup(permission_deadline=16 if returning else None)
+                self.assertEqual([call.args[0]["native_path"] for call in session.click.call_args_list],
+                                 ["/extensions"])
+
+    def test_toolbar_retains_its_name_and_bounds_but_can_gain_hover_and_focus(self):
+        for returning in (False, True):
+            for change in ("name", "bounds", "hover"):
+                with self.subTest(returning=returning, change=change):
+                    before = self.extension_menu_surface("before")
+                    status = "Can read and change data for this visit" if returning else "Run for this visit only"
+                    menu = self.structured_extension_menu(status)
+                    toolbar = self.native_menu_row(menu, "/extensions")
+                    if change == "name":
+                        toolbar.update(name="Replaced toolbar caption")
+                    elif change == "bounds":
+                        toolbar.update(rect=(11, 10, 100, 25))
+                    else:
+                        toolbar.update(description="Current hover")
+                        toolbar["states"].update(("FOCUSED", "FOCUSABLE"))
+                    popup = self.extension_menu_surface("popup")
+                    session = (self.returning_menu_session(before, menu, menu) if returning else
+                               self.extension_menu_session(before, before, menu, menu, popup))
+                    phase = "return-menu" if returning else "preopen-menu"
+                    with self.permission_clock():
+                        if change == "hover":
+                            self.assertTrue(session.open_popup(permission_deadline=16 if returning else None))
+                        else:
+                            with self.failure(f"firefox-permission-{phase}-reacquired"):
+                                session.open_popup(permission_deadline=16 if returning else None)
+                    self.assertEqual(session.click.call_count, 2 if change == "hover" else 1)
+
+    def test_menu_requires_the_original_firefox_owner_at_every_ancestor(self):
+        for returning in (False, True):
+            with self.subTest(returning=returning):
+                before = self.extension_menu_surface("before")
+                status = "Can read and change data for this visit" if returning else "Run for this visit only"
+                menu = self.structured_extension_menu(status)
+                root_path = (0, 0, 2)
+                for item in menu:
+                    if item["path"][:len(root_path)] == root_path:
+                        item["path"] = (*root_path, 0, *item["path"][len(root_path):])
+                        item["ancestors"] = (*item["ancestors"][:2], ("panel", ""), *item["ancestors"][2:])
+                before[5]["path"] = (0, 0, 3)
+                for rows in (before, menu):
+                    rows.append(dict(row("", "panel", ancestors=before[5]["ancestors"], rect=VIEW),
+                                     path=root_path, native_path="/foreign-ancestor", owner=PID + 1))
+                    self.extension_structure(rows)
+                session = (self.returning_menu_session(before, menu, menu) if returning else
+                           self.extension_menu_session(before, before, menu, menu,
+                                                       self.extension_menu_surface("popup")))
+                phase = "return-menu" if returning else "preopen-menu"
+                with self.permission_clock(), self.failure(f"firefox-permission-{phase}-owner"):
+                    session.open_popup(permission_deadline=16 if returning else None)
+                self.assertEqual(session.click.call_count, 1)
+
+    def test_selected_site_status_identity_must_depart_even_in_a_reused_popup_panel(self):
+        for returning in (False, True):
+            with self.subTest(returning=returning):
+                before = self.extension_menu_surface("before")
+                status = "Can read and change data for this visit" if returning else "Run for this visit only"
+                menu = self.structured_extension_menu(status)
+                popup = self.extension_menu_surface("popup")
+                popup[6]["native_path"] = "/extensions-menu"
+                root = self.native_menu_row(popup, "/extension-popup")
+                label = self.native_menu_row(menu, "/site-status")
+                popup.append(dict(label, name="Renamed", path=(0, 0, 2, 1), ancestors=root["ancestors"]))
+                self.extension_structure(popup)
+                if returning:
+                    session = self.returning_menu_session(before, menu, menu)
+                    with self.permission_clock():
+                        self.assertTrue(session.open_popup(permission_deadline=16))
+                        with self.failure("firefox-permission-return-menu-action"):
+                            session.observe_return_menu(popup, root)
+                    self.assertIsNotNone(session.return_menu_choice)
+                else:
+                    session = self.extension_menu_session(before, before, menu, menu, popup)
+                    with self.permission_clock(), self.failure("firefox-permission-preopen-popup-action"):
+                        session.open_popup()
+                    self.assertIsNone(session.preopen_popup)
+                self.assertEqual(session.click.call_count, 2)
+
     @staticmethod
     def extension_structure(rows):
         frame = next(item for item in rows if item["role"] == "frame")
@@ -2973,7 +3067,7 @@ class FirefoxPopupControls(unittest.TestCase):
         session = self.acquired_grant_session(real_reopen=True, held_desktop=absent)
         with self.acquired_permissions(self.original_permission_desktop(), *([absent] * 7),
                                        self.broken_popup_or_prompt("prompt"), held_desktop=absent), self.permission_clock(), \
-             self.failure("firefox-permission-evidence"):
+             self.failure("firefox-permission-return-menu-acquisition"):
             session.grant(STAMP)
         self.assertEqual(session.click.call_count, 2)
         self.assertEqual(session.click.call_args_list[-1].args[0]["name"], "Extensions")
