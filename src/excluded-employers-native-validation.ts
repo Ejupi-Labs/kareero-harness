@@ -2,6 +2,7 @@ import type {
   ExcludedEmployersPort, ExclusionDecision, ExclusionOutcome, ExclusionOwner, ExclusionRow,
   ExclusionScope, ExclusionSelector, OriginalExclusionOperation, SavedEmployerExclusionPort, VerifiedEmployer,
 } from './excluded-employers-port';
+import { validateGoalField } from './local-goals';
 
 export type SavedEmployerIdentity = Awaited<ReturnType<SavedEmployerExclusionPort['identifySavedEmployer']>>;
 export type SavedEmployerReview = Awaited<ReturnType<SavedEmployerExclusionPort['reviewSavedEmployer']>>;
@@ -59,8 +60,10 @@ function employer(value: unknown): value is VerifiedEmployer {
 }
 
 function owner(value: unknown): value is ExclusionOwner {
-  return object(value) && exact(value, ['account', 'applicant', 'goal'])
-    && label(value.account) && label(value.applicant) && label(value.goal);
+  if (!object(value) || !exact(value, ['account', 'applicant', 'goal'])
+    || !label(value.account) || !label(value.applicant) || typeof value.goal !== 'string') return false;
+  const goal = validateGoalField('title', value.goal);
+  return goal.ok && goal.value === value.goal;
 }
 
 function scopes(value: unknown): value is ExclusionScope[] {
@@ -124,11 +127,16 @@ function list<T>(value: unknown, entry: (value: unknown) => value is T): value i
 export function isShelf(value: unknown): value is EmployerShelf {
   if (!object(value)) return false;
   if (unavailable(value)) return true;
-  if (value.status !== 'available' || !exact(value, ['status', 'owner', 'decisions', 'originals', 'next'])
-    || !owner(value.owner) || !list(value.decisions, row) || !list(value.originals, original)
+  const keys = ['status', 'owner', 'originals', 'next'];
+  if (value.status !== 'available' && value.status !== 'unresolved') return false;
+  if (!exact(value, value.status === 'available' ? [...keys, 'decisions'] : keys)
+    || !owner(value.owner) || !list(value.originals, original)
     || !(value.next === null || isSelector(value.next))) return false;
   const selectors: string[] = value.originals.map(item => item.selector);
-  for (const item of value.decisions) if (item.state === 'active') selectors.push(item.selector);
+  if (value.status === 'available') {
+    if (!list(value.decisions, row)) return false;
+    for (const item of value.decisions) if (item.state === 'active') selectors.push(item.selector);
+  }
   if (value.next !== null) selectors.push(value.next);
   return new Set(selectors).size === selectors.length;
 }

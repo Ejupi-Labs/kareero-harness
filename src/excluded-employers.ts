@@ -5,7 +5,7 @@ import { focusWorkspaceControl } from './workspace-focus';
 import { verifiedOpeningActivationKey } from './verified-openings';
 import type {
   ExcludedEmployersPort, ExclusionDecision, ExclusionOutcome, ExclusionOwner, ExclusionRow, ExclusionScope,
-  ExclusionSelector, SavedEmployerExclusionPort, VerifiedEmployer,
+  ExclusionSelector, OriginalExclusionOperation, SavedEmployerExclusionPort, VerifiedEmployer,
 } from './excluded-employers-port';
 
 export type {
@@ -124,7 +124,7 @@ async function waitForOutcome(request: () => Promise<ExclusionOutcome>): Promise
   }
 }
 
-function outcomeMarkup(outcome: ExclusionOutcome, owner: ExclusionOwner) {
+function outcomeMarkup(outcome: ExclusionOutcome, owner: ExclusionOwner, showCoverage = true) {
   if (!('decision' in outcome)) {
     const message = {
       'not-confirmed': 'Not confirmed. Check the original decision to look for its result.',
@@ -140,7 +140,7 @@ function outcomeMarkup(outcome: ExclusionOutcome, owner: ExclusionOwner) {
   }[outcome.status];
   return `<p><strong>${message}</strong></p>
     ${employerFacts(outcome.decision.employer)}${decisionFacts(outcome.decision, owner)}
-    <p>Applicable exclusions at readback · ${escapeHtml(coverageText(outcome.applicableCoverage, owner))}</p>`;
+    ${showCoverage ? `<p>Applicable exclusions at readback · ${escapeHtml(coverageText(outcome.applicableCoverage, owner))}</p>` : ''}`;
 }
 
 function expectedOutcome(outcome: ExclusionOutcome, scope: ExclusionScope, kind: 'exclusion' | 'reinstatement',
@@ -368,6 +368,7 @@ export function mountExcludedEmployers(host: HTMLElement, port: ExcludedEmployer
     panel.innerHTML = `<section aria-label="Excluded employers">
       <h2 tabindex="-1">Excluded employers</h2>
       <div class="actions">${button('Back to Opportunities', 'return')}</div>
+      <div data-exclusion-policy-status role="status" aria-live="polite" aria-atomic="true"></div>
       <div data-exclusion-owner></div>
       <div data-exclusion-decisions></div>
       <div data-exclusion-originals></div>
@@ -375,6 +376,7 @@ export function mountExcludedEmployers(host: HTMLElement, port: ExcludedEmployer
       <div class="excluded-feedback" data-exclusion-shelf-feedback role="status" aria-live="polite"></div>
     </section><div data-exclusion-review></div>`;
     const content = panel.querySelector<HTMLElement>('section')!;
+    const policyStatus = panel.querySelector<HTMLElement>('[data-exclusion-policy-status]')!;
     const ownerFactsPanel = panel.querySelector<HTMLElement>('[data-exclusion-owner]')!;
     const decisions = panel.querySelector<HTMLElement>('[data-exclusion-decisions]')!;
     const originals = panel.querySelector<HTMLElement>('[data-exclusion-originals]')!;
@@ -385,6 +387,8 @@ export function mountExcludedEmployers(host: HTMLElement, port: ExcludedEmployer
     let owner: ExclusionOwner | null = null;
     let next: ExclusionSelector<'shelf-page'> | null = null;
     let loading = false;
+    let mode: 'available' | 'unresolved' | null = null;
+    let recordsView = viewIn(content, view.active, view.signal);
     const rows = new Set<ExclusionSelector<'decision-row'>>();
     const receipts = new Set<ExclusionSelector<'original'>>();
     const cursors = new Set<ExclusionSelector<'shelf-page'>>();
@@ -398,9 +402,25 @@ export function mountExcludedEmployers(host: HTMLElement, port: ExcludedEmployer
       openShelf();
     }
 
+    function discardRecords() {
+      const focused = panel.ownerDocument.activeElement;
+      const focusLost = decisions.contains(focused) || originals.contains(focused) || reviewPanel.contains(focused);
+      recordsView.close();
+      decisions.replaceChildren();
+      originals.replaceChildren();
+      reviewPanel.replaceChildren();
+      content.hidden = false;
+      rows.clear();
+      receipts.clear();
+      cursors.clear();
+      next = null;
+      recordsView = viewIn(content, view.active, view.signal);
+      if (focusLost) showHeading(content);
+    }
+
     async function openReinstatement(row: Extract<ExclusionRow, { state: 'active' }>, rowAction: HTMLButtonElement, originalOwner: ExclusionOwner) {
-      if (!view.active() || content.hidden) return;
-      const review = viewIn(reviewPanel, view.active, view.signal);
+      if (!recordsView.active() || mode !== 'available' || content.hidden) return;
+      const review = viewIn(reviewPanel, recordsView.active, recordsView.signal);
       let attempted = false;
       content.hidden = true;
       const controls = beginReview(reviewPanel, 'Review reinstatement', review, () => {
@@ -469,7 +489,45 @@ export function mountExcludedEmployers(host: HTMLElement, port: ExcludedEmployer
         const rowAction = action(list.lastElementChild!, 'reinstate');
         rowAction.setAttribute('aria-label',
           `Review reinstatement · ${employerName(row.employer)} · ${scopeName(row.scope, shelfOwner)}`);
-        bind(rowAction, view.signal, () => { void openReinstatement(row, rowAction, shelfOwner); });
+        bind(rowAction, recordsView.signal, () => { void openReinstatement(row, rowAction, shelfOwner); });
+      }
+    }
+
+    function addOriginal(original: OriginalExclusionOperation, shelfOwner: ExclusionOwner) {
+      if (receipts.has(original.selector)) return;
+      receipts.add(original.selector);
+      const source = recordsView;
+      const title = original.kind === 'exclusion' ? 'Check this exclusion' : 'Check this reinstatement';
+      const list = group(originals, 'originals', 'Original decisions');
+      list.insertAdjacentHTML('beforeend', `<li>
+        <p>${escapeHtml(employerName(original.employer))} · ${escapeHtml(scopeName(original.scope, shelfOwner))}</p>
+        ${button(title, 'original')}
+        <div class="excluded-feedback" role="status" aria-live="polite"></div>
+      </li>`);
+      const item = list.lastElementChild!;
+      const check = action(item, 'original');
+      check.setAttribute('aria-label', `${title} · ${employerName(original.employer)} · ${scopeName(original.scope, shelfOwner)}`);
+      const publishOriginal = feedback(item.querySelector<HTMLElement>('[role="status"]')!, source.signal);
+      bind(check, source.signal, () => {
+        if (!source.active()) return;
+        disable(check, true);
+        publishOriginal('<p>Checking the original decision…</p>');
+        void (async () => {
+          const response = await waitForOutcome(() => port.checkOriginal(original.selector, source.signal));
+          if (!source.active()) return;
+          const result = expectedOutcome(response, original.scope, original.kind, original.employer);
+          disable(check, result.status !== 'not-confirmed');
+          publishOriginal(outcomeMarkup(result, shelfOwner, mode === 'available'));
+        })();
+      });
+    }
+
+    function unavailable(after: ExclusionSelector<'shelf-page'> | null) {
+      if (!after) publish('<p>Excluded employers are unavailable.</p>');
+      else if (mode === 'unresolved') {
+        publish('<p>Earlier originals are unavailable. The displayed originals are from an earlier read.</p>');
+      } else {
+        publish('<p>Earlier decisions are unavailable. The displayed records are from an earlier read.</p>');
       }
     }
 
@@ -477,62 +535,56 @@ export function mountExcludedEmployers(host: HTMLElement, port: ExcludedEmployer
       if (!view.active() || loading) return;
       loading = true;
       disable(more, true);
-      publish('<p>Reading saved decisions…</p>');
+      publish(mode === 'unresolved' ? '<p>Reading saved originals…</p>' : '<p>Reading saved decisions…</p>');
       try {
         const page = await port.readShelf(after, view.signal);
         if (!view.active()) return;
-        if (page.status !== 'available' || (owner !== null && !sameOwner(owner, page.owner))) {
-          publish(after ? '<p>Earlier decisions are unavailable. The displayed records are from an earlier read.</p>'
-            : '<p>Excluded employers are unavailable.</p>');
+        if (page.status === 'unavailable') {
+          unavailable(after);
           return;
         }
+        if (owner !== null && !sameOwner(owner, page.owner)) {
+          discardRecords();
+          ownerFactsPanel.replaceChildren();
+          unavailable(null);
+          return;
+        }
+        if (mode === 'unresolved' && page.status === 'available') {
+          next = null;
+          publish('<p>Reopen Excluded employers to read a fresh view.</p>');
+          return;
+        }
+        if (page.status === 'unresolved' && mode !== 'unresolved') {
+          if (mode === 'available') discardRecords();
+          policyStatus.textContent = 'Active exclusions could not be confirmed.';
+          more.textContent = 'Load earlier originals';
+        }
+        mode = page.status;
         if (!owner) {
           owner = page.owner;
           ownerFactsPanel.innerHTML = ownerFacts(owner);
         }
-        for (const row of page.decisions) addRow(row, page.owner);
-        for (const original of page.originals) {
-          if (receipts.has(original.selector)) continue;
-          receipts.add(original.selector);
-          const title = original.kind === 'exclusion' ? 'Check this exclusion' : 'Check this reinstatement';
-          const list = group(originals, 'originals', 'Original decisions');
-          list.insertAdjacentHTML('beforeend', `<li>
-            <p>${escapeHtml(employerName(original.employer))} · ${escapeHtml(scopeName(original.scope, page.owner))}</p>
-            ${button(title, 'original')}
-            <div class="excluded-feedback" role="status" aria-live="polite"></div>
-          </li>`);
-          const item = list.lastElementChild!;
-          const check = action(item, 'original');
-          check.setAttribute('aria-label', `${title} · ${employerName(original.employer)} · ${scopeName(original.scope, page.owner)}`);
-          const publishOriginal = feedback(item.querySelector<HTMLElement>('[role="status"]')!, view.signal);
-          bind(check, view.signal, () => {
-            if (!view.active()) return;
-            disable(check, true);
-            publishOriginal('<p>Checking the original decision…</p>');
-            void (async () => {
-              const response = await waitForOutcome(() => port.checkOriginal(original.selector, view.signal));
-              if (!view.active()) return;
-              const result = expectedOutcome(response, original.scope, original.kind, original.employer);
-              disable(check, result.status !== 'not-confirmed');
-              publishOriginal(outcomeMarkup(result, page.owner));
-            })();
-          });
+        if (page.status === 'available') {
+          for (const row of page.decisions) addRow(row, page.owner);
         }
+        for (const original of page.originals) addOriginal(original, page.owner);
         const repeated = page.next !== null && cursors.has(page.next);
         next = repeated ? null : page.next;
-        if (next !== null) cursors.add(next);
-        if (next !== null) more.hidden = false;
-        disable(more, next === null);
+        if (next !== null) {
+          cursors.add(next);
+          more.hidden = false;
+        }
         if (repeated) {
-          publish('<p>Earlier decisions are unavailable. The displayed records are from an earlier read.</p>');
+          unavailable(after);
+        } else if (page.status === 'unresolved') {
+          publish(after ? '<p>Original decisions loaded.</p>' : '');
         } else if (receipts.size === 0 && !decisions.firstElementChild && next === null) {
           publish('<p>No saved exclusions for this applicant and goal.</p>');
         } else {
           publish(after ? '<p>Earlier decisions loaded.</p>' : '');
         }
       } catch {
-        if (view.active()) publish(after ? '<p>Earlier decisions are unavailable. The displayed records are from an earlier read.</p>'
-          : '<p>Excluded employers are unavailable.</p>');
+        if (view.active()) unavailable(after);
       } finally {
         if (view.active()) {
           loading = false;

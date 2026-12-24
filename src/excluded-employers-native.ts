@@ -93,15 +93,16 @@ function createPort(invoke: Invoke, useEntry: UseEntry) {
     view: AbortSignal,
   ): Promise<T | typeof unavailable> {
     const captured: { held?: TrackedReview; abandoned?: boolean } = {};
-    const reply = await send(request, view, (value, entry) => {
-      if (!accept(value)) return null;
-      if (value.status === 'ready') {
-        if (issued.has(value.review)) return null;
-        captured.held = track(entry, value.review, action, leave, view);
-        if (captured.abandoned) captured.held.retire();
-      }
-      return value;
-    });
+    function trackReply(value: ReviewReply, entry: string): boolean {
+      if (value.status !== 'ready') return true;
+      if (issued.has(value.review)) return false;
+      captured.held = track(entry, value.review, action, leave, view);
+      if (captured.abandoned) captured.held.retire();
+      return true;
+    }
+    const reply = await send(request, view, (value, entry) =>
+      accept(value) && trackReply(value, entry) ? value : null);
+
     if (!reply) {
       captured.abandoned = true;
       captured.held?.retire();
