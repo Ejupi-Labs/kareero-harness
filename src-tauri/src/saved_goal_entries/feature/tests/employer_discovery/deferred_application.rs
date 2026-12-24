@@ -16,6 +16,7 @@ struct Visit<'a> {
     issuer: FirstApplicantAuthority,
     current: store::Entry,
     selected: FollowReceipt,
+    other: FollowReceipt,
     packets: [CampaignMailPacket; 2],
     account: LocalAccount,
 }
@@ -75,6 +76,7 @@ impl<'a> Visit<'a> {
             issuer,
             current: store::Entry { goal, entry },
             selected,
+            other,
             packets,
             account,
         };
@@ -291,5 +293,277 @@ fn an_original_campaign_approval_cannot_resume_after_reinstatement() {
         [0, 0, 0]
     );
     assert!(crate::goal_agent::original_person_session(&fixture.root, &next.goal_id).is_err());
+    visit.cold_read();
     println!("PROTECTED_CAMPAIGN_REVIEW_RETAINED");
+}
+
+const COLD_ORIGINAL: &str = "COLD_CAMPAIGN_ORIGINAL_CONFIRMED";
+
+impl Visit<'_> {
+    fn approved(&self, posting: usize) -> Session {
+        let state = self.read();
+        let reviewed = self.apply(&self.review(posting, state.revision)).unwrap();
+        self.apply(&self.approve(&reviewed, reviewed.applications.len() - 1))
+            .unwrap()
+    }
+
+    fn claim(&self, request: &SendInput) -> campaign::Claim {
+        self.use_entry(|held| campaign::claim(held, &self.account, request))
+            .unwrap()
+    }
+
+    fn retry_refused(&self, request: &SendInput) {
+        let before = self.read();
+        assert!(
+            self.use_entry(|held| campaign::claim(held, &self.account, request))
+                .is_err()
+        );
+        assert_eq!(self.read().revision, before.revision);
+    }
+
+    fn cold_read(&self) {
+        let (_, module) = module_path!().split_once("::").unwrap();
+        let selector = format!("{module}::read_the_original_review_and_its_attempt");
+        let proof = self.use_entry(original_evidence).unwrap();
+        let wire = serde_json::to_vec(&(self.current.goal, proof)).unwrap();
+        assert!(super::cold_replay::observe_reader(
+            self.fixture,
+            &selector,
+            COLD_ORIGINAL,
+            wire
+        ));
+    }
+}
+
+fn original_evidence(held: &HeldSavedGoal<'_>) -> Result<[u8; 32], AgentError> {
+    use sha2::{Digest, Sha256};
+    let mut digest = Sha256::new();
+    let state = campaign::history(held)?;
+    digest.update(serde_json::to_vec(&state).unwrap());
+    digest.update(serde_json::to_vec(&campaign::reservation_counts(held)?).unwrap());
+    for app in state.applications {
+        if let Some((id, reason)) = campaign::prevention(held, &app.id)? {
+            digest.update(id.as_bytes());
+            digest.update(match reason {
+                campaign::Prevention::Excluded => [1],
+                campaign::Prevention::NewReviewRequired => [2],
+            });
+        } else {
+            digest.update([0]);
+        }
+    }
+    Ok(digest.finalize().into())
+}
+
+#[test]
+#[ignore = "fresh-process read of the marked disposable goal from a private pipe"]
+fn read_the_original_review_and_its_attempt() {
+    use std::io::Read;
+    let (profile, config) = local_letter_test_owner::isolated_location().unwrap();
+    let mut handoff = Vec::new();
+    std::io::stdin()
+        .lock()
+        .take(513)
+        .read_to_end(&mut handoff)
+        .unwrap();
+    assert!(handoff.len() <= 512);
+    let (goal, expected): (Uuid, [u8; 32]) = serde_json::from_slice(&handoff).unwrap();
+    let issuer = FirstApplicantAuthority::new(config);
+    let entries = Entries::default();
+    let caller = Caller {
+        profile,
+        window: "main".into(),
+    };
+    let parent = entries.begin_open().unwrap();
+    entries
+        .accept_goal_with_applicant(&caller, parent, goal, Some(&issuer))
+        .unwrap();
+    let feature = SavedGoalFeature::VerifiedOpenings;
+    let child = entries
+        .change_feature(&caller, parent, feature, false, &issuer)
+        .unwrap();
+    let actual = entries
+        .with_feature_purpose_for(
+            &caller,
+            child,
+            feature,
+            ApplicantPurpose::CampaignApplication,
+            &issuer,
+            |held| Ok(original_evidence(held)),
+        )
+        .unwrap()
+        .unwrap();
+    assert!(actual == expected);
+    assert!(
+        crate::goal_agent::original_person_session(&caller.profile, &goal.to_string()).is_err()
+    );
+    println!("{COLD_ORIGINAL}");
+}
+
+#[test]
+fn an_exclusion_after_claim_keeps_both_reservations_without_contact() {
+    use campaign::{Prevention, TransferOutcome};
+    let Some(fixture) = local_letter_test_owner::enrolled_for_employer_decisions() else {
+        return;
+    };
+    let mut visit = Visit::open(&fixture);
+    let approved = visit.approved(0);
+    let input = visit.submit(&approved, 0);
+    let (ready, observer) = visit.claim(&input).prepare().unwrap();
+    let counts = observer.counts();
+    assert_eq!(
+        visit.use_entry(campaign::reservation_counts).unwrap(),
+        [1, 1, 1]
+    );
+    let claimed = visit.read();
+    assert_eq!(claimed.applications[0].status, DeliveryStatus::Uncertain);
+    assert_eq!((counts.entries(), counts.arrivals()), (0, 0));
+    visit.exclude(DecisionScopeChoice::ThisGoal);
+    visit.reopen();
+    assert_eq!(
+        visit
+            .use_entry(|held| ready.enter(held, &visit.account))
+            .unwrap(),
+        TransferOutcome::Prevented(Prevention::Excluded)
+    );
+    assert!(observer.receive().unwrap().is_none());
+    assert_eq!((counts.entries(), counts.arrivals()), (0, 0));
+    let before = visit
+        .use_entry(|held| campaign::prevention(held, &input.application_id))
+        .unwrap()
+        .unwrap();
+    assert_eq!(before.1, Prevention::Excluded);
+    assert!(Uuid::parse_str(&before.0).is_ok());
+    visit.retry_refused(&input);
+    // The other employer shares the same publisher, title and recipient.
+    let other = visit.approved(1);
+    let sibling = visit.submit(&other, 1);
+    let (ready, observer) = visit.claim(&sibling).prepare().unwrap();
+    let delivered = observer.counts();
+    assert_eq!(
+        visit
+            .use_entry(|held| ready.enter(held, &visit.account))
+            .unwrap(),
+        TransferOutcome::Entered
+    );
+    let arrival = observer.receive().unwrap().unwrap();
+    let final_state = visit
+        .use_entry(|held| campaign::accept(held, arrival))
+        .unwrap();
+    assert!(final_state.applications[0].receipt.is_none());
+    assert_eq!(final_state.applications[1].status, DeliveryStatus::Sent);
+    assert_eq!((delivered.entries(), delivered.arrivals()), (1, 1));
+    assert_eq!((counts.entries(), counts.arrivals()), (0, 0));
+    assert_eq!(
+        visit.use_entry(campaign::reservation_counts).unwrap(),
+        [2, 2, 2]
+    );
+    visit.reinstate();
+    visit.reopen();
+    assert_eq!(
+        visit
+            .use_entry(|held| campaign::prevention(held, &input.application_id))
+            .unwrap(),
+        Some(before)
+    );
+    let fresh = visit.approved(0);
+    let duplicate = visit.submit(&fresh, 2);
+    let denied = visit.use_entry(|held| campaign::claim(held, &visit.account, &duplicate));
+    assert!(matches!(
+        denied,
+        Err(AgentError {
+            code: "duplicate_application",
+            ..
+        })
+    ));
+    assert_eq!(
+        visit.use_entry(campaign::reservation_counts).unwrap(),
+        [2, 2, 2]
+    );
+    visit.cold_read();
+    println!("PROTECTED_CAMPAIGN_CONTACT_PREVENTED");
+}
+
+#[test]
+fn a_later_exclusion_preserves_the_original_application_arrival() {
+    use campaign::TransferOutcome;
+    let Some(fixture) = local_letter_test_owner::enrolled_for_employer_decisions() else {
+        return;
+    };
+    let mut visit = Visit::open(&fixture);
+    let approved = visit.approved(0);
+    let input = visit.submit(&approved, 0);
+    let (ready, observer) = visit.claim(&input).prepare().unwrap();
+    let counts = observer.counts();
+    assert_eq!(
+        visit
+            .use_entry(|held| ready.enter(held, &visit.account))
+            .unwrap(),
+        TransferOutcome::Entered
+    );
+    assert_eq!((counts.entries(), counts.arrivals()), (1, 0));
+    // The whole message has left the protected owner. The receiving end
+    // remains untouched until the competing exclusion is durable.
+    visit.exclude(DecisionScopeChoice::AllGoals);
+    let actual = observer.receive().unwrap().unwrap();
+    assert_eq!((counts.entries(), counts.arrivals()), (1, 1));
+    visit.reopen();
+    let result = visit
+        .use_entry(|held| campaign::accept(held, actual))
+        .unwrap();
+    assert_eq!(result.applications[0].status, DeliveryStatus::Sent);
+    let receipt = result.applications[0].receipt.as_ref().unwrap();
+    assert_eq!(
+        visit.use_entry(campaign::reservation_counts).unwrap(),
+        [1, 1, 1]
+    );
+    assert!(
+        visit
+            .use_entry(|held| campaign::prevention(held, &input.application_id))
+            .unwrap()
+            .is_none()
+    );
+    visit.retry_refused(&input);
+
+    let second = visit.approved(1);
+    let sibling = visit.submit(&second, 1);
+    let (ready, observer) = visit.claim(&sibling).prepare().unwrap();
+    let lost = observer.counts();
+    assert_eq!(
+        visit
+            .use_entry(|held| ready.enter(held, &visit.account))
+            .unwrap(),
+        TransferOutcome::Entered
+    );
+    let unacknowledged = observer.receive().unwrap().unwrap();
+    assert_eq!((lost.entries(), lost.arrivals()), (1, 1));
+    exclude_company(
+        visit.fixture,
+        visit.current,
+        visit.other,
+        DecisionScopeChoice::ThisGoal,
+        observed() + 4,
+    );
+    drop(unacknowledged);
+    visit.reopen();
+    let later = visit.read();
+    assert_eq!(
+        later.applications[0].receipt.as_ref().unwrap().attempt_id,
+        receipt.attempt_id
+    );
+    assert_eq!(later.applications[1].status, DeliveryStatus::Uncertain);
+    assert!(later.applications[1].receipt.is_none());
+    assert!(
+        visit
+            .use_entry(|held| campaign::prevention(held, &sibling.application_id))
+            .unwrap()
+            .is_none()
+    );
+    visit.retry_refused(&sibling);
+    assert_eq!(
+        visit.use_entry(campaign::reservation_counts).unwrap(),
+        [2, 2, 2]
+    );
+    visit.cold_read();
+    println!("PROTECTED_CAMPAIGN_CONTACT_OBSERVED");
 }

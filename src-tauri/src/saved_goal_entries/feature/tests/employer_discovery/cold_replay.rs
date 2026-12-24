@@ -44,7 +44,7 @@ fn selector() -> String {
     format!("{module}::reopen_the_exact_protected_assessment_without_live_employer_owners")
 }
 
-fn completed(output: &Output, selector: &str) -> bool {
+fn completed(output: &Output, selector: &str, marker: &str) -> bool {
     if !output.status.success()
         || !output.stderr.is_empty()
         || output.stdout.len() > MAX_OUTPUT_BYTES
@@ -63,7 +63,7 @@ fn completed(output: &Output, selector: &str) -> bool {
         test,
         "successes:",
         header,
-        READ_COMPLETE,
+        reported,
         "successes:",
         role,
         result,
@@ -85,6 +85,7 @@ fn completed(output: &Output, selector: &str) -> bool {
     };
     let decimal = |word: &str| !word.is_empty() && word.bytes().all(|byte| byte.is_ascii_digit());
     text.ends_with('\n')
+        && *reported == marker
         && *test == format!("test {selector} ... ok")
         && *header == format!("---- {selector} stdout ----")
         && *role == format!("    {selector}")
@@ -205,30 +206,18 @@ fn snapshot(
     (watch, objects)
 }
 
-pub(super) fn prove(
+pub(super) fn observe_reader(
     fixture: &local_letter_test_owner::Fixture,
-    [goal, other_goal]: [Uuid; 2],
-    original: &Value,
-    receipt: &Value,
-    history: &Value,
+    selector: &str,
+    marker: &str,
+    message: Vec<u8>,
 ) -> bool {
-    let handoff = Handoff {
-        goal,
-        other_goal,
-        original: original.clone(),
-        receipt: digest(receipt),
-        history: digest(history),
-    };
-    let message = serde_json::to_vec(&handoff).expect("encode only the private cold handoff");
     assert!(!message.is_empty() && message.len() <= MAX_HANDOFF_BYTES);
-    let campaign = HeldAside::new(fixture.root.join(CAMPAIGN_FILE));
-    let policy = HeldAside::new(fixture.config.join(POLICY_FILE));
     let (observed, originals) = snapshot(fixture);
-    let selector = selector();
     let mut reader = Command::new(std::env::current_exe().expect("current native test binary"))
         .args([
             "--exact",
-            &selector,
+            selector,
             "--ignored",
             "--show-output",
             "--test-threads=1",
@@ -248,11 +237,34 @@ pub(super) fn prove(
     let output = reader.wait_with_output().expect("reap the cold reader");
     let (_, after) = snapshot(fixture);
     let unmodified = observed.current() && originals == after;
+
+    sent && completed(&output, selector, marker) && unmodified
+}
+
+pub(super) fn prove(
+    fixture: &local_letter_test_owner::Fixture,
+    [goal, other_goal]: [Uuid; 2],
+    original: &Value,
+    receipt: &Value,
+    history: &Value,
+) -> bool {
+    let handoff = Handoff {
+        goal,
+        other_goal,
+        original: original.clone(),
+        receipt: digest(receipt),
+        history: digest(history),
+    };
+    let message = serde_json::to_vec(&handoff).expect("encode only the private cold handoff");
+    assert!(!message.is_empty() && message.len() <= MAX_HANDOFF_BYTES);
+    let campaign = HeldAside::new(fixture.root.join(CAMPAIGN_FILE));
+    let policy = HeldAside::new(fixture.config.join(POLICY_FILE));
+    let confirmed = observe_reader(fixture, &selector(), READ_COMPLETE, message);
     // Both names remain withheld until the child has exited and its whole
     // read has been accounted for. The parent then returns each original.
     let source_restored = campaign.restore();
     let policy_restored = policy.restore();
-    sent && completed(&output, &selector) && unmodified && source_restored && policy_restored
+    confirmed && source_restored && policy_restored
 }
 
 #[test]
