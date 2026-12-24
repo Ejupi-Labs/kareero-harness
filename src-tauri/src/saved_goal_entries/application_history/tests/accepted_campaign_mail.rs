@@ -107,7 +107,7 @@ impl MailVisit {
     }
 }
 
-fn native_state(profile: &Path, config: &Path) -> String {
+pub(super) fn native_state(profile: &Path, config: &Path) -> String {
     fn collect(current: &Path, key: &str, state: &mut BTreeMap<String, (u64, u64, u32, String)>) {
         let info = fs::symlink_metadata(current).expect("native evidence metadata");
         let body = if info.is_dir() {

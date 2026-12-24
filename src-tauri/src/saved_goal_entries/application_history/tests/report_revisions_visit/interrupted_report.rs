@@ -111,13 +111,76 @@ impl ReportVisit {
         request
     }
 
-    fn finish_return(&self, evidence: &OrdinaryReportEvidence, request: &Value, role: &str) {
-        let other = self.namesake(evidence);
+    fn back_with_summary(&self, config: &Path, child: Uuid, summary: Value) -> Uuid {
+        let fingerprint = || accepted_campaign_mail::native_state(&self.caller.profile, config);
+        let before = fingerprint();
+        let reply = self
+            .entries
+            .return_personal_application_history(&self.caller, child, &self.authority)
+            .expect("return from the current personal history");
+        let parent = reply.entry;
+        assert!(parent != child && !parent.is_nil());
+        assert!(
+            serde_json::to_value(&reply).unwrap() == json!({"entry": parent, "summary": summary})
+        );
+        assert!(self.entries.get(&self.caller, child).is_err());
+        assert!(
+            self.entries
+                .return_personal_application_history(&self.caller, child, &self.authority)
+                .is_err()
+        );
+        let next = self.entries.get(&self.caller, parent).unwrap();
+        assert!(matches!(next.route, Route::Direct));
+        assert!(
+            before == fingerprint(),
+            "a read-only return changed the native records"
+        );
+        parent
+    }
+
+    fn finish_return(
+        &self,
+        config: &Path,
+        evidence: &OrdinaryReportEvidence,
+        request: &Value,
+        role: &str,
+    ) {
+        let unfinished = match role {
+            "retainer" | "resolver" => true,
+            "retrier" | "witness" => false,
+            _ => panic!("unknown recovery role"),
+        };
+        // The second and third saves share all visible details but are distinct.
+        // The first has a correction and a later withdrawal.
+        let direct = self.back_with_summary(
+            config,
+            self.child,
+            json!({
+                "goalId": evidence.goal, "campaignId": evidence.campaign,
+                "assessmentId": evidence.assessment, "posting": evidence.receipts[0]["posting"],
+                "activeCount": if unfinished { 1 } else { 2 }, "withdrawnCount": 1,
+                "latest": {"reportedChannel": "email", "applicationDate": "2024-02-29"},
+                "unsettled": unfinished,
+            }),
+        );
+        println!("\nKAREERO_REPORT_PROGRESS {role} shortlist");
+        let other = self.open_namesake_from(direct, evidence);
         assert!(self.recovery(self.child, request, 3, None).is_err());
         assert_empty_namesake(&evidence.receipts[0]["posting"], &self.projection(other));
         assert!(self.original_check(other, request).unwrap()["kind"] == "unavailable");
         assert!(self.recovery(other, request, 3, None).unwrap()["kind"] == "unavailable");
-        assert_empty_namesake(&evidence.receipts[0]["posting"], &self.projection(other));
+        let empty = self.projection(other);
+        assert_empty_namesake(&evidence.receipts[0]["posting"], &empty);
+        let restored = self.back_with_summary(
+            config,
+            other,
+            json!({
+                "goalId": evidence.goal, "campaignId": evidence.campaign,
+                "assessmentId": evidence.namesake_assessment, "posting": empty["posting"],
+                "activeCount": 0, "withdrawnCount": 0, "latest": null, "unsettled": false,
+            }),
+        );
+        assert!(direct != restored);
         println!("\nKAREERO_REPORT_PROGRESS {role} namesake");
     }
 
@@ -150,7 +213,7 @@ pub(crate) fn retain_the_interrupted_personal_report(
     visit.retain_without_recording(&request);
     assert!(visit.verify_save(evidence, "unconfirmed") == request);
     println!("\nKAREERO_REPORT_PROGRESS retainer retained");
-    visit.finish_return(evidence, &request, "retainer");
+    visit.finish_return(config, evidence, &request, "retainer");
     assert!(evidence.unrelated == unrelated_report_state(profile, config));
 }
 
@@ -172,7 +235,7 @@ pub(crate) fn resolve_the_interrupted_personal_report_after_restart(
     let _unused_consent = visit.resolve(evidence, &request);
     assert!(visit.verify_save(evidence, "proved_absent") == request);
     println!("\nKAREERO_REPORT_PROGRESS resolver fenced");
-    visit.finish_return(evidence, &request, "resolver");
+    visit.finish_return(config, evidence, &request, "resolver");
     assert!(evidence.unrelated == unrelated_report_state(profile, config));
 }
 
@@ -206,7 +269,7 @@ pub(crate) fn retry_the_verified_personal_report_after_restart(
     );
     assert!(visit.verify_save(evidence, "committed_original") == request);
     println!("\nKAREERO_REPORT_PROGRESS retrier recovered");
-    visit.finish_return(evidence, &request, "retrier");
+    visit.finish_return(config, evidence, &request, "retrier");
     assert!(evidence.unrelated == unrelated_report_state(profile, config));
 }
 
@@ -220,6 +283,6 @@ pub(crate) fn read_the_recovered_personal_report_after_restart(
     let receipt = visit.original_check(visit.child, &request).unwrap();
     assert!(visit.recovery(visit.child, &request, 3, None).unwrap() == receipt);
     println!("\nKAREERO_REPORT_PROGRESS witness committed");
-    visit.finish_return(evidence, &request, "witness");
+    visit.finish_return(config, evidence, &request, "witness");
     assert!(evidence.unrelated == unrelated_report_state(profile, config));
 }

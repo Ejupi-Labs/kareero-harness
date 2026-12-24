@@ -105,6 +105,10 @@ impl ReportVisit {
             .entries
             .return_to_saved_goal(&self.caller, self.child, &self.authority)
             .unwrap();
+        self.open_namesake_from(direct, evidence)
+    }
+
+    fn open_namesake_from(&self, direct: Uuid, evidence: &OrdinaryReportEvidence) -> Uuid {
         self.entries
             .open_application_history(
                 &self.caller,
