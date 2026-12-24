@@ -764,8 +764,8 @@ def corroborate_no_layout(desktop, lineage, pid, row):
     return None
 
 
-def firefox_tree(pid, *, chooser_only=False, browser_caption=None, debugger=False, read_delegated_menu=False,
-                 diagnose_menu_action=False):
+def firefox_tree(pid, *, chooser_only=False, browser_caption=None, debugger=False, read_permission_choices=False,
+                 read_delegated_menu=False, diagnose_menu_action=False):
     """Keep the complete ordinary tree or refuse the acquisition as a whole."""
     if chooser_only or debugger:
         return chooser_tree(pid, browser_caption, debugger=debugger)
@@ -796,7 +796,7 @@ def firefox_tree(pid, *, chooser_only=False, browser_caption=None, debugger=Fals
         try:
             supplied_name = node.name
         except ACCESS_ERRORS:
-            if read_delegated_menu and notification_branch and role in BUTTONS:
+            if read_permission_choices and notification_branch and role in BUTTONS:
                 raise CheckFailure(FIREFOX_PERMISSION_CHOICE_PREFIX + "witness") from None
             raise
         raw_name = supplied_name or ""
@@ -833,7 +833,7 @@ def firefox_tree(pid, *, chooser_only=False, browser_caption=None, debugger=Fals
             marks = native_permission_marks(node, evidence=row)
             if marks:
                 row["permission_marks"] = marks
-            if read_delegated_menu and owner == pid and role in BUTTONS and has_permission_mark(row, "inner-button"):
+            if read_permission_choices and owner == pid and role in BUTTONS and has_permission_mark(row, "inner-button"):
                 row["permission_choice_name"] = (
                     supplied_name if type(supplied_name) is str and supplied_name in ("", *PERMISSION_ACTIONS) else None)
                 row["permission_choice_action"] = inner_permission_action(node)
@@ -3154,7 +3154,7 @@ class FirefoxSession:
                 and self.permission_prior is None and not self.permission_click_started and self.permission_return is None
                 and self.observations[-1:] == ["firefox-listing-reviewed"])
 
-    def can_read_delegated_permission_menu(self):
+    def can_read_permission_choices(self):
         if (not self.permission_request_started or self.permission_context is None
                 or self.permission_click_started or self.permission_return is not None
                 or self.empty_notification is None or self.preopen_tree is None
@@ -3164,11 +3164,17 @@ class FirefoxSession:
         if prior is None:
             return self.observations[-1:] == ["firefox-listing-reviewed"]
         return (self.observations[-1:] == ["firefox-native-grant-observed"]
-                and prior.context == self.permission_context and prior.pair is not None and prior.pair.panel is not None)
+                and prior.context == self.permission_context)
+
+    def can_read_delegated_permission_menu(self):
+        prior = self.permission_prior
+        return (self.can_read_permission_choices()
+                and (prior is None or prior.pair is not None and prior.pair.panel is not None))
 
     def snapshot(self):
         target = self.active()
-        rows = firefox_tree(self.process.pid, read_delegated_menu=self.can_read_delegated_permission_menu(),
+        rows = firefox_tree(self.process.pid, read_permission_choices=self.can_read_permission_choices(),
+                            read_delegated_menu=self.can_read_delegated_permission_menu(),
                             diagnose_menu_action=self.diagnose_permission_menu_action())
         require(self.active() == target, "firefox-window-identity")
         return rows
