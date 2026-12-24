@@ -29,6 +29,10 @@ REPORT_STEPS = {
                       "earlier_correction", "original_email", "sibling_email", "namesake", "unrelated", "complete"),
     "report-verifier": ("handoff", "applicant", "history", "chain", "correction_check", "withdrawal_check",
                         "originals", "original_email", "sibling_email", "namesake", "unrelated", "complete"),
+    "report-retainer": ("handoff", "applicant", "history", "retained", "shortlist", "namesake", "complete"),
+    "report-resolver": ("handoff", "applicant", "history", "fenced", "shortlist", "namesake", "complete"),
+    "report-retrier": ("handoff", "applicant", "history", "recovered", "shortlist", "namesake", "complete"),
+    "report-witness": ("handoff", "applicant", "history", "committed", "shortlist", "namesake", "complete"),
 }
 
 
@@ -160,8 +164,8 @@ class AssessmentChecks(unittest.TestCase):
         self.assertEqual(len(COMMANDS), 13)
         self.assertEqual(len(SETUP), 4)
         self.assertEqual(len(COEXISTENCE), 2)
-        self.assertEqual(len(CASES), 75)
-        self.assertEqual(len(set(CASES.values())), 75)
+        self.assertEqual(len(CASES), 79)
+        self.assertEqual(len(set(CASES.values())), 79)
         self.assertEqual(set(CHECKS), set(CASES))
         for case in (*SETUP, *COEXISTENCE, *COMMANDS, "writing-return"):
             lines = [] if case == "writing-return" else ["WRITING_CURRENT_PERSON_FIXTURE_ENTERED"]
@@ -213,9 +217,11 @@ class AssessmentChecks(unittest.TestCase):
                                "reader scoped=1"),
         }
         self.assertEqual(driver.COMPANY_SHELF, tuple(expected))
-        # Here the ordinary helpers execute together. Enrollment and handoff
-        # belong only to the independent four-process visit.
-        inner = [line for case in REPORT_STEPS for line in progress(case)
+        # The nested visit executes the four ordinary helpers together. The
+        # recovery roles only run in the independent eight-process journey.
+        ordinary = ("report-writer", "report-reader", "report-editor", "report-verifier")
+        recovery = ("report-retainer", "report-resolver", "report-retrier", "report-witness")
+        inner = [line for case in ordinary for line in progress(case)
                  if line.split()[-1] not in ("enrollment", "unused_witness", "handoff", "complete")]
         for case, (name, end) in expected.items():
             self.assertEqual(CASES[case], owner + name)
@@ -241,6 +247,11 @@ class AssessmentChecks(unittest.TestCase):
                             output.replace(inner[-1], "").replace(signal, signal + "\n" + inner[-1])):
                     with self.assertRaises(CheckFailed):
                         check_output(case, bad)
+                for role in recovery:
+                    with self.subTest(recovery_role=role):
+                        for extra in (*progress(role, ("applicant",)), CHECKS[role]):
+                            with self.assertRaises(CheckFailed):
+                                check_output(case, output.replace(signal, extra + "\n" + signal))
             with self.assertRaises(CheckFailed):
                 check_output("two-goals", self.result("two-goals") + signal)
 
@@ -281,6 +292,7 @@ class AssessmentChecks(unittest.TestCase):
 
         for bad in (self.failed_report(existing, list(reversed(markers))),
                     self.failed_report(existing, [*markers, progress("report-reader")[1]]),
+                    self.failed_report(existing, [*markers, *progress("report-retainer", ("applicant",)), known]),
                     self.failed_report(existing, [*markers, "KAREERO_REPORT_PROGRESS writer history /private"]),
                     failed + "\n" + markers[-1],
                     failed.replace("running 1 test", "running 2 tests"),
@@ -1077,20 +1089,34 @@ class AssessmentChecks(unittest.TestCase):
             "lost_original_posting_during_first_use_holds_before_any_report_file_can_be_created",
         )
         self.assertEqual(driver.REPORT_STORAGE, storage)
-        self.assertEqual(driver.REPORT_RETURN, ("report-writer", "report-reader", "report-editor", "report-verifier"))
+        self.assertEqual(driver.REPORT_RETURN, ("report-writer", "report-reader", "report-editor", "report-verifier",
+                                                "report-retainer", "report-resolver", "report-retrier", "report-witness"))
         for case in (*storage, *driver.REPORT_RETURN):
             name = {"report-writer": "save_reports_from_the_actual_selected_goal",
                     "report-reader": "read_reports_from_the_actual_selected_goal_in_a_new_process",
                     "report-editor": "change_one_report_on_the_actual_selected_goal",
-                    "report-verifier": "read_the_original_and_its_changes_in_a_new_process"}.get(case, case)
+                    "report-verifier": "read_the_original_and_its_changes_in_a_new_process",
+                    "report-retainer": "retain_the_interrupted_personal_report",
+                    "report-resolver": "resolve_the_interrupted_personal_report_after_restart",
+                    "report-retrier": "retry_the_verified_personal_report_after_restart",
+                    "report-witness": "read_the_recovered_personal_report_after_restart"}.get(case, case)
             self.assertEqual(CASES[case], owner + name)
             signal = ("KAREERO_REPORT_STORAGE_CHECK " + case if case in storage else
                       "KAREERO_PERSONAL_APPLICATION_CHECK " + case.split("-")[1] + " originals=2 namesakes=1")
             if case in ("report-editor", "report-verifier"):
                 signal = signal.replace("originals=2", "originals=2 revisions=3")
+            if case in ("report-retainer", "report-resolver", "report-retrier", "report-witness"):
+                count = 2 if case in ("report-retainer", "report-resolver") else 3
+                signal = f"KAREERO_PERSONAL_APPLICATION_CHECK {case.split('-')[1]} originals=3 reports={count} namesakes=1"
             self.assertEqual(CHECKS[case], signal)
             output = self.result(case)
             check_output(case, output)
+            if case in ("report-retainer", "report-resolver", "report-retrier", "report-witness"):
+                for changed in (signal.replace("originals=3", "originals=2"),
+                                signal.replace(f"reports={count}", f"reports={5 - count}"),
+                                signal.replace("namesakes=1", "namesakes=2")):
+                    with self.assertRaises(CheckFailed):
+                        check_output(case, output.replace(signal, changed))
             omitted = output.replace(signal, "")
             for bad in (omitted, omitted + signal, output + signal, output.replace(signal, CHECKS["two-goals"]),
                         output.replace(" stdout ----", " other ----"), output.replace("0 ignored", "1 ignored")):
@@ -1135,7 +1161,7 @@ class AssessmentChecks(unittest.TestCase):
                 self.assertIsNone(driver.report_failure_step(case, None))
 
     def test_report_return_emits_only_a_fixed_failure_stage_and_never_credits_a_partial_visit(self):
-        writer, reader, editor, verifier = driver.REPORT_RETURN
+        writer, reader, editor, verifier = driver.REPORT_RETURN[:4]
         for fault, expected, count in (
             ("writer_failed", "Personal application restart writer last step unused_witness", 1),
             ("reader_failed", "Personal application restart reader last step applicant", 2),
@@ -1151,7 +1177,7 @@ class AssessmentChecks(unittest.TestCase):
             ("verification_changed_handoff", "Personal application restart verifier handoff failed", 4),
             ("crossed_revision", "Personal application restart verifier observation failed", 4),
             ("repeated_editor", "Personal application restart verifier observation failed", 4),
-            ("cleanup", "Personal application restart cleanup failed", 4),
+            ("cleanup", "Personal application restart cleanup failed", 8),
         ):
             with self.subTest(fault=fault), tempfile.TemporaryDirectory() as home:
                 root_home = Path(home)
@@ -1300,7 +1326,7 @@ class AssessmentChecks(unittest.TestCase):
                 with patch.object(driver, "invoke", side_effect=invoke):
                     if fault == "none":
                         driver.prove_report_return(Path(home), Path("tests"))
-                        self.assertEqual(len(visits), 4)
+                        self.assertEqual(len(visits), 8)
                     else:
                         with self.assertRaises(CheckFailed):
                             driver.prove_report_return(Path(home), Path("tests"))

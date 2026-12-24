@@ -109,7 +109,7 @@ pub(crate) type ChangeOfferInput = serde_json::Value;
 pub(crate) type ChangeRequestInput = serde_json::Value;
 
 #[cfg(target_os = "linux")]
-fn with_reviewed_pair(
+pub(super) fn with_reviewed_pair(
     held: &HeldSavedGoal<'_>,
     selected: &dyn HeldApplicantSelection,
     access: WritingAccess,
@@ -257,7 +257,7 @@ pub(super) fn save_change(
 }
 
 #[cfg(target_os = "linux")]
-fn from_current_history(
+pub(super) fn from_current_history(
     window: &WebviewWindow,
     entries: &Entries,
     child: Uuid,

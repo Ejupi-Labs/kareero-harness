@@ -25,6 +25,8 @@
 .campaign-shortlist .vacancy-item > .supporting + .button { margin-block-start: .75rem; }
 .campaign-shortlist .shortlist-citation p { margin-block: .4rem; }
 .campaign-shortlist [role=status]:empty { margin: 0; }
+.personal-history-summary { margin-block: .75rem; line-height: 1.45; }
+.personal-history-summary p { margin-block: .2rem; }
 @media (max-width: 30rem) {
   .vacancy-facts { grid-template-columns: 1fr; gap: .125rem; }
   .vacancy-facts dd { margin-bottom: .5rem; }
@@ -93,7 +95,7 @@
   padding-block-start: 1rem;
   border-block-start: 1px solid var(--border);
 }
-.personal-history-form :is(h2, .actions) { grid-column: 1 / -1; margin: 0; }
+.personal-history-form :is(h2, .actions, .personal-history-outstanding) { grid-column: 1 / -1; margin: 0; }
 .personal-history-form label { min-inline-size: 0; }
 .personal-history-form :is(input, select) {
   display: block;
@@ -111,7 +113,8 @@
 }
 .personal-history-result:has(h2:not([hidden])) { border-inline-start-color: var(--success); }
 .personal-history-result h2 { color: var(--success); }
-.personal-history-status:not(:empty), .personal-history-outstanding button { margin-block-start: .65rem; }
+.personal-history-status:not(:empty), .personal-history-recovery-actions { margin-block-start: .65rem; }
+.personal-history-recovery-actions .button { min-block-size: 2.75rem; overflow-wrap: anywhere; }
 .personal-history-list { margin-block-start: 1.75rem; }
 .personal-history-list > h2 { margin-block-end: .2rem; }
 .personal-history-counts, .personal-history-attempts { color: var(--muted); }
@@ -175,14 +178,14 @@
   padding-block-start: .65rem;
   border-block-start: 1px solid var(--border);
 }
-.personal-history-change-form .button[aria-disabled="true"], .personal-history-change-actions .button[aria-disabled="true"] {
+:is(.personal-history-change-form, .personal-history-change-actions, .personal-history-recovery-actions) .button[aria-disabled="true"] {
   background: var(--soft);
   color: var(--muted);
   border-color: var(--border);
   cursor: not-allowed;
 }
 @media (forced-colors: active) {
-  .personal-history-change-form .button[aria-disabled="true"], .personal-history-change-actions .button[aria-disabled="true"] { color: GrayText; border-color: GrayText; }
+  :is(.personal-history-change-form, .personal-history-change-actions, .personal-history-recovery-actions) .button[aria-disabled="true"] { color: GrayText; border-color: GrayText; }
 }
 .personal-application-history :is(h1, h2, h4, .personal-history-entry):focus-visible {
   outline: 3px solid var(--focus);

@@ -15,7 +15,10 @@ use crate::{
 pub(crate) use application_history::tests::{
     AcceptedCampaignMailEvidence, OrdinaryReportEvidence,
     accept_company_extension_in_report_fixture, change_ordinary_reports,
-    read_accepted_campaign_mail, read_ordinary_reports, verify_ordinary_report_changes,
+    read_accepted_campaign_mail, read_ordinary_reports,
+    read_the_recovered_personal_report_after_restart,
+    resolve_the_interrupted_personal_report_after_restart, retain_the_interrupted_personal_report,
+    retry_the_verified_personal_report_after_restart, verify_ordinary_report_changes,
     with_fixture_history_child, with_fixture_navigation_during_save, with_fixture_reopened_history,
     with_fixture_report_form, with_fixture_selected_posting, write_accepted_campaign_mail,
     write_ordinary_reports,

@@ -468,6 +468,19 @@ fn exact_change(
     })
 }
 
+fn read_exact_change(
+    rows: &PreparedRows<'_>,
+    selection: &ReportSelection,
+    held: &HeldSavedGoal<'_>,
+    posting: &OwnedPosting,
+    request: &ReportChangeRequest,
+    intent: &[u8],
+) -> Result<ReportChangeResult, PrivateStoreUnavailable> {
+    let key = request.key();
+    let chain = chain_for(rows, selection, held, posting, key.identity)?;
+    exact_change(rows, selection, held, posting, key, intent, &chain)
+}
+
 pub(crate) fn check_report_change(
     pair: PreparedPair<'_>,
     custody: &dyn ReportWritingNamespace,
@@ -487,12 +500,10 @@ pub(crate) fn check_report_change(
     if check_owner(held, custody).is_err() {
         return ReportChangeResult::Unavailable;
     }
-    let key = request.key();
     let result = read_prepared_pair(pair, &PassiveCustody(custody), |rows| {
         Ok((|| {
             schema::validate(rows, selection.applicant, &physical)?;
-            let chain = chain_for(rows, &selection, held, posting, key.identity)?;
-            exact_change(rows, &selection, held, posting, key, &intent, &chain)
+            read_exact_change(rows, &selection, held, posting, request, &intent)
         })())
     });
     if check_owner(held, custody).is_err() {
@@ -532,13 +543,52 @@ impl ReportChangeForm {
         held: &HeldSavedGoal<'_>,
         posting: &OwnedPosting,
     ) -> Result<bool, PrivateStoreUnavailable> {
+        self.check_settlement(custody, held, posting, |offer| {
+            Self::settled_offer(offer, pair, custody, held, posting)
+        })
+    }
+
+    /// Check the exact change in the already validated personal snapshot.
+    pub(super) fn settled_in_snapshot(
+        &self,
+        snapshot: Option<(&PreparedRows<'_>, &[u8; 32])>,
+        custody: &dyn ReportWritingNamespace,
+        held: &HeldSavedGoal<'_>,
+        posting: &OwnedPosting,
+    ) -> Result<bool, PrivateStoreUnavailable> {
+        self.check_settlement(custody, held, posting, |offer| {
+            let Some(request) = &offer.prepared else {
+                return Ok(true);
+            };
+            let Some((rows, physical)) = snapshot else {
+                return Ok(false);
+            };
+            if physical != &offer.physical {
+                return Err(PrivateStoreUnavailable);
+            }
+            let selection = &offer.scope.selection;
+            let intent = request.intent(selection)?;
+            Ok(matches!(
+                read_exact_change(rows, selection, held, posting, request, &intent)?,
+                ReportChangeResult::CommittedChange { .. }
+            ))
+        })
+    }
+
+    fn check_settlement(
+        &self,
+        custody: &dyn ReportWritingNamespace,
+        held: &HeldSavedGoal<'_>,
+        posting: &OwnedPosting,
+        inspect: impl FnOnce(&PendingChange) -> Result<bool, PrivateStoreUnavailable>,
+    ) -> Result<bool, PrivateStoreUnavailable> {
         let scope = HistoryEntryScope::current(held, posting)?;
         check_owner(held, custody)?;
         let state = self.pending.lock().map_err(|_| PrivateStoreUnavailable)?;
         match state.as_ref() {
             None => Ok(true),
             Some(offer) if offer.scope != scope => Err(PrivateStoreUnavailable),
-            Some(offer) => Self::settled_offer(offer, pair, custody, held, posting),
+            Some(offer) => inspect(offer),
         }
     }
 

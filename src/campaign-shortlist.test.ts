@@ -438,8 +438,10 @@ function priorHistoryFixture(goalId = bakeryId) {
     }
     if (command === 'offer_prior_application_report' && child && input.entry === child && active !== undefined) return offer(child, active);
     if (command === 'read_prior_application_posting' && child && input.entry === child && active !== undefined) return postingRead(active);
-    if (command === 'return_from_prior_application_history' && input.entry === child) {
-      active = undefined; child = undefined; parent = savedId(++generation); return parent;
+    if ((command === 'return_from_prior_application_history' || command === 'return_from_personal_application_history')
+        && input.entry === child) {
+      active = undefined; child = undefined; parent = savedId(++generation);
+      return command === 'return_from_personal_application_history' ? { entry: parent, summary: null } : parent;
     }
     if (command === 'leave_saved_goal_entry') return;
     throw new Error('Unavailable');
@@ -1165,7 +1167,9 @@ function personalHistory() {
       if (command === 'read_prior_campaign_email') return email(index);
       if (command === 'save_prior_application_report') return writes(index, input.entry, input.request);
       if (command === 'check_prior_application_report') return check(index, input.request);
-      if (command === 'return_from_prior_application_history') rows.delete(input.entry);
+      if (command === 'return_from_prior_application_history' || command === 'return_from_personal_application_history') {
+        rows.delete(input.entry);
+      }
     }
     return ordinary(command, args);
   });
@@ -1230,7 +1234,9 @@ function personalChanges() {
       if (command === 'save_prior_application_report_change') return save(input.request);
       if (command === 'check_prior_application_report_change') return check(input.request);
     }
-    if (command === 'return_from_prior_application_history') children.delete(input.entry);
+    if (command === 'return_from_prior_application_history' || command === 'return_from_personal_application_history') {
+      children.delete(input.entry);
+    }
     return ordinary(command, args);
   });
   const card = () => f.host.querySelector<HTMLElement>('#application-history-report-' + identity.reportId)!;
@@ -1977,15 +1983,21 @@ it('checks only the chosen outstanding original and retargets the remaining live
   });
   const app = await f.mountDefaultTransport();
   f.historyAction(0).click();
-  await vi.waitFor(() => expect(f.host.querySelectorAll('.personal-history-outstanding button')).toHaveLength(2));
-  const controls = [...f.host.querySelectorAll<HTMLButtonElement>('.personal-history-outstanding button')];
+  const recoveryActions = (name: string) => [...f.host.querySelectorAll<HTMLButtonElement>('.personal-history-outstanding button')]
+    .filter(button => button.textContent === name);
+  await vi.waitFor(() => expect(recoveryActions('Check this report')).toHaveLength(2));
+  expect(recoveryActions('Resolve this save').map(button => button.getAttribute('aria-label')))
+    .toEqual(['Resolve this save · Save 1', 'Resolve this save · Save 2']);
+  const controls = recoveryActions('Check this report');
   expect(controls[1].getAttribute('aria-label')).toBe('Check this report · Save 2');
   controls[1].focus(); controls[1].click();
   await vi.waitFor(() => expect(release).toBeTypeOf('function'));
   expect(controls[0].getAttribute('aria-disabled')).toBe('true'); controls[0].click();
   release();
   await vi.waitFor(() => expect(f.host.querySelectorAll('.personal-history-entry')).toHaveLength(1));
-  await vi.waitFor(() => expect(f.host.querySelectorAll('.personal-history-outstanding button')).toHaveLength(1));
+  await vi.waitFor(() => expect(recoveryActions('Check this report')).toHaveLength(1));
+  expect(recoveryActions('Resolve this save')).toHaveLength(1);
+  expect(recoveryActions('Resolve this save')[0].getAttribute('aria-label')).toBeNull();
   const remaining = f.control('Check this report');
   expect(remaining.getAttribute('aria-label')).toBeNull();
   expect(remaining.getAttribute('aria-disabled')).not.toBe('true');

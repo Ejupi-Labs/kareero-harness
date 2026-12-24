@@ -12,7 +12,8 @@ pub(crate) use amendment::*;
 #[cfg(test)]
 use previous_saves::read_previous_report_saves;
 pub(crate) use previous_saves::{
-    PersonalReportProjection, publish_previous_report_saves, read_personal_reports,
+    PersonalReportProjection, PersonalReportReturnSummary, publish_previous_report_saves,
+    read_personal_report_return, read_personal_reports,
 };
 
 use crate::{
@@ -40,7 +41,7 @@ use uuid::Uuid;
 const FILE: &str = "prior-application-reports.sqlite3";
 const PAGE_SIZE: usize = 20;
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct ReportSelection {
     applicant: Uuid,
     goal: Uuid,
@@ -81,7 +82,7 @@ impl ReportSelection {
     }
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct HistoryEntryScope {
     profile: (u64, u64),
     selection: ReportSelection,

@@ -485,7 +485,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       const page = route;
       priorHistory ??= mountPriorApplicationHistory(content, page.posting.reference, page.child, (restorePosting?: boolean) => {
         if (route !== page) return;
-        const entry = page.child?.returnToParent();
+        const entry = page.child?.returnToParent(restorePosting === true ? true : undefined);
         if (page.child && !entry) {
           // A withdrawn child cannot return its parent. Reopen through the saved goal.
           void openGoal(page.from.id, page.from.origin, 'campaign-shortlist-heading', page.from.expandedSources, true);
@@ -717,6 +717,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       const place = (selector: string) => content.querySelector<HTMLElement>(selector)!;
       const shortlist = place('.goal-shortlist');
       const origin = route;
+      const returnedEntry = position.historyReturn && origin.kind === 'detail' ? origin.entry : undefined;
       if (origin.kind === 'detail') mountGoalExclusions(origin);
       campaignShortlist = mountCampaignShortlist(shortlist, searchGoal.id, options.readCampaignShortlist,
         (panel, row, back) => {
@@ -725,11 +726,16 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         }, true, {
           goalTitle: searchGoal.title,
           returnTo: position.historyReturn,
+          async takeReturnedSummary() {
+            if (!returnedEntry || route !== origin || origin.kind !== 'detail' || origin.entry !== returnedEntry) return;
+            const summary = await returnedEntry.takePersonalHistoryReturn();
+            if (route === origin && origin.entry === returnedEntry) return summary;
+          },
           open(posting) {
             if (route !== origin || origin.kind !== 'detail') return;
             leaveCurrentGoal(() => {
               if (route !== origin) return;
-              const child = origin.entry?.openApplicationHistory({ campaignId: posting.campaignId, assessmentId: posting.assessmentId });
+              const child = origin.entry?.openApplicationHistory(posting);
               route = { kind: 'prior-application-history', from: rememberOpenSources(origin), posting, child };
               render();
             });
