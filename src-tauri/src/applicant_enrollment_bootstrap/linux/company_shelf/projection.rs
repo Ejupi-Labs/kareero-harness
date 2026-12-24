@@ -153,6 +153,14 @@ struct Association {
     label: CompanyLabel,
     proof: String,
 }
+pub(super) struct ScopedAssociation {
+    pub(super) id: Uuid,
+    pub(super) company: Uuid,
+    pub(super) current: Uuid,
+    pub(super) status: String,
+    pub(super) label: CompanyLabel,
+}
+
 impl Association {
     fn read(rows: &PreparedRows<'_>, goal: Uuid, offset: u32) -> Result<Self> {
         Ok(rows.query_row(
@@ -181,7 +189,7 @@ impl Association {
         )?)
     }
 
-    fn verify(self, rows: &PreparedRows<'_>, goal: Uuid) -> Result<CompanyLabel> {
+    fn verify(self, rows: &PreparedRows<'_>, goal: Uuid) -> Result<ScopedAssociation> {
         let association = id(self.id)?;
         let company = id(self.company)?;
         let reviewed = id(self.reviewed)?;
@@ -211,7 +219,13 @@ impl Association {
             )?;
         }
         require_outcomes(rows, goal, association, company, reviewed)?;
-        Ok(self.label)
+        Ok(ScopedAssociation {
+            id: Uuid::from_bytes(association),
+            company: Uuid::from_bytes(company),
+            current: Uuid::from_bytes(current),
+            status: self.status,
+            label: self.label,
+        })
     }
 }
 
@@ -483,6 +497,19 @@ pub(super) fn read(
     ready: &ReadyShelf,
     goal: Uuid,
 ) -> Result<Vec<CompanyLabel>> {
+    Ok(read_scope(rows, ready, goal)?
+        .into_iter()
+        .map(|association| association.label)
+        .collect())
+}
+
+/// Validate the same bounded shelf once while retaining native row identities
+/// for separate exact detail reads. IDs never pass through the shelf IPC.
+pub(super) fn read_scope(
+    rows: &PreparedRows<'_>,
+    ready: &ReadyShelf,
+    goal: Uuid,
+) -> Result<Vec<ScopedAssociation>> {
     super::qualify_company_store(rows, ready)?;
     // A surviving committed outcome also claims an association in this goal.
     // Check that direction before any empty or partial projection can succeed.
@@ -517,13 +544,16 @@ pub(super) fn read(
     if cardinality != (count, count, count) {
         return Err(PrivateStoreUnavailable);
     }
-    let mut companies = Vec::with_capacity(count as usize);
+    let mut companies: Vec<ScopedAssociation> = Vec::with_capacity(count as usize);
     for offset in 0..count {
-        let label = Association::read(rows, goal, offset)?.verify(rows, goal)?;
-        if companies.last() == Some(&label) {
+        let company = Association::read(rows, goal, offset)?.verify(rows, goal)?;
+        if companies
+            .last()
+            .is_some_and(|earlier| earlier.label == company.label)
+        {
             return Err(PrivateStoreUnavailable);
         }
-        companies.push(label);
+        companies.push(company);
     }
     Ok(companies)
 }
