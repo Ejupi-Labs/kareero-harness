@@ -408,8 +408,13 @@ def check_accepted_mail_record(path):
              "reportRequest", "withdrawalRequest")
     require(isinstance(data, dict) and set(data) == {*names, "stateDigest"})
     ids = [data[key] for key in names]
-    require(all(isinstance(value, str) and UUID(value).int != 0 and str(UUID(value)) == value
-                for value in ids) and len(set(ids)) == len(names))
+    require(all(isinstance(value, str) for value in ids) and len(set(ids)) == len(names))
+    for value in ids:
+        try:
+            identifier = UUID(value)
+        except ValueError:
+            raise CheckFailed() from None
+        require(identifier.int != 0 and str(identifier) == value)
     require(UUID(data["attempt"]).version == 4 and isinstance(data["stateDigest"], str)
             and re.fullmatch(r"[a-f0-9]{64}", data["stateDigest"]))
 
