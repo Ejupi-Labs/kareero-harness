@@ -451,3 +451,6 @@ pub(super) fn confirms_request(session: &Session, input: &UpdateInput) -> Result
     }
     Ok(())
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod campaign_read_tests;

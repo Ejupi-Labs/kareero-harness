@@ -778,3 +778,6 @@ pub(super) fn release(tx: &Transaction<'_>, goal: &str, attempt: &str) -> Result
     }
     Ok(())
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod campaign_reply_tests;
