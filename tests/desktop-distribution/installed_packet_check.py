@@ -15,6 +15,9 @@ import stat
 import subprocess
 import sys
 
+from installed_packet_question import CONTRIBUTION_DETAILS
+from installed_first_fact import STAGES as FIRST_FACT_VISIT, FAILURES as FIRST_FACT_FAILURES
+from installed_form_reader import FIRST_FACT_READER_FAILURES
 from linux_installed import unpack
 from linux_package_smoke import MEMBERS, identity, inspect_install, read_json
 
@@ -40,6 +43,12 @@ REOPEN = ("goal-reopened", "saved-search-complete", "manual-listing-inspected", 
 STEPS = (("ordinary-account", "installed-package", "empty-workspace", "first-window") + PREPARE
          + ("first-window-closed", "review-verified", "second-window") + REOPEN
          + ("second-window-closed", "original-records-unchanged", "both-exports-match", "scope-retired"))
+FIRST_FACT_PREPARE = (*PREPARE[1:8], *FIRST_FACT_VISIT, *PREPARE[8:])
+FIRST_FACT_STEPS = (("ordinary-account", "installed-package", "empty-workspace", "first-window") + FIRST_FACT_PREPARE
+                    + ("first-window-closed", "review-verified", "second-window") + REOPEN
+                    + ("second-window-closed", "original-records-unchanged", "both-exports-match", "scope-retired"))
+FIRST_FACT_SCHEMA = "installed-local-first-fact-packet-v1"
+
 FAILURES = {
     "account-preflight", "package-verification", "occupied-workspace", "unexpected-failure",
     "session-start", "window-start", "window-identity", "accessibility-unavailable", "control-unavailable",
@@ -47,9 +56,13 @@ FAILURES = {
     "packet-review", "packet-save", "reopen-assessment", "reopen-packet", "prohibited-control",
     "export-unavailable", "return-focus", "window-close", "scope-retirement",
     "native-state", "record-drift", "delegated-effect", "export-state", "export-content",
+    "packet-open-moved", "packet-open-unverified", "packet-open-loading",
+    "packet-open-pending", "packet-open-unreadable", "packet-open-reload",
     "packet-open-control", "packet-open-editor", "packet-motivation", "packet-motivation-approval",
-    "packet-motivation-control", "packet-motivation-focus", "packet-motivation-clipped",
+    "packet-motivation-question", "packet-motivation-control", "packet-motivation-focus", "packet-motivation-clipped",
     "packet-motivation-entry", "packet-motivation-readback",
+    "packet-motivation-role", "packet-motivation-relation",
+    "packet-motivation-duplicate", "packet-motivation-name", "packet-motivation-state",
     "packet-fact-selection", "packet-fact-control", "packet-fact-focus", "packet-fact-clipped",
     "packet-fact-key", "packet-fact-readback", "packet-cv-wording", "packet-letter-wording",
     "packet-preview-action", "packet-preview-ready",
@@ -64,6 +77,13 @@ FAILURES = {
     "packet-export-action", "packet-export-scan", "packet-export-confirmation",
     "packet-export-cv", "packet-export-letter",
 }
+FAILURES.update({"packet-form-reader-unavailable", "packet-form-reader-retirement"})
+FAILURES.update("packet-fact-" + detail for detail in CONTRIBUTION_DETAILS)
+FAILURES.update(prefix + "-" + detail
+    for prefix in ('packet-fact', 'packet-motivation', 'packet-motivation-approval', 'packet-cv-wording', 'packet-letter-wording')
+    for detail in ("control", "name", "relation", "role", "state", "duplicate", "focus", "clipped",
+                   "already-selected", "key", "entry", "readback"))
+
 
 
 class CheckFailure(Exception):
@@ -188,20 +208,23 @@ def read_private_result(home):
         return read_json(data)
 
 
-def new_receipt(pins):
-    return {"schema": "installed-local-packet-v1", "package": dict(pins),
+def new_receipt(pins, *, first_fact=False):
+    return {"schema": FIRST_FACT_SCHEMA if first_fact else "installed-local-packet-v1", "package": dict(pins),
             "outcome": "FAIL", "reason": "unexpected-failure",
             "observations": [], "viewports": [], "recordsSha256": None}
 
 
-def checked_result(data, pins, status):
-    if (status != 0 or not isinstance(data, dict) or set(data) != set(new_receipt(pins))
+def checked_result(data, pins, status, *, first_fact=False):
+    expected = new_receipt(pins, first_fact=first_fact)
+    required = FIRST_FACT_STEPS if first_fact else STEPS
+    failures = FAILURES | FIRST_FACT_FAILURES if first_fact else FAILURES
+    if (type(status) is not int or status != 0 or not isinstance(data, dict) or set(data) != set(expected)
             or set(pins) != set(PIN_LENGTHS) or data["package"] != pins
             or not all(exact_hex(pins[k], length) for k, length in PIN_LENGTHS.items())
-            or data["schema"] != "installed-local-packet-v1"):
+            or data["schema"] != expected["schema"]):
         return None
     steps, views, digest = data["observations"], data["viewports"], data["recordsSha256"]
-    if not isinstance(steps, list) or steps != list(STEPS[:len(steps)]):
+    if not isinstance(steps, list) or steps != list(required[:len(steps)]):
         return None
     if not isinstance(views, list) or len(views) != sum(s in steps for s in ("first-window", "second-window")):
         return None
@@ -209,15 +232,18 @@ def checked_result(data, pins, status):
                and all(type(n) is int for n in v.values())
                and 600 <= v["width"] <= 1280 and 480 <= v["height"] <= 800 for v in views):
         return None
+    if first_fact and any(v != {"width": 960, "height": 700} for v in views):
+        return None
     if "review-verified" in steps:
         if not exact_hex(digest, 64):
             return None
     elif digest is not None:
         return None
     if data["outcome"] == "PASS":
-        return data if steps == list(STEPS) and data["reason"] == "complete" else None
+        return data if steps == list(required) and data["reason"] == "complete" else None
     if (data["outcome"] == "FAIL" and isinstance(data["reason"], str)
-            and data["reason"] in FAILURES and len(steps) < len(STEPS)):
+            and data["reason"] in failures and len(steps) < len(required)
+            and (data["reason"] not in FIRST_FACT_READER_FAILURES or steps[-1:] == ["fact-draft-entered"])):
         return data
     return None
 
@@ -226,11 +252,27 @@ def accepted(result):
     return result is not None and result["outcome"] == "PASS"
 
 
+def summary_exit(result):
+    # A validated report requires the service, process tree, account and
+    # temporary stage to have retired. Never continue from a carrier error.
+    if accepted(result):
+        return 0
+    if (result is not None and result["outcome"] == "FAIL" and (result["reason"].startswith("packet-") or
+                 result["schema"] == FIRST_FACT_SCHEMA and result["reason"] in FIRST_FACT_FAILURES)
+            and result["reason"] != "packet-form-reader-retirement"
+            and "assessment-returned" in result["observations"]):
+        return 42
+    return 1
+
+
 def prove_route(args, pins, receipt):
     from installed_packet_records import snapshot, confirm_export
     from installed_packet_window import Desktop
 
     observed = receipt["observations"]
+    first_fact = getattr(args, "first_fact", False)
+    options = {"first_fact": True} if first_fact else {}
+    required = FIRST_FACT_PREPARE if first_fact else PREPARE
     home = account_preflight()
     observed.append("ordinary-account")
     try:
@@ -247,12 +289,12 @@ def prove_route(args, pins, receipt):
             receipt["viewports"].append(first.viewport)
             observed.append("first-window")
             try:
-                require(first.prepare() == PREPARE, "packet-save")
+                require(first.prepare(**options) == required, "packet-save")
             finally:
                 observed.extend(first.observations)
             first.close()
         observed.append("first-window-closed")
-        saved = snapshot(workspace)
+        saved = snapshot(workspace, **options)
         require(first.listing_ref == saved.listing_id
                 and first.saved_assessment_time == saved.assessment_time
                 and first.saved_packet_time == saved.packet_time, "native-state")
@@ -262,7 +304,7 @@ def prove_route(args, pins, receipt):
             receipt["viewports"].append(second.viewport)
             observed.append("second-window")
             try:
-                require(second.reopen_and_export() == REOPEN, "export-unavailable")
+                require(second.reopen_and_export(**options) == REOPEN, "export-unavailable")
             finally:
                 observed.extend(second.observations)
             require(second.listing_ref == saved.listing_id
@@ -271,7 +313,7 @@ def prove_route(args, pins, receipt):
             second.close()
         require(len(desktop.past_processes) == 2, "window-identity")
         observed.append("second-window-closed")
-        confirm_export(workspace, saved)
+        confirm_export(workspace, saved, **options)
         observed.extend(("original-records-unchanged", "both-exports-match"))
     observed.append("scope-retired")
     receipt.update(outcome="PASS", reason="complete")
@@ -281,6 +323,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in PIN_LENGTHS:
         parser.add_argument("--" + name, required=True)
+    parser.add_argument("--first-fact", action="store_true")
     sub = parser.add_subparsers(dest="action", required=True)
     run = sub.add_parser("run")
     run.add_argument("archive", type=Path)
@@ -291,34 +334,36 @@ def main():
     report.add_argument("status", type=int)
     args = parser.parse_args()
     pins = {name: getattr(args, name) for name in PIN_LENGTHS}
+    options = {"first_fact": args.first_fact}
+    failures = FAILURES | FIRST_FACT_FAILURES if args.first_fact else FAILURES
     if not all(exact_hex(pins[name], length) for name, length in PIN_LENGTHS.items()):
         return 2
     if args.action == "summarize":
         result = None
         try:
             if args.result.stat().st_size <= MAX_OUTPUT:
-                result = checked_result(read_json(args.result.read_bytes()), pins, args.status)
+                result = checked_result(read_json(args.result.read_bytes()), pins, args.status, **options)
         except (ValueError, KeyError, TypeError, OSError, AssertionError, RuntimeError):
             pass
         print(json.dumps(result or {"outcome": "INCOMPLETE", "reason": "carrier-incomplete"}, sort_keys=True))
-        return 0 if accepted(result) else 1
+        return summary_exit(result)
     if args.action == "recover":
         try:
-            result = checked_result(read_private_result(registered_home()), pins, 0)
+            result = checked_result(read_private_result(registered_home()), pins, 0, **options)
             require(result is not None)
             print(json.dumps(result, sort_keys=True))
             return 0
         except Exception:
             return 2
-    receipt = new_receipt(pins)
+    receipt = new_receipt(pins, **options)
     try:
         prove_route(args, pins, receipt)
     except CheckFailure as failed:
-        receipt["reason"] = failed.reason if failed.reason in FAILURES else "unexpected-failure"
+        receipt["reason"] = failed.reason if failed.reason in failures else "unexpected-failure"
     except Exception:
         receipt["reason"] = "unexpected-failure"
     try:
-        require(checked_result(receipt, pins, 0) is not None)
+        require(checked_result(receipt, pins, 0, **options) is not None)
         write_private_result(registered_home(), receipt)
     except Exception:
         return 2

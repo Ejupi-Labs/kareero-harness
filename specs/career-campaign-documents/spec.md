@@ -93,3 +93,26 @@ The new comparison extends the [goal navigation and saved listing requirements](
 ## Finish the saved Browser application
 
 After an interrupted save I can resume the same [captured application](contracts/finish-a-captured-application.md) through Direct or Agent, verify my original version and export its CV and letter despite an unavailable current profile. A second same-title posting cannot receive its words or its status.
+
+## Review Word attachments from a saved Browser listing
+
+A person who has saved a CV and cover letter for a captured listing can compare the actual generated attachments from either document entry and continue to the existing email form for the same goal. [Issue 33](https://github.com/Ejupi-Labs/kareero-harness/issues/33) covers this step. [Controlled receipt](https://github.com/Ejupi-Labs/kareero-harness/issues/34) remains separate.
+
+1. In the current saved Browser version offer **Review Word attachments** beside the existing local document actions. Keep original listing, summary, operation, saved date, version and document text together. Give both files a human-readable name and exact byte count. Expose the SHA-256 values on demand. Explain that these files are generated from saved wording and their page layout has not been inspected. A previously exported copy may differ.
+2. Keep checking and retrying an unresolved save, revising, exporting an earlier version, choosing a reviewed packet in Agent and the controlled test portal separate. Distinguish the Direct test portal by name. A historical, changed or unresolved version cannot start email preparation. Never select a version by merely reading it.
+3. **Continue to Gmail in Agent** opens the same goal's person-operated Agent session with that specific intent. Before a change, identify the requested materials and the present selection, explain what switching will change and offer Cancel. Use an already exact selection without a write. Preserve an unfinished draft or competing mail binding. Show the selected files beside the existing account, recipient, subject and message fields, or explain how to connect an account. Leave the address to the person.
+4. Only a separate, deliberate review creates an application. Recheck exact attachments before that review. The handoff grants no permission to approve, export, send or contact a service. Existing approval, expiration, delivery, history, Campaign, Panta and other channel contracts remain in force.
+
+Follow the [attachment and session contract](contracts/captured-word-attachments.md) and [acceptance cases](acceptance.md#compare-the-saved-browser-pair-before-composing-mail).
+
+## Check the wording while writing
+
+While composing a Browser application, I can read the exact CV and cover letter again without giving up my in-progress email. I can distinguish reading, editing documents, reviewing the application and sending it. I can find the employer, saved version, both file names and sizes without scanning long technical identifiers. I can expand details, including the complete fingerprints, when needed. The email form explains that preparing a message does not send it.
+
+## Return from a public posting to an unsent email
+
+Follow both existing contracts in order. A saved copy from a Browser observation stays readable and exportable after an interrupted save even when current facts cannot load. Only a fresh match with the current listing, version and facts can lead to [attachment review](contracts/captured-word-attachments.md). Missing employer and excerpt on a public posting remain absent. A job entered by hand stays local.
+
+### Check a recovered copy without leaving it
+
+From either entry, the saved Word pair recovered by **Check this save** is readable and exportable without a current profile. Offer **Check listing and facts** as a separate, deliberate read on that recovered Browser copy. A verified current version can continue to Word attachment review. Earlier or changed versions stay readable with revision guidance. Preserve the same words, return target and export action when the read cannot confirm the original. Never switch versions or infer consent to an Agent or email action.

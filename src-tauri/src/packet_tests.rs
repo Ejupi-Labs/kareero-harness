@@ -497,6 +497,22 @@ fn contention_and_failed_second_file_preserve_the_first_version_and_export() {
     assert_eq!(r.save(dir, op).unwrap().version, 2);
 }
 #[test]
+fn ordinary_provider_packets_do_not_consult_the_manual_closure_store() {
+    let f = Fixture::new();
+    let dir = f.dir.path();
+    let (_, draft, _) = sample(&f);
+    let reviews = PacketReviews::default();
+    let operation = reviews.preview(dir, draft).unwrap().operation.unwrap();
+    let path = dir.join("application-packet-closures.sqlite3");
+    assert!(packet::close_unfinished_save(dir, operation.clone()).is_err());
+    assert!(!path.exists());
+    assert!(!dir.join("application-packets.sqlite3").exists());
+    fs::write(&path, b"unrelated old bytes").unwrap();
+    let saved = reviews.save(dir, operation.clone()).unwrap();
+    assert_eq!(packet::check(dir, &operation).unwrap(), Some(saved));
+    assert_eq!(fs::read(path).unwrap(), b"unrelated old bytes");
+}
+#[test]
 #[ignore = "Retain an explicitly requested synthetic Word-export sample"]
 fn retain_synthetic_word_documents() {
     let f = Fixture::new();

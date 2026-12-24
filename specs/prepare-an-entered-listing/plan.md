@@ -11,3 +11,21 @@ Build from the current desktop on [main](https://github.com/Ejupi-Labs/kareero-h
 ## Delivery order
 
 Review specification first. Keep native evidence, native delivery guards and renderer work isolated. Agree one owner for each changed source. Integrate the delivery guard before making a manual packet available. Retain failing controls, exact clean build and check results, independent review and platform evidence. [Tasks](tasks.md) name the expected checks.
+
+## Close a save whose review was interrupted
+
+Add a separate main-window action for a linked, manually entered job. Check remains read-only. Serialize closure and the last authorization to insert a manual version under the same immediate packet transaction. Keep a small private record of definitively closed operations separate from the existing packet database. No migration of old databases, saved versions, operation hashes or recovery slots. Reuse native scope checks and validated readback, both desktop editors and their status and focus handling. See [the conflict cases and commit order](contracts/recover-document-save.md#close-an-unfinished-save).
+
+### Preserve the next review across interruption of Close
+
+Follow [the interrupted Close contract](contracts/recover-document-save.md#interrupting-close-itself). Use same-directory preparation for the first packet schema and each complete closure authority. Reuse the private database and original-file checks and the existing immediate writer transaction. The first publication cannot replace an occupant. Only an existing verified closure authority may be replaced. The shared packet database stays at its original identity. Keep passive reads, existing providers and the saved document record unchanged.
+
+## Return from a first career fact
+
+Pass the current Career profile into the local editor through the goal and Agent routes. Mount its fact controls temporarily with a scoped return to this packet. Preserve its own draft and confirmation receipt across unmount. Keep the application editor and its answers in memory. Guard the return with the existing context, recovery and visit checks plus exact source and history comparison. Update only the available facts. Keep the ordinary profile and CV wording returns separate. No new storage or native command is needed. Follow the [shared return contract](contracts/confirm-a-fact-in-the-application.md).
+
+## Qualify the first career fact in the installed application
+
+Follow the [new installed path](installed-linux.md#confirm-the-first-career-fact-from-the-installed-application). Adapt the existing entered and captured packet actors and share the first-fact keyboard/readback steps where their scope agrees. Use existing independent form observation, role and relation validation, cold record readers, Word comparator and receipt supervision. Extend the recorded stage and failure sets only for actual new observations. Keep existing runner modes and receipt schemas independent. Add a first-fact mode for each document journey and use the same installed package, two entered windows and three captured attachment windows. The separate Browser assessment journey keeps its established contract.
+
+For the captured mode, move the existing Agent selection to the first visit and verify that exact two-request state before the cold Direct packet read and subsequent passive Agent reopen. Extend the internal independent record comparison to bind the original Agent ledger across those closes and the deliberate third-window attachment selection. Verify the entered and captured name, contact, motivation and confirmed Project receipt in the exact mode-specific packet and physical Word pair. Add failing synthetic observer, schema, effect and artifact controls before changing the actors and runner. Product, permissions, native storage and component behavior need no change.

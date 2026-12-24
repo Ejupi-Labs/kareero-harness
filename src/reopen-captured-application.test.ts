@@ -7,7 +7,8 @@ import { createAgentAdapter, type AgentSnapshot, type AgentVacancy } from './loc
 import { savedTime } from './saved-opportunities';
 import type { Goal } from './local-goals';
 import type { AssessmentScope, PostingChoice } from './local-assessments';
-import type { Operation, PacketDraft, Saved } from './local-packets';
+import type { Operation, PacketContext, PacketDraft, Saved } from './local-packets';
+import type { ConfirmationIntent, Fact } from './local-profile-facts';
 import {
   capturedApplicationPeer, draft1, draft2, facts, goal, listing, motivation1, motivation2, namesake, otherGoal, otherListing,
   requestId, scope, secondGoalVersion, version1, version2,
@@ -58,7 +59,7 @@ function action(container: ParentNode, selector: string) {
 function field(panel: ParentNode, name: string) {
   const labels = [...panel.querySelectorAll<HTMLLabelElement>('label')].filter(label => label.textContent?.trim() === name);
   expect(labels, `Field ${name}`).toHaveLength(1);
-  const control = labels[0].querySelector<HTMLInputElement | HTMLTextAreaElement>('input, textarea');
+  const control = labels[0].control as HTMLInputElement | HTMLTextAreaElement;
   expect(control).not.toBeNull();
   return control!;
 }
@@ -94,12 +95,13 @@ function installPeer(peer: ReturnType<typeof capturedApplicationPeer>) {
   vi.stubGlobal('fetch', fetch);
   return { openedWindow, fetch };
 }
-function mount(peer: ReturnType<typeof capturedApplicationPeer>) {
+function mount(peer: ReturnType<typeof capturedApplicationPeer>, connected = false) {
   const root = document.body.appendChild(document.createElement('main'));
   const app = mountApp(root, {
     entrance: false, makeId: () => requestId, adapter: peer.goals,
     inboxAdapter: createBrowserInbox(peer.native), agentAdapter: createAgentAdapter(peer.native),
-    readAgentChoices: async () => ({ models: [], accounts: [] }),
+    readAgentChoices: async () => ({ models: [], accounts: connected
+      ? [{ id: 'local-gmail', generation: 'current-account', label: 'Synthetic Gmail account' }] : [] }),
     readCampaignShortlist: peer.readCampaignShortlist, careerDocumentsInvoke: peer.careerDocumentsInvoke,
   });
   function close() { app.dispose(); root.remove(); lives.delete(close); }
@@ -186,9 +188,7 @@ function assertDocuments(panel: HTMLElement, saved: Saved) {
     const contents = [...title!.parentElement!.querySelectorAll('h4,p')].map(node => node.textContent);
     expect(contents).toEqual(expected.map(part => part.text));
   }
-  const factsInFile = saved.reviewed.facts;
-  expect(panel.textContent).toContain(factsInFile[0].source);
-  expect(panel.textContent).toContain(factsInFile[1].source);
+  for (const fact of saved.reviewed.facts) expect(panel.textContent).toContain(fact.source);
   expect(panel.textContent).not.toContain(facts[2].source);
 }
 function assertEditing(panel: HTMLElement, draft: PacketDraft) {
@@ -238,6 +238,398 @@ const getRequest = (saved: Saved) => ['get_application_packet', { input: {
 const previewRequest = (draft: PacketDraft) => ['preview_application_packet', { input: draft }];
 const saveRequest = (saved: Saved) => ['save_application_packet', { input: saved.operation }];
 
+describe('continuing from a saved Browser application to the ordinary email form', () => {
+  const files = [
+    { name: 'CV.docx', bytes: 1824, sha256: 'c'.repeat(64) },
+    { name: 'Cover letter.docx', bytes: 1458, sha256: 'd'.repeat(64) },
+  ];
+  function withAttachments(target = version2) {
+    const peer = capturedApplicationPeer(true);
+    const read = vi.fn(async (args?: Record<string, unknown>) => {
+      expect(args).toEqual({ input: { operation: target.operation, version: target.version } });
+      return structuredClone({ packet: target, attachments: files });
+    });
+    let linked: (() => Promise<BrowserListing[]>) | undefined;
+    let packetRead: ((command: string, value: unknown) => Promise<unknown>) | undefined;
+    const native = vi.fn(async (command: string, args?: Record<string, unknown>): Promise<unknown> => {
+      if (command === 'get_goal_browser_listings' && linked && args?.goalId === goal.id) return linked();
+      if (command === 'get_captured_packet_attachments') return read(args);
+      const nativeValue = await peer.native(command, args);
+      const value = command === 'get_application_packet' && (nativeValue as Saved).operation.operationId === target.operation.operationId
+        ? structuredClone(target) : nativeValue;
+      return packetRead && ['get_packet_context', 'get_application_packet'].includes(command) ? packetRead(command, value) : value;
+    });
+    const access = { ...peer, native };
+    const external = installPeer(access);
+    return { access, external, read, onReturn: (lookup: () => Promise<BrowserListing[]>) => { linked = lookup; },
+      onPacketRead: (lookup: typeof packetRead) => { packetRead = lookup; } };
+  }
+  async function openPair(view: ReturnType<typeof mount>, origin: 'goal' | 'agent', target = version2) {
+    await view.openGoal();
+    if (origin === 'agent') {
+      await press(button(view.root, 'Open agent session'));
+      await press(button(view.materials(), resume));
+    } else await press(button(view.directRow(listing), resume));
+    await press(historyRow(view.panel(), target));
+    assertSaved(view, target);
+    await press(button(view.root, 'Review Word attachments'));
+    for (const file of files) expect(view.root.textContent).toContain(file.name);
+    expect(view.root.textContent).toContain(listing.commitReceiptId);
+  }
+  async function declineSwitch(view: ReturnType<typeof mount>) {
+    const offer = view.root.querySelector<HTMLElement>('.agent-captured-mail')!;
+    expect(button(offer, 'Use these reviewed documents').getAttribute('aria-disabled')).not.toBe('true');
+    expect(offer.querySelector('#agent-recipient')).toBeNull();
+    await press(button(offer, 'Cancel'));
+  }
+  it.each(['goal', 'agent'] as const)('cancels the switch and returns to the saved pair without selecting it from %s', async origin => {
+    const { access, external, read } = withAttachments();
+    const initial = access.session();
+    const view = mount(access, true);
+    await openPair(view, origin);
+    expect(read).toHaveBeenCalledOnce();
+    const continueButton = button(view.root, 'Continue to Gmail in Agent');
+    await press(continueButton);
+    expect(view.root.textContent).toContain('Continue with reviewed Word attachments');
+    expect(view.root.textContent).toContain(listing.commitReceiptId);
+    expect(access.session()).toEqual(initial);
+    await declineSwitch(view);
+    assertSaved(view, version2);
+    expect(access.requestsBy('get_application_packet')).toEqual([getRequest(version2)[1], getRequest(version2)[1]]);
+    expect(access.requestsBy('update_goal_agent_session')).toEqual([]);
+    expect(access.session()).toEqual(initial);
+    expect(access.unexpected).toEqual([]);
+    expect(access.saved()).toEqual([version1, version2]);
+    expect(external.fetch).not.toHaveBeenCalled();
+    expect(external.openedWindow).not.toHaveBeenCalled();
+    continueButton.click();
+    await settle();
+    assertSaved(view, version2);
+  });
+  it.each(['same title', 'changed listing', 'later focus'] as const)(
+    'does not reopen the wrong documents after an email return with %s', async reason => {
+      const { access, onReturn } = withAttachments();
+      const view = mount(access);
+      await openPair(view, 'goal');
+      await press(button(view.root, 'Continue to Gmail in Agent'));
+      let finish!: (rows: BrowserListing[]) => void;
+      const waiting = new Promise<BrowserListing[]>(resolve => { finish = resolve; });
+      onReturn(() => waiting);
+      await declineSwitch(view);
+      const other = button(view.root, 'Open agent session');
+      if (reason === 'later focus') other.focus();
+      const changed = structuredClone(listing);
+      changed.payload.excerpt = 'Changed posting at the same address.';
+      finish(reason === 'same title' ? [namesake] : [reason === 'later focus' ? listing : changed]);
+      await settle();
+      expect(view.root.querySelector(panelSelector)).toBeNull();
+      expect(access.requestsBy('get_application_packet')).toEqual([getRequest(version2)[1]]);
+      expect(access.requestsBy('update_goal_agent_session')).toEqual([]);
+      if (reason === 'later focus') expect(document.activeElement).toBe(other);
+      else expect(view.root.textContent).toContain('The previously opened Browser listing could not be matched.');
+      expect(access.unexpected).toEqual([]);
+    });
+  it.each(['goal', 'agent'] as const)('returns to the same current Word pair from %s with no Gmail account', async origin => {
+    const { access, external, read } = withAttachments();
+    const view = mount(access);
+    await openPair(view, origin);
+    const ordinary = button(view.panel(), 'Back to saved version');
+    await press(ordinary);
+    const cvHeading = [...view.panel().querySelectorAll('h3')].find(item => item.textContent === 'CV')!;
+    expect(cvHeading.compareDocumentPosition(button(view.panel(), 'Review Word attachments')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await press(button(view.panel(), 'Review Word attachments'));
+    await press(button(view.panel(), 'Continue to Gmail in Agent'));
+    await press(button(view.root, 'Use these reviewed documents'));
+    const chosen = access.session();
+    const readCount = read.mock.calls.length;
+    const contextCount = access.requestsBy('get_packet_context').length;
+    await press(button(view.root, 'Return to saved documents'));
+    assertSaved(view, version2);
+    const reviewAgain = button(view.panel(), 'Review Word attachments');
+    expect(view.panel().textContent).toContain('Returned to saved Version 2.');
+    expect(document.activeElement).toBe(reviewAgain);
+    const returnedCV = [...view.panel().querySelectorAll('h3')].find(item => item.textContent === 'CV')!;
+    expect(reviewAgain.compareDocumentPosition(returnedCV) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(reviewAgain.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', repeat: true, cancelable: true, bubbles: true }))).toBe(false);
+    await settle();
+    expect(read).toHaveBeenCalledTimes(readCount);
+    expect(access.requestsBy('get_packet_context')).toHaveLength(contextCount + 1);
+    expect(access.requestsBy('get_application_packet')).toEqual([getRequest(version2)[1], getRequest(version2)[1]]);
+    await press(reviewAgain);
+    expect(read).toHaveBeenCalledTimes(readCount + 1);
+    for (const file of files) expect(view.panel().textContent).toContain(file.sha256);
+    await press(button(view.panel(), 'Back to saved version'));
+    assertSaved(view, version2);
+    const afterReview = button(view.panel(), 'Review Word attachments');
+    expect(document.activeElement).toBe(afterReview);
+    expect(afterReview.compareDocumentPosition([...view.panel().querySelectorAll('h3')].find(item => item.textContent === 'CV')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(access.session()).toEqual(chosen);
+    expect(access.requestsBy('update_goal_agent_session')).toHaveLength(1);
+    expect(access.requestsBy('save_application_packet')).toEqual([]);
+    expect(access.requestsBy('export_application_packet')).toEqual([]);
+    expect(access.saved()).toEqual([version1, version2]);
+    expect(access.unexpected).toEqual([]);
+    expect(external.fetch).not.toHaveBeenCalled();
+  });
+  it.each(['goal', 'agent'] as const)('refuses a changed pair after a newly verified return from %s to the same words', async origin => {
+    const { access, read } = withAttachments();
+    const view = mount(access);
+    await openPair(view, origin);
+    await press(button(view.panel(), 'Continue to Gmail in Agent'));
+    await press(button(view.root, 'Use these reviewed documents'));
+    await press(button(view.root, 'Return to saved documents'));
+    assertSaved(view, version2);
+    const changed = structuredClone(files);
+    changed[0].sha256 = 'f'.repeat(64);
+    read.mockResolvedValueOnce({ packet: version2, attachments: changed });
+    await press(button(view.panel(), 'Review Word attachments'));
+    expect(view.panel().textContent).toContain('Kareero could not confirm these Word attachments.');
+    expect(view.panel().textContent).not.toContain(changed[0].sha256);
+    expect(buttons(view.panel(), 'Continue to Gmail in Agent')).toHaveLength(0);
+    expect(access.requestsBy('update_goal_agent_session')).toHaveLength(1);
+    expect(access.requestsBy('export_application_packet')).toEqual([]);
+  });
+  it('keeps the earlier version and warning without offering the current attachment shortcut', async () => {
+    const { access, read, onPacketRead } = withAttachments();
+    const view = mount(access);
+    await openPair(view, 'agent');
+    await press(button(view.panel(), 'Continue to Gmail in Agent'));
+    await press(button(view.root, 'Use these reviewed documents'));
+    const count = read.mock.calls.length;
+    onPacketRead(async (command, value) => command === 'get_packet_context'
+      ? { ...(value as PacketContext), history: [{ version: 3, savedAt: '2026-12-03T11:01:00.000Z',
+        operationId: '123e4567-e89b-42d3-a456-426614174900' }, ...(value as PacketContext).history] } : value);
+    await press(button(view.root, 'Return to saved documents'));
+    assertSaved(view, version2);
+    expect(view.panel().textContent).toContain('Returned to saved Version 2.');
+    expect(view.panel().textContent).toContain('A newer version is available.');
+    expect(buttons(view.panel(), 'Review Word attachments')).toHaveLength(0);
+    expect(document.activeElement).toBe(view.panel().querySelector('h2'));
+    expect(read).toHaveBeenCalledTimes(count);
+  });
+  it('refuses changed words on the second exact read after attempting the handback', async () => {
+    const { access, onPacketRead } = withAttachments();
+    const view = mount(access);
+    await openPair(view, 'goal');
+    await press(button(view.panel(), 'Continue to Gmail in Agent'));
+    await press(button(view.root, 'Use these reviewed documents'));
+    onPacketRead(async (command, value) => {
+      if (command !== 'get_application_packet') return value;
+      const changed = structuredClone(value as Saved);
+      changed.reviewed.documents.cv.push({ style: 'body', text: 'Changed returned words.' });
+      return changed;
+    });
+    await press(button(view.root, 'Return to saved documents'));
+    expect(view.panel().textContent).toContain('Kareero could not verify this version.');
+    expect(view.panel().textContent).not.toContain('Returned to saved Version 2.');
+    expect(view.panel().textContent).not.toContain('Changed returned words.');
+    expect(buttons(view.panel(), 'Review Word attachments')).toHaveLength(0);
+    expect(historyRow(view.panel(), version2)).toBeTruthy();
+  });
+  it('keeps a long approved application below the returned decision and restores its full words', async () => {
+    const target = structuredClone(version2);
+    const motivation = 'I am applying for this synthetic listing because the verified experience is relevant. '.repeat(24).trim();
+    const paragraph = target.reviewed.documents.letter.find(item => item.text === target.reviewed.draft.narrative)!;
+    paragraph.text = target.reviewed.draft.narrative = motivation;
+    target.operation.digest = 'a'.repeat(64);
+    const { access, read } = withAttachments(target);
+    const view = mount(access);
+    await openPair(view, 'agent', target);
+    await press(button(view.panel(), 'Continue to Gmail in Agent'));
+    await press(button(view.root, 'Use these reviewed documents'));
+    const count = read.mock.calls.length;
+    await press(button(view.root, 'Return to saved documents'));
+    assertSaved(view, target);
+    const control = button(view.panel(), 'Review Word attachments');
+    const full = [...view.panel().querySelectorAll('p')].find(item => item.textContent === motivation)!;
+    expect(control.compareDocumentPosition(full) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(document.activeElement).toBe(control);
+    expect(read).toHaveBeenCalledTimes(count);
+  });
+  it.each(['get_packet_context', 'get_application_packet'] as const)('does not claim the handback after new reading intent during %s', async held => {
+    const { access, onPacketRead } = withAttachments();
+    const view = mount(access);
+    await openPair(view, 'agent');
+    await press(button(view.panel(), 'Continue to Gmail in Agent'));
+    await press(button(view.root, 'Use these reviewed documents'));
+    let finish!: () => void;
+    onPacketRead(async (command, value) => {
+      if (command === held) await new Promise<void>(resolve => { finish = resolve; });
+      return value;
+    });
+    await press(button(view.root, 'Return to saved documents'));
+    expect(finish).toBeTypeOf('function');
+    const panel = view.panel();
+    const reader = panel.querySelector<HTMLElement>('h2')!;
+    const selection = document.getSelection()!;
+    const range = document.createRange();
+    range.selectNodeContents(reader);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    finish();
+    await settle();
+    expect(selection.toString()).toBe(reader.textContent);
+    expect(view.panel()).toBe(panel);
+    expect(panel.textContent).not.toContain('Returned to saved Version 2.');
+    expect(buttons(panel, 'Review Word attachments')).toHaveLength(0);
+    selection.removeAllRanges();
+  });
+  it.each([
+    ['get_packet_context', 'focus'], ['get_packet_context', 'scroll'],
+    ['get_application_packet', 'focus'], ['get_application_packet', 'scroll'],
+  ] as const)('honors later %s reading intent by %s before confirming the handback', async (held, intent) => {
+    const { access, onPacketRead } = withAttachments();
+    const view = mount(access);
+    await openPair(view, 'agent');
+    await press(button(view.panel(), 'Continue to Gmail in Agent'));
+    await press(button(view.root, 'Use these reviewed documents'));
+    let finish!: () => void;
+    onPacketRead(async (command, value) => {
+      if (command === held) await new Promise<void>(resolve => { finish = resolve; });
+      return value;
+    });
+    await press(button(view.root, 'Return to saved documents'));
+    const panel = view.panel();
+    const other = button(panel, 'Back to listing');
+    const owner = panel.parentElement!;
+    const originalFocus = document.activeElement;
+    if (intent === 'focus') other.focus();
+    else {
+      owner.scrollTop = 42;
+      owner.dispatchEvent(new Event('scroll'));
+    }
+    finish();
+    await settle();
+    expect(view.panel()).toBe(panel);
+    expect(document.activeElement).toBe(intent === 'focus' ? other : originalFocus);
+    if (intent === 'scroll') expect(owner.scrollTop).toBe(42);
+    expect(panel.textContent).not.toContain('Returned to saved Version 2.');
+    expect(buttons(panel, 'Review Word attachments')).toHaveLength(0);
+  });
+  it.each(['goal', 'agent'] as const)('uses just the confirmed pair from %s for a blank message without reviewing or sending', async origin => {
+    const { access, external, read } = withAttachments();
+    const prior = access.session();
+    const other = access.otherSession();
+    const view = mount(access, true);
+    await openPair(view, origin);
+    await press(button(view.root, 'Continue to Gmail in Agent'));
+    expect(access.requestsBy('update_goal_agent_session')).toEqual([]);
+    await press(button(view.root, 'Use these reviewed documents'));
+    expect(read.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(access.requestsBy('update_goal_agent_session')).toEqual([{ input: {
+      goalId: goal.id, requestId, expectedRevision: prior.revision, action: {
+        kind: 'use_reviewed_packet', vacancyId: scope.vacancyId, packetOperationId: version2.operation.operationId,
+      },
+    } }]);
+    expect(access.session().packet?.version).toBe(2);
+    expect(access.session().applications).toEqual([]);
+    for (const id of ['account', 'recipient', 'subject', 'message']) {
+      const field = view.root.querySelector<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>('#agent-' + id);
+      expect(field, id).not.toBeNull();
+      expect(visible(field!)).toBe(true);
+      expect(field!.value).toBe('');
+    }
+    for (const file of files) expect(view.root.textContent).toContain(file.sha256);
+    const chosen = access.session();
+    await press(button(view.root, 'Return to saved documents'));
+    assertSaved(view, version2);
+    expect(access.session()).toEqual(chosen);
+    expect(access.requestsBy('update_goal_agent_session')).toHaveLength(1);
+    expect(access.requestsBy('get_application_packet')).toEqual([getRequest(version2)[1], getRequest(version2)[1]]);
+    expect(access.otherSession()).toEqual(other);
+    expect(access.saved()).toEqual([version1, version2]);
+    expect(access.unexpected).toEqual([]);
+    expect(access.careerDocumentsInvoke).not.toHaveBeenCalled();
+    expect(external.fetch).not.toHaveBeenCalled();
+    expect(external.openedWindow).not.toHaveBeenCalled();
+  });
+});
+
+it('keeps an ordinary unsent Browser application in the Agent form when tools or the workspace header would leave it', async () => {
+  const peer = capturedApplicationPeer(true);
+  // The actual Browser inbox can be reached on the earlier behavior. Give its
+  // ordinary read a valid empty result so a lost draft cannot be blamed on a failed inbox read.
+  const pending = vi.fn(async () => null);
+  const native = vi.fn(async (command: string, args?: Record<string, unknown>): Promise<unknown> =>
+    command === 'get_pending_browser_listing' ? pending() : peer.native(command, args));
+  const access = { ...peer, native };
+  const external = installPeer(access);
+  const view = mount(access, true);
+  await view.openGoal();
+  await press(button(view.root, 'Open agent session'));
+  await press(button(view.materials(), resume));
+  await press(historyRow(view.panel(), version2));
+  await press(button(view.panel(), useVersion));
+  expect(peer.session().packet?.operationId).toBe(version2.operation.operationId);
+  expect(peer.session().packet?.version).toBe(2);
+  const chosenSession = peer.session();
+  const originalCalls = structuredClone(peer.calls);
+
+  function mailControl(label: string) {
+    const named = [...view.root.querySelectorAll<HTMLLabelElement>('label')].find(item => item.textContent === label);
+    expect(named, `The ordinary mail field ${label}`).toBeDefined();
+    const control = named!.control as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
+    expect(control).not.toBeNull();
+    expect(visible(control)).toBe(true);
+    return control;
+  }
+  const labels = ['Gmail account', 'Recipient email', 'Subject', 'Message'];
+  const [account, recipient, subject, message] = labels.map(mailControl);
+  expect([...((account as HTMLSelectElement).options)].find(option => option.value === 'current-account')?.textContent).toBe('Synthetic Gmail account');
+  account.focus(); account.value = 'current-account'; account.dispatchEvent(new Event('change', { bubbles: true }));
+  recipient.focus(); recipient.value = 'survey@example.test'; recipient.dispatchEvent(new Event('input', { bubbles: true }));
+  message.focus(); message.value = 'I wanted to ask about the field notebook before preparing the message.';
+  message.dispatchEvent(new Event('input', { bubbles: true }));
+  expect(subject.value).toBe('');
+  const values = ['current-account', 'survey@example.test', '', 'I wanted to ask about the field notebook before preparing the message.'];
+  const originalControls = [account, recipient, subject, message];
+  const header = view.root.querySelector<HTMLElement>('.app-header')!;
+
+  function assertHeldDraft() {
+    for (const [index, control] of originalControls.entries()) {
+      expect(control.isConnected, labels[index]).toBe(true);
+      expect(mailControl(labels[index])).toBe(control);
+      expect(control.value).toBe(values[index]);
+    }
+    expect(view.root.querySelector(panelSelector)).toBeNull();
+    expect(peer.session()).toEqual(chosenSession);
+    expect(peer.calls).toEqual(originalCalls);
+    expect(pending).not.toHaveBeenCalled();
+    expect(view.root.textContent).toMatch(/Clear or finish your application draft/i);
+  }
+
+  await press(button(header, 'Today'));
+  assertHeldDraft();
+  await press(button(view.root, 'Choose a source'));
+  await press(button(view.root, 'Open Browser Inbox'));
+  assertHeldDraft();
+  await press(button(header, 'Settings'));
+  assertHeldDraft();
+  await press(button(view.materials(), resume));
+  assertHeldDraft();
+  await press(button(header, 'Today'));
+  assertHeldDraft();
+
+  await press(button(view.root, 'Clear application draft'));
+  expect(originalControls.map(control => control.value)).toEqual(['', '', '', '']);
+  expect(labels.map(mailControl)).toEqual(originalControls);
+  await press(button(view.materials(), resume));
+  assertHistoryFirst(view.panel(), version2, version1);
+  await press(button(header, 'Today'));
+  expect(action(view.root, '[data-action="open-recent"]')).toBeTruthy();
+  expect(view.root.querySelector(panelSelector)).toBeNull();
+  expect(originalControls.every(control => !control.isConnected)).toBe(true);
+  expect(peer.calls).toEqual([...originalCalls, contextRequest]);
+  expect(peer.session()).toEqual(chosenSession);
+  expect(peer.session().applications).toEqual([]);
+  expect(peer.saved()).toEqual([version1, version2]);
+  expect(peer.unexpected).toEqual([]);
+  expect(pending).not.toHaveBeenCalled();
+  expect(peer.careerDocumentsInvoke).not.toHaveBeenCalled();
+  expect(external.fetch).not.toHaveBeenCalled();
+  expect(external.openedWindow).not.toHaveBeenCalled();
+});
+
 // Freeze the public Lever wire contract independently of the current desktop
 // type so these acceptance checks can precede integration of its v2 reader.
 function publicCapture(item: BrowserListing): BrowserListing {
@@ -258,7 +650,24 @@ function publicVersion(saved: Saved, item: BrowserListing): Saved {
 const finishedOriginal = publicVersion(version1, publicOriginal);
 const documentPaths = { cv: 'local/original/CV.docx', letter: 'local/original/Cover letter.docx' };
 
-function publicApplicationPeer() {
+const publicFiles = [
+  { name: 'CV.docx', bytes: 1824, sha256: '6'.repeat(64) },
+  { name: 'Cover letter.docx', bytes: 1458, sha256: '7'.repeat(64) },
+];
+
+function versionWithFirstFact(fact: Fact): Saved {
+  const saved = structuredClone(finishedOriginal);
+  // The existing fixture contains this project after an employment fact.
+  // Use only the chosen project in the two ordered reviewed documents.
+  saved.reviewed.draft.facts = [{ ...draft1.facts[1], id: fact.id, revision: fact.revision }];
+  saved.reviewed.facts = [fact];
+  saved.reviewed.documents.cv = saved.reviewed.documents.cv.filter(part =>
+    part.text !== 'Employment' && part.text !== draft1.facts[0].cv);
+  saved.reviewed.documents.letter = saved.reviewed.documents.letter.filter(part => part.text !== draft1.facts[0].letter);
+  return saved;
+}
+
+function publicApplicationPeer(fromEmptyProfile = false) {
   const base = capturedApplicationPeer();
   const captures = [publicOriginal, publicNeighbor, publicOther];
   const frozen = [finishedOriginal, publicVersion(base.namesakeVersion, publicNeighbor), publicVersion(secondGoalVersion, publicOther)];
@@ -273,10 +682,15 @@ function publicApplicationPeer() {
   const calls: typeof base.calls = [];
   const requestsBy = (command: string) => calls.filter(([name]) => name === command).map(([, args]) => args);
   let currentFactsUnavailable = false;
+  let confirmedFact: Fact | null = null;
+  let profileFacts = fromEmptyProfile ? [] : facts;
+  let expectedOriginal = finishedOriginal;
+  let contextReply: (context: PacketContext) => unknown = context => context;
   let reviewed: Saved | undefined;
   let checkReply: () => unknown = () => saved.get(scope.vacancyId)![0] ?? null;
   let saveReply: (original: Saved) => unknown = original => {
     saved.get(scope.vacancyId)!.push(structuredClone(original));
+    if (fromEmptyProfile) return structuredClone(original);
     throw new Error('The saved receipt acknowledgement was lost');
   };
   const reservations: (string | null)[] = [];
@@ -286,8 +700,34 @@ function publicApplicationPeer() {
     switch (command) {
       case 'get_goal_browser_listings': return structuredClone(args?.goalId === goal.id ? [publicNeighbor, publicOriginal] : [publicOther]);
       case 'get_goal_agent_session': return structuredClone(input.goalId === goal.id ? state : otherState);
+      case 'list_profile_facts':
+        return fromEmptyProfile ? { facts: structuredClone(profileFacts) } : base.native(command, args);
+      case 'confirm_profile_fact': {
+        if (!fromEmptyProfile) return base.native(command, args);
+        expect(confirmedFact).toBeNull();
+        expect(args).toEqual({ input: { requestId, factId: null, expectedRevision: null, kind: 'project',
+          contribution: facts[0].contribution, source: facts[0].source } });
+        const request = args?.input as ConfirmationIntent;
+        confirmedFact = { ...facts[0], id: request.requestId, revision: request.requestId };
+        profileFacts = [confirmedFact];
+        expectedOriginal = versionWithFirstFact(confirmedFact);
+        return { outcome: 'committed', currentFact: structuredClone(confirmedFact), receipt: {
+          requestId: request.requestId, factId: request.requestId, baseRevision: null, resultRevision: request.requestId,
+          confirmedAt: confirmedFact.confirmedAt,
+        } };
+      }
       case 'update_goal_agent_session': {
         const request = args?.input as { goalId: string; expectedRevision: number; requestId: string; action: { kind: string; vacancyId: string } };
+        if (request.action.kind === 'use_reviewed_packet') {
+          expect(request).toEqual({ goalId: goal.id, expectedRevision: state.revision, requestId,
+            action: { kind: 'use_reviewed_packet', vacancyId: scope.vacancyId, packetOperationId: finishedOriginal.operation.operationId } });
+          expect(state.context.selectedVacancyId).toBe(scope.vacancyId);
+          expect(saved.get(scope.vacancyId)).toEqual([finishedOriginal]);
+          state = { ...state, revision: state.revision + 1, packet: { vacancyId: scope.vacancyId,
+            operationId: finishedOriginal.operation.operationId, version: finishedOriginal.version,
+            facts: finishedOriginal.reviewed.facts.map(({ id, revision }) => ({ id, revision })) } };
+          return structuredClone(state);
+        }
         const item = captures.find(capture => browserAssessmentId(capture) === request.action.vacancyId);
         expect(item).toBeDefined();
         expect(request).toEqual({ goalId: goal.id, expectedRevision: state.revision, requestId,
@@ -301,9 +741,10 @@ function publicApplicationPeer() {
         expect(args).toEqual({ input: { goalId: item!.operation.goalId, vacancyId: item!.operation.vacancyId } });
         if (currentFactsUnavailable && input.vacancyId === scope.vacancyId) throw { code: 'store_unavailable' };
         const posting: PostingChoice = { selection: item!.reviewed.draft.selection, source: item!.reviewed.source };
-        return structuredClone({ postings: [posting], facts, history: saved.get(input.vacancyId)!.map(version => ({
+        const current = structuredClone({ postings: [posting], facts: profileFacts, history: saved.get(input.vacancyId)!.map(version => ({
           version: version.version, savedAt: version.savedAt, operationId: version.operation.operationId,
         })).reverse() });
+        return input.vacancyId === scope.vacancyId ? contextReply(current) : current;
       }
       case 'get_application_packet': {
         const request = input as Operation;
@@ -312,28 +753,36 @@ function publicApplicationPeer() {
         expect(args).toEqual({ input: { goalId: found!.operation.goalId, vacancyId: found!.operation.vacancyId, operationId: found!.operation.operationId } });
         return structuredClone(found);
       }
+      case 'get_captured_packet_attachments':
+        expect(args).toEqual({ input: { operation: expectedOriginal.operation, version: expectedOriginal.version } });
+        expect(currentFactsUnavailable).toBe(false);
+        expect(saved.get(scope.vacancyId)).toEqual([expectedOriginal]);
+        return structuredClone({ packet: expectedOriginal, attachments: publicFiles });
       case 'preview_application_packet':
-        expect(args).toEqual({ input: finishedOriginal.reviewed.draft });
-        reviewed = structuredClone(finishedOriginal);
+        expect(args).toEqual({ input: expectedOriginal.reviewed.draft });
+        reviewed = structuredClone(expectedOriginal);
         return { operation: reviewed.operation, reviewed: reviewed.reviewed, questions: [] };
       case 'save_application_packet':
         expect(reviewed).toBeDefined();
-        expect(args).toEqual({ input: finishedOriginal.operation });
+        expect(args).toEqual({ input: expectedOriginal.operation });
         reservations.push(localStorage.getItem(pendingKey(goal, publicOriginal)));
         return saveReply(structuredClone(reviewed!));
       case 'check_application_packet_save':
-        expect(args).toEqual({ input: finishedOriginal.operation });
+        expect(args).toEqual({ input: expectedOriginal.operation });
         return checkReply();
       case 'export_application_packet':
-        expect(args).toEqual({ input: { ...scope, operationId: finishedOriginal.operation.operationId } });
-        expect(saved.get(scope.vacancyId)).toEqual([finishedOriginal]);
+        expect(args).toEqual({ input: { ...scope, operationId: expectedOriginal.operation.operationId } });
+        expect(saved.get(scope.vacancyId)).toEqual([expectedOriginal]);
         return documentPaths;
       default: return base.native(command, args);
     }
   });
   return { ...base, native, calls, requestsBy, session: () => structuredClone(state), otherSession: () => structuredClone(otherState),
     saved: (vacancyId = scope.vacancyId) => structuredClone(saved.get(vacancyId)!), namesakeVersion: frozen[1], reservations,
+    confirmedFact: () => confirmedFact && structuredClone(confirmedFact),
     loseCurrentFacts: () => { currentFactsUnavailable = true; },
+    restoreCurrentFacts: () => { currentFactsUnavailable = false; },
+    contextWith: (reply: typeof contextReply) => { contextReply = reply; },
     checkWith: (reply: () => unknown) => { checkReply = reply; }, saveWith: (reply: (review: Saved) => unknown) => { saveReply = reply; } };
 }
 
@@ -353,11 +802,178 @@ async function openPublicApplication(view: ReturnType<typeof mount>, entry: Entr
   };
 }
 
+function assertFirstCapturedAnswers(view: ReturnType<typeof mount>) {
+  const panel = view.panel();
+  capturedEvidence(panel, goal, publicOriginal);
+  expect(panel.textContent).not.toContain(publicNeighbor.commitReceiptId);
+  expect(panel.textContent).not.toContain(publicNeighbor.payload.source.originalUrl);
+  expect(field(panel, 'Name (optional)').value).toBe(draft1.name);
+  expect(field(panel, 'Contact details (optional)').value).toBe(draft1.contact);
+  expect(field(panel, 'Why are you applying?').value).toBe(draft1.narrative);
+  expect(checkbox(panel, 'I approve this motivation for the letter').checked).toBe(true);
+}
+
+it.each(['Direct', 'Agent'] as const)('confirms the first career fact in a %s Browser application and reopens the exact saved pair elsewhere', async entry => {
+  const peer = publicApplicationPeer(true);
+  const external = installPeer(peer);
+  const chosen = peer.session(), unrelatedSession = peer.otherSession();
+  const namesakeBefore = peer.saved(browserAssessmentId(publicNeighbor));
+  const otherBefore = peer.saved(browserAssessmentId(publicOther));
+  const project = facts[0], wording = draft1.facts[1];
+  const first = mount(peer);
+  await first.openGoal();
+  expect(first.root.querySelector('.manual-shelf')?.textContent).toContain('Synthetic Manual Workshop');
+  expect(first.root.querySelector('.manual-shelf')?.textContent).toContain(publicOriginal.payload.title);
+  const capture = first.directRow(publicOriginal), namesakeRow = first.directRow(publicNeighbor);
+  expect(capture).not.toBe(namesakeRow);
+  expect(capture.querySelector('h3')?.textContent).toBe(namesakeRow.querySelector('h3')?.textContent);
+  expect(button(capture, resume).getAttribute('aria-label')).toContain(publicOriginal.commitReceiptId);
+  expect(button(namesakeRow, resume).getAttribute('aria-label')).toContain(publicNeighbor.commitReceiptId);
+  if (entry === 'Direct') await press(button(capture, resume));
+  else {
+    await press(button(first.root, 'Open agent session'));
+    expect(first.agentRow(publicOriginal)).not.toBe(first.agentRow(publicNeighbor));
+    expect(peer.session().context.selectedVacancyId).toBe(scope.vacancyId);
+    await press(button(first.materials(), resume));
+  }
+  const editor = first.panel();
+  capturedEvidence(editor, goal, publicOriginal);
+  expect(editor.textContent).not.toContain(publicNeighbor.commitReceiptId);
+  expect(peer.confirmedFact()).toBeNull();
+  const add = button(editor, 'Add a career fact');
+  expect(add.compareDocumentPosition(field(editor, 'Name (optional)')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(editor.textContent).toContain('Both documents need a confirmed project or job');
+  setText(editor, 'Name (optional)', draft1.name);
+  setText(editor, 'Contact details (optional)', draft1.contact);
+  setText(editor, 'Why are you applying?', draft1.narrative);
+  tick(editor, 'I approve this motivation for the letter');
+
+  await press(add);
+  const profileVisit = first.root.querySelector<HTMLElement>('.application-fact-visit')!;
+  expect(profileVisit.textContent).toContain(goal.title + ' · ' + publicOriginal.payload.title);
+  expect(profileVisit.textContent).toContain('Confirming a fact saves it to Career profile only.');
+  expect(profileVisit.textContent).not.toContain('Set up writing for this workspace');
+  setText(profileVisit, 'What did you do?', project.contribution);
+  await press(button(first.root, 'Back to application'));
+  assertFirstCapturedAnswers(first);
+  expect(peer.confirmedFact()).toBeNull();
+  expect(peer.requestsBy('confirm_profile_fact')).toEqual([]);
+  expect(document.activeElement).toBe(button(first.panel(), 'Resume career fact'));
+
+  await press(button(first.panel(), 'Resume career fact'));
+  expect(field(first.root, 'What did you do?').value).toBe(project.contribution);
+  setText(first.root, 'Source reference', project.source);
+  await press(button(first.root, 'Review fact'));
+  expect(first.root.querySelector('.application-fact-visit')?.textContent).toContain(project.contribution);
+  expect(first.root.querySelector('.application-fact-visit')?.textContent).toContain(project.source);
+  expect(peer.requestsBy('confirm_profile_fact')).toEqual([]);
+  await press(button(first.root, 'Confirm and save'));
+  const confirmed = peer.confirmedFact()!;
+  expect(confirmed).toEqual({ ...project, id: requestId, revision: requestId });
+  expect(peer.requestsBy('confirm_profile_fact')).toEqual([{ input: { requestId, factId: null,
+    expectedRevision: null, kind: 'project', contribution: project.contribution, source: project.source } }]);
+  expect(peer.requestsBy('save_application_packet')).toEqual([]);
+  await press(button(first.root, 'Back to application'));
+  assertFirstCapturedAnswers(first);
+  const include = checkbox(first.panel(), 'Include ' + project.contribution);
+  expect(document.activeElement).toBe(include);
+  expect(include.checked).toBe(false);
+  expect(first.panel().textContent).not.toContain('CV wording');
+  expect(peer.requestsBy('preview_application_packet')).toEqual([]);
+  expect(peer.requestsBy('get_packet_context')).toEqual(Array(3).fill({ input: scope }));
+  expect(peer.session()).toEqual(chosen);
+
+  tick(first.panel(), 'Include ' + project.contribution);
+  const words = factFields(first.panel(), project.contribution);
+  expect(field(words, 'CV wording').value).toBe(project.contribution);
+  expect(field(words, 'Cover letter wording').value).toBe(project.contribution);
+  setText(words, 'CV wording', wording.cv);
+  setText(words, 'Cover letter wording', wording.letter);
+  tick(words, 'I confirm my revised wording matches this fact');
+  const expected = versionWithFirstFact(confirmed);
+  await press(button(first.panel(), review));
+  assertDocuments(first.panel(), expected);
+  expect(peer.requestsBy('preview_application_packet')).toEqual([{ input: expected.reviewed.draft }]);
+  expect(peer.saved()).toEqual([]);
+  await press(button(first.panel(), save));
+  assertSaved(first, expected, goal, publicOriginal);
+  expect(peer.saved()).toEqual([expected]);
+  expect(localStorage.getItem(pendingKey(goal, publicOriginal))).toBeNull();
+  expect(peer.session()).toEqual(chosen);
+  await press(button(first.panel(), 'Back to listing'));
+  expect(document.activeElement).toBe(entry === 'Direct' ? button(first.directRow(publicOriginal), resume) : button(first.materials(), resume));
+  first.close();
+
+  const reopened = mount(peer);
+  const back = await openPublicApplication(reopened, entry === 'Direct' ? 'Agent' : 'Direct');
+  assertHistoryFirst(reopened.panel(), expected);
+  await press(historyRow(reopened.panel(), expected));
+  assertSaved(reopened, expected, goal, publicOriginal);
+  expect(peer.requestsBy('get_application_packet')).toEqual([getRequest(expected)[1]]);
+  await press(button(reopened.panel(), 'Export Word documents'));
+  expect(reopened.panel().querySelector('[role=status]')?.textContent).toContain(documentPaths.cv);
+  expect(reopened.panel().querySelector('[role=status]')?.textContent).toContain(documentPaths.letter);
+  expect(peer.requestsBy('export_application_packet')).toEqual([{ input: { ...scope, operationId: expected.operation.operationId } }]);
+  await back();
+  reopened.close();
+
+  const different = mount(peer);
+  await openPublicApplication(different, 'Direct', publicNeighbor);
+  capturedEvidence(different.panel(), goal, publicNeighbor);
+  expect(different.panel().textContent).not.toContain(publicOriginal.commitReceiptId);
+  assertHistoryFirst(different.panel(), peer.namesakeVersion);
+  await press(historyRow(different.panel(), peer.namesakeVersion));
+  assertSaved(different, peer.namesakeVersion, goal, publicNeighbor);
+  expect(different.panel().textContent).not.toContain(draft1.narrative);
+  expect(peer.saved(browserAssessmentId(publicNeighbor))).toEqual(namesakeBefore);
+  expect(peer.saved(browserAssessmentId(publicOther))).toEqual(otherBefore);
+  expect(peer.saved()).toEqual([expected]);
+  expect(peer.session()).toEqual(chosen);
+  expect(peer.otherSession()).toEqual(unrelatedSession);
+  expect(peer.requestsBy('update_goal_agent_session')).toEqual([]);
+  expect(peer.requestsBy('confirm_profile_fact')).toHaveLength(1);
+  expect(peer.requestsBy('check_profile_confirmation')).toEqual([]);
+  expect(peer.requestsBy('save_application_packet')).toEqual([{ input: expected.operation }]);
+  expect(peer.requestsBy('preview_application_packet')).toEqual([{ input: expected.reviewed.draft }]);
+  expect(peer.requestsBy('get_captured_packet_attachments')).toEqual([]);
+  expect(peer.careerDocumentsInvoke).not.toHaveBeenCalled();
+  expect(peer.unexpected).toEqual([]);
+  expect(external.fetch).not.toHaveBeenCalled();
+  expect(external.openedWindow).not.toHaveBeenCalled();
+});
+
 describe('finishing a public Browser application after the save acknowledgement disappears', () => {
   const entries = ['Direct', 'Agent'] as const;
   const marker = pendingKey(goal, publicOriginal);
   const originalOperation = finishedOriginal.operation;
   const checkRequest = { input: originalOperation };
+
+  it.each(entries)('keeps the Browser %s recovery outside Close even with a same-title entered job', async entry => {
+    const peer = publicApplicationPeer(); installPeer(peer);
+    localStorage.setItem(marker, JSON.stringify(originalOperation));
+    const view = mount(peer);
+    await view.openGoal();
+    const manualShelf = view.root.querySelector('.manual-shelf');
+    expect(manualShelf?.textContent).toContain('Synthetic Manual Workshop');
+    expect(manualShelf?.textContent).toContain(publicOriginal.payload.title);
+    if (entry === 'Direct') await press(button(view.directRow(publicOriginal), resume));
+    else {
+      await press(button(view.root, 'Open agent session'));
+      expect(view.agentRow(publicOriginal)).toBeTruthy();
+      await press(button(view.materials(), resume));
+    }
+    expect(view.panel().textContent).toContain(publicOriginal.payload.title);
+    await press(button(view.panel(), 'Check this save'));
+    expect(button(view.panel(), 'Retry the same save')).toBeTruthy();
+    expect(buttons(view.panel(), 'Close unfinished save')).toHaveLength(0);
+    peer.checkWith(() => { throw Error('unavailable'); });
+    await press(button(view.panel(), 'Check this save'));
+    expect(buttons(view.panel(), 'Retry the same save')).toHaveLength(0);
+    expect(buttons(view.panel(), 'Close unfinished save')).toHaveLength(0);
+    expect(peer.requestsBy('close_unfinished_packet_save')).toEqual([]);
+    expect(peer.requestsBy('save_application_packet')).toEqual([]);
+    expect(localStorage.getItem(marker)).toBe(JSON.stringify(originalOperation));
+  });
 
   it.each(entries)('reveals the entire fact label and both wording fields on a compact %s visit', async entry => {
     const peer = publicApplicationPeer();
@@ -370,7 +986,7 @@ describe('finishing a public Browser application after the save acknowledgement 
     const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
     const bottom = window.visualViewport?.height ?? window.innerHeight;
     async function reach(control: HTMLElement) {
-      const label = control.closest('label')!;
+      const label = control.closest('[data-focus-context]')!;
       // The control itself is just visible. The question wraps below the fold.
       vi.spyOn(control, 'getBoundingClientRect').mockReturnValue(new DOMRect(30, bottom - 25, 16, 16));
       vi.spyOn(label, 'getBoundingClientRect').mockReturnValue(new DOMRect(20, bottom - 44, 310, 110));
@@ -381,10 +997,25 @@ describe('finishing a public Browser application after the save acknowledgement 
       expect(scroll).toHaveBeenCalledWith({ top: window.scrollY + 76, behavior: 'instant' });
     }
     await reach(include);
-    include.click();
+    include.labels![0].click();
     expect(document.activeElement).toBe(include);
     expect(include.checked).toBe(true);
     const group = factFields(panel, contribution);
+    const questions = [
+      include, field(panel, 'Why are you applying?'),
+      checkbox(panel, 'I approve this motivation for the letter'),
+      field(group, 'CV wording'), field(group, 'Cover letter wording'),
+      checkbox(group, 'I confirm my revised wording matches this fact'),
+    ];
+    for (const control of questions) {
+      expect(control.labels).toHaveLength(1);
+      expect(control.labels![0].control).toBe(control);
+      expect(control.labels![0].htmlFor).toBe(control.id);
+      expect(control.labels![0].contains(control)).toBe(false);
+      expect(control.hasAttribute('aria-labelledby')).toBe(false);
+      expect(control.hasAttribute('aria-label')).toBe(false);
+      expect(document.querySelectorAll('[id="' + control.id + '"]')).toHaveLength(1);
+    }
     for (const name of ['CV wording', 'Cover letter wording']) {
       const control = field(group, name);
       await reach(control);
@@ -404,6 +1035,202 @@ describe('finishing a public Browser application after the save acknowledgement 
     assertDocuments(view.panel(), finishedOriginal);
     return { view, back };
   }
+
+  it.each(entries)('offers only the verified public files from %s after the other entry saved them', async nextEntry => {
+    const peer = publicApplicationPeer(), external = installPeer(peer);
+    const chosen = peer.session(), unrelated = peer.otherSession();
+    const { view: first } = await reviewPublic(peer, nextEntry === 'Agent' ? 'Direct' : 'Agent');
+    await press(button(first.panel(), save));
+    expect(JSON.parse(localStorage.getItem(marker)!)).toEqual(originalOperation);
+    first.close();
+    const reopened = mount(peer);
+    await openPublicApplication(reopened, nextEntry);
+    await press(button(reopened.panel(), 'Check this save'));
+    expect(peer.requestsBy('check_application_packet_save')).toEqual([checkRequest]);
+    expect(localStorage.getItem(marker)).toBeNull();
+    assertSaved(reopened, finishedOriginal, goal, publicOriginal);
+    expect(peer.requestsBy('get_packet_context')).toEqual([{ input: scope }]);
+    expect(peer.requestsBy('get_captured_packet_attachments')).toEqual([]);
+    expect(buttons(reopened.panel(), 'Review Word attachments')).toHaveLength(0);
+    expect(buttons(reopened.panel(), useVersion)).toHaveLength(0);
+    expect(button(reopened.panel(), 'Export Word documents')).toBeTruthy();
+    await press(button(reopened.panel(), 'Check listing and facts'));
+    assertSaved(reopened, finishedOriginal, goal, publicOriginal);
+    expect(historyRow(reopened.panel(), finishedOriginal)).toBeTruthy();
+    expect(reopened.panel().querySelectorAll('.packet-history li')).toHaveLength(1);
+    expect(peer.requestsBy('get_packet_context')).toEqual([{ input: scope }, { input: scope }]);
+    expect(peer.requestsBy('get_application_packet')).toEqual([]);
+    expect(peer.requestsBy('get_captured_packet_attachments')).toEqual([]);
+    expect(peer.session()).toEqual(chosen);
+    await press(button(reopened.panel(), 'Review Word attachments'));
+    const sections = reopened.panel().querySelectorAll('.packet-attachment');
+    expect(sections).toHaveLength(2);
+    publicFiles.forEach((file, index) => {
+      expect(sections[index].textContent).toContain(file.name);
+      expect(sections[index].textContent).toContain(file.sha256);
+    });
+    expect(reopened.panel().textContent).not.toContain(listing.payload.employer!);
+    expect(reopened.panel().textContent).not.toContain(listing.payload.excerpt!);
+    await press(button(reopened.panel(), 'Continue to Gmail in Agent'));
+    expect(peer.session()).toEqual(chosen);
+    expect(peer.requestsBy('update_goal_agent_session')).toEqual([]);
+    await press(button(reopened.root, 'Use these reviewed documents'));
+    const area = reopened.root.querySelector<HTMLElement>('.agent-captured-mail')!;
+    expect(area.textContent).toContain(publicOriginal.commitReceiptId);
+    expect(area.textContent).not.toContain(publicNeighbor.commitReceiptId);
+    expect(area.textContent).toContain('Open Connections to connect a Gmail account');
+    expect(area.querySelector('#agent-recipient')).toBeNull();
+    expect(peer.session().packet?.operationId).toBe(originalOperation.operationId);
+    expect(peer.session().applications).toEqual([]);
+    expect(peer.otherSession()).toEqual(unrelated);
+    expect(peer.requestsBy('update_goal_agent_session')).toEqual([{ input: { goalId: goal.id, requestId,
+      expectedRevision: chosen.revision, action: { kind: 'use_reviewed_packet', vacancyId: scope.vacancyId,
+        packetOperationId: originalOperation.operationId } } }]);
+    expect(peer.requestsBy('get_captured_packet_attachments').length).toBeGreaterThanOrEqual(2);
+    expect(peer.requestsBy('save_application_packet')).toEqual([checkRequest]);
+    expect(peer.requestsBy('export_application_packet')).toEqual([]);
+    expect(peer.unexpected).toEqual([]);
+    expect(external.fetch).not.toHaveBeenCalled();
+    expect(external.openedWindow).not.toHaveBeenCalled();
+  });
+
+  async function recoverPublic(peer: ReturnType<typeof publicApplicationPeer>, entry: Entry) {
+    const { view: first } = await reviewPublic(peer, entry === 'Agent' ? 'Direct' : 'Agent');
+    await press(button(first.panel(), save));
+    first.close();
+    const view = mount(peer);
+    const back = await openPublicApplication(view, entry);
+    expect(peer.requestsBy('get_packet_context')).toEqual([{ input: scope }]);
+    await press(button(view.panel(), 'Check this save'));
+    assertSaved(view, finishedOriginal, goal, publicOriginal);
+    expect(peer.requestsBy('get_packet_context')).toEqual([{ input: scope }]);
+    expect(localStorage.getItem(marker)).toBeNull();
+    return { view, back };
+  }
+
+  function assertRecoveredLocalOnly(peer: ReturnType<typeof publicApplicationPeer>, view: ReturnType<typeof mount>) {
+    assertSaved(view, finishedOriginal, goal, publicOriginal);
+    expect(button(view.panel(), 'Export Word documents')).toBeTruthy();
+    expect(button(view.panel(), 'Back to listing')).toBeTruthy();
+    expect(buttons(view.panel(), 'Review Word attachments')).toHaveLength(0);
+    expect(buttons(view.panel(), 'Review application at test portal')).toHaveLength(0);
+    expect(buttons(view.panel(), useVersion)).toHaveLength(0);
+    expect(peer.requestsBy('save_application_packet')).toEqual([checkRequest]);
+    expect(peer.requestsBy('preview_application_packet')).toEqual([{ input: finishedOriginal.reviewed.draft }]);
+    expect(peer.requestsBy('get_application_packet')).toEqual([]);
+    expect(peer.requestsBy('get_captured_packet_attachments')).toEqual([]);
+    expect(peer.requestsBy('update_goal_agent_session')).toEqual([]);
+  }
+
+  it.each(entries)('keeps the recovered public copy after an unavailable current read from %s and permits an explicit retry', async entry => {
+    const peer = publicApplicationPeer(); installPeer(peer);
+    const { view, back } = await recoverPublic(peer, entry);
+    const originalSession = peer.session();
+    peer.loseCurrentFacts();
+    await press(button(view.panel(), 'Check listing and facts'));
+    assertRecoveredLocalOnly(peer, view);
+    expect(peer.requestsBy('get_packet_context')).toEqual([{ input: scope }, { input: scope }]);
+    expect(button(view.panel(), 'Check listing and facts')).toBeTruthy();
+    await press(button(view.panel(), 'Export Word documents'));
+    expect(view.panel().querySelector('[role=status]')?.textContent).toContain(documentPaths.cv);
+    expect(view.panel().querySelector('[role=status]')?.textContent).toContain(documentPaths.letter);
+    peer.restoreCurrentFacts();
+    await press(button(view.panel(), 'Check listing and facts'));
+    assertSaved(view, finishedOriginal, goal, publicOriginal);
+    expect(button(view.panel(), 'Review Word attachments')).toBeTruthy();
+    expect(peer.requestsBy('get_packet_context')).toEqual([{ input: scope }, { input: scope }, { input: scope }]);
+    expect(peer.requestsBy('get_captured_packet_attachments')).toEqual([]);
+    expect(peer.session()).toEqual(originalSession);
+    expect(peer.requestsBy('update_goal_agent_session')).toEqual([]);
+    await back();
+  });
+
+  it.each(['missing original', 'changed saved time', 'crossed operation', 'stale facts', 'newer version'] as const)(
+    'keeps the exact recovered document readable when current history has %s', async caseName => {
+      const peer = publicApplicationPeer(); installPeer(peer);
+      const { view, back } = await recoverPublic(peer, 'Agent');
+      peer.contextWith(current => {
+        switch (caseName) {
+          case 'missing original': return { ...current, history: [] };
+          case 'changed saved time': return { ...current, history: [{ ...current.history[0], savedAt: version2.savedAt }] };
+          case 'crossed operation': return { ...current, history: [{ ...current.history[0], operationId: version2.operation.operationId }] };
+          case 'stale facts': return { ...current, facts: current.facts.filter(fact => fact.id !== finishedOriginal.reviewed.facts[0].id) };
+          case 'newer version': return { ...current, history: [{ operationId: version2.operation.operationId,
+            version: version2.version, savedAt: version2.savedAt }, ...current.history] };
+        }
+      });
+      await press(button(view.panel(), 'Check listing and facts'));
+      assertRecoveredLocalOnly(peer, view);
+      expect(peer.requestsBy('get_packet_context')).toEqual([{ input: scope }, { input: scope }]);
+      if (caseName === 'stale facts' || caseName === 'newer version') {
+        expect(view.panel().textContent).toContain(caseName === 'stale facts'
+          ? 'The listing or selected facts have changed.' : 'A newer version is available.');
+      } else {
+        expect(view.panel().textContent).toContain('Recovered copy');
+        expect(button(view.panel(), 'Check listing and facts')).toBeTruthy();
+      }
+      expect(button(view.panel(), 'Revise this version')).toBeTruthy();
+      await press(button(view.panel(), 'Export Word documents'));
+      expect(peer.requestsBy('export_application_packet')).toEqual([{ input: { ...scope, operationId: originalOperation.operationId } }]);
+      expect(peer.saved()).toEqual([finishedOriginal]);
+      await back();
+    });
+
+  it.each(['already reserved', 'replaced while reading', 'unreadable while reading'] as const)(
+    'does not enable the recovered copy when its recovery slot is %s', async failure => {
+      const peer = publicApplicationPeer(); installPeer(peer);
+      const { view, back } = await recoverPublic(peer, 'Direct');
+      const replacement = { ...originalOperation, operationId: publicNeighbor.operationId, digest: '8'.repeat(64) };
+      if (failure === 'already reserved') {
+        localStorage.setItem(marker, JSON.stringify(replacement));
+        await press(button(view.panel(), 'Check listing and facts'));
+        expect(peer.requestsBy('get_packet_context')).toEqual([{ input: scope }]);
+      } else {
+        let finish!: () => void;
+        peer.contextWith(context => new Promise<PacketContext>(resolve => { finish = () => resolve(context); }));
+        await press(button(view.panel(), 'Check listing and facts'));
+        expect(peer.requestsBy('get_packet_context')).toEqual([{ input: scope }, { input: scope }]);
+        if (failure === 'replaced while reading') localStorage.setItem(marker, JSON.stringify(replacement));
+        const get = Storage.prototype.getItem;
+        const spy = failure === 'unreadable while reading' ? vi.spyOn(Storage.prototype, 'getItem').mockImplementation(function (this: Storage, key) {
+          if (key === marker) throw new Error('Current storage unavailable');
+          return get.call(this, key);
+        }) : undefined;
+        try { finish(); await settle(); }
+        finally { spy?.mockRestore(); }
+      }
+      assertRecoveredLocalOnly(peer, view);
+      expect(button(view.panel(), 'Check listing and facts')).toBeTruthy();
+      expect(localStorage.getItem(marker)).toEqual(failure === 'unreadable while reading' ? null : JSON.stringify(replacement));
+      await press(button(view.panel(), 'Export Word documents'));
+      expect(peer.requestsBy('export_application_packet')).toEqual([{ input: { ...scope, operationId: originalOperation.operationId } }]);
+      expect(localStorage.getItem(marker)).toEqual(failure === 'unreadable while reading' ? null : JSON.stringify(replacement));
+      await back();
+    });
+
+  it.each(entries)('ignores a current-context reply after leaving the recovered public copy through %s', async entry => {
+    const peer = publicApplicationPeer(); installPeer(peer);
+    const { view, back } = await recoverPublic(peer, entry);
+    let finish!: () => void;
+    peer.contextWith(context => new Promise<PacketContext>(resolve => { finish = () => resolve(context); }));
+    await press(button(view.panel(), 'Check listing and facts'));
+    await back();
+    peer.contextWith(context => context);
+    await press(entry === 'Direct' ? button(view.directRow(publicOriginal), resume) : button(view.materials(), resume));
+    assertHistoryFirst(view.panel(), finishedOriginal);
+    const laterFocus = historyRow(view.panel(), finishedOriginal);
+    laterFocus.focus();
+    finish(); await settle();
+    expect(document.activeElement).toBe(laterFocus);
+    assertHistoryFirst(view.panel(), finishedOriginal);
+    expect(buttons(view.panel(), 'Review Word attachments')).toHaveLength(0);
+    await press(laterFocus);
+    assertSaved(view, finishedOriginal, goal, publicOriginal);
+    expect(button(view.panel(), 'Export Word documents')).toBeTruthy();
+    expect(peer.requestsBy('get_captured_packet_attachments')).toEqual([]);
+    expect(peer.requestsBy('save_application_packet')).toEqual([checkRequest]);
+    expect(peer.requestsBy('update_goal_agent_session')).toEqual([]);
+  });
 
   it.each(entries)('recovers the exact durable V2 save in the other entry after %s preparation with current facts unavailable', async firstEntry => {
     const peer = publicApplicationPeer(), external = installPeer(peer);
@@ -455,6 +1282,8 @@ describe('finishing a public Browser application after the save acknowledgement 
     expect(peer.session()).toEqual(sessionBeforeCheck);
     expect(peer.otherSession()).toEqual(otherSessionBeforeCheck);
     expect(buttons(reopened.panel(), useVersion).every(control => control.disabled || control.getAttribute('aria-disabled') === 'true')).toBe(true);
+    expect(buttons(reopened.panel(), 'Review Word attachments')).toHaveLength(0);
+    expect(peer.requestsBy('get_captured_packet_attachments')).toEqual([]);
     expect(localStorage.getItem(marker)).toBeNull();
     expect(peer.requestsBy('export_application_packet')).toEqual([]);
     await press(button(reopened.panel(), 'Revise this version'));

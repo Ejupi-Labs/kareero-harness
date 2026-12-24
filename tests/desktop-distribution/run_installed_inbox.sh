@@ -3,10 +3,16 @@
 set -euo pipefail
 umask 077
 
-if [[ $# != 4 && ( $# != 5 || ${5:-} != documents ) && ( $# != 6 || ${5:-} != firefox ) ]]; then exit 2; fi
+if [[ $# != 4 && ( $# != 5 || ( ${5:-} != documents && ${5:-} != attachments && ${5:-} != first-fact-attachments && ${5:-} != first-fact-attachment-handback ) ) && ( $# != 6 || ${5:-} != firefox || ${6:-} != /* ) ]]; then exit 2; fi
+# Only the full attachment handback owns the longer three-window period.
+# Only Firefox needs the independent browser's larger task allowance.
+visit_limit=480s
+task_limit=256
+if [[ ${5:-} == first-fact-attachment-handback ]]; then visit_limit=720s; fi
+if [[ ${5:-} == firefox ]]; then task_limit=768; fi
+readonly visit_limit task_limit
 extra_sources=()
 run_options=()
-task_limit=256
 archive=$(realpath "$1")
 package_receipt=$(realpath "$2")
 revision=$3
@@ -36,7 +42,7 @@ test "$(sha256sum "$archive" | cut -d' ' -f1)" = "$archive_sha"
 pins=(--sourceRevision "$revision" --tree "$tree" --archiveSha256 "$archive_sha" --desktopSha256 "$desktop_sha" --receiverSha256 "$receiver_sha")
 
 if [[ $# == 5 ]]; then
-    pins+=(--documents)
+    pins+=("--$5")
     extra_sources=(installed_capture_records.py installed_capture_window.py installed_packet_check.py installed_packet_records.py)
 elif [[ $# == 6 ]]; then
     # This route has an independent, explicitly dispatched comparison scope.
@@ -60,7 +66,6 @@ elif [[ $# == 6 ]]; then
     pins+=(--firefox-assets "$firefox_assets")
     run_options=(--firefox "$firefox")
     extra_sources=(installed_firefox_assets.py installed_firefox_listing.py installed_firefox_popup.py installed_firefox_visit.py)
-    task_limit=768
 fi
 
 reports=$(mktemp -d "${RUNNER_TEMP:?}/kareero-inbox-reports.XXXXXXXXXX")
@@ -68,7 +73,9 @@ trap 'rm -rf -- "$reports"' EXIT
 
 run_route() (
     set -euo pipefail
-    local account=kareero-inbox-check stage= unit= created=no uid= service=no
+    # EXIT still needs these values after a redirected call unwinds its locals.
+    # The subshell already isolates them from the next application visit.
+    account=kareero-inbox-check stage= unit= created=no uid= service=no
     trap 'cleanup' EXIT
     cleanup() {
         local status=$? closed=yes
@@ -120,7 +127,7 @@ run_route() (
     sudo -n install -d -m 0700 -o "$account" -g "$account" "$stage/home" \
         "$stage/home/.local" "$stage/home/.local/share" "$stage/home/config" "$stage/home/cache" \
         "$stage/home/state" "$stage/home/runtime"
-    for source in installed_inbox_check.py installed_desktop_window.py installed_inbox_window.py installed_inbox_receipts.py linux_package_smoke.py linux_installed.py "${extra_sources[@]}"; do
+    for source in installed_webkit_bridge.py installed_form_reader.py installed_packet_question.py installed_first_fact.py installed_inbox_check.py installed_desktop_window.py installed_inbox_window.py installed_inbox_receipts.py linux_package_smoke.py linux_installed.py "${extra_sources[@]}"; do
         sudo -n install -m 0440 -g "$account" "$driver/$source" "$stage/$source"
     done
     sudo -n install -m 0440 -g "$account" "$archive" "$stage/$(basename "$archive")"
@@ -136,7 +143,7 @@ run_route() (
     sudo -n chmod 0750 "$stage"
     service=yes
     sudo -n systemd-run --quiet --wait --pipe --collect --unit="$unit" --uid="$account" --gid="$account" \
-        --working-directory="$stage/home" --property=RuntimeMaxSec=480s --property=TimeoutStopSec=15s \
+        --working-directory="$stage/home" --property=RuntimeMaxSec="$visit_limit" --property=TimeoutStopSec=15s \
         --property=KillMode=control-group --property=MemoryMax=4G --property=TasksMax="$task_limit" \
         --property=UMask=0077 --property=PrivateNetwork=yes --property=PrivateTmp=yes --property=NoNewPrivileges=yes \
         --property=ProtectSystem=strict --property=ProtectHome=yes --property=ReadWritePaths="$stage/home" \

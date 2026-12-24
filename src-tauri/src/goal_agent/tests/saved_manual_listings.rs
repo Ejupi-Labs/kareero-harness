@@ -72,7 +72,7 @@ fn attach_browser(f: &Fixture) -> String {
     format!("browser:{receipt}:{operation}:{digest}")
 }
 
-fn adopt_official(f: &Fixture) -> SavedVacancy {
+pub(super) fn adopt_official(f: &Fixture) -> SavedVacancy {
     let observation = OfficialObservation::from_greenhouse(
         uuid::Uuid::new_v4(),
         1_798_000_000,
@@ -709,6 +709,18 @@ fn entered_packet_cannot_be_used_for_portal_or_mail_delivery() {
         } else {
             "manual_listing_read_only"
         };
+        assert_eq!(
+            captured_packet_attachments(
+                f.root(),
+                CapturedPacketAttachmentsInput {
+                    operation: version.operation.clone(),
+                    version: version.version,
+                },
+            )
+            .unwrap_err()
+            .code,
+            "invalid_selection"
+        );
         let operation = version.operation;
         let vacancy = operation.vacancy_id.clone();
         let id = VersionId {

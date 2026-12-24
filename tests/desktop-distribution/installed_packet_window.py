@@ -7,6 +7,9 @@ import re
 import signal
 import subprocess
 import time
+from installed_packet_question import QUESTION, answers, field_candidates, field_choices, field_reason, form_name, owns_keyboard, reach_answer, reach_field
+from installed_form_reader import form_observation, fresh_snapshot
+from installed_first_fact import first_fact as exercise_first_fact, observe_document_pair
 
 import pyatspi
 from gi.repository import GLib
@@ -144,16 +147,20 @@ def selection_text(node, depth=0):
 
 
 def describe(node):
-    state = node.getState()
     role = node.getRoleName()
+    name = form_name(node, role, ENTRIES + CHECKBOXES)
+    state = node.getState()
     if role == "section" and node.childCount == 0:
         role = "section-text"
-    result = {"name": normalize(node.name or ""), "role": role,
+    result = {"name": normalize(name), "role": role,
               "text": get_text(node), "states": {name for name in STATES
                 if getattr(pyatspi, "STATE_" + name, None) is not None
                 and state.contains(getattr(pyatspi, "STATE_" + name))}}
     result["selected"] = selection_text(node) if role in SELECTS else ()
-    if not result["name"] and result["role"] in BUTTONS + ENTRIES + CHECKBOXES + SELECTS:
+    if role in ENTRIES and "EDITABLE" in result["states"]:
+        result["labelled_by"] = relations(node, pyatspi.RELATION_LABELLED_BY)
+        result["name"] = result["name"] or result["labelled_by"]
+    elif not result["name"] and role in BUTTONS + ENTRIES + CHECKBOXES + SELECTS:
         result["name"] = relations(node, pyatspi.RELATION_LABELLED_BY)
     if result["role"] in VISIBLE_TEXT_ROLES or result["role"] in DISCLOSURES or "FOCUSED" in result["states"]:
         try:
@@ -205,6 +212,8 @@ def assignment_action(label, result):
 
 
 def controls(tree, name, roles):
+    if roles == ENTRIES and name == QUESTION:
+        return answers(tree, roles)
     found = [node for node in tree if matches(node["name"], name) and node["role"] in roles
              and {"VISIBLE", "ENABLED", "SENSITIVE"} <= node["states"]]
     if roles == DISCLOSURES:
@@ -239,6 +248,22 @@ def in_view(node, viewport):
 
 def text_values(node):
     return {value for value in (node["name"], node["text"]) if value}
+
+
+def opening_failure(tree):
+    visible = {value for node in tree if "VISIBLE" in node["states"] for value in text_values(node)}
+    for label, reason in (
+        ("Your place was kept. Choose the action again to continue.", "packet-open-moved"),
+        ("The listing or saved versions could not be verified. Load the packet again or go back.",
+         "packet-open-unverified"),
+        ("Loading the listing and saved versions…", "packet-open-loading"),
+        ("Check this save", "packet-open-pending"),
+        ("Read save status again", "packet-open-unreadable"),
+        ("Load packet", "packet-open-reload"),
+    ):
+        if label in visible:
+            return reason
+    return "packet-open-editor"
 
 
 def visible_text(tree, viewport):
@@ -428,6 +453,8 @@ class Window:
     def snapshot(self):
         self.active()
         self.descendants.update(owned_descendants(self.process.pid))
+        if getattr(self, "_form_observation", False):
+            return fresh_snapshot(self, require, "packet-form-reader")
         tree = accessibility(self.process.pid)
         self.active()
         return tree
@@ -453,39 +480,45 @@ class Window:
         require(in_view(node, self.client()), reason)
 
     def focus(self, name, roles=BUTTONS, reason="control-unavailable"):
-        stage = {"packet-motivation": "packet-motivation", "packet-fact-selection": "packet-fact"}.get(reason)
-        self.expect(name, roles, stage + "-control" if stage else reason)
-        if stage:
-            reason = stage + "-focus"
+        form = field_reason(reason)
+        if form:
+            if name == QUESTION and roles == ENTRIES:
+                return reach_answer(self, roles, form, require)
+            return reach_field(self, name, roles, form, require)
+        self.expect(name, roles, reason)
         deadline = time.monotonic() + 28
         for _ in range(90):
             require(time.monotonic() < deadline, reason)
-            tree = self.snapshot()
-            selected = controls(tree, name, roles)
-            if len(selected) == 1 and "FOCUSED" in selected[0]["states"]:
-                if stage or reason in ("packet-cv-wording", "packet-letter-wording"):
-                    # The desktop reveals the question after focus. Observe the same
-                    # control again without another Tab while the viewport settles.
-                    clipped = stage + "-clipped" if stage else reason
-                    return self.focused_in_view(name, roles, clipped)
+            selected = controls(self.snapshot(), name, roles)
+            require(len(selected) <= 1, reason)
+            if selected and "FOCUSED" in selected[0]["states"]:
                 self.visible(selected[0], reason)
                 return selected[0]
-            require(len(selected) <= 1, reason)
             self.key("Tab", reason)
             time.sleep(0.06)
         raise CheckFailure(reason)
 
-    def focused_in_view(self, name, roles, reason, checked=False):
+    def focused_in_view(self, name, roles, reason, checked=False, value=None):
+        form = any(reason.startswith(prefix) for prefix in ("first-fact-field-", "packet-fact-", "capture-fact-", "packet-motivation-",
+                    "capture-packet-motivation-", "capture-packet-approval-", "packet-cv-wording-",
+                    "packet-letter-wording-", "capture-packet-wording-"))
+        def choices(rows):
+            return field_choices(rows, name, roles) if form else controls(rows, name, roles)
+
         def ready(rows):
-            choices = controls(rows, name, roles)
-            if len(choices) != 1:
+            selected = choices(rows)
+            if len(selected) != 1:
                 return False
-            node = choices[0]
+            node = selected[0]
             return ("FOCUSED" in node["states"] and (not checked or "CHECKED" in node["states"])
+                    and (value is None or node["text"] == normalize(value))
+                    and (not form or (len(field_candidates(rows, name)) == 1
+                         and owns_keyboard(rows, node)))
                     and in_view(node, self.client()))
 
-        rows = self.wait(ready, reason, seconds=2)
-        return unique_control(rows, name, roles, reason)
+        rows = self.wait(ready, reason, seconds=4 if form else 2)
+        require(ready(rows), reason)
+        return choices(rows)[0]
 
     def click(self, name, reason="control-unavailable", roles=BUTTONS):
         self.focus(name, roles, reason)
@@ -500,25 +533,30 @@ class Window:
 
     def type(self, name, value, reason="control-unavailable"):
         self.focus(name, ENTRIES, reason)
-        entry = "packet-motivation-entry" if reason == "packet-motivation" else reason
+        form = field_reason(reason)
+        entry = form + "-entry" if form else reason
         self.key("ctrl+a", entry)
+        if form:
+            self.focused_in_view(name, ENTRIES, entry)
         self.active()
         input_command("xdotool", "type", "--clearmodifiers", "--delay", "8", value, reason=entry)
-        self.wait(lambda rows: any("FOCUSED" in node["states"] and node["text"] == normalize(value)
-                                   for node in controls(rows, name, ENTRIES)),
-                  "packet-motivation-readback" if reason == "packet-motivation" else reason)
+        if form:
+            self.focused_in_view(name, ENTRIES, form + "-readback", value=value)
+        else:
+            self.wait(lambda rows: any("FOCUSED" in node["states"] and node["text"] == normalize(value)
+                                       for node in controls(rows, name, ENTRIES)), reason)
 
     def toggle(self, name, reason):
         node = self.focus(name, CHECKBOXES, reason)
-        if reason == "packet-fact-selection":
-            require("CHECKED" not in node["states"], "packet-fact-key")
-            self.key("space", "packet-fact-key")
-            self.focused_in_view(name, CHECKBOXES, "packet-fact-readback", checked=True)
+        form = field_reason(reason)
+        if form:
+            require("CHECKED" not in node["states"], form + "-already-selected")
+            self.key("space", form + "-key")
+            self.focused_in_view(name, CHECKBOXES, form + "-readback", checked=True)
             return
         if "CHECKED" not in node["states"]:
             self.key("space", reason)
-        self.wait(lambda rows: any("CHECKED" in node["states"] for node in controls(rows, name, CHECKBOXES)),
-                  reason)
+        self.wait(lambda rows: any("CHECKED" in node["states"] for node in controls(rows, name, CHECKBOXES)), reason)
 
     def disclose(self, name, reason):
         node = self.focus(name, DISCLOSURES, reason)
@@ -660,7 +698,7 @@ class Window:
 
         self.scan(collect, lambda: bool(matched), reason)
 
-    def read_packet(self, review=False):
+    def read_packet(self, review=False, *, first_fact=False):
         heading = "Review both documents" if review else "Version 1"
         self.observe(heading, TITLE, GOAL, ADDRESS, EXCERPT, "Source unverified",
                      reason="packet-overview-scan",
@@ -670,26 +708,30 @@ class Window:
                                       (ADDRESS, "packet-overview-address"),
                                       (EXCERPT, "packet-overview-excerpt"),
                                       ("Source unverified", "packet-overview-provenance")))
-        self.observe_documents()
+        if first_fact:
+            observe_document_pair(self, TITLE, CONTRIBUTION, MOTIVATION, require)
+        else:
+            self.observe_documents()
         self.disclose("Evidence used in this version", "packet-evidence-disclosure")
         self.observe(CONTRIBUTION, SOURCE, reason="packet-evidence-scan",
                      missing_reasons=((CONTRIBUTION, "packet-evidence-contribution"),
                                       (SOURCE, "packet-evidence-source")))
 
-    def prepare(self):
-        self.click("Career profile", "fact-review")
-        self.click("Add a fact", "fact-review")
-        self.type("What did you do?", CONTRIBUTION, "fact-review")
-        self.type("Source reference", SOURCE, "fact-review")
-        self.click("Review fact", "fact-review")
-        self.expect("Confirm and save", reason="fact-review")
-        self.observe("Review fact", CONTRIBUTION, SOURCE, "Not yet confirmed", reason="fact-review")
-        self.click("Confirm and save", "fact-review")
-        self.expect("Add a fact", reason="fact-review")
-        self.observe("Confirmed by you", CONTRIBUTION, SOURCE, reason="fact-review")
-        self.mark("fact-confirmed")
+    def prepare(self, *, first_fact=False):
+        if not first_fact:
+            self.click("Career profile", "fact-review")
+            self.click("Add a fact", "fact-review")
+            self.type("What did you do?", CONTRIBUTION, "fact-review")
+            self.type("Source reference", SOURCE, "fact-review")
+            self.click("Review fact", "fact-review")
+            self.expect("Confirm and save", reason="fact-review")
+            self.observe("Review fact", CONTRIBUTION, SOURCE, "Not yet confirmed", reason="fact-review")
+            self.click("Confirm and save", "fact-review")
+            self.expect("Add a fact", reason="fact-review")
+            self.observe("Confirmed by you", CONTRIBUTION, SOURCE, reason="fact-review")
+            self.mark("fact-confirmed")
 
-        self.click("Back to Today", "goal-save")
+            self.click("Back to Today", "goal-save")
         self.click("Create a goal", "goal-save")
         self.type("Goal title", GOAL, "goal-save")
         self.click("Save goal", "goal-save")
@@ -751,27 +793,40 @@ class Window:
         self.return_focus(assess)
         self.mark("assessment-returned")
 
-        self.prepare_packet()
+        self.prepare_packet(**({"first_fact": True} if first_fact else {}))
         return tuple(self.observations)
 
-    def prepare_packet(self):
+    def prepare_packet(self, *, first_fact=False):
         packet = self.manual_action("Prepare application packet", "packet-open-control")
         self.click(packet, "packet-open-control")
-        self.expect("Review CV and cover letter", reason="packet-open-editor")
-        self.type("Why are you applying?", MOTIVATION, "packet-motivation")
-        self.toggle("I approve this motivation for the letter", "packet-motivation-approval")
-        self.toggle("Include " + CONTRIBUTION, "packet-fact-selection")
-        for label, reason in (("CV wording", "packet-cv-wording"),
-                              ("Cover letter wording", "packet-letter-wording")):
-            field = self.focus(label, ENTRIES, reason)
-            require(field["text"] == CONTRIBUTION, reason)
+        try:
+            self.expect("Review CV and cover letter", reason="packet-open-editor")
+        except CheckFailure as failed:
+            if failed.reason != "packet-open-editor":
+                raise
+            raise CheckFailure(opening_failure(self.snapshot())) from None
+        if first_fact:
+            def identity():
+                self.observe("Application packet", GOAL, TITLE, self.listing_ref, ADDRESS, EMPLOYER, EXCERPT,
+                             "Source unverified", "Entered manually", reason="first-fact-identity")
+            exercise_first_fact(self, identity, GOAL, TITLE, CONTRIBUTION, SOURCE, MOTIVATION, self.mark, require)
+        else:
+            with form_observation(self):
+                self.observe("Why are you applying?", reason="packet-motivation-question")
+                self.toggle("Include " + CONTRIBUTION, "packet-fact-selection")
+                self.type("Why are you applying?", MOTIVATION, "packet-motivation")
+                self.toggle("I approve this motivation for the letter", "packet-motivation-approval")
+                for label, reason in (("CV wording", "packet-cv-wording"),
+                                      ("Cover letter wording", "packet-letter-wording")):
+                    field = self.focus(label, ENTRIES, reason)
+                    require(field["text"] == CONTRIBUTION, reason)
         self.click("Review CV and cover letter", "packet-preview-action")
         self.expect("Save reviewed version", reason="packet-preview-ready")
-        self.read_packet(review=True)
+        self.read_packet(review=True, **({"first_fact": True} if first_fact else {}))
         self.mark("packet-reviewed")
         self.click("Save reviewed version", "packet-save-action")
         self.expect("Export Word documents", reason="packet-save-ready")
-        self.read_packet()
+        self.read_packet(**({"first_fact": True} if first_fact else {}))
         self.saved_packet_time = self.read_timestamp("packet", "packet-save-timestamp")
         self.no_delivery()
         self.mark("packet-saved")
@@ -779,7 +834,7 @@ class Window:
         self.return_focus(packet)
         self.mark("packet-returned")
 
-    def reopen_and_export(self):
+    def reopen_and_export(self, *, first_fact=False):
         goal = re.compile(re.escape("Open goal, " + GOAL + ", ") + r"(?:Most recent goal|Last confirmed in this session)")
         self.click(goal, "goal-save")
         self.expect("Open agent session", reason="goal-save")
@@ -823,7 +878,7 @@ class Window:
         saved_time = history.fullmatch(row["name"]).group(1)
         self.click(row["name"], "reopen-packet-open")
         self.expect("Export Word documents", reason="reopen-packet-ready")
-        self.read_packet()
+        self.read_packet(**({"first_fact": True} if first_fact else {}))
         self.saved_packet_time = self.read_timestamp("packet", "reopen-packet-timestamp")
         require(self.saved_packet_time == saved_time, "reopen-packet-receipt-mismatch")
         self.mark("original-packet-reopened")

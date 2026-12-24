@@ -51,10 +51,37 @@ ENABLED = {"VISIBLE", "SHOWING", "ENABLED", "SENSITIVE"}
 
 def record(name, role="paragraph", rect=(10, 10, 500, 35), states=ENABLED, text=""):
     return {"name": name, "role": role, "rect": rect,
-            "states": set(states), "text": text, "description": "", "selected": ()}
+            "states": set(states), "labelled_by": name, "text": text, "description": "", "selected": ()}
+
+
+def form_snapshot(field):
+    root = dict(record("", "application", states={"VISIBLE"}), id=0, parent=None, depth=0)
+    focused = ENABLED | {"FOCUSED", "FOCUSABLE"}
+    scroll = dict(record("", "scroll pane", states=focused), id=1, parent=0, depth=1)
+    document = dict(record("", "document web", states=focused), id=2, parent=1, depth=2)
+    field.update(id=3, parent=2, depth=3)
+    return [root, scroll, document, field]
 
 
 class Observations(unittest.TestCase):
+    def test_opening_failure_reports_only_fixed_visible_states(self):
+        for label, reason in [
+            ("Your place was kept. Choose the action again to continue.", "packet-open-moved"),
+            ("The listing or saved versions could not be verified. Load the packet again or go back.",
+             "packet-open-unverified"),
+            ("Loading the listing and saved versions…", "packet-open-loading"),
+            ("Check this save", "packet-open-pending"),
+            ("Read save status again", "packet-open-unreadable"),
+            ("Load packet", "packet-open-reload"),
+            ("A private listing title", "packet-open-editor"),
+        ]:
+            with self.subTest(reason=reason):
+                self.assertEqual(window.opening_failure([record("", text=label)]), reason)
+                self.assertEqual(window.opening_failure([record(label, states=set())]), "packet-open-editor")
+        self.assertEqual(window.opening_failure([
+            record("Load packet"), record("Your place was kept. Choose the action again to continue.")
+        ]), "packet-open-moved")
+
     def test_exact_focusable_webkit_summary_is_only_a_disclosure(self):
         manual = "Entered manually, 1 linked"
         evidence = "Evidence used in this version"
@@ -128,12 +155,13 @@ class Observations(unittest.TestCase):
     def test_motivation_entry_distinguishes_the_visible_control_from_retained_text(self):
         name = "Why are you applying?"
         driver = object.__new__(window.Window)
-        field = record(name, "entry", states=ENABLED | {"FOCUSED"})
+        field = record(name, "entry", states=ENABLED | {"FOCUSED", "FOCUSABLE", "EDITABLE"})
+        rows = form_snapshot(field)
         driver.client = Mock(return_value=VIEW)
         driver.active = Mock()
-        driver.snapshot = Mock(return_value=[field])
+        driver.snapshot = Mock(return_value=rows)
         driver.key = Mock()
-        driver.wait = lambda predicate, reason, seconds=15: [field] if predicate([field]) else fail(reason)
+        driver.wait = lambda predicate, reason, seconds=15: rows if predicate(rows) else fail(reason)
 
         def fail(reason):
             raise CheckFailure(reason)
@@ -143,7 +171,7 @@ class Observations(unittest.TestCase):
 
         with patch.object(window, "input_command") as write, patch.object(window.time, "sleep"):
             field["name"] = ""
-            with self.assertRaisesRegex(CheckFailure, "^packet-motivation-control$"):
+            with self.assertRaisesRegex(CheckFailure, "^packet-motivation-relation$"):
                 enter()
             field["name"] = name
             field["states"].remove("FOCUSED")
@@ -169,8 +197,8 @@ class Observations(unittest.TestCase):
     def test_select_one_visible_fact_with_space_and_confirm_the_same_control(self):
         name = "Include " + window.CONTRIBUTION
         driver = object.__new__(window.Window)
-        field = record(name, "check box", states=ENABLED | {"FOCUSED"})
-        rows = [field]
+        field = record(name, "check box", states=ENABLED | {"FOCUSED", "FOCUSABLE"})
+        rows = form_snapshot(field)
         driver.client = Mock(return_value=VIEW)
         driver.snapshot = Mock(return_value=rows)
         driver.key = Mock()
@@ -186,11 +214,12 @@ class Observations(unittest.TestCase):
         driver.wait = wait
         with patch.object(window.time, "sleep"):
             field["name"] = "Include another fact"
-            with self.assertRaisesRegex(CheckFailure, "^packet-fact-control$"):
+            with self.assertRaisesRegex(CheckFailure, "^packet-fact-relation$"):
                 select()
             field["name"] = name
-            rows.append(dict(field))
-            with self.assertRaisesRegex(CheckFailure, "^packet-fact-control$"):
+            driver.key.reset_mock()
+            rows.append(dict(field, id=4))
+            with self.assertRaisesRegex(CheckFailure, "^packet-fact-duplicate$"):
                 select()
             rows.pop()
             field["rect"] = (100, 689, 16, 16)
@@ -219,10 +248,23 @@ class Observations(unittest.TestCase):
             select()
             driver.key.assert_called_once_with("space", "packet-fact-key")
 
+    def test_the_visible_motivation_question_is_not_a_second_editable_answer(self):
+        name = "Why are you applying?"
+        caption = record(name, "text")
+        field = record(name, "entry", states=ENABLED | {"FOCUSABLE", "EDITABLE"})
+        other = record(name, "text", states=ENABLED | {"FOCUSED", "EDITABLE"})
+        self.assertIs(window.unique_control([caption, field], name, window.ENTRIES), field)
+        self.assertEqual(window.controls([caption], name, window.ENTRIES), [])
+        for rows in ([field, other], [record(name, "entry", states=ENABLED | {"EDITABLE"})],
+                     [record(name, "text", states=ENABLED | {"FOCUSABLE"})]):
+            with self.assertRaises(CheckFailure):
+                window.unique_control(rows, name, window.ENTRIES)
+
     def test_packet_editor_preserves_the_explicit_actions_and_their_reasons(self):
         driver = object.__new__(window.Window)
         driver.observations = []
         driver.manual_action = Mock(return_value="exact listing action")
+        driver.observe = Mock()
         driver.click = Mock()
         driver.expect = Mock()
         driver.type = Mock()
@@ -245,10 +287,11 @@ class Observations(unittest.TestCase):
             call("Review CV and cover letter", reason="packet-open-editor"),
             call("Save reviewed version", reason="packet-preview-ready"),
             call("Export Word documents", reason="packet-save-ready")])
+        driver.observe.assert_called_once_with("Why are you applying?", reason="packet-motivation-question")
         driver.type.assert_called_once_with("Why are you applying?", window.MOTIVATION, "packet-motivation")
         self.assertEqual(driver.toggle.call_args_list, [
-            call("I approve this motivation for the letter", "packet-motivation-approval"),
-            call("Include " + window.CONTRIBUTION, "packet-fact-selection")])
+            call("Include " + window.CONTRIBUTION, "packet-fact-selection"),
+            call("I approve this motivation for the letter", "packet-motivation-approval")])
         self.assertEqual(driver.focus.call_args_list, [
             call("CV wording", window.ENTRIES, "packet-cv-wording"),
             call("Cover letter wording", window.ENTRIES, "packet-letter-wording")])

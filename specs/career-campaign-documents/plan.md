@@ -67,3 +67,23 @@ This delivery uses the native `application_packet`, `packet_store`, `assessment_
 ## One editor across the inbox and an entered job
 
 Integrate the independently reviewed Browser history, public observation and entered-job save handling in one working tree. Preserve their existing protocols. Share operation reservation, passive recovery and presentation in the application editor. Validate each source at its own boundary. Add a separate installed Browser document journey alongside the two earlier installed checks. See [return and export](contracts/finish-a-captured-application.md).
+
+## Connect saved Browser documents to email preparation
+
+Use the [local attachment contract](contracts/captured-word-attachments.md). The existing exporter writes files and the existing email review creates an application. Neither is a passive preview. Share the in-memory file builder with the current Gmail path. Add the read at the goal session boundary and register it in the existing command list. Preserve the current session action format, journal, attachment order, command checks and ordinary version selection. No migration or external dependency.
+
+In the renderer validate the typed response with the existing saved-packet checks. Use the shared packet view, Browser shelf, goal navigation and person-operated Agent session. Keep the temporary comparison and confirmation distinct from the existing deferred selection action. Bind confirmation to the exact revision the person saw. The account form continues to use its existing local connection choices. No email text, recipient or file identity is derived from arbitrary page content.
+
+Verify native parity and no writes with disposable data and a local mail double. Use focused mounted tests for both parent routes, deterministic asynchronous failures and conflicting drafts before the production build and broader client, native and platform checks. Check physical keyboard and visual evidence separately from simulated interactions. Keep installed recovery and any unavailable platform open.
+
+## Keep the email form in place
+
+Use the existing session view and its frozen comparison. Present a local read-only disclosure for each file with the same paragraph order and text as the saved view. Keep the form and disclosure nodes mounted during ordinary updates. Retain the current protection when leaving would discard unsaved fields. Do not cache a second packet or recipient, introduce a route, or call the session or mail adapter when opening a file.
+
+## Check the same pair across both entries
+
+Reuse the [installed public application visit](contracts/finish-a-captured-application.md) and its ordinary package, account, capture and document readers. Compare visible file receipts to the two independently inspected exports before changing the session. Use only visible desktop controls for interaction. Keep inspection, selection, account guidance, application review and submission as separate observations.
+
+### A separate current-context read
+
+Reuse the [recovery boundary](contracts/finish-a-captured-application.md) without changing receipt lookup. Load the real packet context through the existing guarded read. Require exact entry and saved operation, version and time in the real history. Reuse the current capture, selection and fact checks for use in Agent or email. Never preview, edit or infer history as part of this read. Ignore departed views and later reservations. Keep the saved copy visible on a refusal. Account choices load separately. Preserve an unsent message across temporary account failure.

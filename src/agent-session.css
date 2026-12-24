@@ -152,3 +152,16 @@
   .agent-saved :focus-visible { outline-color: Highlight; }
   .agent-vacancy .button { color: ButtonText; }
 }
+
+.agent-captured-mail { border: 1px solid var(--border); border-radius: .75rem; padding: 1.15rem; background: var(--surface); }
+.agent-captured-mail h2 { margin-block-start: 0; }
+.agent-captured-mail h3 { margin-block: 1rem .35rem; }
+.agent-captured-mail :is(summary, dt, p, h4) { overflow-wrap: anywhere; }
+.agent-captured-mail summary { cursor: pointer; padding-block: .7rem; }
+.agent-captured-mail details { border-block-start: 1px solid var(--border); }
+.agent-captured-mail details:last-child { border-block-end: 1px solid var(--border); }
+.agent-attachment summary, .agent-held-email summary { font-weight: 650; }
+.agent-attachment :is(p, h4) { white-space: pre-wrap; line-height: 1.55; max-inline-size: 68ch; margin-block: .65rem; }
+.agent-attachment[open] { padding-block-end: .6rem; }
+.agent-captured-mail .field { margin-block-start: 1rem; }
+.agent-captured-mail :is(h2, summary, button, input, select, textarea):focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }

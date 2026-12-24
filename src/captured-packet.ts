@@ -2,7 +2,7 @@ import { browserAssessmentId, validBrowserListing, type BrowserListing } from '.
 import { validEvidenceSource, validSelection, type AssessmentScope, type PostingChoice } from './local-assessments';
 import type { AgentPacket, AgentVacancy } from './local-agent-session';
 import { isGoalId } from './local-goals';
-import type { HistoryItem, Operation, PacketContext, Preview, Reviewed, Saved } from './local-packets';
+import type { CapturedAttachments, HistoryItem, Operation, PacketContext, Preview, Reviewed, Saved } from './local-packets';
 import { parseFact } from './local-profile-facts';
 
 export type CapturedPacketEntry =
@@ -10,17 +10,41 @@ export type CapturedPacketEntry =
   | { origin: 'agent'; vacancy: AgentVacancy; packet: AgentPacket | null; goalTitle?: string };
 
 const unavailable = () => new Error('packet_response_unavailable');
-const record = (value: unknown): value is Record<string, unknown> =>
-  !!value && typeof value === 'object' && !Array.isArray(value);
-const fields = (value: unknown, keys: string[]) =>
-  record(value) && Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
+function nativePrototype(prototype: object, constructor: typeof Object | typeof Array): boolean {
+  const member = Object.getOwnPropertyDescriptor(prototype, 'constructor')?.value;
+  return typeof member === 'function' && Function.prototype.toString.call(member) === Function.prototype.toString.call(constructor);
+}
+function record(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === null || (Object.getPrototypeOf(prototype) === null && nativePrototype(prototype, Object));
+}
+const fields = (value: unknown, keys: string[]): value is Record<string, unknown> =>
+  record(value) && Reflect.ownKeys(value).length === keys.length && keys.every(key => {
+    const descriptor = Object.getOwnPropertyDescriptor(value, key);
+    return !!descriptor?.enumerable && Object.hasOwn(descriptor, 'value');
+  });
+
+function denseArray(value: unknown[]): boolean {
+  const keys = Object.keys(value);
+  const prototype = Object.getPrototypeOf(value);
+  return Array.isArray(prototype) && nativePrototype(prototype, Array) && Reflect.ownKeys(value).length === value.length + 1 &&
+    keys.length === value.length && keys.every((key, index) => key === String(index) &&
+      Object.hasOwn(Object.getOwnPropertyDescriptor(value, key)!, 'value'));
+}
 
 function exact(left: unknown, right: unknown): boolean {
   if (left === right) return true;
   if (Array.isArray(left) && Array.isArray(right))
-    return left.length === right.length && left.every((value, i) => exact(value, right[i]));
+    return denseArray(left) && denseArray(right) && left.length === right.length && left.every((value, i) => exact(value, right[i]));
   return record(left) && record(right) && fields(left, Object.keys(right)) &&
     Object.keys(right).every((key) => exact(left[key], right[key]));
+}
+
+// A profile visit can add facts. It cannot change which observation or
+// saved version the applicant was editing, even if the job titles match.
+export function samePacketOrigin(left: PacketContext, right: PacketContext): boolean {
+  return exact(left.postings, right.postings) && exact(left.history, right.history);
 }
 
 function capture(value: unknown): value is BrowserListing {
@@ -209,6 +233,41 @@ export function currentCapturedVersion(context: PacketContext, value: Saved): bo
   } catch {
     return false;
   }
+}
+
+export function sameCapturedVersion(left: Saved, right: Saved): boolean {
+  return exact(left, right);
+}
+
+// A file review repeats the complete saved record. Check its closed shape as
+// well as the existing capture, selection, fact and version relationships.
+export function validateCapturedPacketRecord(value: Saved): void {
+  const { operation, version, savedAt, reviewed } = value;
+  const { draft, source, facts, documents } = reviewed;
+  if (!fields(value, ['operation', 'version', 'savedAt', 'reviewed']) ||
+      !fields(reviewed, ['draft', 'source', 'facts', 'reviewedAt', 'documents']) ||
+      !fields(draft, ['selection', 'baseVersion', 'name', 'contact', 'narrative', 'narrativeApproved', 'facts']) ||
+      !denseArray(draft.facts) || !draft.facts.every(pick => fields(pick, ['id', 'revision', 'cv', 'letter', 'wordingApproved'])) ||
+      !denseArray(facts) || !facts.every(fact => fields(fact, ['id', 'kind', 'contribution', 'source', 'revision', 'confirmedAt'])) ||
+      !fields(documents, ['cv', 'letter']) || ![documents.cv, documents.letter].every(paragraphs =>
+        denseArray(paragraphs) && paragraphs.every(paragraph => fields(paragraph, ['style', 'text']))) || !isGoalId(operation.goalId))
+    throw unavailable();
+  const row = { version, savedAt, operationId: operation.operationId };
+  const frozen = { postings: [{ source, selection: draft.selection }], facts, history: [row] };
+  validateCapturedContext(operation, frozen);
+  validateCapturedVersion(frozen, value, { row });
+}
+
+export function validCapturedAttachmentReply(value: unknown): value is { packet: unknown; attachments: CapturedAttachments['attachments'] } {
+  if (!fields(value, ['packet', 'attachments'])) return false;
+  const attachments = value.attachments;
+  if (!Array.isArray(attachments) || !denseArray(attachments) || attachments.length !== 2) return false;
+  return ['CV.docx', 'Cover letter.docx'].every((name, index) => {
+    const item: unknown = attachments[index];
+    return fields(item, ['name', 'bytes', 'sha256']) && item.name === name &&
+      typeof item.bytes === 'number' && Number.isSafeInteger(item.bytes) && item.bytes > 0 &&
+      typeof item.sha256 === 'string' && /^[a-f0-9]{64}$/u.test(item.sha256);
+  });
 }
 
 export function selectedPacketVersion(context: PacketContext, entry?: CapturedPacketEntry, opened?: Saved): number | null {

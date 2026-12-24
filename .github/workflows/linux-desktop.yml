@@ -213,8 +213,13 @@ jobs:
             tree=$(git rev-parse 'HEAD^{tree}')
             if [ "$INSTALLED_VISIT" = standard ]; then
               bash tests/desktop-distribution/run_installed_inbox.sh "$1" "$output/package.json" "$EXPECTED_REVISION" "$tree"
-              bash tests/desktop-distribution/run_installed_packet.sh "$1" "$output/package.json" "$EXPECTED_REVISION" "$tree"
-              bash tests/desktop-distribution/run_installed_inbox.sh "$1" "$output/package.json" "$EXPECTED_REVISION" "$tree" documents
+              # Preserve a cleanly retired packet failure while exercising the
+              # independent Browser account. Indeterminate cleanup stops here.
+              entered=0
+              bash tests/desktop-distribution/run_installed_packet.sh "$1" "$output/package.json" "$EXPECTED_REVISION" "$tree" first-fact || entered=$?
+              case "$entered" in 0|42) ;; *) exit "$entered" ;; esac
+              bash tests/desktop-distribution/run_installed_inbox.sh "$1" "$output/package.json" "$EXPECTED_REVISION" "$tree" first-fact-attachment-handback
+              exit "$entered"
             elif [ "$INSTALLED_VISIT" = firefox ] &&
                [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] &&
                [ "$GITHUB_REF" = refs/heads/feature/recover-a-firefox-listing-in-the-chosen-goal ] &&
