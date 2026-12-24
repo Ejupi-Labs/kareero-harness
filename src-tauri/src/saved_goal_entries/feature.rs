@@ -5,6 +5,14 @@ use std::{cell::Cell, fs::File, path::Path, sync::Arc};
 use tauri::{Manager, State, WebviewWindow};
 use uuid::Uuid;
 
+#[cfg(target_os = "linux")]
+mod company_follow;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use company_follow::tests::assert_direct_company_follow;
+#[cfg(target_os = "linux")]
+pub(crate) use company_follow::{
+    CompanyChannelPreview, CompanyReviewPreview, CompanySourcePreview, CompanyVisit,
+};
 mod company_shelf;
 pub(crate) use company_shelf::*;
 
@@ -30,6 +38,12 @@ pub(crate) trait HeldApplicantSelection {
     /// Lend the original company root only for the existing-only shelf read.
     #[cfg(target_os = "linux")]
     fn company_writing_root(&self) -> Option<&CompanyWritingRoot<'_>> {
+        None
+    }
+    #[cfg(target_os = "linux")]
+    fn company_review_owner(
+        &self,
+    ) -> Option<&crate::applicant_enrollment_bootstrap::linux::company_consent::OwnerBinding> {
         None
     }
     /// Lend the independently held writing owner for exactly the History purpose.
@@ -96,6 +110,10 @@ pub(crate) enum ApplicantPurpose {
     OpeningHistory,
     #[cfg(target_os = "linux")]
     CompanyShelf,
+    #[cfg(target_os = "linux")]
+    CompanyReview,
+    #[cfg(target_os = "linux")]
+    CompanyFollowCheck,
     PriorApplicationHistory,
 }
 
@@ -121,7 +139,14 @@ pub(crate) trait ApplicantAuthority: Send + Sync {
     ) -> Result<(), Unavailable> {
         // The default visitor only has a selection, never an assessment grant.
         #[cfg(target_os = "linux")]
-        if purpose.personal_opening() || purpose == ApplicantPurpose::CompanyShelf {
+        if purpose.personal_opening()
+            || matches!(
+                purpose,
+                ApplicantPurpose::CompanyShelf
+                    | ApplicantPurpose::CompanyReview
+                    | ApplicantPurpose::CompanyFollowCheck
+            )
+        {
             return Err(Unavailable);
         }
         if !self.permits(purpose) {
@@ -420,7 +445,7 @@ impl Entries {
                 }
                 let (value, change) = outcome?;
                 if let Some((handle, route)) = change {
-                    entry.retire_personal_review();
+                    entry.retire_entry_reviews();
                     entry.handle = handle;
                     entry.route = route;
                     changed = Some(handle);
@@ -447,7 +472,7 @@ impl Entries {
             .as_mut()
             .filter(|entry| entry.handle == handle && entry.caller == *caller)
         {
-            entry.retire_personal_review();
+            entry.retire_entry_reviews();
             entry.applicant = None;
         }
         Ok(())
@@ -629,7 +654,7 @@ impl Entries {
             entry.handle == handle && entry.caller == *caller
                 && matches!(entry.route, Route::Feature(child) if child.feature == SavedGoalFeature::VerifiedOpenings)
         }) {
-            entry.retire_personal_review();
+            entry.retire_entry_reviews();
             entry.applicant = None;
         }
         Ok(())

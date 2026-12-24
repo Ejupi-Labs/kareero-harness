@@ -15,6 +15,7 @@ use private_sqlite::{PreparedPairCustody, PreparedPairResult, PreparedPairUse};
 use std::os::unix::fs::OpenOptionsExt;
 
 mod company_writer;
+pub(crate) use company_writer::with_original_company_writer;
 #[cfg(test)]
 pub(crate) use company_writer::write_company_follow;
 
@@ -608,6 +609,30 @@ pub(super) enum DirectoryAccess {
     PersonalDecision,
     PersonalReport,
     CompanyShelf,
+    CompanyReview,
+    CompanyFollowCheck,
+}
+
+fn company_owner_binding(
+    settlement: &settlement::HeldSettlement,
+    registry: &PreparedRegistryRead<'_>,
+) -> Result<super::super::company_consent::OwnerBinding, Unconfirmed> {
+    let evidence = settlement.evidence();
+    if registry.preparation.prefix_digest != evidence.preparation_digest {
+        return Err(Unconfirmed);
+    }
+    let (original_control_digest, settlement_digest) = settlement.company_original_digests();
+    let receipt = &evidence.receipt;
+    Ok(super::super::company_consent::OwnerBinding {
+        applicant: receipt.applicant_id,
+        enrollment: receipt.enrollment_generation,
+        selection: receipt.selection_generation,
+        enrollment_operation: receipt.operation_id,
+        original_control_digest,
+        settlement_digest,
+        registry_scope: registry.pair()?.identity()?,
+        writing_child: evidence.writing_child,
+    })
 }
 
 struct VerifiedFirstActive<'a> {
@@ -623,6 +648,7 @@ struct VerifiedFirstActive<'a> {
     current: &'a dyn Fn() -> bool,
     continuity: Arc<dyn ApplicantContinuity>,
     company_root: Option<CompanyWritingRoot<'a>>,
+    company_owner: Option<super::super::company_consent::OwnerBinding>,
 }
 
 /// Keep the prepared-pair fence, writing directory, settlement and original
@@ -707,6 +733,9 @@ fn with_verified_first_active<T>(
         original: &evidence.writing_original,
         attestation: result.company,
     });
+    let company_owner = company_access
+        .then(|| company_owner_binding(settlement, &read))
+        .transpose()?;
     let held = VerifiedFirstActive {
         profile: profile.original_directory(),
         workspace: &read.allocated.child,
@@ -720,6 +749,7 @@ fn with_verified_first_active<T>(
         current: &current,
         continuity,
         company_root,
+        company_owner,
     };
     if !current() {
         return Err(Unconfirmed);
@@ -743,6 +773,7 @@ pub(super) fn with_first_active(
         first: VerifiedFirstActive<'a>,
         assessment_root: Option<&'a File>,
         report_context: Option<WritingContext<'a>>,
+        company_review: bool,
     }
     impl HeldApplicantSelection for FirstSelection<'_> {
         fn original_profile(&self) -> &File {
@@ -767,6 +798,12 @@ pub(super) fn with_first_active(
         fn company_writing_root(&self) -> Option<&CompanyWritingRoot<'_>> {
             self.first.company_root.as_ref()
         }
+        fn company_review_owner(&self) -> Option<&super::super::company_consent::OwnerBinding> {
+            self.first
+                .company_owner
+                .as_ref()
+                .filter(|_| self.company_review)
+        }
         fn with_report_owner(
             &self,
             access: WritingAccess,
@@ -784,13 +821,22 @@ pub(super) fn with_first_active(
         settlement,
         ancestry,
         control_names,
-        access == DirectoryAccess::CompanyShelf,
+        matches!(
+            access,
+            DirectoryAccess::CompanyShelf
+                | DirectoryAccess::CompanyReview
+                | DirectoryAccess::CompanyFollowCheck
+        ),
         |first| {
             let held = FirstSelection {
                 assessment_root: (access == DirectoryAccess::PersonalDecision)
                     .then_some(first.root),
                 report_context: (access == DirectoryAccess::PersonalReport)
                     .then(|| WritingContext::new(outer, settlement)),
+                company_review: matches!(
+                    access,
+                    DirectoryAccess::CompanyReview | DirectoryAccess::CompanyFollowCheck
+                ),
                 first,
             };
             visit(&held).map_err(|_| Unconfirmed)

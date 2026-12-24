@@ -13,7 +13,7 @@ pub(crate) struct CompanyWritingRoot<'a> {
 
 #[cfg(target_os = "linux")]
 impl CompanyWritingRoot<'_> {
-    fn check(&self) -> Result<(), Unavailable> {
+    pub(super) fn check(&self) -> Result<(), Unavailable> {
         use crate::applicant_enrollment_bootstrap::linux::ObjectWitness;
         if !self.location.is_absolute()
             || ObjectWitness::original(self.directory, true).ok().as_ref() != Some(self.original)
@@ -41,7 +41,7 @@ impl Entries {
             .ok_or(Unavailable)
     }
 
-    fn is_direct_company_child(entry: &Entry) -> bool {
+    pub(super) fn is_direct_company_child(entry: &Entry) -> bool {
         matches!(entry.route, Route::Feature(child)
             if child.feature == SavedGoalFeature::FollowedCompanies
                 && child.parent == FeatureParent::SavedGoal)
@@ -87,7 +87,11 @@ impl Entries {
         result
     }
 
-    fn retire_company_child(&self, caller: &Caller, child: Uuid) -> Result<(), Unavailable> {
+    pub(super) fn retire_company_child(
+        &self,
+        caller: &Caller,
+        child: Uuid,
+    ) -> Result<(), Unavailable> {
         if self.current_company_child(caller, child).is_ok() {
             self.retire_applicant(caller, child)?;
         }
@@ -177,7 +181,7 @@ pub(crate) enum FollowedCompanyShelf {
 }
 
 #[cfg(target_os = "linux")]
-#[derive(Debug, Eq, PartialEq, serde::Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct CompanyLabel {
     pub(crate) name: String,

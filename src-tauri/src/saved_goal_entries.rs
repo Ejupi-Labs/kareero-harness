@@ -89,6 +89,8 @@ pub(crate) struct Entry {
     pub(crate) goal: Arc<OriginalGoal>,
     pub(crate) opened: Goal,
     applicant: Option<ApplicantSelection>,
+    #[cfg(target_os = "linux")]
+    company_visit: Arc<Mutex<CompanyVisit>>,
     pub(crate) route: Route,
 }
 struct Current {
@@ -122,7 +124,11 @@ pub(crate) struct EntryInput {
 }
 
 impl Entry {
-    fn retire_personal_review(&self) {
+    fn retire_entry_reviews(&self) {
+        #[cfg(target_os = "linux")]
+        if let Ok(mut visit) = self.company_visit.lock() {
+            *visit = CompanyVisit::default();
+        }
         if matches!(&self.route, Route::Feature(child) if child.is_verified_opening()) {
             crate::campaign::retire_personal_opening_reviews(self.handle);
         }
@@ -135,7 +141,7 @@ impl Entries {
         let mut current = self.0.lock().map_err(|_| Unavailable)?;
         current.opening = Some(handle);
         if let Some(entry) = current.entry.take() {
-            entry.retire_personal_review();
+            entry.retire_entry_reviews();
         }
         Ok(handle)
     }
@@ -176,6 +182,8 @@ impl Entries {
                 applicant: applicant.filter(|selection| {
                     held.and_then(|owner| checked_selection(owner, &goal).ok()) == Some(*selection)
                 }),
+                #[cfg(target_os = "linux")]
+                company_visit: Arc::new(Mutex::new(CompanyVisit::default())),
                 route: Route::Direct,
             });
             Ok(OpenedGoal {
@@ -201,7 +209,7 @@ impl Entries {
                 .as_mut()
                 .filter(|entry| entry.handle == handle)
             {
-                entry.retire_personal_review();
+                entry.retire_entry_reviews();
                 entry.applicant = None;
                 return Ok(OpenedGoal {
                     goal: entry.opened.clone(),
@@ -264,7 +272,7 @@ impl Entries {
             .as_mut()
             .filter(|e| e.handle == handle && e.caller == *caller)
             .ok_or(Unavailable)?;
-        entry.retire_personal_review();
+        entry.retire_entry_reviews();
         entry.handle = next_handle;
         entry.route = next;
         Ok(entry.handle.to_string())
@@ -276,7 +284,7 @@ impl Entries {
             .entry
             .take_if(|e| e.caller == *caller && e.handle == handle)
         {
-            entry.retire_personal_review();
+            entry.retire_entry_reviews();
         }
         Ok(())
     }
@@ -286,7 +294,7 @@ impl Entries {
             && let Ok(mut state) = self.0.lock()
         {
             if let Some(entry) = state.entry.take() {
-                entry.retire_personal_review();
+                entry.retire_entry_reviews();
             }
             *state = Current::default();
         }

@@ -17,16 +17,236 @@ use private_sqlite::{
 use std::cell::RefCell;
 use std::os::fd::AsFd;
 
-/// The goal predicate must use the caller's held Direct entry and goal
-/// witness. It runs inside native storage callbacks and cannot reacquire an
-/// account or store hold. The domain controls rows, never the transaction.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "The internal storage entry remains unavailable until the Direct review can supply its confirmed selection"
+/// Enter exclusive original account, settlement and prepared registry custody
+/// before the caller can hold the native navigation or original goal.
+pub(crate) fn with_original_company_writer<T>(
+    config: &Path,
+    profile: &Path,
+    visit: impl FnOnce(OriginalCompanyWriter<'_>) -> Result<T, Unconfirmed>,
+) -> Result<T, Unconfirmed> {
+    returning::with_account_control(
+        config,
+        profile,
+        libc::LOCK_EX,
+        |origin, settlement, _, _| {
+            let _settlement_lock = settlement.lock_exclusive()?;
+            let registry = PreparedRegistryRead::admit_original(origin, true)?;
+            // Keep this descriptor open until the guarded callback and its pagers close.
+            let _registry_lock = lock_original(&registry.main)?;
+            let evidence = settlement.evidence();
+            let owner = company_owner_binding(settlement, &registry)?;
+            let first = registry
+                .pair()?
+                .read_returning_enrollment(
+                    &registry,
+                    &origin.original.reviewed,
+                    evidence,
+                    |_| Ok(()),
+                    true,
+                    None,
+                )
+                .map_err(|_| Unconfirmed)?;
+            if first.active != evidence.receipt || !registry.current() {
+                return Err(Unconfirmed);
+            }
+            visit(OriginalCompanyWriter {
+                registry,
+                settlement,
+                owner,
+            })
+        },
     )
-)]
+}
+
+pub(crate) struct OriginalCompanyWriter<'a> {
+    registry: PreparedRegistryRead<'a>,
+    settlement: &'a settlement::HeldSettlement,
+    owner: OwnerBinding,
+}
+
+impl OriginalCompanyWriter<'_> {
+    pub(crate) fn original_profile(&self) -> Result<&File, Unconfirmed> {
+        Ok(self.registry.pair()?.parent)
+    }
+
+    pub(crate) fn owner(&self) -> &OwnerBinding {
+        &self.owner
+    }
+
+    pub(crate) fn selection(&self) -> ApplicantSelection {
+        ApplicantSelection {
+            applicant_id: self.owner.applicant,
+            enrollment_generation: self.owner.enrollment,
+            selection_generation: self.owner.selection,
+        }
+    }
+
+    /// The caller retains navigation and the original goal while this one
+    /// storage decision runs. The predicate must not reopen either pager.
+    pub(crate) fn write_company_follow<T>(
+        self,
+        follow: &ConfirmedFollow,
+        current_goal: &dyn Fn(&ApplicantSelection, Uuid) -> bool,
+        effect: impl FnOnce(&PreparedRows<'_>, &ReadyShelf, bool) -> Result<(), PrivateStoreUnavailable>,
+        confirm: impl Fn(&PreparedRows<'_>, &ReadyShelf, bool) -> Result<T, PrivateStoreUnavailable>,
+    ) -> Result<T, Unconfirmed> {
+        let selection = self.selection();
+        let Self {
+            mut registry,
+            settlement,
+            owner,
+        } = self;
+        let evidence = settlement.evidence();
+        let original_registry = registry.pair()?;
+        if &owner != follow.owner()
+            || follow.goal().is_nil()
+            || !current_goal(&selection, follow.goal())
+        {
+            return Err(Unconfirmed);
+        }
+        let writing_name =
+            super::super::super::registry::writing_child_name(evidence.writing_child)?;
+        let location = original_registry
+            .parent_path
+            .join(original_registry.workspace_name)
+            .join(writing_name.to_str().map_err(|_| Unconfirmed)?);
+        let root =
+            original_registry.open_writing_root(owner.writing_child, &evidence.writing_original)?;
+        let guard = WritingDirectory {
+            root: lock_original(&root)?,
+            location,
+            original: evidence,
+            namespace: OriginalContinuity::new()?,
+            current_goal: &|| current_goal(&selection, follow.goal()),
+        };
+        guard.namespace.observe(&guard.root, false)?;
+        let initial = guard.attestation(&registry, settlement)?;
+        let (ready, creation) = match initial {
+            ShelfAttestation::Unextended => {
+                let started = Lifecycle::start(
+                    follow,
+                    registry.preparation.prefix_digest,
+                    &evidence.writing_original,
+                )?;
+                let name = namespace_name(started.resulted_in.namespace()?)?;
+                let empty = EmptyNamespace::observe(&guard, name)?;
+                registry.append_company(started, &|registry| {
+                    guard.current(registry) && empty.current()
+                })?;
+                guard
+                    .change_registry(&registry, RegistryTransition::Migrate, &|| empty.current())?;
+                let settled = registry.chain()?.settle_migration()?;
+                registry.append_company(settled, &|registry| {
+                    guard.current(registry) && empty.current()
+                })?;
+                if !matches!(
+                    guard.attestation(&registry, settlement)?,
+                    ShelfAttestation::NeverUsed { .. }
+                ) {
+                    return Err(Unconfirmed);
+                }
+                let (ready, created) = provision(&mut registry, &guard, empty, follow)?;
+                (ready, Some(created))
+            }
+            ShelfAttestation::NeverUsed { namespace } => {
+                // A previous migration can qualify the namespace for a
+                // later explicit Follow. It cannot replay the earlier
+                // frozen request that stopped after migration.
+                if registry.chain()?.started_for(follow)? {
+                    return Err(Unconfirmed);
+                }
+                let empty = EmptyNamespace::observe(&guard, namespace_name(namespace)?)?;
+                let (ready, created) = provision(&mut registry, &guard, empty, follow)?;
+                (ready, Some(created))
+            }
+            ShelfAttestation::Ready(ready) => (*ready, None),
+            ShelfAttestation::Unavailable => return Err(Unconfirmed),
+        };
+        let fresh = creation.is_some();
+        let pair = CompanyWritePair::open(&guard, &ready, creation.as_ref())?;
+        if fresh && (pair.main.metadata()?.len() != 0 || pair.write_journal.metadata()?.len() != 0)
+        {
+            return Err(Unconfirmed);
+        }
+        let owner_current = || guard.current(&registry);
+        let custody = PairWriteCustody {
+            pair: &pair,
+            owner_current: &owner_current,
+        };
+        // An exact already recorded request is returned from a passive
+        // transaction. A conflicting request can never re-enter the writer.
+        if !fresh {
+            let prior = read_prepared_pair(pair.prepared(false)?, &custody, |rows| {
+                qualify_company_store(rows, &ready)?;
+                if request_exists(rows, follow)? {
+                    require_outcome(rows, follow, false)?;
+                    Ok(Some(confirm(rows, &ready, fresh)?))
+                } else {
+                    Ok(None)
+                }
+            })
+            .map_err(|_| Unconfirmed)?;
+            if let Some(original) = prior {
+                return Ok(original);
+            }
+        }
+        let saved = write_prepared_pair(pair.prepared(true)?, &custody, |rows| {
+            if fresh {
+                initialize_company_store(rows, &ready)?;
+            } else {
+                qualify_company_store(rows, &ready)?;
+                if request_exists(rows, follow)? {
+                    return Err(PrivateStoreUnavailable);
+                }
+            }
+            effect(rows, &ready, fresh)?;
+            qualify_company_store(rows, &ready)?;
+            require_outcome(rows, follow, fresh)?;
+            confirm(rows, &ready, fresh)?;
+            Ok(())
+        });
+        if !matches!(saved, PreparedPairResult::CommittedCandidate(())) {
+            return Err(Unconfirmed);
+        }
+        // Commit and actual close are required before the domain can
+        // confirm an original, and before the independent Ready event.
+        let recovered = |rows: &PreparedRows<'_>| {
+            qualify_company_store(rows, &ready)?;
+            require_outcome(rows, follow, fresh)?;
+            confirm(rows, &ready, fresh)
+        };
+        let candidate = read_prepared_pair(pair.prepared(false)?, &custody, recovered)
+            .map_err(|_| Unconfirmed)?;
+        if fresh {
+            let physical = || pair.current();
+            guard.change_registry(&registry, RegistryTransition::Ready, &physical)?;
+            let publication = registry.chain()?.publish_ready()?;
+            registry.append_company(publication, &|registry| {
+                guard.current(registry) && pair.current()
+            })?;
+            if guard.attestation(&registry, settlement)?
+                != ShelfAttestation::Ready(Box::new(ready.clone()))
+            {
+                return Err(Unconfirmed);
+            }
+            // A fresh pair rejoins the published witnesses and reads the
+            // exact original outcome again; the pre-publication value was
+            // useful only as admission to the final two effects.
+            let reopened = CompanyWritePair::open(&guard, &ready, creation.as_ref())?;
+            let owner_current = || guard.current(&registry);
+            let final_custody = PairWriteCustody {
+                pair: &reopened,
+                owner_current: &owner_current,
+            };
+            return read_prepared_pair(reopened.prepared(false)?, &final_custody, recovered)
+                .map_err(|_| Unconfirmed);
+        }
+        Ok(candidate)
+    }
+}
+
+// Existing low-level writer controls retain their original callback format.
+#[cfg(test)]
 pub(crate) fn write_company_follow<T>(
     config: &Path,
     profile: &Path,
@@ -35,185 +255,11 @@ pub(crate) fn write_company_follow<T>(
     effect: impl FnOnce(&PreparedRows<'_>, &ReadyShelf, bool) -> Result<(), PrivateStoreUnavailable>,
     confirm: impl Fn(&PreparedRows<'_>, &ReadyShelf) -> Result<T, PrivateStoreUnavailable>,
 ) -> Result<T, Unconfirmed> {
-    returning::with_account_control(
-        config,
-        profile,
-        libc::LOCK_EX,
-        |origin, settlement, _, _| {
-            let _settlement_lock = settlement.lock_exclusive()?;
-            let mut registry = PreparedRegistryRead::admit_original(origin, true)?;
-            let evidence = settlement.evidence();
-            let original_registry = registry.pair()?;
-            let (original_control_digest, settlement_digest) =
-                settlement.company_original_digests();
-            let receipt = &evidence.receipt;
-            let owner = OwnerBinding {
-                applicant: receipt.applicant_id,
-                enrollment: receipt.enrollment_generation,
-                selection: receipt.selection_generation,
-                enrollment_operation: receipt.operation_id,
-                original_control_digest,
-                settlement_digest,
-                registry_scope: original_registry.identity()?,
-                writing_child: evidence.writing_child,
-            };
-            let selection = ApplicantSelection {
-                applicant_id: owner.applicant,
-                enrollment_generation: owner.enrollment,
-                selection_generation: owner.selection,
-            };
-            if registry.preparation.prefix_digest != evidence.preparation_digest
-                || &owner != follow.owner()
-                || follow.goal().is_nil()
-                || !current_goal(&selection, follow.goal())
-            {
-                return Err(Unconfirmed);
-            }
-            // This descriptor remains open through pager close. No extra
-            // ordinary main descriptor can be closed while SQLite is active.
-            let _registry_lock = lock_original(&registry.main)?;
-            let writing_name =
-                super::super::super::registry::writing_child_name(evidence.writing_child)?;
-            let location = original_registry
-                .parent_path
-                .join(original_registry.workspace_name)
-                .join(writing_name.to_str().map_err(|_| Unconfirmed)?);
-            let root = original_registry
-                .open_writing_root(owner.writing_child, &evidence.writing_original)?;
-            let guard = WritingDirectory {
-                root: lock_original(&root)?,
-                location,
-                original: evidence,
-                namespace: OriginalContinuity::new()?,
-                current_goal: &|| current_goal(&selection, follow.goal()),
-            };
-            guard.namespace.observe(&guard.root, false)?;
-            let initial = guard.attestation(&registry, settlement)?;
-            let (ready, creation) = match initial {
-                ShelfAttestation::Unextended => {
-                    let started = Lifecycle::start(
-                        follow,
-                        registry.preparation.prefix_digest,
-                        &evidence.writing_original,
-                    )?;
-                    let name = namespace_name(started.resulted_in.namespace()?)?;
-                    let empty = EmptyNamespace::observe(&guard, name)?;
-                    registry.append_company(started, &|registry| {
-                        guard.current(registry) && empty.current()
-                    })?;
-                    guard.change_registry(&registry, RegistryTransition::Migrate, &|| {
-                        empty.current()
-                    })?;
-                    let settled = registry.chain()?.settle_migration()?;
-                    registry.append_company(settled, &|registry| {
-                        guard.current(registry) && empty.current()
-                    })?;
-                    if !matches!(
-                        guard.attestation(&registry, settlement)?,
-                        ShelfAttestation::NeverUsed { .. }
-                    ) {
-                        return Err(Unconfirmed);
-                    }
-                    let (ready, created) = provision(&mut registry, &guard, empty, follow)?;
-                    (ready, Some(created))
-                }
-                ShelfAttestation::NeverUsed { namespace } => {
-                    // A previous migration can qualify the namespace for a
-                    // later explicit Follow. It cannot replay the earlier
-                    // frozen request that stopped after migration.
-                    if registry.chain()?.started_for(follow)? {
-                        return Err(Unconfirmed);
-                    }
-                    let empty = EmptyNamespace::observe(&guard, namespace_name(namespace)?)?;
-                    let (ready, created) = provision(&mut registry, &guard, empty, follow)?;
-                    (ready, Some(created))
-                }
-                ShelfAttestation::Ready(ready) => (*ready, None),
-                ShelfAttestation::Unavailable => return Err(Unconfirmed),
-            };
-            let fresh = creation.is_some();
-            let pair = CompanyWritePair::open(&guard, &ready, creation.as_ref())?;
-            if fresh
-                && (pair.main.metadata()?.len() != 0 || pair.write_journal.metadata()?.len() != 0)
-            {
-                return Err(Unconfirmed);
-            }
-            let owner_current = || guard.current(&registry);
-            let custody = PairWriteCustody {
-                pair: &pair,
-                owner_current: &owner_current,
-            };
-            // An exact already recorded request is returned from a passive
-            // transaction. A conflicting request can never re-enter the writer.
-            if !fresh {
-                let prior = read_prepared_pair(pair.prepared(false)?, &custody, |rows| {
-                    qualify_company_store(rows, &ready)?;
-                    if request_exists(rows, follow)? {
-                        require_outcome(rows, follow, false)?;
-                        Ok(Some(confirm(rows, &ready)?))
-                    } else {
-                        Ok(None)
-                    }
-                })
-                .map_err(|_| Unconfirmed)?;
-                if let Some(original) = prior {
-                    return Ok(original);
-                }
-            }
-            let saved = write_prepared_pair(pair.prepared(true)?, &custody, |rows| {
-                if fresh {
-                    initialize_company_store(rows, &ready)?;
-                } else {
-                    qualify_company_store(rows, &ready)?;
-                    if request_exists(rows, follow)? {
-                        return Err(PrivateStoreUnavailable);
-                    }
-                }
-                effect(rows, &ready, fresh)?;
-                qualify_company_store(rows, &ready)?;
-                require_outcome(rows, follow, fresh)?;
-                confirm(rows, &ready)?;
-                Ok(())
-            });
-            if !matches!(saved, PreparedPairResult::CommittedCandidate(())) {
-                return Err(Unconfirmed);
-            }
-            // Commit and actual close are required before the domain can
-            // confirm an original, and before the independent Ready event.
-            let recovered = |rows: &PreparedRows<'_>| {
-                qualify_company_store(rows, &ready)?;
-                require_outcome(rows, follow, fresh)?;
-                confirm(rows, &ready)
-            };
-            let candidate = read_prepared_pair(pair.prepared(false)?, &custody, recovered)
-                .map_err(|_| Unconfirmed)?;
-            if fresh {
-                let physical = || pair.current();
-                guard.change_registry(&registry, RegistryTransition::Ready, &physical)?;
-                let publication = registry.chain()?.publish_ready()?;
-                registry.append_company(publication, &|registry| {
-                    guard.current(registry) && pair.current()
-                })?;
-                if guard.attestation(&registry, settlement)?
-                    != ShelfAttestation::Ready(Box::new(ready.clone()))
-                {
-                    return Err(Unconfirmed);
-                }
-                // A fresh pair rejoins the published witnesses and reads the
-                // exact original outcome again; the pre-publication value was
-                // useful only as admission to the final two effects.
-                let reopened = CompanyWritePair::open(&guard, &ready, creation.as_ref())?;
-                let owner_current = || guard.current(&registry);
-                let final_custody = PairWriteCustody {
-                    pair: &reopened,
-                    owner_current: &owner_current,
-                };
-                return read_prepared_pair(reopened.prepared(false)?, &final_custody, recovered)
-                    .map_err(|_| Unconfirmed);
-            }
-            Ok(candidate)
-        },
-    )
+    with_original_company_writer(config, profile, |writer| {
+        writer.write_company_follow(follow, current_goal, effect, |rows, ready, _| {
+            confirm(rows, ready)
+        })
+    })
 }
 
 fn request_exists(
