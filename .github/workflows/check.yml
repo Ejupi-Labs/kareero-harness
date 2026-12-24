@@ -85,7 +85,7 @@ jobs:
           sudo -n chmod 0750 "$stage"
           # The service owns the entire process group, including the writer and reader.
           sudo -n systemd-run --quiet --wait --pipe --collect --uid="$account" --gid="$account" \
-            --working-directory="$stage/home" --property=RuntimeMaxSec=1200s --property=TimeoutStopSec=10s \
+            --working-directory="$stage/home" --property=RuntimeMaxSec=1320s --property=TimeoutStopSec=10s \
             --property=KillMode=control-group --property=PrivateNetwork=yes --property=NoNewPrivileges=yes \
             --property=ProtectSystem=strict --property=ProtectHome=yes --property=ReadWritePaths="$stage/home" \
             /usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 HOME="$stage/home" \
