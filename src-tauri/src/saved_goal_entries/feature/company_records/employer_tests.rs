@@ -97,8 +97,12 @@ fn enter(entries: &Entries, caller: &Caller, issuer: &dyn ApplicantAuthority, go
     parent
 }
 
-fn native_reply(main: &WebviewWindow<MockRuntime>, command: &str, input: Value) -> Value {
-    let response = get_ipc_response(
+fn native_response(
+    main: &WebviewWindow<MockRuntime>,
+    command: &str,
+    input: Value,
+) -> Result<InvokeResponseBody, Value> {
+    get_ipc_response(
         main,
         InvokeRequest {
             cmd: command.into(),
@@ -109,8 +113,11 @@ fn native_reply(main: &WebviewWindow<MockRuntime>, command: &str, input: Value) 
             headers: Default::default(),
             invoke_key: INVOKE_KEY.into(),
         },
-    );
-    decode_employer_reply(command, response)
+    )
+}
+
+fn native_reply(main: &WebviewWindow<MockRuntime>, command: &str, input: Value) -> Value {
+    decode_employer_reply(command, native_response(main, command, input))
 }
 
 fn resolve_company(
@@ -221,6 +228,18 @@ impl Entries {
         ] {
             assert!(request(COMPANY_NOTE, input).is_null());
         }
+        // A current child can hold an unavailable individual action.
+        assert_eq!(
+            native_response(
+                &main,
+                COMPANY_NOTE,
+                json!({
+                    "entry":entry,"action":"open-company","evidence":Uuid::new_v4(),
+                })
+            )
+            .err(),
+            Some(json!("unavailable"))
+        );
         let original_note = open_note(first.evidence);
         assert_eq!(original_note["status"], "ready");
         assert!(original_note["text"].is_null());
@@ -430,9 +449,21 @@ impl Entries {
                 json!({"entry":fresh,"action":"save","location":"history","editor":current["editor"],"text":"wrong location"}),
                 json!({"entry":fresh,"action":"remove","location":"history","editor":current["editor"]}),
                 json!({"entry":fresh,"action":"check","location":"history","editor":current["editor"]}),
-                json!({"entry":fresh,"action":"save","location":"company","editor":current["editor"],"text":"wrong editor"}),
             ] {
                 assert!(native_reply(&main, COMPANY_NOTE, forged).is_null());
+            }
+            for action in ["save", "check"] {
+                let mut input = json!({"entry":fresh, "action":action,
+                    "location":"company", "editor":current["editor"]});
+                if action == "save" {
+                    input["text"] = json!("wrong editor");
+                }
+                // The original company child is gone. A real Direct parent
+                // handle cannot extend that private visit or retain its text.
+                assert_eq!(
+                    native_response(&main, COMPANY_NOTE, input).err(),
+                    Some(json!("stale_parent"))
+                );
             }
             let edited = private(json!({
                 "entry":fresh, "action":"save", "editor":current["editor"], "location":"history",
@@ -708,14 +739,12 @@ fn decode_employer_reply(command: &str, response: Result<InvokeResponseBody, Val
         Ok(body) => body
             .deserialize::<Value>()
             .unwrap_or_else(|_| panic!("Invalid employer fixture IPC response body")),
-        // The employer and note commands serialize their unit Unavailable error
-        // as null. Framework and shelf errors must fail the fixture visibly.
-        Err(Value::Null)
-            if matches!(
-                command,
-                "visit_employer_decisions" | PRIVATE_COMMAND | COMPANY_NOTE
-            ) =>
-        {
+        // Only the two controlled commands have a unit error. A retired
+        // ordinary visit and all foreign transport errors must be explicit.
+        Err(Value::Null) if matches!(command, "visit_employer_decisions" | PRIVATE_COMMAND) => {
+            Value::Null
+        }
+        Err(Value::String(reason)) if command == COMPANY_NOTE && reason == "unavailable" => {
             Value::Null
         }
         Err(_) => panic!("Unexpected employer fixture IPC response"),
@@ -799,7 +828,7 @@ fn controlled_employer_fixture_permissions_cover_only_its_local_main_handlers() 
 fn controlled_employer_fixture_preserves_a_native_unavailable_refusal() {
     let native = serde_json::to_value(Unavailable).unwrap();
     assert!(decode_employer_reply("visit_employer_decisions", Err(native.clone())).is_null());
-    assert!(decode_employer_reply(COMPANY_NOTE, Err(native.clone())).is_null());
+    assert!(decode_employer_reply(COMPANY_NOTE, Err(json!("unavailable"))).is_null());
     assert!(decode_employer_reply(PRIVATE_COMMAND, Err(native)).is_null());
 }
 

@@ -2756,6 +2756,41 @@ function pressPrivateNote(label: string) {
   return button;
 }
 
+it.each(['save', 'check'] as const)('retires the ordinary private company note after a stale %s', async loss => {
+  enableCompanyNotes();
+  const text = 'Private text belonging to the original company';
+  const actions: string[] = [];
+  const call = vi.fn<Invoke>(async (command, args) => {
+    if (command === 'read_followed_companies_shelf') return { status: 'available', companies: [railCompany] };
+    if (command === 'read_followed_company') return beforeOfficialCheck;
+    if (command === 'visit_company_note') {
+      const input = args?.input as { action: string };
+      actions.push(input.action);
+      if (input.action === 'open-company') return { status: 'ready', editor: id(451), text: null };
+      if (input.action === loss) throw 'stale_parent';
+      throw 'unavailable';
+    }
+    return nativeCompanyRoute(command);
+  });
+  await openCompanyDetail(call, railCompany, false);
+  await vi.waitFor(() => expect(companyButton('Open private note')).toBeTruthy());
+  pressPrivateNote('Open private note');
+  await vi.waitFor(() => expect(companyButton('Add note')).toBeTruthy());
+  pressPrivateNote('Add note');
+  companyField<HTMLTextAreaElement>('Your private note', text);
+  pressPrivateNote('Save note');
+  if (loss === 'check') {
+    await vi.waitFor(() => expect(companyButton('Check')).toBeTruthy());
+    pressPrivateNote('Check');
+  }
+  await vi.waitFor(() => expect(status()).toBe('Followed companies are unavailable for this goal.'));
+  expect(root.querySelector('.private-experience')).toBeNull();
+  expect(root.querySelector('[data-company-current-source]')).toBeNull();
+  expect(root.textContent).not.toContain(text);
+  expect(document.activeElement).toBe(action('back-from-followed-companies'));
+  expect(actions).toEqual(loss === 'save' ? ['open-company', 'save'] : ['open-company', 'save', 'check']);
+});
+
 it('opens an ordinary private note on Direct only by choice and checks the exact lost save', async () => {
   enableCompanyNotes();
   const text = '  Private rail note.\n<literal>  ';
