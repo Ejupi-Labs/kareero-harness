@@ -4,7 +4,6 @@ import re
 import time
 
 from installed_applicant_check import CheckFailure, require
-import installed_applicant_window as desktop
 
 
 GOAL = 'Synthetic company writer goal'
@@ -24,8 +23,8 @@ REASONS = frozenset('company-draft-' + stage for stage in (
     'documents', 'window', 'tree', 'control', 'focus', 'goal', 'company', 'note',
     'prepare', 'choice', 'review', 'save', 'history', 'peer',
 ))
-BUTTONS = desktop.BUTTONS
-ENTRIES = (*desktop.ENTRIES, 'paragraph')
+BUTTONS = ('push button', 'button')
+ENTRIES = ('entry', 'text', 'paragraph')
 SELECTS = ('combo box',)
 OPTIONS = ('menu item', 'list item', 'option', 'radio menu item', 'check menu item')
 VISIBLE = {'VISIBLE', 'SHOWING'}
@@ -107,6 +106,8 @@ def history_matches(tree, documents):
 
 
 def snapshot(app):
+    import installed_applicant_window as desktop
+
     app.active()
     need(app.client()[2:] == (960, 700), 'window')
     records = []
@@ -186,6 +187,8 @@ def evidence(app, heading, stage, *words):
 
 
 def keyboard(app):
+    import installed_applicant_window as desktop
+
     app.active()
     focused = desktop.input_command('xdotool', 'getwindowfocus', reason='company-draft-focus').strip()
     need(focused.isdecimal() and int(focused) == int(app.window, 16), 'focus')
@@ -224,6 +227,8 @@ def press(app, heading, label):
 
 
 def type_into(app, heading, label, text, *, replace=False):
+    import installed_applicant_window as desktop
+
     focus(app, heading, label, ENTRIES)
     if replace:
         app.key('ctrl+a')
