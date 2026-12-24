@@ -1,0 +1,165 @@
+import { invoke } from '@tauri-apps/api/core';
+import { isGoalId, waitForNativeResponse, type Invoke } from './local-goals';
+import type { SavedGoalFeatureEntry } from './retained-search-entry';
+
+export interface CompanySummary {
+  company: string;
+  name: string;
+  officialDomain: string;
+  qualifier: string | null;
+}
+
+export interface CompanySource extends Omit<CompanySummary, 'company'> {
+  publisher: string;
+  sourceUrl: string;
+  finalUrl: string;
+  observedAt: number;
+  publisherDate: string | null;
+  excerpt: string;
+  channel: { destination: string; scope: string; instructions: string; excerpt: string } | null;
+}
+
+export type CompanyShelf = { status: 'unavailable' } | { status: 'first_review' } | { status: 'empty' }
+  | { status: 'available'; companies: CompanySummary[] };
+export type CompanyReview = { review: string; goal: string; firstUse: boolean; source: CompanySource };
+export type CompanyFollowResult = { status: 'unconfirmed' }
+  | { status: 'saved' | 'already_followed'; company: CompanySummary };
+export type CompanyHistory = { history: CompanySource[]; more: string | null };
+const checkStatuses = ['confirmed', 'unchanged', 'changed', 'unavailable', 'wrong_publisher'] as const;
+export type CompanyDetails = CompanyHistory & {
+  company: CompanySummary;
+  reason: string;
+  original: CompanySource;
+  current: CompanySource;
+  checkStatus: typeof checkStatuses[number];
+};
+
+const nativeDeadlineMs = 15_000;
+const unconfirmed: CompanyFollowResult = { status: 'unconfirmed' };
+const summaryKeys = ['name', 'officialDomain', 'qualifier'] as const;
+const historyKeys = ['history', 'more'] as const;
+
+function record(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function exact(value: Record<string, unknown>, keys: readonly string[]): boolean {
+  return Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
+}
+
+export function companyText(value: unknown, limit: number): value is string {
+  return typeof value === 'string' && value.trim().length > 0 && !value.includes('\0')
+    && new TextEncoder().encode(value).length <= limit;
+}
+
+export function officialPageUrl(value: unknown): value is string {
+  if (!companyText(value, 4096) || value.trim() !== value || /\s/.test(value)) return false;
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && !!url.hostname && !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}
+
+function label(value: Record<string, unknown>) {
+  return companyText(value.name, 256)
+    && typeof value.officialDomain === 'string' && value.officialDomain.length <= 253
+    && /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(value.officialDomain)
+    && (value.qualifier === null || companyText(value.qualifier, 256));
+}
+
+function summary(value: unknown): value is CompanySummary {
+  return record(value) && exact(value, ['company', ...summaryKeys]) && isGoalId(value.company) && label(value);
+}
+
+function channel(value: unknown): boolean {
+  return value === null || (record(value) && exact(value, ['destination', 'scope', 'instructions', 'excerpt'])
+    && companyText(value.destination, 4096) && companyText(value.scope, 1024)
+    && companyText(value.instructions, 16384) && companyText(value.excerpt, 16384));
+}
+
+function source(value: unknown): value is CompanySource {
+  return record(value) && exact(value, [...summaryKeys, 'publisher', 'sourceUrl', 'finalUrl',
+    'observedAt', 'publisherDate', 'excerpt', 'channel'])
+    && label(value) && companyText(value.publisher, 256)
+    && officialPageUrl(value.sourceUrl) && officialPageUrl(value.finalUrl)
+    && typeof value.observedAt === 'number' && Number.isSafeInteger(value.observedAt) && value.observedAt >= 0
+    && Number.isFinite(new Date(value.observedAt * 1000).getTime())
+    && (value.publisherDate === null || companyText(value.publisherDate, 128))
+    && companyText(value.excerpt, 16384) && channel(value.channel);
+}
+
+function shelf(value: unknown): value is CompanyShelf {
+  if (!record(value)) return false;
+  if (value.status === 'unavailable' || value.status === 'first_review' || value.status === 'empty') {
+    return exact(value, ['status']);
+  }
+  if (value.status !== 'available' || !exact(value, ['status', 'companies']) || !Array.isArray(value.companies)
+    || value.companies.length === 0 || value.companies.length > 200 || !value.companies.every(summary)) return false;
+  return new Set(value.companies.map(company => company.company)).size === value.companies.length
+    && new Set(value.companies.map(company => JSON.stringify([company.name, company.officialDomain, company.qualifier]))).size
+      === value.companies.length;
+}
+
+function review(value: unknown): value is CompanyReview {
+  return record(value) && exact(value, ['review', 'goal', 'firstUse', 'source'])
+    && isGoalId(value.review) && typeof value.goal === 'string' && typeof value.firstUse === 'boolean' && source(value.source);
+}
+
+function outcome(value: unknown): value is CompanyFollowResult {
+  return record(value) && (value.status === 'unconfirmed' && exact(value, ['status'])
+    || (value.status === 'saved' || value.status === 'already_followed')
+      && exact(value, ['status', 'company']) && summary(value.company));
+}
+
+function historyFields(value: Record<string, unknown>): boolean {
+  return Array.isArray(value.history) && value.history.length <= 20 && value.history.every(source)
+    && (value.more === null || isGoalId(value.more));
+}
+
+function history(value: unknown): value is CompanyHistory {
+  return record(value) && exact(value, historyKeys) && historyFields(value);
+}
+
+function details(value: unknown): value is CompanyDetails {
+  return record(value) && exact(value, ['company', 'reason', 'original', 'current', 'checkStatus', ...historyKeys])
+    && summary(value.company) && companyText(value.reason, 4096) && source(value.original) && source(value.current)
+    && checkStatuses.some(status => status === value.checkStatus) && historyFields(value);
+}
+
+export function createFollowedCompaniesNative(child: SavedGoalFeatureEntry<'followed_companies'>, call: Invoke = invoke) {
+  function request<T>(command: string, input: Record<string, unknown>, accept: (value: unknown) => value is T) {
+    return child.useCurrent(async entry => {
+      const value = await waitForNativeResponse(call(command, { input: { entry, ...input } }), nativeDeadlineMs);
+      return accept(value) ? value : null;
+    });
+  }
+
+  async function check(command: string, input: Record<string, unknown>) {
+    try { return await request(command, input, outcome) ?? unconfirmed; }
+    catch { return unconfirmed; }
+  }
+
+  return {
+    readShelf: () => request('read_followed_companies_shelf', {}, shelf),
+    review: (url: string) => request('review_company_source', { url }, review),
+    retire: async (reviewId: string) => {
+      try { await request('retire_company_review', { review: reviewId }, (value): value is null => value === null); }
+      catch { /* The owning Direct entry can already have retired the review. */ }
+    },
+    submit: (reviewId: string, reason: string) => check('submit_company_follow', { review: reviewId, reason }),
+    checkReview: (reviewId: string) => check('check_company_follow', { review: reviewId }),
+    async read(company: string) {
+      const result = await request('read_followed_company', { company }, details);
+      return result?.company.company === company ? result : null;
+    },
+    async history(company: string, after: string) {
+      const result = await request('read_followed_company_history', { company, after }, history);
+      return result?.more !== after ? result : null;
+    },
+    checkSaved: (company: string) => check('check_saved_company_follow', { company }),
+  };
+}
+
+export type FollowedCompaniesNative = ReturnType<typeof createFollowedCompaniesNative>;

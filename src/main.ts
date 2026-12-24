@@ -1,6 +1,7 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import type { CvDraftWorkspace, LocalOrderIntent } from './campaign-cv-draft';
 import './styles.css';
+import './followed-companies.css';
 import { button, createStatusPublisher, escapeHtml } from './workspace-controls';
 import { watchPendingGoalFields } from './goal-field-position';
 import { earlierGoalFocus, isEarlierGoal, renderGoalEditor, renderToday, updateGoalFieldError, type Draft, type EarlierGoals, type TodayRead } from './goal-entry';
@@ -31,6 +32,8 @@ import { mountPriorApplicationHistory, type PriorApplicationReports, type Select
 import { mountVerifiedOpeningHistory, type OriginalAssessment } from './verified-opening-assessment';
 import { mountVerifiedOpenings, verifiedOpeningActivationKey, type VerifiedOpeningReader } from './verified-openings';
 import { companyEntryUnavailable, companyOpeningStatus, companyRecordsUnavailable, mountFollowedCompaniesArrival, retainFollowedCompaniesOpener, type FollowedCompaniesOpener } from './followed-companies-arrival';
+import { createFollowedCompaniesNative } from './native-followed-companies';
+import { mountFollowedCompanies } from './followed-companies';
 import { mountCampaignShortlist, type ReadCampaignShortlist } from './campaign-shortlist';
 import { createApplicationFollowup } from './application-followup';
 import { createApplicationFollowupAdapter, type ApplicationFollowupAdapter } from './local-application-followup';
@@ -164,6 +167,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   let companyEntryKey: string | undefined;
   let companyArrival: ReturnType<typeof mountFollowedCompaniesArrival> | undefined;
   let companyArrivalPage: FollowedCompaniesRoute | undefined;
+  let companyWorkspace: ReturnType<typeof mountFollowedCompanies> | undefined;
   let inboxOpeningPress: ListingEnterPress | undefined;
   let stopCaretCorrection: (() => void) | undefined;
   let todayPosition = 0;
@@ -372,6 +376,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     companyArrival?.dispose();
     companyArrival = undefined;
     companyArrivalPage = undefined;
+    companyWorkspace?.dispose();
+    companyWorkspace = undefined;
     if (writingProfileReturn) {
       if (route.kind === 'profile') return;
       closeWritingProfile();
@@ -475,6 +481,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         <p id="followed-companies-goal" class="followed-companies-goal">${escapeHtml(route.goal.title)}</p>
         <div id="followed-companies-answer" role="status" aria-live="off" aria-atomic="true"><p id="followed-companies-status" class="followed-companies-status">${escapeHtml(route.status)}</p></div>
         <div class="actions">${button('Back to goal', 'back-from-followed-companies', { secondary: true })}</div>
+        <div data-followed-companies-workspace></div>
       </section>`;
       if (companyOpener) {
         retainFollowedCompaniesOpener(content, companyOpener);
@@ -823,13 +830,19 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         page.status = status;
         arrival.settle(status);
       }
-      const shelfRead = options.retainedInvoke ?? invoke;
-      void child.useCurrent(entry => shelfRead('read_followed_companies_shelf', { input: { entry } })).then(
-        result => showStatus(result && typeof result === 'object' && !Array.isArray(result) && Object.keys(result).length === 1 &&
-          Object.hasOwn(result, 'status') && 'status' in result && result.status === 'unavailable'
-          ? companyRecordsUnavailable : heldStatus),
-        () => showStatus(heldStatus),
-      );
+      const native = createFollowedCompaniesNative(child, options.retainedInvoke);
+      const currentCompanyVisit = () => !disposed && route === page;
+      void native.readShelf().then(result => {
+        if (!currentCompanyVisit()) return;
+        if (!result) { showStatus(heldStatus); return; }
+        if (result.status === 'unavailable') { showStatus(companyRecordsUnavailable); return; }
+        showStatus(result.status === 'available' ? 'Choose a company to view its saved evidence.'
+          : 'You can follow a company for this goal.');
+        const workspace = content.querySelector<HTMLElement>('[data-followed-companies-workspace]');
+        if (workspace && currentCompanyVisit()) {
+          companyWorkspace = mountFollowedCompanies(workspace, result, native, page.goal.title, currentCompanyVisit);
+        }
+      }, () => showStatus(heldStatus));
     });
   }
 
@@ -1517,6 +1530,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     mountedVerifiedChild?.close();
     mountedFollowedCompanies?.close();
     companyArrival?.dispose();
+    companyWorkspace?.dispose();
     epoch++;
     todaySequence++;
     vacancies?.dispose();
