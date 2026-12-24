@@ -22,6 +22,8 @@ pub(crate) use official_page::SavedEmployerReview;
 use official_page::{DetailWitness, SourceDetail, SourceSelection};
 pub(crate) use official_page::{SourceDecision, WebsiteDecision};
 #[cfg(test)]
+mod employer_tests;
+#[cfg(test)]
 mod tests;
 
 #[derive(Default)]

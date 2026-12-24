@@ -114,7 +114,9 @@ SOURCE_PROCESS_CASES = (
     "source_check_rejects_stale_evidence_held_by_another_process",
     "first_source_check_can_commit_before_a_later_check",
 )
+SELECTED_EMPLOYER = "only_the_selected_company_can_be_excluded_and_restored_under_the_original_goal"
 SOURCE_CHECKS = {
+    SELECTED_EMPLOYER: "KAREERO_EMPLOYER_STORE_CHECK selected=1 withdrawn=1 restored=1 remaining=1",
     "existing_source_check_keeps_the_original_follow_and_retains_changed_evidence":
         "KAREERO_COMPANY_SHELF_CHECK source original=1 history=1",
     "source_check_rejects_an_intervening_writer_even_when_its_status_is_identical":
@@ -185,6 +187,7 @@ COMPANY_FIXTURE_SOURCE = "src/applicant_enrollment_review/owner/consent/tests/se
 # Only these checked fixture files can supply a bounded line number. Keep
 # checkout paths, compiler output, payloads and process IDs private.
 COMPANY_PANIC_SOURCES = {
+    "src/saved_goal_entries/feature/company_records/employer_tests.rs": ("employer-choice", 512, (SELECTED_EMPLOYER,)),
     "src/saved_goal_entries/feature/company_records/tests.rs": ("company-website", 1024, (NAMED_PAGE,)),
     "src/saved_goal_entries/feature/company_follow/tests.rs": ("company-retry", 1024, ("company-direct",)),
     COMPANY_FIXTURE_SOURCE + ".rs": ("company-fixture", 512, COMPANY_CASES),

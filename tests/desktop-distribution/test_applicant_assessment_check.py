@@ -140,8 +140,8 @@ class AssessmentChecks(unittest.TestCase):
         self.assertEqual(len(COMMANDS), 13)
         self.assertEqual(len(SETUP), 4)
         self.assertEqual(len(COEXISTENCE), 2)
-        self.assertEqual(len(CASES), 62)
-        self.assertEqual(len(set(CASES.values())), 62)
+        self.assertEqual(len(CASES), 63)
+        self.assertEqual(len(set(CASES.values())), 63)
         self.assertEqual(set(CHECKS), set(CASES))
         for case in (*SETUP, *COEXISTENCE, *COMMANDS, "writing-return"):
             lines = [] if case == "writing-return" else ["WRITING_CURRENT_PERSON_FIXTURE_ENTERED"]
@@ -380,6 +380,8 @@ class AssessmentChecks(unittest.TestCase):
                 "KAREERO_COMPANY_WRITE_CHECK source_check_rejects_stale_evidence_held_by_another_process",
             "first_source_check_can_commit_before_a_later_check":
                 "KAREERO_COMPANY_WRITE_CHECK first_source_check_can_commit_before_a_later_check",
+            "only_the_selected_company_can_be_excluded_and_restored_under_the_original_goal":
+                "KAREERO_EMPLOYER_STORE_CHECK selected=1 withdrawn=1 restored=1 remaining=1",
             "only_the_current_detail_can_update_the_original_official_page":
                 "KAREERO_COMPANY_SHELF_CHECK source named=1 withdrawn=1",
         }

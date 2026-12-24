@@ -412,15 +412,7 @@ fn only_the_current_detail_can_update_the_original_official_page() {
     // The durable projection accepts this attributed legacy page, but the
     // narrower public-page policy must refuse its unsupported query field.
     let unsafe_address = "https://other-alder.example/works?token=synthetic";
-    let mut namesake = input(&fixture.initial, fixture.original.goal());
-    namesake.observation.source_proof = PROOF.replace("alder.example", "other-alder.example");
-    namesake.observation.source_url = unsafe_address.into();
-    namesake.observation.final_url = "https://other-alder.example/works".into();
-    namesake.observation.channel = None;
-    let namesake = namesake.freeze().unwrap();
-    let namesake_receipt = submit_follow(&fixture.config, &fixture.location, &namesake).unwrap();
-    assert_eq!(namesake_receipt.outcome, FollowOutcome::Saved);
-    assert_ne!(namesake_receipt.company, fixture.receipt.company);
+    install_namesake(&fixture, unsafe_address);
     let issuer = FirstApplicantAuthority::new(fixture.config.clone());
     let (_, prior) = fixture.read(&fixture.original, fixture.receipt);
     let saved = fixture.store();
@@ -440,4 +432,50 @@ fn only_the_current_detail_can_update_the_original_official_page() {
     assert!(detail.current == detail.original && detail.history.is_empty());
     assert!(detail.current.channel.is_some());
     println!("\nKAREERO_COMPANY_SHELF_CHECK source named=1 withdrawn=1");
+}
+
+fn install_namesake(fixture: &OriginalSourceFixture, unsafe_address: &str) {
+    let mut namesake = input(&fixture.initial, fixture.original.goal());
+    namesake.observation.source_proof = PROOF.replace("alder.example", "other-alder.example");
+    namesake.observation.source_url = unsafe_address.into();
+    namesake.observation.final_url = "https://other-alder.example/works".into();
+    namesake.observation.channel = None;
+    let namesake = namesake.freeze().unwrap();
+    let namesake_receipt = submit_follow(&fixture.config, &fixture.location, &namesake).unwrap();
+    assert_eq!(namesake_receipt.outcome, FollowOutcome::Saved);
+    assert_ne!(namesake_receipt.company, fixture.receipt.company);
+}
+
+#[test]
+fn only_the_selected_company_can_be_excluded_and_restored_under_the_original_goal() {
+    let source = "https://alder.example/works";
+    let Some(fixture) =
+        OriginalSourceFixture::install_page(source, source, Some("Trade register: Synthetic 47"))
+    else {
+        return;
+    };
+    install_namesake(&fixture, "https://other-alder.example/works");
+    let issuer = FirstApplicantAuthority::new(fixture.config.clone());
+    let saved = fixture.store();
+    let control = fixture.config.join("applicant-enrollment");
+    let owner = control.join("employer-exclusions.owner");
+    let original = fs::read(&owner).unwrap();
+    crate::saved_goal_entries::Entries::prove_original_employer_choice(
+        &fixture.location,
+        &issuer,
+        fixture.original.goal(),
+        REASON,
+        || {
+            assert_eq!(fixture.store(), saved);
+            assert_eq!(fs::read(&owner).unwrap(), original);
+            assert!(!control.join("employer-exclusions.spent").exists());
+            assert!(!control.join("employer-exclusions.requests").exists());
+        },
+    );
+    assert!(control.join("employer-exclusions.spent").is_file());
+    assert!(control.join("employer-exclusions.requests").is_file());
+    let (_, detail) = fixture.read(&fixture.original, fixture.receipt);
+    assert_eq!(detail.reason, REASON);
+    assert_eq!(detail.check_status, CompanyCheckStatus::WrongPublisher);
+    println!("KAREERO_EMPLOYER_STORE_CHECK selected=1 withdrawn=1 restored=1 remaining=1");
 }
