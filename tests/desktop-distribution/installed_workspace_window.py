@@ -33,6 +33,9 @@ CAMPAIGN_DOCUMENT_CHECKS = (
     'embedding-document-parent', 'embedding-pane-position', 'embedding-return-parent',
     'embedding-host-content', 'embedding-forward-content', 'embedding-pane-content',
     'embedding-children', 'embedding-focus', 'embedding-interaction',
+    'embedding-layout-count', 'embedding-layout-role', 'embedding-layout-process',
+    'embedding-layout-parent', 'embedding-layout-visibility', 'embedding-layout-content',
+    'embedding-layout-children', 'embedding-layout-focus',
 )
 REASONS = frozenset({'account-paths', 'session-start', 'window-start', 'window-identity', 'dialog-window',
     'dialog-question', 'dialog-label', 'dialog-path', 'dialog-choices', 'dialog-focus', 'dialog-clipped',
@@ -417,7 +420,7 @@ def accessible_rows(owner, *, today=False, interactive=False):
 
     def states(node):
         state = node.getState()
-        names = STATES + ('CHECKED', 'SELECTED', 'DEFUNCT') if interactive else STATES
+        names = STATES + ('ACTIVE', 'CHECKED', 'SELECTED', 'DEFUNCT') if interactive else STATES
         return {flag for flag in names if state.contains(getattr(at, 'STATE_' + flag))}
 
     def related(node, relation_type):

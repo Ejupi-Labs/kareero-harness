@@ -582,28 +582,53 @@ def visible_caption_path(tree, index, caption, *, shortlist):
         require(condition, publication_reason(shortlist, detail))
 
     path = [index[key] for key in ancestors(index, caption)]
-    checked(all('EDITABLE' not in row['states'] for row in path), 'embedding-visibility')
     if all(row['role'] in STRUCTURAL or 'VISIBLE' in row['states'] for row in path):
+        checked(all('EDITABLE' not in row['states'] for row in path), 'embedding-visibility')
         checked(all('VISIBLE' in row['states'] for row in path if row['role'] in DOCUMENT_ROLES),
                 'document-visibility')
         return
 
-    # Only the two native containers of the already verified WebKitBridge
-    # crossing can be invisible outside a visible page. The full path, also
-    # including the pane's returned native parent, stays in the input binding.
-    checked(len(path) >= 6, 'embedding-shape')
-    document, pane, forward, host, frame, application = path[-6:]
-    roles = ('document web', 'scroll pane', 'filler', 'filler', 'frame', 'application')
+    # Start at the original document rather than anchoring the four native
+    # WebKit nodes to the frame. Tauri's default GTK box sits outside that
+    # bridge. The projected path still retains every node up to the application.
+    documents = [position for position, row in enumerate(path) if row['role'] in DOCUMENT_ROLES]
+    checked(len(documents) == 1, 'embedding-shape')
+    position = documents[0]
+    embedded = path[position:]
+    checked(len(embedded) >= 6, 'embedding-shape')
+    document, pane, forward, host = embedded[:4]
+    frame, application = embedded[-2:]
+    layout = embedded[4:-2]
+    roles = ('document web', 'scroll pane', 'filler', 'filler')
     checked(all(row['role'] == row['native_role'] == role
-                for row, role in zip(path[-6:], roles)), 'embedding-shape')
+                for row, role in zip(embedded[:4], roles)), 'embedding-shape')
+    checked(frame['role'] == frame['native_role'] and frame['role'] in ('frame', 'window')
+            and application['role'] == application['native_role'] == 'application', 'embedding-shape')
+    checked(len(layout) <= 1, 'embedding-layout-count')
+    checked(all('EDITABLE' not in row['states'] for row in (*path[:position + 4], frame, application)),
+            'embedding-visibility')
     checked({'VISIBLE', 'SHOWING'} <= document['states'], 'document-visibility')
-    checked(all('VISIBLE' in row['states'] for row in path[:-6])
+    checked(all('VISIBLE' in row['states'] for row in path[:position])
             and {'VISIBLE', 'SHOWING'} <= frame['states'], 'embedding-visibility')
     owner, content = application.get('pid'), document.get('pid')
     checked(owner and content and owner != content and frame.get('pid') == host.get('pid') == owner
             and pane.get('pid') == forward.get('pid') == content, 'embedding-process')
     checked(tree[:2] == [application, frame] and frame['actual_parent'] == application['id'],
             'embedding-frame-parent')
+    if layout:
+        box = layout[0]
+        checked(box['role'] == box['native_role'] == 'filler', 'embedding-layout-role')
+        checked(box.get('pid') == owner, 'embedding-layout-process')
+        checked(box['parent'] == box['actual_parent'] == frame['id'], 'embedding-layout-parent')
+        checked({'VISIBLE', 'SHOWING'} <= box['states'], 'embedding-layout-visibility')
+        checked(not values(box) and not box.get('description') and not box.get('label_ids')
+                and not box.get('description_ids'), 'embedding-layout-content')
+        checked(not box['states'] & {'ACTIVE', 'DEFUNCT', 'EDITABLE', 'FOCUSED', 'FOCUSABLE'},
+                'embedding-layout-focus')
+        checked(host['parent'] == host['actual_parent'] == box['id'] and host['position'] == 0
+                and box.get('child_count') == 1
+                and [row['id'] for row in tree if row['parent'] == box['id']] == [host['id']],
+                'embedding-layout-children')
     checked(document['actual_parent'] == pane['id'], 'embedding-document-parent')
     checked(pane['position'] == 0, 'embedding-pane-position')
     checked(pane['actual_parent'] is not None and pane['actual_parent'] not in index, 'embedding-return-parent')
