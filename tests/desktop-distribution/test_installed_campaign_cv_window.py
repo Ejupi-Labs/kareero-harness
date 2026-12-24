@@ -52,16 +52,43 @@ class KeyboardEvidence(unittest.TestCase):
 
     @staticmethod
     def shortlist_rows():
-        context = 'Goal · Employer unknown · https://example.test/one'
+        context = f'{cv.GOAL} · Employer unknown · https://example.test/one'
         states = {'FOCUSABLE', 'ENABLED', 'SENSITIVE'}
-        return [row('application', None, 'application'), row('frame', 'application', 'frame'),
-                row('document', 'frame', 'document web'), row('section', 'document', 'section'),
+        rows = [row('application', None, 'application'), row('frame', 'application', 'frame', 'Kareero'),
+                row('document', 'frame', 'document web'), row('workspace', 'document', 'section'),
+                row('goal-header', 'workspace', 'section'),
+                row('goal-title', 'goal-header', 'heading', cv.GOAL),
+                row('section', 'workspace', 'landmark', 'Campaign shortlist', position=1),
                 row('heading', 'section', 'heading', 'Campaign shortlist'),
-                row('list', 'section', 'list', position=1), row('item', 'list', 'list item'),
+                row('content', 'section', 'section', position=1),
+                row('list', 'content', 'list', 'Eligible vacancies in ranked order'),
+                row('item', 'list', 'list item'),
                 row('title', 'item', 'heading', cv.ROLE),
                 row('caption', 'item', 'paragraph', text=context, position=1),
-                dict(row('prepare', 'item', 'push button', 'Prepare application', position=2, states=states),
+                row('actions', 'item', 'section', position=2),
+                dict(row('prepare', 'actions', 'push button', 'Prepare application', states=states),
                      description=context, description_ids=('caption',))]
+        return [dict(item, pid=42 if item['role'] in ('application', 'frame') else 84) for item in rows]
+
+    @staticmethod
+    def shortlist_context():
+        return f'{cv.GOAL} · Employer unknown · https://example.test/one'
+
+    @staticmethod
+    def item_rows(rows):
+        owner = cv.index_nodes(rows)['item']
+        return [owner, *cv.children(rows, owner)]
+
+    def repeat_item(self, rows):
+        original = self.item_rows(rows)
+        ids = {item['id'] for item in original}
+        copies = [dict(item, id='duplicate-' + item['id'], states=set(item['states'])) for item in original]
+        for item in copies:
+            if item['parent'] in ids:
+                item['parent'] = item['actual_parent'] = 'duplicate-' + item['parent']
+        copies[0]['position'] = 1
+        copies[-1]['description_ids'] = ('duplicate-caption',)
+        return copies
 
     def embedded_posting(self, shortlist=True):
         rows = self.shortlist_rows() if shortlist else self.publication_rows()
@@ -79,14 +106,15 @@ class KeyboardEvidence(unittest.TestCase):
 
     def text_projection(self, shortlist, projection):
         rows = self.embedded_posting(shortlist)
-        caption, choice = rows[-2:]
+        index = cv.index_nodes(rows)
+        caption, choice = index['caption'], rows[-1]
         expected = choice['description']
         if projection == 'direct':
             caption.update(role='static', native_role='static')
         elif projection in ('paragraph-child', 'related-child'):
             caption['text'] = ''
             child = dict(row('caption-text', caption['id'], 'text', text=expected), pid=caption['pid'])
-            rows.insert(-1, child)
+            rows.insert(rows.index(caption) + 1, child)
             if projection == 'related-child':
                 choice['description_ids'] = ('caption-text',)
         return rows, expected
@@ -115,11 +143,12 @@ class KeyboardEvidence(unittest.TestCase):
                                     ('changed path', 'enclosing-view')):
                 with self.subTest(shortlist=shortlist, problem=problem):
                     rows, expected = self.text_projection(shortlist, 'related-child')
-                    caption, leaf, choice = rows[-3:]
+                    index = cv.index_nodes(rows)
+                    caption, leaf, choice = index['caption'], index['caption-text'], rows[-1]
                     if problem == 'wrapper conflict':
                         caption['text'] = 'Another posting'
                     elif problem == 'extra projection':
-                        rows.insert(-1, dict(leaf, id='extra-text', position=1))
+                        rows.insert(rows.index(leaf) + 1, dict(leaf, id='extra-text', position=1))
                     elif problem == 'detached':
                         leaf.update(parent='section', actual_parent='section')
                     elif problem == 'hidden leaf':
@@ -141,6 +170,8 @@ class KeyboardEvidence(unittest.TestCase):
                         choice['description_ids'] = ('foreign-caption',)
                     elif problem == 'changed path':
                         leaf['actual_parent'] = 'another-parent'
+                        if shortlist:
+                            stage = 'content-ancestry'
                     with self.assertRaisesRegex(cv.WindowFailure, '^' + prefix + stage + '$'):
                         cv.publication_control(rows, choice['name'], expected, shortlist=shortlist)
 
@@ -151,7 +182,7 @@ class KeyboardEvidence(unittest.TestCase):
                 with self.subTest(shortlist=shortlist, problem=problem):
                     first, expected = self.text_projection(shortlist, 'related-child')
                     later, _ = self.text_projection(shortlist, 'related-child')
-                    leaf, choice = later[-2:]
+                    leaf, choice = cv.index_nodes(later)['caption-text'], later[-1]
                     if problem == 'changed relation target':
                         choice['description_ids'] = ('caption',)
                     elif problem == 'replacement leaf':
@@ -184,9 +215,11 @@ class KeyboardEvidence(unittest.TestCase):
                     elif issue == 'relation':
                         rows[-1]['description_ids'] = ()
                     elif issue == 'caption-projection':
-                        rows[-2]['text'] += ' changed'
+                        cv.index_nodes(rows)['caption-text']['text'] += ' changed'
                     else:
                         next(member for member in rows if member['id'] == 'section')['states'].clear()
+                        if shortlist:
+                            issue = 'content-ancestry'
                     journey = cv.Journey(Mock(), Mock())
                     journey.snapshot = Mock(return_value=(rows, (0, 0, 100, 100)))
                     journey.key = Mock()
@@ -218,7 +251,10 @@ class KeyboardEvidence(unittest.TestCase):
                 ('pane', {'name': 'Editor'}), ('caption', {'states': {'SHOWING'}})):
             for shortlist in (True, False):
                 prefix = 'campaign-shortlist-' if shortlist else 'campaign-picker-'
-                reason = prefix + ('caption-projection' if key == 'caption' else 'enclosing-view')
+                detail = 'caption-projection' if key == 'caption' else 'enclosing-view'
+                if shortlist and key != 'caption':
+                    detail = 'content-ancestry' if key == 'section' else 'document-crossing'
+                reason = prefix + detail
                 with self.subTest(key=key, changed=changed, shortlist=shortlist):
                     rows = self.embedded_posting(shortlist)
                     cv.index_nodes(rows)[key].update(changed)
@@ -232,8 +268,9 @@ class KeyboardEvidence(unittest.TestCase):
                 extra = dict(row('extra', parent, 'filler', position=1), pid=84, states=set())
                 rows.insert(-1, extra)
                 if parent == 'document':
-                    cv.index_nodes(rows)['section'].update(parent='extra', actual_parent='extra')
-                with self.assertRaisesRegex(cv.WindowFailure, '^campaign-shortlist-enclosing-view$'):
+                    cv.index_nodes(rows)['workspace'].update(parent='extra', actual_parent='extra')
+                reason = 'content-ancestry' if parent == 'document' else 'document-crossing'
+                with self.assertRaisesRegex(cv.WindowFailure, '^campaign-shortlist-' + reason + '$'):
                     cv.publication_control(rows, rows[-1]['name'], rows[-1]['description'], shortlist=True)
 
     def test_shortlist_rechecks_the_document_process_and_embedded_return_before_keyboard_input(self):
@@ -262,14 +299,14 @@ class KeyboardEvidence(unittest.TestCase):
                  dict(row('other-prepare', 'other', 'push button', 'Prepare application', position=2,
                           states={'FOCUSABLE', 'ENABLED', 'SENSITIVE'}),
                       description='Goal · Other · https://example.test/two', description_ids=('other-caption',))]
-        context = 'Goal · Employer unknown · https://example.test/one'
+        context = self.shortlist_context()
         self.assertEqual([x['id'] for x in cv.publication_control(rows, 'Prepare application', context, shortlist=True)], ['prepare'])
 
     def test_shortlist_requires_the_caption_related_to_the_same_action(self):
-        context = 'Goal · Employer unknown · https://example.test/one'
+        context = self.shortlist_context()
         for change, reason in ((lambda rows: rows[-1].update(description_ids=()), 'relation'),
                                (lambda rows: rows[-1].update(description='different'), 'description'),
-                               (lambda rows: rows[-2].update(parent='section', actual_parent='section'), 'relation')):
+                               (lambda rows: cv.index_nodes(rows)['caption'].update(parent='section', actual_parent='section'), 'relation')):
             with self.subTest(change=change):
                 rows = self.shortlist_rows()
                 change(rows)
@@ -278,16 +315,16 @@ class KeyboardEvidence(unittest.TestCase):
 
     def test_shortlist_can_identify_a_visible_but_offscreen_row_before_reading(self):
         rows = self.shortlist_rows()
-        for item in rows[6:]:
+        for item in self.item_rows(rows):
             item['states'].discard('SHOWING')
             item['rect'] = (5, 250, 50, 20)
-        context = 'Goal · Employer unknown · https://example.test/one'
+        context = self.shortlist_context()
         self.assertEqual([x['id'] for x in cv.publication_control(rows, 'Prepare application', context, shortlist=True)], ['prepare'])
 
     def test_shortlist_rechecks_identity_before_any_reading_input(self):
-        context = 'Goal · Employer unknown · https://example.test/one'
+        context = self.shortlist_context()
         initial = self.shortlist_rows()
-        for item in initial[6:]:
+        for item in self.item_rows(initial):
             item['rect'] = (5, 250, 50, 20)
         changed = [dict(item) for item in initial]
         changed[-1]['parent'] = changed[-1]['actual_parent'] = 'section'
@@ -303,18 +340,12 @@ class KeyboardEvidence(unittest.TestCase):
 
     def test_shortlist_refuses_ambiguous_exact_rows(self):
         rows = self.shortlist_rows()
-        duplicate = [dict(item) for item in rows[6:]]
-        for item in duplicate:
-            item['id'] = 'duplicate-' + item['id']
-            if item['parent'] == 'item':
-                item['parent'] = item['actual_parent'] = 'duplicate-item'
-        duplicate[-1]['description_ids'] = ('duplicate-caption',)
-        rows += duplicate
+        rows += self.repeat_item(rows)
         with self.assertRaisesRegex(cv.WindowFailure, '^campaign-shortlist-choice$'):
-            cv.publication_control(rows, 'Prepare application', 'Goal · Employer unknown · https://example.test/one', shortlist=True)
+            cv.publication_control(rows, 'Prepare application', self.shortlist_context(), shortlist=True)
 
     def test_shortlist_refuses_title_or_caption_in_nested_list_item(self):
-        context = 'Goal · Employer unknown · https://example.test/one'
+        context = self.shortlist_context()
         for key in ('title', 'caption'):
             with self.subTest(key=key):
                 rows = self.shortlist_rows()
@@ -322,17 +353,17 @@ class KeyboardEvidence(unittest.TestCase):
                 target = next(item for item in rows if item['id'] == key)
                 target['parent'] = target['actual_parent'] = 'nested'
                 rows.insert(-1, nested)
-                with self.assertRaisesRegex(cv.WindowFailure, '^campaign-shortlist-' + ('enclosing-view' if key == 'title' else 'relation') + '$'):
+                with self.assertRaisesRegex(cv.WindowFailure, '^campaign-shortlist-' + ('row-title' if key == 'title' else 'relation') + '$'):
                     cv.publication_control(rows, 'Prepare application', context, shortlist=True)
 
     def test_shortlist_refuses_return_when_owner_stops_showing(self):
-        context = 'Goal · Employer unknown · https://example.test/one'
+        context = self.shortlist_context()
         initial = self.shortlist_rows()
         focused = self.shortlist_rows()
         focused[-1]['states'].add('FOCUSED')
         hidden_owner = self.shortlist_rows()
         hidden_owner[-1]['states'].add('FOCUSED')
-        hidden_owner[6]['states'].discard('SHOWING')
+        cv.index_nodes(hidden_owner)['item']['states'].discard('SHOWING')
         view = (0, 0, 100, 100)
         journey = cv.Journey(Mock(), Mock())
         journey.snapshot = Mock(side_effect=[(initial, view), (initial, view), (focused, view), (hidden_owner, view)])
@@ -342,9 +373,9 @@ class KeyboardEvidence(unittest.TestCase):
         journey.key.assert_not_called()
 
     def test_shortlist_scrolls_then_focuses_and_returns_once(self):
-        context = 'Goal · Employer unknown · https://example.test/one'
+        context = self.shortlist_context()
         offscreen = self.shortlist_rows()
-        for item in offscreen[6:]:
+        for item in self.item_rows(offscreen):
             item['rect'] = (5, 250, 50, 20)
             item['states'].discard('SHOWING')
         visible = self.shortlist_rows()
@@ -360,6 +391,75 @@ class KeyboardEvidence(unittest.TestCase):
             cv.activate_publication(journey, 'Prepare application', context, shortlist=True)
         command.assert_called_once()
         self.assertEqual([call.args for call in journey.key.call_args_list], [('Tab',), ('Return',)])
+
+    def test_shortlist_proves_each_named_structure_and_the_separate_saved_goal(self):
+        for changed, reason in (
+                ('row', 'row-owner'), ('title', 'row-title'), ('list', 'ranked-list'),
+                ('region', 'region'), ('borrowed-heading', 'region'), ('goal', 'selected-goal'),
+                ('borrowed-goal', 'selected-goal'), ('action-ancestry', 'content-ancestry')):
+            with self.subTest(changed=changed):
+                rows = self.shortlist_rows()
+                nodes = cv.index_nodes(rows)
+                if changed == 'row':
+                    nodes['prepare'].update(parent='content', actual_parent='content')
+                elif changed == 'title':
+                    nodes['title']['name'] = 'A different vacancy'
+                elif changed == 'list':
+                    nodes['list']['name'] = 'Another set of vacancies'
+                elif changed == 'region':
+                    nodes['section']['name'] = 'A different section'
+                elif changed == 'borrowed-heading':
+                    nodes['heading'].update(parent='workspace', actual_parent='workspace')
+                elif changed == 'goal':
+                    nodes['goal-title']['name'] = 'Another saved goal'
+                elif changed == 'borrowed-goal':
+                    nodes['goal-header'].update(parent='document', actual_parent='document')
+                else:
+                    nodes['actions']['states'].discard('VISIBLE')
+                with self.assertRaisesRegex(cv.WindowFailure, '^campaign-shortlist-' + reason + '$'):
+                    cv.publication_control(rows, 'Prepare application', self.shortlist_context(), shortlist=True)
+
+    def test_shortlist_projects_the_exact_heading_leaf_without_requiring_it_on_screen(self):
+        rows = self.shortlist_rows()
+        for key in ('goal-title', 'heading', 'title'):
+            title = cv.index_nodes(rows)[key]
+            text, title['name'] = title['name'], ''
+            title['text'] = '\ufffc'
+            title['states'].discard('SHOWING')
+            title['rect'] = (5, -180, 50, 20)
+            child = dict(row(key + '-text', key, 'static', text=text), pid=84)
+            child['states'].discard('SHOWING')
+            child['rect'] = (5, -180, 50, 20)
+            rows.insert(rows.index(title) + 1, child)
+        self.assertEqual(cv.publication_control(rows, 'Prepare application', self.shortlist_context(), shortlist=True), [rows[-1]])
+
+    def test_shortlist_ignores_nested_requirements_and_hidden_sibling_controls(self):
+        rows = self.shortlist_rows()
+        context = self.shortlist_context()
+        shadow = self.repeat_item(rows)
+        shadow[0]['states'].discard('VISIBLE')
+        rows += shadow
+        rows += [
+            dict(row('requirements', 'item', 'section', position=3), pid=84),
+            dict(row('requirements-list', 'requirements', 'list'), pid=84),
+            dict(row('requirement-item', 'requirements-list', 'list item'), pid=84),
+            dict(row('requirement-title', 'requirement-item', 'heading', cv.ROLE), pid=84),
+            dict(row('requirement-action', 'requirement-item', 'push button', 'Prepare application', position=1),
+                 pid=84, description=context, description_ids=('caption',)),
+        ]
+        self.assertEqual([x['id'] for x in cv.publication_control(rows, 'Prepare application', context, shortlist=True)], ['prepare'])
+
+    def test_shortlist_keeps_the_goal_heading_identity_until_reading_and_activation(self):
+        first, later = self.shortlist_rows(), self.shortlist_rows()
+        cv.index_nodes(later)['goal-title']['id'] = 'a-replaced-goal-heading'
+        view = (0, 0, 100, 100)
+        journey = cv.Journey(Mock(), Mock())
+        journey.snapshot = Mock(side_effect=[(first, view), (later, view)])
+        journey.key = Mock()
+        with patch.object(cv, 'command') as command, self.assertRaisesRegex(cv.WindowFailure, '^campaign-shortlist-activation$'):
+            cv.activate_publication(journey, 'Prepare application', self.shortlist_context(), shortlist=True)
+        command.assert_not_called()
+        journey.key.assert_not_called()
 
     def test_selected_publication_requires_its_separate_exact_related_caption(self):
         context = 'Inspector · greenhouse / synthetic / 42'
