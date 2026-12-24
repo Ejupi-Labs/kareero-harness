@@ -417,6 +417,7 @@ fn queued(
 }
 
 mod decisions;
+pub(crate) use decisions::bridge as native_decisions;
 
 #[cfg(test)]
 mod tests;

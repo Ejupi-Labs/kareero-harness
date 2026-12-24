@@ -5,6 +5,7 @@ mod authority;
 // The owner suppliers and ordinary access remain unavailable until integration.
 #[allow(dead_code)]
 mod proposal_history;
+pub(crate) use proposal_history::native_decisions;
 use authority::{ExclusionAccess, check_access};
 
 impl Serialize for ExclusionAccess {
