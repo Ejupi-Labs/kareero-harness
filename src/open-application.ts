@@ -43,7 +43,13 @@ export function mountOpenApplication(options: Options) {
   const { root, goal, identity, evidence, source, port, signal } = options;
   const doc = root.ownerDocument;
   let stage: Stage = 'home', busy = false, settling = false, discard = false, invalidated = false;
-  let historyRead = 0;
+  let historyRead = 0, foreground = 0;
+  // A new foreground visit cannot authorize a reply that arrived while
+  // this private view was away, even if the same detail is still mounted.
+  const leaveForeground = () => { ++foreground; };
+  doc.addEventListener('visibilitychange', leaveForeground, { signal });
+  doc.defaultView?.addEventListener('blur', leaveForeground, { signal });
+  doc.defaultView?.addEventListener('pagehide', leaveForeground, { signal });
   let review: OpenApplicationReview | undefined, reviewedIntent: OpenApplicationIntent | undefined;
   let frozen: OpenApplicationIntent | undefined;
   let cursor: number | null = null;
@@ -178,9 +184,16 @@ export function mountOpenApplication(options: Options) {
     busy = true;
     say('Checking the official invitation and your CVs…');
     update();
-    const result = await port.prepare(evidence, () => canAct() && options.canPrepare());
+    const visit = foreground;
+    const result = await port.prepare(evidence, () => visit === foreground && canAct() && options.canPrepare());
     if (!current()) { lease.release(); return; }
     busy = false;
+    if (visit !== foreground || !canAct() || !options.canPrepare()) {
+      lease.release();
+      say('Return to this company and choose Prepare again.');
+      update();
+      return;
+    }
     if (result.status !== 'ready') {
       say(holds[result.status]);
       update();
@@ -240,9 +253,11 @@ export function mountOpenApplication(options: Options) {
     busy = settling = true;
     say(action === 'save' ? 'Saving this private draft…' : 'Checking the original draft…');
     update();
-    const result = await port[action](evidence, original, () => canAct() && frozen === original && review === offered);
+    const visit = foreground;
+    const reply = await port[action](evidence, original, () => visit === foreground && canAct() && frozen === original && review === offered);
     if (!current() || frozen !== original) { lease.release(); return; }
     busy = settling = false;
+    const result = visit === foreground && canAct() ? reply : { status: 'unconfirmed' } as const;
     let message: string;
     if (result.status === 'saved' && result.revision === offered.head + 1) {
       message = 'Saved on this device. Nothing sent.';
@@ -285,9 +300,16 @@ export function mountOpenApplication(options: Options) {
     busy = true;
     say('Reading saved drafts…');
     update();
-    const result = await port.history(evidence, before, () => canAct() && read === historyRead);
+    const visit = foreground;
+    const result = await port.history(evidence, before, () => visit === foreground && canAct() && read === historyRead);
     if (!current() || read !== historyRead) { lease.release(); return; }
     busy = false;
+    if (visit !== foreground || !canAct()) {
+      lease.release();
+      say('Read saved drafts again when this window is active.');
+      update();
+      return;
+    }
     if (result.status !== 'history') {
       say(holds[result.status]);
       update();

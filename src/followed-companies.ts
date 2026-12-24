@@ -650,6 +650,9 @@ export function mountFollowedCompanies(
         keptSource.textContent = result.status === 'unavailable' || result.status === 'wrong_publisher'
           ? 'The dated evidence still shown is the last successful observation.'
           : 'The dated evidence still shown is from before this check.';
+        if (openApplication) {
+          keptSource.textContent += ` Use “${readSaved.textContent}” before preparing a new application.`;
+        }
         if (paging.kind === 'retained' && historyNote) {
           historyNote.textContent = `Use ${readSaved.textContent} to continue loading earlier observations.`;
         }
