@@ -308,31 +308,20 @@ fn deliberate_employer_transaction_reopens_the_original_and_closes_only_its_deci
         WritingAccess::Read,
         |owner| {
             let other_goal = entry(Uuid::new_v4());
-            assert!(
-                read_page(owner, other_goal, &|| true, ShelfPosition::first())?
-                    .decisions
-                    .ok_or(Unconfirmed)?
-                    .rows
-                    .is_empty()
-            );
-            assert!(
-                read_page(owner, other_goal, &|| true, ShelfPosition::first())?
-                    .originals
-                    .originals
-                    .is_empty()
-            );
+            let other = read_page(owner, other_goal, &|| true, ShelfPosition::first())?;
+            assert!(other.decisions.ok_or(Unconfirmed)?.rows.is_empty());
+            assert!(other.originals.originals.is_empty());
             assert!(matches!(
                 check(owner, other_goal, &|| true, original),
                 Ok(CheckOutcome::Unconfirmed)
             ));
-            let page = read_page(owner, returned, &|| true, ShelfPosition::first())?.originals;
+            let history = read_page(owner, returned, &|| true, ShelfPosition::first())?;
+            let page = history.originals;
             assert_eq!(page.originals.len(), 2);
             assert_eq!(page.originals[0].request, later.as_bytes());
             assert_eq!(page.originals[0].employer, renamed);
             assert_eq!(page.originals[1].request, original);
-            let shelf = read_page(owner, returned, &|| true, ShelfPosition::first())?
-                .decisions
-                .ok_or(Unconfirmed)?;
+            let shelf = history.decisions.ok_or(Unconfirmed)?;
             assert_eq!(shelf.rows.len(), 1);
             assert_eq!(shelf.rows[0].employer, employer());
             with_account(owner, returned, &|| true, |authority| {
