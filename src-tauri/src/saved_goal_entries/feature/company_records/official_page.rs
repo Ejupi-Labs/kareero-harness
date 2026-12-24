@@ -155,10 +155,16 @@ pub(crate) struct WebsiteDecision {
 }
 
 impl WebsiteDecision {
-    pub(super) const HANDED_OFF: Self = Self { status: "handed_off" };
-    pub(super) const BROWSER_ERROR: Self = Self { status: "browser_error" };
+    pub(super) const HANDED_OFF: Self = Self {
+        status: "handed_off",
+    };
+    pub(super) const BROWSER_ERROR: Self = Self {
+        status: "browser_error",
+    };
     pub(super) const STALE: Self = Self { status: "stale" };
-    pub(super) const UNCONFIRMED: Self = Self { status: "unconfirmed" };
+    pub(super) const UNCONFIRMED: Self = Self {
+        status: "unconfirmed",
+    };
 }
 
 impl Entries {
@@ -174,7 +180,11 @@ impl Entries {
                 records.source.retire(key);
                 return Err(Unavailable);
             }
-            Ok(PendingWebsiteOpen { caller: caller.clone(), key, detail })
+            Ok(PendingWebsiteOpen {
+                caller: caller.clone(),
+                key,
+                detail,
+            })
         })
     }
 
@@ -184,7 +194,11 @@ impl Entries {
         pending: PendingWebsiteOpen,
         sink: impl FnOnce(&str) -> std::io::Result<()>,
     ) -> Result<WebsiteDecision, Unavailable> {
-        let PendingWebsiteOpen { caller, key, detail } = pending;
+        let PendingWebsiteOpen {
+            caller,
+            key,
+            detail,
+        } = pending;
         if Caller::from_window(window)? != caller {
             return Err(Unavailable);
         }
@@ -198,7 +212,8 @@ impl Entries {
                     return Err(Unavailable);
                 };
                 if !visit.records.source.opening(key)
-                    || visit.records.selected(key.entry, key.company)?.saved != *detail.expected.saved()
+                    || visit.records.selected(key.entry, key.company)?.saved
+                        != *detail.expected.saved()
                     || actual.expected != detail.expected
                     || !detail.witness.current()
                     || !witness.current()

@@ -330,22 +330,34 @@ impl Entries {
         assert!(handed_off.borrow().is_empty());
         for key in [
             stale,
-            EvidenceKey { company: Uuid::new_v4(), ..live_open },
-            EvidenceKey { evidence: Uuid::new_v4(), ..live_open },
+            EvidenceKey {
+                company: Uuid::new_v4(),
+                ..live_open
+            },
+            EvidenceKey {
+                evidence: Uuid::new_v4(),
+                ..live_open
+            },
         ] {
             assert_eq!(open(key), WebsiteDecision::STALE);
         }
         let pending_open = entries.begin_website_open(&caller, live_open).unwrap();
         assert_eq!(open(live_open), WebsiteDecision::STALE);
         assert!(entries.begin_official_check(&main, live_open).is_err());
-        let status = entries.finish_website_open(&main, pending_open, |address| {
-            assert!(entries.begin_official_check(&main, live_open).is_err());
-            sink(address)
-        }).unwrap();
+        let status = entries
+            .finish_website_open(&main, pending_open, |address| {
+                assert!(entries.begin_official_check(&main, live_open).is_err());
+                sink(address)
+            })
+            .unwrap();
         assert_eq!(status, WebsiteDecision::HANDED_OFF);
         assert_eq!(handed_off.borrow().as_slice(), [url]);
         assert_eq!(
-            entries.open_official_page_with(&main, live_open, |_| Err(std::io::Error::other("test browser failure"))).unwrap(),
+            entries
+                .open_official_page_with(&main, live_open, |_| Err(std::io::Error::other(
+                    "test browser failure"
+                )))
+                .unwrap(),
             WebsiteDecision::BROWSER_ERROR
         );
         let check_first = entries.begin_official_check(&main, live_open).unwrap();
@@ -357,7 +369,9 @@ impl Entries {
         let open_before_withdrawal = entries.begin_website_open(&caller, withdrawn).unwrap();
         entries.retire_official_page(&caller, withdrawn).unwrap();
         assert_eq!(
-            entries.finish_website_open(&main, open_before_withdrawal, sink).unwrap(),
+            entries
+                .finish_website_open(&main, open_before_withdrawal, sink)
+                .unwrap(),
             WebsiteDecision::STALE
         );
         assert_eq!(handed_off.borrow().as_slice(), [url]);
@@ -366,11 +380,13 @@ impl Entries {
         println!("\nKAREERO_COMPANY_SHELF_CHECK website exact=1 crossed=0 withdrawn=0");
         let (departing, _) = read();
         assert_eq!(
-            entries.open_official_page_with(&main, departing, |address| {
-                sink(address)?;
-                entries.retire_official_page(&caller, departing).unwrap();
-                Ok(())
-            }).unwrap(),
+            entries
+                .open_official_page_with(&main, departing, |address| {
+                    sink(address)?;
+                    entries.retire_official_page(&caller, departing).unwrap();
+                    Ok(())
+                })
+                .unwrap(),
             WebsiteDecision::STALE
         );
         assert_eq!(handed_off.borrow().as_slice(), [url, url]);
@@ -453,6 +469,9 @@ fn website_handoff_has_only_the_narrow_browser_status() {
         (WebsiteDecision::STALE, "stale"),
         (WebsiteDecision::UNCONFIRMED, "unconfirmed"),
     ] {
-        assert_eq!(serde_json::to_value(reply).unwrap(), json!({"status":status}));
+        assert_eq!(
+            serde_json::to_value(reply).unwrap(),
+            json!({"status":status})
+        );
     }
 }
