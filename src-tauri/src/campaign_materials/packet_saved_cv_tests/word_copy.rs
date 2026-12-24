@@ -1,7 +1,7 @@
 //! Real generated documents, folder choice, visit retirement and a cold check.
 use super::*;
 use crate::campaign_document_packet::saved_cv::word_copy::Owner;
-use std::path::PathBuf;
+use std::{os::unix::fs::PermissionsExt, path::PathBuf};
 
 const COLD_COPY: &str = "word-copy-return.json";
 
@@ -143,6 +143,7 @@ pub(super) fn save(
 ) -> tempfile::TempDir {
     let outside = tempfile::tempdir().unwrap();
     let parent = outside.path();
+    fs::set_permissions(parent, fs::Permissions::from_mode(0o700)).unwrap();
     let alone = parent.join("cv-only");
     let before = files(root);
     for selected in [reference, ordinary] {
@@ -161,6 +162,7 @@ pub(super) fn save(
     );
     assert_eq!(fs::read_dir(parent).unwrap().count(), 0);
     fs::create_dir(&alone).unwrap();
+    fs::set_permissions(&alone, fs::Permissions::from_mode(0o700)).unwrap();
     result(
         root,
         &request_copy(reference, false, "save"),
@@ -197,6 +199,7 @@ pub(super) fn save(
 
 pub(super) fn changed_letter(root: &Path, reference: &Value, letter: &StoredDocument) {
     let dir = tempfile::tempdir().unwrap();
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
     let owner = Owner::default();
     let request = request_copy(reference, true, "save");
     let ticket = chosen(&owner, root, &request, dir.path());

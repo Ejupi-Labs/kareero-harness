@@ -20,10 +20,12 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
+        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
         let workspace = root.path().join("workspace");
         let chosen = root.path().join("chosen");
         fs::create_dir(&workspace).unwrap();
         fs::create_dir(&chosen).unwrap();
+        fs::set_permissions(&chosen, fs::Permissions::from_mode(0o700)).unwrap();
         Self {
             _root: root,
             workspace,
@@ -219,6 +221,7 @@ fn replaced_chosen_parent_and_transient_rename_cannot_restore_an_old_choice() {
     let moved = f.chosen.with_file_name("moved");
     fs::rename(&f.chosen, &moved).unwrap();
     fs::create_dir(&f.chosen).unwrap();
+    fs::set_permissions(&f.chosen, fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(
         folder.save(f.packet, CV, None, || true),
         Outcome::Unconfirmed
