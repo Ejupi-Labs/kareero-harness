@@ -22,7 +22,7 @@ import {
   type ResumePosition,
   type SavedBinding,
 } from './saved-cv-inspection-contract';
-import { mountSavedCvInspection } from './saved-cv-inspection-view';
+import { mountSavedCvInspection, mountSavedCvPages } from './saved-cv-inspection-view';
 
 const hash = (digit: string) => digit.repeat(64);
 const review = { operationId: 'approved-retained-review', reviewDigest: hash('a') };
@@ -57,7 +57,7 @@ const reviewer = { name: 'Synthetic reviewer', time: '2026-01-03T08:15:00Z' };
 const editor = 'Editor receipt';
 const history = 'Document review history';
 const directions = [[editor, history], [history, editor]] as const;
-const mountedViews = new Set<ReturnType<typeof mountSavedCvInspection>>();
+const mountedViews = new Set<Pick<ReturnType<typeof mountSavedCvInspection>, 'dispose'>>();
 const actionPairs = [
   ['start', 'start'], ['start', 'retry'], ['retry', 'start'], ['retry', 'retry'],
 ] as const;
@@ -212,7 +212,7 @@ function mountIn(doc: Document, entry: string, supplied: InspectionService, reta
 
 type Mounted = ReturnType<typeof mount>;
 
-function press(app: Mounted, id: string, key: 'Enter' | ' ' = 'Enter') {
+function press(app: Pick<Mounted, 'root' | 'control'>, id: string, key: 'Enter' | ' ' = 'Enter') {
   const element = app.control(id);
   expect(element, id).not.toBeNull();
   expect(element!.disabled, id).toBe(false);
@@ -277,6 +277,147 @@ function expectPassive(supplied: InspectionService, admissions = 0, continuation
   expect(supplied.decide).not.toHaveBeenCalled();
   expect(supplied.returnToEditor).not.toHaveBeenCalled();
 }
+
+describe('read-only earlier pages', () => {
+  function open(boundary: InspectionService, known = readyAttempt()) {
+    const origin = document.createElement('button');
+    origin.textContent = 'View saved pages';
+    const title = document.createElement('h2');
+    title.tabIndex = -1;
+    const root = document.createElement('div');
+    document.body.append(title, origin, root);
+    origin.focus();
+    const back = vi.fn();
+    const view = mountSavedCvPages(root, {
+      binding, readOnly: { request: known.request, evidence: known.pages!.key, textEvidence: known.textEvidence! },
+      service: boundary, returnFocus: () => origin, returnHeading: () => title, onBack: back,
+    });
+    mountedViews.add(view);
+    const control = (id: string) => root.querySelector<HTMLButtonElement>(`[data-inspection-control="${id}"]`);
+    return { root, view, control, title, back, origin, status: () => root.querySelector('[role="status"]')!.textContent };
+  }
+
+  function noWrites(boundary: InspectionService) {
+    expectPassive(boundary);
+    expect(boundary.reservePosition).not.toHaveBeenCalled();
+    expect(boundary.checkDecision).not.toHaveBeenCalled();
+  }
+
+  it('opens the actual earlier file at page one and keeps navigation, zoom and position local to this visit', async () => {
+    const saved = readyAttempt();
+    saved.position = { evidence: saved.pages!.key, page: saved.pages!.pages[1].key };
+    saved.positionRevision = 4;
+    const boundary = service(confirmed(saved));
+    const app = open(boundary);
+    expect(app.view).not.toHaveProperty('submitAdmission');
+    await flush();
+    expect(boundary.check).toHaveBeenCalledExactlyOnceWith({ kind: 'original_operation', request: saved.request });
+    expect(boundary.readText).toHaveBeenCalledWith(binding, saved.textEvidence);
+    expect(app.root.querySelector('h1')?.textContent).toBe('Saved CV pages');
+    expect(app.root.textContent).toContain(binding.filename);
+    expect(app.root.textContent).toContain(binding.fileVersionId);
+    expect(app.root.textContent).toContain('Viewing these pages does not record a review.');
+    expect([...app.root.querySelectorAll('button')].map(button => button.dataset.inspectionControl)).toEqual([
+      'back', 'previous', 'next', 'fit', 'zoom-in', 'zoom-out', 'pan-left', 'pan-right', 'pan-up', 'pan-down',
+    ]);
+    expect(app.root.querySelector('img')?.alt).toBe('Saved CV page 1 of 2');
+    expect(app.root.querySelector('pre')?.textContent).toBe('Café archive assistant');
+    press(app, 'zoom-in');
+    expect(app.root.querySelector('img')?.style.width).toBe('125%');
+    press(app, 'pan-right');
+    press(app, 'fit');
+    expect(app.root.querySelector('img')?.style.width).toBe('100%');
+    press(app, 'next', ' ');
+    expect(app.root.querySelector('img,pre')).toBeNull();
+    await flush();
+    expect(app.status()).toContain('Page 2 of 2');
+    expect(app.root.querySelector('pre')?.textContent).toBe(lastPassage);
+    expect(document.activeElement).toBe(app.control('previous'));
+    press(app, 'previous');
+    await flush();
+    expect(app.root.querySelector('img')?.alt).toBe('Saved CV page 1 of 2');
+    expect(document.activeElement).toBe(app.control('next'));
+    press(app, 'back');
+    expect(app.back).toHaveBeenCalledOnce();
+    expect(document.activeElement).toBe(app.origin);
+    expect(saved.positionRevision).toBe(4);
+    noWrites(boundary);
+  });
+
+  it.each([
+    ['no inspection', uninspected],
+    ['unfinished conversion', confirmed(attempt(request('page-inspection'), 'exact-page-attempt'))],
+    ['ended conversion', confirmed(priorAttempt())],
+    ['a pending Start', reserved(request('page-inspection'))],
+    ['an old configuration', confirmed({ ...readyAttempt(), configurationCurrent: false })],
+    ['missing page evidence', confirmed({ ...readyAttempt(), evidenceCurrent: false })],
+    ['missing text evidence', confirmed({ ...readyAttempt(), textEvidenceCurrent: false })],
+    ['a sibling operation', confirmed(readyAttempt(attempt(request('other-save'), 'exact-page-attempt')))],
+    ['a sibling attempt', confirmed(readyAttempt(attempt(request('page-inspection'), 'another-attempt')))],
+    ['same contents under another version', confirmed({ ...readyAttempt(),
+      request: { ...readyAttempt().request, binding: { ...binding, fileVersionId: 'earlier-version' } } })],
+    ['a different page set', confirmed({ ...readyAttempt(), pages: { ...pages('exact-page-attempt'),
+      key: { ...pages('exact-page-attempt').key, pageSetDigest: hash('f') } } })],
+    ['a different text comparison', confirmed({ ...readyAttempt(),
+      textEvidence: { ...readyAttempt().textEvidence!, orderedTextDigest: hash('f') } })],
+  ] as const)('offers a safe return for %s without mounting inspection actions', async (_, result) => {
+    const boundary = service(result);
+    const app = open(boundary);
+    await flush();
+    expect(app.status()).toContain('Return to saved document');
+    expect(app.root.querySelectorAll('button')).toHaveLength(1);
+    expect(app.root.querySelector('img,pre')).toBeNull();
+    expect(boundary.readPage).not.toHaveBeenCalled();
+    expect(boundary.readText).not.toHaveBeenCalled();
+    app.origin.remove();
+    press(app, 'back');
+    expect(document.activeElement).toBe(app.title);
+    noWrites(boundary);
+  });
+
+  it.each(['text', 'page', 'size', 'missing', 'offline'])('withholds unverified %s and never substitutes another page', async problem => {
+    const boundary = service(confirmed(readyAttempt()));
+    if (problem === 'text') vi.mocked(boundary.readText).mockResolvedValue(null);
+    if (problem === 'offline') vi.mocked(boundary.check).mockRejectedValue(new Error('not available'));
+    if (problem === 'missing') vi.mocked(boundary.readPage).mockResolvedValue(null);
+    if (problem === 'size') imageOutcomes.set(image, img => completeImageLoad(img, 895, 1200));
+    if (problem === 'page') vi.mocked(boundary.readPage).mockImplementation(async (_, position) => ({
+      ...pages(position.evidence.attemptId).pages[1], evidence: position.evidence, imageData: image, text: lastPassage,
+    }));
+    const app = open(boundary);
+    await flush();
+    expect(app.status()).toContain('Return to saved document');
+    expect(app.root.querySelector('img,pre')).toBeNull();
+    expect(app.root.querySelectorAll('button')).toHaveLength(1);
+    noWrites(boundary);
+  });
+
+  it('keeps focus on a later choice when a page arrives and ignores the last read after returning', async () => {
+    const boundary = service(confirmed(readyAttempt()));
+    const reply = deferred<DisplayPage | null>();
+    const app = open(boundary);
+    await flush();
+    vi.mocked(boundary.readPage).mockReturnValueOnce(reply.promise);
+    press(app, 'next');
+    await flush();
+    app.control('back')!.focus();
+    reply.resolve({ ...pages('exact-page-attempt').pages[1], evidence: readyAttempt().pages!.key, imageData: image, text: lastPassage });
+    await flush();
+    expect(document.activeElement).toBe(app.control('back'));
+    const delayed = deferred<DisplayPage | null>();
+    vi.mocked(boundary.readPage).mockReturnValueOnce(delayed.promise);
+    press(app, 'previous');
+    await flush();
+    press(app, 'back');
+    app.root.textContent = 'Current draft';
+    app.title.focus();
+    delayed.resolve({ ...pages('exact-page-attempt').pages[0], evidence: readyAttempt().pages!.key, imageData: image, text: 'Old' });
+    await flush();
+    expect(app.root.textContent).toBe('Current draft');
+    expect(document.activeElement).toBe(app.title);
+    noWrites(boundary);
+  });
+});
 
 describe('saved CV inspection admission recovery', () => {
   it.each([editor, history])('recovers cold Start without a remembered operation and deliberately continues it in %s', async entry => {
