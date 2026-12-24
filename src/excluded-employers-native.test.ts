@@ -445,3 +445,84 @@ it('accepts text only on authorized reads and projects recorded writes from the 
   expect(await port.check(removed, view)).toEqual({ status: 'not-confirmed' });
   expect(call).toHaveBeenCalledTimes(6);
 });
+
+it.each(['goal', 'company'] as const)('keeps a private draft through top-level %s navigation until explicit discard', async kind => {
+  const target: Goal = { id: handle(20), title: owner.goal, aim: null, createdAt: '2026-12-19T13:01:00.000Z' };
+  const company = { company: handle(21), name: employer.name, officialDomain: employer.officialDomain, qualifier: employer.officialCue };
+  const source = {
+    name: company.name, officialDomain: company.officialDomain, qualifier: company.qualifier,
+    publisher: company.name, sourceUrl: 'https://alder.example/rail', finalUrl: 'https://alder.example/rail',
+    observedAt: 1_700_000_000, publisherDate: null, excerpt: 'Alder Rail publishes separately.', channel: null,
+  };
+  const retained = vi.fn<Invoke>(async name => {
+    switch (name) {
+      case 'open_saved_goal_entry': return { goal: target, entry: goalEntry };
+      case 'enter_followed_companies': return companyEntry;
+      case 'read_followed_companies_shelf': return { status: 'available', companies: [company] };
+      case 'read_followed_company': return {
+        company, evidence, reason: 'Existing reason', original: source, current: source,
+        checkStatus: 'confirmed', history: [], more: null,
+      };
+      default: return null;
+    }
+  });
+  const note = handle(22);
+  const ownEditor = handle(23);
+  const mutation = deferred<unknown>();
+  const native = vi.fn<Invoke>(async (commandName, args) => {
+    const request = args?.input as { action?: string } | undefined;
+    if (commandName === 'visit_private_experience') {
+      return request?.action === 'save' ? mutation.promise : { status: 'ready', editor: ownEditor, text: null };
+    }
+    if (request?.action === 'identify') return { status: 'verified', employer };
+    return { ...shelf, decisions: shelf.decisions.map(row => ({ ...row, note })), next: null };
+  });
+  const adapter: GoalAdapter = {
+    today: vi.fn().mockResolvedValue({ ok: true, value: target }),
+    get: vi.fn().mockResolvedValue({ ok: true, value: target }),
+    listSavedGoals: vi.fn().mockResolvedValue({ ok: true, value: { goals: [], nextGoalId: null } }),
+    create: vi.fn(),
+  };
+  const root = document.createElement('main');
+  document.body.append(root);
+  dispose = mountApp(root, {
+    adapter, retainedInvoke: retained, entrance: false, employerExclusion: createEmployerExclusionOption(native),
+  }).dispose;
+  async function press(find: () => HTMLButtonElement | undefined | null) {
+    await vi.waitFor(() => expect(find()).toBeTruthy());
+    find()!.click();
+  }
+  const action = (name: string) => () => root.querySelector<HTMLButtonElement>(name);
+  const label = (name: string) => () => [...root.querySelectorAll('button')].find(button => button.textContent === name);
+  await press(action('[data-action="open-recent"]'));
+  if (kind === 'company') {
+    await press(action('[data-action="open-followed-companies"]'));
+    await press(action(`[data-company-row="${company.company}"]`));
+  } else {
+    await press(action('[data-exclusion-action="open"]'));
+  }
+  await press(label('Open private note'));
+  await press(label('Add note'));
+  const draft = root.querySelector('textarea')!;
+  draft.value = 'Synthetic unfinished note';
+  draft.dispatchEvent(new Event('input'));
+  const leave = kind === 'company'
+    ? action('[data-action="back-from-followed-companies"]') : action('[data-action="today"]');
+  await press(leave);
+  await press(label('Keep editing'));
+  expect(root.querySelector('textarea')?.value).toBe('Synthetic unfinished note');
+  await press(label('Save note'));
+  await vi.waitFor(() => expect(native).toHaveBeenCalledWith(
+    'visit_private_experience', input(kind === 'company' ? companyEntry : goalEntry, 'save', {
+      editor: ownEditor, location: kind === 'company' ? 'company' : 'history', text: draft.value,
+    }),
+  ));
+  await press(leave);
+  expect(root.querySelector('textarea')?.value).toBe('Synthetic unfinished note');
+  mutation.resolve({ status: 'invalid' });
+  await vi.waitFor(() => expect(label('Save note')()?.disabled).toBe(false));
+  await press(leave);
+  await press(label('Discard changes'));
+  await press(leave);
+  expect(root.querySelector('.private-experience')).toBeNull();
+});
