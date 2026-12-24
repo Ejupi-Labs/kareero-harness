@@ -193,7 +193,9 @@ export function mountFollowedCompanies(
     doc.addEventListener('visibilitychange', () => { if (doc.hidden) releaseKeys(); }, { signal });
   }
 
-  function focusLease(trigger: HTMLElement, paneSignal: AbortSignal, ignoreBlockedRepeat = false) {
+  function focusLease(
+    trigger: HTMLElement, paneSignal: AbortSignal, ignoreBlockedRepeat = false, duringFocusIn = false,
+  ) {
     const temporary = new AbortController();
     const { signal } = temporary;
     const left = view.scrollX, top = view.scrollY;
@@ -205,11 +207,23 @@ export function mountFollowedCompanies(
       selection?.rangeCount, selection?.isCollapsed,
     ] as const;
     const selection = doc.getSelection();
-    const startingSelection = selectionPosition(selection);
+    let startingSelection = selectionPosition(selection);
     const sameSelection = () => selectionPosition(doc.getSelection())
       .every((value, index) => value === startingSelection[index]);
     let owns = doc.activeElement === trigger && doc.hasFocus() && selection?.isCollapsed !== false;
     const retire = () => { owns = false; };
+    if (duringFocusIn && trigger instanceof HTMLButtonElement) {
+      // A browser can move the collapsed caret onto a button just after
+      // focusin. Accept only that move in this turn, keeping the scroll,
+      // selection and input listeners active throughout the transfer.
+      queueMicrotask(() => {
+        if (!owns || signal.aborted || doc.activeElement !== trigger || !sameScroll()) return;
+        const caret = doc.getSelection();
+        if (caret?.isCollapsed && caret.rangeCount === 1 && caret.anchorNode === trigger && caret.anchorOffset === 0) {
+          startingSelection = selectionPosition(caret);
+        }
+      });
+    }
     for (const event of ['focusin', 'pointerdown', 'visibilitychange']) {
       doc.addEventListener(event, retire, { signal });
     }
@@ -610,7 +624,7 @@ export function mountFollowedCompanies(
           root: noteRoot, target: { kind: 'company', evidence: value.evidence },
           employer: identity, port: notePort, current: admits,
           ordinary: companyNote ? {
-            captureFocus: trigger => focusLease(trigger, detailSignal, true),
+            captureFocus: (trigger, duringFocusIn) => focusLease(trigger, detailSignal, true, duringFocusIn),
             protectActivation: (controls, noteSignal) => protectActivationKeys(controls, noteSignal, true),
           } : undefined,
         });
