@@ -1,4 +1,3 @@
-import { followPacketVisit, updatePacketStatus } from './application-packet-visit';
 import { waitForNativeResponse } from './local-goals';
 import { focusWorkspaceControl } from './workspace-focus';
 import { reconcilesPersonalReports, type personalApplicationReports, type PersonalOriginal, type PersonalReports } from './personal-application-reports';
@@ -71,11 +70,14 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
   const used = new Set(initial.originals.map(original => original.requestId));
   const entries = new Map<string, { node: HTMLElement; current: HTMLElement; report: ApplicantReport }>();
   const pending = new Map<string, { node: HTMLElement; check: HTMLButtonElement; notice: HTMLElement }>();
-  let cancelStatus: (() => void) | undefined;
+  let statusVersion = 0;
   function announce(message: string) {
-    cancelStatus?.(); cancelStatus = updatePacketStatus(status, message);
+    const version = ++statusVersion;
+    if (!selectionIn([status])) status.textContent = message;
+    else void waitOutside([status]).then(() => {
+      if (live() && version === statusVersion) status.textContent = message;
+    });
   }
-  signal.addEventListener('abort', () => cancelStatus?.(), { once: true });
   function selectionIn(nodes: Node[]) {
     const range = doc.getSelection();
     if (!range || range.isCollapsed) return false;
@@ -94,6 +96,37 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
       doc.addEventListener('selectionchange', release);
       signal.addEventListener('abort', finish, { once: true });
     });
+  }
+  function watchIntent() {
+    const active = doc.activeElement;
+    const view = doc.defaultView;
+    const selection = () => {
+      const range = doc.getSelection();
+      return [range?.anchorNode, range?.anchorOffset, range?.focusNode, range?.focusOffset];
+    };
+    const original = selection();
+    const positions = new Map<Element, [number, number]>();
+    for (let node: Element | null = section; node; node = node.parentElement) positions.set(node, [node.scrollTop, node.scrollLeft]);
+    const owner = new AbortController();
+    const options = { signal: owner.signal, capture: true };
+    let changed = false;
+    const moved = () => { changed = true; };
+    const reading = () => { if (selection().some((part, i) => part !== original[i])) moved(); };
+    const scrolled = (event: Event) => {
+      const target = event.target === doc ? doc.scrollingElement : event.target;
+      if (!(target instanceof Element)) return;
+      const before = positions.get(target);
+      if (before ? target.scrollTop !== before[0] || target.scrollLeft !== before[1] : section.contains(target)) moved();
+    };
+    for (const event of ['focusin', 'input', 'change', 'keydown', 'pointerdown', 'copy', 'wheel', 'touchstart', 'compositionstart'])
+      doc.addEventListener(event, moved, options);
+    doc.addEventListener('selectionchange', reading, options);
+    doc.addEventListener('scroll', scrolled, options);
+    view?.addEventListener('blur', moved, options);
+    const stop = () => owner.abort();
+    signal.addEventListener('abort', stop, { once: true });
+    return { current() { reading(); return !changed && doc.activeElement === active; },
+      stop() { signal.removeEventListener('abort', stop); stop(); } };
   }
   async function native<T>(work: (child: string) => Promise<T>): Promise<T | null> {
     try { return await waitForNativeResponse(entry.useCurrent(work), 10_000); }
@@ -260,7 +293,7 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
       heldForm.node.setAttribute('aria-busy', 'true'); heldForm.save.setAttribute('aria-disabled', 'true');
       heldForm.channel.disabled = true; heldForm.date.readOnly = true;
     }
-    const visit = followPacketVisit(section);
+    const visit = watchIntent();
     const owns = () => visit.current() && doc.hasFocus() && doc.activeElement === control && !doc.getSelection()?.toString();
     announce(saving ? 'Save requested. Awaiting confirmation.' : 'Check requested.');
     let reply: Awaited<ReturnType<ReportPort['save']>> | null = null;

@@ -1111,7 +1111,7 @@ it.each([
 
 const reportContinuation = '0123456789abcdef'.repeat(4);
 const nativeReport = (n: number) => ({
-  reportId: savedId(200 + n), origin: 'applicant_reported', reportedChannel: 'email', applicationDate: null,
+  reportId: savedId(200 + n), origin: 'applicant_reported' as const, reportedChannel: 'email' as const, applicationDate: null,
   revision: 1, savedAt: '2026-03-01T12:00:00Z', changedAt: '2026-03-01T12:00:00Z', withdrawn: false,
 });
 const attempt = { reference: 'Original delivery', preview: 'Original preview', outcome: 'Submitted', receipt: 'Receipt A' };
