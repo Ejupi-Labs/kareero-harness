@@ -106,6 +106,21 @@ class InstalledCompanyDraft(unittest.TestCase):
                 self.assertEqual(str(failure.exception), "fixture-seed-" + failed_stage)
                 self.assertIn(str(failure.exception), draft.ACTOR_REASONS)
 
+    def test_failed_preparer_may_have_only_the_two_empty_success_headings(self):
+        failed = failed_seed(seed_marks()[:2])
+        empty = b"successes:\n\n"
+        def with_headings(contents):
+            return failed.replace(b"failures:\n", contents + b"failures:\n", 1)
+
+        for sample in (failed, with_headings(empty * 2)):
+            with self.assertRaisesRegex(applicant.CheckFailure, "^fixture-seed-owner$"):
+                draft.result(sample, draft.SEED, 101)
+            with self.assertRaisesRegex(applicant.CheckFailure, "^fixture-seed-exit$"):
+                draft.result(sample, draft.SEED, 0)
+        for contents in (empty, empty * 3, empty + b"    other\n" + empty):
+            with self.assertRaisesRegex(applicant.CheckFailure, "^fixture-seed-result$"):
+                draft.result(with_headings(contents), draft.SEED, 101)
+
     def test_untrusted_or_ambiguous_seed_transcript_supplies_no_stage(self):
         first, second, third = seed_marks()[:3]
         private = draft.PREFIX + message(self.item).decode()
