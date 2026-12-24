@@ -1,0 +1,220 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { mountApp } from './main';
+import { createAgentAdapter, type AgentSnapshot } from './local-agent-session';
+import { createNativeCampaignPacket } from './native-campaign-document-packet';
+import { fixtureId as id } from './campaign-cv-draft.test-fixture';
+import { savedPacketCvFixture } from './saved-campaign-packet-cv.test-fixture';
+import type { CampaignShortlist } from './campaign-shortlist';
+import type { Goal, GoalAdapter, Invoke } from './local-goals';
+import type { SavedBinding } from './saved-cv-inspection-contract';
+
+const packetRead = 'read_saved_campaign_packet_cv';
+const receiptRead = 'read_saved_campaign_cv_binding';
+const checkRecord = 'check_saved_campaign_cv_inspection';
+const compareText = 'compare_saved_campaign_packet_cv_text';
+const label = 'Check inspection record';
+const disposals: Array<() => void> = [];
+afterEach(() => {
+  for (const dispose of disposals.splice(0)) dispose();
+  Reflect.deleteProperty(window, '__KAREERO_CV_INSPECTION_RECORDS__');
+  document.getSelection()?.removeAllRanges();
+  document.body.replaceChildren();
+});
+
+function fixture(enabled = true) {
+  Object.defineProperty(window, '__KAREERO_CV_INSPECTION_RECORDS__', { configurable: true, value: enabled });
+  const data = savedPacketCvFixture();
+  const { packet, review, confirmed, matched, earlier } = data;
+  const goal: Goal = { id: earlier.selection.goalId, title: 'Earlier goal', aim: null, createdAt: '2026-12-01T10:00:00Z' };
+  const doc = review.document;
+  const { identity, verificationId, responseSha256, contentSha256, textSha256 } = review.draft.eligibility.observationRevision;
+  const binding: SavedBinding = {
+    review: review.operation, generatedOrigin: review.operation, format: 'docx', interpretation: 'document',
+    fileVersionId: doc.fileVersionId, filename: doc.filename, byteLength: doc.byteLength, contentDigest: doc.contentDigest,
+    opportunity: { goalId: goal.id, assessmentId: earlier.assessmentId, vacancyId: earlier.selection.vacancyId,
+      selectionRevision: earlier.selection.revision, postingIndex: earlier.selection.postingIndex,
+      context: { kind: 'campaign', campaignId: earlier.campaignId! },
+      observation: { ...identity, verificationId, responseSha256, contentSha256, textSha256 } },
+    lineage: { kind: 'draft', claimId: review.operation.operationId, draftId: id(501), root: data.records[0].operation,
+      revisionId: review.operation.operationId, parentRevisionId: data.records[0].operation.operationId, exportedReview: review.operation },
+  };
+  const reference = { kind: 'material_receipt', goalId: goal.id, operation: review.operation, document: doc };
+  const reads = vi.fn(async (): Promise<unknown> => structuredClone(confirmed));
+  const files = vi.fn(async (): Promise<unknown> => ({ state: 'confirmed', binding: structuredClone(binding) }));
+  const checks = vi.fn(async (): Promise<unknown> => ({ state: 'setup_available', binding: structuredClone(binding) }));
+  const candidate = { campaignId: earlier.campaignId, assessmentId: earlier.assessmentId, candidateDigest: 'a'.repeat(64),
+    title: review.draft.source.listingTitle, organization: null, officialIdentity: identity };
+  const call = vi.fn<Invoke>(async (command, args) => {
+    switch (command) {
+      case 'manage_goal_packet_candidate': {
+        const input = args?.input as { action: string };
+        if (input.action === 'list') return { version: 1, status: 'candidates', goalId: goal.id, candidates: [candidate], nextBefore: null };
+        if (input.action === 'get') return { version: 1, status: 'candidate', goalId: goal.id, ...candidate };
+        if (input.action === 'adopt') return { version: 1, status: 'adopted', goalId: goal.id, ...candidate,
+          selection: earlier.selection, vacancyId: earlier.selection.vacancyId, eligibility: packet.binding.eligibility };
+        throw new Error('Unrecognized candidate request');
+      }
+      case 'list_career_documents': return { documents: [...data.records.map(item => item.document), data.other], nextBefore: null };
+      case 'list_campaign_document_packets': return { packets: [packet], nextBefore: null };
+      case 'present_campaign_document_packet': return packet;
+      case packetRead: return reads();
+      case receiptRead: return files();
+      case checkRecord: return checks();
+      case compareText: return matched;
+      default: throw new Error('Unexpected request ' + command);
+    }
+  });
+  const retained = vi.fn<Invoke>(async command => {
+    if (command === 'open_saved_goal_entry') return { goal, entry: id(510) };
+    if (command === 'enter_person_agent') return { entry: id(511), session };
+    if (command === 'move_saved_materials_entry') return id(512);
+    if (command === 'leave_saved_goal_entry') return;
+    throw new Error('Unexpected retained command ' + command);
+  });
+  const session: AgentSnapshot = { goalId: goal.id, revision: 1, plan: [], events: [], vacancies: [], applications: [], turns: [],
+    context: { note: '', selectedVacancy: null, selectedVacancyId: null }, assessment: null, packet: null };
+  const adapter: GoalAdapter = {
+    today: async () => ({ ok: true, value: goal }), get: async () => ({ ok: true, value: goal }),
+    listSavedGoals: async () => ({ ok: true, value: { goals: [], nextGoalId: null } }),
+    create: async () => { throw new Error('Unexpected write'); },
+  };
+  const shortlist = async (): Promise<CampaignShortlist> => ({ goalId: goal.id,
+    eligible: [{ campaignId: earlier.campaignId, assessmentId: earlier.assessmentId, title: candidate.title,
+      disposition: 'eligible', rank: 1, location: null, sourceHost: 'boards.greenhouse.io', holds: [], unresolvedCitations: [], findings: [] }],
+    otherDecisions: [] });
+  const root = document.body.appendChild(document.createElement('main'));
+  const button = (text: string) => [...root.querySelectorAll<HTMLButtonElement>('button')].find(item => !item.hidden && item.textContent === text);
+  async function press(find: string | (() => HTMLButtonElement | null | undefined)) {
+    const lookup = typeof find === 'string' ? () => button(find) : find;
+    await vi.waitFor(() => expect(lookup()).toBeTruthy());
+    const control = lookup()!;
+    control.focus();
+    control.click();
+    return control;
+  }
+  async function open(path: 'Direct' | 'Agent' | 'reader' = 'reader') {
+    if (path === 'reader') {
+      const controller = createNativeCampaignPacket({ call, context: earlier, onBack: vi.fn() });
+      controller.mount(root); disposals.push(controller.dispose);
+    } else {
+      const app = mountApp(root, { adapter, retainedInvoke: retained, readCampaignShortlist: shortlist,
+        careerDocumentsInvoke: call, entrance: false, readAgentChoices: async () => ({ models: [], accounts: [] }),
+        agentAdapter: createAgentAdapter(async name => {
+          if (name === 'get_goal_agent_session') return session;
+          throw new Error('Unexpected Agent request');
+        }) });
+      disposals.push(app.dispose);
+      await press(() => root.querySelector('[data-action="open-recent"]'));
+      if (path === 'Direct') {
+        await press('Prepare application');
+        await press('Review documents for this vacancy');
+      } else {
+        await press(() => root.querySelector('[data-action="open-agent"]'));
+        await press('Review campaign documents');
+        await press(candidate.title + ' · Publication ' + [identity.authority, identity.tenant, identity.postingId].join(' / '));
+      }
+    }
+    await press('Open review');
+    await press(() => [...root.querySelectorAll<HTMLButtonElement>('button')].filter(item => item.textContent === 'Read saved CV')[1]);
+    await vi.waitFor(() => expect(button('Compare saved text')).toBeTruthy());
+  }
+  const commands = () => call.mock.calls.filter(([name]) => [packetRead, receiptRead, checkRecord, compareText].includes(name));
+  const prohibitWrites = () => expect(call.mock.calls.map(([name]) => name).filter(name =>
+    /^(setup|save|send|run|update|approve|review)_/u.test(name))).toEqual([]);
+  return { ...data, root, call, retained, reads, files, checks, button, press, open, binding, reference, commands, prohibitWrites };
+}
+const visible = (host: HTMLElement, value: string) => vi.waitFor(() => expect(host.textContent).toContain(value));
+const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+
+describe('checking a saved packet CV inspection record', () => {
+  it.each([['Direct', 'setup_available', 'Setup available'], ['Agent', 'uninspected', 'Uninspected']] as const)(
+    'checks the exact packet from %s with result %s through only passive native commands', async (path, state, message) => {
+      const f = fixture();
+      f.checks.mockResolvedValueOnce({ state, binding: f.binding });
+      await f.open(path);
+      expect(f.commands()).toHaveLength(1);
+      expect(f.commands()[0][0]).toBe(packetRead);
+      await f.press('Compare saved text');
+      const originalText = f.root.querySelector('[data-saved-cv-paragraph]');
+      expect(originalText).toBeTruthy();
+      const check = await f.press(label);
+      check.click();
+      await visible(f.root, message);
+      expect(f.root.querySelector('[data-saved-cv-paragraph]')).toBe(originalText);
+      const frozen = f.confirmed.reference;
+      expect(f.commands().slice(2)).toEqual([
+        [packetRead, { input: frozen }], [receiptRead, { input: f.reference }],
+        [checkRecord, { input: f.reference }], [packetRead, { input: frozen }],
+      ]);
+      expect(f.root.textContent).toContain(f.review.document.fileVersionId);
+      expect(f.button('Set up inspection records')).toBeUndefined();
+      expect(f.button('Compare with current draft')).toBeTruthy();
+      f.prohibitWrites();
+    });
+
+  it('keeps an ordinary build free of inspection requests and controls', async () => {
+    const f = fixture(false);
+    await f.open();
+    expect(f.button(label)).toBeUndefined();
+    expect(f.files).not.toHaveBeenCalled();
+    expect(f.checks).not.toHaveBeenCalled();
+  });
+
+  it.each(['generic original', 'failed Check', 'wrong binding'] as const)(
+    'preserves the original text for %s and reports only unconfirmed inspection', async kind => {
+      const f = fixture();
+      if (kind === 'generic original') f.files.mockResolvedValue({ state: 'confirmed', binding: {
+        ...f.binding, lineage: { kind: 'legacy', proof: 'generic_save_under_v2' },
+      } });
+      else if (kind === 'failed Check') f.checks.mockRejectedValue(new Error('Unavailable workspace'));
+      else f.checks.mockResolvedValue({ state: 'setup_available', binding: { ...f.binding, fileVersionId: id(987) } });
+      await f.open();
+      await f.press('Compare saved text');
+      const text = f.root.querySelector('[data-saved-cv-paragraph]');
+      await f.press(label);
+      await visible(f.root, 'Unconfirmed');
+      expect(f.root.querySelector('[data-saved-cv-paragraph]')).toBe(text);
+      expect(f.checks).toHaveBeenCalledTimes(kind === 'generic original' ? 0 : 1);
+      expect(f.reads).toHaveBeenCalledTimes(3);
+      f.prohibitWrites();
+    });
+
+  it.each(['equal bytes', 'wrong order'] as const)('retires the original actions for %s when the packet changes during Check', async change => {
+    const f = fixture();
+    await f.open();
+    await f.press('Compare saved text');
+    f.reads.mockResolvedValueOnce(f.confirmed).mockImplementationOnce(async () => {
+      const changed = structuredClone(f.confirmed);
+      if (change === 'equal bytes') changed.review.document.fileVersionId = id(987);
+      else changed.reference.packet.binding.members.reverse();
+      return changed;
+    });
+    await f.press(label);
+    await visible(f.root, 'Read saved CV again');
+    expect(f.button(label)).toBeUndefined();
+    expect(f.button('Compare saved text')).toBeUndefined();
+    expect(f.button('Compare with current draft')).toBeUndefined();
+    expect(f.root.textContent).not.toContain('Setup available');
+    f.prohibitWrites();
+  });
+
+  it('ignores a pending Check after Back and starts a cold read without a previous record', async () => {
+    const f = fixture();
+    let reply!: (result: unknown) => void;
+    f.checks.mockImplementationOnce(() => new Promise(resolve => { reply = resolve; }));
+    await f.open();
+    await f.press(label);
+    await vi.waitFor(() => expect(reply).toBeTypeOf('function'));
+    await f.press('Back to packet');
+    reply({ state: 'setup_available', binding: f.binding });
+    await tick();
+    expect(f.root.textContent).not.toContain('Setup available');
+    expect(f.root.querySelector('[data-saved-packet-cv-reader]')).toBeNull();
+    await f.press(() => [...f.root.querySelectorAll<HTMLButtonElement>('button')].filter(item => item.textContent === 'Read saved CV')[1]);
+    await vi.waitFor(() => expect(f.button(label)).toBeTruthy());
+    expect(f.checks).toHaveBeenCalledTimes(1);
+    expect(f.root.textContent).not.toContain('Setup available');
+    f.prohibitWrites();
+  });
+});
