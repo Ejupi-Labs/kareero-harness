@@ -11,6 +11,12 @@ on:
         default: false
         required: false
 
+      saved_search_word_export:
+        description: Save the exact Word pair in the fourth window and verify both folders
+        type: boolean
+        default: false
+        required: false
+
 permissions:
   contents: read
 
@@ -197,6 +203,7 @@ jobs:
       - name: Verify native package source and assemble default archive
         env:
           SAVED_SEARCH: ${{ github.event_name == 'workflow_dispatch' && inputs.saved_search == true }}
+          SAVED_SEARCH_WORD_EXPORT: ${{ github.event_name == 'workflow_dispatch' && inputs.saved_search_word_export == true }}
         run: |
           set -eu
           umask 077
@@ -220,6 +227,10 @@ jobs:
             case "$entered" in 0|42) ;; *) exit "$entered" ;; esac
             route=first-fact-attachment-handback
             if [ "$SAVED_SEARCH" = true ]; then route=saved-search; fi
+            if [ "${SAVED_SEARCH_WORD_EXPORT:-false}" = true ]; then
+              if [ "$SAVED_SEARCH" = true ]; then exit 2; fi
+              route=saved-search-word-export
+            fi
             bash tests/desktop-distribution/run_installed_inbox.sh "$1" "$output/package.json" "$EXPECTED_REVISION" "$tree" "$route"
             exit "$entered"
           fi
