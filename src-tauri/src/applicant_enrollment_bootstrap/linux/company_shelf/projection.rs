@@ -2,7 +2,10 @@
 //! company pair. Private reasons, proofs, observations and receipts are used only
 //! to verify the result and never cross the renderer boundary.
 use super::{
-    super::company_lifecycle::{Hex, ReadyShelf},
+    super::{
+        company_consent::{ReviewedChannel, ReviewedObservation},
+        company_lifecycle::{Hex, ReadyShelf},
+    },
     schema,
 };
 use crate::saved_goal_entries::CompanyLabel;
@@ -13,14 +16,14 @@ use uuid::Uuid;
 
 type Result<T> = std::result::Result<T, PrivateStoreUnavailable>;
 
-fn id(bytes: Vec<u8>) -> Result<[u8; 16]> {
+pub(super) fn id(bytes: Vec<u8>) -> Result<[u8; 16]> {
     let value: [u8; 16] = bytes.try_into().map_err(|_| PrivateStoreUnavailable)?;
     if value == [0; 16] {
         return Err(PrivateStoreUnavailable);
     }
     Ok(value)
 }
-fn digest(bytes: Vec<u8>) -> Result<[u8; 32]> {
+pub(super) fn digest(bytes: Vec<u8>) -> Result<[u8; 32]> {
     bytes.try_into().map_err(|_| PrivateStoreUnavailable)
 }
 
@@ -94,9 +97,11 @@ impl IdentityProof {
     }
 }
 
-pub(super) fn check_reviewed_observation(
-    value: &super::super::company_consent::ReviewedObservation,
-) -> Result<()> {
+pub(super) fn check_reviewed_observation(value: &ReviewedObservation) -> Result<()> {
+    reviewed_company_label(value).map(|_| ())
+}
+
+pub(super) fn reviewed_company_label(value: &ReviewedObservation) -> Result<CompanyLabel> {
     let proof = IdentityProof::parse(&value.source_proof)?;
     let address = |raw: &str| {
         let url = url::Url::parse(raw).map_err(|_| PrivateStoreUnavailable)?;
@@ -131,7 +136,11 @@ pub(super) fn check_reviewed_observation(
     {
         return Err(PrivateStoreUnavailable);
     }
-    Ok(())
+    Ok(CompanyLabel {
+        name: proof.name,
+        official_domain: proof.official_domain,
+        qualifier: proof.qualifier,
+    })
 }
 
 struct Association {
@@ -269,7 +278,12 @@ impl Observation {
         )?)
     }
 
-    fn verify(self, expected: [u8; 16], association: [u8; 16], company: [u8; 16]) -> Result<()> {
+    fn verify(
+        self,
+        expected: [u8; 16],
+        association: [u8; 16],
+        company: [u8; 16],
+    ) -> Result<ReviewedObservation> {
         if id(self.id)? != expected
             || id(self.association)? != association
             || id(self.company)? != company
@@ -291,47 +305,91 @@ impl Observation {
         {
             return Err(PrivateStoreUnavailable);
         }
-        match (
-            self.channel_destination.as_deref(),
-            self.channel_scope.as_deref(),
-            self.channel_instructions.as_deref(),
-            self.channel_excerpt.as_deref(),
+        let channel = match (
+            self.channel_destination,
+            self.channel_scope,
+            self.channel_instructions,
+            self.channel_excerpt,
         ) {
-            (None, None, None, None) => {}
+            (None, None, None, None) => None,
             (Some(destination), Some(scope), Some(instructions), Some(excerpt))
-                if identity_text(destination, 4096)
-                    && bounded_text(scope, 1024)
-                    && bounded_text(instructions, 16384)
-                    && bounded_text(excerpt, 16384) => {}
+                if identity_text(&destination, 4096)
+                    && bounded_text(&scope, 1024)
+                    && bounded_text(&instructions, 16384)
+                    && bounded_text(&excerpt, 16384) =>
+            {
+                Some(ReviewedChannel {
+                    destination,
+                    scope,
+                    instructions,
+                    excerpt,
+                })
+            }
             _ => return Err(PrivateStoreUnavailable),
-        }
-        let canonical = serde_json::to_vec(&(
-            Hex(expected),
-            Hex(association),
-            Hex(company),
-            &self.source_url,
-            &self.final_url,
-            &self.publisher,
-            self.observed_at,
-            &self.publisher_date,
-            &self.excerpt,
-            Hex(body_digest),
-            &self.source_proof,
-            &self.channel_destination,
-            &self.channel_scope,
-            &self.channel_instructions,
-            &self.channel_excerpt,
-        ))
-        .map_err(|_| PrivateStoreUnavailable)?;
-        let mut actual = Sha256::new();
-        actual.update(b"kareero-company-observation-v1\0");
-        actual.update(canonical);
-        let actual: [u8; 32] = actual.finalize().into();
-        if actual != expected_digest {
+        };
+        let observed = ReviewedObservation {
+            source_url: self.source_url,
+            final_url: self.final_url,
+            publisher: self.publisher,
+            observed_at: self.observed_at,
+            publisher_date: self.publisher_date,
+            excerpt: self.excerpt,
+            source_body_digest: body_digest,
+            source_proof: self.source_proof,
+            channel,
+        };
+        if evidence_digest(&observed, expected, association, company)? != expected_digest {
             return Err(PrivateStoreUnavailable);
         }
-        Ok(())
+        Ok(observed)
     }
+}
+
+pub(super) fn read_reviewed_observation(
+    rows: &PreparedRows<'_>,
+    observation: Uuid,
+    association: Uuid,
+    company: Uuid,
+) -> Result<ReviewedObservation> {
+    let observation = *observation.as_bytes();
+    let association = *association.as_bytes();
+    let company = *company.as_bytes();
+    Observation::read(rows, observation, association, company)?.verify(
+        observation,
+        association,
+        company,
+    )
+}
+
+pub(super) fn evidence_digest(
+    observed: &ReviewedObservation,
+    observation: [u8; 16],
+    association: [u8; 16],
+    company: [u8; 16],
+) -> Result<[u8; 32]> {
+    let channel = observed.channel.as_ref();
+    let canonical = serde_json::to_vec(&(
+        Hex(observation),
+        Hex(association),
+        Hex(company),
+        &observed.source_url,
+        &observed.final_url,
+        &observed.publisher,
+        observed.observed_at,
+        &observed.publisher_date,
+        &observed.excerpt,
+        Hex(observed.source_body_digest),
+        &observed.source_proof,
+        channel.map(|value| &value.destination),
+        channel.map(|value| &value.scope),
+        channel.map(|value| &value.instructions),
+        channel.map(|value| &value.excerpt),
+    ))
+    .map_err(|_| PrivateStoreUnavailable)?;
+    let mut actual = Sha256::new();
+    actual.update(b"kareero-company-observation-v1\0");
+    actual.update(canonical);
+    Ok(actual.finalize().into())
 }
 
 fn require_outcomes(
@@ -418,6 +476,8 @@ pub(super) fn qualify_store(rows: &PreparedRows<'_>, ready: &ReadyShelf) -> Resu
     Ok(())
 }
 
+pub(super) const ACTIVE_GOAL_LIMIT: u32 = 200;
+
 pub(super) fn read(
     rows: &PreparedRows<'_>,
     ready: &ReadyShelf,
@@ -444,7 +504,7 @@ pub(super) fn read(
         [goal.as_bytes().as_slice()],
         |row| row.get(0),
     )?;
-    if count > 200 {
+    if count > ACTIVE_GOAL_LIMIT {
         return Err(PrivateStoreUnavailable);
     }
     let cardinality: (u32, u32, u32) = rows.query_row(
