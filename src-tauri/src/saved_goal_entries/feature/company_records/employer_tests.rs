@@ -2,59 +2,148 @@
 //! identically named employers. Only the local application runtime is a mock.
 use super::*;
 use crate::applicant_enrollment_bootstrap::linux::company_shelf::follow::SourceCheckResponse;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tauri::{
-    WebviewUrl, WebviewWindowBuilder,
+    App, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
     ipc::{CallbackFn, InvokeBody},
-    test::{INVOKE_KEY, get_ipc_response, mock_builder},
+    test::{INVOKE_KEY, MockRuntime, get_ipc_response, mock_builder},
     webview::InvokeRequest,
 };
+
+#[derive(Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct FollowIdentity {
+    request: Uuid,
+    goal: Uuid,
+    company: Uuid,
+    association: Uuid,
+    observation: Uuid,
+}
+
+impl From<FollowReceipt> for FollowIdentity {
+    fn from(receipt: FollowReceipt) -> Self {
+        assert!(receipt.outcome == FollowOutcome::Saved);
+        Self {
+            request: receipt.request,
+            goal: receipt.goal,
+            company: receipt.company,
+            association: receipt.association,
+            observation: receipt.observation,
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct CompanySubject {
+    handle: Uuid,
+    original: FollowIdentity,
+    label: Value,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ColdEvidence {
+    goal: Uuid,
+    employer: CompanySubject,
+    namesake: CompanySubject,
+    owner: Value,
+    opening: Value,
+    broader: Value,
+    closure: Value,
+    retired_entry: Uuid,
+    retired_original: Value,
+    retired_review: Value,
+}
+
+fn employer_window(
+    profile: &std::path::Path,
+) -> (
+    App<MockRuntime>,
+    Arc<Entries>,
+    WebviewWindow<MockRuntime>,
+    Caller,
+) {
+    let entries = Arc::new(Entries::default());
+    let app = mock_builder()
+        .manage(Arc::clone(&entries))
+        .invoke_handler(tauri::generate_handler![
+            read_followed_companies_shelf,
+            super::super::employer_decisions::visit_employer_decisions
+        ])
+        .build(tauri::generate_context!())
+        .unwrap();
+    let main = WebviewWindowBuilder::new(&app, "main", WebviewUrl::App("index.html".into()))
+        .build()
+        .unwrap();
+    let caller = Caller::from_window(&main).unwrap();
+    assert_eq!(caller.profile, profile);
+    (app, entries, main, caller)
+}
+
+fn enter(entries: &Entries, caller: &Caller, issuer: &dyn ApplicantAuthority, goal: Uuid) -> Uuid {
+    let parent = entries.begin_open().unwrap();
+    entries
+        .accept_goal_with_applicant(caller, parent, goal, Some(issuer))
+        .unwrap();
+    parent
+}
+
+fn native_reply(main: &WebviewWindow<MockRuntime>, command: &str, input: Value) -> Value {
+    get_ipc_response(
+        main,
+        InvokeRequest {
+            cmd: command.into(),
+            callback: CallbackFn(0),
+            error: CallbackFn(1),
+            url: "tauri://localhost".parse().unwrap(),
+            body: InvokeBody::Json(json!({"input":input})),
+            headers: Default::default(),
+            invoke_key: INVOKE_KEY.into(),
+        },
+    )
+    .map(|ok| ok.deserialize::<Value>().unwrap())
+    .unwrap_or(Value::Null)
+}
+
+fn resolve_company(
+    entries: &Entries,
+    caller: &Caller,
+    child: Uuid,
+    published: &Value,
+) -> CompanySubject {
+    let handle = Uuid::parse_str(published["company"].as_str().unwrap()).unwrap();
+    entries
+        .with_company_records(caller, child, |records| {
+            let row = records.selected(child, handle)?;
+            assert_eq!(
+                serde_json::to_value(row.summary(handle)).unwrap(),
+                *published
+            );
+            Ok(CompanySubject {
+                handle,
+                original: (*row.saved.original_receipt().receipt()).into(),
+                label: serde_json::to_value(row.saved.label()).unwrap(),
+            })
+        })
+        .unwrap()
+}
 
 impl Entries {
     pub(crate) fn prove_original_employer_choice(
         profile: &std::path::Path,
         issuer: &dyn ApplicantAuthority,
-        goal: Uuid,
+        follows: [FollowReceipt; 2],
         private_reason: &str,
         unchanged: impl Fn(),
-    ) {
-        let entries = Arc::new(Self::default());
-        let app = mock_builder()
-            .manage(Arc::clone(&entries))
-            .invoke_handler(tauri::generate_handler![
-                read_followed_companies_shelf,
-                super::super::employer_decisions::visit_employer_decisions
-            ])
-            .build(tauri::generate_context!())
-            .unwrap();
-        let main = WebviewWindowBuilder::new(&app, "main", WebviewUrl::App("index.html".into()))
-            .build()
-            .unwrap();
-        let caller = Caller::from_window(&main).unwrap();
-        assert_eq!(caller.profile, profile);
-        let enter = || {
-            let parent = entries.begin_open().unwrap();
-            entries
-                .accept_goal_with_applicant(&caller, parent, goal, Some(issuer))
-                .unwrap();
-            parent
-        };
+    ) -> Value {
+        let goal = follows[0].goal;
+        assert_eq!(follows[1].goal, goal);
+        let (_app, entries, main, caller) = employer_window(profile);
+        let enter = || enter(&entries, &caller, issuer, goal);
         let request = |command: &str, input: Value| {
-            let reply = get_ipc_response(
-                &main,
-                InvokeRequest {
-                    cmd: command.into(),
-                    callback: CallbackFn(0),
-                    error: CallbackFn(1),
-                    url: "tauri://localhost".parse().unwrap(),
-                    body: InvokeBody::Json(json!({"input":input})),
-                    headers: Default::default(),
-                    invoke_key: INVOKE_KEY.into(),
-                },
-            );
-            let value = reply
-                .map(|ok| ok.deserialize::<Value>().unwrap())
-                .unwrap_or(Value::Null);
+            let value = native_reply(&main, command, input);
             assert!(!value.to_string().contains(private_reason));
             value
         };
@@ -77,12 +166,18 @@ impl Entries {
         let companies = request("read_followed_companies_shelf", json!({"entry":entry}));
         let rows = companies["companies"].as_array().unwrap();
         assert_eq!(rows.len(), 2);
-        let choose = |domain| {
+        let subject = |domain| {
             let row = rows
                 .iter()
                 .find(|row| row["officialDomain"] == domain)
                 .unwrap();
-            let company = Uuid::parse_str(row["company"].as_str().unwrap()).unwrap();
+            resolve_company(&entries, &caller, entry, row)
+        };
+        let employer = subject("alder.example");
+        let namesake_subject = subject("other-alder.example");
+        assert!(employer.original == follows[0].into());
+        assert!(namesake_subject.original == follows[1].into());
+        let choose = |company| {
             let key = entries
                 .select_company_detail(&caller, Selected { entry, company })
                 .unwrap();
@@ -90,7 +185,7 @@ impl Entries {
             assert_eq!(detail.evidence, key.evidence);
             key
         };
-        let first = choose("alder.example");
+        let first = choose(employer.handle);
         let review = |evidence: Uuid| {
             visit(json!({"action":"review-exclusion","entry":entry,"evidence":evidence}))
         };
@@ -101,11 +196,11 @@ impl Entries {
         assert_eq!(old["status"], "ready");
         assert_eq!(old["employer"]["officialDomain"], "alder.example");
         assert_eq!(old["owner"], initial["owner"]);
-        let namesake = choose("other-alder.example");
+        let namesake = choose(namesake_subject.handle);
         assert_ne!(namesake.company, first.company);
         assert_ne!(confirm(&old["review"], "this-goal")["status"], "excluded");
         assert_ne!(review(first.evidence)["status"], "ready");
-        let key = choose("alder.example");
+        let key = choose(employer.handle);
         let identified = visit(json!({"entry":entry,"action":"identify","evidence":key.evidence}));
         assert_eq!(identified["status"], "verified");
         assert_eq!(identified["employer"], old["employer"]);
@@ -139,7 +234,7 @@ impl Entries {
         entries
             .finish_official_check(&main, pending, SourceCheckResponse::WrongPublisher)
             .unwrap();
-        let withdrawn = choose("alder.example");
+        let withdrawn = choose(employer.handle);
         assert_ne!(review(withdrawn.evidence)["status"], "ready");
 
         // A fresh Direct entry must recover the original from storage, even
@@ -191,5 +286,156 @@ impl Entries {
         assert!(rows.iter().any(|row| row["state"] == "closed"
             && row["scope"] == "this-goal"
             && row.get("selector").is_none()));
+        serde_json::to_value(ColdEvidence {
+            goal,
+            employer,
+            namesake: namesake_subject,
+            owner: initial["owner"].clone(),
+            opening: result["decision"].clone(),
+            broader: wide,
+            closure: closed,
+            retired_entry: returned,
+            retired_original: original["selector"].clone(),
+            retired_review: undo["review"].clone(),
+        })
+        .unwrap()
+    }
+
+    pub(crate) fn prove_cold_employer_choice(
+        profile: &std::path::Path,
+        issuer: &dyn ApplicantAuthority,
+        handoff: Value,
+    ) {
+        let expected: ColdEvidence = serde_json::from_value(handoff).unwrap();
+        let (_app, entries, main, caller) = employer_window(profile);
+        let visit = |input| native_reply(&main, "visit_employer_decisions", input);
+        let page = |entry| visit(json!({"entry":entry,"action":"shelf","after":null}));
+        let check = |entry, original: &Value| {
+            visit(json!({"entry":entry,"action":"check","original":original}))
+        };
+        // Only a new Direct goal entry can issue this process's selectors.
+        // Old capabilities are passed exclusively to negative probes.
+        let fresh = enter(&entries, &caller, issuer, expected.goal);
+        assert_ne!(fresh, expected.retired_entry);
+        assert!(page(expected.retired_entry).is_null());
+        assert!(check(fresh, &expected.retired_original).is_null());
+        assert!(check(fresh, &expected.retired_review).is_null());
+
+        let history = page(fresh);
+        assert_eq!(history["status"], "available");
+        assert_eq!(history["owner"], expected.owner);
+        assert!(history["next"].is_null());
+        let decisions = history["decisions"].as_array().unwrap();
+        assert_eq!(decisions.len(), 2);
+        let broader = decisions
+            .iter()
+            .find(|row| row["scope"] == "all-goals")
+            .unwrap();
+        let closed = decisions
+            .iter()
+            .find(|row| row["scope"] == "this-goal")
+            .unwrap();
+        assert_eq!(broader["state"], "active");
+        assert_eq!(closed["state"], "closed");
+        assert!(closed.get("selector").is_none());
+        assert_eq!(closed["employer"], expected.opening["employer"]);
+        assert_eq!(closed["committedAt"], expected.opening["committedAt"]);
+        assert_eq!(closed["closedAt"], expected.closure["decision"]["closedAt"]);
+        assert_eq!(closed["applicableCoverage"], json!(["all-goals"]));
+
+        let originals = history["originals"].as_array().unwrap();
+        assert_eq!(originals.len(), 3);
+        let read = |kind: &str, scope: &str| {
+            let mut matching = originals
+                .iter()
+                .filter(|item| item["kind"] == kind && item["scope"] == scope);
+            let original = matching
+                .next()
+                .expect("the applicable original was retained");
+            assert!(matching.next().is_none());
+            assert_eq!(original["employer"], expected.opening["employer"]);
+            assert_ne!(original["selector"], expected.retired_original);
+            assert_ne!(original["selector"], expected.retired_review);
+            check(fresh, &original["selector"])
+        };
+        let opening = read("exclusion", "this-goal");
+        assert_eq!(opening["status"], "excluded");
+        assert_eq!(opening["decision"], expected.closure["decision"]);
+        assert_eq!(opening["applicableCoverage"], json!(["all-goals"]));
+        assert_eq!(
+            read("exclusion", "all-goals"),
+            expected.broader_with_current_coverage()
+        );
+        assert_eq!(read("reinstatement", "this-goal"), expected.closure);
+
+        // The account still has both saved namesakes. The withdrawn
+        // original remains the one checked above, under its distinct cue.
+        let company_entry = entries
+            .change_feature(
+                &caller,
+                fresh,
+                SavedGoalFeature::FollowedCompanies,
+                false,
+                issuer,
+            )
+            .unwrap();
+        let companies = native_reply(
+            &main,
+            "read_followed_companies_shelf",
+            json!({"entry":company_entry}),
+        );
+        let companies = companies["companies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|published| resolve_company(&entries, &caller, company_entry, published))
+            .collect::<Vec<_>>();
+        assert_eq!(companies.len(), 2);
+        let selected = companies
+            .iter()
+            .find(|row| row.original == expected.employer.original)
+            .unwrap();
+        let namesake = companies
+            .iter()
+            .find(|row| row.original == expected.namesake.original)
+            .unwrap();
+        assert_ne!(selected.handle, namesake.handle);
+        for fresh in [selected, namesake] {
+            assert_ne!(fresh.handle, expected.employer.handle);
+            assert_ne!(fresh.handle, expected.namesake.handle);
+        }
+        assert_eq!(selected.label, expected.employer.label);
+        assert_eq!(namesake.label, expected.namesake.label);
+        assert_eq!(selected.label["name"], namesake.label["name"]);
+        assert_ne!(
+            selected.label["officialDomain"],
+            namesake.label["officialDomain"]
+        );
+        assert_eq!(
+            selected.label["officialDomain"],
+            expected.opening["employer"]["officialDomain"]
+        );
+        let key = entries
+            .select_company_detail(
+                &caller,
+                Selected {
+                    entry: company_entry,
+                    company: selected.handle,
+                },
+            )
+            .unwrap();
+        let detail = entries.read_current_company(&main, key).unwrap();
+        assert_eq!(detail.check_status, "wrong_publisher");
+        let withdrawn =
+            visit(json!({"entry":company_entry,"action":"identify","evidence":key.evidence}));
+        assert_ne!(withdrawn["status"], "verified");
+    }
+}
+
+impl ColdEvidence {
+    fn broader_with_current_coverage(&self) -> Value {
+        let mut receipt = self.broader.clone();
+        receipt["applicableCoverage"] = json!(["all-goals"]);
+        receipt
     }
 }
