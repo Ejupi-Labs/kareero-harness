@@ -10,6 +10,8 @@ import type { OriginalReportReceipt } from './previous-report-saves';
 import { samePersonalRevision, type ReportChangeAction, type ReportChangeRequest, type ReportChangeReceipt,
   type ReportChanges, type ReportRevision } from './personal-report-changes';
 import type { SavedGoalFeatureEntry } from './retained-search-entry';
+import { personalReportResponseView } from './personal-report-response-view';
+import type { ReportResponses } from './personal-report-responses';
 
 type ReportPort = ReturnType<typeof personalApplicationReports>;
 type CampaignEmailPort = {
@@ -36,6 +38,7 @@ type Form = {
 type ReportCard = {
   node: HTMLElement; current: HTMLElement; report: ApplicantReport; original: Committed;
   actions: HTMLElement; panel: HTMLElement; correct: HTMLButtonElement; withdraw: HTMLButtonElement; review: HTMLButtonElement;
+  respond: HTMLButtonElement; responses: HTMLButtonElement;
 };
 type ChangeDraft = {
   card: ReportCard; previous: ApplicantReport; original: OriginalReportReceipt; action: ReportChangeAction;
@@ -49,7 +52,7 @@ type Inspection = { card: ReportCard; invoking: HTMLButtonElement; node: HTMLEle
 /** The ordinary personal section has one list of receipts and one deliberate reporting action. */
 export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElement, leave: HTMLButtonElement,
   posting: PostingReference, entry: SavedGoalFeatureEntry<'prior_application_history'>, port: ReportPort, changes: ReportChanges,
-  initial: PersonalReports, signal: AbortSignal, currentPosting: () => Promise<boolean>, campaignEmail?: CampaignEmailPort) {
+  responsePort: ReportResponses, initial: PersonalReports, signal: AbortSignal, currentPosting: () => Promise<boolean>, campaignEmail?: CampaignEmailPort) {
   const doc = section.ownerDocument;
   const live = () => !signal.aborted && section.isConnected;
   const make = <K extends keyof HTMLElementTagNameMap>(tag: K, text = '', className = '') => {
@@ -120,6 +123,10 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
   let permitted = initial.newReport === 'offered';
   const used = new Set(initial.originals.map(original => original.requestId));
   const entries = new Map<string, ReportCard>();
+  const responses = personalReportResponseView({ section, posting, port: responsePort, signal, native, currentPosting,
+    refresh: current => refresh(undefined, undefined, current), available: setAvailable, changed: renderAction,
+    settled: () => view.originals.every(original => original.state === 'committed_original'),
+    selectionIn, waitOutside, watchIntent, announce, used });
   const changeOffers = new Map<string, string>();
   let edit: ChangeDraft | null = null;
   let inspection: Inspection | null = null;
@@ -274,6 +281,8 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
       return 'Finish or cancel the current application report before recording an employer reply.';
     }
     if (busy) return 'Wait for the current personal report action to finish before recording an employer reply.';
+    if (responses.unresolved()) return 'Check the response on your personal report before recording an employer reply.';
+    if (responses.active()) return 'Return to your report before recording an employer reply.';
     if (edit?.phase === 'uncertain') return 'Check this change before recording an employer reply.';
     if (edit && edit.phase !== 'confirmed') return 'Finish or cancel the current report change before recording an employer reply.';
     if (form?.request && !form.completed) {
@@ -417,8 +426,10 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
   record.className = 'button button-primary';
   record.setAttribute('aria-describedby', recordHelp.id);
   recordSlot.append(recordHelp);
-  function changeLocked() { return !!(edit || inspection || changeBlocked); }
-  function canInspect() { return !handoffPending && !busy && !edit && !inspection && (!form || form.completed) && !unlisted; }
+  function changeLocked() { return !!(edit || inspection || responses.active() || changeBlocked); }
+  function canInspect() {
+    return !handoffPending && !busy && !edit && !inspection && !responses.active() && (!form || form.completed) && !unlisted;
+  }
   function canChange() {
     return canInspect() && !changeBlocked && view.originals.every(original => original.state === 'committed_original');
   }
@@ -444,6 +455,8 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
     sync(card.correct, !card.report.withdrawn, canChange());
     sync(card.withdraw, !card.report.withdrawn, canChange());
     sync(card.review, card.report.revision! > 1, canInspect());
+    sync(card.respond, !card.report.withdrawn, canChange());
+    sync(card.responses, true, canInspect());
   }
   function renderRecovery(card: RecoveryCard) {
     const saved = unlisted?.requestId === card.original.requestId;
@@ -584,8 +597,15 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
           correct: button('Correct report', () => { void openChange(card, 'correct'); }),
           withdraw: button('Withdraw report', () => { void openChange(card, 'withdraw'); }),
           review: button('Review changes', () => { void openChanges(card); }),
+          respond: button('Record a response', () => {
+            if (live() && canChange() && !card.report.withdrawn) responses.record(card, card.respond);
+          }),
+          responses: button('View responses', () => {
+            if (live() && canInspect()) void responses.read(card, card.responses);
+          }),
         };
-        for (const control of [card.correct, card.withdraw, card.review]) {
+        card.respond.dataset.reportRecovery = ''; card.responses.dataset.reportRecovery = '';
+        for (const control of [card.correct, card.withdraw, card.review, card.respond, card.responses]) {
           control.setAttribute('aria-label', `${control.textContent} · Save ${original.saveNumber}`);
           control.setAttribute('aria-describedby', 'application-history-posting ' + heading.id);
           control.addEventListener('blur', () => renderCardActions(card));
