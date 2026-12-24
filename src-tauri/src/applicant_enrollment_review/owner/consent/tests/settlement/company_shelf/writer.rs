@@ -1200,3 +1200,5 @@ fn record_controlled_later_observation(pair: &Path, original: FollowReceipt, dom
     });
     observation
 }
+
+mod source_check;

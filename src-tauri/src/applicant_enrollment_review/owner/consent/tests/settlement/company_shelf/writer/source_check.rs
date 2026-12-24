@@ -1,0 +1,330 @@
+use super::*;
+use crate::applicant_enrollment_bootstrap::linux::{
+    Unconfirmed,
+    company_shelf::follow::{
+        CompanyCheckStatus, CompanyDetail, SavedCompany, SourceCheckCut, SourceCheckResponse,
+        SourceEvidence,
+    },
+};
+use std::{
+    cell::RefCell,
+    ffi::CString,
+    io::{ErrorKind, Read},
+    os::{
+        fd::{AsRawFd, FromRawFd},
+        unix::ffi::OsStrExt,
+    },
+};
+
+struct OriginalSourceFixture {
+    config: PathBuf,
+    location: PathBuf,
+    pair: PathBuf,
+    initial: Frame,
+    original: ConfirmedFollow,
+    receipt: FollowReceipt,
+}
+
+impl OriginalSourceFixture {
+    fn install() -> Option<Self> {
+        let (location, config) = isolated_application_paths()?;
+        confirm_with_original_writing(&location, &config);
+        let initial = start_frame(&config, &location);
+        let prefix = original_bytes(&config).1;
+        let original = input(&initial, goal(&location)).freeze().unwrap();
+        let receipt = submit_follow(&config, &location, &original).unwrap();
+        assert_eq!(receipt.outcome, FollowOutcome::Saved);
+        let pair = pair_location(
+            &config,
+            &location,
+            &initial,
+            &frames(&original_bytes(&config).1, &prefix),
+        );
+        Some(Self {
+            config,
+            location,
+            pair,
+            initial,
+            original,
+            receipt,
+        })
+    }
+
+    fn read(
+        &self,
+        original: &ConfirmedFollow,
+        receipt: FollowReceipt,
+    ) -> (SavedCompany, CompanyDetail) {
+        write_company_follow(
+            &self.config,
+            &self.location,
+            original,
+            &|selection, goal| held(original, selection, goal),
+            |_, _, _| panic!("the previously committed Follow must remain passive"),
+            |rows, ready| {
+                assert!(follow::confirm(rows, ready, original)? == receipt);
+                let company = follow::saved_companies(rows, ready, original.goal())?
+                    .into_iter()
+                    .find(|company| company.original_receipt().receipt() == &receipt)
+                    .ok_or(PrivateStoreUnavailable)?;
+                let detail = follow::read_company(rows, ready, original.goal(), &company)?;
+                Ok((company, detail))
+            },
+        )
+        .unwrap()
+    }
+
+    fn apply(
+        &self,
+        company: &SavedCompany,
+        expected: &SourceEvidence,
+        response: SourceCheckResponse,
+        pre_effect: &dyn Fn(SourceCheckCut) -> bool,
+    ) -> Result<CompanyCheckStatus, Unconfirmed> {
+        with_original_company_writer(&self.config, &self.location, |writer| {
+            writer.check_company_source(
+                self.original.goal(),
+                company,
+                expected,
+                response,
+                &|selection, goal| held(&self.original, selection, goal),
+                pre_effect,
+            )
+        })
+    }
+
+    fn store(&self) -> [Vec<u8>; 2] {
+        [
+            "followed-companies.sqlite3",
+            "followed-companies.sqlite3-journal",
+        ]
+        .map(|name| fs::read(self.pair.join(name)).unwrap())
+    }
+}
+
+fn held(original: &ConfirmedFollow, selection: &ApplicantSelection, goal: Uuid) -> bool {
+    selection.applicant_id == original.owner().applicant
+        && selection.enrollment_generation == original.owner().enrollment
+        && selection.selection_generation == original.owner().selection
+        && goal == original.goal()
+}
+
+// Independent kernel observation of the exact fixture files while a review
+// can still go stale. Discard the watch only on our actual pager admission.
+struct BeforeSourceEffect {
+    pending: RefCell<Option<File>>,
+    admissions: Cell<u32>,
+}
+
+impl BeforeSourceEffect {
+    fn observe(pair: &Path) -> Self {
+        let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+        assert!(fd >= 0);
+        let file = unsafe { File::from_raw_fd(fd) };
+        for leaf in [
+            "followed-companies.sqlite3",
+            "followed-companies.sqlite3-journal",
+        ] {
+            let path = pair.join(leaf);
+            let name = CString::new(path.as_os_str().as_bytes()).unwrap();
+            let mask =
+                libc::IN_MODIFY | libc::IN_CLOSE_WRITE | libc::IN_DELETE_SELF | libc::IN_MOVE_SELF;
+            assert!(unsafe { libc::inotify_add_watch(file.as_raw_fd(), name.as_ptr(), mask) } >= 0);
+        }
+        Self {
+            pending: RefCell::new(Some(file)),
+            admissions: Cell::new(0),
+        }
+    }
+
+    fn current(&self) -> bool {
+        let mut pending = self.pending.borrow_mut();
+        if let Some(file) = pending.as_mut() {
+            let event = file.read(&mut [0u8; 1024]);
+            if event.is_err_and(|error| error.kind() == ErrorKind::WouldBlock) {
+                return true;
+            }
+        }
+        pending.take();
+        false
+    }
+
+    fn at(&self, cut: SourceCheckCut) -> bool {
+        if !self.current() {
+            return false;
+        }
+        if cut == SourceCheckCut::BeginOwnChanges {
+            self.pending.borrow_mut().take();
+            self.admissions.set(self.admissions.get() + 1);
+        }
+        true
+    }
+}
+
+#[test]
+fn existing_source_check_keeps_the_original_follow_and_retains_changed_evidence() {
+    let Some(fixture) = OriginalSourceFixture::install() else {
+        return;
+    };
+    let other = input(&fixture.initial, goal(&fixture.location))
+        .freeze()
+        .unwrap();
+    let other_receipt = submit_follow(&fixture.config, &fixture.location, &other).unwrap();
+    assert_eq!(fixture.receipt.company, other_receipt.company);
+    assert_ne!(fixture.receipt.association, other_receipt.association);
+    let account_before = original_bytes(&fixture.config);
+    let (_, other_before) = fixture.read(&other, other_receipt);
+    let (company, original) = fixture.read(&fixture.original, fixture.receipt);
+    assert_eq!(original.expected.current().source_url, URL);
+    assert!(original.expected.saved() == &company);
+    let mut same_page = original.current.clone();
+    same_page.observed_at += 60;
+    same_page.source_body_digest = [0x12; 32];
+    let watch = BeforeSourceEffect::observe(&fixture.pair);
+    assert_eq!(
+        fixture.apply(
+            &company,
+            &original.expected,
+            SourceCheckResponse::Page(same_page),
+            &|cut| watch.at(cut)
+        ),
+        Ok(CompanyCheckStatus::Unchanged)
+    );
+    assert_eq!(watch.admissions.get(), 1);
+    let (_, unchanged) = fixture.read(&fixture.original, fixture.receipt);
+    assert_eq!(unchanged.check_status, CompanyCheckStatus::Unchanged);
+    assert!(unchanged.current == original.current && unchanged.history.is_empty());
+
+    let mut revised = original.current.clone();
+    revised.observed_at += 120;
+    revised.excerpt = "The original official page now explains the workshop programme.".into();
+    revised.publisher_date = Some("2023-11-15".into());
+    revised.source_body_digest = [0x13; 32];
+    revised.channel = None;
+    let watch = BeforeSourceEffect::observe(&fixture.pair);
+    assert_eq!(
+        fixture.apply(
+            &company,
+            &unchanged.expected,
+            SourceCheckResponse::Page(revised.clone()),
+            &|cut| watch.at(cut)
+        ),
+        Ok(CompanyCheckStatus::Changed)
+    );
+    assert_eq!(watch.admissions.get(), 1);
+    let (_, changed) = fixture.read(&fixture.original, fixture.receipt);
+    assert_eq!(changed.check_status, CompanyCheckStatus::Changed);
+    assert_eq!(changed.reason, REASON);
+    assert!(changed.original == original.original && changed.current == revised);
+    assert_eq!(changed.history.len(), 1);
+    assert!(changed.history[0].observation() == &original.current);
+    assert!(changed.history[0].observation().channel.is_some());
+    assert!(changed.current.channel.is_none());
+
+    let mut foreign = revised.clone();
+    foreign.source_proof = PROOF.replace("Alder Works", "A different publisher");
+    foreign.publisher = "A different publisher".into();
+    let watch = BeforeSourceEffect::observe(&fixture.pair);
+    assert_eq!(
+        fixture.apply(
+            &company,
+            &changed.expected,
+            SourceCheckResponse::Page(foreign),
+            &|cut| watch.at(cut)
+        ),
+        Ok(CompanyCheckStatus::WrongPublisher)
+    );
+    let (_, held_source) = fixture.read(&fixture.original, fixture.receipt);
+    let watch = BeforeSourceEffect::observe(&fixture.pair);
+    assert_eq!(
+        fixture.apply(
+            &company,
+            &held_source.expected,
+            SourceCheckResponse::Unavailable,
+            &|cut| watch.at(cut)
+        ),
+        Ok(CompanyCheckStatus::Unavailable)
+    );
+    let (_, unavailable) = fixture.read(&fixture.original, fixture.receipt);
+    assert_eq!(unavailable.check_status, CompanyCheckStatus::Unavailable);
+    assert_eq!(unavailable.reason, REASON);
+    assert!(unavailable.current == revised && unavailable.history == changed.history);
+    assert!(unavailable.original == original.original);
+    assert!(fixture.read(&other, other_receipt).1 == other_before);
+    assert_eq!(original_bytes(&fixture.config), account_before);
+    println!("\nKAREERO_COMPANY_SHELF_CHECK source original=1 history=1");
+}
+
+#[test]
+fn source_check_rejects_an_intervening_writer_even_when_its_status_is_identical() {
+    let Some(fixture) = OriginalSourceFixture::install() else {
+        return;
+    };
+    let (company, original) = fixture.read(&fixture.original, fixture.receipt);
+    let apply_now = |expected: &SourceEvidence, response| {
+        let watch = BeforeSourceEffect::observe(&fixture.pair);
+        let outcome = fixture.apply(&company, expected, response, &|cut| watch.at(cut));
+        assert_eq!(watch.admissions.get(), 1);
+        outcome
+    };
+    assert_eq!(
+        apply_now(&original.expected, SourceCheckResponse::Unavailable),
+        Ok(CompanyCheckStatus::Unavailable)
+    );
+    let (_, earlier) = fixture.read(&fixture.original, fixture.receipt);
+    let stale = BeforeSourceEffect::observe(&fixture.pair);
+    let before = fixture.store();
+    assert!(fixture.read(&fixture.original, fixture.receipt).1 == earlier);
+    assert!(
+        stale.current(),
+        "the exact passive reread must leave the witness current"
+    );
+    assert_eq!(
+        apply_now(&earlier.expected, SourceCheckResponse::Unavailable),
+        Ok(CompanyCheckStatus::Unavailable)
+    );
+    let after_same_status = fixture.store();
+    assert_ne!(
+        after_same_status[0], before[0],
+        "the equal disposition made a real durable commit"
+    );
+    assert!(fixture.read(&fixture.original, fixture.receipt).1 == earlier);
+    assert!(
+        fixture
+            .apply(
+                &company,
+                &earlier.expected,
+                SourceCheckResponse::WrongPublisher,
+                &|cut| stale.at(cut)
+            )
+            .is_err()
+    );
+    assert_eq!(stale.admissions.get(), 0);
+    assert_eq!(fixture.store(), after_same_status);
+
+    let stale = BeforeSourceEffect::observe(&fixture.pair);
+    assert_eq!(
+        apply_now(&earlier.expected, SourceCheckResponse::WrongPublisher),
+        Ok(CompanyCheckStatus::WrongPublisher)
+    );
+    let (_, intervening) = fixture.read(&fixture.original, fixture.receipt);
+    assert_eq!(
+        apply_now(&intervening.expected, SourceCheckResponse::Unavailable),
+        Ok(CompanyCheckStatus::Unavailable)
+    );
+    let after_round_trip = fixture.store();
+    assert!(fixture.read(&fixture.original, fixture.receipt).1 == earlier);
+    assert!(
+        fixture
+            .apply(
+                &company,
+                &earlier.expected,
+                SourceCheckResponse::WrongPublisher,
+                &|cut| stale.at(cut)
+            )
+            .is_err()
+    );
+    assert_eq!(stale.admissions.get(), 0);
+    assert_eq!(fixture.store(), after_round_trip);
+    println!("\nKAREERO_COMPANY_SHELF_CHECK source same=1 roundtrip=1");
+}
