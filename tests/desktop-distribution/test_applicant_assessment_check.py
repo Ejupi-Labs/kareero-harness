@@ -247,7 +247,7 @@ class AssessmentChecks(unittest.TestCase):
 
             def invoke(binary, root, env, args):
                 if "--list" in args:
-                    return CASES[case] + ": test\\n"
+                    return CASES[case] + ": test\n"
                 roots.append(root)
                 raise subprocess.CalledProcessError(101, ["/private/binary"], output=failure)
 

@@ -132,6 +132,23 @@ REPORT_STEPS = {
                         "originals", "namesake", "unrelated", "complete"),
 }
 REPORT_PROGRESS = "KAREERO_REPORT_PROGRESS"
+COMPANY_EXISTING_PROGRESS = tuple(
+    (case.removeprefix("report-"), step)
+    for case in REPORT_RETURN for step in REPORT_STEPS[case]
+    if step not in ("enrollment", "unused_witness", "handoff", "complete")
+)
+COMPANY_FIXTURE_SOURCE = "src/applicant_enrollment_review/owner/consent/tests/settlement/company_shelf"
+# Only these checked fixture files can supply a bounded line number. Keep
+# checkout paths, compiler output, payloads and process IDs private.
+COMPANY_PANIC_SOURCES = {
+    COMPANY_FIXTURE_SOURCE + ".rs": ("company-fixture", 512, COMPANY_CASES),
+    COMPANY_FIXTURE_SOURCE + "/projection.rs": ("company-projection", 1024, ("company-reader",)),
+    COMPANY_FIXTURE_SOURCE + "/writer.rs": ("company-writer", 1024, COMPANY_WRITES),
+    "src/saved_goal_entries/application_history/tests.rs": ("report-fixture", 1200, ("company-existing",)),
+    "src/saved_goal_entries/application_history/tests/report_revisions_visit.rs":
+        ("report-revisions", 512, ("company-existing",)),
+}
+
 CHECK_SIGNALS = ("KAREERO_ACCOUNT_CHECK", "KAREERO_WRITING_CHECK", "KAREERO_LOCAL_LETTER_CHECK",
                  "KAREERO_REPORT_STORAGE_CHECK", "KAREERO_PERSONAL_APPLICATION_CHECK",
                  "KAREERO_COMPANY_SHELF_CHECK", "KAREERO_COMPANY_WRITE_CHECK")
@@ -211,31 +228,79 @@ def check_report_progress(case, lines, start, finish, complete):
     return REPORT_STEPS[case][len(seen) - 1]
 
 
+def failed_case_capture(case, output):
+    # Attribute diagnostics only to a complete, exact one-test failure record.
+    require(isinstance(output, str) and len(output) <= 1024 * 1024)
+    lines = output.splitlines()
+    selector = CASES[case]
+    header = f"---- {selector} stdout ----"
+    failed = f"test {selector} ... FAILED"
+    results = [line for line in lines if line.startswith("test result:")]
+    headings = [line for line in lines if line.startswith("---- ") and line.endswith(" ----")]
+    tests = [line for line in lines if line.startswith("test ") and not line.startswith("test result:")]
+    summaries = [index for index, line in enumerate(lines) if line == "failures:"]
+    require(lines.count("running 1 test") == 1 and tests == [failed] and headings == [header]
+            and len(results) == 1 and results[0].startswith(
+                "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; ")
+            and len(summaries) == 2)
+    start, finish, result = lines.index(header), summaries[1], lines.index(results[0])
+    require(lines.index(failed) < summaries[0] < start < finish < result
+            and [line.strip() for line in lines[finish + 1:result] if line.strip()] == [selector])
+    require(not any(signal in line for line in lines for signal in CHECK_SIGNALS))
+    return lines, start, finish
+
+
 def report_failure_step(case, output):
-    # Only a complete libtest failure record for one selected case can attribute
-    # progress. Never return captured text, even when it resembles a known step.
-    if not isinstance(output, str):
-        return None
     try:
-        lines = output.splitlines()
-        selector = CASES[case]
-        header = f"---- {selector} stdout ----"
-        failed = f"test {selector} ... FAILED"
-        results = [line for line in lines if line.startswith("test result:")]
-        headings = [line for line in lines if line.startswith("---- ") and line.endswith(" ----")]
-        tests = [line for line in lines if line.startswith("test ") and not line.startswith("test result:")]
-        summaries = [index for index, line in enumerate(lines) if line == "failures:"]
-        require(lines.count("running 1 test") == 1 and tests == [failed] and headings == [header]
-                and len(results) == 1 and results[0].startswith(
-                    "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; ")
-                and len(summaries) == 2)
-        start, finish, result = lines.index(header), summaries[1], lines.index(results[0])
-        require(lines.index(failed) < summaries[0] < start < finish < result
-                and [line.strip() for line in lines[finish + 1:result] if line.strip()] == [selector])
-        require(not any(signal in line for line in lines for signal in CHECK_SIGNALS))
+        lines, start, finish = failed_case_capture(case, output)
         return check_report_progress(case, lines, start, finish, complete=False)
     except CheckFailed:
         return None
+
+
+def company_existing_progress(lines, start, finish, *, complete):
+    expected = [f"{REPORT_PROGRESS} {role} {step}" for role, step in COMPANY_EXISTING_PROGRESS]
+    observed = [(index, line) for index, line in enumerate(lines) if REPORT_PROGRESS in line]
+    seen = [line for _, line in observed]
+    require(seen == expected[:len(seen)] and (not complete or len(seen) == len(expected)))
+    require(all(start < index < finish for index, _ in observed))
+    return COMPANY_EXISTING_PROGRESS[len(seen) - 1] if seen else None
+
+
+def company_panic_location(case, lines, start, finish):
+    candidates = [(index, line) for index, line in enumerate(lines) if " panicked at " in line]
+    if len(candidates) != 1 or not start < candidates[0][0] < finish:
+        return None
+    selector = re.escape(CASES[case])
+    header = re.fullmatch(
+        rf"thread '{selector}'(?: \([1-9][0-9]{{0,8}}\))? panicked at "
+        r"(src(?:-tauri/src)?/[a-z_/.]+):([1-9][0-9]{0,3}):([1-9][0-9]{0,2}):",
+        candidates[0][1],
+    )
+    if header is None:
+        return None
+    path, line, column = header.groups()
+    source = COMPANY_PANIC_SOURCES.get(path.removeprefix("src-tauri/"))
+    if source is None:
+        return None
+    label, maximum, cases = source
+    number = int(line)
+    return (label, number) if case in cases and number <= maximum and int(column) <= 256 else None
+
+
+def company_failure_evidence(case, output):
+    if case not in COMPANY_CASES:
+        return None, None
+    try:
+        lines, start, finish = failed_case_capture(case, output)
+        if case == "company-existing":
+            progress = company_existing_progress(lines, start, finish, complete=False)
+        else:
+            require(not any(REPORT_PROGRESS in line for line in lines))
+            progress = None
+        return progress, company_panic_location(case, lines, start, finish)
+    except CheckFailed:
+        return None, None
 
 
 def check_output(case, output):
@@ -264,15 +329,8 @@ def check_output(case, output):
         if case in REPORT_RETURN:
             check_report_progress(case, lines, lines.index(header), lines.index(CHECKS[case]), complete=True)
         if case == "company-existing":
-            # Enrollment and process handoffs do not run inside the four ordinary
-            # application helpers when called within one existing company case.
-            expected = [f"{REPORT_PROGRESS} {name.removeprefix('report-')} {step}"
-                        for name in REPORT_RETURN for step in REPORT_STEPS[name]
-                        if step not in ("enrollment", "unused_witness", "handoff", "complete")]
-            observed = [(index, line) for index, line in enumerate(lines) if REPORT_PROGRESS in line]
-            require([line for _, line in observed] == expected)
-            start, end = lines.index(header), lines.index(CHECKS[case])
-            require(all(start < index < end for index, _ in observed))
+            # Enrollment and handoff markers belong only to the independent restart.
+            company_existing_progress(lines, lines.index(header), lines.index(CHECKS[case]), complete=True)
     if case not in REPORT_RETURN and case != "company-existing":
         require(not any(REPORT_PROGRESS in line for line in lines))
     if case in COMMANDS or case in SETUP or case in COEXISTENCE:
@@ -496,31 +554,110 @@ def invoke(binary, directory, environment, arguments):
     ).stdout
 
 
+CASE_FAILURES = (OSError, CheckFailed, subprocess.SubprocessError, ValueError, TypeError, KeyError)
+
+
 def prove_case(home, binary, case):
-    with tempfile.TemporaryDirectory(prefix="kareero-account-review-", dir=home) as name:
-        root = Path(name)
-        environment = prepare_case(home, root)
-        old = root / "data" / APPLICATION / "old-saved-item"
-        selector = CASES[case]
-        check_inventory(selector, invoke(binary, root, environment, ["--list", "--exact", selector]))
-        evidence = root / EVIDENCE
-        writing = root / WRITING_EVIDENCE
-        require(not os.path.lexists(evidence) and not os.path.lexists(writing))
-        with old.open("rb") as original:
-            output = invoke(binary, root, environment, [selector, "--exact", "--show-output", "--test-threads=1"])
-            check_output(case, output)
-            require(os.path.samestat(os.fstat(original.fileno()), old.lstat())
-                    and old.lstat().st_nlink == 1 and original.read() == OLDER_ITEM)
-        require(not os.path.lexists(root / REPORT_EVIDENCE))
-        if case == "fresh-reader":
-            check_evidence(evidence)
+    company = case in COMPANY_CASES
+    stage = "prepare failed"
+    diagnostic = None
+    try:
+        with tempfile.TemporaryDirectory(prefix="kareero-account-review-", dir=home) as name:
+            try:
+                root = Path(name)
+                environment = prepare_case(home, root)
+                old = root / "data" / APPLICATION / "old-saved-item"
+                selector = CASES[case]
+                stage = "inventory failed"
+                check_inventory(selector, invoke(binary, root, environment, ["--list", "--exact", selector]))
+                stage = "artifact failed"
+                evidence = root / EVIDENCE
+                writing = root / WRITING_EVIDENCE
+                require(not os.path.lexists(evidence) and not os.path.lexists(writing))
+                with old.open("rb") as original:
+                    stage = "launch failed"
+                    try:
+                        output = invoke(binary, root, environment, [selector, "--exact", "--show-output", "--test-threads=1"])
+                    except subprocess.CalledProcessError as error:
+                        if not company:
+                            raise
+                        stage = "native failed"
+                        progress, location = company_failure_evidence(case, error.output) if error.returncode == 101 else (None, None)
+                        diagnostic = stage, progress, location
+                        raise CheckFailed() from None
+                    except subprocess.TimeoutExpired:
+                        stage = "native timeout"
+                        raise CheckFailed() from None
+                    except UnicodeError:
+                        stage = "observation failed"
+                        raise CheckFailed() from None
+                    stage = "observation failed"
+                    check_output(case, output)
+                    stage = "artifact failed"
+                    require(os.path.samestat(os.fstat(original.fileno()), old.lstat())
+                            and old.lstat().st_nlink == 1 and original.read() == OLDER_ITEM)
+                require(not os.path.lexists(root / REPORT_EVIDENCE))
+                if case == "fresh-reader":
+                    check_evidence(evidence)
+                else:
+                    require(not os.path.lexists(evidence))
+                if case == "writing-return":
+                    check_writing_record(writing)
+                else:
+                    require(not os.path.lexists(writing))
+            except CASE_FAILURES:
+                if not company:
+                    raise
+                if diagnostic is None:
+                    diagnostic = stage, None, None
+            stage = "cleanup failed"
+        require(not os.path.lexists(root) and not any(home.iterdir()))
+    except CASE_FAILURES:
+        if not company:
+            raise
+        diagnostic = stage, None, None
+    if diagnostic is not None:
+        phase, progress, location = diagnostic
+        message = f"Company assessment {case} {phase}"
+        if phase == "native failed":
+            if progress is None:
+                message += " last unknown"
+            else:
+                role, step = progress
+                message += f" last {role} {step}"
+            if location is None:
+                message += " panic unknown"
+            else:
+                source, line = location
+                message += f" panic {source} line {line}"
+        print(message, flush=True)
+        raise CheckFailed()
+
+
+def prove_all_cases(home, binary):
+    original_home = home.lstat()
+    company_failed = False
+    for case in CASES:
+        if case in REPORT_RETURN:
+            continue
+        print("Checking", case, flush=True)
+        try:
+            prove_case(home, binary, case)
+        except CASE_FAILURES:
+            if case not in COMPANY_CASES:
+                raise
+            company_failed = True
+            # Proceed only after the failed case's disposal and positive fresh
+            # admission of the original owned, empty home.
+            check_directory(home, os.geteuid())
+            require(os.path.samestat(original_home, home.lstat()) and not any(home.iterdir()))
         else:
-            require(not os.path.lexists(evidence))
-        if case == "writing-return":
-            check_writing_record(writing)
-        else:
-            require(not os.path.lexists(writing))
-    require(not os.path.lexists(root) and not any(home.iterdir()))
+            print(CHECKS[case], flush=True)
+    print("Checking personal application restart", flush=True)
+    prove_report_return(home, binary)
+    for case in REPORT_RETURN:
+        print(CHECKS[case], flush=True)
+    require(not company_failed)
 
 
 def main():
@@ -536,17 +673,7 @@ def main():
     require(sys.argv[1:] == ["prove"])
     os.umask(0o077)
     home = checked_home()
-    binary = home.parent / "assessment-tests"
-    for case in CASES:
-        if case in REPORT_RETURN:
-            continue
-        print("Checking", case, flush=True)
-        prove_case(home, binary, case)
-        print(CHECKS[case], flush=True)
-    print("Checking personal application restart", flush=True)
-    prove_report_return(home, binary)
-    for case in REPORT_RETURN:
-        print(CHECKS[case], flush=True)
+    prove_all_cases(home, home.parent / "assessment-tests")
 
 
 if __name__ == "__main__":
