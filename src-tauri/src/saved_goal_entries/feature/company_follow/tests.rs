@@ -752,6 +752,18 @@ fn retry_lifecycle_does_not_restore_an_earlier_namespace_phase() {
     ));
 }
 
+#[test]
+fn the_interview_follow_has_an_attributed_organization_path() {
+    let source = interview_employer();
+    assert_eq!(source.source_url, URL);
+    assert_eq!(source.source_proof.source_authority, URL);
+    assert_eq!(source.source_proof.qualifier.as_deref(), Some("/works"));
+    assert!(source.source_proof.organization_identifier.is_none());
+    // The existing generic observation alone cannot supply an employer cue.
+    assert!(observation().source_proof.qualifier.is_none());
+    assert!(observation().source_proof.organization_identifier.is_none());
+}
+
 // One deliberate follow under the already enrolled goal. Only the public
 // company page is supplied locally, without another goal or enrollment.
 impl Entries {

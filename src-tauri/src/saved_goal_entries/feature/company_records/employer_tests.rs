@@ -778,6 +778,7 @@ impl Entries {
         assert_eq!(review["status"], "ready");
         assert_eq!(review["owner"], initial["owner"]);
         assert_eq!(review["employer"]["officialDomain"], "alder.example");
+        assert_eq!(review["employer"]["officialCue"], "alder.example/works");
         assert_eq!(review["applicableCoverage"], json!([]));
         let excluded = visit(json!({
             "action":"confirm-exclusion","entry":entry,"review":review["review"],"scope":"this-goal"
@@ -839,6 +840,7 @@ impl Entries {
         assert_eq!(closed["scope"], "this-goal");
         assert_eq!(closed["state"], "closed");
         assert_eq!(closed["employer"]["officialDomain"], "alder.example");
+        assert_eq!(closed["employer"]["officialCue"], "alder.example/works");
         assert!(closed.get("selector").is_none());
         assert_eq!(closed["applicableCoverage"], json!([]));
         let originals = page["originals"].as_array().unwrap();
