@@ -22,6 +22,7 @@ afterEach(() => {
   Reflect.deleteProperty(window, '__KAREERO_CV_INSPECTION_RECORDS__');
   document.getSelection()?.removeAllRanges();
   document.body.replaceChildren();
+  vi.useRealTimers();
 });
 
 function bindingFor({ reference, review }: ConfirmedPacketCv, root = review.operation): SavedBinding {
@@ -310,6 +311,55 @@ describe('checking a saved packet CV inspection record', () => {
         expect(f.button(label)).toBe(check);
         expect(f.button('Read saved CV again')).toBeUndefined();
       }
+    });
+
+  it.each(['first file read', 'later draft read'] as const)(
+    'ends a stalled %s at the same deadline and only retires stale file evidence', async stage => {
+      let stalled = false, draftReads = 0;
+      let release!: (value: unknown) => void;
+      const response = new Promise(resolve => { release = resolve; });
+      const f = draftPacket(command => {
+        if (!stalled) return;
+        if (stage === 'first file read' && command === packetRead) return { value: response };
+        if (stage === 'later draft read' && command === 'read_campaign_cv_draft' && ++draftReads === 2) {
+          return { value: response };
+        }
+      });
+      await f.open();
+      await f.press('Compare saved text');
+      await visible(f.root, 'Text matches');
+      const words = f.root.querySelector('[data-saved-cv-paragraph]');
+      await f.press(label);
+      await visible(f.root, 'Setup available');
+      const comparison = f.button('Compare with current draft')!;
+      stalled = true;
+      const before = f.call.mock.calls.length;
+      vi.useFakeTimers();
+      comparison.focus();
+      comparison.click();
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect(f.root.textContent).toContain('Checking the latest saved draft…');
+      expect(f.root.textContent).toContain('Setup available');
+      const draftRead = 'read_campaign_cv_draft', candidate = 'manage_goal_packet_candidate';
+      expect(f.call.mock.calls.slice(before).map(([name]) => name)).toEqual(stage === 'first file read' ? [packetRead]
+        : [packetRead, candidate, draftRead, compareText, packetRead, draftRead]);
+
+      await vi.advanceTimersByTimeAsync(1);
+      const result = f.root.querySelector('[data-draft-comparison]')!;
+      expect(result.textContent).toContain(stage === 'first file read' ? 'Could not verify the original Word file again.'
+        : 'Could not verify the current draft.');
+      expect(f.root.querySelector('[data-saved-cv-paragraph]')).toBe(words);
+      expect(!!f.button(label)).toBe(stage === 'later draft read');
+      expect(f.root.textContent!.includes('Setup available')).toBe(stage === 'later draft read');
+      expect(!!f.button('Read saved CV again')).toBe(stage === 'first file read');
+
+      const calls = f.call.mock.calls.length, focus = document.activeElement;
+      const original = savedPacketCvDraftFixture();
+      release(stage === 'first file read' ? original.original : original.current);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(f.root.querySelector('[data-draft-comparison]')).toBe(result);
+      expect(f.call.mock.calls).toHaveLength(calls);
+      expect(document.activeElement).toBe(focus);
     });
 
   it.each(['before', 'after'] as const)('reports Unconfirmed when retained navigation is lost %s the native Check', async stage => {
