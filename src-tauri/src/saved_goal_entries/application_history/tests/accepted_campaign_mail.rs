@@ -10,6 +10,8 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::os::unix::fs::MetadataExt;
 
+mod follow_inventory_tests;
+
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(crate) struct AcceptedCampaignMailEvidence {
