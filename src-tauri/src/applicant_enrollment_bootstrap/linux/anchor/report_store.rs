@@ -10,6 +10,7 @@ use std::os::fd::AsFd;
 use writing_store::{absent, append_owner, create_empty, matches, named, read_record};
 
 const RECORD: &CStr = c"prior-application-reports.owner";
+const SPENT: &CStr = c"prior-application-reports.spent";
 const MAIN: &CStr = c"prior-application-reports.sqlite3";
 const JOURNAL: &CStr = c"prior-application-reports.sqlite3-journal";
 const WAL: &CStr = c"prior-application-reports.sqlite3-wal";
@@ -20,8 +21,11 @@ const NAMES: &[&CStr] = &[MAIN, JOURNAL, WAL, SHM];
 #[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
 enum Phase {
     Unused,
-    Reserved,
+    Reserved {
+        spent: ObjectWitness,
+    },
     Complete {
+        spent: ObjectWitness,
         main: ObjectWitness,
         journal: ObjectWitness,
     },
@@ -75,12 +79,146 @@ impl OwnerRecord {
         }
     }
 
+    fn spent(&self) -> Option<&ObjectWitness> {
+        match &self.phase {
+            Phase::Unused => None,
+            Phase::Reserved { spent } | Phase::Complete { spent, .. } => Some(spent),
+        }
+    }
+
     fn complete(&self, main: ObjectWitness, journal: ObjectWitness) -> Result<Self, Unconfirmed> {
-        if main == journal || main == self.record || journal == self.record {
+        let Phase::Reserved { spent } = &self.phase else {
+            return Err(Unconfirmed);
+        };
+        if main == journal
+            || main == self.record
+            || journal == self.record
+            || &main == spent
+            || &journal == spent
+        {
             return Err(Unconfirmed);
         }
-        Ok(self.with_phase(Phase::Complete { main, journal }))
+        Ok(self.with_phase(Phase::Complete {
+            spent: spent.clone(),
+            main,
+            journal,
+        }))
     }
+}
+
+/// The consumed marker binds the original unused witness and is separately bound
+/// by the reservation and completed owner record. Losing either one cannot
+/// turn a previously consumed witness back into positive first-use evidence.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SpentRecord<'a> {
+    version: u8,
+    marker: &'a ObjectWitness,
+    unused: OwnerRecord,
+}
+
+fn spent_line(identity: &OwnerRecord, marker: &ObjectWitness) -> Result<Vec<u8>, Unconfirmed> {
+    let mut bytes = serde_json::to_vec(&SpentRecord {
+        version: 1,
+        marker,
+        unused: identity.with_phase(Phase::Unused),
+    })
+    .map_err(|_| Unconfirmed)?;
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
+struct SpentWitness {
+    file: File,
+    identity: ObjectWitness,
+    bytes: Vec<u8>,
+    name: NamespaceContinuity,
+    original: OriginalContinuity,
+    content: OriginalContinuity,
+}
+
+impl SpentWitness {
+    fn current(&self, parent: &File) -> bool {
+        self.name.current()
+            && self.original.current()
+            && self.content.current()
+            && matches(&self.file, false, &self.identity)
+            && named(parent, SPENT, false, &self.identity)
+            && read_record(&self.file).ok().as_ref() == Some(&self.bytes)
+            && self.name.current()
+            && self.original.current()
+            && self.content.current()
+    }
+
+    fn open(owner: &HeldWritingOwner<'_>, identity: &OwnerRecord) -> Result<Self, Unconfirmed> {
+        let expected = identity.spent().ok_or(Unconfirmed)?;
+        let name = NamespaceContinuity::observe(owner.control_parent, &[SPENT])?;
+        let file = open_child(
+            owner.control_parent,
+            SPENT,
+            libc::O_RDONLY | libc::O_NONBLOCK,
+        )?;
+        let original = OriginalContinuity::new()?;
+        original.observe(&file, false)?;
+        let content = OriginalContinuity::new()?;
+        content.observe_database(&file)?;
+        let found = ObjectWitness::original(&file, false)?;
+        if &found != expected || found == identity.record {
+            return Err(Unconfirmed);
+        }
+        let witness = Self {
+            file,
+            identity: found,
+            bytes: spent_line(identity, expected)?,
+            name,
+            original,
+            content,
+        };
+        witness
+            .current(owner.control_parent)
+            .then_some(witness)
+            .ok_or(Unconfirmed)
+    }
+
+    fn consume(record: &RecordView<'_>) -> Result<Self, Unconfirmed> {
+        let owner = record.owner;
+        let mut creation = ExpectedDirectoryCreation::observe_file(owner.control_parent, SPENT)?;
+        if !record.current() || !absent(owner.control_parent, SPENT) {
+            return Err(Unconfirmed);
+        }
+        let file = create_empty(owner.control_parent, SPENT)?;
+        creation.confirm()?;
+        let identity = ObjectWitness::original(&file, false)?;
+        if identity == record.identity.record {
+            return Err(Unconfirmed);
+        }
+        let original = OriginalContinuity::new()?;
+        original.observe(&file, false)?;
+        let name = NamespaceContinuity::observe(owner.control_parent, &[SPENT])?;
+        if !record.record_current() || !original.current() || !name.current() {
+            return Err(Unconfirmed);
+        }
+        let bytes = spent_line(&record.identity, &identity)?;
+        let content = append_owner(&file, owner.control_parent, &[], &bytes)?;
+        let witness = Self {
+            file,
+            identity,
+            bytes,
+            name,
+            original,
+            content,
+        };
+        creation.confirm()?;
+        if !record.record_current() || !witness.current(owner.control_parent) {
+            return Err(Unconfirmed);
+        }
+        Ok(witness)
+    }
+}
+
+enum Consumption {
+    Unused(NamespaceContinuity),
+    Spent(SpentWitness),
 }
 
 struct RecordView<'a> {
@@ -91,6 +229,7 @@ struct RecordView<'a> {
     name: NamespaceContinuity,
     original: OriginalContinuity,
     content: OriginalContinuity,
+    consumption: Consumption,
 }
 
 impl<'a> RecordView<'a> {
@@ -111,16 +250,32 @@ impl<'a> RecordView<'a> {
         content.observe_database(&file)?;
         let bytes = read_record(&file)?;
         let unused = OwnerRecord::unused(owner, &file)?;
-        let reserved = unused.with_phase(Phase::Reserved);
         let mut expected = unused.line()?;
         let identity = if expected == bytes {
             unused
         } else {
+            let rest = bytes.strip_prefix(expected.as_slice()).ok_or(Unconfirmed)?;
+            let end = rest
+                .iter()
+                .position(|byte| *byte == b'\n')
+                .ok_or(Unconfirmed)?;
+            let reserved: OwnerRecord =
+                serde_json::from_slice(&rest[..end]).map_err(|_| Unconfirmed)?;
+            let Phase::Reserved { spent } = &reserved.phase else {
+                return Err(Unconfirmed);
+            };
+            if reserved
+                != unused.with_phase(Phase::Reserved {
+                    spent: spent.clone(),
+                })
+                || spent == &unused.record
+            {
+                return Err(Unconfirmed);
+            }
             expected.extend(reserved.line()?);
             if expected == bytes {
                 reserved
             } else {
-                // The only further canonical frame commits two distinct original objects.
                 let complete: OwnerRecord = serde_json::from_slice(
                     bytes
                         .strip_prefix(expected.as_slice())
@@ -129,7 +284,7 @@ impl<'a> RecordView<'a> {
                         .ok_or(Unconfirmed)?,
                 )
                 .map_err(|_| Unconfirmed)?;
-                let Phase::Complete { main, journal } = &complete.phase else {
+                let Phase::Complete { main, journal, .. } = &complete.phase else {
                     return Err(Unconfirmed);
                 };
                 if complete != reserved.complete(main.clone(), journal.clone())? {
@@ -142,6 +297,15 @@ impl<'a> RecordView<'a> {
                 complete
             }
         };
+        let consumption = if identity.spent().is_some() {
+            Consumption::Spent(SpentWitness::open(owner, &identity)?)
+        } else {
+            Consumption::Unused(NamespaceContinuity::observe(
+                owner.control_parent,
+                &[SPENT],
+            )?)
+        };
+
         let view = Self {
             owner,
             file,
@@ -150,11 +314,12 @@ impl<'a> RecordView<'a> {
             name,
             original,
             content,
+            consumption,
         };
         view.current().then_some(view).ok_or(Unconfirmed)
     }
 
-    fn current(&self) -> bool {
+    fn record_current(&self) -> bool {
         self.owner.current()
             && self.name.current()
             && self.original.current()
@@ -171,6 +336,31 @@ impl<'a> RecordView<'a> {
             && self.original.current()
             && self.content.current()
             && self.owner.current()
+    }
+
+    fn current(&self) -> bool {
+        let consumption = match &self.consumption {
+            Consumption::Unused(names) => {
+                self.identity.spent().is_none()
+                    && names.current()
+                    && absent(self.owner.control_parent, SPENT)
+                    && names.current()
+            }
+            Consumption::Spent(witness) => {
+                self.identity
+                    .spent()
+                    .is_none_or(|id| id == &witness.identity)
+                    && witness.current(self.owner.control_parent)
+            }
+        };
+        self.record_current() && consumption && self.record_current()
+    }
+
+    fn consume(&mut self) -> Result<ObjectWitness, Unconfirmed> {
+        let witness = SpentWitness::consume(self)?;
+        let identity = witness.identity.clone();
+        self.consumption = Consumption::Spent(witness);
+        self.current().then_some(identity).ok_or(Unconfirmed)
     }
 
     fn append(&mut self, next: OwnerRecord) -> Result<(), Unconfirmed> {
@@ -201,11 +391,14 @@ pub(crate) fn issue_unused(
             || setup.current_for_reports() && setup.receipt() == owner.receipt && owner.current();
         let mut creation = ExpectedDirectoryCreation::observe_file(owner.control_parent, RECORD)?;
         let record_absence = NamespaceContinuity::observe(owner.control_parent, &[RECORD])?;
+        let spent_absence = NamespaceContinuity::observe(owner.control_parent, &[SPENT])?;
         let names = NamespaceContinuity::observe(owner.directory, NAMES)?;
         if !proof()
             || !record_absence.current()
+            || !spent_absence.current()
             || !names.current()
             || !absent(owner.control_parent, RECORD)
+            || !absent(owner.control_parent, SPENT)
             || !report_names_absent(owner)
         {
             return Err(Unconfirmed);
@@ -215,7 +408,13 @@ pub(crate) fn issue_unused(
         let identity = OwnerRecord::unused(owner, &file)?;
         let original = OriginalContinuity::new()?;
         original.observe(&file, false)?;
-        if !proof() || !original.current() || !names.current() || !report_names_absent(owner) {
+        if !proof()
+            || !original.current()
+            || !names.current()
+            || !spent_absence.current()
+            || !absent(owner.control_parent, SPENT)
+            || !report_names_absent(owner)
+        {
             return Err(Unconfirmed);
         }
         let line = identity.line()?;
@@ -225,6 +424,8 @@ pub(crate) fn issue_unused(
             || !original.current()
             || !content.current()
             || !names.current()
+            || !spent_absence.current()
+            || !absent(owner.control_parent, SPENT)
             || !named(owner.control_parent, RECORD, false, &identity.record)
             || !report_names_absent(owner)
             || read_record(&file)? != line
@@ -294,7 +495,7 @@ impl ReportCustody<'_> {
         let owner = self.record.owner;
         let joined = match (&self.record.identity.phase, &self.objects) {
             (Phase::Unused, None) => report_names_absent(owner),
-            (Phase::Complete { main, journal }, Some(objects)) => {
+            (Phase::Complete { main, journal, .. }, Some(objects)) => {
                 objects.originals.current()
                     && matches(objects.main, false, main)
                     && matches(objects.journal, false, journal)
@@ -459,7 +660,8 @@ pub(crate) fn prepare_first_then<T>(
     if !record.current() || !absent_before.current() || !report_names_absent(owner) {
         return Err(Unconfirmed);
     }
-    record.append(record.identity.with_phase(Phase::Reserved))?;
+    let spent = record.consume()?;
+    record.append(record.identity.with_phase(Phase::Reserved { spent }))?;
     if !record.current() || !absent_before.current() || !report_names_absent(owner) {
         return Err(Unconfirmed);
     }
