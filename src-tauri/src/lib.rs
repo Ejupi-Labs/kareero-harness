@@ -563,6 +563,14 @@ pub fn run() {
             saved_goal_entries::offer_prior_application_report_change,
             saved_goal_entries::save_prior_application_report_change,
             saved_goal_entries::check_prior_application_report_change,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::read_prior_application_report_responses,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::offer_prior_application_report_response,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::save_prior_application_report_response,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::check_prior_application_report_response,
             saved_goal_entries::return_from_personal_application_history,
             saved_goal_entries::return_from_prior_application_history,
             saved_goal_entries::enter_followed_companies,
