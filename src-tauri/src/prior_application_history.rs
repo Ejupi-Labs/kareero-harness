@@ -233,7 +233,15 @@ pub(crate) fn initialize_original(
     let Ok(scope) = physical_scope(&pair, custody) else {
         return PreparedPairResult::CheckOriginal;
     };
-    let result = write_prepared_pair(pair, custody, |rows| {
+    let current = |_| held.check_current().is_ok();
+    let Ok(settlement) = ReportSettlementLease::hold(held, posting, &current) else {
+        return PreparedPairResult::CheckOriginal;
+    };
+    let joined = admission::ReportCommitCustody {
+        store: custody,
+        settlement: &settlement,
+    };
+    let result = write_prepared_pair(pair, &joined, |rows| {
         check_owner(held, custody)?;
         schema::initialize(rows, selection.applicant, &scope)?;
         check_owner(held, custody)
