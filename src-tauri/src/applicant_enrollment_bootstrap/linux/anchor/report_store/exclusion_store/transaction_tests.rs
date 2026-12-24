@@ -34,6 +34,7 @@ fn deliberate_employer_transaction_reopens_the_original_and_closes_only_its_deci
     let goal = Uuid::new_v4();
     let first = entry(goal);
     let company = Uuid::new_v4();
+    let association = Uuid::new_v4();
     let opening = with_protected_writing(
         &fixture.config,
         &fixture.root,
@@ -47,7 +48,7 @@ fn deliberate_employer_transaction_reopens_the_original_and_closes_only_its_deci
                         Some(VerifiedEmployerEvidence {
                             account: *account,
                             company,
-                            association: Uuid::new_v4(),
+                            association,
                             observation: Uuid::new_v4(),
                             observed_at: OffsetDateTime::UNIX_EPOCH,
                             cue: "Synthetic Rail Cooperative, Utrecht".into(),
@@ -111,6 +112,7 @@ fn deliberate_employer_transaction_reopens_the_original_and_closes_only_its_deci
     let CheckOutcome::Recorded {
         receipt,
         employer: recorded,
+        ..
     } = result
     else {
         panic!("the deliberate original must be returned after passive recovery");
@@ -118,6 +120,70 @@ fn deliberate_employer_transaction_reopens_the_original_and_closes_only_its_deci
     assert_eq!(receipt.outcome, ReceiptOutcome::Excluded);
     assert_eq!(recorded, employer());
     assert_eq!(retained.borrow().as_slice(), original);
+
+    let later_entry = entry(goal);
+    let later = with_protected_writing(
+        &fixture.config,
+        &fixture.root,
+        WritingAccess::Read,
+        |owner| {
+            with_account(owner, later_entry, &|| true, |authority| {
+                prepared::freeze_exclusion(
+                    authority,
+                    |account| {
+                        Some(VerifiedEmployerEvidence {
+                            account: *account,
+                            company,
+                            association,
+                            observation: Uuid::new_v4(),
+                            observed_at: time(),
+                            cue: "Synthetic Rail Network, Utrecht".into(),
+                        })
+                    },
+                    DecisionScopeChoice::ThisGoal,
+                )
+                .map_err(|_| Unconfirmed)
+            })
+        },
+    )
+    .unwrap();
+    let renamed = EmployerLabel {
+        company_name: "Synthetic Rail Network".into(),
+        ..employer()
+    };
+    let overlapping = with_protected_writing(
+        &fixture.config,
+        &fixture.root,
+        WritingAccess::Write,
+        |owner| {
+            submit(
+                owner,
+                later_entry,
+                &|| true,
+                DeliberateDecision {
+                    request: &later,
+                    employer: renamed.clone(),
+                    review: &|bytes| bytes == later.as_bytes(),
+                    retain: &|_| true,
+                },
+                || OffsetDateTime::from_unix_timestamp(2_001).unwrap(),
+            )
+        },
+    )
+    .unwrap();
+    let CheckOutcome::Recorded {
+        receipt,
+        employer: winner,
+        request_employer,
+    } = overlapping
+    else {
+        panic!("the overlapping review must recover its own committed outcome");
+    };
+    assert_eq!(receipt.outcome, ReceiptOutcome::AlreadyExcluded);
+    assert_eq!(receipt.decision.original_request(), original);
+    assert_eq!(receipt.decision.cue, "Synthetic Rail Cooperative, Utrecht");
+    assert_eq!(winner, employer());
+    assert_eq!(request_employer, renamed);
 
     let returned = entry(goal);
     let after_commit = std::fs::read(&requests).unwrap();
@@ -138,8 +204,10 @@ fn deliberate_employer_transaction_reopens_the_original_and_closes_only_its_deci
                 Ok(CheckOutcome::Unconfirmed)
             ));
             let page = originals(owner, returned, &|| true, None)?;
-            assert_eq!(page.originals.len(), 1);
-            assert_eq!(page.originals[0].request, original);
+            assert_eq!(page.originals.len(), 2);
+            assert_eq!(page.originals[0].request, later.as_bytes());
+            assert_eq!(page.originals[0].employer, renamed);
+            assert_eq!(page.originals[1].request, original);
             let shelf = shelf(owner, returned, &|| true, None)?;
             assert_eq!(shelf.rows.len(), 1);
             assert_eq!(shelf.rows[0].employer, employer());
@@ -167,7 +235,7 @@ fn deliberate_employer_transaction_reopens_the_original_and_closes_only_its_deci
                     review: &|bytes| bytes == closure.as_bytes(),
                     retain: &|_| true,
                 },
-                || OffsetDateTime::from_unix_timestamp(2_001).unwrap(),
+                || OffsetDateTime::from_unix_timestamp(2_002).unwrap(),
             )
         },
     )
@@ -190,9 +258,24 @@ fn deliberate_employer_transaction_reopens_the_original_and_closes_only_its_deci
             assert_eq!(receipt.outcome, ReceiptOutcome::Excluded);
             assert!(!receipt.decision.active);
             assert_eq!(receipt.decision.closure_request(), Some(closure.as_bytes()));
-            assert_eq!(originals(owner, latest, &|| true, None)?.originals.len(), 2);
+            let CheckOutcome::Recorded {
+                receipt,
+                employer: winner,
+                request_employer,
+            } = check(owner, latest, &|| true, later.as_bytes())?
+            else {
+                panic!("cold Check did not recover the overlapping review");
+            };
+            assert_eq!(receipt.outcome, ReceiptOutcome::AlreadyExcluded);
+            assert!(!receipt.decision.active);
+            assert_eq!(winner, employer());
+            assert_eq!(request_employer, renamed);
+            assert_eq!(originals(owner, latest, &|| true, None)?.originals.len(), 3);
             Ok(())
         },
     )
     .unwrap();
+    println!(
+        "KAREERO_EMPLOYER_STORE_CHECK deliberate_employer_transaction_reopens_the_original_and_closes_only_its_decision"
+    );
 }
