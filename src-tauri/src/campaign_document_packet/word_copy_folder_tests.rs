@@ -1,0 +1,307 @@
+use super::{Folder, Outcome};
+use std::{
+    collections::BTreeSet,
+    fs,
+    os::unix::fs::{PermissionsExt, symlink},
+    path::{Path, PathBuf},
+};
+use uuid::Uuid;
+
+const CV: &[u8] = b"synthetic reviewed original Word CV bytes";
+const LETTER: &[u8] = b"synthetic reviewed original Word letter bytes";
+
+struct Fixture {
+    _root: tempfile::TempDir,
+    workspace: PathBuf,
+    chosen: PathBuf,
+    packet: Uuid,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = root.path().join("workspace");
+        let chosen = root.path().join("chosen");
+        fs::create_dir(&workspace).unwrap();
+        fs::create_dir(&chosen).unwrap();
+        Self {
+            _root: root,
+            workspace,
+            chosen,
+            packet: Uuid::new_v4(),
+        }
+    }
+
+    fn folder(&self) -> Folder {
+        Folder::open(&self.workspace, &self.chosen).unwrap()
+    }
+
+    fn output(&self) -> PathBuf {
+        self.chosen
+            .join(format!("Kareero application {}", self.packet))
+    }
+}
+
+fn names(path: &Path) -> BTreeSet<String> {
+    fs::read_dir(path)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect()
+}
+
+#[test]
+fn different_packets_save_only_exact_members_and_cold_check_has_no_side_effects() {
+    let f = Fixture::new();
+    let other = Uuid::new_v4();
+    let other_cv = b"synthetic CV with a different paragraph";
+    {
+        let folder = f.folder();
+        assert_eq!(folder.check(f.packet, CV, None), Outcome::Missing);
+        assert!(names(&f.chosen).is_empty());
+        assert_eq!(
+            folder.save(f.packet, CV, Some(LETTER), || true),
+            Outcome::Saved
+        );
+        assert_eq!(folder.save(other, other_cv, None, || true), Outcome::Saved);
+    }
+    let output = f.output();
+    let cv = output.join("CV variant.docx");
+    let letter = output.join("Cover letter.docx");
+    assert_eq!(
+        names(&output),
+        BTreeSet::from(["CV variant.docx".into(), "Cover letter.docx".into()])
+    );
+    assert_eq!(fs::read(&cv).unwrap(), CV);
+    assert_eq!(fs::read(&letter).unwrap(), LETTER);
+    assert_eq!(names(&f.chosen).len(), 2);
+    assert_eq!(
+        fs::metadata(&output).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    for path in [&cv, &letter] {
+        assert_eq!(
+            fs::metadata(path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    let reopened = f.folder();
+    assert_eq!(reopened.check(f.packet, CV, Some(LETTER)), Outcome::Matches);
+    assert_eq!(reopened.check(other, other_cv, None), Outcome::Matches);
+    assert_eq!(reopened.check(f.packet, CV, None), Outcome::Different);
+    assert_eq!(
+        reopened.check(f.packet, other_cv, Some(LETTER)),
+        Outcome::Different
+    );
+    fs::write(&letter, b"shortened").unwrap();
+    assert_eq!(
+        reopened.check(f.packet, CV, Some(LETTER)),
+        Outcome::Different
+    );
+    assert_eq!(fs::read(&letter).unwrap(), b"shortened");
+    assert_eq!(names(&f.chosen).len(), 2);
+}
+
+#[test]
+fn collision_and_links_leave_both_original_objects_untouched() {
+    let f = Fixture::new();
+    let sentinel = f.workspace.join("original");
+    fs::write(&sentinel, b"preserve original").unwrap();
+    symlink(&sentinel, f.output()).unwrap();
+    let folder = f.folder();
+    assert_eq!(folder.save(f.packet, CV, None, || true), Outcome::Exists);
+    assert_eq!(folder.check(f.packet, CV, None), Outcome::Unconfirmed);
+    assert!(
+        fs::symlink_metadata(f.output())
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    fs::remove_file(f.output()).unwrap();
+    fs::create_dir(f.output()).unwrap();
+    symlink(&sentinel, f.output().join("CV variant.docx")).unwrap();
+    assert_eq!(folder.save(f.packet, CV, None, || true), Outcome::Exists);
+    assert_eq!(folder.check(f.packet, CV, None), Outcome::Unconfirmed);
+    assert_eq!(fs::read(&sentinel).unwrap(), b"preserve original");
+    assert_eq!(names(&f.chosen).len(), 1);
+}
+
+#[test]
+fn chosen_parent_refuses_links_workspace_and_destinations_writable_by_others() {
+    let f = Fixture::new();
+    let inside = f.workspace.join("inside");
+    fs::create_dir(&inside).unwrap();
+    let alias = f.chosen.join("alias");
+    symlink(&f.workspace, &alias).unwrap();
+    for path in [
+        &f.workspace,
+        &inside,
+        &alias,
+        &alias.join("inside"),
+        &inside.join(".."),
+        &PathBuf::from("relative"),
+    ] {
+        assert!(Folder::open(&f.workspace, path).is_err());
+    }
+    fs::set_permissions(&f.chosen, fs::Permissions::from_mode(0o775)).unwrap();
+    assert!(Folder::open(&f.workspace, &f.chosen).is_err());
+    fs::set_permissions(&f.chosen, fs::Permissions::from_mode(0o750)).unwrap();
+    assert!(Folder::open(&f.workspace, &f.chosen).is_ok());
+}
+
+#[test]
+fn source_change_leaves_no_output_and_cleans_only_the_unchanged_owned_stage() {
+    let f = Fixture::new();
+    let folder = f.folder();
+    assert_eq!(
+        folder.save(f.packet, CV, Some(LETTER), || false),
+        Outcome::Unconfirmed
+    );
+    assert!(names(&f.chosen).is_empty());
+
+    // Let the first source recheck pass, then interrupt the actual staged work.
+    assert_eq!(
+        folder.save(f.packet, CV, Some(LETTER), || names(&f.chosen).is_empty()),
+        Outcome::Unconfirmed
+    );
+    assert!(names(&f.chosen).is_empty());
+
+    assert_eq!(
+        folder.save(f.packet, CV, None, || {
+            if let Some(stage) = names(&f.chosen).first() {
+                fs::write(f.chosen.join(stage).join("unexpected"), b"leave alone").unwrap();
+                return false;
+            }
+            true
+        }),
+        Outcome::Unconfirmed
+    );
+    assert!(!f.output().exists());
+    let remaining = names(&f.chosen);
+    let [stage]: [&String; 1] = remaining.iter().collect::<Vec<_>>().try_into().unwrap();
+    assert_eq!(
+        fs::read(f.chosen.join(stage).join("unexpected")).unwrap(),
+        b"leave alone"
+    );
+}
+
+#[test]
+fn a_replaced_stage_and_its_contents_do_not_belong_to_cleanup() {
+    let f = Fixture::new();
+    let folder = f.folder();
+    let displaced = f.chosen.with_file_name("displaced stage");
+    assert_eq!(
+        folder.save(f.packet, CV, None, || {
+            if let Some(stage) = names(&f.chosen).first() {
+                let path = f.chosen.join(stage);
+                fs::rename(&path, &displaced).unwrap();
+                fs::create_dir(&path).unwrap();
+                fs::write(path.join("CV variant.docx"), b"replacement content").unwrap();
+                return false;
+            }
+            true
+        }),
+        Outcome::Unconfirmed
+    );
+    assert!(!f.output().exists());
+    let remaining = names(&f.chosen);
+    let stage = remaining.first().unwrap();
+    assert_eq!(
+        fs::read(f.chosen.join(stage).join("CV variant.docx")).unwrap(),
+        b"replacement content"
+    );
+    assert_eq!(fs::read(displaced.join("CV variant.docx")).unwrap(), CV);
+}
+
+#[test]
+fn replaced_chosen_parent_and_transient_rename_cannot_restore_an_old_choice() {
+    let f = Fixture::new();
+    let folder = f.folder();
+    let moved = f.chosen.with_file_name("moved");
+    fs::rename(&f.chosen, &moved).unwrap();
+    fs::create_dir(&f.chosen).unwrap();
+    assert_eq!(
+        folder.save(f.packet, CV, None, || true),
+        Outcome::Unconfirmed
+    );
+    assert_eq!(folder.check(f.packet, CV, None), Outcome::Unconfirmed);
+    assert!(names(&f.chosen).is_empty() && names(&moved).is_empty());
+    fs::remove_dir(&f.chosen).unwrap();
+    fs::rename(&moved, &f.chosen).unwrap();
+    assert_eq!(
+        folder.save(f.packet, CV, None, || true),
+        Outcome::Unconfirmed
+    );
+    assert!(names(&f.chosen).is_empty());
+}
+
+#[test]
+fn after_a_publication_loses_its_source_the_next_check_does_not_repeat_save() {
+    let f = Fixture::new();
+    let folder = f.folder();
+    assert_eq!(
+        folder.save(f.packet, CV, Some(LETTER), || !f.output().exists()),
+        Outcome::Unconfirmed
+    );
+    assert_eq!(
+        f.folder().check(f.packet, CV, Some(LETTER)),
+        Outcome::Matches
+    );
+    assert_eq!(
+        f.folder().save(f.packet, CV, Some(LETTER), || true),
+        Outcome::Exists
+    );
+    assert_eq!(names(&f.chosen).len(), 1);
+}
+
+#[test]
+fn a_late_collision_leaves_the_other_directory_and_retires_only_the_stage() {
+    let f = Fixture::new();
+    let folder = f.folder();
+    let output = f.output();
+    assert_eq!(
+        folder.save(f.packet, CV, None, || {
+            if !names(&f.chosen).is_empty() && !output.exists() {
+                fs::create_dir(&output).unwrap();
+                fs::write(output.join("CV variant.docx"), b"already present").unwrap();
+            }
+            true
+        }),
+        Outcome::Exists
+    );
+    assert_eq!(
+        fs::read(output.join("CV variant.docx")).unwrap(),
+        b"already present"
+    );
+    assert_eq!(names(&f.chosen).len(), 1);
+}
+
+#[test]
+fn an_exact_but_substituted_publication_is_uncertain_until_a_new_check() {
+    let f = Fixture::new();
+    let folder = f.folder();
+    let output = f.output();
+    let published = f.chosen.with_file_name("first publication");
+    assert_eq!(
+        folder.save(f.packet, CV, None, || {
+            if output.exists() {
+                fs::rename(&output, &published).unwrap();
+                fs::create_dir(&output).unwrap();
+                fs::write(output.join("CV variant.docx"), CV).unwrap();
+            }
+            true
+        }),
+        Outcome::Unconfirmed
+    );
+    assert_eq!(fs::read(published.join("CV variant.docx")).unwrap(), CV);
+    assert_eq!(f.folder().check(f.packet, CV, None), Outcome::Matches);
+}
+
+#[test]
+fn the_destination_leaf_cannot_read_the_active_workspace() {
+    let f = Fixture::new();
+    fs::rename(&f.workspace, f.output()).unwrap();
+    fs::write(f.output().join("CV variant.docx"), CV).unwrap();
+    let folder = Folder::open(&f.output(), &f.chosen).unwrap();
+    assert_eq!(folder.check(f.packet, CV, None), Outcome::Unconfirmed);
+    assert_eq!(fs::read(f.output().join("CV variant.docx")).unwrap(), CV);
+}
