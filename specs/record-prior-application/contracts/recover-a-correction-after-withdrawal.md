@@ -1,0 +1,14 @@
+# Recover a correction and a withdrawal after closing the application
+
+Extend the existing isolated Linux account visit for personal applications. The two original submissions and the earlier independent read must still complete in their own processes before any edit. Keep the existing enrollment, rejected invalid date, two distinct originals, wrong-posting checks and original immutable handoff intact. Do not initialize a new store or infer a committed change from current fields.
+
+## One original, two deliberate changes
+
+1. After both earlier processes exit, reopen the same saved Campaign and Direct History child through the production authority in a third process. Resolve the first original by its report and request. Verify the second application and the same-title job are separate. Acquire and save one correction to a known channel and date, deliberately discard the response and use passive Check to recover the exact committed change. Verify the original receipt is unchanged and a request with altered fields cannot recover it.
+2. On the same posting, load that current revision and deliberately withdraw the personal record. Verify the unchanged corrected values and the original saved time. Refuse a new change to the terminal revision. Recover the earlier correction with its own request after the withdrawal. Neither operation changes or cancels an actual external application.
+3. After the third process exits, use a fourth fresh process and the original unmodified handoff. Recover both change request identities only through the original’s attributable History. Require the exact three revisions, confirmed dispositions and values, immutable original save and operation receipts, a single unchanged second application and an empty different job. Require exact Check of both changes, wrong posting refusal and no further edit. A current summary without the attributable chain fails.
+4. Every phase retains the original owner, selected goal, job and account. Use the existing command input types, held command handlers, store, owner, original files and unchanged unrelated-state proofs. No private information or captured output in diagnostics. Never launch another writer or repeat any Save in response to a failure.
+
+## Verification
+
+Record failing tests before implementation. Preserve the previous two-role controls and add independently selected roles, exact order, matching captured progress and fixed success messages. Check handoff identity and bytes throughout every return. Reject a missing, substituted, malformed or repeated phase, crossed receipts, changed originals, partial progress or failed cleanup. Publish success only after all four roles have passed and the isolated account's working directory has been retired. Keep real renderer, visual, independent review and platform acceptance separate.
