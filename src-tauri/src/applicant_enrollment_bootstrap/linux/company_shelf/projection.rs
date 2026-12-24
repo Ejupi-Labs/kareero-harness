@@ -474,20 +474,32 @@ pub(super) fn qualify_store(rows: &PreparedRows<'_>, ready: &ReadyShelf) -> Resu
     if owner_count != 1 || !owner {
         return Err(PrivateStoreUnavailable);
     }
-    for (table, limit) in [
-        ("followed_company_identities", 10_000u32),
-        ("followed_company_follows", 10_000),
-        ("followed_company_observations", 50_000),
-        ("followed_company_follow_outcomes", 50_000),
-    ] {
-        let count: u32 = rows.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
-            row.get(0)
-        })?;
-        if count > limit {
+    for (table, limit) in STORE_LIMITS {
+        if row_count(rows, table)? > limit {
             return Err(PrivateStoreUnavailable);
         }
     }
     Ok(())
+}
+
+const STORE_LIMITS: [(&str, u32); 4] = [
+    ("followed_company_identities", 10_000),
+    ("followed_company_follows", 10_000),
+    ("followed_company_observations", 50_000),
+    ("followed_company_follow_outcomes", 50_000),
+];
+
+fn row_count(rows: &PreparedRows<'_>, table: &str) -> Result<u32> {
+    Ok(rows.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| row.get(0))?)
+}
+
+pub(super) fn has_follow_capacity(rows: &PreparedRows<'_>, new_identity: bool) -> Result<bool> {
+    for (table, limit) in STORE_LIMITS.into_iter().skip(usize::from(!new_identity)) {
+        if row_count(rows, table)? >= limit {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 pub(super) const ACTIVE_GOAL_LIMIT: u32 = 200;

@@ -47,6 +47,7 @@ pub(crate) enum Decision {
     Saved { company: CompanySummary },
     AlreadyFollowed { company: CompanySummary },
     Unconfirmed,
+    NotSaved { retry: Option<Uuid> },
 }
 
 #[derive(Serialize)]

@@ -1,7 +1,10 @@
 //! Read an exact committed outcome under two independently acquired owners.
 //! Neither a missing row nor an interrupted setup authorizes another write.
 use super::super::company_consent::ConfirmedFollow;
-use super::{CompanyPair, DomainContinuity, ReadyShelf, ShelfAttestation, follow};
+use super::{
+    CompanyPair, DomainContinuity, NamespaceContinuity, PendingCompanyRead, ReadyShelf,
+    ShelfAttestation, follow, no_apparent_company_namespace,
+};
 use crate::saved_goal_entries::{CompanyWritingRoot, Unavailable};
 use private_sqlite::{PreparedRows, PrivateStoreUnavailable, read_prepared_pair};
 use uuid::Uuid;
@@ -159,6 +162,103 @@ impl PendingFollowCheck {
 impl ReleasedFollowCheck {
     pub(crate) fn finish(self) -> Result<follow::FollowReceipt, Unavailable> {
         Ok(*self.0.finish()?.receipt())
+    }
+}
+
+pub(crate) struct PendingFollowRetry(RetryRead);
+
+enum RetryRead {
+    Ready(PendingValue<bool>),
+    First(PendingCompanyRead, NamespaceContinuity, bool),
+}
+
+pub(crate) struct ReleasedFollowRetry(RetryRelease);
+
+enum RetryRelease {
+    Ready(ReleasedValue<bool>),
+    First(super::ReleasedCompanyRead, [NamespaceContinuity; 2], bool),
+}
+
+fn empty_namespace(root: &CompanyWritingRoot<'_>) -> Result<NamespaceContinuity, Unavailable> {
+    let names = NamespaceContinuity::observe_all(root.directory).map_err(|_| Unavailable)?;
+    if !no_apparent_company_namespace(root.directory).map_err(|_| Unavailable)? || !names.current() {
+        return Err(Unavailable);
+    }
+    Ok(names)
+}
+
+impl PendingFollowRetry {
+    pub(crate) fn read(
+        root: &CompanyWritingRoot<'_>,
+        goal: Uuid,
+        owner_current: &dyn Fn() -> Result<(), Unavailable>,
+        follow: &ConfirmedFollow,
+    ) -> Result<Self, Unavailable> {
+        if goal != follow.goal() {
+            return Err(Unavailable);
+        }
+        let eligible = match &root.attestation {
+            ShelfAttestation::Ready(_) => {
+                return PendingValue::read(root, goal, owner_current, |rows, ready| {
+                    follow::retry_available(rows, ready, follow)
+                })
+                .map(|ready| Self(RetryRead::Ready(ready)));
+            }
+            ShelfAttestation::Unextended => true,
+            ShelfAttestation::NeverUsed {
+                namespace,
+                migration_operation,
+                migration_intent,
+            } => follow
+                .migration_digest(*namespace, *migration_operation)
+                .map_err(|_| Unavailable)?
+                != *migration_intent,
+            ShelfAttestation::Unavailable => return Err(Unavailable),
+        };
+        let names = empty_namespace(root)?;
+        let empty = PendingCompanyRead::read(root, goal, owner_current);
+        (empty.review_eligible() && names.current())
+            .then_some(Self(RetryRead::First(empty, names, eligible)))
+            .ok_or(Unavailable)
+    }
+
+    pub(crate) fn release(
+        self,
+        root: &CompanyWritingRoot<'_>,
+        goal: Uuid,
+        owner_current: &dyn Fn() -> Result<(), Unavailable>,
+        follow: &ConfirmedFollow,
+    ) -> Result<ReleasedFollowRetry, Unavailable> {
+        if goal != follow.goal() {
+            return Err(Unavailable);
+        }
+        let released = match self.0 {
+            RetryRead::Ready(prior) => RetryRelease::Ready(
+                prior.release(root, goal, owner_current, |rows, ready| {
+                    follow::retry_available(rows, ready, follow)
+                })?,
+            ),
+            RetryRead::First(prior, names, eligible) => {
+                let fresh = empty_namespace(root)?;
+                RetryRelease::First(prior.release(root, goal, owner_current), [names, fresh], eligible)
+            }
+        };
+        Ok(ReleasedFollowRetry(released))
+    }
+}
+
+impl ReleasedFollowRetry {
+    pub(crate) fn finish(self) -> Result<bool, Unavailable> {
+        match self.0 {
+            RetryRelease::Ready(ready) => ready.finish(),
+            RetryRelease::First(first, names, eligible) => {
+                let first_use = first.finish_review()?;
+                (first_use && names.iter().all(NamespaceContinuity::current))
+                    .then_some(eligible)
+                    .ok_or(Unavailable)
+            }
+
+        }
     }
 }
 

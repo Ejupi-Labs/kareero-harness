@@ -29,6 +29,12 @@ pub(super) struct Confirm {
     #[serde(deserialize_with = "opaque")]
     pub(super) review: Uuid,
     pub(super) reason: String,
+    #[serde(default, deserialize_with = "present_retry")]
+    pub(super) retry: Option<Uuid>,
+}
+
+fn present_retry<'de, D: serde::Deserializer<'de>>(data: D) -> Result<Option<Uuid>, D::Error> {
+    opaque(data).map(Some)
 }
 
 #[derive(Deserialize)]
@@ -128,13 +134,20 @@ async fn decision<R: tauri::Runtime>(
     entries: Arc<Entries>,
     entry: Uuid,
     review: Uuid,
-    operation: impl FnOnce(&Entries, &WebviewWindow<R>) -> Result<FollowReceipt, Unavailable>
+    operation: impl FnOnce(&Entries, &WebviewWindow<R>) -> Result<super::super::company_follow::FollowCheck, Unavailable>
     + Send
     + 'static,
 ) -> Result<Decision, Failure> {
     tauri::async_runtime::spawn_blocking(move || {
         let result = operation(&entries, &window)
-            .and_then(|receipt| entries.publish_company_decision(&window, entry, review, receipt));
+            .and_then(|checked| match checked {
+                super::super::company_follow::FollowCheck::Receipt(receipt) => {
+                    entries.publish_company_decision(&window, entry, review, receipt)
+                }
+                super::super::company_follow::FollowCheck::NotSaved(retry) => {
+                    Ok(Decision::NotSaved { retry })
+                }
+            });
         match result {
             Ok(decision) => Ok(decision),
             Err(_) if failure(&window, &entries, entry) == StaleParent => Err(StaleParent),
@@ -155,13 +168,17 @@ pub(crate) async fn submit_company_follow<R: tauri::Runtime>(
         entry,
         review,
         reason,
+        retry,
     } = decode(window.label(), request.body())?;
     decision(
         window,
         Arc::clone(&state),
         entry,
         review,
-        move |entries, window| entries.submit_company_follow(window, entry, review, reason),
+        move |entries, window| {
+            entries.submit_company_follow(window, entry, review, reason, retry)
+                .map(super::super::company_follow::FollowCheck::Receipt)
+        },
     )
     .await
 }
