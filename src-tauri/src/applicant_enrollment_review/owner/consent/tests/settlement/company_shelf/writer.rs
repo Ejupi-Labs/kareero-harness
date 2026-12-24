@@ -701,6 +701,59 @@ fn actual_follow_reuses_only_exact_identity_and_keeps_each_original_receipt() {
                 .collect::<Vec<_>>(),
         );
         assert!(follow::cold_current_goal(rows, ready, second_goal, page.first()).is_err());
+
+        let companies = follow::saved_companies(rows, ready, first_goal)?;
+        assert_eq!(companies.len(), 2);
+        assert!(
+            companies
+                .iter()
+                .all(|company| company.label().name == "Alder Works")
+        );
+        assert_eq!(companies[0].label().official_domain, "alder.example");
+        assert_eq!(companies[1].label().official_domain, "other-alder.example");
+        assert!(*companies[0].original_receipt() == first);
+        assert!(companies[1].original_receipt().receipt() == &distinct);
+        let selected = &companies[0];
+        let details = follow::read_company(rows, ready, first_goal, selected)?;
+        assert_eq!(details.reason, format!("  {REASON}\n"));
+        assert_eq!(details.original.excerpt, EXCERPT);
+        assert_eq!(
+            details.original.channel.as_ref().unwrap().destination,
+            "jobs@alder.example"
+        );
+        assert_eq!(
+            details.current.excerpt,
+            "A later official observation for Alder Works."
+        );
+        assert!(details.current.channel.is_none());
+        assert_eq!(details.check_status, follow::CompanyCheckStatus::Changed);
+        assert_eq!(details.history.len(), 1);
+        assert_eq!(details.history[0].id(), saved.observation);
+        assert_eq!(details.history[0].observation().excerpt, EXCERPT);
+        assert!(
+            follow::read_company_history(
+                rows,
+                ready,
+                first_goal,
+                selected,
+                details.history.first()
+            )?
+            .is_empty()
+        );
+        assert!(follow::read_company(rows, ready, second_goal, selected).is_err());
+        let namesake = follow::read_company(rows, ready, first_goal, &companies[1])?;
+        assert!(namesake.original.channel.is_none());
+        assert!(namesake.history.is_empty());
+        assert!(
+            follow::read_company_history(
+                rows,
+                ready,
+                first_goal,
+                &companies[1],
+                details.history.first()
+            )
+            .is_err()
+        );
         follow::confirm_first(rows, ready, &original)
     };
     let recover = || {
@@ -716,6 +769,30 @@ fn actual_follow_reuses_only_exact_identity_and_keeps_each_original_receipt() {
         )
     };
     assert!(recover().unwrap() == saved);
+    let read_second = write_company_follow(
+        &config,
+        &location,
+        &second,
+        &|selection, goal| {
+            selection.applicant_id == second.owner().applicant && goal == second_goal
+        },
+        |_, _, _| panic!("the second goal detail reached a mutation"),
+        |rows, ready| {
+            let companies = follow::saved_companies(rows, ready, second_goal)?;
+            assert_eq!(companies.len(), 1);
+            let company = &companies[0];
+            assert!(company.original_receipt().receipt() == &independently_saved);
+            assert!(!company.original_receipt().is_first_save());
+            let details = follow::read_company(rows, ready, second_goal, company)?;
+            assert_eq!(details.reason, "Il motivo per l’altro obiettivo.");
+            assert_eq!(details.original.excerpt, EXCERPT);
+            assert_eq!(details.current.excerpt, EXCERPT);
+            assert_eq!(details.check_status, follow::CompanyCheckStatus::Confirmed);
+            assert!(details.history.is_empty());
+            Ok(())
+        },
+    );
+    assert!(read_second.is_ok());
 
     edit_controlled_company_pair(&pair, |rows| {
         rows.execute(
