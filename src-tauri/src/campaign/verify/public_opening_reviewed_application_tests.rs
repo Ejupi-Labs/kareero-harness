@@ -1,10 +1,11 @@
 use super::{
-    OfficialIdentity, OfficialObservation, Origin, Positive, Publications, Uuid, positive_age,
-    reviewed_application::qualified_employer,
+    Error, OfficialIdentity, OfficialObservation, Origin, Positive, Publications, Uuid,
+    positive_age, reviewed_application::qualified_employer,
 };
 use crate::vacancy_assessment::matching::AssessmentBinding;
 
 const AT: i64 = 20;
+const PLAN_OUTLIVES_OBSERVATIONS: i64 = AT + 86_401;
 
 fn binding() -> AssessmentBinding {
     AssessmentBinding {
@@ -66,9 +67,14 @@ fn the_application_requires_its_exact_assessed_publication_even_among_current_ti
     };
     let verify =
         |group: &Publications, binding: &AssessmentBinding, observation: &OfficialObservation| {
-            qualified_employer(group, binding, observation, AT, |_, _| {
-                Some("same employer")
-            })
+            qualified_employer(
+                group,
+                binding,
+                observation,
+                AT,
+                PLAN_OUTLIVES_OBSERVATIONS,
+                |_, _| Some("same employer"),
+            )
         };
     assert_eq!(verify(&group, &reviewed, &observation), Ok("same employer"));
     for substituted in [
@@ -101,23 +107,40 @@ fn the_application_requires_its_exact_assessed_publication_even_among_current_ti
     };
     assert!(verify(&group, &reviewed, &altered).is_err());
     assert!(
-        qualified_employer(&group, &reviewed, &observation, AT, |candidate, _| {
-            Some(candidate.observation.verification_id)
-        })
+        qualified_employer(
+            &group,
+            &reviewed,
+            &observation,
+            AT,
+            PLAN_OUTLIVES_OBSERVATIONS,
+            |candidate, _| { Some(candidate.observation.verification_id) }
+        )
         .is_err()
     );
     assert!(
-        qualified_employer(&group, &reviewed, &observation, AT, |candidate, _| {
-            (candidate.observation.verification_id == reviewed.verification_id)
-                .then_some("identified")
-        })
+        qualified_employer(
+            &group,
+            &reviewed,
+            &observation,
+            AT,
+            PLAN_OUTLIVES_OBSERVATIONS,
+            |candidate, _| {
+                (candidate.observation.verification_id == reviewed.verification_id)
+                    .then_some("identified")
+            }
+        )
         .is_err()
     );
     group.verified[0].observation.observed_at += 1;
     assert!(
-        qualified_employer(&group, &reviewed, &observation, AT + 1, |_, _| Some(
-            "same employer"
-        ))
+        qualified_employer(
+            &group,
+            &reviewed,
+            &observation,
+            AT + 1,
+            PLAN_OUTLIVES_OBSERVATIONS,
+            |_, _| Some("same employer")
+        )
         .is_err()
     );
 }
@@ -132,9 +155,14 @@ fn campaign_and_company_age_must_each_pass_at_the_final_second() {
         incomplete: false,
     };
     let confirm = |now, employer_at| {
-        qualified_employer(&group, &reviewed, &observation, now, |_, now| {
-            positive_age(now, employer_at).then_some("identified")
-        })
+        qualified_employer(
+            &group,
+            &reviewed,
+            &observation,
+            now,
+            PLAN_OUTLIVES_OBSERVATIONS,
+            |_, now| positive_age(now, employer_at).then_some("identified"),
+        )
     };
     assert_eq!(confirm(AT, AT), Ok("identified"));
     assert_eq!(confirm(AT + 86_399, AT), Ok("identified"));
@@ -142,4 +170,31 @@ fn campaign_and_company_age_must_each_pass_at_the_final_second() {
     assert!(confirm(AT, AT + 1).is_err());
     assert!(confirm(AT + 86_400, AT + 1).is_err());
     assert!(confirm(AT + 86_399, AT - 1).is_err());
+}
+
+#[test]
+fn the_final_cut_refuses_an_expired_campaign_even_when_both_observations_and_ties_are_fresh() {
+    let reviewed = binding();
+    let selected = positive(&reviewed, AT);
+    let observation = selected.observation.clone();
+    let group = Publications {
+        verified: vec![positive(&binding(), AT), selected],
+        incomplete: false,
+    };
+    let company_observed_at = AT + 1;
+    let expires_at = AT + 10;
+    let confirm = |at, deadline| {
+        assert!(positive_age(at, AT));
+        assert!(positive_age(at, company_observed_at));
+        qualified_employer(&group, &reviewed, &observation, at, deadline, |_, now| {
+            positive_age(now, company_observed_at).then_some("identified")
+        })
+    };
+    assert_eq!(confirm(expires_at - 1, expires_at), Ok("identified"));
+    assert_eq!(confirm(expires_at, expires_at), Err(Error::StaleEvidence));
+    assert_eq!(
+        confirm(expires_at + 1, expires_at),
+        Err(Error::StaleEvidence)
+    );
+    assert_eq!(confirm(expires_at, expires_at + 1), Ok("identified"));
 }
