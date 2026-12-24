@@ -751,3 +751,50 @@ fn retry_lifecycle_does_not_restore_an_earlier_namespace_phase() {
         &ShelfAttestation::Unavailable
     ));
 }
+
+// One deliberate follow under the already enrolled goal. Only the public
+// company page is supplied locally, without another goal or enrollment.
+impl Entries {
+    pub(crate) fn follow_company_for_interview_history(
+        profile: &Path,
+        config: &Path,
+        issuer: &dyn ApplicantAuthority,
+        goal: Uuid,
+    ) -> follow::FollowReceipt {
+        let entries = Self::default();
+        let caller = Caller {
+            window: "main".into(),
+            profile: profile.to_owned(),
+        };
+        let parent = entries.begin_open().unwrap();
+        entries
+            .accept_goal_with_applicant(&caller, parent, goal, Some(issuer))
+            .unwrap();
+        let child = entries
+            .change_feature(
+                &caller,
+                parent,
+                SavedGoalFeature::FollowedCompanies,
+                false,
+                issuer,
+            )
+            .unwrap();
+        let pending = entries
+            .begin_company_lookup_for(&caller, child, issuer, URL.into())
+            .unwrap();
+        let reply = tauri::async_runtime::block_on(
+            entries.observe_company_source(&pending, async { Ok((observation(), None)) }),
+        )
+        .unwrap();
+        let review = entries
+            .finish_company_lookup_for(&caller, child, issuer, pending, reply)
+            .unwrap();
+        assert!(review.first_use);
+        let receipt = entries
+            .submit_company_follow_for(config, &caller, child, issuer, review.review, REASON.into())
+            .unwrap();
+        assert_eq!(receipt.goal, goal);
+        assert!(receipt.outcome == follow::FollowOutcome::Saved);
+        receipt
+    }
+}

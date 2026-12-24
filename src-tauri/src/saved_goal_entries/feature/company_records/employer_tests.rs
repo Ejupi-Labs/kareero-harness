@@ -719,3 +719,146 @@ fn controlled_employer_fixture_stops_on_a_transport_rejection() {
         Err(json!("Not registered in this test host")),
     );
 }
+
+// A company choice can change future eligibility but cannot retire an
+// earlier application. Check the original while excluded and once restored.
+impl Entries {
+    pub(crate) fn restore_employer_under_original_goal(
+        profile: &std::path::Path,
+        issuer: &dyn ApplicantAuthority,
+        receipt: FollowReceipt,
+        check_application: impl Fn(),
+    ) {
+        let goal = receipt.goal;
+        let (_app, entries, main, caller) = employer_window(profile);
+        let enter = || enter(&entries, &caller, issuer, goal);
+        let visit = |input| native_reply(&main, "visit_employer_decisions", input);
+        let history = |entry: Uuid| visit(json!({"entry":entry,"action":"shelf","after":null}));
+        let parent = enter();
+        let initial = history(parent);
+        assert_eq!(initial["status"], "available");
+        assert_eq!(initial["decisions"], json!([]));
+        assert_eq!(initial["originals"], json!([]));
+
+        let entry = entries
+            .change_feature(
+                &caller,
+                parent,
+                SavedGoalFeature::FollowedCompanies,
+                false,
+                issuer,
+            )
+            .unwrap();
+        let companies = native_reply(
+            &main,
+            "read_followed_companies_shelf",
+            json!({"entry":entry}),
+        );
+        let [company] = companies["companies"].as_array().unwrap().as_slice() else {
+            panic!("expected exactly the followed employer")
+        };
+        let employer = resolve_company(&entries, &caller, entry, company);
+        assert!(employer.original == receipt.into());
+        let key = entries
+            .select_company_detail(
+                &caller,
+                Selected {
+                    entry,
+                    company: employer.handle,
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            entries.read_current_company(&main, key).unwrap().evidence,
+            key.evidence
+        );
+
+        let review =
+            visit(json!({"action":"review-exclusion","entry":entry,"evidence":key.evidence}));
+        assert_eq!(review["status"], "ready");
+        assert_eq!(review["owner"], initial["owner"]);
+        assert_eq!(review["employer"]["officialDomain"], "alder.example");
+        assert_eq!(review["applicableCoverage"], json!([]));
+        let excluded = visit(json!({
+            "action":"confirm-exclusion","entry":entry,"review":review["review"],"scope":"this-goal"
+        }));
+        assert_eq!(excluded["status"], "excluded");
+        assert_eq!(excluded["decision"]["scope"], "this-goal");
+        assert_eq!(excluded["decision"]["employer"], review["employer"]);
+        assert_eq!(excluded["applicableCoverage"], json!(["this-goal"]));
+        assert_eq!(
+            visit(json!({"entry":entry,"action":"check","original":review["original"]})),
+            excluded
+        );
+        check_application();
+
+        let returned = enter();
+        let page = history(returned);
+        assert_eq!(page["status"], "available");
+        assert_eq!(page["owner"], initial["owner"]);
+        assert_eq!(page["originals"].as_array().unwrap().len(), 1);
+        let [row] = page["decisions"].as_array().unwrap().as_slice() else {
+            panic!("expected one active exclusion")
+        };
+        assert_eq!(row["state"], "active");
+        assert_eq!(row["scope"], "this-goal");
+        assert_eq!(row["employer"], review["employer"]);
+        let undo = visit(
+            json!({"entry":returned,"action":"review-reinstatement","decision":row["selector"]}),
+        );
+        assert_eq!(undo["status"], "ready");
+        assert_eq!(undo["remaining"], json!([]));
+        let restored = visit(
+            json!({"entry":returned,"action":"confirm-reinstatement","review":undo["review"]}),
+        );
+        assert_eq!(restored["status"], "reinstated");
+        assert_eq!(restored["decision"]["state"], "closed");
+        assert_eq!(restored["decision"]["employer"], review["employer"]);
+        assert_eq!(
+            restored["decision"]["committedAt"],
+            excluded["decision"]["committedAt"]
+        );
+        assert_eq!(restored["applicableCoverage"], json!([]));
+        check_application();
+    }
+
+    pub(crate) fn verify_returned_employer(
+        profile: &std::path::Path,
+        issuer: &dyn ApplicantAuthority,
+        goal: Uuid,
+    ) {
+        let (_app, entries, main, caller) = employer_window(profile);
+        let entry = enter(&entries, &caller, issuer, goal);
+        let visit = |input| native_reply(&main, "visit_employer_decisions", input);
+        let page = visit(json!({"entry":entry,"action":"shelf","after":null}));
+        assert_eq!(page["status"], "available");
+        assert!(page["next"].is_null());
+        let [closed] = page["decisions"].as_array().unwrap().as_slice() else {
+            panic!("expected one retained closed decision")
+        };
+        assert_eq!(closed["scope"], "this-goal");
+        assert_eq!(closed["state"], "closed");
+        assert_eq!(closed["employer"]["officialDomain"], "alder.example");
+        assert!(closed.get("selector").is_none());
+        assert_eq!(closed["applicableCoverage"], json!([]));
+        let originals = page["originals"].as_array().unwrap();
+        assert_eq!(originals.len(), 2);
+        let check = |kind: &str| {
+            let item = originals.iter().find(|row| row["kind"] == kind).unwrap();
+            assert_eq!(item["employer"], closed["employer"]);
+            assert_eq!(item["scope"], "this-goal");
+            let result = visit(json!({"action":"check","entry":entry,"original":item["selector"]}));
+            assert_eq!(result["decision"]["state"], "closed");
+            assert_eq!(result["decision"]["employer"], closed["employer"]);
+            assert_eq!(result["decision"]["committedAt"], closed["committedAt"]);
+            assert_eq!(result["decision"]["closedAt"], closed["closedAt"]);
+            assert_eq!(result["applicableCoverage"], json!([]));
+            result
+        };
+        let earlier = check("exclusion");
+        let later = check("reinstatement");
+        assert_eq!(earlier["status"], "excluded");
+        assert_eq!(later["status"], "reinstated");
+        assert_eq!(earlier["decision"], later["decision"]);
+    }
+}

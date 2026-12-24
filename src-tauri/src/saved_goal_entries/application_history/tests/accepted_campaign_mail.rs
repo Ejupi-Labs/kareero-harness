@@ -128,8 +128,10 @@ impl MailVisit {
     }
 }
 
-pub(super) fn native_state(profile: &Path, config: &Path) -> String {
-    fn collect(current: &Path, key: &str, state: &mut BTreeMap<String, (u64, u64, u32, String)>) {
+type NativeRecords = BTreeMap<String, (u64, u64, u32, String)>;
+
+fn records(profile: &Path, config: &Path) -> NativeRecords {
+    fn collect(current: &Path, key: &str, state: &mut NativeRecords) {
         let info = fs::symlink_metadata(current).expect("native evidence metadata");
         let body = if info.is_dir() {
             for entry in fs::read_dir(current).expect("native evidence tree") {
@@ -158,12 +160,53 @@ pub(super) fn native_state(profile: &Path, config: &Path) -> String {
     let mut state = BTreeMap::new();
     collect(profile, "profile", &mut state);
     collect(config, "config", &mut state);
-    format!("{:x}", Sha256::digest(serde_json::to_vec(&state).unwrap()))
+    state
+}
+
+pub(super) fn native_state(profile: &Path, config: &Path) -> String {
+    format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&records(profile, config)).unwrap())
+    )
+}
+
+// Follow can extend the existing registry and preparation log. Decisions
+// have their own files. Neither may alter an application file, the personal
+// report store, the two documents, the mail receipt or its reply ledger.
+fn application_records(profile: &Path, config: &Path) -> NativeRecords {
+    let mut original = records(profile, config);
+    original.retain(|name, _| {
+        let registration = name == "config/applicant-enrollment/applicant-preparation.log"
+            || (name.starts_with("profile/")
+                && (name.ends_with("/applicant-registry.sqlite3")
+                    || name.ends_with("/applicant-registry.sqlite3-journal")));
+        let decision = matches!(
+            name.as_str(),
+            "config/applicant-enrollment/employer-exclusions.owner"
+                | "config/applicant-enrollment/employer-exclusions.spent"
+                | "config/applicant-enrollment/employer-exclusions.requests"
+        ) || (name.starts_with("profile/applicant-registry-")
+            && (name.ends_with("/employer-exclusions.sqlite3")
+                || name.ends_with("/employer-exclusions.sqlite3-journal")));
+        !registration && !decision
+    });
+    assert!(original.contains_key("profile/goal-agent.sqlite3"));
+    assert!(original.contains_key("config/applicant-enrollment/prior-application-reports.owner"));
+    assert_eq!(
+        original
+            .keys()
+            .filter(|name| name.starts_with("profile/applicant-registry-")
+                && name.ends_with("/prior-application-reports.sqlite3"))
+            .count(),
+        1
+    );
+    original
 }
 
 pub(crate) fn write_accepted_campaign_mail(
     profile: &Path,
     config: &Path,
+    restore_employer: bool,
 ) -> AcceptedCampaignMailEvidence {
     let (goal, [original, namesake], attempt) =
         crate::campaign::save_accepted_report_email_occurrences(profile);
@@ -226,11 +269,43 @@ pub(crate) fn write_accepted_campaign_mail(
         unrelated_report_state(profile, config) == unchanged_by_reporting,
         "personal withdrawal changed other native records"
     );
-    let state_digest = native_state(profile, config);
+    let before_namesake = native_state(profile, config);
     visit.assert_accepted(posting, attempt);
-    visit.assert_replies(posting, attempt, expected);
+    visit.assert_replies(posting, attempt, expected.clone());
     visit.assert_namesake(namesake, posting);
-    assert!(native_state(profile, config) == state_digest);
+    assert!(native_state(profile, config) == before_namesake);
+    drop(visit);
+
+    if restore_employer {
+        let authority = FirstApplicantAuthority::new(config.to_path_buf());
+        let application = application_records(profile, config);
+        let receipt =
+            Entries::follow_company_for_interview_history(profile, config, &authority, goal);
+        let confirm_original = || {
+            assert!(
+                application_records(profile, config) == application,
+                "company decision changed an original application record"
+            );
+            let before = native_state(profile, config);
+            let returned = MailVisit::open(profile, config, goal, original);
+            let saved = returned.personal(returned.child, read_personal_report);
+            assert!(
+                saved["posting"] == *posting && saved["reports"] == json!([withdrawn["report"]])
+            );
+            returned.assert_accepted(posting, attempt);
+            returned.assert_replies(posting, attempt, expected.clone());
+            assert!(native_state(profile, config) == before);
+        };
+        Entries::restore_employer_under_original_goal(
+            profile,
+            &authority,
+            receipt,
+            confirm_original,
+        );
+        Entries::verify_returned_employer(profile, &authority, goal);
+        assert!(application_records(profile, config) == application);
+    }
+    let state_digest = native_state(profile, config);
     AcceptedCampaignMailEvidence {
         goal,
         campaign: original.campaign_id,
@@ -248,6 +323,7 @@ pub(crate) fn read_accepted_campaign_mail(
     profile: &Path,
     config: &Path,
     evidence: &AcceptedCampaignMailEvidence,
+    restored_employer: bool,
 ) {
     let ids = [
         evidence.goal,
@@ -267,6 +343,11 @@ pub(crate) fn read_accepted_campaign_mail(
         native_state(profile, config) == evidence.state_digest,
         "original records changed before cold read"
     );
+    if restored_employer {
+        let issuer = FirstApplicantAuthority::new(config.to_path_buf());
+        Entries::verify_returned_employer(profile, &issuer, evidence.goal);
+        assert!(native_state(profile, config) == evidence.state_digest);
+    }
     let visit = MailVisit::open(
         profile,
         config,
