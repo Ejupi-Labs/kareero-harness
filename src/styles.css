@@ -417,6 +417,12 @@ textarea[data-material-focus="excerpt"] { margin-block-start: .4rem; }
 .campaign-document-packet .saved-packet-cv-reader [tabindex="-1"]:focus { outline: 3px solid var(--focus); outline-offset: 3px; }
 .campaign-document-packet .saved-packet-cv-reader .saved-cv-text p { white-space: pre-wrap; overflow-wrap: anywhere; }
 .saved-packet-cv-reader { overflow-wrap: anywhere; }
+.packet-cv-sources { margin-block: 1rem; padding-block-start: .75rem; border-block-start: 1px solid var(--border); min-inline-size: 0; }
+.packet-cv-sources nav ul { padding-inline-start: 1.35rem; }
+.packet-cv-sources nav li + li { margin-block-start: .35rem; }
+.packet-cv-sources section + section { margin-block-start: 1.25rem; }
+.packet-cv-sources [data-packet-cv-source-text] { max-inline-size: 72ch; white-space: pre-wrap; overflow-wrap: anywhere; }
+.packet-cv-sources details p { overflow-wrap: anywhere; }
 .saved-packet-cv-reader > h3 + p { margin-block: .35rem; }
 .saved-packet-cv-reader > details { color: var(--muted); font-size: .925rem; }
 .saved-packet-cv-reader > details > summary { cursor: pointer; width: fit-content; max-width: 100%; padding-block: .45rem; }

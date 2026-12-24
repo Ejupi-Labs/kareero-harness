@@ -1,6 +1,9 @@
 import { captureDocumentScroll } from './document-recovery-feedback';
 import { presentDraftComparison } from './saved-cv-draft-comparison';
 import { revealSavedCvControl } from './saved-cv-receipt-view';
+import { presentPacketCvSources } from './saved-packet-cv-sources';
+import { focusWithoutMovingReadingPosition } from './workspace-focus';
+import { exactSavedPacketValue } from './native-saved-campaign-packet-cv';
 import type { ConfirmedPacketCv, PacketCvComparison, PacketCvFailure, PacketDraftComparison, PacketDraftComparisonPhase, SavedPacketCvReference, SavedPacketCvService } from './native-saved-campaign-packet-cv';
 
 const cannotRead: Record<PacketCvFailure['reason'], string> = {
@@ -23,18 +26,19 @@ export function watchSavedPacketCvPress(host: HTMLElement) {
   const doc = host.ownerDocument, controller = new AbortController();
   const options = { capture: true, signal: controller.signal };
   const held = new Set<string>(), continued = new WeakSet<KeyboardEvent>();
-  function readerButton(target: EventTarget | null) {
-    return target instanceof HTMLButtonElement && host.contains(target) &&
-      (target.dataset.packetFocus?.startsWith('read-cv-') || !!target.dataset.packetCvAction);
+  function readerControl(target: EventTarget | null) {
+    return target instanceof HTMLElement && host.contains(target) &&
+      ((target instanceof HTMLButtonElement && (target.dataset.packetFocus?.startsWith('read-cv-') || !!target.dataset.packetCvAction)) ||
+        (target instanceof HTMLAnchorElement && target.dataset.packetCvAction === 'source-entry'));
   }
   doc.addEventListener('keydown', event => {
     if (held.size && modifiers.test(event.key)) { continued.add(event); return; }
     const key = activation(event);
     if (!key || event.isComposing || !(event.target instanceof Node) || !host.contains(event.target)) return;
-    if (held.has(key) || (event.repeat && readerButton(event.target))) {
+    if (held.has(key) || (event.repeat && readerControl(event.target))) {
       event.preventDefault(); continued.add(event); return;
     }
-    if (readerButton(event.target) && doc.activeElement === event.target) held.add(key);
+    if (readerControl(event.target) && doc.activeElement === event.target) held.add(key);
   }, options);
   doc.addEventListener('keyup', event => { const key = activation(event); if (key) held.delete(key); }, options);
   doc.addEventListener('visibilitychange', () => held.clear(), options);
@@ -48,12 +52,13 @@ type ReaderOptions = {
   reference: SavedPacketCvReference;
   service: SavedPacketCvService;
   current: () => boolean;
-  checkpoint: () => (() => boolean) | undefined;
+  checkpoint: (retainsSelection?: () => boolean) => (() => boolean) | undefined;
   continues?: (event: KeyboardEvent) => boolean;
   onBack: () => void;
   deadlineMs?: number;
 };
-type Pending = { action: HTMLButtonElement; owns: () => boolean; controller: AbortController; timer?: ReturnType<typeof setTimeout> };
+type Pending = { action: HTMLButtonElement; owns: () => boolean; retainsSelection?: () => boolean;
+  controller: AbortController; timer?: ReturnType<typeof setTimeout> };
 
 function paragraphView(doc: Document, original: ConfirmedPacketCv, result: Extract<PacketCvComparison, { state: 'matches' }>) {
   const { draft } = original.review, listing = draft.source.officialSource;
@@ -91,7 +96,10 @@ export function mountSavedPacketCvReader(options: ReaderOptions) {
   const references = doc.createElement('details'), label = doc.createElement('summary'), packet = doc.createElement('p');
   const actions = doc.createElement('div'), progress = doc.createElement('p'), comparison = doc.createElement('div');
   const inspection = doc.createElement('div'), inspectionStatus = doc.createElement('p');
+  const sourceSlot = doc.createElement('div'), sourceStatus = doc.createElement('p');
   const member = reference.packet.binding.members[reference.memberIndex];
+  const sourcesId = 'packet-cv-sources-' + reference.packet.operation.packetVersionId + '-' + reference.memberIndex;
+  sourceSlot.id = sourcesId;
   panel.className = 'saved-packet-cv-reader'; panel.dataset.savedPacketCvReader = '';
   heading.textContent = 'Original saved CV'; heading.tabIndex = -1;
   identity.textContent = `${member.filename} · Version ${member.fileVersionId}`;
@@ -100,6 +108,9 @@ export function mountSavedPacketCvReader(options: ReaderOptions) {
   references.append(label, packet, originalDetails);
   actions.className = 'packet-cv-actions';
   progress.setAttribute('role', 'status');
+  sourceStatus.setAttribute('role', 'status');
+  sourceStatus.hidden = true;
+  sourceStatus.setAttribute('aria-atomic', 'true');
   inspection.dataset.packetCvInspection = '';
   inspection.hidden = true;
   inspectionStatus.setAttribute('role', 'status');
@@ -109,13 +120,14 @@ export function mountSavedPacketCvReader(options: ReaderOptions) {
   originalDetails.className = 'saved-cv-supporting-details'; originalDetails.hidden = true;
   let original: ConfirmedPacketCv | undefined, pending: Pending | undefined;
   let retry: HTMLButtonElement | undefined, compare: HTMLButtonElement | undefined, draftAction: HTMLButtonElement | undefined;
-  let inspectionAction: HTMLButtonElement | undefined;
+  let inspectionAction: HTMLButtonElement | undefined, sourcesAction: HTMLButtonElement | undefined;
+  let sourceReview: { close(restore: boolean): void } | undefined;
   const current = () => !owner.signal.aborted && panel.isConnected && opener.isConnected && options.current();
   function button(label: string, key: string, action: () => void) {
     const node = doc.createElement('button'); node.type = 'button'; node.className = 'button button-secondary';
     node.textContent = label; node.dataset.packetCvAction = key;
     node.onclick = event => {
-      if (node === inspectionAction && event.detail > 1) return;
+      if ((node === inspectionAction || node === sourcesAction) && event.detail > 1) return;
       if (current() && panel.contains(node) && !node.hidden && node.getAttribute('aria-disabled') !== 'true') action();
     };
     return node;
@@ -123,7 +135,7 @@ export function mountSavedPacketCvReader(options: ReaderOptions) {
   const back = button('Back to packet', 'back', options.onBack);
   panel.append(heading, identity);
   if (inspect) panel.append(inspection);
-  panel.append(references, back, status, actions, progress, comparison, text); slot.append(panel);
+  panel.append(references, back, status, actions, sourceStatus, sourceSlot, progress, comparison, text); slot.append(panel);
   opener.setAttribute('aria-expanded', 'true');
 
   function selecting(node: HTMLElement) {
@@ -156,8 +168,10 @@ export function mountSavedPacketCvReader(options: ReaderOptions) {
     if (leaving || !current()) return;
     // End the wait at the interaction itself. Never focus or announce over
     // the reader, or replace a status they are currently selecting.
-    const feedback = action === inspectionAction ? inspectionStatus : action === draftAction ? progress : status;
-    const cue = action === inspectionAction ? 'To check again, choose Check inspection record.' :
+    const feedback = action === sourcesAction ? sourceStatus : action === inspectionAction ? inspectionStatus
+      : action === draftAction ? progress : status;
+    const cue = action === sourcesAction ? 'To try again, choose Review sources.' :
+      action === inspectionAction ? 'To check again, choose Check inspection record.' :
       action === draftAction ? 'To check again, choose Compare with current draft.' :
       action === compare ? 'To compare, choose Compare saved text.' :
       action === opener ? 'To retry, choose Read saved CV.' : 'Choose Read saved CV again.';
@@ -198,7 +212,7 @@ export function mountSavedPacketCvReader(options: ReaderOptions) {
     if (event instanceof KeyboardEvent && options.continues?.(event)) return;
     if (repeatsRead(event)) return;
     if (event.type === 'focusout' && event.target !== request.action) return;
-    if (event.type === 'selectionchange' && doc.getSelection()?.isCollapsed) return;
+    if (event.type === 'selectionchange' && (doc.getSelection()?.isCollapsed || request.retainsSelection?.())) return;
     if (event.type === 'scroll' && request.owns()) return;
     retire();
   }
@@ -211,16 +225,20 @@ export function mountSavedPacketCvReader(options: ReaderOptions) {
     status.focus({ preventScroll: true });
     revealSavedCvControl(status);
   }
-  function begin(action: HTMLButtonElement, message: string, expire: () => void) {
+  function begin(action: HTMLButtonElement, message: string, expire: () => void, retainsSelection?: () => boolean) {
     if (!current() || pending) return;
-    action.focus({ preventScroll: true });
-    const owns = options.checkpoint();
-    if (!owns || action === inspectionAction && !owns()) return;
+    if (action === sourcesAction) focusWithoutMovingReadingPosition(action);
+    else action.focus({ preventScroll: true });
+    const owns = options.checkpoint(retainsSelection);
+    if (!owns || (action === inspectionAction || action === sourcesAction) && !owns()) return;
     interrupted = undefined;
-    if (action === inspectionAction) inspectionStatus.textContent = message;
+    if (action === sourcesAction) {
+      sourceStatus.hidden = false;
+      sourceStatus.textContent = message;
+    } else if (action === inspectionAction) inspectionStatus.textContent = message;
     else if (action === draftAction) progress.textContent = message;
     else status.textContent = message;
-    const request: Pending = { action, owns, controller: new AbortController() };
+    const request: Pending = { action, owns, retainsSelection, controller: new AbortController() };
     pending = request;
     request.timer = setTimeout(() => {
       request.controller.abort();
@@ -245,6 +263,9 @@ export function mountSavedPacketCvReader(options: ReaderOptions) {
   }
   function retireOriginal(keepRetry?: HTMLButtonElement) {
     draftAction?.remove(); draftAction = undefined;
+    sourceReview?.close(false);
+    sourcesAction?.remove(); sourcesAction = undefined;
+    sourceStatus.hidden = true; sourceStatus.textContent = '';
     inspectionAction?.remove(); inspectionAction = undefined;
     inspection.hidden = true; inspectionStatus.textContent = '';
     original = undefined; originalDetails.hidden = true; originalDetails.replaceChildren();
@@ -271,8 +292,12 @@ export function mountSavedPacketCvReader(options: ReaderOptions) {
     const saved = confirmed.review.document, operation = confirmed.review.operation;
     const details = doc.createElement('p'); details.textContent = `Confirmed Word file · ${saved.byteLength} bytes · Original review ${operation.operationId} · Review SHA-256 ${operation.reviewDigest} · Packet review SHA-256 ${reference.packet.operation.reviewDigest}`;
     details.dir = 'auto'; originalDetails.replaceChildren(details); originalDetails.hidden = false;
+    const review = button('Review sources', 'sources', () => startSources(review));
+    review.setAttribute('aria-expanded', 'false');
+    review.setAttribute('aria-controls', sourcesId);
+    sourcesAction = review;
     const action = button('Compare saved text', 'compare', () => startCompare(action));
-    compare = action; actions.append(action);
+    compare = action; actions.append(action, review);
     if (service.compareDraft) {
       const changes = button('Compare with current draft', 'draft', () => startDraftComparison(changes));
       changes.setAttribute('aria-expanded', 'false');
@@ -304,6 +329,55 @@ export function mountSavedPacketCvReader(options: ReaderOptions) {
         inspectionStatus.textContent = 'Uninspected. No inspection record has been used for this saved Word file.';
       } else if (result.state === 'unconfirmed') unconfirmed();
     }).catch(() => { if (finish(request)) unconfirmed(); });
+  }
+  function startSources(action: HTMLButtonElement) {
+    if (!current() || pending || !original || action !== sourcesAction || sourceReview) return;
+    const confirmed = original;
+    const visible = () => current() && !doc.hidden && !panel.closest('[hidden], [inert], [aria-hidden="true"]');
+    if (!visible()) return;
+    const position = captureDocumentScroll(doc);
+    const selection = doc.getSelection();
+    const remembered = selection && selecting(panel) && selection.anchorNode && selection.focusNode &&
+      panel.contains(selection.anchorNode) && panel.contains(selection.focusNode)
+      ? [selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset] as const : null;
+    const retainsSelection = remembered ? () => selection?.anchorNode === remembered[0] &&
+      selection.anchorOffset === remembered[1] && selection.focusNode === remembered[2] &&
+      selection.focusOffset === remembered[3] : undefined;
+    const unavailableSources = () => { sourceStatus.textContent = 'Could not read the saved CV sources. Choose Review sources to try again.'; };
+    const request = begin(action, 'Checking the original CV sources…', unavailableSources, retainsSelection);
+    if (!request) return;
+    void service.read(reference).then(result => {
+      if (!finish(request) || !visible()) return;
+      if (result.state === 'unavailable' && result.reason === 'workspace_unavailable') { unavailableSources(); return; }
+      if (result.state === 'unavailable') { unavailable(result.reason); return; }
+      if (!exactSavedPacketValue(result, confirmed)) { unavailable('review_unconfirmed'); return; }
+      const lifetime = new AbortController();
+      let selectedElsewhere = false;
+      const back = button('Back to saved CV', 'back-sources', () => close(true));
+      const view = presentPacketCvSources(doc, result, sourcesId + '-review', back);
+      function close(restore: boolean) {
+        const mayReturn = restore && visible() && doc.hasFocus() && doc.activeElement === back;
+        const mayRestoreSelection = mayReturn && !selectedElsewhere && remembered &&
+          (selection?.isCollapsed || retainsSelection?.()) && remembered[0].isConnected && remembered[2].isConnected;
+        lifetime.abort();
+        sourceReview = undefined;
+        action.setAttribute('aria-expanded', 'false');
+        view.panel.remove();
+        if (!mayReturn) return;
+        focusWithoutMovingReadingPosition(action);
+        position.restore();
+        if (mayRestoreSelection && remembered && selection?.isCollapsed) selection.setBaseAndExtent(...remembered);
+      }
+      doc.addEventListener('selectionchange', () => {
+        if (selection && !selection.isCollapsed && !retainsSelection?.()) selectedElsewhere = true;
+      }, { signal: lifetime.signal });
+      sourceReview = { close };
+      sourceStatus.hidden = true; sourceStatus.textContent = '';
+      sourceSlot.append(view.panel);
+      action.setAttribute('aria-expanded', 'true');
+      focusWithoutMovingReadingPosition(view.heading);
+      revealSavedCvControl(view.heading);
+    }).catch(() => { if (finish(request) && visible()) unavailableSources(); });
   }
   function startRead(action = opener) {
     if (!current() || pending || (action !== opener && action !== retry)) return;
@@ -388,7 +462,7 @@ export function mountSavedPacketCvReader(options: ReaderOptions) {
   return {
     opener, reference, panel, startRead, repeatsRead,
     dispose() {
-      retire(true); owner.abort(); panel.remove(); opener.setAttribute('aria-expanded', 'false');
+      retire(true); sourceReview?.close(false); owner.abort(); panel.remove(); opener.setAttribute('aria-expanded', 'false');
     },
     focusBack() {
       if (!opener.isConnected) return;

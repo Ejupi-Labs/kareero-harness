@@ -228,7 +228,7 @@ export function createCampaignPacket(options: Options) {
       entry: { goalId: context.selection.goalId, campaignId: context.campaignId!, vacancyId: context.selection.vacancyId } };
     const current = () => !!review && exactSavedPacketValue(review, reference.packet) && canReadSavedCv(review) && !!live(opener);
     const reader = mountSavedPacketCvReader({ slot, opener, reference, service: options.savedCv!, current,
-      checkpoint: () => reading?.checkpoint(), continues: readerPress?.continues, deadlineMs: options.deadlineMs,
+      checkpoint: retainsSelection => reading?.checkpoint(retainsSelection), continues: readerPress?.continues, deadlineMs: options.deadlineMs,
       onBack() {
         if (cvReader !== reader) return;
         const canReturn = current();

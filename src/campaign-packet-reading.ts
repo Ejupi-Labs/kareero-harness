@@ -97,11 +97,12 @@ export function watchPacketReading(
 
   return {
     isReading: reading,
-    checkpoint() {
+    checkpoint(retainsSelection?: () => boolean) {
       const current = changes, active = doc.activeElement;
       const initial = scroll = captureDocumentScroll(doc);
       return () => !owner.signal.aborted && current === changes && active === doc.activeElement &&
-        doc.hasFocus() && host.isConnected && !reading() && initial.unchanged();
+        doc.hasFocus() && host.isConnected && !pressed.size && (!selecting() || retainsSelection?.() === true) &&
+        initial.unchanged();
     },
     defer(publish: () => void) {
       tab = undefined;
