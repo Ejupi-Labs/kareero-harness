@@ -152,9 +152,10 @@ def activate_pre_packet(journey, stage, selector, *, reverse=False):
             break
         tree, view = journey.snapshot()
         current = pinned(tree)
+        owns_focus = focused(tree, current)
         if not READY <= current["states"]:
             unavailable = True
-        elif focused(tree, current):
+        elif owns_focus:
             if cv.AVAILABLE <= current["states"] and in_view(current, view):
                 tree, view = journey.snapshot()
                 current = pinned(tree)
