@@ -247,11 +247,12 @@ impl Entries {
         addresses: (&str, &str),
         unsafe_address: &str,
         reason: &str,
+        registration: &str,
         assert_saved_unchanged: impl FnOnce(),
     ) {
         let (url, final_url) = addresses;
         use crate::applicant_enrollment_bootstrap::linux::company_shelf::follow::SourceCheckResponse;
-        use provider_connections::company_source::ReadError;
+        use provider_connections::company_source::{CompanyIdentityProof, CompanyObservation, ReadError};
         use std::{cell::Cell, future::ready};
         use tauri::{
             WebviewUrl, WebviewWindowBuilder,
@@ -463,14 +464,57 @@ impl Entries {
         assert_eq!(open(last), WebsiteDecision::HANDED_OFF);
         assert_eq!(handed_off.borrow().as_slice(), [url, url, url]);
         assert_eq!(calls.get(), 2);
-        // Inject a publisher mismatch at the connector-response boundary.
-        // The real source Check persists the disposition; Open rereads it.
-        let pending = entries.begin_official_check(&main, last).unwrap();
-        let reply = entries
-            .finish_official_check(&main, pending, SourceCheckResponse::WrongPublisher)
-            .unwrap();
+        let observed = |identifier: Option<&str>, corroboration: &str| CompanyObservation {
+            source_url: url.into(),
+            final_url: final_url.into(),
+            publisher: "Alder Works".into(),
+            observed_at: 1_700_000_001,
+            publisher_date: None,
+            excerpt: "An official view of the workshop.".into(),
+            source_body_digest: [17; 32],
+            source_proof: CompanyIdentityProof {
+                version: 1,
+                name: "Alder Works".into(),
+                official_domain: "alder.example".into(),
+                qualifier: identifier.map(str::to_owned),
+                publisher: "Alder Works".into(),
+                source_authority: "https://alder.example/".into(),
+                jurisdiction: Some("Synthetic jurisdiction".into()),
+                organization_identifier: identifier.map(str::to_owned),
+                corroboration: corroboration.into(),
+            },
+            channel: None,
+        };
+        let recheck = |key, observation| {
+            let pending = entries.begin_official_check(&main, key).unwrap();
+            let response = block_on(entries.observe_official_page(&pending, ready(Ok(observation))))
+                .unwrap();
+            let reply = entries.finish_official_check(&main, pending, response).unwrap();
+            serde_json::to_value(reply).unwrap()
+        };
+        let mut current = last;
+        for identifier in [
+            None,
+            Some(registration),
+            Some("https://alder.example/#organization"),
+            Some("Another register: Synthetic 47"),
+        ] {
+            assert_eq!(
+                recheck(current, observed(identifier, "Updated official company heading")),
+                json!({"status":"unavailable"})
+            );
+            let (fresh, status) = read();
+            assert_eq!(status, "unavailable");
+            current = fresh;
+        }
+        // Both independently attributed observations supply different IDs
+        // in the same registry. The real classifier must withdraw Open.
+        let reply = recheck(
+            current,
+            observed(Some("Trade register: Synthetic 91"), "Updated official company heading"),
+        );
         assert_eq!(
-            serde_json::to_value(reply).unwrap(),
+            reply,
             json!({"status":"wrong_publisher"})
         );
         let (mismatch, status) = read();
