@@ -2096,14 +2096,17 @@ it('retries only with the exact frozen reason and one fresh choice from the orig
     switch (command) {
       case 'read_followed_companies_shelf': return { status: 'first_review' };
       case 'review_company_source': return { review, goal: goal.title, firstUse: true, source };
-      case 'submit_company_follow': return ++submissions < 3 ? { status: 'unconfirmed' } : { status: 'saved', company: railCompany };
+      case 'submit_company_follow':
+        submissions++;
+        if (submissions === 2) throw new Error('No retry response');
+        return submissions === 1 ? { status: 'unconfirmed' } : { status: 'saved', company: railCompany };
       case 'check_company_follow': return { status: 'not_saved', retry: ++checks === 1 ? firstChoice : secondChoice };
       case 'read_followed_company': return detail;
       default: return nativeCompanyRoute(command);
     }
   });
   const { url, reasonField } = await openUnconfirmedCompanyFollow(call, reason);
-  expect(root.textContent).not.toContain('Retry follow');
+  expect(root.querySelector('[data-company-action="retry"]:not([hidden])')).toBeNull();
   companyButton('Check this follow').click();
   await vi.waitFor(() => expect(companyButton('Retry follow')).toBeTruthy());
   const retry = companyButton('Retry follow');
@@ -2118,7 +2121,7 @@ it('retries only with the exact frozen reason and one fresh choice from the orig
   retry.click();
   retry.click();
   await vi.waitFor(() => expect(document.activeElement).toBe(companyButton('Check this follow')));
-  expect(root.textContent).not.toContain('Retry follow');
+  expect(root.querySelector('[data-company-action="retry"]:not([hidden])')).toBeNull();
   expect(submissionCalls()).toHaveLength(2);
   companyButton('Check this follow').click();
   await vi.waitFor(() => expect(companyButton('Retry follow').getAttribute('aria-disabled')).not.toBe('true'));
@@ -2243,4 +2246,22 @@ it('blocks a held activation key when the exact Check moves focus to Retry', asy
   expect(call.mock.calls.filter(([name]) => name === 'submit_company_follow')).toHaveLength(1);
   retry.click();
   await vi.waitFor(() => expect(call.mock.calls.filter(([name]) => name === 'submit_company_follow')).toHaveLength(2));
+});
+
+it('never offers an original-form retry from a saved-row Check', async () => {
+  const call = vi.fn<Invoke>(async command => {
+    switch (command) {
+      case 'read_followed_companies_shelf': return { status: 'available', companies: [railCompany] };
+      case 'read_followed_company': return detail;
+      case 'check_saved_company_follow': return { status: 'not_saved', retry: id(61) };
+      default: return nativeCompanyRoute(command);
+    }
+  });
+  await openCompanyDetail(call);
+  await vi.waitFor(() => expect(companyButton('Check saved follow')).toBeTruthy());
+  companyButton('Check saved follow').click();
+  await vi.waitFor(() => expect(root.textContent).toContain('Could not confirm the original follow.'));
+  expect(root.querySelector('[data-company-action="retry"]')).toBeNull();
+  expect(root.querySelector('[data-company-reason]')?.textContent).toBe(detail.reason);
+  expect(call.mock.calls.some(([name]) => name === 'submit_company_follow')).toBe(false);
 });
