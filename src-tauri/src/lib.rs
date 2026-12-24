@@ -560,6 +560,7 @@ pub fn run() {
             saved_goal_entries::offer_prior_application_report_change,
             saved_goal_entries::save_prior_application_report_change,
             saved_goal_entries::check_prior_application_report_change,
+            saved_goal_entries::return_from_personal_application_history,
             saved_goal_entries::return_from_prior_application_history,
             saved_goal_entries::enter_followed_companies,
             saved_goal_entries::return_from_followed_companies,

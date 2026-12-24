@@ -12,7 +12,8 @@ pub(crate) use amendment::*;
 #[cfg(test)]
 use previous_saves::read_previous_report_saves;
 pub(crate) use previous_saves::{
-    PersonalReportProjection, publish_previous_report_saves, read_personal_reports,
+    PersonalReportProjection, PersonalReportReturnSummary, publish_previous_report_saves,
+    read_personal_report_return, read_personal_reports,
 };
 
 use crate::{

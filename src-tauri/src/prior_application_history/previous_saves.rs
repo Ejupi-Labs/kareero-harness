@@ -300,6 +300,28 @@ pub(crate) struct PersonalReportProjection {
     new_report: Option<NewReport>,
 }
 
+/// A one-use cue for the original public shortlist row. It carries no report
+/// identifier or authority to act on an application.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PersonalReportReturnSummary {
+    pub(crate) goal_id: Uuid,
+    pub(crate) campaign_id: Uuid,
+    pub(crate) assessment_id: Uuid,
+    pub(crate) posting: PostingReference,
+    pub(crate) active_count: u8,
+    pub(crate) withdrawn_count: u8,
+    pub(crate) latest: Option<LatestPersonalReport>,
+    pub(crate) unsettled: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct LatestPersonalReport {
+    pub(crate) reported_channel: ReportedChannel,
+    pub(crate) application_date: Option<String>,
+}
+
 impl PersonalReportProjection {
     pub(crate) fn new_report_offered(&self) -> bool {
         self.new_report.is_some()
@@ -307,6 +329,75 @@ impl PersonalReportProjection {
 
     pub(crate) fn withhold_new_report(&mut self) {
         self.new_report = None;
+    }
+
+    fn into_return_summary(
+        self,
+        form_settled: bool,
+        changes_settled: bool,
+    ) -> Result<PersonalReportReturnSummary, PrivateStoreUnavailable> {
+        if self.originals.len() > MAX_PREVIOUS_SAVES
+            || self
+                .originals
+                .windows(2)
+                .any(|pair| pair[0].save_number >= pair[1].save_number)
+        {
+            return Err(PrivateStoreUnavailable);
+        }
+        let count = self.reports.len();
+        let mut current: std::collections::BTreeMap<_, _> = self
+            .reports
+            .into_iter()
+            .map(|report| (report.report_id, report))
+            .collect();
+        if current.len() != count {
+            return Err(PrivateStoreUnavailable);
+        }
+        let mut active_count = 0;
+        let mut withdrawn_count = 0;
+        let mut latest = None;
+        let mut unsettled = !form_settled || !changes_settled;
+        for original in self.originals.into_iter().rev() {
+            match (original.state, original.receipt) {
+                (
+                    PreviousSaveState::CommittedOriginal,
+                    Some(ReportResult::CommittedOriginal { report, .. }),
+                ) => {
+                    let report = current
+                        .remove(&report.report_id)
+                        .ok_or(PrivateStoreUnavailable)?;
+                    if report.withdrawn {
+                        withdrawn_count += 1;
+                    } else {
+                        active_count += 1;
+                        if latest.is_none() {
+                            latest = Some(LatestPersonalReport {
+                                reported_channel: report.channel,
+                                application_date: report.application_date,
+                            });
+                        }
+                    }
+                }
+                (PreviousSaveState::Unconfirmed | PreviousSaveState::ProvedAbsent, None) => {
+                    unsettled = true
+                }
+                _ => return Err(PrivateStoreUnavailable),
+            }
+        }
+        if !current.is_empty() {
+            return Err(PrivateStoreUnavailable);
+        }
+        let selection = self.scope.selection;
+        Ok(PersonalReportReturnSummary {
+            goal_id: selection.goal,
+            campaign_id: selection.campaign,
+            assessment_id: selection.assessment,
+            posting: self.posting,
+            active_count,
+            withdrawn_count,
+            latest,
+            unsettled,
+        })
     }
 
     pub(super) fn committed_request(&self, request: &ReportRequest) -> bool {
@@ -325,10 +416,35 @@ pub(crate) fn read_personal_reports(
     held: &HeldSavedGoal<'_>,
     posting: &OwnedPosting,
 ) -> Result<PersonalReportProjection, PrivateStoreUnavailable> {
+    read_personal_projection(pair, custody, held, posting, None).map(|(projection, _)| projection)
+}
+
+pub(crate) fn read_personal_report_return(
+    pair: Option<PreparedPair<'_>>,
+    custody: &dyn ReportWritingNamespace,
+    held: &HeldSavedGoal<'_>,
+    posting: &OwnedPosting,
+    form: &OriginalReportForm,
+    changes: &ReportChangeForm,
+) -> Result<PersonalReportReturnSummary, PrivateStoreUnavailable> {
+    let (projection, changes_settled) =
+        read_personal_projection(pair, custody, held, posting, Some(changes))?;
+    let form_settled = form.settled(held, posting, &projection)?;
+    check_owner(held, custody)?;
+    projection.into_return_summary(form_settled, changes_settled)
+}
+
+fn read_personal_projection(
+    pair: Option<PreparedPair<'_>>,
+    custody: &dyn ReportWritingNamespace,
+    held: &HeldSavedGoal<'_>,
+    posting: &OwnedPosting,
+    changes: Option<&ReportChangeForm>,
+) -> Result<(PersonalReportProjection, bool), PrivateStoreUnavailable> {
     let scope = HistoryEntryScope::current(held, posting)?;
     let selection = &scope.selection;
     check_owner(held, custody)?;
-    let (reports, originals, offered) = if let Some(pair) = pair {
+    let (reports, originals, offered, changes_settled) = if let Some(pair) = pair {
         let physical = physical_scope(&pair, custody)?;
         read_prepared_pair(pair, &PassiveCustody(custody), |rows| {
             schema::validate(rows, selection.applicant, &physical)?;
@@ -336,25 +452,34 @@ pub(crate) fn read_personal_reports(
             let offered = originals.len() < MAX_PREVIOUS_SAVES
                 && schema::operation_append_available(rows)?
                 && originals_settled(&originals);
-            Ok((reports, originals, offered))
+            let settled = changes.map_or(Ok(true), |changes| {
+                changes.settled_in_snapshot(Some((rows, &physical)), custody, held, posting)
+            })?;
+            Ok((reports, originals, offered, settled))
         })?
     } else {
         // A provider may supply None only under its independent unused witness.
         // File-name absence is an additional check, never original proof.
         confirm_absent(custody)?;
         check_owner(held, custody)?;
+        let settled = changes.map_or(Ok(true), |changes| {
+            changes.settled_in_snapshot(None, custody, held, posting)
+        })?;
         confirm_absent(custody)?;
-        (Vec::new(), Vec::new(), true)
+        (Vec::new(), Vec::new(), true, settled)
     };
     check_owner(held, custody)?;
-    Ok(PersonalReportProjection {
-        scope,
-        kind: PersonalHistoryKind::Available,
-        posting: posting.reference(held.goal),
-        reports,
-        originals,
-        new_report: offered.then_some(NewReport::Offered),
-    })
+    Ok((
+        PersonalReportProjection {
+            scope,
+            kind: PersonalHistoryKind::Available,
+            posting: posting.reference(held.goal),
+            reports,
+            originals,
+            new_report: offered.then_some(NewReport::Offered),
+        },
+        changes_settled,
+    ))
 }
 
 fn personal_for(
@@ -427,3 +552,6 @@ pub(crate) fn publish_previous_report_saves(
     held.check_current()?;
     reply.ok_or(Unavailable)
 }
+
+#[cfg(test)]
+mod return_tests;
