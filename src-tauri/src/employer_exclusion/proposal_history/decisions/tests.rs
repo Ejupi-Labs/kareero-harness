@@ -1552,3 +1552,86 @@ fn custody_must_not_regress_after_admission_or_before_disclosure() {
         assert_eq!(material(f.root.path()), before);
     }
 }
+
+#[test]
+fn native_bridge_recovers_the_exact_closure_and_remaining_scope_from_a_cold_handle() {
+    use super::bridge::*;
+
+    struct AccountHold<'a> {
+        fixture: &'a Fixture,
+        connection: *mut rusqlite::ffi::sqlite3,
+        live: Option<Vec<u8>>,
+        retained: Option<Vec<u8>>,
+    }
+    impl HeldAccount for AccountHold<'_> {
+        fn current(&self, connection: &Connection) -> Option<Account> {
+            if unsafe { connection.handle() } != self.connection { return None; }
+            let custody = self.fixture.custody.get();
+            Some(Account {
+                applicant: custody.entry.goal.owner.applicant.0,
+                workspace: custody.entry.goal.owner.workspace.0,
+                lineage: custody.lineage.0,
+                enrollment: custody.entry.enrollment.0,
+                selection: custody.entry.selection.0,
+                entry: custody.entry.entry.0,
+                goal: custody.entry.goal.goal.0,
+                availability: if custody.availability == Availability::Fresh {
+                    StoreAvailability::Fresh
+                } else { StoreAvailability::Established },
+            })
+        }
+        fn holds_intent(&self, _: &Connection, intent: Intent, bytes: &[u8]) -> bool {
+            match intent { Intent::LiveReview => &self.live, Intent::RetainedOriginal => &self.retained }.as_deref() == Some(bytes)
+        }
+    }
+    struct Supplier { foreign: bool }
+    impl EmployerEvidence for Supplier {
+        fn verified(&self, _: &Connection, account: &Account) -> Option<VerifiedEmployerEvidence> {
+            let mut owner = *account;
+            if self.foreign { owner.applicant = id(400); }
+            Some(VerifiedEmployerEvidence { account: owner, company: id(31), association: id(41),
+                observation: id(141), observed_at: at(1_000), cue: "Verified synthetic employer".into() })
+        }
+    }
+
+    let fixture = Fixture::new();
+    let mut writer = fixture.open();
+    let mut owner = AccountHold { fixture: &fixture, connection: unsafe { writer.handle() }, live: None, retained: None };
+    assert!(freeze_exclusion(&writer, &owner, &Supplier { foreign: true }, DecisionScopeChoice::ThisGoal).is_err());
+    let local = freeze_exclusion(&writer, &owner, &Supplier { foreign: false }, DecisionScopeChoice::ThisGoal).unwrap();
+    owner.live = Some(local.as_bytes().to_vec());
+    let first = fixture.custody.get();
+    let mut changed = first;
+    changed.entry.selection = SelectionGeneration(id(500));
+    fixture.custody.set(changed);
+    assert!(bridge::submit(&mut writer, &owner, &local, || at(2_000)).is_err());
+    fixture.custody.set(first);
+    assert!(bridge::submit(&mut writer, &owner, &local, || at(2_000)).unwrap().is_some());
+    fixture.custody.set(Custody { availability: Availability::Established, ..first });
+    assert!(bridge::submit(&mut writer, &owner, &local, || panic!("a review is consumed once")).is_err());
+    let wide = freeze_exclusion(&writer, &owner, &Supplier { foreign: false }, DecisionScopeChoice::AllGoals).unwrap();
+    owner.live = Some(wide.as_bytes().to_vec());
+    assert!(bridge::submit(&mut writer, &owner, &wide, || at(2_001)).unwrap().is_some());
+    let mut reader = fixture.read();
+    let mut reader_owner = AccountHold { fixture: &fixture, connection: unsafe { reader.handle() }, live: None, retained: None };
+    let rows = shelf(&mut reader, &reader_owner, None).unwrap().rows;
+    assert_eq!(rows.len(), 2);
+    let local_row = rows.iter().find(|row| row.scope == DecisionScopeChoice::ThisGoal).unwrap();
+    let closure = freeze_reinstatement(&writer, &owner, local_row).unwrap();
+    owner.live = Some(closure.as_bytes().to_vec());
+    drop(bridge::submit(&mut writer, &owner, &closure, || at(2_002)).unwrap());
+    drop(writer);
+    drop(reader);
+    fixture.custody.set(Custody { entry: entry(1, 21, 200), availability: Availability::Established, ..first });
+    reader = fixture.read();
+    reader_owner.connection = unsafe { reader.handle() };
+    reader_owner.retained = Some(closure.as_bytes().to_vec());
+    let baseline = fs::read(&fixture.path).unwrap();
+    let recovered = bridge::check_original(&mut reader, &reader_owner, closure.as_bytes()).unwrap().unwrap();
+    assert_eq!(recovered.outcome, ReceiptOutcome::Reinstated);
+    assert!(!recovered.decision.active);
+    assert!(recovered.decision.coverage.all_goals);
+    assert!(!recovered.decision.coverage.this_goal);
+    assert!(bridge::check_original(&mut reader, &reader_owner, local.as_bytes()).is_err());
+    assert_eq!(fs::read(&fixture.path).unwrap(), baseline);
+}
