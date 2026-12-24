@@ -1531,6 +1531,122 @@ class FirefoxPopupControls(unittest.TestCase):
             session.open_popup()
         session.click.assert_not_called()
 
+    def extension_menu_surface(self, phase):
+        rows = self.delegated_notification(False)
+        frame = rows[1]
+        parents = (*frame["ancestors"], (frame["role"], frame["name"]))
+
+        def native_row(name, role, path, address, ancestors, **kwargs):
+            return dict(row(name, role, ancestors=ancestors, **kwargs), path=path,
+                        owner=PID, native_path=address)
+
+        bar = native_row("Navigation", "tool bar", (0, 0, 0), "/navigation", parents)
+        toolbar = native_row("Extensions", "button", (0, 0, 0, 0), "/extensions",
+                             (*parents, ("tool bar", "Navigation")))
+        tab = native_row(firefox.TITLE, "page tab", (0, 0, 1), "/selected-tab", parents)
+        tab["states"].add("SELECTED")
+        notice = rows[2]
+        notice["path"] = (0, 0, 3 if phase in ("menu", "popup") else 2)
+        rows = [*rows[:2], bar, toolbar, tab, notice]
+        if phase == "menu":
+            panel = native_row("", "panel", (0, 0, 2), "/extensions-menu", parents, rect=VIEW)
+            menu = (*parents, ("panel", ""))
+            heading = native_row("Extensions", "heading", (0, 0, 2, 0), "/extensions-heading", menu)
+            action = native_row(firefox.ADDON + " Permission needed to read and change data", "button",
+                                (0, 0, 2, 1), "/extension-action", menu, rect=(20, 90, 300, 30))
+            rows.extend([panel, heading, action])
+        elif phase == "popup":
+            panel = native_row("", "panel", (0, 0, 2), "/extension-panel", parents, rect=VIEW)
+            root = native_row(firefox.POPUP, "document web", (0, 0, 2, 0), "/extension-popup",
+                              (*parents, ("panel", "")), rect=VIEW)
+            children = [dict(item, ancestors=(*root["ancestors"], (root["role"], root["name"])),
+                             path=(*root["path"], index)) for index, item in
+                        enumerate([*preview(), row("Allow local delivery", "button")])]
+            rows.extend([panel, root, *children])
+        self.extension_structure(rows)
+        return rows
+
+    @staticmethod
+    def extension_structure(rows):
+        frame = next(item for item in rows if item["role"] == "frame")
+        frame["native_tree"] = tuple(sorted((item["path"], item["native_path"], item["owner"], item["role"],
+                                               firefox.VISIBLE <= item["states"])
+                                              for item in firefox.native(rows) if item is frame or
+                                              firefox.descends(item, frame)))
+
+    def extension_menu_session(self, baseline, *later):
+        session = self.empty_notification_session(baseline)
+        session.fixture_selected = types.MethodType(firefox.FirefoxSession.fixture_selected, session)
+        session.x_focus = Mock(return_value=(int(MAIN, 16), int(MAIN, 16)))
+        session.permission_snapshot.side_effect = chain([baseline, baseline], later, repeat(later[-1]))
+        session.click = Mock()
+        session.capture_empty_notification_baseline()
+        return session
+
+    def test_menu_sibling_insertion_and_popup_replacement_allow_one_exact_action_each(self):
+        baseline = self.extension_menu_surface("before")
+        menu = self.extension_menu_surface("menu")
+        popup = self.extension_menu_surface("popup")
+        session = self.extension_menu_session(baseline, baseline, menu, menu, popup)
+        with self.permission_clock():
+            self.assertTrue(session.open_popup())
+        self.assertEqual([call.args[0]["native_path"] for call in session.click.call_args_list],
+                         ["/extensions", "/extension-action"])
+        session.require_no_permission_offer(popup)
+        self.assertEqual(session.click.call_count, 2)
+
+    def test_menu_activation_refuses_unaccounted_shift_wrong_ancestry_or_surface(self):
+        def unaccounted(rows):
+            rows[5]["path"] = (0, 0, 4)
+        def replaced_tab(rows):
+            rows[4]["native_path"] = "/different-tab"
+        def foreign_action(rows):
+            rows[-1]["owner"] = PID + 1
+        def management(rows):
+            rows[-1]["name"] = "Manage " + firefox.ADDON
+        def duplicate(rows):
+            rows.append(dict(rows[-1], path=(0, 0, 2, 2), native_path="/duplicate-action"))
+        def malformed(rows):
+            rows[-1]["ancestors"] = rows[2]["ancestors"]
+        def ancestor(rows):
+            rows[6]["native_path"] = "/unowned-menu"
+            rows[-1]["path"] = (0, 0, 4)
+        def changed_notice(rows):
+            rows[5]["empty_action"] = "none"
+        def missing_tree(rows):
+            del rows[1]["native_tree"]
+        def competing_prompt(rows):
+            rows.append(dict(row("Allow", "button", ancestors=rows[6]["ancestors"]),
+                             path=(0, 0, 4), owner=PID, native_path="/competing-choice"))
+        cases = (unaccounted, replaced_tab, foreign_action, management, duplicate, malformed,
+                 ancestor, changed_notice, missing_tree, competing_prompt)
+        for mutate in cases:
+            with self.subTest(mutate=mutate.__name__):
+                baseline = self.extension_menu_surface("before")
+                menu = self.extension_menu_surface("menu")
+                if mutate is missing_tree:
+                    mutate(menu)
+                else:
+                    mutate(menu)
+                    self.extension_structure(menu)
+                session = self.extension_menu_session(baseline, baseline, menu)
+                with self.permission_clock(), self.assertRaises(CheckFailure):
+                    session.open_popup()
+                self.assertEqual([call.args[0]["native_path"] for call in session.click.call_args_list], ["/extensions"])
+
+    def test_reacquired_menu_action_and_focus_are_required_before_addon_click(self):
+        baseline = self.extension_menu_surface("before")
+        menu = self.extension_menu_surface("menu")
+        changed = self.extension_menu_surface("menu")
+        changed[-1]["rect"] = (21, 90, 300, 30)
+        for altered, loss in ((changed, False), (menu, True)):
+            session = self.extension_menu_session(baseline, baseline, menu, altered)
+            if loss:
+                session.x_focus.side_effect = [(int(MAIN, 16), int(MAIN, 16)), (17, 17)]
+            with self.permission_clock(), self.assertRaises(CheckFailure):
+                session.open_popup()
+            self.assertEqual([call.args[0]["native_path"] for call in session.click.call_args_list], ["/extensions"])
+
     def test_only_the_exact_nonlocalized_ancestor_action_can_describe_an_empty_notice(self):
         def notice(count, names=()):
             node = native_node("notification", "", {"SHOWING", "VISIBLE"})
