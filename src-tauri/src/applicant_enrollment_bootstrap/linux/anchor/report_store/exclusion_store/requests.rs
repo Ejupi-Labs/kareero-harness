@@ -559,6 +559,11 @@ impl<'a> Requests<'a> {
         self.state.position.head
     }
 
+    #[cfg(feature = "protected-employer-discovery")]
+    pub(super) fn discovery_binding(&self) -> [u8; DIGEST_BYTES] {
+        self.state.position.tip
+    }
+
     pub(crate) fn pending(&self) -> Option<&OriginalRequest> {
         self.current()
             .then_some(self.state.pending.as_ref())

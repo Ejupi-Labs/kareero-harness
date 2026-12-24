@@ -18,6 +18,10 @@ use std::{
 use uuid::Uuid;
 
 mod check;
+#[cfg(feature = "protected-employer-discovery")]
+mod discovery;
+#[cfg(feature = "protected-employer-discovery")]
+pub(crate) use discovery::{DiscoveryCompanies, with_discovery_companies};
 pub(crate) mod follow;
 pub(crate) use check::{
     CompanyAnswer, CompanyRead, EvidenceWatch, PendingFollowCheck, PendingFollowRetry,

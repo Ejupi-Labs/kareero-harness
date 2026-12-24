@@ -23,6 +23,10 @@ mod employer_decisions;
 pub(crate) use company_records::*;
 mod company_shelf;
 pub(crate) use company_shelf::*;
+#[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
+mod employer_discovery;
+#[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
+pub(crate) use employer_discovery::{DiscoveryEvidence, DiscoveryMatch, DiscoveryOwnerVisit};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct ApplicantSelection {
@@ -73,6 +77,14 @@ pub(crate) trait HeldApplicantSelection {
         _visit: &mut dyn FnMut(
             &crate::applicant_enrollment_bootstrap::linux::anchor::HeldWritingOwner<'_>,
         ) -> Result<(), Unavailable>,
+    ) -> Result<(), Unavailable> {
+        Err(Unavailable)
+    }
+    /// Lend the same original writing directory only for passive discovery.
+    #[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
+    fn with_discovery_owner(
+        &self,
+        _visit: &mut employer_discovery::DiscoveryOwnerVisit<'_>,
     ) -> Result<(), Unavailable> {
         Err(Unavailable)
     }
@@ -138,6 +150,8 @@ pub(crate) enum ApplicantPurpose {
     SavedEmployerDecision,
     #[cfg(target_os = "linux")]
     EmployerDecisionHistory,
+    #[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
+    EmployerDiscovery,
 }
 
 /// The callback borrows the native selection fence for its entire action.
@@ -172,6 +186,10 @@ pub(crate) trait ApplicantAuthority: Send + Sync {
                     | ApplicantPurpose::EmployerDecisionHistory
             )
         {
+            return Err(Unavailable);
+        }
+        #[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
+        if purpose == ApplicantPurpose::EmployerDiscovery {
             return Err(Unavailable);
         }
         if !self.permits(purpose) {
@@ -296,6 +314,8 @@ pub(crate) struct HeldSavedGoal<'a> {
     pub(crate) assessment_facts_allowed: bool,
     #[cfg(target_os = "linux")]
     pub(super) assessment_directory: Option<&'a File>,
+    #[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
+    pub(super) discovery_selection: Option<&'a dyn HeldApplicantSelection>,
     pub(super) continuity: Continuity,
     #[cfg(test)]
     pub(crate) parent: FeatureParent,
@@ -595,6 +615,8 @@ impl Entries {
         // A different operation cannot borrow a feature’s original navigation grant.
         let opening_only =
             purpose.personal_opening() || purpose == ApplicantPurpose::AssessmentHistory;
+        #[cfg(feature = "protected-employer-discovery")]
+        let opening_only = opening_only || purpose == ApplicantPurpose::EmployerDiscovery;
         if !(purpose == ApplicantPurpose::Feature(feature)
             || (opening_only && feature == SavedGoalFeature::VerifiedOpenings))
             || !issuer.permits(ApplicantPurpose::Feature(feature))
@@ -634,6 +656,9 @@ impl Entries {
                     child_generation: entry.handle,
                     profile: &entry.caller.profile,
                     original_profile: selection.original_profile(),
+                    #[cfg(feature = "protected-employer-discovery")]
+                    discovery_selection: (purpose == ApplicantPurpose::EmployerDiscovery)
+                        .then_some(selection),
                     recheck,
                     goal,
                     applicant,

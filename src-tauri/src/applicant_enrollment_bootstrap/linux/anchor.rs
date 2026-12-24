@@ -418,9 +418,13 @@ struct AdmittedOriginalEffect<'a> {
 impl ProvisionalEffectCustody for AdmittedOriginalEffect<'_> {}
 
 fn lock_original(file: &File) -> Result<File, Unconfirmed> {
+    lock_original_with_mode(file, libc::LOCK_EX)
+}
+
+fn lock_original_with_mode(file: &File, mode: i32) -> Result<File, Unconfirmed> {
     let held = File::open(descriptor_path(file))?;
     if !same_object(file, &held)?
-        || unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0
+        || unsafe { libc::flock(held.as_raw_fd(), mode | libc::LOCK_NB) } != 0
     {
         return Err(Unconfirmed);
     }

@@ -140,11 +140,40 @@ pub(crate) struct LedgerHistory {
     pub head: LedgerHead,
     pub previous: Option<LedgerHead>,
     latest_request: Option<Vec<u8>>,
+    #[cfg(feature = "protected-employer-discovery")]
+    ledger: Option<Ledger>,
 }
 
 impl LedgerHistory {
     pub(crate) fn is_successor_of(&self, previous: LedgerHead, bytes: &[u8]) -> bool {
         self.previous == Some(previous) && self.latest_request.as_deref() == Some(bytes)
+    }
+
+    /// Evaluate an already qualified destination against the same loaded policy.
+    #[cfg(feature = "protected-employer-discovery")]
+    pub(crate) fn discovery_excludes(&self, account: Account, company: Uuid) -> NativeResult<bool> {
+        if company.is_nil() {
+            return Err(DecisionUnavailable);
+        }
+        let ledger = self.ledger.as_ref().ok_or(DecisionUnavailable)?;
+        let destination = account.custody().entry.goal;
+        let (all_goals, this_goal) = ledger.active_scopes(
+            DecisionScope {
+                owner: destination.owner,
+                employer: EmployerId(company),
+                scope: Scope::ApplicantWide,
+            },
+            destination.goal,
+        );
+        Ok(all_goals || this_goal)
+    }
+
+    #[cfg(feature = "protected-employer-discovery")]
+    pub(crate) fn discovery_revision(&self) -> NativeResult<u64> {
+        self.ledger
+            .as_ref()
+            .map(|ledger| ledger.revision)
+            .ok_or(DecisionUnavailable)
     }
 }
 
@@ -168,6 +197,8 @@ pub(crate) fn history(
         head,
         previous,
         latest_request,
+        #[cfg(feature = "protected-employer-discovery")]
+        ledger,
     })
 }
 

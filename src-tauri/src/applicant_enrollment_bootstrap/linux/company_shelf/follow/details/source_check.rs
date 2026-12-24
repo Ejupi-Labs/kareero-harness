@@ -117,27 +117,44 @@ pub(crate) fn read_verified_employer(
         return Err(PrivateStoreUnavailable);
     }
     let observation = current.current();
-    let evidence = VerifiedEmployerEvidence {
-        company: original.company,
-        association: original.association,
-        observation: current.current.id(),
-        goal,
-        observed_at: observation.observed_at,
-        name: saved.label().name.clone(),
-        cue: super::projection::unique_exclusion_cue(
-            rows,
-            original.company,
-            observation,
-            saved.label(),
-        )?,
-        opening: observation
-            .opening()
-            .cloned()
-            .filter(|_| cfg!(feature = "verified-employer-openings"))
-            .map(|opening| (observation.final_url.clone(), opening)),
-    };
+    let cue = super::projection::unique_exclusion_cue(
+        rows,
+        original.company,
+        observation,
+        saved.label(),
+    )?;
+    let evidence = VerifiedEmployerEvidence::from_current(&current.current, saved.label(), cue);
     Ok((current, evidence))
 }
+
+impl VerifiedEmployerEvidence {
+    fn from_current(
+        current: &CompanyObservation,
+        label: &crate::saved_goal_entries::CompanyLabel,
+        cue: String,
+    ) -> Self {
+        let observation = current.observation();
+        Self {
+            company: current.company,
+            association: current.association,
+            observation: current.id(),
+            goal: current.goal,
+            observed_at: observation.observed_at,
+            name: label.name.clone(),
+            cue,
+            opening: observation
+                .opening()
+                .cloned()
+                .filter(|_| cfg!(feature = "verified-employer-openings"))
+                .map(|opening| (observation.final_url.clone(), opening)),
+        }
+    }
+}
+
+#[cfg(feature = "protected-employer-discovery")]
+mod discovery;
+#[cfg(feature = "protected-employer-discovery")]
+pub(crate) use discovery::{DiscoveryCompany, read_discovery_companies};
 
 fn exclusion_status(status: CompanyCheckStatus, original: bool) -> bool {
     matches!(
