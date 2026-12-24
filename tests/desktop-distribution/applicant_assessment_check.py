@@ -75,6 +75,23 @@ LETTER_OWNER_ENTRY = (
     "LOCAL_LETTER_MATERIAL_OWNER_FIXTURE_ENTERED",
 )
 LETTER_CUSTODY_ENTRY = "LOCAL_LETTER_WRITING_CUSTODY_FIXTURE_ENTERED"
+REPORT_OWNER = PARENT + "personal_reports::"
+REPORT_STORAGE = (
+    "fresh_confirmation_proves_unused_report_storage_without_initializing_it",
+    "report_purpose_lends_only_its_original_writing_owner_and_never_assessment_access",
+    "a_lost_or_replaced_unused_witness_cannot_be_rebuilt_by_open_or_save",
+    "deliberate_first_use_commits_the_two_original_names_and_never_recreates_a_missing_file",
+    "a_consumed_unused_witness_cannot_return_to_first_use_after_its_prefix_is_restored",
+    "lost_original_posting_during_first_use_holds_before_any_report_file_can_be_created",
+)
+CASES.update({name: REPORT_OWNER + name for name in REPORT_STORAGE})
+CHECKS.update({name: "KAREERO_REPORT_STORAGE_CHECK " + name for name in REPORT_STORAGE})
+REPORT_RETURN = ("report-writer", "report-reader")
+CASES["report-writer"] = REPORT_OWNER + "save_reports_from_the_actual_selected_goal"
+CASES["report-reader"] = REPORT_OWNER + "read_reports_from_the_actual_selected_goal_in_a_new_process"
+CHECKS["report-writer"] = "KAREERO_PERSONAL_APPLICATION_CHECK writer originals=2 namesakes=1"
+CHECKS["report-reader"] = "KAREERO_PERSONAL_APPLICATION_CHECK reader originals=2 namesakes=1"
+REPORT_EVIDENCE = "ordinary-report-receipts.json"
 WRITING_EVIDENCE = "writing-direction-restart-evidence.json"
 OLDER_ITEM = b"synthetic existing saved item"
 APPLICATION = "com.ejupilabs.kareero"
@@ -148,12 +165,19 @@ def check_output(case, output):
     require(len(results) == 1 and results[0].startswith(
         "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; "))
     signals = [line for line in lines if line.startswith(("KAREERO_ACCOUNT_CHECK ", "KAREERO_WRITING_CHECK ",
-                                                          "KAREERO_LOCAL_LETTER_CHECK "))]
+                                                          "KAREERO_LOCAL_LETTER_CHECK ",
+                                                          "KAREERO_REPORT_STORAGE_CHECK ",
+                                                          "KAREERO_PERSONAL_APPLICATION_CHECK "))]
     if case in LOCAL_LETTER_CASES:
         require(not signals)
         check_local_letter_entry(case, lines, results[0])
     else:
         require(signals == [CHECKS[case]])
+    if case in REPORT_RETURN or case in REPORT_STORAGE:
+        header = f"---- {CASES[case]} stdout ----"
+        require(lines.count(header) == 1
+                and lines.index(f"test {CASES[case]} ... ok") < lines.index(header)
+                < lines.index(CHECKS[case]) < lines.index(results[0]))
     if case in COMMANDS or case in SETUP or case in COEXISTENCE:
         require(lines.count("WRITING_CURRENT_PERSON_FIXTURE_ENTERED") == 1)
     if case in COMMANDS or case in COEXISTENCE:
@@ -267,6 +291,73 @@ def check_evidence(path):
     require(all(re.fullmatch(r"[a-f0-9]{64}", digest) for digest in [*profiles, *records.values()]))
 
 
+def check_report_record(path):
+    data = read_record(path)
+    require(path.lstat().st_size <= 64 * 1024 and isinstance(data, dict)
+            and set(data) == {"goal", "campaign", "assessment", "namesake_assessment",
+                              "requests", "receipts", "unrelated"})
+    keys = [data[key] for key in ("goal", "campaign", "assessment", "namesake_assessment")]
+    require(all(isinstance(key, str) and UUID(key).int != 0 for key in keys) and len(set(keys)) == 4)
+    hashes = data["unrelated"]
+    require(isinstance(hashes, dict) and "profile/old-saved-item" in hashes
+            and any(key.startswith("config/") for key in hashes)
+            and all(isinstance(value, str) and re.fullmatch(r"[a-f0-9]{64}", value) for value in hashes.values()))
+    requests, receipts = data["requests"], data["receipts"]
+    require(all(isinstance(items, list) and len(items) == 2 for items in (requests, receipts)))
+    request_ids, report_ids = set(), set()
+    for index, (channel, date) in enumerate((("unknown", None), ("email", "2024-02-29"))):
+        request, receipt = requests[index], receipts[index]
+        require(isinstance(request, dict) and isinstance(receipt, dict))
+        request_id = request.get("requestId")
+        require(isinstance(request_id, str) and UUID(request_id).int != 0
+                and request == dict(requestId=request_id, reportedChannel=channel, applicationDate=date)
+                and receipt.get("kind") == "committed_original" and receipt.get("requestId") == request_id)
+        posting = receipt.get("posting")
+        require(isinstance(posting, dict) and posting.get("sourceUrl") and posting == receipts[0]["posting"])
+        report = receipt.get("report")
+        require(isinstance(report, dict) and isinstance(report.get("reportId"), str)
+                and UUID(report["reportId"]).int != 0 and report.get("reportedChannel") == channel
+                and "applicationDate" in report and report["applicationDate"] == date
+                and report.get("revision") == 1 and report.get("withdrawn") is False)
+        request_ids.add(request_id)
+        report_ids.add(report["reportId"])
+    require(len(request_ids) == len(report_ids) == 2)
+
+
+def prove_report_return(home, binary):
+    # Both processes have to enter the very same isolated applicant and original
+    # posting. Do not copy any account state or let the reader create its input.
+    with tempfile.TemporaryDirectory(prefix="kareero-account-review-", dir=home) as name:
+        root = Path(name)
+        environment = prepare_case(home, root)
+        old = root / "data" / APPLICATION / "old-saved-item"
+        handoff = root / REPORT_EVIDENCE
+        for role in REPORT_RETURN:
+            selector = CASES[role]
+            listing = invoke(binary, root, environment, ["--list", "--ignored", "--exact", selector])
+            check_inventory(selector, listing)
+        require(not os.path.lexists(handoff))
+
+        def run(role):
+            arguments = [CASES[role], "--ignored", "--exact", "--show-output", "--test-threads=1"]
+            check_output(role, invoke(binary, root, environment, arguments))
+            original.seek(0)
+            require(os.path.samestat(os.fstat(original.fileno()), old.lstat())
+                    and old.lstat().st_nlink == 1 and original.read() == OLDER_ITEM)
+            require(not any(os.path.lexists(root / item) for item in (EVIDENCE, WRITING_EVIDENCE)))
+
+        with old.open("rb") as original:
+            run("report-writer")
+            check_report_record(handoff)
+            with handoff.open("rb") as pending:
+                snapshot = pending.read()
+                run("report-reader")
+                require(os.path.samestat(os.fstat(pending.fileno()), handoff.lstat()))
+                check_report_record(handoff)
+                require(handoff.read_bytes() == snapshot)
+    require(not os.path.lexists(root) and not any(home.iterdir()))
+
+
 def invoke(binary, directory, environment, arguments):
     return subprocess.run(
         [str(binary), *arguments], cwd=directory, env=environment, check=True, timeout=120,
@@ -289,6 +380,7 @@ def prove_case(home, binary, case):
             check_output(case, output)
             require(os.path.samestat(os.fstat(original.fileno()), old.lstat())
                     and old.lstat().st_nlink == 1 and original.read() == OLDER_ITEM)
+        require(not os.path.lexists(root / REPORT_EVIDENCE))
         if case == "fresh-reader":
             check_evidence(evidence)
         else:
@@ -315,8 +407,14 @@ def main():
     home = checked_home()
     binary = home.parent / "assessment-tests"
     for case in CASES:
+        if case in REPORT_RETURN:
+            continue
         print("Checking", case, flush=True)
         prove_case(home, binary, case)
+        print(CHECKS[case], flush=True)
+    print("Checking personal application restart", flush=True)
+    prove_report_return(home, binary)
+    for case in REPORT_RETURN:
         print(CHECKS[case], flush=True)
 
 

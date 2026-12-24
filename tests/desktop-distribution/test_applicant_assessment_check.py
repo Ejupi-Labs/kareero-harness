@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
+import applicant_assessment_check as driver
 from applicant_assessment_check import (
     CASES, CHECKS, COEXISTENCE, COMMANDS, SETUP, CheckFailed,
     check_directory, check_evidence, check_inventory, check_writing_record,
@@ -109,8 +110,8 @@ class AssessmentChecks(unittest.TestCase):
         self.assertEqual(len(COMMANDS), 13)
         self.assertEqual(len(SETUP), 4)
         self.assertEqual(len(COEXISTENCE), 2)
-        self.assertEqual(len(CASES), 27)
-        self.assertEqual(len(set(CASES.values())), 27)
+        self.assertEqual(len(CASES), 35)
+        self.assertEqual(len(set(CASES.values())), 35)
         self.assertEqual(set(CHECKS), set(CASES))
         for case in (*SETUP, *COEXISTENCE, *COMMANDS, "writing-return"):
             lines = [] if case == "writing-return" else ["WRITING_CURRENT_PERSON_FIXTURE_ENTERED"]
@@ -128,6 +129,119 @@ class AssessmentChecks(unittest.TestCase):
             for signal in (CHECKS[case], lines[0]):
                 with self.assertRaises(CheckFailed):
                     check_output(case, success + "\n" + signal)
+
+    def test_application_check_observes_each_isolated_owner_and_both_processes(self):
+        owner = "applicant_enrollment_review::owner::consent::tests::settlement::personal_reports::"
+        storage = (
+            "fresh_confirmation_proves_unused_report_storage_without_initializing_it",
+            "report_purpose_lends_only_its_original_writing_owner_and_never_assessment_access",
+            "a_lost_or_replaced_unused_witness_cannot_be_rebuilt_by_open_or_save",
+            "deliberate_first_use_commits_the_two_original_names_and_never_recreates_a_missing_file",
+            "a_consumed_unused_witness_cannot_return_to_first_use_after_its_prefix_is_restored",
+            "lost_original_posting_during_first_use_holds_before_any_report_file_can_be_created",
+        )
+        self.assertEqual(driver.REPORT_STORAGE, storage)
+        self.assertEqual(driver.REPORT_RETURN, ("report-writer", "report-reader"))
+        for case in (*storage, *driver.REPORT_RETURN):
+            name = {"report-writer": "save_reports_from_the_actual_selected_goal",
+                    "report-reader": "read_reports_from_the_actual_selected_goal_in_a_new_process"}.get(case, case)
+            self.assertEqual(CASES[case], owner + name)
+            signal = ("KAREERO_REPORT_STORAGE_CHECK " + case if case in storage else
+                      "KAREERO_PERSONAL_APPLICATION_CHECK " + case.split("-")[1] + " originals=2 namesakes=1")
+            self.assertEqual(CHECKS[case], signal)
+            output = self.result(case)
+            check_output(case, output)
+            omitted = output.replace(signal, "")
+            for bad in (omitted, omitted + signal, output + signal, output.replace(signal, CHECKS["two-goals"]),
+                        output.replace(" stdout ----", " other ----"), output.replace("0 ignored", "1 ignored")):
+                with self.assertRaises(CheckFailed):
+                    check_output(case, bad)
+
+    def reports(self):
+        requests = [dict(requestId=str(uuid4()), reportedChannel=channel, applicationDate=date)
+                    for channel, date in (("unknown", None), ("email", "2024-02-29"))]
+        posting = {"goalTitle": "Baker", "title": "Baker", "organization": "Bakery",
+                   "sourceUrl": "https://example.test/jobs/73"}
+        receipts = [dict(kind="committed_original", requestId=item["requestId"], posting=posting.copy(),
+                         report=dict(reportId=str(uuid4()), reportedChannel=item["reportedChannel"],
+                                     applicationDate=item["applicationDate"], revision=1, withdrawn=False))
+                    for item in requests]
+        return dict(goal=str(uuid4()), campaign=str(uuid4()), assessment=str(uuid4()),
+                    namesake_assessment=str(uuid4()), requests=requests, receipts=receipts,
+                    unrelated={"profile/old-saved-item": "d" * 64, "config/owner": "a" * 64})
+
+    def test_application_return_refuses_crossed_receipts_or_substituted_dates(self):
+        with tempfile.TemporaryDirectory() as name:
+            path = Path(name) / "ordinary-report-receipts.json"
+            original = self.reports()
+            path.write_text(json.dumps(original))
+            path.chmod(0o600)
+            driver.check_report_record(path)
+            for change in (
+                lambda d: d.update(namesake_assessment=d["assessment"]),
+                lambda d: d["receipts"].reverse(),
+                lambda d: d["requests"][0].update(applicationDate="2024-02-29"),
+                lambda d: d["receipts"][0]["report"].update(applicationDate="2024-02-29"),
+                lambda d: d["receipts"][1]["posting"].update(sourceUrl="https://example.test/jobs/93"),
+                lambda d: d["receipts"][1]["report"].update(reportId=d["receipts"][0]["report"]["reportId"]),
+                lambda d: d["requests"].pop(), lambda d: d["unrelated"].clear(),
+                lambda d: d["receipts"][0].update(kind="unavailable"),
+            ):
+                corrupt = json.loads(json.dumps(original))
+                change(corrupt)
+                path.write_text(json.dumps(corrupt))
+                with self.assertRaises(CheckFailed):
+                    driver.check_report_record(path)
+            path.write_text(json.dumps(original))
+            path.chmod(0o640)
+            with self.assertRaises(CheckFailed):
+                driver.check_report_record(path)
+
+    def test_report_reader_needs_a_prior_writer_exit_and_cannot_replace_the_handoff(self):
+        for fault in ("none", "no receipt", "changed receipt", "no signal", "replaced receipt"):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as home:
+                visits = []
+
+                def invoke(binary, root, env, args):
+                    self.assertEqual(env["KAREERO_ACCOUNT_REVIEW_CASE"], str(root))
+                    self.assertNotIn("KAREERO_PRIOR_APPLICATION_FIXTURE", env)
+                    self.assertIn("--ignored", args)
+                    self.assertIn("--exact", args)
+                    if "--list" in args:
+                        return args[-1] + ": test\n"
+                    role = driver.REPORT_RETURN[len(visits)]
+                    self.assertEqual(args[0], CASES[role])
+                    self.assertIn("--show-output", args)
+                    visits.append(root)
+                    path = root / "ordinary-report-receipts.json"
+                    if role == "report-writer":
+                        if fault != "no receipt":
+                            path.write_text(json.dumps(self.reports()))
+                            path.chmod(0o600)
+                    else:
+                        self.assertEqual(root, visits[0])
+                        self.assertTrue(path.is_file())
+                        if fault == "changed receipt":
+                            path.write_text(json.dumps(self.reports()))
+                        if fault == "replaced receipt":
+                            body = path.read_bytes()
+                            path.unlink()
+                            path.write_bytes(body)
+                            path.chmod(0o600)
+                        if fault == "no signal":
+                            return self.result(role).replace(CHECKS[role], "")
+                    return self.result(role)
+
+                with patch.object(driver, "invoke", side_effect=invoke):
+                    if fault == "none":
+                        driver.prove_report_return(Path(home), Path("tests"))
+                        self.assertEqual(len(visits), 2)
+                    else:
+                        with self.assertRaises(CheckFailed):
+                            driver.prove_report_return(Path(home), Path("tests"))
+                        if fault == "no receipt":
+                            self.assertEqual(len(visits), 1)
+                self.assertFalse(any(Path(home).iterdir()))
 
     def test_local_letter_cases_require_the_exact_entered_native_fixture(self):
         custody = ("applicant_enrollment_review::owner::consent::tests::settlement::"
