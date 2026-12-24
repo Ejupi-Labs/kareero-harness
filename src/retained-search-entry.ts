@@ -185,6 +185,26 @@ export class RetainedSearchEntry {
     };
   }
 
+  /** Borrow this Direct saved-goal entry for one controlled employer decision operation. */
+  async useEmployerDecisions<T>(work: (entry: string) => Promise<T>): Promise<T | null> {
+    const current = () => this.state === 'current' && this.featureParent === 'saved_goal';
+    if (!current()) return null;
+    const entry = await this.handle;
+    if (!entry || !current()) return null;
+    try {
+      const response = work(entry);
+      if (!current()) {
+        void response.catch(() => {});
+        return null;
+      }
+      const value = await response;
+      return current() ? value : null;
+    } catch (error) {
+      if (current()) throw error;
+      return null;
+    }
+  }
+
   async list(): Promise<RetainedHeader[] | null> {
     const current = () => this.state === 'current';
     try {
