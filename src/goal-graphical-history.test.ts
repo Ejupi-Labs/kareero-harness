@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { savedLayoutFiles } from './saved-cv-pair.test-fixture';
 import { png } from './cv-preview-png.test-fixture';
 import { afterEach, expect, it, vi } from 'vitest';
 import { mountGoalMaterialHistory } from './goal-material-history';
@@ -451,4 +452,131 @@ it('checks the current catalog again after a selection pauses the page and recei
   expect(host.querySelector('[data-graphical-review]')).toBeNull();
   expect(host.textContent).toContain('Could not verify this graphical CV');
   expect(call).toHaveBeenCalledTimes(2);
+});
+
+const compareFiles = 'Compare saved CV files';
+async function choose(control: HTMLButtonElement) {
+  control.focus(); control.click();
+  await flush();
+}
+
+async function pairedHistory(family: 'Campaign' | 'Panta', withPhoto = false) {
+  const versions = savedLayoutFiles(family, withPhoto);
+  const { graphical, plain, replies } = versions;
+  // A later review may be visible on the first page. The Plain file belongs to
+  // an older revision found only through its operation, even with the same title.
+  const newer = structuredClone(plain);
+  newer.operation.operationId = newer.draft.request.operationId = fixtureId(602);
+  newer.state = 'reviewed'; newer.document = null;
+  const entry = { state: 'graphical_cv', review: graphical };
+  const page: { reviews: unknown[]; nextBefore: null } = { reviews: [entry, newer], nextBefore: null };
+  const call = vi.fn<Invoke>(async (command, args) => {
+    const input = args?.input as { view?: string; kind?: string; operationId?: string };
+    if (command === 'list_campaign_materials') {
+      if (input.view === 'document_history') return structuredClone(page);
+      if (input.operationId !== plain.operation.operationId) throw Error('A different source revision was requested');
+    }
+    if (command === 'campaign_graphical_cv_file' && input.kind === 'check') return structuredClone(graphical);
+    if (!Object.hasOwn(replies, command)) throw Error('No other authority is available');
+    return structuredClone(replies[command]);
+  });
+  const host = document.body.appendChild(document.createElement('main'));
+  const visit = mountGoalMaterialHistory(host, goalId, vi.fn(), call);
+  cleanup.push(visit.dispose);
+  const detail = () => host.querySelector<HTMLElement>('[data-graphical-review]')!;
+  const row = () => host.querySelector<HTMLButtonElement>('.document-history > ul > li > button')!;
+  const refresh = () => choose(fileButton(host, 'Refresh history'));
+  const pair = () => detail().querySelector<HTMLElement>('[data-saved-cv-pair]');
+  const trigger = () => fileButton(detail(), compareFiles);
+  await flush();
+  await choose(row());
+  expect(call.mock.calls.map(([name]) => name)).toEqual(['list_campaign_materials', 'campaign_graphical_cv_file']);
+  return { ...versions, page, entry, newer, host, visit, call, row, detail, refresh, trigger, pair };
+}
+
+it.each(['Campaign', 'Panta'] as const)('compares the two %s files from History without touching the later review', async family => {
+  const withPhoto = family === 'Panta';
+  const f = await pairedHistory(family, withPhoto);
+  const original = structuredClone(f.page);
+  const opener = f.trigger();
+  await choose(opener);
+  expect(f.call.mock.calls.slice(2).map(([name]) => name)).toEqual([
+    'campaign_graphical_cv_file', 'list_campaign_materials', 'read_saved_campaign_cv_binding', 'compare_saved_campaign_cv_text',
+  ]);
+  expect(f.call.mock.calls[3][1]).toEqual({ input: { goalId, before: null, operationId: f.plain.operation.operationId } });
+  if (withPhoto) {
+    expect(f.pair()).toBeNull();
+    const pending = f.detail().querySelector('img')!;
+    expect(pending.hidden).toBe(true);
+    pending.dispatchEvent(new Event('load'));
+    await flush();
+  }
+  const viewer = f.pair()!;
+  expect(document.activeElement).toBe(viewer.querySelector('h3'));
+  const words = () => [...viewer.querySelectorAll('ol li')].map(line => line.textContent);
+  expect(words()).toEqual(f.words.paragraphs.map(line => line.text));
+  const other = fileButton(viewer, 'Graphical');
+  await choose(other);
+  expect(document.activeElement).toBe(other);
+  expect(words()).toEqual(f.graphContents.paragraphs);
+  if (withPhoto) expect(viewer.querySelector('img')!.getAttribute('src')).toBe('data:image/png;base64,' + f.graphContents.previewPng);
+  else expect(viewer.querySelector('img')).toBeNull();
+  expect(f.call).toHaveBeenCalledTimes(6);
+  await choose(fileButton(viewer, 'Close comparison'));
+  expect(document.activeElement).toBe(opener);
+  expect(f.detail().querySelector('img')).toBeNull();
+  expect(f.page).toEqual(original);
+  await choose(fileButton(f.detail()));
+  if (withPhoto) f.detail().querySelector('img')!.dispatchEvent(new Event('load'));
+  expect(f.detail().querySelector('[data-saved-contents]')).toBeTruthy();
+  await choose(opener);
+  expect(f.detail().querySelector('[data-saved-contents]')).toBeNull();
+  if (withPhoto) f.detail().querySelector('img')!.dispatchEvent(new Event('load'));
+  expect(f.pair()).toBeTruthy();
+  await choose(fileButton(f.detail()));
+  expect(f.pair()).toBeNull();
+  expect(f.call.mock.calls.filter(([name]) => name === 'list_campaign_materials')).toHaveLength(3);
+});
+
+it.each(['plain', 'graphical'] as const)('keeps an equal-byte %s conflict held across rechecks and paging', async kind => {
+  const f = await pairedHistory('Campaign');
+  await choose(f.trigger());
+  expect(f.pair()).toBeTruthy();
+  const changed = structuredClone(f.plain);
+  const changedGraphical = structuredClone(f.entry);
+  if (kind === 'plain') changed.document!.fileVersionId = fixtureId(986);
+  else changedGraphical.review.document.fileVersionId = fixtureId(987);
+  f.page.reviews = [changedGraphical, changed];
+  await f.refresh();
+  expect(f.pair()).toBeNull();
+  f.page.reviews = [f.entry, f.newer];
+  await f.refresh();
+  await choose(f.row());
+  const count = f.call.mock.calls.length;
+  expect(f.trigger().getAttribute('aria-disabled')).toBe('true');
+  await choose(f.trigger());
+  expect(f.call).toHaveBeenCalledTimes(count);
+  expect(f.pair()).toBeNull();
+  // Only a new History visit can independently establish the originals again.
+  f.visit.dispose(); f.host.remove();
+  const cold = await pairedHistory('Campaign');
+  await choose(cold.trigger());
+  expect(cold.pair()).toBeTruthy();
+});
+
+it.each(['refresh', 'read', 'recheck', 'dispose'] as const)('retires the unfinished pair on %s', async action => {
+  const f = await pairedHistory('Panta');
+  const late = delayedReply();
+  f.call.mockReturnValueOnce(late.promise);
+  await choose(f.trigger());
+  if (action === 'refresh') await f.refresh();
+  if (action === 'read') await choose(fileButton(f.detail()));
+  if (action === 'recheck') await choose(fileButton(f.detail(), 'Check saved file'));
+  if (action === 'dispose') f.visit.dispose();
+  const count = f.call.mock.calls.length;
+  late.resolve(structuredClone(f.replies.campaign_graphical_cv_file));
+  await flush();
+  expect(f.call).toHaveBeenCalledTimes(count);
+  expect(f.host.querySelector('[data-saved-cv-pair]')).toBeNull();
+  if (action === 'read') expect(f.detail().querySelector('[data-saved-contents]')).toBeTruthy();
 });
