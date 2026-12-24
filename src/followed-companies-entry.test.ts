@@ -45,14 +45,14 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-async function openSavedGoal(call: Invoke, officialCompanyChecks?: boolean, officialCompanyWebsites?: boolean) {
+async function openSavedGoal(call: Invoke, officialCompanyChecks?: boolean, officialCompanyWebsites?: boolean, openApplicationInvoke?: Invoke) {
   const adapter: GoalAdapter = {
     today: vi.fn().mockResolvedValue({ ok: true, value: goal }),
     get: vi.fn().mockResolvedValue({ ok: true, value: goal }),
     listSavedGoals: vi.fn().mockResolvedValue({ ok: true, value: { goals: [], nextGoalId: null } }),
     create: vi.fn(),
   };
-  dispose = mountApp(root, { adapter, retainedInvoke: call, entrance: false, officialCompanyChecks, officialCompanyWebsites }).dispose;
+  dispose = mountApp(root, { adapter, retainedInvoke: call, entrance: false, officialCompanyChecks, officialCompanyWebsites, openApplicationInvoke }).dispose;
   await vi.waitFor(() => expect(root.querySelector('[data-action="open-recent"]')).toBeTruthy());
   action('open-recent').click();
   await vi.waitFor(() => expect(root.querySelector('[data-action="open-agent"]')).toBeTruthy());
@@ -1580,8 +1580,8 @@ const sourceInput = (company: typeof railCompany, evidence: string) => ({
   input: { entry: id(3), company: company.company, evidence },
 });
 
-async function openCompanyDetail(call: Invoke, company = railCompany, checks = true, websites = false) {
-  await openSavedGoal(call, checks, websites);
+async function openCompanyDetail(call: Invoke, company = railCompany, checks = true, websites = false, openApplicationInvoke?: Invoke) {
+  await openSavedGoal(call, checks, websites, openApplicationInvoke);
   action('open-followed-companies').click();
   const selector = `[data-company-row="${company.company}"]`;
   await vi.waitFor(() => expect(root.querySelector(selector)).toBeTruthy());
@@ -2740,4 +2740,174 @@ it('reviews employers as a sibling of Direct search and reopens the same query a
   expect(root.textContent).not.toContain(opening.title);
   refreshed.resolve({ openings: [], next: null, unavailableSources: [] });
   await vi.waitFor(() => expect(root.textContent).toContain('No verified openings match this search.'));
+});
+
+const provided = (version: number) => ({
+  fileVersionId: id(version), filename: 'My CV.docx', format: 'docx', contentDigest: 'a'.repeat(64),
+});
+
+function clickCompany(label: string) {
+  const button = [...root.querySelectorAll('button')].find(node => !node.closest('[hidden]') && node.textContent?.trim() === label);
+  if (!button) throw new Error('Missing open application control: ' + label);
+  button.focus();
+  button.click();
+  return button;
+}
+
+it('reviews the exact private introduction and selected CV in Direct, then checks a lost Save and reads history', async () => {
+  const call = vi.fn<Invoke>(async command => {
+    if (command === 'read_followed_companies_shelf') return { status: 'available', companies: [railCompany, hotelCompany] };
+    if (command === 'read_followed_company') return beforeOfficialCheck;
+    return nativeCompanyRoute(command);
+  });
+  const reply = deferred<unknown>();
+  const introduction = '  I would help with rail schedules.\n<literal>  ';
+  const docs = [provided(31), provided(32)], requestId = id(33), savedAt = 1_700_000_101;
+  const visit = vi.fn<Invoke>(async (command, args) => {
+    expect(command).toBe('visit_open_application');
+    const req = args?.request as { operation: string };
+    if (req.operation === 'prepare') return { status: 'ready', requestId, head: 0, documents: docs };
+    if (req.operation === 'save') return reply.promise;
+    if (req.operation === 'check') return { status: 'saved', revision: 1, savedAt };
+    if (req.operation === 'history') return { status: 'history', drafts: [{ revision: 1, savedAt, introduction,
+      document: docs[1], source }], more: null };
+    throw new Error('Unsupported request');
+  });
+  await openCompanyDetail(call, railCompany, true, true, visit);
+  await vi.waitFor(() => expect(companyButton('Prepare an open application')).toBeTruthy());
+  expect(visit).not.toHaveBeenCalled();
+  clickCompany('Prepare an open application');
+  const select = await vi.waitFor(() => {
+    const input = root.querySelector<HTMLSelectElement>('[data-open-application] select');
+    expect(input?.closest('[hidden]')).toBeNull();
+    expect(input?.options).toHaveLength(3);
+    return input!;
+  });
+  const panel = select.closest<HTMLElement>('[data-open-application]')!;
+  expect(panel.textContent).toContain(railCompany.qualifier);
+  expect(panel.textContent).toContain(goal.title);
+  expect(panel.textContent).toContain(source.channel.destination);
+  expect(panel.textContent).not.toContain(detail.reason);
+  expect(select.value).toBe('');
+  expect(Array.from(select.options).slice(1).map(option => option.textContent)).toEqual(
+    docs.map(doc => doc.filename + ' · Version ' + doc.fileVersionId));
+  select.value = docs[1].fileVersionId;
+  select.dispatchEvent(new Event('change', { bubbles: true }));
+  companyField<HTMLTextAreaElement>('Your introduction', introduction);
+  clickCompany('Review draft');
+  expect(panel.textContent).toContain(introduction);
+  expect(panel.querySelector('literal')).toBeNull();
+  expect(panel.textContent).toContain(docs[1].fileVersionId);
+  expect(visit).toHaveBeenCalledTimes(1);
+  clickCompany('Back to editing');
+  expect(panel.querySelector('textarea')?.value).toBe(introduction);
+  expect(panel.querySelector('select')?.value).toBe(docs[1].fileVersionId);
+  clickCompany('Review draft');
+  const save = companyButton('Save draft');
+  save.focus();
+  const enter = { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true };
+  save.dispatchEvent(new KeyboardEvent('keydown', enter));
+  save.click();
+  const held = new KeyboardEvent('keydown', { ...enter, repeat: true });
+  save.dispatchEvent(held);
+  expect(held.defaultPrevented).toBe(true);
+  save.click();
+  save.dispatchEvent(new KeyboardEvent('keyup', enter));
+  action('back-from-followed-companies').click();
+  expect(panel.isConnected).toBe(true);
+  reply.resolve({ status: 'saved', revision: 1, savedAt, alternateFile: docs[0].fileVersionId });
+  await vi.waitFor(() => expect(companyButton('Check saved draft')).toBeTruthy());
+  expect(panel.textContent).not.toContain('Saved on this device. Nothing sent.');
+  expect(companyButton('Open source website').getAttribute('aria-disabled')).toBe('true');
+  clickCompany('Check saved draft');
+  await vi.waitFor(() => expect(panel.textContent).toContain('Saved on this device. Nothing sent.'));
+  clickCompany('Back to company');
+  clickCompany('Saved drafts');
+  await vi.waitFor(() => expect(panel.textContent).toContain(introduction));
+  expect(panel.textContent).toContain(docs[1].fileVersionId);
+  expect(panel.textContent).toContain(source.channel.destination);
+  const scope = { entry: id(3), evidence: beforeOfficialCheck.evidence };
+  const frozen = { requestId, fileVersionId: docs[1].fileVersionId, introduction };
+  expect(visit.mock.calls).toEqual([
+    ['visit_open_application', { request: { operation: 'prepare', ...scope } }],
+    ['visit_open_application', { request: { operation: 'save', ...scope, ...frozen } }],
+    ['visit_open_application', { request: { operation: 'check', ...scope, ...frozen } }],
+    ['visit_open_application', { request: { operation: 'history', ...scope, before: null } }],
+  ]);
+  expect(call.mock.calls.map(([command]) => command)).toEqual([
+    'open_saved_goal_entry', 'enter_followed_companies', 'read_followed_companies_shelf', 'read_followed_company',
+  ]);
+});
+
+it('keeps draft history available without a current channel and drops a late response after leaving Direct', async () => {
+  const call = vi.fn<Invoke>(async command => {
+    if (command === 'read_followed_companies_shelf') return { status: 'available', companies: [railCompany] };
+    if (command === 'read_followed_company') return detail;
+    return nativeCompanyRoute(command);
+  });
+  const response = deferred<unknown>();
+  const visit = vi.fn<Invoke>(() => response.promise);
+  await openCompanyDetail(call, railCompany, false, false, visit);
+  await vi.waitFor(() => expect(companyButton('Saved drafts')).toBeTruthy());
+  expect(companyButton('Prepare an open application').getAttribute('aria-disabled')).toBe('true');
+  clickCompany('Saved drafts');
+  action('back-from-followed-companies').click();
+  response.resolve({ status: 'history', drafts: [{ revision: 1, savedAt: 1_700_000_101, introduction: 'private late reply',
+    document: provided(31), source }], more: null });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(root.textContent).not.toContain('private late reply');
+  expect(document.activeElement).toBe(action('open-followed-companies'));
+  expect(visit).toHaveBeenCalledTimes(1);
+});
+
+it('protects dirty review and requires a fresh company detail before preparing the next revision', async () => {
+  const next = { ...beforeOfficialCheck, evidence: id(27) };
+  let details = 0;
+  const call = vi.fn<Invoke>(async command => {
+    if (command === 'read_followed_companies_shelf') return { status: 'available', companies: [railCompany] };
+    if (command === 'read_followed_company') return details++ === 0 ? beforeOfficialCheck : next;
+    if (command === 'retire_company_evidence') return null;
+    return nativeCompanyRoute(command);
+  });
+  const doc = provided(31);
+  const visit = vi.fn<Invoke>(async (_command, args) => {
+    const req = args?.request as { operation: string };
+    return req.operation === 'prepare'
+      ? { status: 'ready', requestId: id(33), head: 0, documents: [doc] }
+      : { status: 'saved', revision: 1, savedAt: 1_700_000_101 };
+  });
+  await openCompanyDetail(call, railCompany, false, false, visit);
+  await vi.waitFor(() => expect(companyButton('Prepare an open application')).toBeTruthy());
+  clickCompany('Prepare an open application');
+  const cv = await vi.waitFor(() => {
+    const select = root.querySelector<HTMLSelectElement>('[data-open-application] select');
+    expect(select?.closest('[hidden]')).toBeNull();
+    return select!;
+  });
+  cv.value = doc.fileVersionId;
+  cv.dispatchEvent(new Event('change', { bubbles: true }));
+  const words = companyField<HTMLTextAreaElement>('Your introduction', 'Read my earlier contribution.');
+  action('back-from-followed-companies').click();
+  expect(root.querySelector('#open-discard-heading')?.closest('[hidden]')).toBeNull();
+  clickCompany('Keep working');
+  expect(document.activeElement).toBe(words);
+  expect(words.value).toBe('Read my earlier contribution.');
+  clickCompany('Review draft');
+  words.value = 'Changed outside the review.';
+  clickCompany('Save draft');
+  expect(visit.mock.calls).toHaveLength(1);
+  clickCompany('Review draft');
+  clickCompany('Save draft');
+  await vi.waitFor(() => expect(root.textContent).toContain('Saved on this device. Nothing sent.'));
+  clickCompany('Back to company');
+  expect(companyButton('Prepare an open application').getAttribute('aria-disabled')).toBe('true');
+  companyButton('Prepare an open application').click();
+  expect(visit.mock.calls).toHaveLength(2);
+  clickCompany('Read saved company evidence');
+  await vi.waitFor(() => expect(companyButton('Prepare an open application').getAttribute('aria-disabled')).toBe('false'));
+  clickCompany('Prepare an open application');
+  await vi.waitFor(() => expect(visit.mock.calls).toHaveLength(3));
+  expect(visit.mock.calls.at(-1)).toEqual(['visit_open_application', {
+    request: { operation: 'prepare', evidence: next.evidence, entry: id(3) },
+  }]);
 });

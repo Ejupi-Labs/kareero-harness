@@ -1,0 +1,327 @@
+import { escapeHtml } from './workspace-controls';
+import type { CompanySource } from './native-followed-companies';
+import { validIntroduction, type OpenApplicationCv, type OpenApplicationHold, type OpenApplicationIntent,
+  type OpenApplicationNative, type OpenApplicationReview } from './open-application-native';
+
+type Stage = 'home' | 'editing' | 'review' | 'result' | 'history';
+type FocusLease = { owns(): boolean; release(): void };
+type Options = {
+  root: HTMLElement;
+  goal: string;
+  identity: string;
+  evidence: string;
+  source: CompanySource;
+  initiallyHeld?: 'no_channel' | 'unverified';
+  port: OpenApplicationNative;
+  signal: AbortSignal;
+  current(): boolean;
+  canPrepare(): boolean;
+  onSave(): boolean;
+  focusLease(trigger: HTMLElement): FocusLease;
+  protect(controls: ReadonlySet<EventTarget>): void;
+  showSource(source: CompanySource, historical?: boolean): string;
+};
+
+const holds: Record<OpenApplicationHold['status'], string> = {
+  unavailable: 'The application draft is unavailable. Reopen this company to try again.',
+  no_channel: 'The confirmed source does not invite open applications for this goal.',
+  unverified: 'Confirm the company’s official source before preparing a draft.',
+  excluded: 'This employer is excluded for this goal. You can still read saved drafts.',
+  policy_unavailable: 'The current employer decision could not be verified. You can still read saved drafts.',
+  no_documents: 'Import a PDF or Word CV in Career documents, then return to this company.',
+  document_changed: 'The selected CV could not be verified. Read the company evidence again and choose a CV for a new review.',
+  stale: 'The company evidence or latest draft has changed. Read the saved company evidence before preparing a new draft.',
+  limit: 'The draft or document list reached its safe limit. Earlier drafts are still available.',
+};
+
+const formatTime = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' });
+const documentLabel = (file: OpenApplicationCv) => file.filename + ' · Version ' + file.fileVersionId;
+const buttonMarkup = (key: string, label: string, primary = false) =>
+  `<button class="button button-${primary ? 'primary' : 'secondary'}" type="button" data-open-action="${key}">${label}</button>`;
+
+export function mountOpenApplication(options: Options) {
+  const { root, goal, identity, evidence, source, port, signal } = options;
+  const doc = root.ownerDocument;
+  let stage: Stage = 'home', busy = false, settling = false, discard = false, invalidated = false;
+  let historyRead = 0;
+  let review: OpenApplicationReview | undefined, reviewedIntent: OpenApplicationIntent | undefined;
+  let frozen: OpenApplicationIntent | undefined;
+  let cursor: number | null = null;
+  const initialHold = options.initiallyHeld;
+  const current = () => !signal.aborted && root.isConnected && options.current();
+  const canAct = () => current() && !doc.hidden && doc.hasFocus() &&
+    !root.closest('[hidden], [inert], [aria-hidden="true"]');
+
+  root.innerHTML = `
+    <h3 id="open-application-heading" tabindex="-1">Open application</h3>
+    <p class="supporting open-application-context">${escapeHtml(goal)} · ${escapeHtml(identity)}</p>
+    <div data-open-stage="home">
+      <div class="actions">${buttonMarkup('prepare', 'Prepare an open application')}${buttonMarkup('history', 'Saved drafts')}</div>
+    </div>
+    <div data-open-stage="editing" hidden>
+      <h4 tabindex="-1">Write your introduction</h4>
+      ${options.showSource(source)}
+      <label for="open-application-cv">Your CV</label>
+      <select id="open-application-cv"><option value="">Choose a CV version</option></select>
+      <label for="open-application-introduction">Your introduction</label>
+      <textarea id="open-application-introduction" rows="5" aria-describedby="open-application-introduction-help"></textarea>
+      <p class="supporting" id="open-application-introduction-help">Write why you are interested and what you could offer.</p>
+      <div class="actions">${buttonMarkup('review', 'Review draft', true)}${buttonMarkup('edit-back', 'Back to company')}</div>
+    </div>
+    <div data-open-stage="review" hidden>
+      <h4 tabindex="-1">Review your draft</h4>
+      <dl class="company-source-facts">
+        <div><dt>CV</dt><dd data-open-selected></dd></div>
+        <div><dt>Destination</dt><dd data-open-destination></dd></div>
+      </dl>
+      <p class="company-exact-text open-application-introduction" data-open-text></p>
+      <p class="supporting">This saves a private draft on this device. Nothing will be sent. An earlier app version may be unable to open this company’s shelf after the first draft.</p>
+      <div class="actions">${buttonMarkup('save', 'Save draft', true)}${buttonMarkup('review-back', 'Back to editing')}</div>
+    </div>
+    <div data-open-stage="result" hidden><h4 tabindex="-1">Draft result</h4>
+      <p data-open-result-detail></p>
+      <div class="actions">${buttonMarkup('check', 'Check saved draft', true)}${buttonMarkup('result-back', 'Back to company')}</div>
+    </div>
+    <div data-open-stage="history" hidden><h4 tabindex="-1">Saved drafts</h4>
+      <ol data-open-history></ol>
+      <div class="actions">${buttonMarkup('more', 'Load earlier drafts')}${buttonMarkup('history-back', 'Back to company')}</div>
+    </div>
+    <section data-open-discard hidden aria-labelledby="open-discard-heading"><h4 id="open-discard-heading" tabindex="-1">Leave this draft?</h4>
+      <p data-open-discard-copy></p>
+      <div class="actions">${buttonMarkup('keep', 'Keep working')}${buttonMarkup('discard', 'Discard local changes')}</div>
+    </section>
+    <p class="open-application-status" data-open-status role="status" aria-atomic="true" tabindex="-1"></p>
+  `;
+
+  const find = <T extends HTMLElement = HTMLElement>(key: string) => root.querySelector<T>(key)!;
+  const button = (key: string) => find<HTMLButtonElement>(`[data-open-action="${key}"]`);
+  const select = find<HTMLSelectElement>('select'), introduction = find<HTMLTextAreaElement>('textarea');
+  const status = find('[data-open-status]');
+  const command = (key: string, action: (trigger: HTMLButtonElement) => void) => {
+    const trigger = button(key);
+    trigger.addEventListener('click', event => {
+      if (canAct() && event.detail <= 1 && trigger.getAttribute('aria-disabled') !== 'true' &&
+          !trigger.closest('[hidden]')) action(trigger);
+    }, { signal });
+  };
+  const buttonAllowed = (name: string, enabled: boolean) => button(name).setAttribute('aria-disabled', String(!enabled));
+  const selectCv = () => review?.documents.find(file => file.fileVersionId === select.value);
+  const say = (text: string) => { status.textContent = text; };
+
+  function update() {
+    buttonAllowed('prepare', !busy && !initialHold && !invalidated && options.canPrepare());
+    buttonAllowed('history', !busy);
+    buttonAllowed('review', !busy);
+    buttonAllowed('save', !busy && !frozen && !discard);
+    buttonAllowed('check', !busy && !!frozen && !discard);
+    buttonAllowed('more', !busy && cursor !== null);
+    for (const key of ['edit-back', 'review-back', 'result-back']) buttonAllowed(key, !busy);
+    button('more').hidden = cursor === null;
+    button('check').hidden = !frozen;
+    find('[data-open-discard]').hidden = !discard;
+  }
+
+  function show(next: Stage, target?: HTMLElement | null) {
+    stage = next;
+    for (const section of root.querySelectorAll<HTMLElement>('[data-open-stage]')) {
+      section.hidden = section.dataset.openStage !== next;
+    }
+    update();
+    if (target && canAct()) target.focus();
+  }
+
+  function visibleHeading(next: Stage) {
+    return find(`[data-open-stage="${next}"] h4`);
+  }
+
+  function moveAfter(lease: FocusLease, next: Stage, target: HTMLElement) {
+    const move = lease.owns();
+    lease.release();
+    show(next, move ? target : null);
+  }
+
+  function dirty() { return !!frozen || (stage === 'editing' || stage === 'review') && !!(select.value || introduction.value); }
+  function mayLeave() {
+    if (!current()) return true;
+    if (settling) return false;
+    if (!dirty()) return true;
+    discard = true;
+    find('[data-open-discard-copy]').textContent = frozen
+      ? 'This ends Check for the current attempt. Any draft already saved stays in Saved drafts.'
+      : 'Your file choice and introduction will be cleared.';
+    update();
+    if (canAct()) find('#open-discard-heading').focus();
+    return false;
+  }
+
+  function reset() {
+    discard = false;
+    frozen = undefined;
+    review = undefined;
+    reviewedIntent = undefined;
+    introduction.value = '';
+    introduction.removeAttribute('aria-invalid');
+    select.replaceChildren(new Option('Choose a CV version', ''));
+    select.removeAttribute('aria-invalid');
+  }
+
+  function visitHome(target: 'prepare' | 'history') {
+    reset();
+    say(invalidated ? 'Read saved company evidence again before preparing another draft.' : initialHold ? holds[initialHold] : '');
+    show('home', button(target));
+  }
+
+  command('prepare', async trigger => {
+    if (busy || initialHold || invalidated || stage !== 'home' || !options.canPrepare()) return;
+    trigger.focus({ preventScroll: true });
+    const lease = options.focusLease(trigger);
+    busy = true;
+    say('Checking the official invitation and your CVs…');
+    update();
+    const result = await port.prepare(evidence, () => canAct() && options.canPrepare());
+    if (!current()) { lease.release(); return; }
+    busy = false;
+    if (result.status !== 'ready') {
+      say(holds[result.status]);
+      update();
+      lease.release();
+      return;
+    }
+    review = result;
+    for (const file of result.documents) select.add(new Option(documentLabel(file), file.fileVersionId));
+    say('');
+    moveAfter(lease, 'editing', visibleHeading('editing'));
+  });
+
+  command('review', () => {
+    if (!review || discard || busy || stage !== 'editing') return;
+    const file = selectCv();
+    if (!file) {
+      select.setAttribute('aria-invalid', 'true');
+      say('Choose the exact CV version for your draft.');
+      select.focus();
+      return;
+    }
+    if (!validIntroduction(introduction.value)) {
+      introduction.setAttribute('aria-invalid', 'true');
+      say('Enter an introduction of up to 4,096 UTF-8 bytes. Line breaks are allowed.');
+      introduction.focus();
+      return;
+    }
+    reviewedIntent = Object.freeze({ requestId: review.requestId, fileVersionId: file.fileVersionId, introduction: introduction.value });
+    find('[data-open-selected]').textContent = documentLabel(file);
+    find('[data-open-destination]').textContent = source.channel?.destination ?? '';
+    find('[data-open-text]').textContent = introduction.value;
+    say('');
+    show('review', visibleHeading('review'));
+  });
+
+  introduction.addEventListener('input', () => introduction.removeAttribute('aria-invalid'), { signal });
+  select.addEventListener('change', () => select.removeAttribute('aria-invalid'), { signal });
+
+  async function settle(action: 'save' | 'check', trigger: HTMLButtonElement) {
+    if (busy || discard || !review) return;
+    if (action === 'save') {
+      if (stage !== 'review' || frozen) return;
+      if (!reviewedIntent || reviewedIntent.fileVersionId !== selectCv()?.fileVersionId ||
+          reviewedIntent.introduction !== introduction.value) {
+        say('The file choice or introduction changed. Review the draft again before saving.');
+        show('editing', button('review'));
+        return;
+      }
+      if (!options.onSave()) return;
+      frozen = reviewedIntent;
+      invalidated = true;
+    }
+    const original = frozen, offered = review;
+    if (!original) return;
+    trigger.focus({ preventScroll: true });
+    const lease = options.focusLease(trigger);
+    busy = settling = true;
+    say(action === 'save' ? 'Saving this private draft…' : 'Checking the original draft…');
+    update();
+    const result = await port[action](evidence, original, () => canAct() && frozen === original && review === offered);
+    if (!current() || frozen !== original) { lease.release(); return; }
+    busy = settling = false;
+    let message: string;
+    if (result.status === 'saved' && result.revision === offered.head + 1) {
+      message = 'Saved on this device. Nothing sent.';
+      find('[data-open-result-detail]').textContent = `Revision ${result.revision} · ${formatTime.format(result.savedAt * 1000)} UTC`;
+      frozen = undefined;
+    } else if (result.status === 'unconfirmed' || result.status === 'saved' || result.status === 'unavailable') {
+      message = 'Could not confirm whether this draft was saved. Check the original draft before preparing another.';
+    } else {
+      message = result.status === 'not_saved' ? 'This draft was not saved. Read the company evidence again before preparing a new draft.'
+        : holds[result.status];
+      frozen = undefined;
+    }
+    say(message);
+    moveAfter(lease, 'result', frozen ? button('check') : visibleHeading('result'));
+  }
+
+  command('save', trigger => { void settle('save', trigger); });
+  command('check', trigger => { void settle('check', trigger); });
+  command('review-back', () => {
+    if (discard) return;
+    reviewedIntent = undefined;
+    show('editing', button('review'));
+  });
+  command('edit-back', () => { if (mayLeave()) visitHome('prepare'); });
+  command('result-back', () => { if (mayLeave()) visitHome('history'); });
+  command('keep', () => {
+    discard = false;
+    update();
+    if (stage === 'editing') introduction.focus();
+    else if (stage === 'review') button('save').focus();
+    else if (frozen) button('check').focus();
+  });
+  command('discard', () => visitHome(invalidated ? 'history' : 'prepare'));
+
+  async function readHistory(trigger: HTMLButtonElement, before: number | null) {
+    if (busy) return;
+    trigger.focus({ preventScroll: true });
+    const lease = options.focusLease(trigger);
+    const read = ++historyRead;
+    busy = true;
+    say('Reading saved drafts…');
+    update();
+    const result = await port.history(evidence, before, () => canAct() && read === historyRead);
+    if (!current() || read !== historyRead) { lease.release(); return; }
+    busy = false;
+    if (result.status !== 'history') {
+      say(holds[result.status]);
+      update();
+      lease.release();
+      return;
+    }
+    const list = find('[data-open-history]');
+    if (before === null) list.replaceChildren();
+    for (const draft of result.drafts) {
+      const row = doc.createElement('li');
+      const heading = doc.createElement('h5'); heading.textContent = `Revision ${draft.revision} · ${formatTime.format(draft.savedAt * 1000)} UTC`;
+      const cv = doc.createElement('p'); cv.dir = 'auto';
+      cv.textContent = `${documentLabel(draft.document)} · ${draft.document.format.toUpperCase()} · SHA-256 ${draft.document.contentDigest}`;
+      const words = doc.createElement('p'); words.dir = 'auto'; words.className = 'company-exact-text open-application-introduction';
+      words.textContent = draft.introduction;
+      row.append(heading, cv, words);
+      row.insertAdjacentHTML('beforeend', options.showSource(draft.source, true));
+      list.append(row);
+    }
+    cursor = result.more;
+    say(list.children.length ? '' : 'No drafts saved for this company and goal.');
+    const focus = before === null ? visibleHeading('history') : cursor === null ? button('history-back') : trigger;
+    moveAfter(lease, 'history', focus);
+  }
+
+  command('history', trigger => { if (stage === 'home') void readHistory(trigger, null); });
+  command('more', trigger => { if (cursor !== null) void readHistory(trigger, cursor); });
+  command('history-back', () => {
+    historyRead++;
+    busy = false;
+    visitHome('history');
+  });
+  options.protect(new Set<EventTarget>(root.querySelectorAll('button')));
+  if (initialHold) say(holds[initialHold]);
+  update();
+  return { mayLeave, busy: () => busy, refreshAvailability: update };
+}

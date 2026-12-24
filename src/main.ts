@@ -38,6 +38,7 @@ import { mountVerifiedOpenings, verifiedOpeningActivationKey, type VerifiedOpeni
 import { companyEntryUnavailable, companyOpeningStatus, companyRecordsUnavailable, mountFollowedCompaniesArrival, retainFollowedCompaniesOpener, type FollowedCompaniesOpener } from './followed-companies-arrival';
 import { createFollowedCompaniesNative } from './native-followed-companies';
 import { mountFollowedCompanies } from './followed-companies';
+import { createOpenApplicationNative } from './open-application-native';
 import { mountExcludedEmployers, type ExcludedEmployersPort, type SavedEmployerExclusionPort } from './excluded-employers';
 import { mountCampaignShortlist, type ReadCampaignShortlist } from './campaign-shortlist';
 import { createApplicationFollowup } from './application-followup';
@@ -110,6 +111,7 @@ type Options = {
   retainedInvoke?: Invoke;
   officialCompanyChecks?: boolean;
   officialCompanyWebsites?: boolean;
+  openApplicationInvoke?: Invoke;
   employerExclusion?: {
     forGoal(entry: RetainedSearchEntry): ExcludedEmployersPort | undefined;
     forSavedCompany(entry: SavedGoalFeatureEntry<'followed_companies'>): SavedEmployerExclusionPort | undefined;
@@ -150,11 +152,14 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     __KAREERO_CAMPAIGN_EMAIL_HISTORY__?: unknown;
     __KAREERO_COMPANY_SOURCE_CHECK__?: unknown;
     __KAREERO_COMPANY_WEBSITE__?: unknown;
+    __KAREERO_OPEN_APPLICATION__?: unknown;
   }) | null;
   const officialCompanyChecks = options.officialCompanyChecks ??
     (hostWindow?.__KAREERO_COMPANY_SOURCE_CHECK__ === 1 && isTauri());
   const officialCompanyWebsites = options.officialCompanyWebsites ??
     (hostWindow?.__KAREERO_COMPANY_WEBSITE__ === 1 && isTauri());
+  const openApplicationInvoke = options.openApplicationInvoke ??
+    (hostWindow?.__KAREERO_OPEN_APPLICATION__ === 1 && isTauri() ? invoke : undefined);
   const campaignEmailHistory = options.campaignEmailHistory ??
     (hostWindow?.__KAREERO_CAMPAIGN_EMAIL_HISTORY__ === 1 && isTauri());
   // The host marker advertises the command. Applicant authority is verified by native reads.
@@ -977,7 +982,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       }
       let retired = false;
       const currentCompanyVisit = () => !disposed && route === page && !retired;
-      const native = createFollowedCompaniesNative(child, options.retainedInvoke, () => {
+      const retireVisit = () => {
         if (!currentCompanyVisit()) return;
         retired = true;
         if (!companyWorkspace) { showStatus(heldStatus); return; }
@@ -994,7 +999,10 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         if (restoreBack && !doc.hidden) {
           content.querySelector<HTMLButtonElement>('[data-action="back-from-followed-companies"]')?.focus();
         }
-      }, officialCompanyChecks, officialCompanyWebsites);
+      };
+      const native = createFollowedCompaniesNative(child, options.retainedInvoke, retireVisit,
+        officialCompanyChecks, officialCompanyWebsites, !!openApplicationInvoke);
+      const openApplication = openApplicationInvoke && createOpenApplicationNative(child, openApplicationInvoke, retireVisit);
       void native.readShelf().then(result => {
         if (!currentCompanyVisit()) return;
         if (!result) { showStatus(heldStatus); return; }
@@ -1004,7 +1012,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         const workspace = content.querySelector<HTMLElement>('[data-followed-companies-workspace]');
         if (workspace && currentCompanyVisit()) {
           companyWorkspace = mountFollowedCompanies(workspace, result, native, page.goal.title, currentCompanyVisit,
-            options.employerExclusion?.forSavedCompany(child));
+            options.employerExclusion?.forSavedCompany(child), openApplication);
         }
       }, () => showStatus(heldStatus));
     });

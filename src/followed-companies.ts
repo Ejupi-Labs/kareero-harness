@@ -2,6 +2,8 @@ import { escapeHtml } from './workspace-controls';
 import { captureDocumentScroll } from './document-recovery-feedback';
 import { verifiedOpeningActivationKey } from './verified-openings';
 import { focusWorkspaceControl } from './workspace-focus';
+import { mountOpenApplication } from './open-application';
+import type { OpenApplicationNative } from './open-application-native';
 import { mountSavedEmployerExclusion, type SavedEmployerExclusionPort } from './excluded-employers';
 import { mountPrivateExperience } from './private-experience';
 import {
@@ -67,11 +69,11 @@ function currentPage(source: CompanySource, website: { identity: string; status:
 }
 
 function sourceEvidence(source: CompanySource, title: string, preview = false,
-  website?: { identity: string; status: CompanyDetails['checkStatus'] }) {
+  website?: { identity: string; status: CompanyDetails['checkStatus'] }, heading: 'h3' | 'h5' | 'h6' = 'h3') {
   const { channel } = source;
   const observed = new Date(source.observedAt * 1000);
   return `<section class="company-evidence">
-    <h3>${escapeHtml(title)}</h3>
+    <${heading}>${escapeHtml(title)}</${heading}>
     <dl class="company-source-facts">
       <div><dt>Publisher</dt><dd>${escapeHtml(source.publisher)}</dd></div>
       <div><dt>Observed</dt><dd${website ? ' id="company-source-observed"' : ''}><time datetime="${escapeHtml(observed.toISOString())}">${escapeHtml(dateFormat.format(observed))}</time></dd></div>
@@ -119,6 +121,7 @@ export function mountFollowedCompanies(
   goalTitle: string,
   current: () => boolean,
   exclusionPort?: SavedEmployerExclusionPort,
+  openApplicationPort?: OpenApplicationNative,
 ) {
   const doc = host.ownerDocument;
   const view = doc.defaultView!;
@@ -126,9 +129,10 @@ export function mountFollowedCompanies(
   let pane: AbortController | undefined;
   let disposed = false;
   let privateNote: ReturnType<typeof mountPrivateExperience> | undefined;
+  let openApplication: ReturnType<typeof mountOpenApplication> | undefined;
 
   function mayLeave() {
-    return privateNote?.mayLeave() ?? true;
+    return (openApplication?.mayLeave() ?? true) && (privateNote?.mayLeave() ?? true);
   }
 
   function begin(markup: string) {
@@ -553,7 +557,9 @@ export function mountFollowedCompanies(
       rendered = new AbortController();
       const detailSignal = rendered.signal;
       const stillReading = () => active() && !detailSignal.aborted;
-      const admits = () => stillReading() && activeEvidence === value.evidence;
+      const sameEvidence = () => stillReading() && activeEvidence === value.evidence;
+      let sourceRetired = false, sourceReadPending = false;
+      const admits = () => sameEvidence() && !sourceRetired;
       activeEvidence = value.evidence;
       sourceActions.clear();
       const historicalOriginal = evidenceChanged(value.original, value.current);
@@ -570,6 +576,8 @@ export function mountFollowedCompanies(
           ${sourceEvidence(value.current, 'Official source', false, native.officialCompanyWebsites
             ? { identity, status: value.checkStatus } : undefined)}
         </div>
+        ${openApplicationPort ? `<section class="company-open-application" data-open-application></section>
+          <div class="actions">${companyButton('Read saved company evidence', 'read-after-draft', false, 'hidden')}</div>` : ''}
 
         ${historicalOriginal || value.history.length || value.more ? `<details class="company-disclosure company-history" data-company-history${historyOpen ? ' open' : ''}>
           <summary>Earlier observations</summary>
@@ -688,6 +696,9 @@ export function mountFollowedCompanies(
             }
             offerRead(attempted);
           }
+          if (sourceRetired && button.dataset.companyAction === 'read-after-draft') {
+            disable(button, false);
+          }
           if (canUpdate) button.focus({ preventScroll: true });
           return;
         }
@@ -714,7 +725,9 @@ export function mountFollowedCompanies(
       }
 
       const checkOfficial = listen('check-official', detailSignal, trigger => {
-        if (!native.officialCompanyChecks || !admits() || !mayLeave()) return;
+        if (!native.officialCompanyChecks || !admits() || openApplication?.busy() || !mayLeave()) return;
+        sourceReadPending = true;
+        openApplication?.refreshAvailability();
         retireExclusion();
         privateNote?.dispose();
         privateNote = undefined;
@@ -749,7 +762,9 @@ export function mountFollowedCompanies(
           void reread(focusLease(trigger, detailSignal, true), trigger, 'website');
         });
         listen('open-source', detailSignal, trigger => {
-          if (!admits()) return;
+          if (!admits() || openApplication?.busy() || !mayLeave()) return;
+          sourceReadPending = true;
+          openApplication?.refreshAvailability();
           disable(trigger, true);
           disable(checkOfficial, true);
           websiteNotice.textContent = 'Opening the saved page…';
@@ -761,12 +776,47 @@ export function mountFollowedCompanies(
               offerWebsiteRead(readWebsite);
               return;
             }
+            sourceReadPending = false;
+            openApplication?.refreshAvailability();
             disable(trigger, false);
             disable(checkOfficial, false);
           });
         });
         sourceActions.add(website);
         sourceActions.add(readWebsite);
+      }
+      if (openApplicationPort) {
+        const refreshAfterSave = listen('read-after-draft', detailSignal, trigger => {
+          if (!sourceRetired || refreshing) return;
+          void reread(focusLease(trigger, detailSignal, true), trigger, { status: 'unconfirmed' }, true);
+        });
+        sourceActions.add(refreshAfterSave);
+        const opened = mountOpenApplication({
+          root: detail.querySelector<HTMLElement>('[data-open-application]')!,
+          goal: goalTitle, identity, evidence: value.evidence, source: value.current, signal: detailSignal,
+          initiallyHeld: lastSuccess ? 'unverified' : value.current.channel === null ? 'no_channel' : undefined,
+          current: sameEvidence, canPrepare: () => admits() && !sourceReadPending, port: openApplicationPort,
+          showSource: (source, historical) => sourceEvidence(source, 'Official application instructions', true,
+            undefined, historical ? 'h6' : 'h5'),
+          focusLease: target => focusLease(target, detailSignal, true),
+          protect: controls => protectActivationKeys(controls, detailSignal, true),
+          onSave() {
+            if (!admits() || sourceReadPending || privateNote?.mayLeave() === false) return false;
+            sourceRetired = true;
+            retireExclusion();
+            privateNote?.dispose();
+            privateNote = undefined;
+            retainHistory();
+            disable(checkOfficial, true);
+            if (website) disable(website, true);
+            refreshAfterSave.hidden = false;
+            return true;
+          },
+        });
+        openApplication = opened;
+        detailSignal.addEventListener('abort', () => {
+          if (openApplication === opened) openApplication = undefined;
+        }, { once: true });
       }
       listen('check-saved', detailSignal, trigger => {
         disable(trigger, true);
