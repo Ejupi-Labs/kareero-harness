@@ -33,6 +33,7 @@ def load_window():
     fixtures.CONTRIBUTION = "I catalogued four sample trays."
     fixtures.SOURCE = "Training register"
     fixtures.MOTIVATION = "I want to bring my careful sample handling to this role."
+    fixtures.LATER_SEARCH = "laboratoire"
     fixtures.CapturePacketSnapshot = types.SimpleNamespace
     dependencies = {"installed_desktop_window": driver, "installed_inbox_receipts": receipts,
                     "installed_capture_records": fixtures, "installed_inbox_window": inbox_window}
@@ -308,7 +309,8 @@ class CapturedAttachmentControls(unittest.TestCase):
         for key in ('Original listing', 'Public posting ID'):
             index = next(i for i, item in enumerate(rows) if item['name'] == key)
             broken = rows[:index + 1] + rows[index + 2:]
-            self.assertNotEqual(capture.search_listing_marks(broken, None, first, second), exact)
+            with self.assertRaises(CheckFailure):
+                capture.search_listing_marks(broken, None, first, second)
         for broken in ([dict(item, name=second.url) if item['name'] == first.url else item for item in rows],
                        [dict(item, name='Reference ' + second.receipt_id) if item['name'] == 'Reference ' + first.receipt_id else item for item in rows],
                        [dict(item, name=capture.saved_search_packet_action(second)) if item['name'] == capture.saved_search_packet_action(first) else item for item in rows]):
