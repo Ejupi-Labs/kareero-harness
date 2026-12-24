@@ -1,7 +1,8 @@
 //! Short-lived native views of one held saved-goal entry.
 use crate::{
     applicant_enrollment_bootstrap::linux::anchor::exclusion_store::transaction::{
-        DecisionShelf, DecisionWithEmployer, EmployerLabel, OriginalPage,
+        DecisionShelf, DecisionWithEmployer, EmployerLabel, HistoryPage, HistoryStamp, PagePart,
+        ShelfPosition,
     },
     employer_exclusion::native_decisions::{
         Account, DecisionScopeChoice, FrozenRequest, RemainingCoverage, ShelfCursor,
@@ -21,6 +22,8 @@ mod wire;
 pub(super) use wire::{Employer, OwnerLabel, Scope, project_outcome};
 use wire::{ReadyExclusion, ReadyReinstatement, ShelfPage};
 
+#[cfg(test)]
+use crate::applicant_enrollment_bootstrap::linux::anchor::exclusion_store::transaction::OriginalPage;
 #[cfg(test)]
 mod tests;
 
@@ -76,17 +79,7 @@ enum ReviewOriginal {
 struct PageCursors {
     decisions: Option<ShelfCursor>,
     originals: Option<usize>,
-}
-
-pub(super) enum PagePart<T> {
-    Start,
-    Continue(T),
-    End,
-}
-
-pub(super) struct ShelfPosition<'a> {
-    pub decisions: PagePart<&'a ShelfCursor>,
-    pub originals: PagePart<usize>,
+    stamp: HistoryStamp,
 }
 
 /// One native confirmation. Its private bytes may bind just its own Check
@@ -541,10 +534,7 @@ impl Views {
             self.current(account)?;
         }
         let Some(after) = after else {
-            return Ok(ShelfPosition {
-                decisions: PagePart::Start,
-                originals: PagePart::Start,
-            });
+            return Ok(ShelfPosition::first());
         };
         let page = self
             .pages
@@ -552,6 +542,7 @@ impl Views {
             .find(|page| page.accepts(after, now))
             .ok_or(Unavailable)?;
         Ok(ShelfPosition {
+            previous: Some(page.value.stamp),
             decisions: page
                 .value
                 .decisions
@@ -568,11 +559,20 @@ impl Views {
         &mut self,
         account: Account,
         owner: OwnerLabel,
-        decisions: DecisionShelf,
-        originals: OriginalPage,
+        page: HistoryPage,
         now: Instant,
     ) -> Result<ShelfPage> {
         self.bind(account)?;
+        let HistoryPage {
+            decisions,
+            originals,
+            stamp,
+        } = page;
+        let unresolved = decisions.is_none();
+        let decisions = decisions.unwrap_or_else(|| DecisionShelf {
+            rows: vec![],
+            next: None,
+        });
         if decisions.rows.len() > MAX_PAGE_ROWS || originals.originals.len() > MAX_PAGE_ROWS {
             return Err(Unavailable);
         }
@@ -620,6 +620,11 @@ impl Views {
                 value: original.request,
             });
         }
+        if unresolved {
+            self.decisions.clear();
+            self.pages.clear();
+            self.reinstatement = None;
+        }
         keep_bounded(&mut self.decisions, row_handles, MAX_SHELF_ROWS, now);
         keep_bounded(
             &mut self.shelf_originals,
@@ -635,6 +640,7 @@ impl Views {
                     key,
                     expires,
                     value: PageCursors {
+                        stamp,
                         decisions: decisions.next,
                         originals: originals.next,
                     },
@@ -646,6 +652,11 @@ impl Views {
         } else {
             None
         };
-        Ok(ShelfPage::new(owner, rows, displayed_originals, next))
+        Ok(ShelfPage::new(
+            owner,
+            (!unresolved).then_some(rows),
+            displayed_originals,
+            next,
+        ))
     }
 }

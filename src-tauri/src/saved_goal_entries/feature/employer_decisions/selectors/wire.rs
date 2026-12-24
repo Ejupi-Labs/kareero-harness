@@ -230,7 +230,8 @@ impl ReadyReinstatement {
 pub(in super::super) struct ShelfPage {
     status: &'static str,
     owner: OwnerLabel,
-    decisions: Vec<ExclusionRow>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    decisions: Option<Vec<ExclusionRow>>,
     pub originals: Vec<OriginalOperation>,
     pub next: Option<ShelfPageKey>,
 }
@@ -238,12 +239,16 @@ pub(in super::super) struct ShelfPage {
 impl ShelfPage {
     pub(super) fn new(
         owner: OwnerLabel,
-        decisions: Vec<ExclusionRow>,
+        decisions: Option<Vec<ExclusionRow>>,
         originals: Vec<OriginalOperation>,
         next: Option<ShelfPageKey>,
     ) -> Self {
         Self {
-            status: "available",
+            status: if decisions.is_some() {
+                "available"
+            } else {
+                "unresolved"
+            },
             owner,
             decisions,
             originals,

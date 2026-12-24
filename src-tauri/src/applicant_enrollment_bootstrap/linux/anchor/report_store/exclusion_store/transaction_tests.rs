@@ -40,7 +40,13 @@ fn deliberate_employer_transaction_reopens_the_original_and_closes_only_its_deci
         &fixture.root,
         WritingAccess::Read,
         |owner| {
-            assert!(shelf(owner, first, &|| true, None)?.rows.is_empty());
+            assert!(
+                read_page(owner, first, &|| true, ShelfPosition::first())?
+                    .decisions
+                    .ok_or(Unconfirmed)?
+                    .rows
+                    .is_empty()
+            );
             with_account(owner, first, &|| true, |authority| {
                 prepared::freeze_exclusion(
                     authority,
@@ -193,9 +199,16 @@ fn deliberate_employer_transaction_reopens_the_original_and_closes_only_its_deci
         WritingAccess::Read,
         |owner| {
             let other_goal = entry(Uuid::new_v4());
-            assert!(shelf(owner, other_goal, &|| true, None)?.rows.is_empty());
             assert!(
-                originals(owner, other_goal, &|| true, None)?
+                read_page(owner, other_goal, &|| true, ShelfPosition::first())?
+                    .decisions
+                    .ok_or(Unconfirmed)?
+                    .rows
+                    .is_empty()
+            );
+            assert!(
+                read_page(owner, other_goal, &|| true, ShelfPosition::first())?
+                    .originals
                     .originals
                     .is_empty()
             );
@@ -203,12 +216,14 @@ fn deliberate_employer_transaction_reopens_the_original_and_closes_only_its_deci
                 check(owner, other_goal, &|| true, original),
                 Ok(CheckOutcome::Unconfirmed)
             ));
-            let page = originals(owner, returned, &|| true, None)?;
+            let page = read_page(owner, returned, &|| true, ShelfPosition::first())?.originals;
             assert_eq!(page.originals.len(), 2);
             assert_eq!(page.originals[0].request, later.as_bytes());
             assert_eq!(page.originals[0].employer, renamed);
             assert_eq!(page.originals[1].request, original);
-            let shelf = shelf(owner, returned, &|| true, None)?;
+            let shelf = read_page(owner, returned, &|| true, ShelfPosition::first())?
+                .decisions
+                .ok_or(Unconfirmed)?;
             assert_eq!(shelf.rows.len(), 1);
             assert_eq!(shelf.rows[0].employer, employer());
             with_account(owner, returned, &|| true, |authority| {
@@ -270,7 +285,13 @@ fn deliberate_employer_transaction_reopens_the_original_and_closes_only_its_deci
             assert!(!receipt.decision.active);
             assert_eq!(winner, employer());
             assert_eq!(request_employer, renamed);
-            assert_eq!(originals(owner, latest, &|| true, None)?.originals.len(), 3);
+            assert_eq!(
+                read_page(owner, latest, &|| true, ShelfPosition::first())?
+                    .originals
+                    .originals
+                    .len(),
+                3
+            );
             Ok(())
         },
     )

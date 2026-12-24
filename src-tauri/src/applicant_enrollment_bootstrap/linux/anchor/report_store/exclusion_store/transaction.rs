@@ -12,7 +12,9 @@ use private_sqlite::{
 };
 use time::OffsetDateTime;
 
+mod history_page;
 mod submission;
+pub(crate) use history_page::{HistoryPage, HistoryStamp, PagePart, ShelfPosition, read_page};
 
 #[derive(Clone, Copy)]
 pub(crate) struct Entry {
@@ -231,100 +233,6 @@ pub(crate) fn with_account<T>(
             };
             visit(&held)
         }
-    })
-}
-
-pub(crate) fn shelf(
-    owner: &HeldWritingOwner<'_>,
-    entry: Entry,
-    live: &dyn Fn() -> bool,
-    cursor: Option<&ShelfCursor>,
-) -> Result<DecisionShelf, Unconfirmed> {
-    passive(owner, entry, live, |source, custody, account| {
-        let Some((pair, requests)) = source else {
-            return if cursor.is_none() {
-                Ok(DecisionShelf {
-                    rows: Vec::new(),
-                    next: None,
-                })
-            } else {
-                Err(Unconfirmed)
-            };
-        };
-        read_verified(
-            pair,
-            custody,
-            requests,
-            account,
-            |rows, held, _, recovery| {
-                if recovery == Recovery::Pending {
-                    return Err(Unconfirmed);
-                }
-                let page = prepared::shelf(rows, held, cursor).map_err(|_| Unconfirmed)?;
-                let qualified = page
-                    .rows
-                    .into_iter()
-                    .map(|decision| {
-                        let original = requests
-                            .find(held.account, decision.original_request())?
-                            .ok_or(Unconfirmed)?;
-                        Ok(DecisionWithEmployer {
-                            decision,
-                            employer: original.into(),
-                        })
-                    })
-                    .collect::<Result<Vec<_>, Unconfirmed>>()?;
-                Ok(DecisionShelf {
-                    rows: qualified,
-                    next: page.next,
-                })
-            },
-        )
-    })
-}
-
-pub(crate) fn originals(
-    owner: &HeldWritingOwner<'_>,
-    entry: Entry,
-    live: &dyn Fn() -> bool,
-    before: Option<usize>,
-) -> Result<OriginalPage, Unconfirmed> {
-    passive(owner, entry, live, |source, custody, account| {
-        let Some((pair, requests)) = source else {
-            return if before.is_none() {
-                Ok(OriginalPage {
-                    originals: Vec::new(),
-                    next: None,
-                })
-            } else {
-                Err(Unconfirmed)
-            };
-        };
-        read_verified(pair, custody, requests, account, |_, held, _, recovery| {
-            let page = requests.applicable(held.account, before)?;
-            let pending = if recovery == Recovery::Pending {
-                requests.pending()
-            } else {
-                None
-            };
-            let originals = page
-                .originals
-                .into_iter()
-                .map(|original| {
-                    Ok(OriginalSummary {
-                        request: original.bytes().to_vec(),
-                        employer: original.into(),
-                        facts: original.facts(held.account)?,
-                        pending: pending == Some(original),
-                        rolled_back: original.rolled_back(),
-                    })
-                })
-                .collect::<Result<Vec<_>, Unconfirmed>>()?;
-            Ok(OriginalPage {
-                originals,
-                next: page.next,
-            })
-        })
     })
 }
 

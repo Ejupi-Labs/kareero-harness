@@ -333,7 +333,7 @@ fn frame_digest(bytes: &[u8]) -> [u8; DIGEST_BYTES] {
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
-struct Position {
+pub(super) struct Position {
     head: LedgerHead,
     tip: [u8; DIGEST_BYTES],
     slot: [u8; DIGEST_BYTES],
@@ -549,6 +549,10 @@ impl<'a> Requests<'a> {
         self.binding.accepts(account)
             && account.selection == self.custody.record.owner.receipt.selection_generation
             && self.current()
+    }
+
+    pub(super) fn position(&self) -> Position {
+        self.state.position
     }
 
     pub(crate) fn settled_head(&self) -> LedgerHead {

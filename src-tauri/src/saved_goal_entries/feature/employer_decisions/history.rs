@@ -1,49 +1,15 @@
 //! Shelf, passive recovery and exact reinstatement never need a current company page.
 use super::*;
-use selectors::{DecisionRowKey, OriginalKey, PagePart, ReinstatementReviewKey, ShelfPageKey};
+use selectors::{DecisionRowKey, OriginalKey, ReinstatementReviewKey, ShelfPageKey};
 
 impl Session<'_> {
     pub(super) fn shelf(&self, after: Option<ShelfPageKey>) -> Result<Value, Unavailable> {
         let owner = self.labels()?;
         self.with_views(|views| {
             let position = views.shelf_position(self.account, after, Instant::now())?;
-            let decisions = match position.decisions {
-                PagePart::End => store::DecisionShelf {
-                    rows: vec![],
-                    next: None,
-                },
-                part => {
-                    let before = if let PagePart::Continue(cursor) = part {
-                        Some(cursor)
-                    } else {
-                        None
-                    };
-                    store::shelf(self.owner, self.entry, self.live, before)
-                        .map_err(|_| Unavailable)?
-                }
-            };
-            let originals = match position.originals {
-                PagePart::End => store::OriginalPage {
-                    originals: vec![],
-                    next: None,
-                },
-                part => {
-                    let before = if let PagePart::Continue(index) = part {
-                        Some(index)
-                    } else {
-                        None
-                    };
-                    store::originals(self.owner, self.entry, self.live, before)
-                        .map_err(|_| Unavailable)?
-                }
-            };
-            display(views.publish_shelf(
-                self.account,
-                owner,
-                decisions,
-                originals,
-                Instant::now(),
-            )?)
+            let page = store::read_page(self.owner, self.entry, self.live, position)
+                .map_err(|_| Unavailable)?;
+            display(views.publish_shelf(self.account, owner, page, Instant::now())?)
         })
     }
 
