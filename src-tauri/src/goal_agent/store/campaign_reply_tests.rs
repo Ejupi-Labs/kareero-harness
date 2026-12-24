@@ -4,25 +4,20 @@ use serde_json::{Value, json};
 
 fn ordinary(version: i64) -> Connection {
     let db = Connection::open_in_memory().unwrap();
-    for (_, statement) in SCHEMA
-        .iter()
-        .chain(
-            (version >= 2)
-                .then_some(HISTORY_SCHEMA.as_slice())
-                .unwrap_or_default(),
-        )
-        .chain(
-            (version >= 3)
-                .then_some(MANDATE_SCHEMA.as_slice())
-                .unwrap_or_default(),
-        )
-        .chain(
-            (version >= 4)
-                .then_some(employer_replies::SCHEMA.as_slice())
-                .unwrap_or_default(),
-        )
-    {
-        db.execute(statement, []).unwrap();
+    let install = |schema: &[(&str, &str)]| {
+        for (_, statement) in schema {
+            db.execute(statement, []).unwrap();
+        }
+    };
+    install(&SCHEMA);
+    if version >= 2 {
+        install(&HISTORY_SCHEMA);
+    }
+    if version >= 3 {
+        install(&MANDATE_SCHEMA);
+    }
+    if version >= 4 {
+        install(&employer_replies::SCHEMA);
     }
     db.pragma_update(None, "application_id", APPLICATION_ID)
         .unwrap();
