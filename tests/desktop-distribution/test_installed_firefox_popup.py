@@ -5988,7 +5988,7 @@ class FirefoxPopupControls(unittest.TestCase):
             with self.subTest(disappearing=disappearing):
                 session = self.closing_session()
                 if disappearing:
-                    session.closing_surface.side_effect = [(None, None, None), firefox.FirefoxTreeIncomplete()]
+                    session.closing_surface.side_effect = [(None, None, None), (None, None, None), firefox.FirefoxTreeIncomplete()]
                 else:
                     session.process.poll.return_value = 0
                 session.close()
@@ -6012,10 +6012,10 @@ class FirefoxPopupControls(unittest.TestCase):
                     session.process.wait.side_effect = [firefox.subprocess.TimeoutExpired("Firefox", 2), 0]
                 with patch.object(firefox.time, "monotonic", return_value=100):
                     session.close()
-                self.assertEqual(calls.mock_calls[:3], [
-                    call.surface(), call.key("ctrl+q", "firefox-close-input"), call.wait(timeout=2)])
+                self.assertEqual(calls.mock_calls[:4], [
+                    call.surface(), call.surface(), call.key("ctrl+q", "firefox-close-input"), call.wait(timeout=2)])
                 if exits:
-                    self.assertEqual(len(calls.mock_calls), 3)
+                    self.assertEqual(len(calls.mock_calls), 4)
                 else:
                     self.assertEqual(calls.mock_calls[3:], [
                         call.surface(after_request=True, allow_unselected=True),
@@ -6049,7 +6049,7 @@ class FirefoxPopupControls(unittest.TestCase):
         original = session.closing_surface.return_value
         rows, frame, _, buttons = self.quit_rows()
         buttons[-1]["native_path"] += "-replacement"
-        session.closing_surface.side_effect = [original, original, (rows, frame, self.quit_tree(rows, frame))]
+        session.closing_surface.side_effect = [original, original, original, (rows, frame, self.quit_tree(rows, frame))]
         with self.failure("firefox-close-question"):
             session.close()
         with self.failure("firefox-close-browser"):
@@ -6057,10 +6057,30 @@ class FirefoxPopupControls(unittest.TestCase):
         session.key.assert_called_once_with("ctrl+q", "firefox-close-input")
         session.require_retired.assert_not_called()
 
+    def test_already_dismissed_requires_two_panel_free_observations(self):
+        session = self.closing_session()
+        session.close_panel.side_effect = [None, "replacement"]
+        with self.failure("firefox-close-before-panel-reappearance"):
+            session.close()
+        session.key.assert_not_called()
+
+    def test_receipt_identity_ignores_traversal_positions_but_binds_native_ancestors(self):
+        def sample(offset, owner_branch):
+            frame = {"path": (offset,), "native_tree": (
+                ((offset,), "/frame", PID, "frame", True),
+                ((offset, 2), owner_branch, PID, "panel", True),
+                ((offset, 2, 3), "/receipt", PID, "document web", True),
+            )}
+            root = {"path": (offset, 2, 3), "native_path": "/receipt", "owner": PID}
+            return firefox.receipt_branch(root, frame, PID)
+        original = sample(0, "/panel")
+        self.assertEqual(original, sample(1, "/panel"))
+        self.assertNotEqual(original, sample(1, "/replacement"))
+
     def test_close_rechecks_panel_absence_before_requesting_exit(self):
         session = self.closing_session()
         session.close_panel.side_effect = ["known panel", None, "reappeared"]
-        with self.failure("firefox-close-panel"):
+        with self.failure("firefox-close-before-panel-reappearance"):
             session.close()
         session.key.assert_called_once_with("Escape", "firefox-close-input")
 
@@ -6123,7 +6143,7 @@ class FirefoxPopupControls(unittest.TestCase):
                 with self.subTest(remove=remove, reason=reason):
                     session, rows_at = self.closing_actor()
                     lost = self.without_selected_fixture(rows_at(0), remove=remove)
-                    session.snapshot = Mock(side_effect=[rows_at(0), lost])
+                    session.snapshot = Mock(side_effect=[rows_at(0), rows_at(0), lost])
                     session.process.wait.side_effect = [outcome]
                     if reason == "firefox-retirement":
                         session.require_retired.side_effect = CheckFailure(reason)
@@ -6132,7 +6152,7 @@ class FirefoxPopupControls(unittest.TestCase):
                     else:
                         with self.failure(reason):
                             session.close()
-                    self.assertEqual(session.snapshot.call_count, 2)
+                    self.assertEqual(session.snapshot.call_count, 3)
                     session.key.assert_called_once_with("ctrl+q", "firefox-close-input")
                     session.process.wait.assert_called_once()
                     self.assertEqual("firefox-closed" in session.observations, reason is None)
@@ -6175,7 +6195,7 @@ class FirefoxPopupControls(unittest.TestCase):
                     pending["permission_marks"] = frozenset({"notification"})
                     rows.append(pending)
                     frame["native_tree"] += ((pending["path"], "/pending", PID, "notification", True),)
-                session.snapshot = Mock(side_effect=[rows_at(0), rows])
+                session.snapshot = Mock(side_effect=[rows_at(0), rows_at(0), rows])
                 prefix = "firefox-close-" if reason == "question" else "firefox-close-after-"
                 with self.failure(prefix + reason):
                     session.close()
@@ -6201,10 +6221,10 @@ class FirefoxPopupControls(unittest.TestCase):
                     return rows + prompt
 
                 samples = [question(False)] if at_first_read else [question(True), question(False)]
-                session.snapshot = Mock(side_effect=[rows_at(0), *samples])
+                session.snapshot = Mock(side_effect=[rows_at(0), rows_at(0), *samples])
                 with self.failure("firefox-close-after-tab-selection"):
                     session.close()
-                self.assertEqual(session.snapshot.call_count, 1 + len(samples))
+                self.assertEqual(session.snapshot.call_count, 2 + len(samples))
                 session.key.assert_called_once_with("ctrl+q", "firefox-close-input")
                 session.process.wait.assert_not_called()
 
@@ -6235,7 +6255,7 @@ class FirefoxPopupControls(unittest.TestCase):
                         frame["native_tree"] += (((0, 0, 2), "/extra-tab", PID, "page tab", False),)
                     else:
                         tab["name"] += " replacement"
-                    session.snapshot = Mock(side_effect=[rows_at(0), rows] if after_request else [rows])
+                    session.snapshot = Mock(side_effect=[rows_at(0), rows_at(0), rows] if after_request else [rows])
                     with self.failure(f"firefox-close-{phase}-{change}"):
                         session.close()
                     with self.failure("firefox-close-browser"):
@@ -6272,7 +6292,7 @@ class FirefoxPopupControls(unittest.TestCase):
         session, rows_at = self.closing_actor()
         session.snapshot = Mock(return_value=rows_at(0))
         foreground = session.x_focus.return_value
-        session.x_focus.side_effect = [foreground, foreground, (foreground[0], 0)]
+        session.x_focus.side_effect = [foreground] * 4 + [(foreground[0], 0)]
         session.process.poll.side_effect = [None, 0]
         with self.failure("firefox-close-after-window-focus"):
             session.close()
@@ -6283,7 +6303,7 @@ class FirefoxPopupControls(unittest.TestCase):
         for after_request in (False, True):
             with self.subTest(after_request=after_request):
                 session, rows_at = self.closing_actor()
-                samples = [rows_at(0)] if after_request else []
+                samples = [rows_at(0), rows_at(0)] if after_request else []
                 session.snapshot = Mock(side_effect=[*samples, firefox.FirefoxTreeIncomplete()])
                 session.process.wait.side_effect = firefox.subprocess.TimeoutExpired("Firefox", 20)
                 phase = "after" if after_request else "before"
@@ -6334,18 +6354,21 @@ class FirefoxPopupControls(unittest.TestCase):
         tab = dict(row(firefox.TITLE, "page tab", ancestors=parents),
                    path=(0, 0, 0), native_path="/fixture-tab", owner=PID)
         tab["states"].add("SELECTED")
+        document = dict(row(firefox.TITLE, "document web", ancestors=parents),
+                        path=(0, 0, 1), native_path="/fixture-document", owner=PID)
         page = [dict(row(firefox.TITLE, "heading", ancestors=(*parents, ("document web", firefox.TITLE))),
-                     path=(0, 0, 0, 0), native_path="/heading", owner=PID),
+                     path=(0, 0, 1, 0), native_path="/heading", owner=PID),
                 *[dict(row("", text=text, ancestors=(*parents, ("document web", firefox.TITLE))),
-                       path=(0, 0, 0, index), native_path=f"/paragraph/{index}", owner=PID)
+                       path=(0, 0, 1, index), native_path=f"/paragraph/{index}", owner=PID)
                   for index, text in enumerate((firefox.EMPLOYER, firefox.EXCERPT), 1)]]
-        rows = [app, frame, tab, *page]
+        rows = [app, frame, tab, document, *page]
         frame["native_tree"] = tuple((item["path"], item["native_path"], PID, item["role"], True)
-                                     for item in rows[1:])
+                                     for item in (frame, tab, document))
         context = firefox.permission_context(rows, PID)
         session.preopen_notification = (context, None)
         session.preopen_application_name = app["raw_application_name"]
         session.preopen_tree = firefox.native_menu_tree(rows, context, PID, "test-setup")
+        session.confirmed_receipt_branch = (("/original-popup", PID, "document web"),)
         session.snapshot = Mock(return_value=rows)
         self.assertIsNone(session.close_panel(session.closing_surface()))
         session.window_viewport.return_value = (10, 0, 400, 600)
@@ -6353,10 +6376,11 @@ class FirefoxPopupControls(unittest.TestCase):
             session.closing_surface()
         session.window_viewport.return_value = VIEW
         permission = native_permission()[2:]
+        permission = [dict(item, path=(0, 0, 2, *item["path"][3:])) for item in permission]
         session.snapshot.return_value = [*rows, *permission]
         frame["native_tree"] += tuple((item["path"], item["native_path"], PID, item["role"], True)
                                       for item in permission)
-        with self.failure("firefox-close-panel"):
+        with self.failure("firefox-close-before-panel-permission"):
             session.close_panel(session.closing_surface())
         session.key.assert_not_called()
 

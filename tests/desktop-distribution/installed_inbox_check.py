@@ -332,6 +332,8 @@ FIREFOX_CLOSE_ACTOR_DETAILS = (
 )
 FIREFOX_CLOSE_ACTOR_REFUSALS = frozenset({
     "firefox-close-before-reactivation",
+    *(f"firefox-close-before-panel-{detail}" for detail in
+      ("permission", "identity", "surface", "fixture", "receipt", "dismissal", "reappearance")),
     *(f"firefox-close-{phase}-{detail}" for phase in ("before", "after") for detail in FIREFOX_CLOSE_ACTOR_DETAILS),
 })
 

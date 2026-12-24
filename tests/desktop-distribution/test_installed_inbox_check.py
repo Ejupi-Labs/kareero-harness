@@ -43,6 +43,22 @@ class InstalledInboxReceiptTests(unittest.TestCase):
         self.passed.update(outcome='PASS', reason='complete', observations=list(check.STEPS),
                            viewports=[{'width': 960, 'height': 700}] * 2, recordsSha256='b' * 64)
 
+    def test_shutdown_panel_refusals_are_only_allowed_at_terminal_checkpoint(self):
+        from test_installed_firefox_assets import expected_pins
+
+        options = dict(firefox_assets=expected_pins())
+        stop = check.FIREFOX_VISIT.index('original-records-unchanged') + 1
+        for reason in sorted(check.FIREFOX_CLOSE_ACTOR_REFUSALS):
+            if not reason.startswith('firefox-close-before-panel-'):
+                continue
+            with self.subTest(reason=reason):
+                receipt = check.new_receipt(self.pins, **options)
+                receipt.update(observations=list(check.FIREFOX_VISIT[:stop]), reason=reason,
+                               permissionReturn='retained', viewports=[{'width': 960, 'height': 700}] * 2)
+                self.assertEqual(check.checked_result(receipt, self.pins, 0, **options), receipt)
+                receipt['observations'].pop()
+                self.assertIsNone(check.checked_result(receipt, self.pins, 0, **options))
+
     def test_paired_wording_diagnostic_is_closed_and_only_describes_a_pregrant_refusal(self):
         from test_installed_firefox_assets import expected_pins
 

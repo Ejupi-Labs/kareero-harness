@@ -1345,6 +1345,20 @@ def native_identity(row):
     return row.get("path"), row.get("native_path"), row.get("owner")
 
 
+def receipt_branch(root, frame, pid):
+    path = root["path"]
+    prefix = frame["path"]
+    require(descends(root, frame), CLOSE_PANEL)
+    chain = sorted((position, identity, owner, role) for position, identity, owner, role, visible
+                   in frame["native_tree"] if path[:len(position)] == position
+                   and len(position) >= len(prefix))
+    require([position for position, *_ in chain] ==
+            [path[:length] for length in range(len(prefix), len(path) + 1)]
+            and all(identity and owner == pid for _, identity, owner, _ in chain)
+            and chain[-1][1:] == (root.get("native_path"), pid, "document web"), CLOSE_PANEL)
+    return tuple(entry[1:] for entry in chain)
+
+
 def bounded_application_name(name):
     return name if type(name) is str and 0 < len(name) <= 256 and name.strip() else None
 
@@ -3137,6 +3151,7 @@ class FirefoxSession:
         self.descendants = set()
         self.closed = False
         self.close_started = False
+        self.confirmed_receipt_branch = None
         self.send_started = False
         self.permission_return = None
         self.permission_context = None
@@ -4629,9 +4644,16 @@ class FirefoxSession:
 
         def result(rows):
             root, content = self.popup_rows(rows)
-            return root and confirmed(content, root["rect"])
+            return (rows, root) if root and confirmed(content, root["rect"]) else None
 
-        self.wait(result, "firefox-unconfirmed-send", seconds=20)
+        rows, root = self.wait(result, "firefox-unconfirmed-send", seconds=20)
+        frames = [row for row in native(rows) if row["role"] == "frame" and
+                  "native_tree" in row and picker_descendant(root, row)]
+        if len(frames) == 1:
+            try:
+                self.confirmed_receipt_branch = receipt_branch(root, frames[0], self.process.pid)
+            except CheckFailure:
+                self.confirmed_receipt_branch = None
         self.mark("firefox-receipt-confirmed")
         return stamp
 
@@ -4747,33 +4769,52 @@ class FirefoxSession:
 
     def close_panel(self, surface):
         rows, frame, tree = surface
+        require(self.confirmed_receipt_branch is not None, "firefox-close-before-panel-identity")
+        self.close_permission_clear(rows, frame, "firefox-close-before-panel-permission")
         try:
-            self.close_permission_clear(rows, frame, CLOSE_PANEL)
             root, content = popup(rows)
-            visible_baseline = {identity for _, identity, visible in self.preopen_tree.nodes if visible}
-            prefix = root["path"] if root is not None else ()
-            panels = {"panel", "internal frame", "menu", "popup menu", "dialog", "file chooser", "alert", "document web"}
-            for path, identity, visible in tree.nodes:
-                if visible and identity not in visible_baseline and identity[2] in panels:
-                    require(prefix and identity[1] == self.process.pid
-                            and (path[:len(prefix)] == prefix or prefix[:len(path)] == path), CLOSE_PANEL)
-            require(not any(row["role"] in {"dialog", "file chooser", "popup menu", "alert"}
-                            and row["states"] & {"ACTIVE", "FOCUSED", "SHOWING"} for row in native(rows)), CLOSE_PANEL)
-            if root is None:
-                page = within(rows, "document web", TITLE)
-                require(TITLE in visible_values(page, frame["rect"], {"heading"})
-                        and {EMPLOYER, EXCERPT} <= visible_values(page, frame["rect"], {"paragraph"}), CLOSE_PANEL)
-                return None
-            receipt = named(content, "Delivery result", ("panel", "group", "section"))
-            require(root.get("owner") == self.process.pid and in_view(root, frame["rect"])
-                    and len(receipt) == 1 and receipt[0]["description"] == RECEIPT
-                    and in_view(receipt[0], root["rect"])
-                    and not named(content, "Send to Kareero", BUTTONS)
-                    and not named(content, "Retry send", BUTTONS)
-                    and not named(content, "Previous send", ("heading",)), CLOSE_PANEL)
-            return native_identity(root), root["rect"]
         except CheckFailure:
-            raise CheckFailure(CLOSE_PANEL) from None
+            raise CheckFailure("firefox-close-before-panel-identity") from None
+        visible_baseline = {identity for _, identity, visible in self.preopen_tree.nodes if visible}
+        prefix = root["path"] if root is not None else ()
+        panels = {"panel", "internal frame", "menu", "popup menu", "dialog", "file chooser", "alert", "document web"}
+        for path, identity, visible in tree.nodes:
+            if visible and identity not in visible_baseline and identity[2] in panels:
+                require(prefix and identity[1] == self.process.pid
+                        and (path[:len(prefix)] == prefix or prefix[:len(path)] == path),
+                        "firefox-close-before-panel-surface")
+        require(not any(row["role"] in {"dialog", "file chooser", "popup menu", "alert"}
+                        and row["states"] & {"ACTIVE", "FOCUSED", "SHOWING"} for row in native(rows)),
+                "firefox-close-before-panel-surface")
+        viewport = frame.get("client_rect", frame["rect"])
+        if root is None:
+            if self.confirmed_receipt_branch:
+                original = self.confirmed_receipt_branch[-1]
+                require(not any(identity == original for _, identity, _ in tree.nodes),
+                        "firefox-close-before-panel-identity")
+            documents = named(rows, TITLE, ("document web",))
+            reason = "firefox-close-before-panel-fixture"
+            require(len(documents) == 1 and picker_descendant(documents[0], frame)
+                    and (*native_identity(documents[0])[1:], "document web") in visible_baseline
+                    and in_view(documents[0], viewport), reason)
+            page = [row for row in rows if picker_descendant(row, documents[0])]
+            require(TITLE in visible_values(page, viewport, {"heading"})
+                    and {EMPLOYER, EXCERPT} <= visible_values(page, viewport, {"paragraph"}), reason)
+            return None
+        reason = "firefox-close-before-panel-identity"
+        try:
+            branch = receipt_branch(root, frame, self.process.pid)
+        except CheckFailure:
+            raise CheckFailure(reason) from None
+        require(branch == self.confirmed_receipt_branch and in_view(root, viewport)
+                and all(picker_descendant(row, root) for row in content), reason)
+        reason = "firefox-close-before-panel-receipt"
+        try:
+            settled = confirmed(content, root["rect"])
+        except CheckFailure:
+            raise CheckFailure(reason) from None
+        require(settled, reason)
+        return branch
 
     def close_key(self, key):
         try:
@@ -4817,9 +4858,10 @@ class FirefoxSession:
                 live_panel = self.close_panel(self.closing_surface())
                 if live_panel is None:
                     break
-                require(live_panel == panel and time.monotonic() < deadline, CLOSE_PANEL)
+                require(live_panel == panel, "firefox-close-before-panel-identity")
+                require(time.monotonic() < deadline, "firefox-close-before-panel-dismissal")
                 time.sleep(0.12)
-            require(self.close_panel(self.closing_surface()) is None, CLOSE_PANEL)
+        require(self.close_panel(self.closing_surface()) is None, "firefox-close-before-panel-reappearance")
         self.close_key("ctrl+q")
 
         deadline = time.monotonic() + 20
