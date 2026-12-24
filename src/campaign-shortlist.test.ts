@@ -1121,6 +1121,11 @@ function personalHistory() {
   const ordinary = view.call.getMockImplementation()!;
   const saves: { requestId: string; report: ApplicantReport }[][] = [[], []];
   const rows = new Map<string, number>();
+  const issue = view.offer.getMockImplementation()!;
+  view.offer.mockImplementation(async (child, index) => {
+    if (saves[index].some(row => row.requestId === view.offered.get(child))) view.offered.delete(child);
+    return issue(child, index);
+  });
   const writes = vi.fn(async (index: number, entry: string, request: ReportRequest) => {
     if (view.offered.get(entry) !== request.requestId) throw new Error('Unrelated offer');
     const report: ApplicantReport = { ...nativeReport(saves[index].length + 1), origin: 'applicant_reported',
@@ -1129,7 +1134,7 @@ function personalHistory() {
     return { kind: 'committed_original', requestId: request.requestId, posting: view.reference(index), report };
   });
   const result = (index: number) => ({
-    kind: 'available', posting: view.reference(index), reports: saves[index].map(row => row.report),
+    kind: 'available', posting: view.reference(index), reports: saves[index].map(row => row.report).sort((a, b) => a.reportId.localeCompare(b.reportId)),
     originals: saves[index].map(({ requestId, report }, n) => ({
       requestId, saveNumber: n + 1, state: 'committed_original', reportedChannel: report.reportedChannel,
       applicationDate: report.applicationDate, receipt: { kind: 'committed_original', requestId, posting: view.reference(index), report },
@@ -1182,7 +1187,7 @@ it('records my submission on the selected namesake even when the separate delive
     ['save_prior_application_report', { input: { entry: child, request } }],
   ]);
   f.control('Back to Campaign shortlist').click();
-  await vi.waitFor(() => expect(f.historyAction(1)).toBeTruthy());
+  await vi.waitFor(() => expect(document.activeElement).toBe(f.historyAction(1)));
   await f.open(0);
   expect(f.host.textContent).not.toContain('2024-02-29');
   expect(f.saves[0]).toHaveLength(0);
@@ -1219,6 +1224,133 @@ it('checks the exact original on an uncertain personal Save without starting ano
   ]);
   expect(f.writes).toHaveBeenCalledTimes(1);
   expect(f.host.textContent).toContain('Application dateUnknown');
+  app.dispose();
+});
+
+it('records two distinct deliberate reports while keeping the selected personal History and one newest-first list', async () => {
+  const f = personalHistory();
+  const app = await f.mountDefaultTransport();
+  await f.open(1);
+  const section = f.host.querySelector('.personal-application-history')!;
+  expect(section).toBeTruthy();
+  const posting = section.querySelector('.personal-history-posting')!;
+  for (const value of [f.reference(1).title, f.reference(1).organization!, f.reference(1).goalTitle, f.reference(1).sourceUrl])
+    expect(posting.textContent).toContain(value);
+  expect(section.textContent).not.toContain(f.reference(0).sourceUrl);
+  await f.openOfferedForm();
+  const submit = f.control('Save application report');
+  submit.focus(); submit.click(); submit.click();
+  await vi.waitFor(() => expect(section.querySelectorAll('.personal-history-entry')).toHaveLength(1));
+  await vi.waitFor(() => expect(f.control('Record a prior application')?.disabled).toBe(false));
+  expect(f.writes).toHaveBeenCalledTimes(1);
+  expect(section.querySelector('.personal-history-entry')?.textContent).toContain('Application dateUnknown');
+  const firstRequest = f.writes.mock.calls[0][2];
+  await f.openOfferedForm();
+  expect(section.querySelectorAll('.personal-history-entry')).toHaveLength(1);
+  f.host.querySelector('select')!.value = 'email';
+  f.host.querySelector<HTMLInputElement>('input[type=date]')!.value = '2024-02-29';
+  const secondSubmit = f.control('Save application report');
+  secondSubmit.focus(); secondSubmit.click(); secondSubmit.click();
+  await vi.waitFor(() => expect(section.querySelectorAll('.personal-history-entry')).toHaveLength(2));
+  const entries = [...section.querySelectorAll('.personal-history-entry')];
+  expect(entries[0].textContent).toContain('Application date2024-02-29');
+  expect(entries[1].textContent).toContain('Application dateUnknown');
+  expect(section.querySelectorAll('.personal-history-original')).toHaveLength(2);
+  expect([...section.querySelectorAll('h2,h3')].filter(row => row.textContent === 'Reported by you')).toHaveLength(1);
+  expect(f.writes).toHaveBeenCalledTimes(2);
+  expect(f.writes.mock.calls[1][0]).toBe(1);
+  expect(f.writes.mock.calls[1][2].requestId).not.toBe(firstRequest.requestId);
+  expect(f.saves[0]).toHaveLength(0);
+  expect(f.call.mock.calls.filter(([name]) => name === 'enter_prior_application_history')).toHaveLength(1);
+  expect(f.call.mock.calls.filter(([name]) => name === 'return_from_prior_application_history')).toHaveLength(0);
+  app.dispose();
+});
+
+it('joins the original receipt by report identity rather than report response order or equal saved times', async () => {
+  const f = personalHistory();
+  f.saves[0].push({ requestId: savedId(920), report: { ...nativeReport(2), origin: 'applicant_reported', applicationDate: '2024-01-03' } },
+    { requestId: savedId(921), report: { ...nativeReport(1), origin: 'applicant_reported', applicationDate: '2024-02-03' } });
+  const app = await f.mountDefaultTransport();
+  await f.open(0);
+  const entries = [...f.host.querySelectorAll('.personal-history-entry')];
+  expect(entries).toHaveLength(2);
+  expect(entries[0].textContent).toContain('2024-02-03');
+  expect(entries[1].textContent).toContain('2024-01-03');
+  expect(entries[0].querySelector('.personal-history-original')?.textContent).toContain('2024-02-03');
+  expect(entries[1].querySelector('.personal-history-original')?.textContent).toContain('2024-01-03');
+  expect(f.writes).not.toHaveBeenCalled();
+  app.dispose();
+});
+
+it.each(['unavailable', 'missing receipt', 'changed original request'])(
+  'retains a confirmed personal receipt while withholding another report on a %s refresh', async fault => {
+    const f = personalHistory();
+    const read = f.read.getMockImplementation()!;
+    f.read.mockImplementation(async index => {
+      if (!f.saves[index].length) return read(index);
+      if (fault === 'unavailable') throw new Error('Unavailable');
+      const refreshed = f.result(index);
+      if (fault === 'missing receipt') return { ...refreshed, reports: [], originals: [] };
+      refreshed.originals[0].requestId = savedId(990);
+      refreshed.originals[0].receipt.requestId = savedId(990);
+      return refreshed;
+    });
+    const app = await f.mountDefaultTransport();
+    await f.open(0); await f.openOfferedForm();
+    f.control('Save application report').focus(); f.control('Save application report').click();
+    await vi.waitFor(() => expect(f.host.textContent).toContain('Return to the shortlist and reopen'));
+    expect(f.host.textContent).toContain('Application report saved');
+    expect(f.host.textContent).toContain('Application dateUnknown');
+    expect(f.control('Record a prior application')).toBeUndefined();
+    expect(f.writes).toHaveBeenCalledTimes(1);
+    expect(f.check).not.toHaveBeenCalled();
+    app.dispose();
+  });
+
+it('recovers a cold outstanding original through exact Check and refreshes the same personal posting', async () => {
+  const f = personalHistory();
+  const request = { requestId: savedId(995), reportedChannel: 'email' as const, applicationDate: '2024-02-29' };
+  const read = f.read.getMockImplementation()!;
+  f.read.mockImplementation(async index => f.saves[index].length ? read(index) : ({ kind: 'available', posting: f.reference(index), reports: [],
+    originals: [{ ...request, saveNumber: 1, state: 'unconfirmed', receipt: null }] }));
+  f.check.mockImplementation(async (index, original) => {
+    expect(original).toEqual(request);
+    const report: ApplicantReport = { ...nativeReport(1), origin: 'applicant_reported', reportedChannel: request.reportedChannel, applicationDate: request.applicationDate };
+    f.saves[index].push({ requestId: request.requestId, report });
+    return { kind: 'committed_original', requestId: request.requestId, posting: f.reference(index), report };
+  });
+  const app = await f.mountDefaultTransport();
+  f.historyAction(1).click();
+  await vi.waitFor(() => expect(f.control('Check this report')).toBeTruthy());
+  expect(f.control('Record a prior application')).toBeUndefined();
+  expect(f.host.textContent).toContain('2024-02-29');
+  f.control('Check this report').focus(); f.control('Check this report').click();
+  await vi.waitFor(() => expect(f.host.querySelectorAll('.personal-history-entry')).toHaveLength(1));
+  expect(f.host.textContent).toContain('Application report saved');
+  expect(f.control('Record a prior application')).toBeTruthy();
+  expect(f.check.mock.calls).toEqual([[1, request]]);
+  expect(f.writes).not.toHaveBeenCalled();
+  app.dispose();
+});
+
+it.each([false, true])('shows the 20-original limit with pending=%s without offering a replacement', async pending => {
+  const f = personalHistory();
+  for (let n = 1; n <= (pending ? 19 : 20); n++) f.saves[0].push({ requestId: savedId(900+n), report: { ...nativeReport(n), origin:'applicant_reported' } });
+  if (pending) f.read.mockImplementation(async index => ({ ...f.result(index), newReport: undefined,
+    originals: [...f.result(index).originals, { requestId:savedId(920), saveNumber:20, reportedChannel:'unknown', applicationDate:null,
+      state:'unconfirmed', receipt:null }] }));
+  // The actual wire omits a denied permission, so delete the optional field instead of returning undefined.
+  if (pending) {
+    const originalRead = f.read.getMockImplementation()!;
+    f.read.mockImplementation(async index => { const result = await originalRead(index) as Record<string, unknown>; delete result.newReport; return result; });
+  }
+  const app = await f.mountDefaultTransport();
+  f.historyAction(0).click();
+  await vi.waitFor(() => expect(f.host.textContent).toContain('limit of 20 original reports'));
+  expect(f.control('Record a prior application')).toBeUndefined();
+  expect(!!f.control('Check this report')).toBe(pending);
+  expect(f.host.querySelectorAll('.personal-history-entry')).toHaveLength(pending ? 19 : 20);
+  expect(f.writes).not.toHaveBeenCalled();
   app.dispose();
 });
 
