@@ -67,7 +67,11 @@ pub(crate) fn save_personal_report_occurrences(
 #[cfg(target_os = "linux")]
 pub(crate) fn save_report_email_occurrences(
     root: &Path,
-) -> (Uuid, [super::prior_application_history::ShortlistRow; 2], Uuid) {
+) -> (
+    Uuid,
+    [super::prior_application_history::ShortlistRow; 2],
+    Uuid,
+) {
     use crate::campaign_document_packet::{Member, Reviews, Role};
     use crate::career_documents::{DocumentStore, inspect};
     use std::io::Write;
@@ -76,30 +80,56 @@ pub(crate) fn save_report_email_occurrences(
     let library = DocumentStore::new(root);
     let import = |name: &str, bytes: Vec<u8>, role| {
         let document = inspect(name, bytes).unwrap();
-        let saved = library.import(
-            &document, &document.metadata().token, &document.metadata().content_digest,
-            "document", None, &Uuid::new_v4().to_string(),
-        ).unwrap();
+        let saved = library
+            .import(
+                &document,
+                &document.metadata().token,
+                &document.metadata().content_digest,
+                "document",
+                None,
+                &Uuid::new_v4().to_string(),
+            )
+            .unwrap();
         Member {
-            role, file_version_id: saved.file_version_id, filename: saved.filename,
+            role,
+            file_version_id: saved.file_version_id,
+            filename: saved.filename,
             content_digest: saved.content_digest,
         }
     };
-    let cv = import("synthetic.pdf", b"%PDF-1.7\nSynthetic original for this vacancy".to_vec(), Role::Cv);
+    let cv = import(
+        "synthetic.pdf",
+        b"%PDF-1.7\nSynthetic original for this vacancy".to_vec(),
+        Role::Cv,
+    );
     let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     for part in ["[Content_Types].xml", "word/document.xml"] {
-        writer.start_file(part, zip::write::SimpleFileOptions::default()).unwrap();
+        writer
+            .start_file(part, zip::write::SimpleFileOptions::default())
+            .unwrap();
         writer.write_all(b"synthetic cover letter").unwrap();
     }
-    let letter = import("letter.docx", writer.finish().unwrap().into_inner(), Role::CoverLetter);
+    let letter = import(
+        "letter.docx",
+        writer.finish().unwrap().into_inner(),
+        Role::CoverLetter,
+    );
     let reviews = Reviews::default();
     let first = &rows[0];
-    let reviewed = reviews.review(
-        root, first.campaign_id, first.assessment_id, &selection, &[cv, letter],
-    ).unwrap();
+    let reviewed = reviews
+        .review(
+            root,
+            first.campaign_id,
+            first.assessment_id,
+            &selection,
+            &[cv, letter],
+        )
+        .unwrap();
     let receipt = reviews.save(root, &reviewed.operation).unwrap();
     let attempt = crate::goal_agent::tests::retain_campaign_email_claim(
-        root, &goal.to_string(), crate::goal_agent::CampaignMailPacket {
+        root,
+        &goal.to_string(),
+        crate::goal_agent::CampaignMailPacket {
             campaign_id: first.campaign_id,
             assessment_id: first.assessment_id,
             operation: receipt.operation,
@@ -112,7 +142,11 @@ pub(crate) fn save_report_email_occurrences(
 fn prepare_report_occurrences(
     root: &Path,
     include_campaign_email: bool,
-) -> (Uuid, [super::prior_application_history::ShortlistRow; 2], crate::vacancy_assessment::Selection) {
+) -> (
+    Uuid,
+    [super::prior_application_history::ShortlistRow; 2],
+    crate::vacancy_assessment::Selection,
+) {
     use super::prior_application_history::ShortlistRow;
     use crate::{vacancy_assessment::Selection, vacancy_store::VacancyStore};
     use provider_connections::greenhouse::{PostingObservation, VerifyOutcome};

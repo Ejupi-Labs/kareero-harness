@@ -256,14 +256,32 @@ fn verify_terminal(visit: &ReportVisit, id: &Value) {
     assert!(visit.offer(id, 3, "withdraw").is_err());
 }
 
-fn verify_namesake(visit: &ReportVisit, evidence: &OrdinaryReportEvidence, changes: [&Value; 2], role: &str) {
-    assert_campaign_email(&visit.entries, &visit.caller, &visit.authority, visit.child,
-        &evidence.receipts[0]["posting"], Some(evidence.campaign_attempt));
+fn verify_namesake(
+    visit: &ReportVisit,
+    evidence: &OrdinaryReportEvidence,
+    changes: [&Value; 2],
+    role: &str,
+) {
+    assert_campaign_email(
+        &visit.entries,
+        &visit.caller,
+        &visit.authority,
+        visit.child,
+        &evidence.receipts[0]["posting"],
+        Some(evidence.campaign_attempt),
+    );
     println!("\nKAREERO_REPORT_PROGRESS {role} original_email");
     let namesake = visit.namesake(evidence);
     let other = visit.projection(namesake);
     assert_empty_namesake(&evidence.receipts[0]["posting"], &other);
-    assert_campaign_email(&visit.entries, &visit.caller, &visit.authority, namesake, &other["posting"], None);
+    assert_campaign_email(
+        &visit.entries,
+        &visit.caller,
+        &visit.authority,
+        namesake,
+        &other["posting"],
+        None,
+    );
     println!("\nKAREERO_REPORT_PROGRESS {role} sibling_email");
     for (request, receipt) in evidence.requests.iter().zip(&evidence.receipts) {
         assert!(visit.original_check(namesake, request).unwrap()["kind"] == "unavailable");

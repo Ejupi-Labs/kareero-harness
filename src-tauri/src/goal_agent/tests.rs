@@ -1653,7 +1653,11 @@ pub(crate) fn retain_campaign_email_claim(
     packet: CampaignMailPacket,
 ) -> uuid::Uuid {
     approve_synthetic_campaign_packet(
-        root, goal, packet.campaign_id, packet.assessment_id, packet.operation,
+        root,
+        goal,
+        packet.campaign_id,
+        packet.assessment_id,
+        packet.operation,
     );
     let store = Store::new(root);
     let approved = store.read(goal).unwrap();
@@ -1667,14 +1671,18 @@ pub(crate) fn retain_campaign_email_claim(
         application_id: original.id.clone(),
         mandate_id: original.mandate_id.clone().unwrap(),
     };
-    let mail = CampaignMailFixture { sent: Mutex::default(), lost: false };
+    let mail = CampaignMailFixture {
+        sent: Mutex::default(),
+        lost: false,
+    };
     let claimed = tauri::async_runtime::block_on(delivery::send_at_boundary(
         root,
         &LiveOperations::default(),
         &mail,
         request,
         delivery::SendBoundary::BeforeDispatch,
-    )).unwrap();
+    ))
+    .unwrap();
     assert!(mail.sent.lock().unwrap().is_empty());
     let [record] = claimed.applications.as_slice() else {
         panic!("one original application")
