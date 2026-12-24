@@ -1023,6 +1023,8 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
         if (selection) {
           const control = savedCvReceiptControl(doc, selection, () => !disposed && !wordingEditor &&
             mountedSection === section && section.parentElement === host && confirmedFile === receipt);
+          control.panel.setAttribute('role', 'group');
+          control.panel.setAttribute('aria-label', `Saved Word file · ${receipt.document.filename} · Version ${receipt.document.fileVersionId}`);
           control.action.dataset.cvFocus = 'inspect-file';
           receiptActions.set(control.action, receipt);
           files.append(control.panel);
@@ -1186,8 +1188,9 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
         let destination: HTMLElement | undefined;
         let retired: Element[] = [];
         if (state === 'saved' && savedFile) {
-          if (fileCheck?.parentElement) retired = [fileCheck.parentElement];
-          files.append(text('p', savedFileMessage));
+          if (fileStatus && files.contains(fileStatus)) fileStatus.textContent = savedFileMessage;
+          else files.append(text('p', savedFileMessage));
+          if (fileCheck && files.contains(fileCheck)) retired = [fileCheck];
           destination = appendSavedFile(savedFile);
           enableDrag();
         } else if (fileCheck && fileStatus) {

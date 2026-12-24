@@ -284,6 +284,7 @@ PRESENTED_BRANCHES = WORKSPACE_ROLES | {'list', 'list item', 'landmark', 'region
 PRESENTED_TEXT = VALUES | {'section', 'status', 'status bar'}
 PRESENTED_ROLES = PRESENTED_TEXT | PRESENTED_BRANCHES | set(BUTTON_ROLES)
 SAVED_GROUP_ROLES = {'group', 'grouping', 'panel', 'section'}
+RECEIPT_GROUP_ROLES = {'group', 'grouping', 'panel'}
 ARRIVAL_PROGRESS = {'review': 'Reviewing the retained CV file…', 'save': 'Saving the CV file…'}
 ARRIVAL_REFUSALS = {
     'review': {
@@ -318,7 +319,7 @@ def file_section_owner(role, name):
         name == 'CV file' and role in REGION_ROLES | WORKSPACE_ROLES)
 
 
-def original_file_scope(tree, reason):
+def original_file_scope(tree, reason, *, receipt_version=None):
     def heading(title):
         return unique([row for row in tree if row['native_role'] == 'heading' and values(row) == {title}
                        and 'VISIBLE' in row['states'] and 'EDITABLE' not in row['states']], reason)
@@ -345,9 +346,34 @@ def original_file_scope(tree, reason):
         if controls or role not in BUTTON_ROLES:
             rows.append(row)
         branch_controls = controls_in_file_branch(role, row['name'])
+        if receipt_version is not None and row['parent'] == owner['id'] and receipt_group(role, row['name'], receipt_version):
+            branch_controls = True
         if branch_controls is not None:
             branches[row['id']] = controls and branch_controls
     return editor, file, rows
+
+
+def receipt_group(role, name, version):
+    return role in RECEIPT_GROUP_ROLES and name == action_label('Saved Word file', version)
+
+
+def saved_receipt_scope(tree, version, reason):
+    _, heading, rows = original_file_scope(tree, reason, receipt_version=version)
+    index = index_nodes(tree)
+    owner = index[heading['parent']]
+    label = action_label('Saved Word file', version)
+    group = unique([row for row in tree if row['name'] == label
+                    and owner['id'] in ancestors(index, row)], reason)
+    pid = owner.get('pid')
+    require(group in rows and receipt_group(group['native_role'], group['name'], version)
+            and group['parent'] == group['actual_parent'] == owner['id']
+            and type(pid) is int and pid > 0 and group.get('pid') == heading.get('pid') == pid
+            and 'VISIBLE' in group['states'], reason)
+    return group, [row for row in rows if group['id'] in ancestors(index, row)]
+
+
+def receipt_child(node, receipt):
+    return node['parent'] == node['actual_parent'] == receipt['id'] and node.get('pid') == receipt.get('pid')
 
 
 def match_file_presentation(stage, role, name, text, ready):
@@ -396,7 +422,7 @@ class SaveArrivalSchedule:
 
 
 class DraftArrival:
-    def __init__(self, journey, tree, chosen, stage):
+    def __init__(self, journey, tree, chosen, stage, *, receipt_version=None):
         require(stage in ('review', 'save', 'inspect'), 'campaign-input')
         self.journey, self.stage, self.chosen = journey, stage, chosen
         self.deadline = time.monotonic() + 15
@@ -407,7 +433,8 @@ class DraftArrival:
         self.owner = journey.app.process.pid
         self.old = {row['id'] for row in tree}
         index = index_nodes(tree)
-        editor_title, file_title, rows = original_file_scope(tree, arrival_reason(stage, 'binding'))
+        editor_title, file_title, rows = original_file_scope(tree, arrival_reason(stage, 'binding'),
+                                                            receipt_version=receipt_version)
         editor, file = [index[heading['parent']] for heading in (editor_title, file_title)]
         self.need(chosen in rows and editor['native_role'] in PRESENTED_BRANCHES | DOCUMENT_ROLES
                   and (editor == file or file['native_role'] in PRESENTED_BRANCHES), 'binding')
@@ -951,9 +978,12 @@ class DraftArrival:
             yield node, role, next_path, controls
             if flat:
                 self.check_flat_count(parent, count)
-            branch_controls = controls_in_file_branch(role, (node.name or '') if role in WORKSPACE_ROLES else '')
+            branch_controls = self.file_branch_controls(node, role, next_path)
             if branch_controls is not None:
                 yield from self.file_children(node, 0, visited, detail, next_path, controls and branch_controls)
+
+    def file_branch_controls(self, node, role, path):
+        return controls_in_file_branch(role, (node.name or '') if role in WORKSPACE_ROLES else '')
 
     def inspect_file(self, file, title, *, before=False, confirming=False):
         detail = self.structure_detail(before, 'children', confirming)
@@ -1078,8 +1108,10 @@ class DraftArrival:
 
 class LiveInspectArrival(DraftArrival):
     def __init__(self, journey, tree, chosen, file):
-        super().__init__(journey, tree, chosen, 'inspect')
         self.version = file.document.version
+        self.receipt, _ = saved_receipt_scope(tree, self.version, arrival_reason('inspect', 'binding'))
+        self.receipt_binding = control_binding(tree, self.receipt)
+        super().__init__(journey, tree, chosen, 'inspect', receipt_version=self.version)
         self.length = f'Revision 1 · {file.document.size} bytes'
         self.opened = False
 
@@ -1088,10 +1120,17 @@ class LiveInspectArrival(DraftArrival):
         # Notifications can wake the observer but cannot attest a result.
         pass
 
+    def file_branch_controls(self, node, role, path):
+        if node == self.receipt['id'] and len(path) == 1 and receipt_group(role, node.name, self.version):
+            return True
+        return super().file_branch_controls(node, role, path)
+
     def inspect_file(self, file, title, *, before=False):
         detail = 'binding' if before else 'section'
         title_position = title.get_index_in_parent()
         remembered, matches, metadata = {}, {}, set()
+        receipt_seen = False
+        receipt_name = self.receipt['name']
         pending = f'Checking the saved file… {FILENAME} · Version {self.version}'
         current_version = f'Saved file version {self.version}'
         for node, role, path, controls in self.file_children(file, title_position + 1, {file, title}, detail):
@@ -1103,6 +1142,11 @@ class LiveInspectArrival(DraftArrival):
                 continue
             name = node.name or ''
             self.need(isinstance(name, str) and len(name) <= 4096, 'signal')
+            if node == self.receipt['id'] or name == receipt_name:
+                self.need(not receipt_seen and len(path) == 1 and node == self.receipt['id']
+                          and receipt_group(role, name, self.version) and role == self.receipt['native_role']
+                          and path[0][0] == self.receipt['position'], detail)
+                receipt_seen = True
             value = name or (self.presented_text(node) if role in PRESENTED_TEXT and self.native_count(node) == 0 else '')
             if role in SAVED_GROUP_ROLES and (saved := SAVED_GROUP_PRESENTATION.fullmatch(name)):
                 self.need(saved[1] == self.version and name.endswith(self.length), detail)
@@ -1119,7 +1163,8 @@ class LiveInspectArrival(DraftArrival):
                 expected = back if self.opened else self.chosen['name']
                 relative = self.relative_path(path, title_position)
                 original = self.relative_path(self.action_path, self.file_title[0])
-                self.need(controls and name == expected and relative == original
+                self.need(controls and receipt_seen and node.get_parent() == self.receipt['id']
+                          and name == expected and relative == original
                           and self.has_states(state, AVAILABLE - {'SHOWING'}), detail)
                 remembered[node] = (relative, None)
                 matches['back'] = (node, path, state)
@@ -1138,9 +1183,9 @@ class LiveInspectArrival(DraftArrival):
                           and self.has_states(state, AVAILABLE - {'SHOWING'}), 'conflict')
                 kind = 'compare'
             if kind is not None:
-                self.need(kind not in matches, 'conflict')
+                self.need(kind not in matches and receipt_seen and node.get_parent() == self.receipt['id'], 'conflict')
                 matches[kind] = (node, path, state)
-        self.need(metadata == {'version', 'length'} and self.chosen['id'] in remembered, detail)
+        self.need(receipt_seen and metadata == {'version', 'length'} and self.chosen['id'] in remembered, detail)
         if before:
             return remembered
         back, _, back_state = matches['back']
@@ -2085,11 +2130,13 @@ def saved_file_identity(tree):
 
 
 def saved_file(tree):
-    version, byte_length, rows, groups = saved_file_identity(tree)
+    version, byte_length, _, groups = saved_file_identity(tree)
     reason = 'campaign-draft-original-file-inspect'
     with draft_refusal(reason):
+        receipt, rows = saved_receipt_scope(tree, version, reason)
         inspect = unique(named_buttons(tree, action_label('Inspect exported CV', version)), reason)
-        require(inspect in rows and tree.index(groups[-1][0]) < tree.index(inspect), reason)
+        require(inspect in rows and receipt_child(inspect, receipt)
+                and tree.index(groups[-1][0]) < tree.index(receipt) < tree.index(inspect), reason)
     return version, byte_length, [*groups, [inspect]]
 
 
@@ -2161,6 +2208,8 @@ def live_file_groups(tree, file, observed, matches, reason):
     require((version, length) == (file.document.version, file.document.size)
             and heading_groups[0][0]['id'] == observed.file_title[-1], reason)
     index = index_nodes(tree)
+    receipt, rows = saved_receipt_scope(tree, version, reason)
+    require(control_binding(tree, receipt) == observed.receipt_binding, reason)
     resulting = {kind: index.get(path[-1][-1]) for kind, (_, path, _) in matches.items()}
     require(all(resulting.values()), reason)
     title = heading_groups[0][0]
@@ -2169,10 +2218,9 @@ def live_file_groups(tree, file, observed, matches, reason):
         require(observed.relative_path(path, title['position']) == observed.relative_path(
             matches[kind][1], observed.file_title[0]), reason)
     back, outcome, compare = (resulting[kind] for kind in ('back', 'outcome', 'compare'))
-    panel = back['parent']
-    require(panel is not None
-            and all(row['parent'] == row['actual_parent'] == panel and 'VISIBLE' in row['states']
-                    for row in resulting.values())
+    panel = receipt['id']
+    require(all(row in rows and receipt_child(row, receipt) and 'VISIBLE' in row['states']
+                for row in resulting.values())
             and back['name'] == action_label('Back', version) and outcome['name'] == file_confirmation(version), reason)
     groups = file_detail_groups(tree, file)
     status = groups[0][0]
@@ -2188,13 +2236,14 @@ def inspect_live_file(journey, file, current):
     def saved_action(tree):
         version, length, groups = saved_file(tree)
         require((version, length) == (file.document.version, file.document.size), control)
-        _, _, rows = original_file_scope(tree, control)
+        receipt, _ = saved_receipt_scope(tree, version, control)
+        _, _, rows = original_file_scope(tree, control, receipt_version=version)
         require(not any(row['native_role'] in SAVED_GROUP_ROLES | set(BUTTON_ROLES)
                         and 'VISIBLE' in row['states']
                         and row['name'].startswith(('File confirmed · ', 'Unconfirmed · ', 'Checking the saved file… ',
                                                     'Compare saved text · ', f'Back · {FILENAME}'))
                         for row in rows), control)
-        return groups[-1][0], tuple(control_binding(tree, group[0]) for group in groups)
+        return groups[-1][0], tuple(control_binding(tree, node) for node in (receipt, *(group[0] for group in groups)))
 
     previous = journey.after_draft
     journey.after_draft = 'inspect'
@@ -2234,6 +2283,7 @@ def inspect_live_file(journey, file, current):
             reason = inspect_reason('position')
             journey.scan(lambda tree: live_file_groups(tree, file, observed, matches, reason),
                          reason, first=first, arrival=observed.deadline)
+        return observed, matches
     finally:
         journey.after_draft = previous
 
@@ -2375,18 +2425,43 @@ def compare_current_draft(journey, workspace, file, inputs):
 
 def inspect_and_compare(journey, file, inputs, prefix, *, keep_open=False, current=None):
     version = file.document.version
+    comparison = 'campaign-comparison'
     if prefix == 'live':
         require(current is not None, inspect_reason('control'))
-        inspect_live_file(journey, file, current)
+        observed, matches = inspect_live_file(journey, file, current)
+
+        def compare_action(tree):
+            return live_file_groups(tree, file, observed, matches, comparison)[1]
+
+        def compared(tree):
+            groups = comparison_groups(tree, file, inputs)
+            receipt, _ = saved_receipt_scope(tree, version, comparison)
+            index = index_nodes(tree)
+            back = unique(named_buttons(tree, action_label('Back', version)), comparison)
+            require(control_binding(tree, receipt) == observed.receipt_binding
+                    and back['id'] == observed.chosen['id'] and receipt_child(back, receipt)
+                    and groups[1][0]['id'] == matches['compare'][1][-1][-1]
+                    and receipt_child(groups[1][0], receipt)
+                    and all(receipt['id'] in ancestors(index, row) for group in groups for row in group), comparison)
+            return groups
+
+        def return_action(tree):
+            return compared(tree)[1]
+
     else:
         journey.activate(action_label('Inspect exported CV', version), 'campaign-file')
         journey.scan(lambda tree: file_detail_groups(tree, file), 'campaign-file')
+        compare_action = return_action = None
+
+        def compared(tree):
+            return comparison_groups(tree, file, inputs)
+
     journey.mark(prefix + '-file-confirmed')
-    journey.activate(action_label('Compare saved text', version), 'campaign-comparison')
-    journey.scan(lambda tree: comparison_groups(tree, file, inputs), 'campaign-comparison')
+    journey.activate(action_label('Compare saved text', version), comparison, selector=compare_action)
+    journey.scan(compared, comparison)
     journey.mark(prefix + '-original-text-compared')
     if not keep_open:
-        journey.activate(action_label('Back to file check', version), 'campaign-comparison', reverse=True)
+        journey.activate(action_label('Back to file check', version), comparison, reverse=True, selector=return_action)
 
 
 def inspection_message(file, state):

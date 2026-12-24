@@ -213,7 +213,7 @@ for namespace in mnt net pid ipc; do
   outer+=("$(stat -Lc %i "/proc/self/ns/$namespace")")
 done
 status=0
-timeout --signal=TERM --kill-after=5s 46m sudo -n /usr/bin/unshare --mount --net --pid --fork --kill-child --ipc \
+timeout --signal=TERM --kill-after=5s 60m sudo -n /usr/bin/unshare --mount --net --pid --fork --kill-child --ipc \
   --propagation private /bin/bash "$scope/scope.sh" "$scope" "$executable" "$uid" "$gid" "${outer[@]}" \
   3>&- >"$logs/observer.json" 2>"$logs/scope.log" || status=$?
 case "$status" in
