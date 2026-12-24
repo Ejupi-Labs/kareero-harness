@@ -1419,6 +1419,9 @@ class ArrivalNode:
     def getChildAtIndex(self, index):
         return self.children[index]
 
+    def get_index_in_parent(self):
+        return -1 if self.parent is None else self.parent.children.index(self)
+
     def getRoleName(self):
         return self.role
 
@@ -1436,6 +1439,9 @@ class ArrivalNode:
 
     def clear_cache(self):
         pass
+
+    def queryText(self):
+        raise NotImplementedError
 
 
 class ArrivalValue:
@@ -1463,22 +1469,39 @@ class OriginalDraftArrival(unittest.TestCase):
         doc = ArrivalNode('document web', parent=frame)
         worker = ArrivalNode('application')
         doc.registration = worker
-        editor = ArrivalNode('section', parent=doc)
+        draft = ArrivalNode('section', parent=doc)
+        ArrivalNode('heading', 'Campaign CV draft', draft)
+        earlier_status = ArrivalNode('paragraph', 'A previous editor status', draft)
+        editor = ArrivalNode('section', parent=draft)
+        ArrivalNode('heading', 'CV file', editor)
         activation = ArrivalNode('push button', 'Review CV file', editor, states={'FOCUSED', *cv.AVAILABLE})
-        tree = [dict(row(node, parent, node.role, name=node.name), pid=node.pid)
-                for node, parent in ((host, None), (frame, host), (doc, frame), (editor, doc), (activation, editor))]
+
+        def projection(node=host):
+            data = dict(row(node, node.parent, node.role, name=node.name, states=node.states,
+                            position=max(0, node.get_index_in_parent())), pid=node.pid, child_count=node.childCount)
+            return [data, *(item for child in node.children for item in projection(child))]
+
+        tree = projection()
         app = SimpleNamespace(process=SimpleNamespace(pid=42), active=Mock(), window='0x12')
         journey = cv.Journey(app, Mock())
         journey.after_draft = True
         journey.starting_document_path = cv.campaign_document_path(tree)
         journey.snapshot = Mock(return_value=(tree, (0, 0, 100, 100)))
         journey.focus = Mock(return_value=tree[-1])
-        tree[-1]['states'].update(activation.states)
         journey.key = Mock()
         return SimpleNamespace(
             events=events, context=context, listener=listener, acquire=acquire, tree=tree, journey=journey,
             api=(atspi, context, at, ArrivalValue), doc=doc, activation=activation, editor=editor, worker=worker,
+            draft=draft, earlier_status=earlier_status, projection=projection,
         )
+
+    def replace_section(self, fixture):
+        old = fixture.draft.children.pop()
+        self.assertIs(old, fixture.editor)
+        old.parent = None
+        fixture.editor = ArrivalNode('section', parent=fixture.draft)
+        ArrivalNode('heading', 'CV file', fixture.editor)
+        return fixture.editor
 
     @staticmethod
     def event(fixture, source, kind='object:state-changed:focused', child=None):
@@ -1516,12 +1539,12 @@ class OriginalDraftArrival(unittest.TestCase):
                         button = ArrivalNode('push button', self.reviewed, fixture.editor, states={'FOCUSED', *cv.AVAILABLE})
                         self.event(fixture, button)
                     else:
-                        section = ArrivalNode('section', parent=fixture.doc)
-                        ArrivalNode('push button', 'Check this file save', section, states={'FOCUSED', *cv.AVAILABLE})
+                        section = self.replace_section(fixture)
+                        waiting = ArrivalNode('push button', 'Check this file save', section, states={'FOCUSED', *cv.AVAILABLE})
                         saved = ArrivalNode('grouping', f'CV variant.docx Saved file version {self.version} Revision 1 · 42 bytes',
                                             section, states={'FOCUSED'})
-                        fixture.events.append(lambda: self.event(fixture, section.children[0]))
-                        fixture.events.append(lambda: self.event(fixture, fixture.doc, 'object:children-changed:add', section))
+                        fixture.events.append(lambda: self.event(fixture, waiting))
+                        fixture.events.append(lambda: self.event(fixture, fixture.draft, 'object:children-changed:add', section))
                         fixture.events.append(lambda: self.event(fixture, saved))
 
                 fixture.journey.key.side_effect = key
@@ -1540,8 +1563,9 @@ class OriginalDraftArrival(unittest.TestCase):
                                 ('changed owner', 'owner'), ('competing', 'conflict')):
             with self.subTest(problem=problem):
                 fixture = self.fixture()
-                stale = ArrivalNode('push button', self.reviewed, fixture.editor, states={'FOCUSED', *cv.AVAILABLE})
-                fixture.tree.append(dict(row(stale, fixture.editor, stale.role, name=stale.name), pid=84))
+                stale = ArrivalNode('push button', self.reviewed, fixture.editor, states=cv.AVAILABLE)
+                fixture.tree[:] = fixture.projection()
+                fixture.journey.focus.return_value = next(item for item in fixture.tree if item['id'] is fixture.activation)
                 fixture.events.append(lambda: self.event(fixture, stale))
 
                 def key(_):
@@ -1573,15 +1597,14 @@ class OriginalDraftArrival(unittest.TestCase):
                 fixture = self.fixture()
 
                 def progress(_):
-                    section = ArrivalNode('section', parent=fixture.doc)
+                    section = self.replace_section(fixture)
                     ArrivalNode('paragraph', 'Reviewing the retained CV file…', section)
                     ArrivalNode('push button', 'Review CV file', section, states={'FOCUSED'})
-                    self.event(fixture, fixture.doc, 'object:children-changed:add', section)
+                    self.event(fixture, fixture.draft, 'object:children-changed:add', section)
 
                 def present():
                     self.assertEqual(fixture.journey.snapshot.call_count, 1)
-                    destination = (fixture.editor if transition == 'in place'
-                                   else ArrivalNode('section', parent=fixture.doc))
+                    destination = fixture.editor if transition == 'in place' else self.replace_section(fixture)
                     ArrivalNode('paragraph', 'Reviewed revision 1. File not yet saved.', destination)
                     button = ArrivalNode('push button', self.reviewed, destination, states=cv.AVAILABLE)
                     if transition == 'shown section':
@@ -1604,7 +1627,7 @@ class OriginalDraftArrival(unittest.TestCase):
                 fixture = self.fixture()
 
                 def key(_):
-                    section = ArrivalNode('section', parent=fixture.doc)
+                    section = self.replace_section(fixture)
                     ArrivalNode('paragraph', 'Reviewing the retained CV file…', section)
                     if problem == 'wrong revision':
                         ArrivalNode('push button', self.reviewed.replace('revision 1', 'revision 2'), section,
@@ -1613,7 +1636,7 @@ class OriginalDraftArrival(unittest.TestCase):
                         ArrivalNode('push button', self.reviewed, section, states={'FOCUSABLE'})
                     elif problem == 'refused':
                         ArrivalNode('paragraph', 'This CV file could not be reviewed. Try again.', section)
-                    self.event(fixture, fixture.doc, 'object:children-changed:add', section)
+                    self.event(fixture, fixture.draft, 'object:children-changed:add', section)
 
                 fixture.journey.key.side_effect = key
                 with (self.clock(), self.assertRaisesRegex(
@@ -1622,6 +1645,116 @@ class OriginalDraftArrival(unittest.TestCase):
                 self.assertEqual(fixture.journey.snapshot.call_count, 1)
                 fixture.journey.key.assert_called_once_with('Return')
                 self.assertEqual(fixture.listener.deregister.call_count, len(cv.ARRIVAL_EVENTS))
+
+    def test_reads_the_same_final_file_section_when_editor_status_is_hidden_then_added(self):
+        for stage in ('review', 'save'):
+            with self.subTest(stage=stage):
+                fixture = self.fixture()
+                if stage == 'review':
+                    def present():
+                        fixture.draft.children.remove(fixture.earlier_status)
+                        fixture.earlier_status.parent = None
+                        ArrivalNode('push button', self.reviewed, fixture.editor, states=cv.AVAILABLE)
+                else:
+                    fixture.activation.name = self.reviewed
+                    fixture.tree[-1]['name'] = self.reviewed
+
+                    def present():
+                        section = self.replace_section(fixture)
+                        status = ArrivalNode('paragraph', 'CV file saved on this device.', fixture.draft)
+                        fixture.draft.children.remove(status)
+                        fixture.draft.children.insert(len(fixture.draft.children) - 1, status)
+                        ArrivalNode('grouping', f'CV variant.docx Saved file version {self.version} Revision 1 · 42 bytes', section)
+
+                def key(_):
+                    # The actual scoped notification can arrive before its new
+                    # descendant exists, or can continue to name the old region.
+                    self.event(fixture, fixture.editor, 'object:state-changed:showing')
+
+                fixture.journey.key.side_effect = key
+                with self.clock(present):
+                    self.assertEqual(self.activate(fixture, stage), 15)
+                fixture.journey.key.assert_called_once_with('Return')
+                fixture.journey.snapshot.assert_called_once_with()
+                self.assertEqual(fixture.listener.deregister.call_count, len(cv.ARRIVAL_EVENTS))
+
+    def test_reads_a_new_editor_in_the_original_slot_without_a_notification(self):
+        fixture = self.fixture()
+
+        def key(_):
+            fixture.doc.children.remove(fixture.draft)
+            fixture.draft.parent = None
+            draft = ArrivalNode('section', parent=fixture.doc)
+            ArrivalNode('heading', 'Campaign CV draft', draft)
+            section = ArrivalNode('section', parent=draft)
+            ArrivalNode('heading', 'CV file', section)
+            ArrivalNode('push button', self.reviewed, section, states=cv.AVAILABLE)
+
+        fixture.journey.key.side_effect = key
+        with self.clock():
+            self.assertEqual(self.activate(fixture), 15)
+        fixture.journey.key.assert_called_once_with('Return')
+        fixture.journey.snapshot.assert_called_once_with()
+
+    def test_unrelated_focus_and_an_old_control_do_not_make_a_direct_arrival(self):
+        fixture = self.fixture()
+        old = ArrivalNode('push button', self.reviewed, fixture.editor, states=cv.AVAILABLE)
+        fixture.tree[:] = fixture.projection()
+        fixture.journey.focus.return_value = next(item for item in fixture.tree if item['id'] is fixture.activation)
+
+        def key(_):
+            unrelated = ArrivalNode('section', parent=fixture.doc)
+            false_result = ArrivalNode('push button', self.reviewed, unrelated, states={'FOCUSED', *cv.AVAILABLE})
+            self.event(fixture, old)
+            self.event(fixture, false_result)
+
+        fixture.journey.key.side_effect = key
+        with (self.clock(), self.assertRaisesRegex(
+                cv.WindowFailure, '^campaign-draft-original-review-arrival-no-signal-timeout$')):
+            self.activate(fixture)
+        fixture.journey.key.assert_called_once_with('Return')
+        fixture.journey.snapshot.assert_called_once_with()
+
+    def test_direct_arrival_refuses_moved_wrong_or_unreadable_file_sections(self):
+        for problem, detail in (('trailing section', 'document'), ('wrong heading', 'document'),
+                                ('changed owner', 'owner'), ('broken read', 'signal'), ('detached', 'document')):
+            with self.subTest(problem=problem):
+                fixture = self.fixture()
+
+                def key(_):
+                    ArrivalNode('push button', self.reviewed, fixture.editor, states=cv.AVAILABLE)
+                    if problem == 'trailing section':
+                        ArrivalNode('section', parent=fixture.draft)
+                    elif problem == 'wrong heading':
+                        fixture.editor.children[0].name = 'Another file'
+                    elif problem == 'changed owner':
+                        fixture.editor.pid = 86
+                    elif problem == 'broken read':
+                        fixture.editor.getChildAtIndex = Mock(side_effect=RuntimeError('unreadable'))
+                    else:
+                        fixture.editor.children[-1].parent = None
+
+                fixture.journey.key.side_effect = key
+                with (self.clock(), self.assertRaisesRegex(
+                        cv.WindowFailure, f'^campaign-draft-original-review-arrival-{detail}$')):
+                    self.activate(fixture)
+                fixture.journey.key.assert_called_once_with('Return')
+                fixture.journey.snapshot.assert_called_once_with()
+                self.assertEqual(fixture.listener.deregister.call_count, len(cv.ARRIVAL_EVENTS))
+
+    def test_recognized_refusal_stops_before_a_direct_positive_can_schedule_a_read(self):
+        fixture = self.fixture()
+
+        def key(_):
+            refusal = ArrivalNode('paragraph', 'This CV file could not be reviewed. Try again.', fixture.editor)
+            ArrivalNode('push button', self.reviewed, fixture.editor, states=cv.AVAILABLE)
+            self.event(fixture, refusal)
+
+        fixture.journey.key.side_effect = key
+        with (self.clock(), self.assertRaisesRegex(cv.WindowFailure, '^campaign-draft-original-review-arrival-refused$')):
+            self.activate(fixture)
+        fixture.journey.key.assert_called_once_with('Return')
+        fixture.journey.snapshot.assert_called_once_with()
 
     def test_registration_and_teardown_fail_closed(self):
         for step in ('registration', 'teardown'):
