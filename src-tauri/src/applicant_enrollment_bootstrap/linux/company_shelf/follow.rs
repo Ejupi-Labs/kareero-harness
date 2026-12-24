@@ -13,8 +13,9 @@ use uuid::Uuid;
 
 mod details;
 pub(crate) use details::{
-    CompanyCheckStatus, CompanyDetail, CompanyObservation, SavedCompany, read_company,
-    read_company_history, saved_companies,
+    CompanyCheckStatus, CompanyDetail, CompanyObservation, SavedCompany, SourceCheckCut,
+    SourceCheckResponse, SourceEvidence, apply_source_check, read_company, read_company_history,
+    require_source_evidence, saved_companies,
 };
 
 type Result<T> = std::result::Result<T, PrivateStoreUnavailable>;
@@ -584,12 +585,28 @@ fn insert_association(
          VALUES (?1,?2,?3,?4,?5,?5,'confirmed')",
         params![ids.0, receipt.goal.as_bytes().as_slice(), ids.1, reason, ids.2],
     )?)?;
+    insert_observation(
+        rows,
+        receipt.association,
+        receipt.company,
+        receipt.observation,
+        observed,
+    )
+}
+
+fn insert_observation(
+    rows: &PreparedRows<'_>,
+    association: Uuid,
+    company: Uuid,
+    observation: Uuid,
+    observed: &ReviewedObservation,
+) -> Result<()> {
     let channel = observed.channel.as_ref();
     let evidence = projection::evidence_digest(
         observed,
-        *receipt.observation.as_bytes(),
-        *receipt.association.as_bytes(),
-        *receipt.company.as_bytes(),
+        *observation.as_bytes(),
+        *association.as_bytes(),
+        *company.as_bytes(),
     )?;
     changed_once(rows.execute(
         "INSERT INTO followed_company_observations(
@@ -597,7 +614,8 @@ fn insert_association(
           source_proof,channel_destination,channel_scope,channel_instructions,channel_excerpt,evidence_digest)
          VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",
         params![
-            ids.2, ids.0, ids.1, observed.source_url, observed.final_url, observed.publisher, observed.observed_at,
+            observation.as_bytes().as_slice(), association.as_bytes().as_slice(), company.as_bytes().as_slice(),
+            observed.source_url, observed.final_url, observed.publisher, observed.observed_at,
             observed.publisher_date, observed.excerpt, observed.source_body_digest.as_slice(), observed.source_proof,
             channel.map(|value| &value.destination), channel.map(|value| &value.scope),
             channel.map(|value| &value.instructions), channel.map(|value| &value.excerpt), evidence.as_slice(),

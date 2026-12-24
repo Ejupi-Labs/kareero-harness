@@ -6,15 +6,20 @@ use crate::applicant_enrollment_bootstrap::linux::{
         CompanyAppend, Lifecycle, ReadyShelf, RegistryTransition, ShelfAttestation,
     },
     company_shelf::{
-        JOURNAL as COMPANY_JOURNAL, MAIN, MAX_BYTES, SHM, WAL, initialize_company_store,
-        namespace_name, no_other_company_namespace, qualify_company_store,
+        JOURNAL as COMPANY_JOURNAL, MAIN, MAX_BYTES, SHM, WAL,
+        follow::{
+            CompanyCheckStatus, SavedCompany, SourceCheckCut, SourceCheckResponse, SourceEvidence,
+            apply_source_check, require_source_evidence,
+        },
+        initialize_company_store, namespace_name, no_other_company_namespace,
+        qualify_company_store,
     },
 };
 use private_sqlite::{
     PreparedPair, PreparedRows, PrivateStore, PrivateStoreUnavailable, read_prepared_pair,
     write_prepared_pair,
 };
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::os::fd::AsFd;
 
 /// Enter exclusive original account, settlement and prepared registry custody
@@ -97,29 +102,11 @@ impl OriginalCompanyWriter<'_> {
             owner,
         } = self;
         let evidence = settlement.evidence();
-        let original_registry = registry.pair()?;
-        if &owner != follow.owner()
-            || follow.goal().is_nil()
-            || !current_goal(&selection, follow.goal())
-        {
+        let current = || current_goal(&selection, follow.goal());
+        if &owner != follow.owner() || follow.goal().is_nil() || !current() {
             return Err(Unconfirmed);
         }
-        let writing_name =
-            super::super::super::registry::writing_child_name(evidence.writing_child)?;
-        let location = original_registry
-            .parent_path
-            .join(original_registry.workspace_name)
-            .join(writing_name.to_str().map_err(|_| Unconfirmed)?);
-        let root =
-            original_registry.open_writing_root(owner.writing_child, &evidence.writing_original)?;
-        let guard = WritingDirectory {
-            root: lock_original(&root)?,
-            location,
-            original: evidence,
-            namespace: OriginalContinuity::new()?,
-            current_goal: &|| current_goal(&selection, follow.goal()),
-        };
-        guard.namespace.observe(&guard.root, false)?;
+        let guard = WritingDirectory::hold(&registry, evidence, owner.writing_child, &current)?;
         let initial = guard.attestation(&registry, settlement)?;
         let (ready, creation) = match initial {
             ShelfAttestation::Unextended => {
@@ -163,19 +150,18 @@ impl OriginalCompanyWriter<'_> {
             ShelfAttestation::Unavailable => return Err(Unconfirmed),
         };
         let fresh = creation.is_some();
-        let pair = CompanyWritePair::open(&guard, &ready, creation.as_ref())?;
-        if fresh && (pair.main.metadata()?.len() != 0 || pair.write_journal.metadata()?.len() != 0)
-        {
+        let mut pair = CompanyWritePair::open(&guard, &ready, creation.as_ref())?;
+        if fresh && (pair.main.metadata()?.len() != 0 || pair.read_journal.metadata()?.len() != 0) {
             return Err(Unconfirmed);
         }
         let owner_current = || guard.current(&registry);
-        let custody = PairWriteCustody {
-            pair: &pair,
-            owner_current: &owner_current,
-        };
         // An exact already recorded request is returned from a passive
         // transaction. A conflicting request can never re-enter the writer.
         if !fresh {
+            let custody = PairWriteCustody {
+                pair: &pair,
+                owner_current: &owner_current,
+            };
             let prior = read_prepared_pair(pair.prepared(false)?, &custody, |rows| {
                 qualify_company_store(rows, &ready)?;
                 if request_exists(rows, follow)? {
@@ -190,6 +176,11 @@ impl OriginalCompanyWriter<'_> {
                 return Ok(original);
             }
         }
+        pair.open_write_journal()?;
+        let custody = PairWriteCustody {
+            pair: &pair,
+            owner_current: &owner_current,
+        };
         let saved = write_prepared_pair(pair.prepared(true)?, &custody, |rows| {
             if fresh {
                 initialize_company_store(rows, &ready)?;
@@ -242,6 +233,75 @@ impl OriginalCompanyWriter<'_> {
                 .map_err(|_| Unconfirmed);
         }
         Ok(candidate)
+    }
+
+    /// The caller has claimed the selected detail once and completed its
+    /// separate network request. This path can only update an original Ready
+    /// association. Both predicates must remain non-reentrant during pager IO.
+    pub(crate) fn check_company_source(
+        self,
+        goal: Uuid,
+        saved: &SavedCompany,
+        expected: &SourceEvidence,
+        response: SourceCheckResponse,
+        current_goal: &dyn Fn(&ApplicantSelection, Uuid) -> bool,
+        pre_effect: &dyn Fn(SourceCheckCut) -> bool,
+    ) -> Result<CompanyCheckStatus, Unconfirmed> {
+        let selection = self.selection();
+        let Self {
+            registry,
+            settlement,
+            owner,
+        } = self;
+        let current = || current_goal(&selection, goal);
+        if goal.is_nil() || saved != expected.saved() || !current() {
+            return Err(Unconfirmed);
+        }
+        let guard = WritingDirectory::hold(
+            &registry,
+            settlement.evidence(),
+            owner.writing_child,
+            &current,
+        )?;
+        let ShelfAttestation::Ready(ready) = guard.attestation(&registry, settlement)? else {
+            return Err(Unconfirmed);
+        };
+        let owner_current = || guard.current(&registry);
+        if !owner_current() || !pre_effect(SourceCheckCut::Verify) {
+            return Err(Unconfirmed);
+        }
+        let mut pair = CompanyWritePair::open(&guard, &ready, None)?;
+        {
+            let custody = SourceCheckCustody::new(&pair, &owner_current, pre_effect);
+            read_prepared_pair(pair.prepared(false)?, &custody, |rows| {
+                require_source_evidence(rows, &ready, goal, saved, expected)
+            })
+            .map_err(|_| Unconfirmed)?;
+        }
+        // Keep the independent earlier-read witness through passive validation
+        // and journal open. The pinned VFS consumes it at actual write admission.
+        if !owner_current() || !pair.current() || !pre_effect(SourceCheckCut::Verify) {
+            return Err(Unconfirmed);
+        }
+        pair.open_write_journal()?;
+        let custody = SourceCheckCustody::new(&pair, &owner_current, pre_effect);
+        let PreparedPairResult::CommittedCandidate(committed) =
+            write_prepared_pair(pair.prepared(true)?, &custody, |rows| {
+                apply_source_check(rows, &ready, goal, saved, expected, response)
+            })
+        else {
+            return Err(Unconfirmed);
+        };
+        if !custody.admitted.get() || !owner_current() || !pair.current() {
+            return Err(Unconfirmed);
+        }
+        read_prepared_pair(pair.prepared(false)?, &custody, |rows| {
+            require_source_evidence(rows, &ready, goal, saved, &committed)
+        })
+        .map_err(|_| Unconfirmed)?;
+        (owner_current() && pair.current())
+            .then_some(committed.status())
+            .ok_or(Unconfirmed)
     }
 }
 
@@ -352,7 +412,32 @@ struct WritingDirectory<'a> {
     current_goal: &'a dyn Fn() -> bool,
 }
 
-impl WritingDirectory<'_> {
+impl<'a> WritingDirectory<'a> {
+    fn hold(
+        registry: &PreparedRegistryRead<'_>,
+        evidence: &'a settlement::OriginalEnrollment,
+        child: Uuid,
+        current_goal: &'a dyn Fn() -> bool,
+    ) -> Result<Self, Unconfirmed> {
+        let original_registry = registry.pair()?;
+        let writing_name =
+            super::super::super::registry::writing_child_name(evidence.writing_child)?;
+        let location = original_registry
+            .parent_path
+            .join(original_registry.workspace_name)
+            .join(writing_name.to_str().map_err(|_| Unconfirmed)?);
+        let root = original_registry.open_writing_root(child, &evidence.writing_original)?;
+        let held = Self {
+            root: lock_original(&root)?,
+            location,
+            original: evidence,
+            namespace: OriginalContinuity::new()?,
+            current_goal,
+        };
+        held.namespace.observe(&held.root, false)?;
+        Ok(held)
+    }
+
     fn current(&self, registry: &PreparedRegistryRead<'_>) -> bool {
         (self.current_goal)()
             && self.namespace.current()
@@ -646,7 +731,7 @@ struct CompanyWritePair<'a, 'owner> {
     directory: File,
     main: File,
     read_journal: File,
-    write_journal: File,
+    write_journal: Option<File>,
     names: NamespaceContinuity,
     pair_names: NamespaceContinuity,
     sidecars: AbsentReadNames,
@@ -683,10 +768,6 @@ impl<'a, 'owner> CompanyWritePair<'a, 'owner> {
         content.watch(&main)?;
         content.watch(&journal)?;
         let read_journal = File::open(descriptor_path(&journal))?;
-        let write_journal = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(descriptor_path(&journal))?;
         let pair = Self {
             root,
             ready,
@@ -695,7 +776,7 @@ impl<'a, 'owner> CompanyWritePair<'a, 'owner> {
             directory,
             main,
             read_journal,
-            write_journal,
+            write_journal: None,
             names,
             pair_names,
             sidecars,
@@ -703,6 +784,18 @@ impl<'a, 'owner> CompanyWritePair<'a, 'owner> {
             content,
         };
         pair.current().then_some(pair).ok_or(Unconfirmed)
+    }
+
+    fn open_write_journal(&mut self) -> Result<(), Unconfirmed> {
+        if self.write_journal.is_some() || !self.current() {
+            return Err(Unconfirmed);
+        }
+        let journal = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(descriptor_path(&self.read_journal))?;
+        self.write_journal = Some(journal);
+        self.current().then_some(()).ok_or(Unconfirmed)
     }
 
     fn prepared(&self, writable: bool) -> Result<PreparedPair<'_>, Unconfirmed> {
@@ -716,7 +809,7 @@ impl<'a, 'owner> CompanyWritePair<'a, 'owner> {
                 leaf: self.main.as_fd(),
             },
             journal: if writable {
-                self.write_journal.as_fd()
+                self.write_journal.as_ref().ok_or(Unconfirmed)?.as_fd()
             } else {
                 self.read_journal.as_fd()
             },
@@ -749,7 +842,10 @@ impl<'a, 'owner> CompanyWritePair<'a, 'owner> {
             && named(COMPANY_JOURNAL, &self.ready.journal)
             && original(&self.main, &self.ready.main)
             && original(&self.read_journal, &self.ready.journal)
-            && original(&self.write_journal, &self.ready.journal)
+            && self
+                .write_journal
+                .as_ref()
+                .is_none_or(|journal| original(journal, &self.ready.journal))
             && self.ready.main != self.ready.journal
             && self.names.current()
             && self.pair_names.current()
@@ -772,7 +868,7 @@ impl PreparedPairCustody for PairWriteCustody<'_, '_, '_> {
                 || self
                     .pair
                     .content
-                    .finish_pager_write(&self.pair.main, &self.pair.write_journal))
+                    .finish_pager_write(&self.pair.main, &self.pair.read_journal))
             && self.pair.current()
             && (self.owner_current)()
     }
@@ -783,5 +879,47 @@ impl PreparedPairCustody for PairWriteCustody<'_, '_, '_> {
             && self.pair.content.begin_pager_write()
             && self.pair.current()
             && (self.owner_current)()
+    }
+}
+
+struct SourceCheckCustody<'a, 'pair, 'owner> {
+    held: PairWriteCustody<'a, 'pair, 'owner>,
+    pre_effect: &'a dyn Fn(SourceCheckCut) -> bool,
+    admitted: Cell<bool>,
+}
+
+impl<'a, 'pair, 'owner> SourceCheckCustody<'a, 'pair, 'owner> {
+    fn new(
+        pair: &'a CompanyWritePair<'pair, 'owner>,
+        owner_current: &'a dyn Fn() -> bool,
+        pre_effect: &'a dyn Fn(SourceCheckCut) -> bool,
+    ) -> Self {
+        Self {
+            held: PairWriteCustody {
+                pair,
+                owner_current,
+            },
+            pre_effect,
+            admitted: Cell::new(false),
+        }
+    }
+}
+
+impl PreparedPairCustody for SourceCheckCustody<'_, '_, '_> {
+    fn originals_current(&self, at: PreparedPairUse) -> bool {
+        self.held.originals_current(at)
+            && (self.admitted.get() || (self.pre_effect)(SourceCheckCut::Verify))
+    }
+
+    fn admit_content_writes(&self) -> bool {
+        if self.admitted.get()
+            || !self.originals_current(PreparedPairUse::OriginalObjects)
+            || !(self.pre_effect)(SourceCheckCut::BeginOwnChanges)
+            || !self.held.admit_content_writes()
+        {
+            return false;
+        }
+        self.admitted.set(true);
+        true
     }
 }
