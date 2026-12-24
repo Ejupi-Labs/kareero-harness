@@ -116,7 +116,7 @@ def later_goal_empty(window):
     window.expect("Browser inbox", reason=reason)
 
 
-def linked_focus(window, name, reason):
+def linked_focus(window, name, reason, *, context=None):
     """Observe an unchanged native focus arrival without navigating to it."""
     def ready(rows):
         candidates = [row for row in rows if row["role"] in BUTTONS and "VISIBLE" in row["states"]
@@ -125,7 +125,8 @@ def linked_focus(window, name, reason):
                    and ("FOCUSABLE" in row["states"] or row["role"] in BUTTONS)
                    and row["role"] not in ("scroll pane", "document web")]
         return (len(candidates) == len(focused) == 1 and focused[0] is candidates[0]
-                and controls(rows, name, BUTTONS) == candidates and in_view(candidates[0], window.client()))
+                and controls(rows, name, BUTTONS) == candidates and in_view(candidates[0], window.client())
+                and (context is None or context(rows)))
 
     window.wait(ready, reason, seconds=2)
 

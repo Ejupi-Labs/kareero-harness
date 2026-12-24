@@ -20,16 +20,18 @@ class OriginalListing(unittest.TestCase):
             CREATE TABLE exchanges(exchange, origin, operation, kind);
         """)
         self.read_at = '2026-04-20T08:30:45.123Z'
-        self.goal, self.other, operation, exchange, receipt = [str(uuid4()) for _ in range(5)]
+        self.goal, self.other, operation, exchange, self.receipt = [str(uuid4()) for _ in range(5)]
         origin = 'firefox-addon:listing-inbox@kareero.org'
         payload = canonical(capture(self.read_at))
         self.db.execute('INSERT INTO operations VALUES(?,?,?,1,NULL,?,?)',
-                        (origin, operation, sha(payload), exchange, receipt))
-        self.db.execute('INSERT INTO listings VALUES(?,?,NULL)', (receipt, payload))
+                        (origin, operation, sha(payload), exchange, self.receipt))
+        self.db.execute('INSERT INTO listings VALUES(?,?,NULL)', (self.receipt, payload))
         self.db.execute("INSERT INTO exchanges VALUES(?,?,?,'SUBMIT')", (exchange, origin, operation))
 
     def test_deferral_and_two_reopens_keep_one_canonical_capture(self):
         saved = observed_inbox(self.db, self.read_at, None)
+        self.assertEqual(saved.receipt_id, self.receipt)
+        self.assertRegex(saved.records_sha256, r'^[0-9a-f]{64}$')
         with self.assertRaises(VerificationError):
             observed_inbox(self.db, self.read_at, self.goal)
         self.db.execute('UPDATE listings SET goal_id=?', (self.goal,))
@@ -39,6 +41,15 @@ class OriginalListing(unittest.TestCase):
             observed_inbox(self.db, self.read_at, self.other)
         with self.assertRaises(VerificationError):
             observed_inbox(self.db, '2026-04-20T08:30:45.124Z', self.goal)
+
+    def test_a_valid_replacement_receipt_changes_the_cold_identity_even_for_equal_payload(self):
+        previous = observed_inbox(self.db, self.read_at, None)
+        replacement = str(uuid4())
+        self.db.execute('UPDATE operations SET receipt=?', (replacement,))
+        self.db.execute('UPDATE listings SET receipt=?', (replacement,))
+        changed = observed_inbox(self.db, self.read_at, None)
+        self.assertEqual(changed.receipt_id, replacement)
+        self.assertNotEqual(changed.records_sha256, previous.records_sha256)
 
     def test_same_title_does_not_authorize_another_observation(self):
         replacement = dict(capture(self.read_at), employer='Another field lab')
