@@ -259,8 +259,27 @@ impl CompanyRead<'_> {
     }
 }
 
+/// A read may veto a later source update but cannot authorize a write.
+/// Both independent views of the original files must still be current.
+pub(crate) struct EvidenceWatch {
+    first: DomainContinuity,
+    second: DomainContinuity,
+}
+
+impl EvidenceWatch {
+    pub(crate) fn current(&self) -> bool {
+        self.first.current() && self.second.current()
+    }
+}
+
 impl ReleasedAnswer {
-    pub(crate) fn finish(self) -> Result<CompanyAnswer, Unavailable> {
-        self.0.finish()
+    pub(crate) fn finish(self) -> Result<(CompanyAnswer, EvidenceWatch), Unavailable> {
+        let ReleasedValue {
+            first,
+            second,
+            value,
+        } = self.0;
+        let watch = EvidenceWatch { first, second };
+        watch.current().then_some((value, watch)).ok_or(Unavailable)
     }
 }

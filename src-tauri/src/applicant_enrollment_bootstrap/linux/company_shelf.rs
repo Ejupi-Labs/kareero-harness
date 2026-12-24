@@ -19,7 +19,7 @@ use uuid::Uuid;
 
 mod check;
 pub(crate) mod follow;
-pub(crate) use check::{CompanyAnswer, CompanyRead, PendingFollowCheck};
+pub(crate) use check::{CompanyAnswer, CompanyRead, EvidenceWatch, PendingFollowCheck};
 
 /// A qualified listing is private until final release. The entry issues a
 /// fresh, scoped handle instead of returning the native row identities.

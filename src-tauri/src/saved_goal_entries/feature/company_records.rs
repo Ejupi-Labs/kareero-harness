@@ -11,16 +11,19 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 mod commands;
+mod official_page;
 pub(crate) use commands::*;
 #[cfg(test)]
 use commands::{Confirm, Lookup, ReviewHandle, decode};
-use commands::{HistoryPage, Selected};
+use commands::{EvidenceKey, HistoryPage, Selected};
+use official_page::{DetailWitness, SourceDetail, SourceSelection};
 #[cfg(test)]
 mod tests;
 
 #[derive(Default)]
 pub(super) struct CompanyRecords {
     handles: BTreeMap<Uuid, StoredRow>,
+    source: SourceSelection<Box<SourceDetail>>,
 }
 
 struct StoredRow {
@@ -55,6 +58,7 @@ pub(crate) struct EarlierObservations {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct CompanyEvidence {
     company: CompanySummary,
+    evidence: Uuid,
     reason: String,
     original: CompanySourcePreview,
     current: CompanySourcePreview,
@@ -150,6 +154,8 @@ impl CompanyRecords {
         child: Uuid,
         listing: CompanyListing,
     ) -> Result<FollowedCompanyShelf, Unavailable> {
+        // A newly published shelf supersedes authority for any departed detail.
+        self.source = SourceSelection::Idle;
         let companies = match listing {
             CompanyListing::Unavailable => {
                 self.handles.clear();
@@ -241,7 +247,7 @@ impl Entries {
         caller: &Caller,
         child: Uuid,
         query: CompanyRead<'_>,
-        publish: impl FnOnce(&mut CompanyVisit, CompanyAnswer) -> Result<T, Unavailable>,
+        publish: impl FnOnce(&mut CompanyVisit, CompanyAnswer, DetailWitness) -> Result<T, Unavailable>,
     ) -> Result<T, Unavailable> {
         let issuer = self.company_issuer(window, caller, child)?;
         let (first, prior) = self.with_company_shelf_for(
@@ -271,17 +277,32 @@ impl Entries {
             return Err(Unavailable);
         }
         self.with_company_visit(caller, child, |visit| {
-            publish_current_company(&prior, &current, || publish(visit, released.finish()?))
+            publish_current_company(&prior, &current, || {
+                let (answer, files) = released.finish()?;
+                publish(
+                    visit,
+                    answer,
+                    DetailWitness {
+                        prior: prior.clone(),
+                        fresh: current.clone(),
+                        files,
+                    },
+                )
+            })
         })
     }
 
     fn read_current_company<R: tauri::Runtime>(
         &self,
         window: &WebviewWindow<R>,
-        input: Selected,
+        key: EvidenceKey,
     ) -> Result<CompanyEvidence, Unavailable> {
         let caller = Caller::from_window(window)?;
-        let Selected { entry, company } = input;
+        let EvidenceKey {
+            entry,
+            company,
+            evidence,
+        } = key;
         let saved = self.with_company_records(&caller, entry, |rows| {
             Ok(rows.selected(entry, company)?.saved.clone())
         })?;
@@ -290,7 +311,7 @@ impl Entries {
             &caller,
             entry,
             CompanyRead::Detail(&saved),
-            |visit, answer| {
+            |visit, answer, witness| {
                 let row = visit.records.selected(entry, company)?;
                 if row.saved != saved {
                     return Err(Unavailable);
@@ -299,8 +320,9 @@ impl Entries {
                     return Err(Unavailable);
                 };
                 use follow::CompanyCheckStatus as Status;
-                Ok(CompanyEvidence {
+                let response = CompanyEvidence {
                     company: row.summary(company),
+                    evidence,
                     reason: detail.reason,
                     original: preview(saved.label(), &detail.original),
                     current: preview(saved.label(), &detail.current),
@@ -312,7 +334,15 @@ impl Entries {
                         Status::WrongPublisher => "wrong_publisher",
                     },
                     earlier: row.earlier(detail.history),
-                })
+                };
+                visit.records.source.finish(
+                    key,
+                    Box::new(SourceDetail {
+                        expected: detail.expected,
+                        witness,
+                    }),
+                )?;
+                Ok(response)
             },
         )
     }
@@ -342,7 +372,7 @@ impl Entries {
             &caller,
             entry,
             CompanyRead::History(&saved, &cursor),
-            |visit, answer| {
+            |visit, answer, _| {
                 let row = visit.records.selected(entry, company)?;
                 if row.saved != saved
                     || !row
@@ -375,7 +405,7 @@ impl Entries {
             &caller,
             entry,
             CompanyRead::Original(&saved),
-            |visit, answer| {
+            |visit, answer, _| {
                 let row = visit.records.selected(entry, company)?;
                 let CompanyAnswer::Original(current) = answer else {
                     return Err(Unavailable);
@@ -403,7 +433,7 @@ impl Entries {
             &caller,
             entry,
             CompanyRead::Result(&receipt),
-            |visit, answer| {
+            |visit, answer, _| {
                 let CompanyAnswer::Original(saved) = answer else {
                     return Err(Unavailable);
                 };

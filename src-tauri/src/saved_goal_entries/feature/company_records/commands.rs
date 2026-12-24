@@ -1,4 +1,4 @@
-//! Exact main-window commands. Only submit_company_follow may call the writer.
+//! Exact main-window commands for deliberate company decisions and passive reads.
 use super::FollowedCompanyShelfError as Failure;
 use super::FollowedCompanyShelfError::StaleParent;
 use super::*;
@@ -47,6 +47,17 @@ pub(super) struct Selected {
     pub(super) entry: Uuid,
     #[serde(deserialize_with = "opaque")]
     pub(super) company: Uuid,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct EvidenceKey {
+    #[serde(deserialize_with = "opaque")]
+    pub(super) entry: Uuid,
+    #[serde(deserialize_with = "opaque")]
+    pub(super) company: Uuid,
+    #[serde(deserialize_with = "opaque")]
+    pub(super) evidence: Uuid,
 }
 
 #[derive(Deserialize)]
@@ -216,12 +227,18 @@ pub(crate) async fn read_followed_company<R: tauri::Runtime>(
     request: Request<'_>,
 ) -> Result<CompanyEvidence, Failure> {
     let input = decode::<Selected>(window.label(), request.body())?;
+    let caller = Caller::from_window(&window).map_err(|_| StaleParent)?;
+    // Reserve the selection before scheduling database work. The previous
+    // worker must never publish over a later selection of the same employer.
+    let key = state
+        .select_company_detail(&caller, input)
+        .map_err(|_| StaleParent)?;
     passive(
         window,
         Arc::clone(&state),
-        input.entry,
-        input.company,
-        move |entries, window| entries.read_current_company(window, input),
+        key.entry,
+        key.company,
+        move |entries, window| entries.read_current_company(window, key),
     )
     .await
 }
