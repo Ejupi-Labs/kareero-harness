@@ -285,7 +285,14 @@ describe('preparing the document language and facts', () => {
       setLanguage(app); app.control(choice).click();
       const type = app.control<HTMLSelectElement>('kind'), factChoice = app.control<HTMLInputElement>(choice);
       const review = app.control('review');
+      // Changing a selection keeps this form alive. A completed review
+      // actually replaces it, so only then can its old inputs be stale.
       factChoice.click(); app.control(choice).click();
+      expect(app.control(choice)).toBe(factChoice);
+      expect(app.control('kind')).toBe(type);
+      review.click(); await flush();
+      expect(app.service.review).toHaveBeenCalledOnce();
+      expect([type, factChoice, review].every(control => !control.isConnected)).toBe(true);
       const field = app.control<HTMLInputElement>('language');
       field.value = 'fr'; field.dispatchEvent(new Event('input'));
       type.value = 'cv'; type.dispatchEvent(new Event('change'));
@@ -294,8 +301,12 @@ describe('preparing the document language and facts', () => {
       expect(app.control<HTMLSelectElement>('kind').value).toBe('letter');
       expect(app.control<HTMLInputElement>(choice).checked).toBe(true);
       review.click();
-      expect(app.service.review).not.toHaveBeenCalled();
+      expect(app.service.review).toHaveBeenCalledOnce();
       app.control('review').click(); await flush();
+      expect(app.service.review).toHaveBeenCalledTimes(2);
+      expect(app.service.review).toHaveBeenLastCalledWith(expect.objectContaining({
+        kind: 'letter', language: 'fr', facts: [{ id: fact.id, revision: fact.revision, wording: fact.contribution }],
+      }));
       const save = app.control('save');
       expect(save.isConnected).toBe(true);
       app.view.dispose();
