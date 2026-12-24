@@ -113,7 +113,6 @@ const TABLES: [(&str, &str); 4] = [
     ("report_operations", OPERATIONS),
 ];
 
-#[cfg(test)]
 pub(super) fn initialize(
     rows: &PreparedRows<'_>,
     applicant: Uuid,
@@ -219,7 +218,6 @@ pub(super) fn has_admissions(rows: &PreparedRows<'_>) -> Result<bool, PrivateSto
 }
 
 /// Called only in the first durable admission transaction after recognizing the original format.
-#[cfg(test)]
 pub(super) fn enable_admissions(rows: &PreparedRows<'_>) -> Result<(), PrivateStoreUnavailable> {
     if !has_admissions(rows)? {
         rows.execute(ADMISSIONS, [])?;
@@ -289,4 +287,25 @@ pub(super) fn bounded_recorded_population(
         return Err(PrivateStoreUnavailable);
     }
     usize::try_from(count).map_err(|_| PrivateStoreUnavailable)
+}
+
+/// This check runs under the same exclusive transaction as admission. Keep
+/// earlier unresolved requests reachable and reserve no more than the maximum.
+pub(super) fn new_recording_available(
+    rows: &PreparedRows<'_>,
+    goal: Uuid,
+    occurrence: &[u8; 32],
+    maximum: usize,
+) -> Result<bool, PrivateStoreUnavailable> {
+    let count = bounded_recorded_population(rows, goal, occurrence, maximum)?;
+    if count == maximum {
+        return Ok(false);
+    }
+    let outstanding: bool = rows.query_row(
+        "SELECT EXISTS(SELECT 1 FROM report_operations
+         WHERE goal=?1 AND occurrence=?2 AND action='recorded' AND outcome<>'committed_original')",
+        params![goal.as_bytes(), occurrence],
+        |row| row.get(0),
+    )?;
+    Ok(!outstanding)
 }

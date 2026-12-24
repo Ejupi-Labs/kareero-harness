@@ -2,11 +2,9 @@
 //! known request uses a read-only journal and cannot acquire write authority.
 use super::*;
 use crate::campaign::prior_application_history::PostingReference;
-use std::sync::Mutex;
-// Reader commands issue a form ID and recover existing receipts. Only the
-// native storage tests currently supply the owner of the writing namespace.
 #[cfg(test)]
 use std::collections::HashMap;
+use std::sync::Mutex;
 
 #[path = "retry.rs"]
 mod retry;
@@ -22,8 +20,18 @@ pub(crate) struct ReportRequest {
     pub(super) application_date: Option<String>,
 }
 
-#[cfg(test)]
 impl ReportRequest {
+    /// A passive Check validates the exact selected scope and supplied fields
+    /// even when the owner proves that the report store has never been used.
+    pub(crate) fn validate_for(
+        &self,
+        held: &HeldSavedGoal<'_>,
+        posting: &OwnedPosting,
+    ) -> Result<(), PrivateStoreUnavailable> {
+        self.intent(&ReportSelection::from_entry(held, posting)?)?;
+        Ok(())
+    }
+
     fn intent(&self, selection: &ReportSelection) -> Result<Vec<u8>, PrivateStoreUnavailable> {
         if self.request_id.is_nil() {
             return Err(PrivateStoreUnavailable);
@@ -50,18 +58,15 @@ pub(crate) enum ReportResult {
         posting: PostingReference,
         report: ReportSummary,
     },
-    #[cfg(test)]
     Unconfirmed,
-    #[cfg(test)]
     ProvedAbsent,
-    #[cfg(test)]
     Unavailable,
 }
 
 struct PendingReport {
     id: Uuid,
     scope: HistoryEntryScope,
-    #[cfg(test)]
+    prepared: Option<ReportRequest>,
     claimed: Option<(ReportRequest, [u8; 32])>,
 }
 
@@ -73,7 +78,6 @@ pub(crate) struct OriginalReportForm {
     retries: Mutex<HashMap<Uuid, retry::RetryConsent>>,
 }
 
-#[cfg(test)]
 pub(crate) enum ReportAdmission {
     First(Box<NewReportSave>),
     ReadOriginal,
@@ -81,6 +85,7 @@ pub(crate) enum ReportAdmission {
 
 impl OriginalReportForm {
     /// Opening a form borrows one opaque correlation ID. This method has no store handles.
+    #[cfg(test)]
     pub(crate) fn offer(
         &self,
         held: &HeldSavedGoal<'_>,
@@ -101,15 +106,114 @@ impl OriginalReportForm {
         *state = Some(PendingReport {
             id,
             scope,
-            #[cfg(test)]
+            prepared: None,
             claimed: None,
         });
         Ok(id)
     }
 
+    /// The native form may withhold a fresh operation even when the settled
+    /// store contains no outstanding admissions. A claimed invocation can have
+    /// reached its write boundary before durable retention became observable.
+    pub(crate) fn limit_offer_to_current(
+        &self,
+        held: &HeldSavedGoal<'_>,
+        posting: &OwnedPosting,
+        projection: &mut PersonalReportProjection,
+    ) -> Result<(), PrivateStoreUnavailable> {
+        let scope = HistoryEntryScope::current(held, posting)?;
+        if projection.scope != scope {
+            return Err(PrivateStoreUnavailable);
+        }
+        let state = self
+            .first_save
+            .lock()
+            .map_err(|_| PrivateStoreUnavailable)?;
+        if let Some(offer) = state.as_ref() {
+            if offer.scope != scope {
+                return Err(PrivateStoreUnavailable);
+            }
+            if let Some(request) = &offer.prepared
+                && !projection.committed_request(request)
+            {
+                projection.withhold_new_report();
+            }
+        }
+        Ok(())
+    }
+
+    /// A separate deliberate action can rotate a settled form, after the
+    /// owner's fresh report-only projection verified both custody and capacity.
+    pub(crate) fn offer_fresh(
+        &self,
+        held: &HeldSavedGoal<'_>,
+        posting: &OwnedPosting,
+        projection: &PersonalReportProjection,
+    ) -> Result<Uuid, PrivateStoreUnavailable> {
+        let scope = HistoryEntryScope::current(held, posting)?;
+        if projection.scope != scope || !projection.new_report_offered() {
+            return Err(PrivateStoreUnavailable);
+        }
+        let mut state = self
+            .first_save
+            .lock()
+            .map_err(|_| PrivateStoreUnavailable)?;
+        if let Some(offer) = state.as_ref() {
+            if offer.scope != scope {
+                return Err(PrivateStoreUnavailable);
+            }
+            match &offer.prepared {
+                None => return Ok(offer.id),
+                Some(request) if projection.committed_request(request) => (),
+                Some(_) => return Err(PrivateStoreUnavailable),
+            }
+        }
+        let id = Uuid::new_v4();
+        *state = Some(PendingReport {
+            id,
+            scope,
+            prepared: None,
+            claimed: None,
+        });
+        Ok(id)
+    }
+
+    /// Validate before the physical owner can prepare a first-use pair. Only a
+    /// current, still-unclaimed offer may enter the writer. Any other request
+    /// can at most be compared through the existing exact passive read.
+    pub(crate) fn validate_save(
+        &self,
+        held: &HeldSavedGoal<'_>,
+        posting: &OwnedPosting,
+        request: &ReportRequest,
+    ) -> Result<bool, PrivateStoreUnavailable> {
+        let scope = HistoryEntryScope::current(held, posting)?;
+        request.intent(&scope.selection)?;
+        let mut state = self
+            .first_save
+            .lock()
+            .map_err(|_| PrivateStoreUnavailable)?;
+        let Some(offer) = state.as_mut() else {
+            return Ok(false);
+        };
+        if offer.scope != scope {
+            return Err(PrivateStoreUnavailable);
+        }
+        if offer.id != request.request_id {
+            return Ok(false);
+        }
+        match &offer.prepared {
+            None => {
+                offer.prepared = Some(request.clone());
+                Ok(true)
+            }
+            Some(original) if original == request => Ok(false),
+            Some(_) => Err(PrivateStoreUnavailable),
+        }
+    }
+
     /// The deliberate Save reacquires current selection and original store custody.
     /// A duplicate only qualifies for passive readback with the same frozen fields.
-    #[cfg(test)]
     pub(crate) fn claim(
         &self,
         held: &HeldSavedGoal<'_>,
@@ -130,6 +234,9 @@ impl OriginalReportForm {
             .as_mut()
             .filter(|offer| offer.id == request.request_id && offer.scope == scope)
             .ok_or(PrivateStoreUnavailable)?;
+        if offer.prepared.as_ref() != Some(request) {
+            return Err(PrivateStoreUnavailable);
+        }
         if let Some((original, original_store)) = &offer.claimed {
             return if original == request && *original_store == store {
                 Ok(ReportAdmission::ReadOriginal)
@@ -151,14 +258,12 @@ impl OriginalReportForm {
 /// The entry owner lends the current applicant, original goal and selected posting
 /// guard through SQLite completion. Its cut check must use already held, non-reentrant
 /// evidence. It may not reopen a registry, re-enter SQLite, or resolve another entry.
-#[cfg(test)]
 pub(crate) struct ReportSettlementLease<'a> {
     original: &'a HeldSavedGoal<'a>,
     posting: &'a OwnedPosting,
     current: &'a dyn Fn(PreparedPairUse) -> bool,
 }
 
-#[cfg(test)]
 impl<'a> ReportSettlementLease<'a> {
     pub(crate) fn hold(
         held: &'a HeldSavedGoal<'a>,
@@ -177,22 +282,24 @@ impl<'a> ReportSettlementLease<'a> {
     }
 }
 
-#[cfg(test)]
 struct ReportCommitCustody<'a, C> {
     store: &'a C,
     settlement: &'a ReportSettlementLease<'a>,
 }
-#[cfg(test)]
 impl<C: ReportWritingNamespace> PreparedPairCustody for ReportCommitCustody<'_, C> {
     fn originals_current(&self, at: PreparedPairUse) -> bool {
         self.store.originals_current(at)
             && self.store.selection() == self.settlement.original.applicant
             && (self.settlement.current)(at)
     }
+
+    fn admit_content_writes(&self) -> bool {
+        self.originals_current(PreparedPairUse::OriginalObjects)
+            && self.store.admit_content_writes()
+    }
 }
 
 /// A request supplied to a passive exact read cannot construct a first Save.
-#[cfg(test)]
 pub(crate) struct NewReportSave {
     request: ReportRequest,
     scope: HistoryEntryScope,
@@ -202,19 +309,16 @@ pub(crate) struct NewReportSave {
 
 /// The second transaction can only be reached by the original deliberate Save
 /// after its admission transaction has durably completed.
-#[cfg(test)]
 pub(crate) struct RetainedReportSave {
     admitted: NewReportSave,
     is_retry: bool,
 }
 
-#[cfg(test)]
 pub(crate) enum AdmissionFailure {
     Unavailable,
     Unconfirmed,
 }
 
-#[cfg(test)]
 impl NewReportSave {
     fn matches(
         &self,
@@ -242,7 +346,6 @@ impl NewReportSave {
         if !self.matches(custody, settlement, &pair) {
             return Err(AdmissionFailure::Unavailable);
         }
-        let pristine = empty_original_files(&pair).map_err(|_| AdmissionFailure::Unavailable)?;
         let selection = &self.scope.selection;
         let intent = self
             .request
@@ -267,10 +370,14 @@ impl NewReportSave {
         };
         let result = write_prepared_pair(pair, &joined, |rows| {
             check_owner(held, custody)?;
-            if pristine {
-                schema::initialize(rows, selection.applicant, &self.store)?;
-            } else {
-                schema::validate(rows, selection.applicant, &self.store)?;
+            schema::validate(rows, selection.applicant, &self.store)?;
+            if !schema::new_recording_available(
+                rows,
+                selection.goal,
+                &selection.occurrence,
+                previous_saves::MAX_PREVIOUS_SAVES,
+            )? {
+                return Err(PrivateStoreUnavailable);
             }
             schema::enable_admissions(rows)?;
             let request = self.request.request_id.as_bytes();
@@ -290,13 +397,14 @@ impl NewReportSave {
             )?;
             check_owner(held, custody)
         });
-        if !matches!(result, PreparedPairResult::CommittedCandidate(())) {
-            return Err(AdmissionFailure::Unconfirmed);
+        match result {
+            PreparedPairResult::CommittedCandidate(()) => Ok(RetainedReportSave {
+                admitted: self,
+                is_retry: false,
+            }),
+            PreparedPairResult::RolledBack => Err(AdmissionFailure::Unavailable),
+            PreparedPairResult::CheckOriginal => Err(AdmissionFailure::Unconfirmed),
         }
-        Ok(RetainedReportSave {
-            admitted: self,
-            is_retry: false,
-        })
     }
 
     /// One deliberate Save normally runs the admission and report transactions
@@ -333,7 +441,6 @@ impl NewReportSave {
 
 // Both transaction calls borrow the very same owner-held descriptors. Neither
 // call needs a new path lookup, a new descriptor, or a separately admitted pair.
-#[cfg(test)]
 fn lend_report_pair<'a>(pair: &PreparedPair<'a>) -> PreparedPair<'a> {
     PreparedPair {
         main: private_sqlite::PrivateStore {
@@ -348,7 +455,6 @@ fn lend_report_pair<'a>(pair: &PreparedPair<'a>) -> PreparedPair<'a> {
     }
 }
 
-#[cfg(test)]
 impl RetainedReportSave {
     pub(crate) fn record(
         self,
@@ -456,7 +562,6 @@ impl RetainedReportSave {
 
 /// Read the first revision joined to its exact committed request. A later
 /// same-posting report or correction cannot supply the original result.
-#[cfg(test)]
 pub(crate) fn read_recorded_original(
     pair: PreparedPair<'_>,
     custody: &impl ReportWritingNamespace,
@@ -492,13 +597,12 @@ pub(crate) fn recover_recorded_original(
     )
 }
 
-#[cfg(test)]
 enum OriginalReportLookup<'a> {
     Submitted(&'a ReportRequest),
+    #[cfg(test)]
     Retained(Uuid),
 }
 
-#[cfg(test)]
 fn check_original_report(
     pair: PreparedPair<'_>,
     custody: &impl ReportWritingNamespace,
@@ -514,7 +618,9 @@ fn check_original_report(
             Ok(intent) => (request.request_id, Some(intent)),
             Err(_) => return ReportResult::Unavailable,
         },
+        #[cfg(test)]
         OriginalReportLookup::Retained(id) if !id.is_nil() => (id, None),
+        #[cfg(test)]
         OriginalReportLookup::Retained(_) => return ReportResult::Unavailable,
     };
     let Ok(store) = physical_scope(&pair, custody) else {
@@ -568,6 +674,22 @@ fn check_original_report(
         if outcome != "committed_original" {
             return Ok(ReportResult::Unconfirmed);
         }
+        // A modern retained original must still join the same enrolled owner.
+        // Legacy committed receipts remain exact-read addressable under their
+        // recognized schema even when no historical admission was available.
+        if schema::has_admissions(rows)? {
+            let retained: bool = rows.query_row(
+                "SELECT EXISTS(SELECT 1 FROM report_admissions WHERE request=?1 AND enrollment IS NOT NULL)",
+                [request_id.as_bytes()],
+                |r| r.get(0),
+            )?;
+            if retained
+                && previous_saves::find_owned_original(rows, &selection, held, request_id)?
+                    .is_none()
+            {
+                return Ok(ReportResult::Unavailable);
+            }
+        }
         committed_original_receipt(rows, &selection, held, posting, request_id)
     });
     if check_owner(held, custody).is_err() {
@@ -587,7 +709,8 @@ pub(super) fn committed_original_receipt(
         "SELECT r.report,r.goal=?2 AND r.campaign=?3 AND r.assessment=?4 AND r.occurrence=?5
             AND r.official_authority=?6 AND r.official_tenant=?7 AND r.official_posting=?8,
             v.revision,v.request,v.recorded_at,v.change,v.channel,v.application_date,
-            o.frozen_intent,o.action='recorded' AND o.goal=r.goal AND o.occurrence=r.occurrence
+            o.frozen_intent,o.action='recorded' AND o.outcome='committed_original'
+                AND o.goal=r.goal AND o.occurrence=r.occurrence
          FROM applicant_reports r JOIN report_revisions v ON v.report=r.report AND v.revision=1 AND v.request=r.original_request
          JOIN report_operations o ON o.request=v.request AND o.report=r.report AND o.revision=v.revision
          WHERE r.original_request=?1",
