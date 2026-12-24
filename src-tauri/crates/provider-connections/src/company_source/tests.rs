@@ -217,11 +217,23 @@ fn preserves_the_ordinary_company_without_exact_opening_evidence() {
 #[test]
 fn alternate_properties_and_contexts_cannot_redefine_the_hiring_organization() {
     for (field, value) in [
-        ("https://schema.org/hiringOrganization", json!({"@id":"#other"})),
+        (
+            "https://schema.org/hiringOrganization",
+            json!({"@id":"#other"}),
+        ),
         ("schema:hiringOrganization", json!({"@id":"#other"})),
-        ("https://schema.org/url", json!("https://alder.example/another")),
-        ("company", json!({"@context":{"name":"https://schema.org/hiringOrganization"},"name":"Other"})),
-        ("different", json!({"@context":["https://schema.org",{"@vocab":"https://other.example/"}]})),
+        (
+            "https://schema.org/url",
+            json!("https://alder.example/another"),
+        ),
+        (
+            "company",
+            json!({"@context":{"name":"https://schema.org/hiringOrganization"},"name":"Other"}),
+        ),
+        (
+            "different",
+            json!({"@context":["https://schema.org",{"@vocab":"https://other.example/"}]}),
+        ),
     ] {
         let mut graph = opening_graph();
         graph["@graph"][1][field] = value;

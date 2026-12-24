@@ -961,7 +961,10 @@ fn unambiguous_declarations(
             || (!is_job
                 && (schema_type(value, &["JobPosting"]) || redeclares_node(object, job_node, page)))
             || object.get("@context").is_some_and(|context| {
-                !matches!(context.as_str(), Some("https://schema.org" | "https://schema.org/"))
+                !matches!(
+                    context.as_str(),
+                    Some("https://schema.org" | "https://schema.org/")
+                )
             })
             || object.keys().any(|key| {
                 key.contains([':', '/', '#'])
