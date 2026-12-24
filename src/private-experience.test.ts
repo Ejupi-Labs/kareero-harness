@@ -90,3 +90,27 @@ test('requires a current owner before releasing a late reply', async () => {
   expect(root.textContent).not.toContain('Private text');
   expect(root.querySelector('textarea,b')).toBeNull();
 });
+
+test('a later editor can read the winning note without giving up or resending its draft', async () => {
+  const open = vi.fn<PrivateExperiencePort['open']>()
+    .mockResolvedValueOnce(ready('first', null))
+    .mockResolvedValueOnce(ready('latest', '<b>Other note</b>'));
+  const save = vi.fn(async (): Promise<NoteResult> => ({ status: 'conflict' }));
+  const { root, editor } = mount({ open, save });
+  find('Open private note').click();
+  await settle();
+  find('Add note').click();
+  typeNote('My pending draft');
+  find('Save note').click();
+  await settle();
+  expect(root.querySelector('textarea')).toBeNull();
+  find('Read current note').click();
+  await settle();
+  expect(root.querySelector('textarea')?.value).toBe('My pending draft');
+  expect(root.textContent).toContain('<b>Other note</b>');
+  expect(root.querySelector('b')).toBeNull();
+  expect(save).toHaveBeenCalledTimes(1);
+  expect(editor.mayLeave()).toBe(false);
+  find('Discard changes').click();
+  expect(editor.mayLeave()).toBe(true);
+});
