@@ -1,5 +1,6 @@
 //! Native report storage on a prepared pair supplied by the applicant's writing-namespace owner.
 mod admission;
+mod amendment;
 mod continuation;
 pub(crate) use continuation::HistoryContinuations;
 mod page;
@@ -7,6 +8,7 @@ pub(crate) use page::*;
 mod previous_saves;
 mod schema;
 pub(crate) use admission::*;
+pub(crate) use amendment::*;
 #[cfg(test)]
 use previous_saves::read_previous_report_saves;
 pub(crate) use previous_saves::{
@@ -283,7 +285,7 @@ impl ReportedChannel {
     }
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum ReportOrigin {
     ApplicantReported,
@@ -312,7 +314,7 @@ fn validate_application_date(value: Option<&str>) -> Result<(), PrivateStoreUnav
     Ok(())
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ReportSummary {
     report_id: Uuid,

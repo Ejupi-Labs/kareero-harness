@@ -1580,3 +1580,6 @@ fn ordinary_check_requires_its_original_admission_but_preserves_legacy_receipts(
         },
     );
 }
+
+#[path = "amendment_tests.rs"]
+mod amendment;

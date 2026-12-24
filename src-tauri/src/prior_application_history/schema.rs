@@ -252,6 +252,31 @@ pub(super) fn enable_invocation_fences(
     Ok(())
 }
 
+/// Keep the entire recognized unindexed operation ledger readable. A full
+/// ledger is still valid, but no transaction may append a further operation.
+pub(super) fn operation_append_available(
+    rows: &PreparedRows<'_>,
+) -> Result<bool, PrivateStoreUnavailable> {
+    let indexed: bool = rows.query_row(
+        "SELECT sql=?1 FROM sqlite_schema WHERE type='table' AND name='report_operations'",
+        [SCOPED_OPERATIONS],
+        |row| row.get(0),
+    )?;
+    if indexed {
+        return Ok(true);
+    }
+    const LEGACY_OPERATION_LIMIT: i64 = 256;
+    let inspected: i64 = rows.query_row(
+        "SELECT count(*) FROM (SELECT request FROM report_operations LIMIT ?1)",
+        [LEGACY_OPERATION_LIMIT + 1],
+        |row| row.get(0),
+    )?;
+    if inspected > LEGACY_OPERATION_LIMIT {
+        return Err(PrivateStoreUnavailable);
+    }
+    Ok(inspected < LEGACY_OPERATION_LIMIT)
+}
+
 /// Older exact layouts predate the posting index. Limit the whole operation
 /// table inspected on those stores before applying the posting filter.
 pub(super) fn bounded_recorded_population(
@@ -260,22 +285,7 @@ pub(super) fn bounded_recorded_population(
     occurrence: &[u8; 32],
     maximum: usize,
 ) -> Result<usize, PrivateStoreUnavailable> {
-    let indexed: bool = rows.query_row(
-        "SELECT sql=?1 FROM sqlite_schema WHERE type='table' AND name='report_operations'",
-        [SCOPED_OPERATIONS],
-        |row| row.get(0),
-    )?;
-    if !indexed {
-        const LEGACY_OPERATION_LIMIT: i64 = 256;
-        let inspected: i64 = rows.query_row(
-            "SELECT count(*) FROM (SELECT request FROM report_operations LIMIT ?1)",
-            [LEGACY_OPERATION_LIMIT + 1],
-            |row| row.get(0),
-        )?;
-        if inspected > LEGACY_OPERATION_LIMIT {
-            return Err(PrivateStoreUnavailable);
-        }
-    }
+    operation_append_available(rows)?;
     let limit = i64::try_from(maximum + 1).map_err(|_| PrivateStoreUnavailable)?;
     let count: i64 = rows.query_row(
         "SELECT count(*) FROM (SELECT request FROM report_operations
@@ -298,7 +308,7 @@ pub(super) fn new_recording_available(
     maximum: usize,
 ) -> Result<bool, PrivateStoreUnavailable> {
     let count = bounded_recorded_population(rows, goal, occurrence, maximum)?;
-    if count == maximum {
+    if count == maximum || !operation_append_available(rows)? {
         return Ok(false);
     }
     let outstanding: bool = rows.query_row(
@@ -308,4 +318,20 @@ pub(super) fn new_recording_available(
         |row| row.get(0),
     )?;
     Ok(!outstanding)
+}
+
+#[cfg(test)]
+pub(super) fn initialize_unindexed_fixture(
+    rows: &PreparedRows<'_>,
+    applicant: Uuid,
+    scope: &[u8; 32],
+) -> Result<(), PrivateStoreUnavailable> {
+    for (_, definition) in TABLES {
+        rows.execute(definition, [])?;
+    }
+    rows.execute(
+        "INSERT INTO report_store VALUES(1, 'kareero-applicant-reported-history', 1, ?1, ?2)",
+        params![applicant.as_bytes(), scope],
+    )?;
+    validate(rows, applicant, scope)
 }
