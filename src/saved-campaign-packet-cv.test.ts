@@ -323,10 +323,10 @@ async function openDraftReader(variant: 'earlier' | 'active' = 'earlier') {
   const candidate = { version: 1, status: 'candidate', goalId: earlier.selection.goalId,
     campaignId: earlier.campaignId, assessmentId: earlier.assessmentId, title: 'Warehouse role', organization: null,
     officialIdentity: draftIdentity, candidateDigest: 'f'.repeat(64) };
-  const answers: { draft: unknown; listing: unknown } = { draft: first, listing: candidate };
+  const answers: { draft: unknown; listing: unknown; file?: unknown } = { draft: first, listing: candidate };
   const data = mount((name, args) => {
     if (name === read && (args.input as typeof reference).memberIndex === 0)
-      return { state: 'confirmed', reference: saved, review };
+      return answers.file ?? { state: 'confirmed', reference: saved, review };
     if (name === compare) return { ...matched, reference: saved, review };
     if (name === candidateCheck) return answers.listing;
     if (name === draftRead) return answers.draft;
@@ -443,4 +443,39 @@ it('finishes one draft read through repeated activation and a held second press'
   await flush();
   expect(outcome()).toBe(ready); expect(names()).toHaveLength(count);
   expect(names().filter(name => name === draftRead)).toHaveLength(2);
+});
+
+it('keeps the previous Word check in context after the latest file cannot be verified', async () => {
+  const { panel, button, outcome, answers } = await openDraftReader();
+  press(action(panel, 'Compare saved text')); await flush();
+  const prior = panel.querySelector('.saved-cv-text')!;
+  expect(prior.textContent).toContain('Original narrative.');
+  answers.file = { state: 'unavailable', reason: 'file_unconfirmed' };
+  press(button);
+  await vi.waitFor(() => expect(outcome()?.textContent).toContain('Could not verify the original Word file again'));
+  press(action(panel, 'Close comparison'));
+  expect(document.activeElement).toBe(button);
+  expect(panel.querySelector('.saved-cv-text')).toBe(prior);
+  expect(panel.querySelector('.feedback')?.textContent).toContain('earlier check');
+  expect(panel.querySelector('.feedback')?.textContent).not.toContain('Text matches');
+});
+
+it('retires selected progress after release without disturbing the selection or continuing the draft lookup', async () => {
+  const { panel, answers, first, button, names, outcome } = await openDraftReader();
+  const held = deferred(); answers.draft = held.response;
+  press(button);
+  await vi.waitFor(() => expect(names().at(-1)).toBe(draftRead));
+  const progress = panel.querySelector<HTMLElement>('[role="status"]')!;
+  const selection = document.getSelection()!;
+  selection.selectAllChildren(progress);
+  document.dispatchEvent(new Event('selectionchange'));
+  held.deliver(first); await flush();
+  expect(selection.toString()).toBe('Checking the latest saved draft…');
+  expect(document.activeElement).toBe(button);
+  selection.removeAllRanges();
+  document.dispatchEvent(new Event('selectionchange'));
+  expect(progress.textContent).toContain('choose Compare with current draft');
+  expect(names().at(-1)).toBe(draftRead); expect(outcome()).toBeNull();
+  answers.draft = first; press(button);
+  await vi.waitFor(() => expect(outcome()?.textContent).toContain('Same wording and order'));
 });
