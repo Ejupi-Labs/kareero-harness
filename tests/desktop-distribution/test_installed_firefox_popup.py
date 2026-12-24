@@ -5002,6 +5002,35 @@ class FirefoxPopupControls(unittest.TestCase):
         session.key = Mock()
         return session
 
+    def test_pre_request_refuses_a_stable_wrong_first_listing_before_any_input(self):
+        for expected in (firefox.EMPLOYER, firefox.SOURCE, firefox.URL, firefox.EXCERPT):
+            for fault in ("different", "missing", "role"):
+                with self.subTest(field=expected, fault=fault):
+                    original = self.pre_request_view("Allow local delivery")
+                    field = next(item for item in original if firefox.value(item) == expected)
+                    if fault == "different":
+                        field["name"] = field["text"] = "Another listing"
+                    elif fault == "role":
+                        field["role"] = "label"
+                    else:
+                        original.remove(field)
+                    session = self.pre_request_session(original, [original] * 4)
+                    with self.permission_clock(), self.failure("firefox-permission-pre-request-popup"):
+                        session.grant_native_offer(original, STAMP)
+                    session.key.assert_not_called()
+                    session.click_permission_offer.assert_not_called()
+                    self.assertFalse(session.permission_request_started)
+
+    def test_pre_request_keeps_the_reviewed_offscreen_fields_after_scrolling_back(self):
+        original = self.pre_request_view("Allow local delivery")
+        for item in original:
+            if firefox.value(item) in {firefox.URL, firefox.EXCERPT}:
+                item["rect"] = (20, 4200, 40, 20)
+        session = self.pre_request_session(original, [original] * 3)
+        with self.permission_clock():
+            session.grant_native_offer(original, STAMP)
+        self.assertEqual([item.args[0] for item in session.key.call_args_list], ["Return"])
+
     def test_pre_request_waits_after_one_tab_until_two_fresh_views_agree_then_reproves_return(self):
         old = self.pre_request_view("Read this listing")
         desired = self.pre_request_view("Allow local delivery")
