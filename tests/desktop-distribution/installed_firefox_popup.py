@@ -4821,20 +4821,20 @@ class FirefoxSession:
         require(not any("SELECTED" in row["states"] and not VISIBLE <= row["states"] for row in tabs), selected)
         inventory_reason = refusal("tab-inventory")
         original = self.preopen_tree.selected
-        if tree.selected is None:
-            present = native_tab_inventory(tree)
-            expected = native_tab_inventory(self.preopen_tree)
-            require(present in (expected, expected - {original}), inventory_reason)
+        require(tree.selected in (None, original), selected)
+        present = native_tab_inventory(tree)
+        expected = native_tab_inventory(self.preopen_tree)
+        retiring = after_request and allow_unselected and present < expected
+        require(present == expected or retiring, inventory_reason)
+        if retiring or tree.selected is None:
             visible_tabs = {identity: visible for _, identity, visible in tree.nodes if identity in present}
             witnessed = {(*native_identity(row)[1:], row["role"]): row for row in tabs}
-            require(len(witnessed) == len(tabs) and witnessed.keys() == present, selected)
+            require(len(witnessed) == len(tabs) and witnessed.keys() == present,
+                    inventory_reason if retiring else selected)
             if original in present:
                 require(visible_tabs[original] and witnessed[original]["name"] == TITLE, selected)
             require(all(visible_tabs[identity] == visible for _, identity, visible in self.preopen_tree.nodes
-                        if identity in present and identity != original), inventory_reason)
-        else:
-            require(tree.selected == original, selected)
-            require(native_tab_inventory(tree) == native_tab_inventory(self.preopen_tree), inventory_reason)
+                        if identity in present), inventory_reason)
         return rows, frame, tree
 
     def close_permission_clear(self, rows, frame, reason):
@@ -4966,10 +4966,12 @@ class FirefoxSession:
                 self.finish_close(deadline, timeout_reason=CLOSE_TREE_LOST)
                 return
             prompt = quit_prompt(rows, frame, tree, self.process.pid)
-            if tree.selected is None:
-                require(prompt is None, CLOSE_SELECTION_LOST)
+            retiring = native_tab_inventory(tree) < native_tab_inventory(self.preopen_tree)
+            if retiring or tree.selected is None:
+                reason = "firefox-close-after-tab-inventory" if tree.selected is not None else CLOSE_SELECTION_LOST
+                require(prompt is None, "firefox-close-after-tab-inventory" if retiring else reason)
                 self.close_selection_lost(rows, frame, tree)
-                self.finish_close(deadline, timeout_reason=CLOSE_SELECTION_LOST)
+                self.finish_close(deadline, timeout_reason=reason)
                 return
             if prompt is not None:
                 try:

@@ -6118,7 +6118,8 @@ class FirefoxPopupControls(unittest.TestCase):
         session.close_grace = Mock(return_value=None)
         session.require_retired = Mock()
         rows, frame, _, _ = self.quit_rows()
-        session.closing_surface = Mock(return_value=(rows, frame, self.quit_tree(rows, frame)))
+        session.preopen_tree = self.quit_tree(rows, frame)
+        session.closing_surface = Mock(return_value=(rows, frame, session.preopen_tree))
         return session
 
     def test_close_direct_exit_and_tree_loss_never_answer_a_question(self):
@@ -6294,6 +6295,124 @@ class FirefoxPopupControls(unittest.TestCase):
                     session.key.assert_called_once_with("ctrl+q", "firefox-close-input")
                     session.process.wait.assert_called_once()
                     self.assertEqual("firefox-closed" in session.observations, reason is None)
+
+    def retiring_tab_rows(self, rows, survivors):
+        _, frame, tab = rows
+        root, selected, hidden = frame["native_tree"]
+        nodes = [root]
+        if "selected" in survivors:
+            nodes.append(selected)
+        else:
+            rows.remove(tab)
+        if "hidden" in survivors:
+            path = (*frame["path"], len(nodes) - 1)
+            rows.append(dict(row("Another tab", "page tab", ancestors=tab["ancestors"], visible=False),
+                             path=path, native_path=hidden[1], owner=PID))
+            nodes.append((path, *hidden[1:]))
+        frame["native_tree"] = tuple(nodes)
+        return rows
+
+    def test_close_waits_for_retiring_tabs_with_or_without_the_original_selection(self):
+        for survivors in (("selected",), ("hidden",), ()):
+            timeout_reason = ("firefox-close-after-tab-inventory" if "selected" in survivors
+                              else "firefox-close-after-tab-selection")
+            for outcome, reason in ((0, None), (1, "firefox-close-exit"),
+                                    (firefox.subprocess.TimeoutExpired("Firefox", 20),
+                                     timeout_reason),
+                                    (0, "firefox-retirement")):
+                with self.subTest(survivors=survivors, reason=reason):
+                    session, rows_at = self.closing_actor()
+                    retiring = self.retiring_tab_rows(rows_at(0), survivors)
+                    session.snapshot = Mock(side_effect=[rows_at(0), rows_at(0), retiring])
+                    session.process.wait.side_effect = [outcome]
+                    if reason == "firefox-retirement":
+                        session.require_retired.side_effect = CheckFailure(reason)
+                    if reason is None:
+                        session.close()
+                    else:
+                        with self.failure(reason):
+                            session.close()
+                    self.assertEqual(session.snapshot.call_count, 3)
+                    session.key.assert_called_once_with("ctrl+q", "firefox-close-input")
+                    session.process.wait.assert_called_once()
+                    self.assertEqual("firefox-closed" in session.observations, reason is None)
+
+    def test_close_rejects_retiring_subset_before_quit_or_at_either_question_read(self):
+        for phase in ("before", "first-question", "second-question"):
+            with self.subTest(phase=phase):
+                session, rows_at = self.closing_actor()
+                question_rows, question_frame, _, _ = self.quit_rows()
+                prompt = question_rows[2:]
+                prompt_nodes = self.quit_tree(question_rows, question_frame).nodes[1:]
+
+                def question(retiring):
+                    rows = rows_at(0)
+                    if retiring:
+                        self.retiring_tab_rows(rows, ("selected",))
+                    frame = rows[1]
+                    index = len(frame["native_tree"]) - 1
+                    items = [dict(item, path=(*item["path"][:2], index, *item["path"][3:]))
+                             for item in prompt]
+                    frame["native_tree"] += tuple((item["path"], *identity, visible)
+                                                 for item, (_, identity, visible) in zip(items, prompt_nodes))
+                    return rows + items
+
+                if phase == "before":
+                    samples = [self.retiring_tab_rows(rows_at(0), ("selected",))]
+                else:
+                    samples = [rows_at(0), rows_at(0)]
+                    if phase == "second-question":
+                        samples.append(question(False))
+                    samples.append(question(True))
+                session.snapshot = Mock(side_effect=samples)
+                reason = "before" if phase == "before" else "after"
+                with self.failure(f"firefox-close-{reason}-tab-inventory"):
+                    session.close()
+                if phase == "before":
+                    session.key.assert_not_called()
+                else:
+                    session.key.assert_called_once_with("ctrl+q", "firefox-close-input")
+                session.process.wait.assert_not_called()
+                self.assertEqual(session.snapshot.call_count, len(samples))
+
+    def test_close_rejects_unproved_retained_rows_or_new_surfaces_during_retirement(self):
+        for change, reason in (("visibility", "after-tab-inventory"), ("missing-row", "after-tab-inventory"),
+                               ("foreign-row", "after-native-topology"), ("replacement", "after-tab-inventory"),
+                               ("hidden-extra", "after-tab-inventory"), ("hidden-dialog", "question"),
+                               ("clipped-dialog", "question"), ("pending", "question")):
+            with self.subTest(change=change):
+                session, rows_at = self.closing_actor()
+                rows = self.retiring_tab_rows(rows_at(0), ("hidden",))
+                _, frame, other = rows
+                root, hidden = frame["native_tree"]
+                if change == "visibility":
+                    other["states"].add("SHOWING")
+                    frame["native_tree"] = (root, (*hidden[:-1], True))
+                elif change == "missing-row":
+                    rows.remove(other)
+                elif change == "foreign-row":
+                    other["native_path"] = "/foreign"
+                elif change == "replacement":
+                    other["native_path"] = "/replacement"
+                    frame["native_tree"] = (root, (hidden[0], "/replacement", *hidden[2:]))
+                elif change == "hidden-extra":
+                    frame["native_tree"] += (((0, 0, 1), "/extra", PID, "page tab", False),)
+                elif change == "hidden-dialog":
+                    frame["native_tree"] += (((0, 0, 1), "/dialog", PID, "dialog", False),)
+                else:
+                    role = "dialog" if change == "clipped-dialog" else "notification"
+                    surface = dict(row("", role, ancestors=other["ancestors"], rect=(-100, 10, 200, 200)),
+                                   path=(0, 0, 1), native_path="/surface", owner=PID)
+                    if change == "pending":
+                        surface["permission_marks"] = frozenset({"notification"})
+                    rows.append(surface)
+                    frame["native_tree"] += ((surface["path"], "/surface", PID, role, True),)
+                session.snapshot = Mock(side_effect=[rows_at(0), rows_at(0), rows])
+                with self.failure(f"firefox-close-{reason}"):
+                    session.close()
+                session.key.assert_called_once_with("ctrl+q", "firefox-close-input")
+                session.process.wait.assert_not_called()
+                self.assertEqual(session.snapshot.call_count, 3)
 
     def test_close_lost_selection_never_accepts_replacement_or_other_native_input(self):
         for change, reason in (("substitute", "tab-inventory"), ("extra-hidden", "tab-inventory"),
