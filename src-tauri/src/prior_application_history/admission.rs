@@ -21,6 +21,17 @@ pub(crate) struct ReportRequest {
 }
 
 impl ReportRequest {
+    /// A passive Check validates the exact selected scope and supplied fields
+    /// even when the owner proves that the report store has never been used.
+    pub(crate) fn validate_for(
+        &self,
+        held: &HeldSavedGoal<'_>,
+        posting: &OwnedPosting,
+    ) -> Result<(), PrivateStoreUnavailable> {
+        self.intent(&ReportSelection::from_entry(held, posting)?)?;
+        Ok(())
+    }
+
     fn intent(&self, selection: &ReportSelection) -> Result<Vec<u8>, PrivateStoreUnavailable> {
         if self.request_id.is_nil() {
             return Err(PrivateStoreUnavailable);
