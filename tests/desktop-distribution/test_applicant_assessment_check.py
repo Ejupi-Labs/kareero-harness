@@ -26,13 +26,13 @@ REPORT_STEPS = {
                       "original_email", "sibling_email", "namesake", "unrelated", "complete"),
     "report-editor": ("handoff", "applicant", "history", "originals", "correction_offer",
                       "correction_save", "correction_check", "withdrawal_offer", "withdrawal_check",
-                      "earlier_correction", "original_email", "sibling_email", "namesake", "unrelated", "complete"),
+                      "earlier_correction", "responses", "original_email", "sibling_email", "namesake", "unrelated", "complete"),
     "report-verifier": ("handoff", "applicant", "history", "chain", "correction_check", "withdrawal_check",
-                        "originals", "original_email", "sibling_email", "namesake", "unrelated", "complete"),
+                        "originals", "responses", "original_email", "sibling_email", "namesake", "unrelated", "complete"),
     "report-retainer": ("handoff", "applicant", "history", "retained", "shortlist", "namesake", "complete"),
     "report-resolver": ("handoff", "applicant", "history", "fenced", "shortlist", "namesake", "complete"),
-    "report-retrier": ("handoff", "applicant", "history", "recovered", "shortlist", "namesake", "complete"),
-    "report-witness": ("handoff", "applicant", "history", "committed", "shortlist", "namesake", "complete"),
+    "report-retrier": ("handoff", "applicant", "history", "recovered", "responses", "shortlist", "namesake", "complete"),
+    "report-witness": ("handoff", "applicant", "history", "committed", "responses", "shortlist", "namesake", "complete"),
 }
 
 
@@ -194,9 +194,18 @@ class AssessmentChecks(unittest.TestCase):
             if case in ("report-retainer", "report-resolver", "report-retrier", "report-witness"):
                 count = 2 if case in ("report-retainer", "report-resolver") else 3
                 signal = f"KAREERO_PERSONAL_APPLICATION_CHECK {case.split('-')[1]} originals=3 reports={count} namesakes=1"
+            responses = {"report-editor": 1, "report-verifier": 1, "report-retrier": 2, "report-witness": 2}.get(case)
+            if responses is not None:
+                signal += f" responses={responses}"
             self.assertEqual(CHECKS[case], signal)
             output = self.result(case)
             check_output(case, output)
+            if responses is not None:
+                for bad in (signal.removesuffix(f" responses={responses}"),
+                            signal.replace(f"responses={responses}", f"responses={3 - responses}"),
+                            signal + f" responses={responses}"):
+                    with self.assertRaises(CheckFailed):
+                        check_output(case, output.replace(signal, bad))
             if case in ("report-retainer", "report-resolver", "report-retrier", "report-witness"):
                 for changed in (signal.replace("originals=3", "originals=2"),
                                 signal.replace(f"reports={count}", f"reports={5 - count}"),
