@@ -520,6 +520,81 @@ class KeyboardEvidence(unittest.TestCase):
                 app.check_fact(name)
             self.assertEqual(app.keys, ['space'])
 
+    @staticmethod
+    def draft_comparison_rows():
+        facts = tuple({'id': f'fact-{n}', 'revision': f'revision-{n}', 'contribution': words, 'source': source}
+                      for n, (words, source) in enumerate(cv.FACTS, 1))
+        order = [{'id': fact['id'], 'revision': fact['revision']} for fact in facts]
+        file = SimpleNamespace(document=SimpleNamespace(version='original-version'),
+                               original_revision={'ordinal': 1, 'order': order},
+                               later_revision={'ordinal': 2, 'order': list(reversed(order))})
+        summary = '2 sections changed · Revision 2'
+        rows = [row('root', None, 'section'), row('draft', 'root', 'section'),
+                row('close', 'draft', 'push button', cv.action_label('Close comparison', file.document.version),
+                    states=cv.AVAILABLE), row('group', 'draft', 'panel', summary,
+                    states={'FOCUSED', 'FOCUSABLE'}), row('summary', 'group', 'paragraph', text=summary),
+                row('version', 'group', 'paragraph', text='Saved Word · CV variant.docx · Version original-version'),
+                row('scope', 'group', 'paragraph', text='Only saved text and order are compared. Unsaved edits and page layout are excluded.')]
+        rows[3]['label_ids'] = ('summary',)
+        for number, fact in enumerate(facts):
+            block = f'block-{number}'
+            rows.extend([row(block, 'group', 'section'), row(f'kind-{number}', block, 'heading', 'Order changed'),
+                         row(f'old-{number}', block, 'section'), row(f'old-label-{number}', f'old-{number}', 'text', text=f'Saved Word · Paragraph {number+2}'),
+                         row(f'old-words-{number}', f'old-{number}', 'paragraph', text=fact['contribution']),
+                         row(f'new-{number}', block, 'section'), row(f'new-label-{number}', f'new-{number}', 'text', text=f'Current draft · Paragraph {3-number}'),
+                         row(f'new-words-{number}', f'new-{number}', 'paragraph', text=fact['contribution'])])
+        return rows, file, SimpleNamespace(facts=facts)
+
+    def test_draft_comparison_requires_both_reversed_sections_and_original_version(self):
+        rows, file, inputs = self.draft_comparison_rows()
+        groups = cv.draft_comparison_groups(rows, file, inputs)
+        ids = {node['id'] for group in groups for node in group}
+        self.assertTrue({'summary', 'version', 'scope', 'kind-0', 'kind-1', 'old-label-0', 'old-label-1',
+                         'new-label-0', 'new-label-1', 'old-words-0', 'old-words-1', 'new-words-0', 'new-words-1'} <= ids)
+        for key, change in [('summary', {'text': '1 section changed · Revision 2'}),
+                            ('version', {'text': 'Saved Word · CV variant.docx · Version peer'}),
+                            ('new-label-0', {'text': 'Current draft · Paragraph 2'}),
+                            ('new-words-0', {'text': inputs.facts[1]['contribution']}),
+                            ('kind-0', {'name': 'Wording changed'}),
+                            ('new-words-1', {'parent': 'root'}),
+                            ('new-words-1', {'states': {'VISIBLE', 'EDITABLE'}}),
+                            ('group', {'label_ids': ('version',)})]:
+            with self.subTest(key=key, change=change):
+                broken = [dict(item, **change) if item['id'] == key else item for item in rows]
+                with self.assertRaises(cv.WindowFailure):
+                    cv.draft_comparison_groups(broken, file, inputs)
+        for broken in (rows[:-1], rows + [row('extra', 'block-1', 'paragraph', text='Unattributed wording')],
+                       rows + [row('extra', 'group', 'heading', 'Order changed')]):
+            with self.assertRaises(cv.WindowFailure):
+                cv.draft_comparison_groups(broken, file, inputs)
+
+    def test_return_requires_same_visible_comparison_control_without_keyboard_navigation(self):
+        rows, file, _ = self.draft_comparison_rows()
+        label = cv.action_label('Compare with current draft', file.document.version)
+        node = row('compare', 'draft', 'push button', label, states=cv.AVAILABLE | {'FOCUSED'})
+        view = (0, 0, 960, 700)
+        base = rows[:2] + [node]
+        self.assertTrue(cv.draft_comparison_returned(base, view, file))
+        for broken in (base + [rows[3]], base[:-1] + [dict(node, states=cv.AVAILABLE)],
+                       base[:-1] + [dict(node, name=cv.action_label('Compare with current draft', 'peer'))],
+                       base[:-1] + [dict(node, rect=(5, 800, 50, 20))]):
+            self.assertFalse(cv.draft_comparison_returned(broken, view, file))
+
+    def test_cold_comparison_opens_and_closes_without_replacing_approved_text(self):
+        rows, file, inputs = self.draft_comparison_rows()
+        actor, workspace = Mock(), Mock()
+        workspace.snapshot.return_value = 'same native originals'
+        with patch.object(cv, 'comparison_groups', return_value=[[rows[4]]]):
+            cv.compare_current_draft(actor, workspace, file, inputs)
+        labels = [call.args[0] for call in actor.activate.call_args_list]
+        self.assertEqual(labels, [cv.action_label('Compare with current draft', file.document.version),
+                                  cv.action_label('Close comparison', file.document.version)])
+        self.assertEqual([call.args[0] for call in actor.mark.call_args_list],
+                         ['cold-draft-comparison-confirmed', 'cold-draft-comparison-closed'])
+        self.assertTrue(actor.wait.called)
+        self.assertGreaterEqual(actor.scan.call_count, 2)
+        actor.key.assert_not_called()
+
     def test_document_language_is_entered_before_reviewing_the_real_facts(self):
         class JourneyRecorder:
             def __init__(self):

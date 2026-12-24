@@ -36,6 +36,21 @@ class VisitControls(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 visit.validate_result(dict(receipt, reason=reason + ' private value'), pins, 1)
 
+    def test_installed_receipt_requires_the_real_comparison_and_its_close_in_order(self):
+        at = visit.PHASES.index('cold-original-text-compared') + 1
+        self.assertEqual(visit.PHASES[at:at+3], ('cold-draft-comparison-confirmed',
+            'cold-draft-comparison-closed', 'cold-inspection-uninspected'))
+        pins = SimpleNamespace(fields=lambda: {'syntheticPin': 'a' * 64})
+        passed = visit.Progress()
+        for phase in visit.PHASES:
+            passed.mark(phase)
+        receipt = visit.result(pins, passed, passed=True)
+        for observations in (list(visit.PHASES[:at] + visit.PHASES[at+1:]),
+                             list(visit.PHASES[:at] + tuple(reversed(visit.PHASES[at:at+2])) + visit.PHASES[at+2:]),
+                             list(visit.PHASES[:at+1] + visit.PHASES[at:])):
+            with self.assertRaises(RuntimeError):
+                visit.validate_result(dict(receipt, observations=observations), pins, 0)
+
     def test_observations_cannot_skip_repeat_or_extend_a_phase(self):
         observed = visit.Progress()
         for phase in visit.PHASES:
