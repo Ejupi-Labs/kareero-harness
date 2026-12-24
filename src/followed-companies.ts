@@ -155,10 +155,9 @@ export function mountFollowedCompanies(
     else button.removeAttribute('aria-disabled');
   }
 
-  function protectActivationKeys(buttons: HTMLButtonElement[], signal: AbortSignal, blockDisabled = false) {
+  function protectActivationKeys(controls: ReadonlySet<EventTarget>, signal: AbortSignal, blockDisabled = false) {
     let activation: { key: string; control: EventTarget } | undefined;
     const blockedKeys = new Set<string>();
-    const controls = new Set<EventTarget>(buttons);
     doc.addEventListener('keydown', event => {
       const key = verifiedOpeningActivationKey(event);
       if (!key || !event.target || !controls.has(event.target)) return;
@@ -480,7 +479,7 @@ export function mountFollowedCompanies(
       if (reviewed && !committed) void native.retire(reviewed.review);
     }, { once: true });
 
-    protectActivationKeys([submit, check, retry], signal);
+    protectActivationKeys(new Set([submit, check, retry]), signal);
     update();
     url.focus();
   }
@@ -502,6 +501,9 @@ export function mountFollowedCompanies(
     const detail = find('detail');
     const sourceNotice = find('source-note');
     const identity = companyIdentity(company);
+    // Keep ownership of a held press when a local reread replaces the buttons.
+    const sourceActions = new Set<EventTarget>();
+    if (native.officialCompanyChecks || native.officialCompanyWebsites) protectActivationKeys(sourceActions, signal, true);
     let rendered: AbortController | undefined;
     let activeEvidence: string | null = null;
 
@@ -533,7 +535,9 @@ export function mountFollowedCompanies(
       rendered = new AbortController();
       const detailSignal = rendered.signal;
       const stillReading = () => active() && !detailSignal.aborted;
+      const admits = () => stillReading() && activeEvidence === value.evidence;
       activeEvidence = value.evidence;
+      sourceActions.clear();
       const historicalOriginal = evidenceChanged(value.original, value.current);
       const lastSuccess = value.checkStatus === 'unavailable' || value.checkStatus === 'wrong_publisher';
       const otherHistory = (history: CompanySource[]) => historicalOriginal
@@ -560,7 +564,7 @@ export function mountFollowedCompanies(
           `aria-label="Check saved follow · ${escapeHtml(identity)}"`)}</div>
         <p data-company-check-note role="status" aria-live="polite" aria-atomic="true"></p>
         <div class="company-source-check"${native.officialCompanyChecks ? '' : ' hidden'}>
-          <p id="company-check-page" class="hint">Checks the saved page ${escapeHtml(value.original.sourceUrl)}. No application is sent.</p>
+          <p id="company-check-page" class="hint">Checks the saved page ${escapeHtml(value.current.sourceUrl)}. No application is sent.</p>
           <div class="actions">
             ${companyButton('Check official source', 'check-official', false,
               `aria-label="Check official source · ${escapeHtml(identity)}" aria-describedby="company-check-page"`)}
@@ -668,12 +672,12 @@ export function mountFollowedCompanies(
       }
 
       const checkOfficial = listen('check-official', detailSignal, trigger => {
-        if (!native.officialCompanyChecks || activeEvidence !== value.evidence) return;
+        if (!native.officialCompanyChecks || !admits()) return;
         disable(trigger, true);
         if (website) disable(website, true);
-        const focus = focusLease(trigger, detailSignal);
+        const focus = focusLease(trigger, detailSignal, true);
         sourceNotice.textContent = `Checking the official page for ${identity}…`;
-        void native.checkOfficialSource(company.company, value.evidence).then(result => {
+        void native.checkOfficialSource(company.company, value.evidence, admits).then(result => {
           if (!stillReading()) { focus.release(); return; }
           if (result.status !== 'unconfirmed' && focus.owns()) {
             void reread(focus, readSaved, result);
@@ -688,15 +692,18 @@ export function mountFollowedCompanies(
       });
       const readSaved = listen('read-saved', detailSignal, trigger => {
         if (!resolution || refreshing) return;
-        void reread(focusLease(trigger, detailSignal), trigger, resolution, true);
+        void reread(focusLease(trigger, detailSignal, true), trigger, resolution, true);
       });
+      if (native.officialCompanyChecks) {
+        sourceActions.add(checkOfficial);
+        sourceActions.add(readSaved);
+      }
       if (website && websiteNotice) {
         const readWebsite = listen('read-website', detailSignal, trigger => {
           if (!websiteNeedsReread || refreshing) return;
-          void reread(focusLease(trigger, detailSignal), trigger, 'website');
+          void reread(focusLease(trigger, detailSignal, true), trigger, 'website');
         });
         listen('open-source', detailSignal, trigger => {
-          const admits = () => stillReading() && activeEvidence === value.evidence;
           if (!admits()) return;
           disable(trigger, true);
           disable(checkOfficial, true);
@@ -713,7 +720,8 @@ export function mountFollowedCompanies(
             disable(checkOfficial, false);
           });
         });
-        protectActivationKeys([website, checkOfficial, readWebsite, readSaved], detailSignal, true);
+        sourceActions.add(website);
+        sourceActions.add(readWebsite);
       }
       listen('check-saved', detailSignal, trigger => {
         disable(trigger, true);
