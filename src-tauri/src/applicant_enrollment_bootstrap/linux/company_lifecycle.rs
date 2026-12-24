@@ -332,6 +332,29 @@ pub(crate) struct ReadyShelf {
     pub(super) main: ObjectWitness,
     pub(super) journal: ObjectWitness,
     pub(super) scope: [u8; 32],
+    original: FirstProvisioning,
+}
+
+#[derive(Clone, Eq, PartialEq)]
+pub(crate) struct FirstProvisioning {
+    pub(crate) owner: super::company_consent::OwnerBinding,
+    pub(crate) namespace: Uuid,
+    pub(crate) migration_operation: Uuid,
+    pub(crate) migration_intent: [u8; 32],
+    pub(crate) provisioning_operation: Uuid,
+    pub(crate) provisioning_intent: [u8; 32],
+}
+
+impl std::fmt::Debug for FirstProvisioning {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FirstProvisioning").finish_non_exhaustive()
+    }
+}
+
+impl ReadyShelf {
+    pub(crate) fn first_provisioning(&self) -> &FirstProvisioning {
+        &self.original
+    }
 }
 
 impl CompanyContext<'_> {
@@ -430,6 +453,29 @@ impl Frame {
             main,
             journal,
             scope: scope.finalize().into(),
+            // These inputs come from the independently settled control
+            // chain. The company's SQLite files cannot choose them.
+            original: FirstProvisioning {
+                owner: super::company_consent::OwnerBinding {
+                    applicant: Uuid::from_bytes(self.applicant.0),
+                    enrollment: Uuid::from_bytes(self.enrollment.0),
+                    selection: Uuid::from_bytes(self.selection.0),
+                    enrollment_operation: Uuid::from_bytes(self.enrollment_operation.0),
+                    original_control_digest: self.original_control_digest.0,
+                    settlement_digest: self.settlement_digest.0,
+                    registry_scope: self.registry_scope.0,
+                    writing_child: Uuid::from_bytes(self.writing_child.0),
+                },
+                namespace: Uuid::from_bytes(self.namespace.0),
+                migration_operation: Uuid::from_bytes(self.migration_operation.0),
+                migration_intent: self.migration_intent.0,
+                provisioning_operation: Uuid::from_bytes(
+                    self.provisioning_operation
+                        .ok_or(PrivateStoreUnavailable)?
+                        .0,
+                ),
+                provisioning_intent: self.provisioning_intent.ok_or(PrivateStoreUnavailable)?.0,
+            },
         })
     }
 

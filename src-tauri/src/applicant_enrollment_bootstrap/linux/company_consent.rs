@@ -61,6 +61,31 @@ pub(crate) struct ReviewedObservation {
 }
 
 impl ReviewedObservation {
+    pub(crate) fn from_source(
+        value: provider_connections::company_source::CompanyObservation,
+    ) -> Result<Self, Unconfirmed> {
+        // Keep the typed proof's canonical field order. Passing through a
+        // generic JSON object would change the exact approved input.
+        let reviewed = Self {
+            source_url: value.source_url,
+            final_url: value.final_url,
+            publisher: value.publisher,
+            observed_at: value.observed_at,
+            publisher_date: value.publisher_date,
+            excerpt: value.excerpt,
+            source_body_digest: value.source_body_digest,
+            source_proof: serde_json::to_string(&value.source_proof).map_err(|_| Unconfirmed)?,
+            channel: value.channel.map(|v| ReviewedChannel {
+                destination: v.destination,
+                scope: v.scope,
+                instructions: v.instructions,
+                excerpt: v.excerpt,
+            }),
+        };
+        company_shelf::check_reviewed_observation(&reviewed)?;
+        Ok(reviewed)
+    }
+
     fn canonical(&self) -> impl Serialize {
         let channel = self.channel.as_ref();
         (
@@ -102,13 +127,6 @@ fn binding(tag: &[u8], fields: impl Serialize) -> Result<[u8; 32], Unconfirmed> 
 }
 
 impl FollowInput {
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "The internal storage entry remains unavailable until the Direct review can supply its confirmed selection"
-        )
-    )]
     pub(crate) fn freeze(self) -> Result<ConfirmedFollow, Unconfirmed> {
         let owner = &self.owner;
         if [
@@ -147,6 +165,13 @@ impl FollowInput {
 }
 
 impl ConfirmedFollow {
+    pub(crate) fn reason(&self) -> &str {
+        &self.submitted.reason
+    }
+    pub(crate) fn observation(&self) -> &ReviewedObservation {
+        &self.submitted.observation
+    }
+
     pub(crate) fn owner(&self) -> &OwnerBinding {
         &self.submitted.owner
     }
