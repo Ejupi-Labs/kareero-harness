@@ -25,6 +25,8 @@
 .campaign-shortlist .vacancy-item > .supporting + .button { margin-block-start: .75rem; }
 .campaign-shortlist .shortlist-citation p { margin-block: .4rem; }
 .campaign-shortlist [role=status]:empty { margin: 0; }
+.personal-history-summary { margin-block: .75rem; line-height: 1.45; }
+.personal-history-summary p { margin-block: .2rem; }
 @media (max-width: 30rem) {
   .vacancy-facts { grid-template-columns: 1fr; gap: .125rem; }
   .vacancy-facts dd { margin-bottom: .5rem; }

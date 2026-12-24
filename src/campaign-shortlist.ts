@@ -4,7 +4,7 @@ import { appendPriorApplicationSummaries, type ApplicantReport, type SelectedHis
 import { invoke } from '@tauri-apps/api/core';
 import { assessmentEvidence, type Citation, type Requirement } from './assessment-evidence';
 import { isGoalId } from './local-goals';
-import { samePosting } from './prior-application-history-page';
+import { channelLabels, samePosting, type PersonalHistorySummary } from './prior-application-history-page';
 import { savedSourceReads } from './saved-opportunities';
 import { focusWithoutMovingReadingPosition, revealWorkspaceControl } from './workspace-focus';
 import './vacancy-search.css';
@@ -57,7 +57,8 @@ export function mountCampaignShortlist(
   read: ReadCampaignShortlist = readLocalShortlist,
   openPacket?: RowPacketMount,
   includeRetainedPanta = false,
-  history?: { goalTitle: string; returnTo?: SelectedHistoryPosting; open(posting: SelectedHistoryPosting): void },
+  history?: { goalTitle: string; returnTo?: SelectedHistoryPosting; open(posting: SelectedHistoryPosting): void;
+    takeReturnedSummary?(): Promise<PersonalHistorySummary | null | undefined> },
 ) {
   const document = host.ownerDocument;
   const region = host.ownerDocument.createElement('section');
@@ -97,6 +98,30 @@ export function mountCampaignShortlist(
     if (matches.length !== 1) return;
     const match = historyControls.get(matches[0]);
     if (match && samePosting(match.posting.reference, expected.reference)) return match.action;
+  }
+
+  function showPersonalHistory(action: HTMLButtonElement, summary: PersonalHistorySummary | null) {
+    const result = element('div', undefined, 'personal-history-summary');
+    if (summary === null) {
+      result.append(element('p', 'Personal history unavailable'));
+    } else {
+      if (summary.latest) {
+        const line = element('p');
+        line.append(element('strong', 'Reported by you'),
+          ' · ' + channelLabels[summary.latest.reportedChannel] + ' · ' + (summary.latest.applicationDate ?? 'Unknown'));
+        const additional = summary.activeCount - 1;
+        if (additional > 0) line.append(' · ' + additional + (additional === 1 ? ' more current report' : ' more current reports'));
+        result.append(line);
+      }
+      if (summary.withdrawnCount > 0) {
+        result.append(element('p', summary.withdrawnCount + (summary.withdrawnCount === 1 ? ' withdrawn report' : ' withdrawn reports')));
+      }
+      if (summary.unsettled) result.append(element('p', 'Check the save or change in Application history.'));
+      if (!summary.activeCount && !summary.withdrawnCount && !summary.unsettled) {
+        result.append(element('p', 'No personal reports recorded'));
+      }
+    }
+    action.before(result);
   }
 
   function posting(entry: ShortlistEntry, heading: 'h3' | 'h4') {
@@ -223,7 +248,10 @@ export function mountCampaignShortlist(
   }
 
   const reads = savedSourceReads(region);
+  let reading = 0;
   async function load(returningTo?: PantaPacketRow, fromHistory?: SelectedHistoryPosting) {
+    const sequence = ++reading;
+    const handback = fromHistory ? history?.takeReturnedSummary?.().catch(() => undefined) : undefined;
     const position = reads.begin(returningTo || fromHistory ? heading : undefined);
     position.update(() => {
       status.textContent = includeRetainedPanta ? 'Opening saved vacancy assessments…' : 'Opening saved campaign assessments…';
@@ -235,15 +263,22 @@ export function mountCampaignShortlist(
     let target: HTMLButtonElement | undefined;
     try {
       const saved = await (includeRetainedPanta ? read(goalId, true) : read(goalId));
-      if (!live) return;
+      if (!live || sequence !== reading) return;
       if (saved.goalId !== goalId) throw new Error('Different goal');
+      const summary = handback && await handback;
+      if (!live || sequence !== reading) return;
       position.update(() => {
         target = showDecisions(saved, returningTo);
-        if (fromHistory) target = historyAction(saved, fromHistory);
+        if (fromHistory) {
+          target = historyAction(saved, fromHistory);
+          if (target?.isConnected && host.contains(region) && summary !== undefined && (summary === null || (summary.goalId === goalId
+            && summary.campaignId === fromHistory.campaignId && summary.assessmentId === fromHistory.assessmentId
+            && samePosting(summary.posting, fromHistory.reference)))) showPersonalHistory(target, summary);
+        }
         region.removeAttribute('aria-busy');
       });
     } catch {
-      if (!live) return;
+      if (!live || sequence !== reading) return;
       position.update(() => {
         status.textContent = 'Kareero could not open the saved shortlist.';
         content.replaceChildren(retryControl());
