@@ -1119,12 +1119,15 @@ class FirefoxPopupControls(unittest.TestCase):
         complete = picker_rows(FILE_TITLE)
         for reason in ("registry", "roots", "incomplete", "caption", "shape", "focus"):
             category = "firefox-file-picker-" + reason
-            for observations, issued in (([], []), ([complete], ["key"]),
-                                         ([complete, complete], ["key", "type"])):
+            for phase, observations, issued in (
+                ("opening", [], []), ("location", [complete], ["key"]),
+                ("readback", [complete, complete], ["key", "type"]),
+            ):
+                expected = f"firefox-file-picker-{phase}-incomplete" if reason == "incomplete" else category
                 with self.subTest(reason=reason, issued=issued), \
                      patch.object(firefox, "firefox_tree", side_effect=[*observations, CheckFailure(category)]), \
                      patch.object(firefox.time, "monotonic", return_value=0), \
-                     patch.object(firefox, "input_command") as input_call, self.failure(category):
+                     patch.object(firefox, "input_command") as input_call, self.failure(expected):
                     session.load_file()
                 self.assertEqual([call.args[1] for call in input_call.call_args_list], issued)
 
