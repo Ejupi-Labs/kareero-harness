@@ -203,10 +203,42 @@ fn first_reservation_actor() {
         std::io::stdout().flush().unwrap();
     };
     if mode == "cold" {
+        // Start from the ordinary History entry, before opening any test-only
+        // custody reader. The command receives no inspection operation or hint.
+        let entries = Arc::new(Entries::default());
+        let offers = Arc::new(Offers::default());
+        let caller = Caller {
+            window: "main".into(),
+            profile: root.clone(),
+        };
+        entries
+            .accept_goal(
+                &caller,
+                entries.begin_open().unwrap(),
+                Uuid::parse_str(goal).unwrap(),
+            )
+            .unwrap();
+        let historical = |index: usize, expected: &str| {
+            let input = json!({
+                "kind": "history", "goalId": goal, "operation": receipts[index]["revision"],
+                "document": receipts[index]["document"],
+            });
+            request(&root, &entries, &offers, false, input, expected)
+        };
+        let observed = historical(0, "reserved");
+        // Neither the equal-byte descendant nor the different file owns it.
+        for index in [2, 1] {
+            let refused = historical(index, "unconfirmed");
+            assert!(refused.get("binding").is_none());
+        }
         let custody = read(&selected).expect("cold original custody");
         let entry = custody.operation.expect("the committed operation");
         assert_eq!(custody.latest_for_binding, Some(entry.clone()));
         assert_eq!(entry.phase, ReservationPhase::Unpublished);
+        assert_eq!(
+            observed,
+            json!({"state": "reserved", "binding": &entry.reservation.request.binding})
+        );
         assert_eq!(entry.reservation.request.operation_id, operation);
         assert_eq!(entry.reservation.attempt_id, "original-first-attempt");
         assert_eq!(entry.reservation.requested_configuration, configuration);
