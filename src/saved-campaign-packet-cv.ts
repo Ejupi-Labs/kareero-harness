@@ -212,7 +212,7 @@ export function mountSavedPacketCvReader(options: ReaderOptions) {
     if (event instanceof KeyboardEvent && options.continues?.(event)) return;
     if (repeatsRead(event)) return;
     if (event.type === 'focusout' && event.target !== request.action) return;
-    if (event.type === 'selectionchange' && (doc.getSelection()?.isCollapsed || request.retainsSelection?.())) return;
+    if (event.type === 'selectionchange' && (request.retainsSelection ? request.retainsSelection() : doc.getSelection()?.isCollapsed)) return;
     if (event.type === 'scroll' && request.owns()) return;
     retire();
   }
@@ -248,6 +248,8 @@ export function mountSavedPacketCvReader(options: ReaderOptions) {
   }
   function finish(request: Pending) {
     if (pending !== request) return false;
+    // The range can change before the browser delivers selectionchange.
+    if (request.retainsSelection && !request.retainsSelection()) { retire(); return false; }
     clearTimeout(request.timer); pending = undefined;
     return current() && request.owns();
   }
@@ -354,7 +356,23 @@ export function mountSavedPacketCvReader(options: ReaderOptions) {
       const lifetime = new AbortController();
       let selectedElsewhere = false;
       const back = button('Back to saved CV', 'back-sources', () => close(true));
-      const view = presentPacketCvSources(doc, result, sourcesId + '-review', back);
+      function focusSource(target: HTMLElement) {
+        const active = () => !lifetime.signal.aborted && visible() && sourceSlot.contains(target) && doc.hasFocus();
+        const retained = () => !selectedElsewhere && retainsSelection?.();
+        if (!active() || (!selection?.isCollapsed && !retained())) return;
+        focusWithoutMovingReadingPosition(target);
+        if (!active() || doc.activeElement !== target) return;
+        if (selection?.isCollapsed) { revealSavedCvControl(target); return; }
+        // Only a deliberate trip to this heading may move the viewport while
+        // the exact original selection is still held in the comparison.
+        const height = doc.defaultView?.innerHeight;
+        if (!height || !retained()) return;
+        const rect = target.getBoundingClientRect();
+        if (rect.height && (rect.top < 9 || rect.bottom + 9 > height)) {
+          (doc.scrollingElement ?? doc.documentElement).scrollTop += Math.floor(rect.top - 9);
+        }
+      }
+      const view = presentPacketCvSources(doc, result, sourcesId + '-review', back, focusSource);
       function close(restore: boolean) {
         const mayReturn = restore && visible() && doc.hasFocus() && doc.activeElement === back;
         const mayRestoreSelection = mayReturn && !selectedElsewhere && remembered &&
@@ -375,8 +393,7 @@ export function mountSavedPacketCvReader(options: ReaderOptions) {
       sourceStatus.hidden = true; sourceStatus.textContent = '';
       sourceSlot.append(view.panel);
       action.setAttribute('aria-expanded', 'true');
-      focusWithoutMovingReadingPosition(view.heading);
-      revealSavedCvControl(view.heading);
+      focusSource(view.heading);
     }).catch(() => { if (finish(request) && visible()) unavailableSources(); });
   }
   function startRead(action = opener) {

@@ -1,10 +1,9 @@
 import type { ConfirmedPacketCv } from './native-saved-campaign-packet-cv';
-import { revealSavedCvControl } from './saved-cv-receipt-view';
 import { savedTime } from './saved-opportunities';
-import { focusWithoutMovingReadingPosition } from './workspace-focus';
 
 /** Render only the selected evidence in the already verified original review. */
-export function presentPacketCvSources(doc: Document, original: ConfirmedPacketCv, id: string, back: HTMLButtonElement) {
+export function presentPacketCvSources(doc: Document, original: ConfirmedPacketCv, id: string, back: HTMLButtonElement,
+  focusSource: (target: HTMLElement) => void) {
   const { draft, document: file } = original.review;
   const { language, narrative } = draft.request;
   const element = <K extends keyof HTMLElementTagNameMap>(tag: K, value?: string) => {
@@ -70,8 +69,7 @@ export function presentPacketCvSources(doc: Document, original: ConfirmedPacketC
     jump.onclick = event => {
       if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
       event.preventDefault();
-      focusWithoutMovingReadingPosition(title);
-      revealSavedCvControl(title);
+      focusSource(title);
     };
     item.append(jump); links.append(item);
   }
