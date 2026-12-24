@@ -1,6 +1,6 @@
 //! Controlled renderer projections. Native selector payloads never serialize.
 use super::{
-    DecisionRowKey, EmployerLabel, ExclusionReviewKey, OriginalKey, ReinstatementReviewKey, Result,
+    DecisionRowKey, EmployerLabel, ExclusionReviewKey, NoteRowKey, OriginalKey, ReinstatementReviewKey, Result,
     ShelfPageKey, Unavailable,
 };
 use crate::{
@@ -120,6 +120,7 @@ pub(super) struct ExclusionRow {
     applicable_coverage: Vec<Scope>,
     #[serde(skip_serializing_if = "Option::is_none")]
     selector: Option<DecisionRowKey>,
+    note: NoteRowKey,
 }
 
 impl ExclusionRow {
@@ -127,10 +128,12 @@ impl ExclusionRow {
         decision: Decision,
         coverage: RemainingCoverage,
         selector: Option<DecisionRowKey>,
+        note: NoteRowKey,
     ) -> Self {
         Self {
             decision,
             selector,
+            note,
             applicable_coverage: scopes(coverage),
         }
     }

@@ -48,6 +48,7 @@ selector_keys!(
     ExclusionReviewKey,
     ReinstatementReviewKey,
     DecisionRowKey,
+    NoteRowKey,
     OriginalKey,
     ShelfPageKey,
 );
@@ -132,6 +133,7 @@ pub(super) struct Views {
     review_originals: VecDeque<Lease<OriginalKey, ReviewOriginal>>,
     shelf_originals: VecDeque<Lease<OriginalKey, Vec<u8>>>,
     decisions: VecDeque<Lease<DecisionRowKey, Arc<DecisionWithEmployer>>>,
+    notes: VecDeque<Lease<NoteRowKey, Arc<DecisionWithEmployer>>>,
     pages: VecDeque<Lease<ShelfPageKey, PageCursors>>,
 }
 
@@ -469,6 +471,20 @@ impl Views {
         self.retire_original(account, original, now)
     }
 
+    pub(super) fn note_row(
+        &self,
+        account: Account,
+        key: NoteRowKey,
+        now: Instant,
+    ) -> Result<Arc<DecisionWithEmployer>> {
+        self.current(account)?;
+        self.notes
+            .iter()
+            .find(|row| row.accepts(key, now))
+            .map(|row| Arc::clone(&row.value))
+            .ok_or(Unavailable)
+    }
+
     pub(super) fn decision(
         &self,
         account: Account,
@@ -642,6 +658,7 @@ impl Views {
         }
         let expires = now + LIFETIME;
         let mut row_handles = Vec::new();
+        let mut note_handles = Vec::new();
         let mut original_handles = Vec::new();
         let mut rows = Vec::with_capacity(decisions.rows.len());
         let mut displayed_originals = Vec::with_capacity(originals.originals.len());
@@ -649,14 +666,21 @@ impl Views {
             let shown = wire::Decision::from_row(&row.decision, &row.employer)?;
             let coverage = row.decision.coverage;
             let key = row.decision.active.then(|| DecisionRowKey(Uuid::new_v4()));
+            let note = NoteRowKey(Uuid::new_v4());
+            let retained = Arc::new(row);
             if let Some(key) = key {
                 row_handles.push(Lease {
                     key,
                     expires,
-                    value: Arc::new(row),
+                    value: Arc::clone(&retained),
                 });
             }
-            rows.push(wire::ExclusionRow::new(shown, coverage, key));
+            note_handles.push(Lease {
+                key: note,
+                expires,
+                value: retained,
+            });
+            rows.push(wire::ExclusionRow::new(shown, coverage, key, note));
         }
         for original in originals.originals {
             let facts =
@@ -686,10 +710,12 @@ impl Views {
         }
         if unresolved {
             self.decisions.clear();
+            self.notes.clear();
             self.pages.clear();
             self.reinstatement = None;
         }
         keep_bounded(&mut self.decisions, row_handles, MAX_SHELF_ROWS, now);
+        keep_bounded(&mut self.notes, note_handles, MAX_SHELF_ROWS, now);
         keep_bounded(
             &mut self.shelf_originals,
             original_handles,
