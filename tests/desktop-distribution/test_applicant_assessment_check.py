@@ -427,11 +427,12 @@ class AssessmentChecks(unittest.TestCase):
             "read_the_accepted_campaign_email_in_a_new_process",
         )):
             self.assertEqual(CASES[case], owner + name)
-            signal = "KAREERO_ACCEPTED_CAMPAIGN_MAIL_CHECK " + case.split("-")[1] + " originals=1 namesakes=1"
+            signal = "KAREERO_ACCEPTED_CAMPAIGN_MAIL_CHECK " + case.split("-")[1] + " originals=1 namesakes=1 replies=2"
             self.assertEqual(CHECKS[case], signal)
             good = self.result(case)
             check_output(case, good)
             for bad in (good.replace(signal, ""), good + signal, good.replace(signal, CHECKS["report-writer"]),
+                        good.replace(" replies=2", ""), good.replace(" replies=2", " replies=1"),
                         good.replace(" stdout ----", " other ----"), good.replace("0 ignored", "1 ignored"),
                         good + "test another_case ... ok\n", good + "\n---- another stdout ----\n",
                         good.replace(signal, signal + "\nKAREERO_REPORT_PROGRESS writer enrollment")):
