@@ -1790,14 +1790,16 @@ class OriginalDraftArrival(unittest.TestCase):
                         fixture.editor.children.remove(fixture.activation)
                         fixture.activation.parent = outside
                         outside.children.append(fixture.activation)
-                        fixture.tree[:] = fixture.projection()
-                        fixture.journey.focus.return_value = next(
-                            item for item in fixture.tree if item['id'] is fixture.activation)
                         reason = 'binding'
                     else:
                         fixture.journey.key.side_effect = lambda _: ArrivalNode(
                             'push button', self.reviewed, outside, states=cv.AVAILABLE)
                         reason = 'no-signal-timeout'
+                    # Both cases begin with the sibling already in the document.
+                    # Only the second adds its misleading button after Return.
+                    fixture.tree[:] = fixture.projection()
+                    fixture.journey.focus.return_value = next(
+                        item for item in fixture.tree if item['id'] is fixture.activation)
 
                     with (self.clock(), self.assertRaisesRegex(
                             cv.WindowFailure, f'^campaign-draft-original-review-arrival-{reason}$')):
