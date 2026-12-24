@@ -179,3 +179,97 @@ fn the_employer_store_is_separate_and_rejects_replaced_request_history_or_journa
         "KAREERO_EMPLOYER_STORE_CHECK the_employer_store_is_separate_and_rejects_replaced_request_history_or_journal"
     );
 }
+
+#[test]
+fn the_exclusion_owner_requires_its_own_selection_and_only_a_review_reads_the_company() {
+    use crate::applicant_enrollment_bootstrap::linux::anchor::FirstApplicantAuthority;
+    use crate::saved_goal_entries::{ApplicantAuthority, ApplicantPurpose};
+
+    let Some((location, config)) = isolated_application_paths() else {
+        return;
+    };
+    let writing = enroll(&location, &config);
+    let account = config.join("applicant-enrollment");
+    let original = fs::read(account.join(RECORD)).unwrap();
+    let expected = check_unused(&location, &config).unwrap();
+    let authority = FirstApplicantAuthority::new(config.clone());
+    let goal = Uuid::new_v4();
+    for purpose in [
+        ApplicantPurpose::SavedEmployerDecision,
+        ApplicantPurpose::EmployerDecisionHistory,
+    ] {
+        let mut observed = false;
+        authority
+            .with_purpose_hold(purpose, &location, goal, &mut |held| {
+                let selected = held.selection()?;
+                assert_eq!(
+                    held.company_writing_root().is_some(),
+                    purpose == ApplicantPurpose::SavedEmployerDecision
+                );
+                assert!(held.company_review_owner().is_none());
+                assert!(held.assessment_writing_root().is_none());
+                assert!(
+                    held.with_report_owner(WritingAccess::Read, &mut |_| panic!(
+                        "unexpected report grant"
+                    ))
+                    .is_err()
+                );
+                // The account lock belongs to this synchronous visit only.
+                assert!(check_unused(&location, &config).is_err());
+                held.with_exclusion_owner(WritingAccess::Read, &mut |owner| {
+                    assert!(owner.current());
+                    assert_eq!(owner.receipt.applicant_id, selected.applicant_id);
+                    assert_eq!(
+                        owner.receipt.enrollment_generation,
+                        selected.enrollment_generation
+                    );
+                    assert_eq!(
+                        owner.receipt.selection_generation,
+                        selected.selection_generation
+                    );
+                    decisions::with_existing(owner, &|| true, |pair, custody| {
+                        assert!(pair.is_none());
+                        let id = custody.identity();
+                        assert_eq!((id.workspace, id.lineage), expected);
+                        observed = true;
+                        Ok(())
+                    })
+                    .unwrap();
+                    Ok(())
+                })
+            })
+            .unwrap();
+        assert!(observed);
+        assert_eq!(check_unused(&location, &config).unwrap(), expected);
+    }
+    for purpose in [
+        ApplicantPurpose::Capture,
+        ApplicantPurpose::CompanyReview,
+        ApplicantPurpose::PriorApplicationHistory,
+        ApplicantPurpose::OpeningCommit,
+    ] {
+        authority
+            .with_purpose_hold(purpose, &location, goal, &mut |held| {
+                assert!(
+                    held.with_exclusion_owner(WritingAccess::Write, &mut |_| panic!(
+                        "unrelated grant"
+                    ))
+                    .is_err()
+                );
+                Ok(())
+            })
+            .unwrap();
+    }
+    assert_eq!(fs::read(account.join(RECORD)).unwrap(), original);
+    for path in [
+        account.join(SPENT),
+        account.join(ORIGINALS),
+        writing.join(MAIN),
+        writing.join(JOURNAL),
+    ] {
+        assert!(!path.exists());
+    }
+    println!(
+        "KAREERO_EMPLOYER_STORE_CHECK the_exclusion_owner_requires_its_own_selection_and_only_a_review_reads_the_company"
+    );
+}

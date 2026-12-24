@@ -140,8 +140,8 @@ class AssessmentChecks(unittest.TestCase):
         self.assertEqual(len(COMMANDS), 13)
         self.assertEqual(len(SETUP), 4)
         self.assertEqual(len(COEXISTENCE), 2)
-        self.assertEqual(len(CASES), 58)
-        self.assertEqual(len(set(CASES.values())), 58)
+        self.assertEqual(len(CASES), 59)
+        self.assertEqual(len(set(CASES.values())), 59)
         self.assertEqual(set(CHECKS), set(CASES))
         for case in (*SETUP, *COEXISTENCE, *COMMANDS, "writing-return"):
             lines = [] if case == "writing-return" else ["WRITING_CURRENT_PERSON_FIXTURE_ENTERED"]
@@ -453,10 +453,11 @@ class AssessmentChecks(unittest.TestCase):
             self.assertIn("--property=" + setting + " ", step)
         self.assertIn("trap cleanup EXIT", step)
 
-    def test_require_the_original_employer_store_and_its_own_two_fresh_visits(self):
+    def test_require_the_original_exclusion_owner_on_each_fresh_visit(self):
         names = (
             "the_unused_employer_owner_survives_review_without_creating_a_policy",
             "the_employer_store_is_separate_and_rejects_replaced_request_history_or_journal",
+            "the_exclusion_owner_requires_its_own_selection_and_only_a_review_reads_the_company",
         )
         self.assertEqual(driver.EMPLOYER_STORAGE, names)
         for case in names:

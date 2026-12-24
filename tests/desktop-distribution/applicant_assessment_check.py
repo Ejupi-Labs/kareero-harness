@@ -129,6 +129,7 @@ COMPANY_CASES = (*COMPANY_SHELF, *COMPANY_WRITES, *SOURCE_CHECKS)
 EMPLOYER_STORAGE = (
     "the_unused_employer_owner_survives_review_without_creating_a_policy",
     "the_employer_store_is_separate_and_rejects_replaced_request_history_or_journal",
+    "the_exclusion_owner_requires_its_own_selection_and_only_a_review_reads_the_company",
 )
 CASES.update({name: PARENT + "protected_exclusions::" + name for name in EMPLOYER_STORAGE})
 CHECKS.update({name: "KAREERO_EMPLOYER_STORE_CHECK " + name for name in EMPLOYER_STORAGE})
