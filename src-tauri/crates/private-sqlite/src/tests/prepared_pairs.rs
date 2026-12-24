@@ -280,6 +280,93 @@ fn initialized_empty_registry_and_later_changed_rows_survive_separate_cold_reads
 }
 
 #[test]
+fn rejected_first_employer_choices_leave_the_same_pair_available_for_a_deliberate_retry() {
+    let (_temp, original) = pristine();
+    let identity = original.identities();
+    for write_rows in [false, true] {
+        let entered = Cell::new(false);
+        let result = write_first_employer_pair(original.pair(), &Current, |rows| {
+            entered.set(true);
+            if write_rows {
+                rows.execute(CREATE, [])?;
+                rows.execute(ADD, [])?;
+            }
+            Err::<(), _>(PrivateStoreUnavailable)
+        });
+        assert!(entered.get());
+        assert_eq!(result, PreparedPairResult::RolledBack);
+        let reopened = HeldPair::open(&original.path, false);
+        assert_eq!(reopened.identities(), identity);
+        assert_eq!(reopened.main.metadata().unwrap().len(), 0);
+        assert_eq!(reopened.journal.metadata().unwrap().len(), 0);
+        child(&original, "cold-held", 0);
+    }
+    assert_eq!(
+        write_first_employer_pair(original.pair(), &Current, |rows| {
+            rows.execute(CREATE, [])?;
+            Ok(rows.execute(ADD, [])?)
+        }),
+        PreparedPairResult::CommittedCandidate(1)
+    );
+    child(&original, "cold-one", 0);
+    assert_eq!(original.identities(), identity);
+    assert_eq!(
+        write_first_employer_pair::<()>(original.pair(), &Current, |_| panic!(
+            "already initialized"
+        )),
+        PreparedPairResult::CheckOriginal
+    );
+    assert_eq!(
+        write_prepared_pair(original.pair(), &Current, |rows| {
+            rows.execute(ADD, [])?;
+            Err::<(), _>(PrivateStoreUnavailable)
+        }),
+        PreparedPairResult::RolledBack
+    );
+    let mut inactive = [1; 28];
+    original.journal.read_exact_at(&mut inactive, 0).unwrap();
+    assert_eq!(inactive, [0; 28]);
+    child(&original, "cold-one", 0);
+    assert_eq!(
+        write_prepared_pair(original.pair(), &Current, |rows| Ok(rows.execute(ADD, [])?)),
+        PreparedPairResult::CommittedCandidate(1)
+    );
+    assert_eq!(count(&HeldPair::open(&original.path, false)).unwrap(), 2);
+}
+
+#[test]
+fn an_unproven_first_employer_rollback_never_confirms_no_effect() {
+    struct LostClose;
+    impl PreparedPairCustody for LostClose {
+        fn originals_current(&self, at: PreparedPairUse) -> bool {
+            at != PreparedPairUse::AfterClose
+        }
+    }
+    let (_temp, original) = pristine();
+    let entered = Cell::new(false);
+    assert_eq!(
+        write_first_employer_pair(original.pair(), &LostClose, |_| {
+            entered.set(true);
+            Err::<(), _>(PrivateStoreUnavailable)
+        }),
+        PreparedPairResult::CheckOriginal
+    );
+    assert!(entered.get());
+    for bytes in [&[0; 28][..], &[1; 8][..]] {
+        let (_temp, partial) = pristine();
+        partial.journal.write_all_at(bytes, 0).unwrap();
+        assert_eq!(
+            write_first_employer_pair::<()>(partial.pair(), &Current, |_| panic!("partial pair")),
+            PreparedPairResult::CheckOriginal
+        );
+        let mut after = vec![0; bytes.len()];
+        partial.journal.read_exact_at(&mut after, 0).unwrap();
+        assert_eq!(after, bytes);
+        assert_eq!(partial.main.metadata().unwrap().len(), 0);
+    }
+}
+
+#[test]
 fn explicit_rollback_preserves_the_original_initialized_empty_registry() {
     let (_temp, original) = pristine();
     original.initialize();
