@@ -191,25 +191,30 @@ function freezeOriginal(original: ConfirmedPacketCv): ConfirmedPacketCv | undefi
   return structuredClone(original);
 }
 
-function comparisonScope(original: ConfirmedPacketCv): DraftScope | undefined {
+type ListingDescription = { title: string; organization: string | null };
+type ComparisonScope = DraftScope & { publication: ListingDescription };
+
+function describedPublication(value: unknown): value is ListingDescription {
+  return closed(value, ['identity', ...versionFields, 'sourceUrl', 'apiUrl', 'observedAt', 'title', 'organization', 'location'], ['transport']) &&
+    typeof value.title === 'string' && (value.organization === null || typeof value.organization === 'string');
+}
+
+function comparisonScope(original: ConfirmedPacketCv): ComparisonScope | undefined {
   const { campaignId, assessmentId, selection, eligibility } = original.reference.packet.binding;
   const context = { campaignId, assessmentId, selection };
   const publication = eligibility.observationRevision;
-  if (!validDraftContext(context) || !closed(publication,
-    ['identity', ...versionFields, 'sourceUrl', 'apiUrl', 'observedAt', 'title', 'organization', 'location'], ['transport']) ||
-    typeof publication.title !== 'string' ||
-    (publication.organization !== null && typeof publication.organization !== 'string')) return;
+  if (!validDraftContext(context) || !describedPublication(publication)) return;
   return { context, publication };
 }
 
-async function currentCandidate(call: Call, { context, publication }: DraftScope) {
+async function currentCandidate(call: Call, { context, publication }: ComparisonScope) {
   const { campaignId, assessmentId, selection } = context;
-  const goalId = selection.goalId, description = publication as typeof publication & Record<string, unknown>;
+  const goalId = selection.goalId;
   const reply = await call('manage_goal_packet_candidate', { input: { version: 1, action: 'get', goalId,
     campaignId, assessmentId, draftSource: { selection, publication } } });
   if (keys(reply, 'version', 'status', 'goalId', 'campaignId', 'assessmentId', 'title', 'organization', 'officialIdentity', 'candidateDigest') &&
       reply.version === 1 && reply.status === 'candidate' && reply.goalId === goalId && reply.campaignId === campaignId &&
-      reply.assessmentId === assessmentId && reply.title === description.title && reply.organization === description.organization &&
+      reply.assessmentId === assessmentId && reply.title === publication.title && reply.organization === publication.organization &&
       exactSavedPacketValue(reply.officialIdentity, publication.identity) && digest(reply.candidateDigest)) return reply;
 }
 
