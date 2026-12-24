@@ -133,12 +133,12 @@ impl Entries {
             &dyn super::HeldApplicantSelection,
         ) -> Result<T, Unavailable>,
     ) -> Result<T, Unavailable> {
-        self.with_applicant_route(
+        self.with_applicant_route_checks(
             caller,
             child,
             issuer,
             ApplicantPurpose::PriorApplicationHistory,
-            |entry, applicant, goal, selection, check, continuity| {
+            |entry, applicant, goal, selection, check, held_goal, continuity| {
                 let profile = selection.original_profile();
                 let Route::PriorApplicationHistory {
                     original,
@@ -152,13 +152,18 @@ impl Entries {
                     profile,
                     entry.goal.id,
                     check,
-                    |posting, recheck| {
+                    held_goal,
+                    |posting, _full_recheck, recheck| {
                         use_original(
                             &HeldSavedGoal {
                                 window_instance: entry.window_instance,
                                 child_generation: child,
                                 profile: &caller.profile,
                                 original_profile: profile,
+                                // The original goal and Campaign still hold their actual
+                                // read transactions. Their full connection checks bracket
+                                // this callback; nested report pager cuts use only the
+                                // borrowed physical/selection witness.
                                 recheck,
                                 goal,
                                 applicant,
