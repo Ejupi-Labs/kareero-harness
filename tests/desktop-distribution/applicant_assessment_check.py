@@ -761,7 +761,7 @@ def prove_history_return(home, binary, roles, evidence, validate, journey):
                     label = role.rsplit("-", 1)[1]
                     stage = label + " launch failed"
                     arguments = [CASES[role], "--ignored", "--exact", "--show-output", "--test-threads=1"]
-                    if role in (*REPORT_RETURN, *ACCEPTED_RETURN):
+                    if role in REPORT_RETURN:
                         print("Starting native history role", role, flush=True)
                     try:
                         output = invoke(binary, root, environment, arguments)
