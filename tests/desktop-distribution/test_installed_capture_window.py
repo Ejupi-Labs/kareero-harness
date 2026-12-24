@@ -33,6 +33,7 @@ def load_window():
     fixtures.CONTRIBUTION = "I catalogued four sample trays."
     fixtures.SOURCE = "Training register"
     fixtures.MOTIVATION = "I want to bring my careful sample handling to this role."
+    fixtures.LATER_SEARCH = "laboratoire"
     fixtures.CapturePacketSnapshot = types.SimpleNamespace
     dependencies = {"installed_desktop_window": driver, "installed_inbox_receipts": receipts,
                     "installed_capture_records": fixtures, "installed_inbox_window": inbox_window}
@@ -271,6 +272,83 @@ class CapturedAttachmentControls(unittest.TestCase):
                 capture.review_attachments(driver, FIRST, second, ORIGINAL, tuple(reversed(FILES)), mark)
             driver.click.assert_not_called()
             mark.assert_not_called()
+
+    def test_saved_search_requires_the_exact_new_query_and_two_distinct_matching_controls(self):
+        inspect = inbox_window.agent_inspect
+        rows = [record('Search terms for saved vacancies', role='entry', text='laboratoire'),
+                record('Results for · laboratoire', role='paragraph'),
+                record('2 saved vacancies matched.', role='heading'),
+                record(inspect(FIRST)), record(inspect(SECOND))]
+        self.assertTrue(capture.search_results_ready(rows, FIRST, SECOND))
+        for invalid in (rows[:-1], rows + [rows[-1]], rows + [record(inspect(FIRST) + ' extra')],
+                        [dict(rows[0], text='Technicienne'), *rows[1:]],
+                        [rows[0], dict(rows[1], name='Results for · Technicienne'), *rows[2:]],
+                        [*rows[:3], dict(rows[3], name=inspect(SECOND)), rows[4]],
+                        [*rows[:-1], dict(rows[-1], states={'VISIBLE'})],
+                        rows + [record('Selected outside these results', role='heading')]):
+            self.assertFalse(capture.search_results_ready(invalid, FIRST, SECOND))
+
+    def test_listing_read_is_bound_to_the_inspected_reference_despite_the_other_agent_selection(self):
+        first = types.SimpleNamespace(**vars(FIRST), observed_at=TIME)
+        second = types.SimpleNamespace(**vars(SECOND), observed_at=TIME)
+        rows = [record('Opportunities', role='heading'), record(first.title, role='heading'),
+                record('Reference ' + first.receipt_id, role='paragraph'),
+                record('Saved listing loaded.', role='paragraph'), record('Back to saved results'),
+                record(capture.saved_search_packet_action(first)), record('Listing details', role='heading'),
+                record('The job description was not captured.', role='paragraph')]
+        for label, value in (('Goal', capture.GOAL), ('Employer', 'Not captured'), ('Source', 'Lever public posting'),
+                             ('Original listing', first.url), ('Public posting ID', first.posting_id),
+                             ('Read in the browser', first.observed_at)):
+            rows.extend([record(label, role='paragraph'), record(value, role='paragraph')])
+        rows += [record('Assessment for the selected vacancy', role='heading'),
+                 record('Reference ' + second.receipt_id, role='paragraph')]
+        exact = capture.search_listing_marks(rows, None, first, second)
+        self.assertIn(('Original listing', 'value'), exact)
+        self.assertIn(('Public posting ID', 'value'), exact)
+        self.assertIn(('heading', 'Reference ' + first.receipt_id), exact)
+        for key in ('Original listing', 'Public posting ID'):
+            index = next(i for i, item in enumerate(rows) if item['name'] == key)
+            broken = rows[:index + 1] + rows[index + 2:]
+            with self.assertRaises(CheckFailure):
+                capture.search_listing_marks(broken, None, first, second)
+        for broken in ([dict(item, name=second.url) if item['name'] == first.url else item for item in rows],
+                       [dict(item, name='Reference ' + second.receipt_id) if item['name'] == 'Reference ' + first.receipt_id else item for item in rows],
+                       [dict(item, name=capture.saved_search_packet_action(second)) if item['name'] == capture.saved_search_packet_action(first) else item for item in rows]):
+            with self.assertRaises(CheckFailure):
+                capture.search_listing_marks(broken, None, first, second)
+
+    def test_saved_search_visits_the_other_listing_first_and_returns_without_any_selection_or_export(self):
+        second = types.SimpleNamespace(**vars(SECOND), vacancy_id=VACANCY)
+        for fail in (None, inbox_window.agent_inspect(FIRST), 'Review Word attachments'):
+            with self.subTest(fail=fail):
+                driver, mark = Mock(), Mock()
+                driver.snapshot.return_value = [record('Open saved version 1')]
+                if fail is not None:
+                    def check_focus(name, *_):
+                        if name == fail:
+                            raise CheckFailure('saved-search-focus')
+                    driver.focused_in_view.side_effect = check_focus
+                with patch.multiple(capture, earlier_goal=Mock(), read_search_listing=Mock(),
+                                    search_results_ready=Mock(return_value=True), packet_identity=Mock(), read_packet=Mock(),
+                                    packet_time=Mock(return_value=TIME), read_attachment_pair=Mock(), verify_search_selection=Mock()):
+                    if fail is None:
+                        capture.review_saved_search(driver, FIRST, second, ORIGINAL, FILES, mark)
+                        self.assertEqual(mark.call_args_list, [call(step) for step in capture.SEARCH_STEPS])
+                        capture.read_attachment_pair.assert_called_once_with(driver, ORIGINAL, FILES)
+                        self.assertEqual([entry.args[1] for entry in capture.read_search_listing.call_args_list], [FIRST, second, second])
+                    else:
+                        with self.assertRaises(CheckFailure):
+                            capture.review_saved_search(driver, FIRST, second, ORIGINAL, FILES, mark)
+                        self.assertNotEqual(mark.call_count, len(capture.SEARCH_STEPS))
+                    actions = ['Search saved vacancies', 'Search saved vacancies', inbox_window.agent_inspect(FIRST),
+                               'Back to saved results', inbox_window.agent_inspect(second), capture.saved_search_packet_action(second),
+                               'Open saved version 1', 'Review Word attachments', 'Back to saved version', 'Back to listing',
+                               'Back to saved results', 'Back to goal']
+                    clicked = [entry.args[0] for entry in driver.click.call_args_list]
+                    self.assertEqual(clicked, actions[:len(clicked)])
+                    if fail is None:
+                        self.assertEqual(clicked, actions)
+                    driver.type.assert_called_once_with('Search terms for saved vacancies', 'laboratoire', 'saved-search-query')
 
     def test_only_the_additional_mode_continues_after_no_account(self):
         second = types.SimpleNamespace(**vars(SECOND), vacancy_id=VACANCY)
