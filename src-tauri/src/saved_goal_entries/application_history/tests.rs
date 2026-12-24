@@ -506,12 +506,14 @@ pub(crate) fn with_fixture_navigation_during_save<T>(
 }
 
 /// The actual native applicant and original Direct History child supply every
-/// report operation. Only the existing offline fixture contributes saved postings.
+/// report operation. External discovery and posting content are supplied offline;
+/// the actual settled applicant profile retains all native Campaign records.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct OrdinaryReportEvidence {
     goal: Uuid,
     campaign: Uuid,
     assessment: Uuid,
+    namesake_assessment: Uuid,
     requests: Vec<Value>,
     receipts: Vec<Value>,
     unrelated: BTreeMap<String, String>,
@@ -580,25 +582,12 @@ fn unrelated_report_state(profile: &Path, config: &Path) -> BTreeMap<String, Str
     result
 }
 
-pub(crate) fn write_ordinary_reports(
-    profile: &Path,
-    config: &Path,
-    fixture: &Path,
-) -> OrdinaryReportEvidence {
+pub(crate) fn write_ordinary_reports(profile: &Path, config: &Path) -> OrdinaryReportEvidence {
     use crate::prior_application_history::ReportRequest;
-    let saved: Value =
-        serde_json::from_slice(&fs::read(fixture.join("saved-official-occurrences.json")).unwrap())
-            .unwrap();
-    for member in fs::read_dir(fixture.join("app-profile")).unwrap() {
-        let member = member.unwrap();
-        assert!(member.file_type().unwrap().is_file());
-        let destination = profile.join(member.file_name());
-        assert!(!destination.exists());
-        fs::copy(member.path(), destination).unwrap();
-    }
-    let workspace = Workspace::new(profile.to_path_buf(), &saved["first"]);
-    let row = workspace.rows[0];
-    let (entries, caller, authority, child) = report_entry(profile, config, workspace.goal, row);
+    let (goal, [row, namesake_row]) = crate::campaign::save_personal_report_occurrences(profile);
+    assert_eq!(namesake_row.campaign_id, row.campaign_id);
+    assert_ne!(namesake_row.assessment_id, row.assessment_id);
+    let (entries, caller, authority, child) = report_entry(profile, config, goal, row);
     let before = unrelated_report_state(profile, config);
     let read = |child| -> Value {
         serde_json::from_str(
@@ -667,32 +656,48 @@ pub(crate) fn write_ordinary_reports(
             && reports["originals"][1]["receipt"] == second_receipt
     );
     assert_eq!(reports["reports"].as_array().unwrap().len(), 2);
+    assert_eq!(reports["originals"].as_array().unwrap().len(), 2);
     // A real namesake is a distinct selected official occurrence.
     let direct = entries
         .return_to_saved_goal(&caller, child, &authority)
         .unwrap();
     let namesake = entries
-        .open_application_history(&caller, direct, workspace.rows[1], &authority)
+        .open_application_history(&caller, direct, namesake_row, &authority)
         .unwrap();
     let other = read(namesake);
-    assert!(other["posting"]["sourceUrl"] != first["posting"]["sourceUrl"]);
-    assert_eq!(other["reports"], serde_json::json!([]));
-    assert_eq!(
-        effect(namesake, &first_request, false).unwrap()["kind"],
-        "unavailable"
-    );
+    assert_empty_namesake(&first["posting"], &other);
+    for original in [&first_request, &second_request] {
+        assert_eq!(
+            effect(namesake, original, false).unwrap()["kind"],
+            "unavailable"
+        );
+    }
     assert!(
         before == unrelated_report_state(profile, config),
         "unrelated native records changed"
     );
     OrdinaryReportEvidence {
-        goal: workspace.goal,
+        goal,
         campaign: row.campaign_id,
         assessment: row.assessment_id,
+        namesake_assessment: namesake_row.assessment_id,
         requests: vec![first_request, second_request],
         receipts: vec![first_receipt, second_receipt],
         unrelated: before,
     }
+}
+
+fn assert_empty_namesake(original_posting: &Value, other: &Value) {
+    assert_eq!(other["kind"], "available");
+    assert_eq!(other["posting"]["goalTitle"], original_posting["goalTitle"]);
+    assert_eq!(other["posting"]["title"], original_posting["title"]);
+    assert_eq!(
+        other["posting"]["organization"],
+        original_posting["organization"]
+    );
+    assert_ne!(other["posting"]["sourceUrl"], original_posting["sourceUrl"]);
+    assert_eq!(other["reports"], serde_json::json!([]));
+    assert_eq!(other["originals"], serde_json::json!([]));
 }
 
 pub(crate) fn read_ordinary_reports(
@@ -712,15 +717,18 @@ pub(crate) fn read_ordinary_reports(
             .unwrap(),
     )
     .unwrap();
+    assert_eq!(projection["kind"], "available");
     assert_eq!(projection["reports"].as_array().unwrap().len(), 2);
     assert_eq!(projection["originals"].as_array().unwrap().len(), 2);
-    for (index, request) in evidence.requests.iter().enumerate() {
+    assert_eq!(evidence.requests.len(), 2);
+    assert_eq!(evidence.receipts.len(), 2);
+    let check = |selected_child, request: &Value| -> Value {
         let request: ReportRequest = serde_json::from_value(request.clone()).unwrap();
-        let reply: Value = serde_json::from_str(
+        serde_json::from_str(
             &entries
                 .with_original_history_authority(
                     &caller,
-                    child,
+                    selected_child,
                     &authority,
                     |held, posting, _, selected| {
                         check_personal_report(held, posting, selected, &request)
@@ -728,10 +736,42 @@ pub(crate) fn read_ordinary_reports(
                 )
                 .unwrap(),
         )
-        .unwrap();
+        .unwrap()
+    };
+    for (index, request) in evidence.requests.iter().enumerate() {
+        let reply = check(child, request);
+        assert_eq!(reply["kind"], "committed_original");
+        assert_eq!(reply["posting"], projection["posting"]);
         assert!(
             reply == evidence.receipts[index] && projection["originals"][index]["receipt"] == reply
         );
+    }
+    // Select the sibling from the same real goal in this fresh process and
+    // establish its own available empty history and refusal of crossed originals.
+    let direct = entries
+        .return_to_saved_goal(&caller, child, &authority)
+        .unwrap();
+    assert_ne!(row.assessment_id, evidence.namesake_assessment);
+    let namesake = entries
+        .open_application_history(
+            &caller,
+            direct,
+            ShortlistRow {
+                campaign_id: evidence.campaign,
+                assessment_id: evidence.namesake_assessment,
+            },
+            &authority,
+        )
+        .unwrap();
+    let other: Value = serde_json::from_str(
+        &entries
+            .with_original_history_authority(&caller, namesake, &authority, read_personal_report)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_empty_namesake(&projection["posting"], &other);
+    for request in &evidence.requests {
+        assert_eq!(check(namesake, request)["kind"], "unavailable");
     }
     assert!(
         evidence.unrelated == unrelated_report_state(profile, config),
