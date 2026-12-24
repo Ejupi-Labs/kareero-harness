@@ -15,6 +15,7 @@ use private_sqlite::{PreparedPairCustody, PreparedPairResult, PreparedPairUse};
 use std::os::unix::fs::OpenOptionsExt;
 
 mod company_writer;
+pub(crate) use company_writer::DraftWrite;
 #[cfg(test)]
 pub(crate) use company_writer::write_company_follow;
 pub(crate) use company_writer::{with_original_company_writer, with_original_source_writer};

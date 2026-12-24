@@ -791,8 +791,12 @@ fn provision(
     Ok((registry.chain()?.established_pair()?, created))
 }
 
+mod open_application;
+pub(crate) use open_application::DraftWrite;
+
 struct CompanyWritePair<'a, 'owner> {
-    root: &'a WritingDirectory<'owner>,
+    root: &'owner File,
+    location: &'owner Path,
     ready: &'a ReadyShelf,
     created: Option<&'a CreatedCompanyPair>,
     namespace: CString,
@@ -809,13 +813,22 @@ struct CompanyWritePair<'a, 'owner> {
 
 impl<'a, 'owner> CompanyWritePair<'a, 'owner> {
     fn open(
-        root: &'a WritingDirectory<'owner>,
+        root: &'owner WritingDirectory<'_>,
+        ready: &'a ReadyShelf,
+        created: Option<&'a CreatedCompanyPair>,
+    ) -> Result<Self, Unconfirmed> {
+        Self::at(&root.root, &root.location, ready, created)
+    }
+
+    fn at(
+        root: &'owner File,
+        location: &'owner Path,
         ready: &'a ReadyShelf,
         created: Option<&'a CreatedCompanyPair>,
     ) -> Result<Self, Unconfirmed> {
         let namespace = namespace_name(ready.namespace)?;
-        let names = NamespaceContinuity::observe(&root.root, &[&namespace])?;
-        let directory = open_child(&root.root, &namespace, DIRECTORY)?;
+        let names = NamespaceContinuity::observe(root, &[&namespace])?;
+        let directory = open_child(root, &namespace, DIRECTORY)?;
         if ObjectWitness::original(&directory, true)? != ready.directory {
             return Err(Unconfirmed);
         }
@@ -838,6 +851,7 @@ impl<'a, 'owner> CompanyWritePair<'a, 'owner> {
         let read_journal = File::open(descriptor_path(&journal))?;
         let pair = Self {
             root,
+            location,
             ready,
             created,
             namespace,
@@ -869,8 +883,8 @@ impl<'a, 'owner> CompanyWritePair<'a, 'owner> {
     fn prepared(&self, writable: bool) -> Result<PreparedPair<'_>, Unconfirmed> {
         Ok(PreparedPair {
             main: PrivateStore {
-                root_path: &self.root.location,
-                root: self.root.root.as_fd(),
+                root_path: self.location,
+                root: self.root.as_fd(),
                 directory_name: self.namespace.to_str().map_err(|_| Unconfirmed)?,
                 directory: self.directory.as_fd(),
                 leaf_name: MAIN.to_str().map_err(|_| Unconfirmed)?,
@@ -899,10 +913,8 @@ impl<'a, 'owner> CompanyWritePair<'a, 'owner> {
             && self.content.current()
             && self
                 .created
-                .is_none_or(|created| created.current(&self.root.root))
-            && named_directory(&self.root.root, &self.namespace)
-                .ok()
-                .as_ref()
+                .is_none_or(|created| created.current(self.root))
+            && named_directory(self.root, &self.namespace).ok().as_ref()
                 == Some(&self.ready.directory)
             && ObjectWitness::original(&self.directory, true).ok().as_ref()
                 == Some(&self.ready.directory)
