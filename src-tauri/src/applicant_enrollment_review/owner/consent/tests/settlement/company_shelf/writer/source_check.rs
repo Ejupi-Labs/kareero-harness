@@ -338,3 +338,26 @@ fn source_check_rejects_an_intervening_writer_even_when_its_status_is_identical(
 }
 
 mod processes;
+
+#[test]
+fn only_the_current_detail_can_update_the_original_official_page() {
+    let Some(fixture) = OriginalSourceFixture::install() else {
+        return;
+    };
+    let issuer = FirstApplicantAuthority::new(fixture.config.clone());
+    let saved = fixture.store();
+    crate::saved_goal_entries::Entries::verify_official_page(
+        &fixture.location,
+        &issuer,
+        fixture.original.goal(),
+        URL,
+        REASON,
+    );
+    let (_, detail) = fixture.read(&fixture.original, fixture.receipt);
+    assert_ne!(saved, fixture.store());
+    assert_eq!(detail.check_status, CompanyCheckStatus::Unavailable);
+    assert_eq!(detail.reason, REASON);
+    assert!(detail.current == detail.original && detail.history.is_empty());
+    assert!(detail.current.channel.is_some());
+    println!("\nKAREERO_COMPANY_SHELF_CHECK source named=1 withdrawn=1");
+}

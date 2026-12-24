@@ -188,3 +188,126 @@ fn leaving_or_replacing_either_namesake_revokes_only_the_current_page_check() {
     assert!(selected.claim(successor).is_err());
     assert!(selected.finish(successor, 40).is_err());
 }
+
+impl Entries {
+    /// Real registered home, native owner and guarded files. Substitute
+    /// only the exact connector future so this test never contacts a site.
+    pub(crate) fn verify_official_page(
+        profile: &std::path::Path,
+        issuer: &dyn ApplicantAuthority,
+        goal: Uuid,
+        url: &str,
+        reason: &str,
+    ) {
+        use provider_connections::company_source::ReadError;
+        use std::{cell::Cell, future::ready};
+        use tauri::{
+            WebviewUrl, WebviewWindowBuilder,
+            async_runtime::block_on,
+            ipc::CallbackFn,
+            test::{INVOKE_KEY, get_ipc_response, mock_builder},
+            webview::InvokeRequest,
+        };
+
+        let entries = Arc::new(Self::default());
+        let app = mock_builder()
+            .manage(Arc::clone(&entries))
+            .invoke_handler(tauri::generate_handler![read_followed_companies_shelf])
+            .build(tauri::generate_context!())
+            .unwrap();
+        let main = WebviewWindowBuilder::new(&app, "main", WebviewUrl::App("index.html".into()))
+            .build()
+            .unwrap();
+        let caller = Caller::from_window(&main).unwrap();
+        assert_eq!(caller.profile, profile);
+        let parent = entries.begin_open().unwrap();
+        entries
+            .accept_goal_with_applicant(&caller, parent, goal, Some(issuer))
+            .unwrap();
+        let entry = entries
+            .change_feature(
+                &caller,
+                parent,
+                SavedGoalFeature::FollowedCompanies,
+                false,
+                issuer,
+            )
+            .unwrap();
+        let response = get_ipc_response(
+            &main,
+            InvokeRequest {
+                cmd: "read_followed_companies_shelf".into(),
+                callback: CallbackFn(0),
+                error: CallbackFn(1),
+                url: "tauri://localhost".parse().unwrap(),
+                body: InvokeBody::Json(json!({"input": {"entry": entry}})),
+                headers: Default::default(),
+                invoke_key: INVOKE_KEY.into(),
+            },
+        )
+        .unwrap()
+        .deserialize::<serde_json::Value>()
+        .unwrap();
+        let rows = response["companies"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        let company = Uuid::parse_str(rows[0]["company"].as_str().unwrap()).unwrap();
+        let read = || {
+            let key = entries
+                .select_company_detail(&caller, Selected { entry, company })
+                .unwrap();
+            let detail = entries.read_current_company(&main, key).unwrap();
+            assert_eq!(detail.company.company, company);
+            assert_eq!(detail.evidence, key.evidence);
+            assert_eq!(detail.reason, reason);
+            assert_eq!(detail.current.source_url, url);
+            assert!(detail.current.channel.is_some());
+            (key, detail.check_status)
+        };
+        let calls = Cell::new(0);
+        let refused = || async {
+            calls.set(calls.get() + 1);
+            ready(Err(ReadError::Unavailable)).await
+        };
+        let (stale, _) = read();
+        let (retired, _) = read();
+        assert!(entries.begin_official_check(&main, stale).is_err());
+        let pending = entries.begin_official_check(&main, retired).unwrap();
+        entries.retire_official_page(&caller, retired).unwrap();
+        assert!(block_on(entries.observe_official_page(&pending, refused())).is_err());
+        assert_eq!(calls.get(), 0);
+
+        let (displaced, _) = read();
+        let pending = entries.begin_official_check(&main, displaced).unwrap();
+        assert!(entries.begin_official_check(&main, displaced).is_err());
+        let page = block_on(entries.observe_official_page(&pending, refused())).unwrap();
+        assert_eq!(calls.get(), 1);
+        entries.retire_official_page(&caller, displaced).unwrap();
+        assert!(entries.finish_official_check(&main, pending, page).is_err());
+        let (live, status) = read();
+        assert_eq!(status, "confirmed");
+        let pending = entries.begin_official_check(&main, live).unwrap();
+        assert_eq!(pending.source_url(), url);
+        let page = block_on(entries.observe_official_page(&pending, refused())).unwrap();
+        let checked = entries.finish_official_check(&main, pending, page).unwrap();
+        assert_eq!(
+            serde_json::to_value(checked).unwrap(),
+            json!({"status":"unavailable"})
+        );
+        assert!(entries.begin_official_check(&main, live).is_err());
+
+        // Losing a reply authorizes only the independent local detail.
+        let (last, status) = read();
+        assert_eq!(status, "unavailable");
+        assert_eq!(calls.get(), 2);
+        entries
+            .change_feature(
+                &caller,
+                entry,
+                SavedGoalFeature::FollowedCompanies,
+                true,
+                issuer,
+            )
+            .unwrap();
+        assert!(entries.begin_official_check(&main, last).is_err());
+    }
+}
