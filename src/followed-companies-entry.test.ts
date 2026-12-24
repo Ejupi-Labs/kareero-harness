@@ -2816,16 +2816,21 @@ it('reviews the exact private introduction and selected CV in Direct, then check
   action('back-from-followed-companies').click();
   expect(panel.isConnected).toBe(true);
   reply.resolve({ status: 'saved', revision: 1, savedAt, alternateFile: docs[0].fileVersionId });
-  await vi.waitFor(() => expect(companyButton('Check saved draft')).toBeTruthy());
+  await vi.waitFor(() => {
+    const check = companyButton('Check saved draft');
+    expect(check.closest('[hidden]')).toBeNull();
+    expect(check.getAttribute('aria-disabled')).not.toBe('true');
+  });
   expect(panel.textContent).not.toContain('Saved on this device. Nothing sent.');
   expect(companyButton('Open source website').getAttribute('aria-disabled')).toBe('true');
   clickCompany('Check saved draft');
   await vi.waitFor(() => expect(panel.textContent).toContain('Saved on this device. Nothing sent.'));
   clickCompany('Back to company');
   clickCompany('Saved drafts');
-  await vi.waitFor(() => expect(panel.textContent).toContain(introduction));
-  expect(panel.textContent).toContain(docs[1].fileVersionId);
-  expect(panel.textContent).toContain(source.channel.destination);
+  const history = () => panel.querySelector('[data-open-stage="history"]:not([hidden]) [data-open-history]');
+  await vi.waitFor(() => expect(history()?.textContent).toContain(introduction));
+  expect(history()?.textContent).toContain(docs[1].fileVersionId);
+  expect(history()?.textContent).toContain(source.channel.destination);
   const scope = { entry: id(3), evidence: beforeOfficialCheck.evidence };
   const frozen = { requestId, fileVersionId: docs[1].fileVersionId, introduction };
   expect(visit.mock.calls).toEqual([
