@@ -524,6 +524,7 @@ fn report_entry(
     config: &Path,
     goal: Uuid,
     row: ShortlistRow,
+    role: &str,
 ) -> (
     Entries,
     Caller,
@@ -541,9 +542,31 @@ fn report_entry(
     entries
         .accept_goal_with_applicant(&caller, direct, goal, Some(&authority))
         .unwrap();
+    let captured = entries.get(&caller, direct).unwrap().applicant.unwrap();
+    authority
+        .with_purpose_hold(
+            ApplicantPurpose::PriorApplicationHistory,
+            profile,
+            goal,
+            &mut |held| {
+                assert_eq!(held.selection()?, captured);
+                Ok(())
+            },
+        )
+        .unwrap();
+    println!("\nKAREERO_REPORT_PROGRESS {role} applicant");
     let child = entries
         .open_application_history(&caller, direct, row, &authority)
         .unwrap();
+    entries
+        .with_application_history(&caller, child, &authority, |held, posting| {
+            assert_eq!(held.applicant, captured);
+            assert_eq!(posting.assessment_id, row.assessment_id);
+            assert_eq!(posting.binding.campaign_id, row.campaign_id);
+            held.check_current()
+        })
+        .unwrap();
+    println!("\nKAREERO_REPORT_PROGRESS {role} history");
     (entries, caller, authority, child)
 }
 
@@ -587,7 +610,8 @@ pub(crate) fn write_ordinary_reports(profile: &Path, config: &Path) -> OrdinaryR
     let (goal, [row, namesake_row]) = crate::campaign::save_personal_report_occurrences(profile);
     assert_eq!(namesake_row.campaign_id, row.campaign_id);
     assert_ne!(namesake_row.assessment_id, row.assessment_id);
-    let (entries, caller, authority, child) = report_entry(profile, config, goal, row);
+    println!("\nKAREERO_REPORT_PROGRESS writer campaign");
+    let (entries, caller, authority, child) = report_entry(profile, config, goal, row, "writer");
     let before = unrelated_report_state(profile, config);
     let read = |child| -> Value {
         serde_json::from_str(
@@ -626,30 +650,39 @@ pub(crate) fn write_ordinary_reports(profile: &Path, config: &Path) -> OrdinaryR
     assert_eq!(empty["newReport"], "offered");
     assert_eq!(empty["reports"], serde_json::json!([]));
     assert_eq!(empty["originals"], serde_json::json!([]));
+    println!("\nKAREERO_REPORT_PROGRESS writer empty");
     let first = offer(child);
     assert!(first["posting"] == empty["posting"]);
+    println!("\nKAREERO_REPORT_PROGRESS writer offer");
     let first_request = serde_json::json!({"requestId": first["requestId"], "reportedChannel":"unknown", "applicationDate":null});
     let mut invalid = first_request.clone();
     invalid["applicationDate"] = Value::from("2025-02-29");
     assert!(effect(child, &invalid, true).is_err());
     assert_eq!(read(child)["reports"], serde_json::json!([]));
+    println!("\nKAREERO_REPORT_PROGRESS writer invalid_date");
     // Discard the first Save response and recover only by the passive original Check.
     let _ = effect(child, &first_request, true).unwrap();
+    println!("\nKAREERO_REPORT_PROGRESS writer first_save");
     let first_receipt = effect(child, &first_request, false).unwrap();
     assert_eq!(first_receipt["kind"], "committed_original");
     assert_eq!(first_receipt["report"]["reportedChannel"], "unknown");
     assert_eq!(first_receipt["report"]["applicationDate"], Value::Null);
+    println!("\nKAREERO_REPORT_PROGRESS writer first_check");
     assert!(effect(child, &first_request, true).unwrap() == first_receipt);
+    println!("\nKAREERO_REPORT_PROGRESS writer replay");
     let mut changed = first_request.clone();
     changed["reportedChannel"] = Value::from("email");
     assert!(effect(child, &changed, true).is_err());
+    println!("\nKAREERO_REPORT_PROGRESS writer conflict");
     let second = offer(child);
     assert!(second["posting"] == first["posting"] && second["requestId"] != first["requestId"]);
+    println!("\nKAREERO_REPORT_PROGRESS writer second_offer");
     let second_request = serde_json::json!({"requestId":second["requestId"],"reportedChannel":"email","applicationDate":"2024-02-29"});
     let second_receipt = effect(child, &second_request, true).unwrap();
     assert_eq!(second_receipt["kind"], "committed_original");
     assert!(second_receipt["report"]["reportId"] != first_receipt["report"]["reportId"]);
     assert_eq!(second_receipt["report"]["applicationDate"], "2024-02-29");
+    println!("\nKAREERO_REPORT_PROGRESS writer second_save");
     let reports = read(child);
     assert!(
         reports["originals"][0]["receipt"] == first_receipt
@@ -657,6 +690,7 @@ pub(crate) fn write_ordinary_reports(profile: &Path, config: &Path) -> OrdinaryR
     );
     assert_eq!(reports["reports"].as_array().unwrap().len(), 2);
     assert_eq!(reports["originals"].as_array().unwrap().len(), 2);
+    println!("\nKAREERO_REPORT_PROGRESS writer retained_pair");
     // A real namesake is a distinct selected official occurrence.
     let direct = entries
         .return_to_saved_goal(&caller, child, &authority)
@@ -672,10 +706,12 @@ pub(crate) fn write_ordinary_reports(profile: &Path, config: &Path) -> OrdinaryR
             "unavailable"
         );
     }
+    println!("\nKAREERO_REPORT_PROGRESS writer namesake");
     assert!(
         before == unrelated_report_state(profile, config),
         "unrelated native records changed"
     );
+    println!("\nKAREERO_REPORT_PROGRESS writer unrelated");
     OrdinaryReportEvidence {
         goal,
         campaign: row.campaign_id,
@@ -710,7 +746,8 @@ pub(crate) fn read_ordinary_reports(
         campaign_id: evidence.campaign,
         assessment_id: evidence.assessment,
     };
-    let (entries, caller, authority, child) = report_entry(profile, config, evidence.goal, row);
+    let (entries, caller, authority, child) =
+        report_entry(profile, config, evidence.goal, row, "reader");
     let projection: Value = serde_json::from_str(
         &entries
             .with_original_history_authority(&caller, child, &authority, read_personal_report)
@@ -722,6 +759,7 @@ pub(crate) fn read_ordinary_reports(
     assert_eq!(projection["originals"].as_array().unwrap().len(), 2);
     assert_eq!(evidence.requests.len(), 2);
     assert_eq!(evidence.receipts.len(), 2);
+    println!("\nKAREERO_REPORT_PROGRESS reader retained_pair");
     let check = |selected_child, request: &Value| -> Value {
         let request: ReportRequest = serde_json::from_value(request.clone()).unwrap();
         serde_json::from_str(
@@ -745,6 +783,11 @@ pub(crate) fn read_ordinary_reports(
         assert!(
             reply == evidence.receipts[index] && projection["originals"][index]["receipt"] == reply
         );
+        if index == 0 {
+            println!("\nKAREERO_REPORT_PROGRESS reader first_check");
+        } else {
+            println!("\nKAREERO_REPORT_PROGRESS reader second_check");
+        }
     }
     // Select the sibling from the same real goal in this fresh process and
     // establish its own available empty history and refusal of crossed originals.
@@ -773,8 +816,10 @@ pub(crate) fn read_ordinary_reports(
     for request in &evidence.requests {
         assert_eq!(check(namesake, request)["kind"], "unavailable");
     }
+    println!("\nKAREERO_REPORT_PROGRESS reader namesake");
     assert!(
         evidence.unrelated == unrelated_report_state(profile, config),
         "other native records changed during the cold read"
     );
+    println!("\nKAREERO_REPORT_PROGRESS reader unrelated");
 }

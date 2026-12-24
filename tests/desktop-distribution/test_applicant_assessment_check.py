@@ -210,6 +210,7 @@ class AssessmentChecks(unittest.TestCase):
                            self.failed_report(case, markers[:2] + [markers[2] + " /private/path"]),
                            self.failed_report(case, markers[:2] + [progress(next(role for role in REPORT_STEPS if role != case))[0]]),
                            self.failed_report(case, markers[:2] + [CHECKS[case]]),
+                           self.failed_report(case, markers[:2] + [CHECKS["two-goals"]]),
                            output + markers[2], output.replace(" stdout ----", " other stdout ----"),
                            output.replace("1 failed", "0 failed"), output.replace("running 1 test", "running 2 tests"),
                            output.replace(markers[0], "").replace("failures:", markers[0] + "\nfailures:", 1)]

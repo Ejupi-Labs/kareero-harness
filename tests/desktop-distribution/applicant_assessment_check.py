@@ -91,6 +91,16 @@ CASES["report-writer"] = REPORT_OWNER + "save_reports_from_the_actual_selected_g
 CASES["report-reader"] = REPORT_OWNER + "read_reports_from_the_actual_selected_goal_in_a_new_process"
 CHECKS["report-writer"] = "KAREERO_PERSONAL_APPLICATION_CHECK writer originals=2 namesakes=1"
 CHECKS["report-reader"] = "KAREERO_PERSONAL_APPLICATION_CHECK reader originals=2 namesakes=1"
+REPORT_STEPS = {
+    "report-writer": ("enrollment", "unused_witness", "campaign", "applicant", "history", "empty",
+                      "offer", "invalid_date", "first_save", "first_check", "replay", "conflict",
+                      "second_offer", "second_save", "retained_pair", "namesake", "unrelated", "handoff"),
+    "report-reader": ("handoff", "applicant", "history", "retained_pair", "first_check", "second_check",
+                      "namesake", "unrelated", "complete"),
+}
+REPORT_PROGRESS = "KAREERO_REPORT_PROGRESS"
+CHECK_SIGNALS = ("KAREERO_ACCOUNT_CHECK", "KAREERO_WRITING_CHECK", "KAREERO_LOCAL_LETTER_CHECK",
+                 "KAREERO_REPORT_STORAGE_CHECK", "KAREERO_PERSONAL_APPLICATION_CHECK")
 REPORT_EVIDENCE = "ordinary-report-receipts.json"
 WRITING_EVIDENCE = "writing-direction-restart-evidence.json"
 OLDER_ITEM = b"synthetic existing saved item"
@@ -157,17 +167,52 @@ def check_local_letter_entry(case, lines, result):
     require(all(start < index < finish for index, _ in observations))
 
 
+def check_report_progress(case, lines, start, finish, complete):
+    role = case.removeprefix("report-")
+    expected = [f"{REPORT_PROGRESS} {role} {step}" for step in REPORT_STEPS[case]]
+    markers = [(index, line) for index, line in enumerate(lines) if REPORT_PROGRESS in line]
+    seen = [line for _, line in markers]
+    require(seen and seen == expected[:len(seen)] and (not complete or len(seen) == len(expected)))
+    require(all(start < index < finish for index, _ in markers))
+    return REPORT_STEPS[case][len(seen) - 1]
+
+
+def report_failure_step(case, output):
+    # Only a complete libtest failure record for one selected case can attribute
+    # progress. Never return captured text, even when it resembles a known step.
+    if not isinstance(output, str):
+        return None
+    try:
+        lines = output.splitlines()
+        selector = CASES[case]
+        header = f"---- {selector} stdout ----"
+        failed = f"test {selector} ... FAILED"
+        results = [line for line in lines if line.startswith("test result:")]
+        headings = [line for line in lines if line.startswith("---- ") and line.endswith(" ----")]
+        tests = [line for line in lines if line.startswith("test ") and not line.startswith("test result:")]
+        summaries = [index for index, line in enumerate(lines) if line == "failures:"]
+        require(lines.count("running 1 test") == 1 and tests == [failed] and headings == [header]
+                and len(results) == 1 and results[0].startswith(
+                    "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; ")
+                and len(summaries) == 2)
+        start, finish, result = lines.index(header), summaries[1], lines.index(results[0])
+        require(lines.index(failed) < summaries[0] < start < finish < result
+                and [line.strip() for line in lines[finish + 1:result] if line.strip()] == [selector])
+        require(not any(signal in line for line in lines for signal in CHECK_SIGNALS))
+        return check_report_progress(case, lines, start, finish, complete=False)
+    except CheckFailed:
+        return None
+
+
 def check_output(case, output):
+    require(isinstance(output, str))
     lines = output.splitlines()
     require(lines.count("running 1 test") == 1)
     require(lines.count(f"test {CASES[case]} ... ok") == 1)
     results = [line for line in lines if line.startswith("test result:")]
     require(len(results) == 1 and results[0].startswith(
         "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; "))
-    signals = [line for line in lines if line.startswith(("KAREERO_ACCOUNT_CHECK ", "KAREERO_WRITING_CHECK ",
-                                                          "KAREERO_LOCAL_LETTER_CHECK ",
-                                                          "KAREERO_REPORT_STORAGE_CHECK ",
-                                                          "KAREERO_PERSONAL_APPLICATION_CHECK "))]
+    signals = [line for line in lines if line.startswith(CHECK_SIGNALS)]
     if case in LOCAL_LETTER_CASES:
         require(not signals)
         check_local_letter_entry(case, lines, results[0])
@@ -178,6 +223,13 @@ def check_output(case, output):
         require(lines.count(header) == 1
                 and lines.index(f"test {CASES[case]} ... ok") < lines.index(header)
                 < lines.index(CHECKS[case]) < lines.index(results[0]))
+        if case in REPORT_RETURN:
+            require([line for line in lines if line.startswith("---- ") and line.endswith(" ----")] == [header])
+            require([line for line in lines if line.startswith("test ") and not line.startswith("test result:")]
+                    == [f"test {CASES[case]} ... ok"])
+            check_report_progress(case, lines, lines.index(header), lines.index(CHECKS[case]), complete=True)
+    if case not in REPORT_RETURN:
+        require(not any(REPORT_PROGRESS in line for line in lines))
     if case in COMMANDS or case in SETUP or case in COEXISTENCE:
         require(lines.count("WRITING_CURRENT_PERSON_FIXTURE_ENTERED") == 1)
     if case in COMMANDS or case in COEXISTENCE:
@@ -325,37 +377,67 @@ def check_report_record(path):
 
 
 def prove_report_return(home, binary):
-    # Both processes have to enter the very same isolated applicant and original
-    # posting. Do not copy any account state or let the reader create its input.
-    with tempfile.TemporaryDirectory(prefix="kareero-account-review-", dir=home) as name:
-        root = Path(name)
-        environment = prepare_case(home, root)
-        old = root / "data" / APPLICATION / "old-saved-item"
-        handoff = root / REPORT_EVIDENCE
-        for role in REPORT_RETURN:
-            selector = CASES[role]
-            listing = invoke(binary, root, environment, ["--list", "--ignored", "--exact", selector])
-            check_inventory(selector, listing)
-        require(not os.path.lexists(handoff))
+    # Publish only a fixed diagnostic after disposing of the owned case. The
+    # caller still releases both success records together, after this returns.
+    failures = (OSError, CheckFailed, subprocess.SubprocessError, ValueError, TypeError, KeyError)
+    stage = "launch failed"
+    diagnostic = None
+    try:
+        with tempfile.TemporaryDirectory(prefix="kareero-account-review-", dir=home) as name:
+            try:
+                root = Path(name)
+                environment = prepare_case(home, root)
+                old = root / "data" / APPLICATION / "old-saved-item"
+                handoff = root / REPORT_EVIDENCE
+                for role in REPORT_RETURN:
+                    stage = role.removeprefix("report-") + " launch failed"
+                    selector = CASES[role]
+                    listing = invoke(binary, root, environment, ["--list", "--ignored", "--exact", selector])
+                    check_inventory(selector, listing)
+                stage = "writer handoff failed"
+                require(not os.path.lexists(handoff))
 
-        def run(role):
-            arguments = [CASES[role], "--ignored", "--exact", "--show-output", "--test-threads=1"]
-            check_output(role, invoke(binary, root, environment, arguments))
-            original.seek(0)
-            require(os.path.samestat(os.fstat(original.fileno()), old.lstat())
-                    and old.lstat().st_nlink == 1 and original.read() == OLDER_ITEM)
-            require(not any(os.path.lexists(root / item) for item in (EVIDENCE, WRITING_EVIDENCE)))
+                def run(role):
+                    nonlocal stage
+                    label = role.removeprefix("report-")
+                    stage = label + " launch failed"
+                    arguments = [CASES[role], "--ignored", "--exact", "--show-output", "--test-threads=1"]
+                    try:
+                        output = invoke(binary, root, environment, arguments)
+                    except subprocess.CalledProcessError as error:
+                        step = report_failure_step(role, error.output) if error.returncode == 101 else None
+                        stage = label + (" last step " + step if step else " observation failed")
+                        raise CheckFailed() from None
+                    except (subprocess.TimeoutExpired, UnicodeError):
+                        stage = label + " observation failed"
+                        raise CheckFailed() from None
+                    stage = label + " observation failed"
+                    check_output(role, output)
+                    original.seek(0)
+                    require(os.path.samestat(os.fstat(original.fileno()), old.lstat())
+                            and old.lstat().st_nlink == 1 and original.read() == OLDER_ITEM)
+                    require(not any(os.path.lexists(root / item) for item in (EVIDENCE, WRITING_EVIDENCE)))
 
-        with old.open("rb") as original:
-            run("report-writer")
-            check_report_record(handoff)
-            with handoff.open("rb") as pending:
-                snapshot = pending.read()
-                run("report-reader")
-                require(os.path.samestat(os.fstat(pending.fileno()), handoff.lstat()))
-                check_report_record(handoff)
-                require(handoff.read_bytes() == snapshot)
-    require(not os.path.lexists(root) and not any(home.iterdir()))
+                with old.open("rb") as original:
+                    run("report-writer")
+                    stage = "writer handoff failed"
+                    check_report_record(handoff)
+                    with handoff.open("rb") as pending:
+                        snapshot = pending.read()
+                        run("report-reader")
+                        stage = "reader handoff failed"
+                        require(os.path.samestat(os.fstat(pending.fileno()), handoff.lstat()))
+                        check_report_record(handoff)
+                        require(handoff.read_bytes() == snapshot)
+            except failures:
+                diagnostic = stage
+            stage = "cleanup failed"
+        require(not os.path.lexists(root) and not any(home.iterdir()))
+    except failures:
+        diagnostic = stage
+    if diagnostic is not None:
+        print("Personal application restart " + diagnostic, flush=True)
+        raise CheckFailed()
 
 
 def invoke(binary, directory, environment, arguments):

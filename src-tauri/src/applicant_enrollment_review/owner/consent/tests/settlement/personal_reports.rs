@@ -20,24 +20,23 @@ fn confirmed(location: &Path, config: &Path) -> PathBuf {
             ..
         }
     ));
+    settled_writing(location, config)
+}
+
+fn settled_writing(location: &Path, config: &Path) -> PathBuf {
     let settled = completed_body(&config.join("applicant-enrollment").join(PUBLISHED)).unwrap();
     let id = Uuid::parse_str(settled["enrollment"]["writing_child"].as_str().unwrap()).unwrap();
     reserved_child(config, location).join(format!("applicant-writing-{}", id.simple()))
 }
 
-#[test]
-fn fresh_confirmation_proves_unused_report_storage_without_initializing_it() {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
-    let writing = confirmed(&location, &config);
+fn assert_unused_report_storage(location: &Path, config: &Path, writing: &Path) {
     let record = config.join("applicant-enrollment").join(RECORD);
     let bytes = fs::read(&record).unwrap();
     assert!(!bytes.is_empty());
     assert_eq!(fs::metadata(&record).unwrap().mode() & 0o7777, 0o600);
     assert!(!writing.join(MAIN).exists());
     assert!(!writing.join(JOURNAL).exists());
-    with_protected_writing(&config, &location, WritingAccess::Read, |owner| {
+    with_protected_writing(config, location, WritingAccess::Read, |owner| {
         report_store::with_existing(owner, |pair, namespace| {
             use crate::prior_application_history::ReportWritingNamespace;
             assert!(pair.is_none());
@@ -53,6 +52,16 @@ fn fresh_confirmation_proves_unused_report_storage_without_initializing_it() {
     .unwrap();
     assert_eq!(fs::read(&record).unwrap(), bytes);
     assert!(!writing.join(MAIN).exists());
+    assert!(!writing.join(JOURNAL).exists());
+}
+
+#[test]
+fn fresh_confirmation_proves_unused_report_storage_without_initializing_it() {
+    let Some((location, config)) = isolated_application_paths() else {
+        return;
+    };
+    let writing = confirmed(&location, &config);
+    assert_unused_report_storage(&location, &config, &writing);
     println!(
         "\nKAREERO_REPORT_STORAGE_CHECK fresh_confirmation_proves_unused_report_storage_without_initializing_it"
     );
@@ -319,6 +328,10 @@ fn save_reports_from_the_actual_selected_goal() {
         }
     ));
     assert_eq!(prepared, Some(true));
+    println!("\nKAREERO_REPORT_PROGRESS writer enrollment");
+    let writing = settled_writing(&location, &config);
+    assert_unused_report_storage(&location, &config, &writing);
+    println!("\nKAREERO_REPORT_PROGRESS writer unused_witness");
     let evidence = write_ordinary_reports(&location, &config);
     let bytes = serde_json::to_vec(&evidence).unwrap();
     assert!(bytes.len() <= 64 * 1024);
@@ -332,6 +345,7 @@ fn save_reports_from_the_actual_selected_goal() {
     file.sync_all().unwrap();
     File::open(case).unwrap().sync_all().unwrap();
     assert!(fs::read(location.join("old-saved-item")).unwrap() == b"synthetic existing saved item");
+    println!("\nKAREERO_REPORT_PROGRESS writer handoff");
     println!("\nKAREERO_PERSONAL_APPLICATION_CHECK writer originals=2 namesakes=1");
 }
 
@@ -357,7 +371,9 @@ fn read_reports_from_the_actual_selected_goal_in_a_new_process() {
             && metadata.len() <= 64 * 1024
     );
     let evidence: OrdinaryReportEvidence = serde_json::from_reader(file).unwrap();
+    println!("\nKAREERO_REPORT_PROGRESS reader handoff");
     read_ordinary_reports(&location, &config, &evidence);
     assert!(fs::read(location.join("old-saved-item")).unwrap() == b"synthetic existing saved item");
+    println!("\nKAREERO_REPORT_PROGRESS reader complete");
     println!("\nKAREERO_PERSONAL_APPLICATION_CHECK reader originals=2 namesakes=1");
 }
