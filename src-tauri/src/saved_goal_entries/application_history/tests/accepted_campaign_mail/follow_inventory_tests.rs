@@ -71,6 +71,14 @@ fn follow_can_add_only_the_native_pair_under_the_original_writing_root() {
     ));
     assert!(!first_follow_inventory(&before, &after, REGISTRY));
     let directory = format!("{WRITING}/{NAMESPACE}");
+    let mut existing = before.clone();
+    let stray = format!("{WRITING}/followed-companies-12233445566748899aabbccddeeff004");
+    existing.insert(stray, (7, 17, libc::S_IFDIR | 0o700, String::new()));
+    assert!(!first_follow_inventory(
+        &existing,
+        &followed(&existing, WRITING),
+        WRITING
+    ));
     for missing in [
         "profile/goal-agent.sqlite3".to_owned(),
         format!("{directory}/{JOURNAL}"),
