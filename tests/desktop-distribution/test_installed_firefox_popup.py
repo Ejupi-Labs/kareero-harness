@@ -3065,11 +3065,11 @@ class FirefoxPopupControls(unittest.TestCase):
     def test_lost_tree_or_reappearing_question_after_primary_return_click_is_terminal(self):
         for changed, detail in (([], "acquisition"), (prompt(), "notification-changed")):
             with self.subTest(detail=detail):
-                absent = self.absent_popup()
-                session = self.grant_sequence(*([absent] * 7), changed, self.unread_allowed())
+                session = self.grant_session(self.absent_popup())
 
                 def reopen(*, permission_deadline):
                     session.return_menu_choice = object()
+                    session.snapshot.side_effect = iter((changed, self.unread_allowed()))
                     return True
 
                 session.open_popup.side_effect = reopen
