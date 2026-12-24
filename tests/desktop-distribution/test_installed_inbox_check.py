@@ -113,6 +113,39 @@ class InstalledInboxReceiptTests(unittest.TestCase):
         unrelated = dict(check.new_receipt(self.pins), reason=prefix + 'action')
         self.assertIsNone(check.checked_result(unrelated, self.pins, 0))
 
+    def test_paired_menu_action_diagnostics_are_closed_to_the_reviewed_pregrant_receipt(self):
+        from test_installed_firefox_assets import expected_pins
+
+        options = dict(firefox_assets=expected_pins())
+        stop = check.FIREFOX_VISIT.index('firefox-listing-reviewed') + 1
+        prefix = 'firefox-permission-offer-paired-menu-action-'
+        receipt = check.new_receipt(self.pins, **options)
+        receipt.update(observations=list(check.FIREFOX_VISIT[:stop]),
+                       viewports=[{'width': 960, 'height': 700}] * 2)
+
+        def checked(reason, **changes):
+            return check.checked_result(dict(receipt, reason=prefix + reason, **changes), self.pins, 0, **options)
+
+        for fault in ('interface-read', 'count-read', 'count-malformed', 'count-changed', 'inherited',
+                      'other', 'multiple', 'single-metadata'):
+            for placement in ('placed', 'unproved'):
+                reason = f'{fault}-{placement}'
+                with self.subTest(reason=reason):
+                    refusal = checked(reason)
+                    self.assertEqual(refusal, dict(receipt, reason=prefix + reason))
+                    self.assertFalse(check.accepted(refusal))
+                    for phase in (stop - 1, stop + 1):
+                        self.assertIsNone(checked(reason, observations=list(check.FIREFOX_VISIT[:phase])))
+                    self.assertIsNone(checked(reason, observations=list(check.FIREFOX_VISIT[:stop + 2]),
+                                              permissionReturn='retained'))
+                    self.assertIsNone(checked(reason, permissionReturn='retained'))
+                    self.assertIsNone(checked(reason, outcome='PASS'))
+        for extra in ('clickAncestor-placed', 'other-1', 'count-0-placed', 'other-placed:private',
+                      'multiple-/synthetic/address', 'single-metadata-placed-unproved'):
+            self.assertIsNone(checked(extra))
+        unrelated = dict(check.new_receipt(self.pins), reason=prefix + 'inherited-placed')
+        self.assertIsNone(check.checked_result(unrelated, self.pins, 0))
+
     def test_require_the_installed_receiver_and_desktop_and_both_complete_visits(self):
         self.assertIn('receiverSha256', self.pins)
         self.assertEqual(check.checked_result(self.passed, self.pins, 0), self.passed)

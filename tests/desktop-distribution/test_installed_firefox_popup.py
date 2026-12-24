@@ -3637,7 +3637,7 @@ class FirefoxPopupControls(unittest.TestCase):
         return build(fixture[2])
 
     @contextmanager
-    def materialized_permission_session(self, question):
+    def materialized_permission_session(self, question, *, pregrant=False):
         empty = native_node("notification", "", {"VISIBLE", "SHOWING"})
         empty.get_interfaces.return_value = ["Accessible", "Component"]
         before = self.permission_desktop(empty)
@@ -3651,6 +3651,11 @@ class FirefoxPopupControls(unittest.TestCase):
             session.permission_context = context
             session.empty_notification = (notice, None)
             session.permission_request_started = True
+            if pregrant:
+                stop = firefox.FIREFOX_STEPS.index("firefox-listing-reviewed") + 1
+                session.observations[:] = firefox.FIREFOX_STEPS[:stop]
+                session.permission_snapshot.side_effect = session.snapshot
+                session.permission_snapshot.reset_mock()
             yield session
 
     def test_both_anonymous_shapes_are_proved_from_the_installed_native_reader(self):
@@ -3764,6 +3769,117 @@ class FirefoxPopupControls(unittest.TestCase):
                 menu.queryText.return_value.getText.assert_called_with(0, 0)
                 menu.queryAction.return_value.doAction.assert_not_called()
                 menu.queryAction.return_value.getName.assert_not_called()
+
+    def test_pregrant_zero_action_still_needs_two_complete_count_reads(self):
+        menu = self.permission_menu_node()
+        actions = menu.queryAction.return_value
+        question = self.permission_question_with_menu(menu)
+        with patch.object(type(actions), "nActions", new_callable=PropertyMock, create=True,
+                          side_effect=[0, 0]) as count, self.materialized_permission_session(
+                                  question, pregrant=True) as session, patch.object(firefox, "input_command") as send:
+            state, offer = session.observe_permission()
+            self.assertEqual(state, "live")
+            self.assertEqual(offer.target["permission_marks"], {"inner-button"})
+            self.assertEqual(count.call_count, 2)
+            session.permission_snapshot.assert_called_once_with()
+            self.assertFalse(session.permission_click_started)
+            send.assert_not_called()
+        actions.getName.assert_not_called()
+        actions.doAction.assert_not_called()
+
+    def test_pregrant_menu_action_failure_is_classified_on_the_first_materialized_refusal(self):
+        private = "Synthetic private native data"
+        for fault, counts, names in (
+                ("interface-read", [], ()), ("count-read", [RuntimeError(private)], ()),
+                ("count-read", [0, RuntimeError(private)], ()),
+                ("count-malformed", [True, 1], ()), ("count-malformed", [-1, -1], ()),
+                ("count-malformed", [private, 0], ()), ("count-changed", [1, 0], ()),
+                ("inherited", [1, 1], ("clickAncestor", "clickAncestor")),
+                ("other", [1, 1], (private, private)),
+                ("other", [1, 1], ("ClickAncestor", "ClickAncestor")),
+                ("multiple", [3, 3], ()), ("single-metadata", [1, 1], (RuntimeError(private),)),
+                ("single-metadata", [1, 1], (None,)),
+                ("single-metadata", [1, 1], ("",)),
+                ("single-metadata", [1, 1], (private * 100,)),
+                ("single-metadata", [1, 1], ("clickAncestor", private))):
+            with self.subTest(fault=fault, counts=counts, names=names):
+                menu = self.permission_menu_node()
+                actions = menu.queryAction.return_value
+                actions.getName.side_effect = names
+                if fault == "interface-read":
+                    menu.queryAction.side_effect = RuntimeError(private)
+                question = self.permission_question_with_menu(menu, nested=True)
+                expected = "firefox-permission-offer-paired-menu-action-" + fault + "-placed"
+                with patch.object(type(actions), "nActions", new_callable=PropertyMock, create=True,
+                                  side_effect=counts) as count, self.permission_clock() as elapsed, \
+                        self.materialized_permission_session(question, pregrant=True) as session, \
+                        patch.object(firefox, "PermissionOffer") as offer, patch.object(firefox, "input_command") as send:
+                    with self.failure(expected):
+                        session.wait_permission_offer(1)
+                    session.permission_snapshot.assert_called_once_with()
+                    self.assertIsNone(session.permission_return)
+                    self.assertFalse(session.permission_click_started)
+                    self.assertEqual(elapsed, [0.0])
+                    self.assertEqual(count.call_count, len(counts))
+                    self.assertEqual(actions.getName.call_args_list, [call(0)] * len(names))
+                    offer.assert_not_called()
+                    send.assert_not_called()
+                actions.doAction.assert_not_called()
+
+    def test_pregrant_action_diagnostic_proves_shell_placement_separately_and_never_grants(self):
+        prefix = "firefox-permission-offer-paired-menu-"
+        for position, expected in (
+                ("after", "action-inherited-placed"), ("marked", "action-inherited-placed"),
+                ("before", "action-inherited-unproved"), ("unmarked-host", "action-inherited-unproved"),
+                ("outside", "action-inherited-unproved"), ("duplicate", "duplicate"), ("foreign", "ownership"),
+                ("reused-identity", "firefox-permission-offer-paired-inventory")):
+            with self.subTest(position=position):
+                menu = self.permission_menu_node()
+                second = self.permission_menu_node()
+                actions = menu.queryAction.return_value
+                actions.nActions = 1
+                actions.getName.return_value = "clickAncestor"
+                if position == "foreign":
+                    menu.get_process_id.return_value = PID + 1
+                question = self.permission_question_with_menu(
+                    *((menu, second) if position == "duplicate" else (menu,)),
+                    nested=position == "outside", before_buttons=position == "before", outside=position == "outside",
+                    marked=position == "marked")
+                if position == "unmarked-host":
+                    host = next(question.getChildAtIndex(index) for index in range(question.childCount)
+                                if "class:popup-notification-primary-button" in
+                                question.getChildAtIndex(index).getAttributes())
+                    host.getAttributes.return_value = []
+                if position == "reused-identity":
+                    menu.path = question.path
+                with self.materialized_permission_session(question, pregrant=True) as session, \
+                        patch.object(firefox, "PermissionOffer") as offer, patch.object(firefox, "input_command") as send:
+                    reason, target = session.observe_permission()
+                    self.assertEqual(reason, expected if position == "reused-identity" else prefix + expected)
+                    self.assertIsNone(target)
+                offer.assert_not_called()
+                send.assert_not_called()
+                if position == "foreign":
+                    actions.getName.assert_not_called()
+                actions.doAction.assert_not_called()
+
+    def test_native_action_name_is_unread_after_the_menu_diagnostic_phase(self):
+        for observations, permission_return in ((["firefox-native-grant-observed"], None),
+                                               ([], "retained")):
+            with self.subTest(observations=observations, permission_return=permission_return):
+                menu = self.permission_menu_node()
+                actions = menu.queryAction.return_value
+                actions.nActions = 1
+                actions.getName.return_value = "clickAncestor"
+                question = self.permission_question_with_menu(menu)
+                with self.materialized_permission_session(question, pregrant=True) as session, \
+                        patch.object(firefox, "input_command") as send:
+                    session.observations.extend(observations)
+                    session.permission_return = permission_return
+                    self.assertEqual(session.observe_permission(), ("firefox-permission-offer-paired-menu-action", None))
+                    send.assert_not_called()
+                actions.getName.assert_not_called()
+                actions.doAction.assert_not_called()
 
     def test_paired_native_menu_failures_refuse_without_input(self):
         private = "Synthetic native menu value"
