@@ -5755,7 +5755,8 @@ class FirefoxPopupControls(unittest.TestCase):
                 root, original, hidden = frame["native_tree"]
                 parents = tab["ancestors"]
                 if change == "substitute":
-                    frame["native_tree"] = (root, original, (hidden[0], "/replacement", *hidden[2:]))
+                    other["native_path"] = "/replacement"
+                    frame["native_tree"] = (root, original, (hidden[0], other["native_path"], *hidden[2:]))
                 elif change == "extra-hidden":
                     frame["native_tree"] += (((0, 0, 2), "/extra", PID, "page tab", False),)
                 elif change in ("other-selected", "hidden-selected"):
