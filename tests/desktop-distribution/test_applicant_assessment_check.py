@@ -547,7 +547,7 @@ class AssessmentChecks(unittest.TestCase):
                         run.reset_mock()
                         employer.reset_mock()
                         driver.invoke("test-binary", "case", {}, arguments)
-                        if case == driver.SELECTED_EMPLOYER and arguments == visit:
+                        if case in driver.RETIRED_VISITS and arguments == visit:
                             run.assert_not_called()
                             employer.assert_called_once_with(["test-binary", *visit], "case", {}, 120)
                             continue
@@ -604,6 +604,18 @@ class AssessmentChecks(unittest.TestCase):
                         "PrivateNetwork=yes", "NoNewPrivileges=yes", "ProtectSystem=strict", "ProtectHome=yes"):
             self.assertIn("--property=" + setting + " ", step)
         self.assertIn("trap cleanup EXIT", step)
+        default = 'python3 -ISB "$driver" select)"'
+        opted_in = 'python3 -ISB "$driver" select verified-employer-openings)"'
+        self.assertIn('--workspace --locked --no-run --message-format=json', step)
+        self.assertIn('--locked --lib', step)
+        self.assertIn('--features verified-employer-openings --no-run --message-format=json', step)
+        self.assertLess(step.index(default), step.index(opted_in))
+        self.assertIn('test "$binary" != "$openings_binary"', step)
+        self.assertIn(
+            'install -m 0550 -g "$account" "$openings_binary" "$stage/assessment-tests-verified-employer-openings"',
+            step,
+        )
+        self.assertEqual(step.count("systemd-run"), 1)
 
     def test_require_the_original_exclusion_owner_on_each_fresh_visit(self):
         names = (
