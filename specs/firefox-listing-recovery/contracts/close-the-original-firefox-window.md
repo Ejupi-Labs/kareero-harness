@@ -6,6 +6,17 @@ records were observed during visit 51576170278. Its last refusal covers a
 range of exit conditions. It does not identify a particular question or prove
 normal exit. Keep each previous observation in its original scope.
 
+## Confirm the original panel or its dismissal
+
+The installed visit at 0c6e5a74 reached the original editor, returned to the listing and confirmed unchanged records after four desktop windows. The final panel check stopped before quit. It does not reveal whether the receipt had already disappeared or a key was pressed.
+
+During the one confirmed Send receipt, remember the exact original native popup document and owning branch in memory. Keep the existing browser generation, X client, selected fixture tab, frame, original visible document and complete pre-open evidence. Never persist accessibility paths, captions or receipt content. After the applicant returns to the desktop and finishes those visits, accept either of these outcomes.
+
+- Firefox has already dismissed the panel. Require a complete fresh native inventory, no remaining original popup or replacement, and positive current original fixture evidence including the visible heading, employer and excerpt. Do not send Escape.
+- The same original receipt panel remains. Confirm its identity and owning branch, actual receipt and close eligibility immediately before a single Escape. Only wait passively for the verified disappearance. Do not press Escape on a replacement or on an unidentified surface.
+
+In either case require a second complete, positively verified panel-free observation immediately before the single quit request. Refuse reappearance, a different same-named panel, another visible surface, missing fixture, changed focus or window, incomplete tree and any permission ambiguity. Distinguish those terminal outcomes and an unconfirmed dismissal by fixed categories. Never retry Send, extend an input budget, change terminal receipt constraints or count a forced exit as success. Keep the original quit question, zero exit and account retirement requirements. Cover both routes, changed identities and lost or contradictory observations with independent controls.
+
 ## One exit request
 
 Only after a single verified receipt and the required Harness returns, restore
