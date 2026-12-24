@@ -558,7 +558,9 @@ class KeyboardEvidence(unittest.TestCase):
                             ('kind-0', {'name': 'Wording changed'}),
                             ('new-words-1', {'parent': 'root'}),
                             ('new-words-1', {'states': {'VISIBLE', 'EDITABLE'}}),
-                            ('group', {'label_ids': ('version',)})]:
+                            ('group', {'label_ids': ('version',)}),
+                            ('close', {'parent': 'root'}),
+                            ('close', {'name': cv.action_label('Close comparison', 'peer')})]:
             with self.subTest(key=key, change=change):
                 broken = [dict(item, **change) if item['id'] == key else item for item in rows]
                 with self.assertRaises(cv.WindowFailure):
@@ -575,7 +577,9 @@ class KeyboardEvidence(unittest.TestCase):
         view = (0, 0, 960, 700)
         base = rows[:2] + [node]
         self.assertTrue(cv.draft_comparison_returned(base, view, file))
-        for broken in (base + [rows[3]], base[:-1] + [dict(node, states=cv.AVAILABLE)],
+        for broken in (base + [rows[3]], base + [row('orphan', 'draft', 'heading', 'Order changed')],
+                       base + [row('orphan', 'draft', 'text', 'Current draft · Paragraph 3')],
+                       base[:-1] + [dict(node, states=cv.AVAILABLE)],
                        base[:-1] + [dict(node, name=cv.action_label('Compare with current draft', 'peer'))],
                        base[:-1] + [dict(node, rect=(5, 800, 50, 20))]):
             self.assertFalse(cv.draft_comparison_returned(broken, view, file))
