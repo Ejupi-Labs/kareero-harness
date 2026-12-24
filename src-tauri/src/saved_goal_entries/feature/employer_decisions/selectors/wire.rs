@@ -172,7 +172,9 @@ impl OriginalOperation {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(in super::super) struct ReadyExclusion {
+    applicable_coverage: Vec<Scope>,
     status: &'static str,
     owner: OwnerLabel,
     employer: Employer,
@@ -186,8 +188,10 @@ impl ReadyExclusion {
         employer: Employer,
         review: ExclusionReviewKey,
         original: OriginalKey,
+        coverage: RemainingCoverage,
     ) -> Self {
         Self {
+            applicable_coverage: scopes(coverage),
             status: "ready",
             owner,
             employer,

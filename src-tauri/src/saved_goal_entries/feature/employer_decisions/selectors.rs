@@ -98,7 +98,13 @@ impl Confirmation {
     }
 }
 
+struct ReviewedEmployer {
+    review: SavedEmployerReview,
+    coverage: prepared::ReviewCoverage,
+}
+
 pub(super) struct ExclusionClaim {
+    pub coverage: prepared::ReviewCoverage,
     pub confirmation: Confirmation,
     pub review: SavedEmployerReview,
 }
@@ -113,7 +119,7 @@ pub(super) struct ReinstatementClaim {
 #[derive(Default)]
 pub(super) struct Views {
     account: Option<Account>,
-    exclusion: Option<Review<ExclusionReviewKey, SavedEmployerReview>>,
+    exclusion: Option<Review<ExclusionReviewKey, ReviewedEmployer>>,
     reinstatement: Option<Review<ReinstatementReviewKey, Arc<DecisionWithEmployer>>>,
     review_originals: VecDeque<Lease<OriginalKey, ReviewOriginal>>,
     shelf_originals: VecDeque<Lease<OriginalKey, Vec<u8>>>,
@@ -328,6 +334,7 @@ impl Views {
         owner: OwnerLabel,
         employer: EmployerLabel,
         review: SavedEmployerReview,
+        coverage: prepared::ReviewCoverage,
         now: Instant,
     ) -> Result<ReadyExclusion> {
         if review.evidence().goal != account.goal || review.evidence().name != employer.company_name
@@ -335,13 +342,14 @@ impl Views {
             return Err(Unavailable);
         }
         let original = self.reserve_original(account, now)?;
+        let active = coverage.active();
         let key = ExclusionReviewKey(Uuid::new_v4());
         let shown = Employer::from_label(&employer, &review.evidence().cue);
         let pending = Review {
             lease: Lease {
                 key,
                 expires: now + LIFETIME,
-                value: review,
+                value: ReviewedEmployer { review, coverage },
             },
             original,
             employer,
@@ -349,17 +357,22 @@ impl Views {
         if let Some(earlier) = self.exclusion.replace(pending) {
             self.remove_original(earlier.original);
         }
-        Ok(ReadyExclusion::new(owner, shown, key, original))
+        Ok(ReadyExclusion::new(owner, shown, key, original, active))
     }
 
     pub(super) fn exclusion(
         &self,
         account: Account,
         key: ExclusionReviewKey,
+        scope: DecisionScopeChoice,
         now: Instant,
     ) -> Result<&SavedEmployerReview> {
         self.current(account)?;
-        Ok(&current_review(&self.exclusion, key, now)?.lease.value)
+        let held = &current_review(&self.exclusion, key, now)?.lease.value;
+        held.coverage
+            .allows(scope)
+            .then_some(&held.review)
+            .ok_or(Unavailable)
     }
 
     pub(super) fn claim_exclusion(
@@ -370,7 +383,7 @@ impl Views {
         request: &FrozenRequest,
         now: Instant,
     ) -> Result<ExclusionClaim> {
-        let evidence = self.exclusion(account, key, now)?.evidence();
+        let evidence = self.exclusion(account, key, scope, now)?.evidence();
         let facts =
             prepared::inspect_original(request.as_bytes(), account).map_err(|_| Unavailable)?;
         if facts.closing
@@ -388,9 +401,11 @@ impl Views {
             request.as_bytes(),
             now,
         )?;
-        let review = self.exclusion.take().ok_or(Unavailable)?.lease.value;
+        let ReviewedEmployer { review, coverage } =
+            self.exclusion.take().ok_or(Unavailable)?.lease.value;
         Ok(ExclusionClaim {
             confirmation,
+            coverage,
             review,
         })
     }

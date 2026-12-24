@@ -109,19 +109,53 @@ impl Session<'_> {
         identify: bool,
     ) -> Result<Value, Unavailable> {
         let label = employer(&review);
-        selection.verify(&review, |current| {
-            if !current() {
+        let coverage = selection.verify(&review, |current| {
+            let live = || (self.live)() && current();
+            if !live() {
                 return Err(Unavailable);
             }
-            Ok(())
+            if identify {
+                return Ok(None);
+            }
+            let coverage = store::opening_coverage(self.owner, self.entry, &live, |account| {
+                self.evidence(&review, account)
+            })
+            .map_err(|_| Unavailable)?;
+            live().then_some(Some(coverage)).ok_or(Unavailable)
         })?;
-        if identify {
+        let Some(coverage) = coverage else {
             let verified = selectors::Employer::from_label(&label, &review.evidence().cue);
             return Ok(json!({"status":"verified","employer":verified}));
-        }
+        };
         let owner = self.labels()?;
         self.with_views(|views| {
-            display(views.issue_exclusion(self.account, owner, label, review, Instant::now())?)
+            display(views.issue_exclusion(
+                self.account,
+                owner,
+                label,
+                review,
+                coverage,
+                Instant::now(),
+            )?)
+        })
+    }
+
+    fn evidence(
+        &self,
+        review: &SavedEmployerReview,
+        account: &Account,
+    ) -> Option<decisions::VerifiedEmployerEvidence> {
+        let facts = review.evidence();
+        if facts.goal != self.entry.goal || !same_owner(account, &self.account) {
+            return None;
+        }
+        Some(decisions::VerifiedEmployerEvidence {
+            account: *account,
+            company: facts.company,
+            association: facts.association,
+            observation: facts.observation,
+            observed_at: OffsetDateTime::from_unix_timestamp(facts.observed_at).ok()?,
+            cue: facts.cue.clone(),
         })
     }
 
@@ -130,27 +164,9 @@ impl Session<'_> {
         review: &SavedEmployerReview,
         scope: DecisionScopeChoice,
     ) -> Result<FrozenRequest, Unavailable> {
-        let facts = review.evidence();
-        let observed_at =
-            OffsetDateTime::from_unix_timestamp(facts.observed_at).map_err(|_| Unavailable)?;
         store::with_account(self.owner, self.entry, self.live, |held| {
-            prepared::freeze_exclusion(
-                held,
-                |account| {
-                    (facts.goal == self.entry.goal && same_owner(account, &self.account)).then(
-                        || decisions::VerifiedEmployerEvidence {
-                            account: *account,
-                            company: facts.company,
-                            association: facts.association,
-                            observation: facts.observation,
-                            observed_at,
-                            cue: facts.cue.clone(),
-                        },
-                    )
-                },
-                scope,
-            )
-            .map_err(|_| Unconfirmed)
+            prepared::freeze_exclusion(held, |account| self.evidence(review, account), scope)
+                .map_err(|_| Unconfirmed)
         })
         .map_err(|_| Unavailable)
     }
@@ -164,7 +180,7 @@ impl Session<'_> {
         // Freeze inside an independently held selection. Reopen and recheck the
         // original files after taking the one-shot claim, before admitting any effect.
         let (request, claim) = self.with_views(|views| {
-            let review = views.exclusion(self.account, key, Instant::now())?;
+            let review = views.exclusion(self.account, key, scope, Instant::now())?;
             let request = selection.verify(review, |current| {
                 if !current() {
                     return Err(Unavailable);
@@ -179,7 +195,12 @@ impl Session<'_> {
             return Err(Unavailable);
         }
         selection.verify(&claim.review, |current| {
-            self.submit(&request, &claim.confirmation, current)
+            self.submit(
+                &request,
+                &claim.confirmation,
+                store::ReviewedAction::Exclusion(&claim.coverage),
+                current,
+            )
         })
     }
 
@@ -187,6 +208,7 @@ impl Session<'_> {
         &self,
         request: &FrozenRequest,
         confirmation: &selectors::Confirmation,
+        policy: store::ReviewedAction<'_>,
         source: &dyn Fn() -> bool,
     ) -> Result<Value, Unavailable> {
         let live = || (self.live)() && source();
@@ -196,6 +218,7 @@ impl Session<'_> {
             &live,
             store::DeliberateDecision {
                 request,
+                policy,
                 employer: confirmation.employer.clone(),
                 review: &|bytes| live() && confirmation.current(bytes, Instant::now()),
                 retain: &|bytes| {

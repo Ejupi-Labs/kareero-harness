@@ -75,6 +75,11 @@ impl Session<'_> {
             return Err(Unavailable);
         }
         self.require_open(&claim.row)?;
-        self.submit(&request, &claim.confirmation, self.live)
+        self.submit(
+            &request,
+            &claim.confirmation,
+            store::ReviewedAction::Reinstatement,
+            self.live,
+        )
     }
 }
