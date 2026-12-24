@@ -404,7 +404,13 @@ function priorHistoryFixture(goalId = bakeryId) {
   const reference = (index: number): PostingReference => ({ goalTitle: goal.title, title: base.title,
     organization: base.organization, sourceUrl: rows[index].sourceUrl });
   const postingRead = vi.fn(async (index: number) => reference(index));
-  let active: number | undefined, generation = 10, parent = savedId(generation), child: string | undefined;
+  let active: number | undefined, generation = 9, parent = savedId(generation), child: string | undefined;
+  const openEntry = vi.fn(async (): Promise<{ goal: Goal; entry: string | null }> => {
+    active = undefined;
+    child = undefined;
+    parent = savedId(++generation);
+    return { goal, entry: parent };
+  });
   let requestNumber = 100, reportNumber = 200;
   const offered = new Map<string, string>();
   const offer = vi.fn(async (current: string, index: number) => {
@@ -422,7 +428,7 @@ function priorHistoryFixture(goalId = bakeryId) {
     if (command === 'get_today') return { recentGoal: goal };
     if (command === 'list_goal_campaign_shortlist') return read();
     const input = args?.input as { entry?: string; after?: string | null; row?: { campaignId: string; assessmentId: string } };
-    if (command === 'open_saved_goal_entry') return { goal, entry: parent };
+    if (command === 'open_saved_goal_entry') return openEntry();
     if (command === 'enter_prior_application_history' && input.entry === parent && input.row?.campaignId === campaignId) {
       const index = rows.findIndex(row => row.assessmentId === input.row?.assessmentId);
       if (index >= 0) { active = index; child = savedId(++generation); return child; }
@@ -495,7 +501,7 @@ function priorHistoryFixture(goalId = bakeryId) {
     return app;
   }
   return { mount, mountDefaultTransport, previous, open, openOfferedForm, rows, host, local, reference, control, historyAction,
-    originalAttempt, stored, call, postingRead, historyPage, offer, offered };
+    originalAttempt, stored, call, openEntry, postingRead, historyPage, offer, offered };
 }
 
 it.each([{ goalId: bakeryId, name: 'bakery' }, { goalId: operationsId, name: 'operations' }])(
@@ -1440,6 +1446,66 @@ it.each(['owner lost', 'posting changed'] as const)(
     expect(campaignEmailPanel(f.host)).toBeNull();
     expect(f.host.textContent).not.toContain(campaignEmailReference);
     expect(f.control('Back to Campaign shortlist')).toBeTruthy();
+    expect(f.writes).not.toHaveBeenCalled();
+    app.dispose();
+  },
+);
+
+it.each(['authorized immediately', 'entry denied', 'goal unavailable'] as const)(
+  'Campaign email in personal History reopens a valid sibling after a posting change with the saved goal $0', async reopening => {
+    const f = personalChanges();
+    let release!: () => void;
+    f.email.mockImplementation(async index => {
+      if (index === 1) return { status: 'proved_empty', posting: f.reference(index) };
+      await new Promise<void>(resolve => { release = resolve; });
+      return uncertainEmail(f.reference(index));
+    });
+    const app = await f.mountDefaultTransport(true);
+    await f.open(0);
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+    expect(f.card().textContent).toContain('Original report receipt');
+    const oldChild = f.call.mock.calls.findIndex(([name]) => name === 'enter_prior_application_history');
+    const oldEntry = await f.call.mock.results[oldChild].value;
+    f.postingRead.mockImplementation(async index => f.reference(index === 0 ? 1 : index));
+
+    release();
+    await vi.waitFor(() => expect(f.host.textContent).toContain('Application history unavailable'));
+    expect(f.card()).toBeNull();
+    expect(campaignEmailPanel(f.host)).toBeNull();
+    expect(f.host.textContent).not.toContain(f.reference(0).sourceUrl);
+    expect(f.host.textContent).not.toContain(campaignEmailReference);
+    await vi.waitFor(() => expect(f.call).toHaveBeenCalledWith('leave_saved_goal_entry', { input: { entry: oldEntry } }));
+    expect(f.openEntry).toHaveBeenCalledTimes(1);
+
+    if (reopening === 'entry denied') {
+      const { goal } = await f.openEntry.mock.results[0].value;
+      f.openEntry.mockResolvedValueOnce({ goal, entry: null });
+    } else if (reopening === 'goal unavailable') {
+      f.openEntry.mockRejectedValueOnce(new Error('Unavailable'));
+    }
+
+    f.control('Back to Campaign shortlist').click();
+    await vi.waitFor(() => expect(f.openEntry).toHaveBeenCalledTimes(2));
+    if (reopening !== 'authorized immediately') {
+      await vi.waitFor(() => expect(f.control('Try opening again')).toBeTruthy());
+      expect(document.activeElement).toBe(f.control('Try opening again'));
+      expect(f.historyAction(1)).toBeNull();
+      expect(f.email).toHaveBeenCalledExactlyOnceWith(0);
+      f.control('Try opening again').click();
+    }
+
+    await vi.waitFor(() => expect(f.historyAction(1)).toBeTruthy());
+    expect(document.activeElement).toBe(f.host.querySelector('.goal-shortlist h2'));
+    const { entry } = await f.openEntry.mock.results.at(-1)!.value;
+    expect(entry).not.toBe((await f.openEntry.mock.results[0].value).entry);
+    await f.open(1);
+    await vi.waitFor(() => expect(campaignEmailPanel(f.host)?.textContent)
+      .toContain('No Campaign email attempt recorded for this posting.'));
+    expect(f.call).toHaveBeenCalledWith('enter_prior_application_history', { input: {
+      entry, row: { campaignId: f.rows[1].campaignId, assessmentId: f.rows[1].assessmentId },
+    } });
+    expect(f.call.mock.calls.filter(([name]) => name === 'return_from_prior_application_history')).toEqual([]);
+    expect(f.email.mock.calls).toEqual([[0], [1]]);
     expect(f.writes).not.toHaveBeenCalled();
     app.dispose();
   },
