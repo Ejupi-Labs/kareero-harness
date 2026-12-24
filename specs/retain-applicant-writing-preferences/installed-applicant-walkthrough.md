@@ -23,6 +23,15 @@ Launch under the same account and open Settings, then **Writing preferences**. R
 
 Start another ordinary process with the same account and roots. Open Settings and Writing preferences and discover the current direction. Activate **View source**, verify the original wording, language and attribution, then return to its opener. Activate **Check last change** and compare the original result. Close normally without another Save or enrollment.
 
+## Keep the person and writing direction in view
+
+The installed profile reached the empty writing state with both a new applicant and one with an existing fact. It stopped before confirming review in both cases. Continue to require every original positive observation, including the complete approved wording, applicant, scope, language and later cold source. A writing direction is independent from a draft to a followed company.
+
+- From the empty state resolve Add a writing preference, Direction, Italian, Review direction and Save direction by their actual roles and labels in the original active window. Verify each unique focused control is fully inside the client before physical input. Permit a bounded fresh observation of a settled clipped control without more input. No guessed name, conflicting label or duplicate, simulated click or replay. Record a fixed content-free refusal for the first unverified transition, distinct from a window, ownership or original association failure.
+- Require the exact intended direction in the focused field after typing. Verify the previously unselected Italian checkbox becomes selected after a single Space. Read the full review and the Save association before the existing single Save. Never retry a write. Test a clipped control, wrong wording, duplicate or wrong language, changed focus and an incomplete review.
+- Preserve both ordinary installed routes and their result on the same package. An independent manual [company draft visit](../prepare-an-open-application/contracts/return-to-my-drafts-at-the-right-company.md) can still exercise its separate synthetic account after a cleanly retired, bounded writing-form refusal. Only permit continuation for two validated receipts with matching package, source and tree, successful service and account retirement on both sides, and each route either passed or stopped at that writing form. The job must still report the unpassed writing result. A missing or ambiguous receipt, carrier failure, failed cleanup, uncertain enrollment or unrelated failure stops the sequence. Keep every other run unchanged. Verify positive, partial, substituted and unclean results and preserve the original failure status. No writing state is shared between accounts.
+- Inspect the running form at the supported size, compact and enlarged text, retaining the instruction, language choices, label associations and later confirmation. An installed control pass is separate from painted and spoken acceptance.
+
 ## Verify and retain the result
 
 | Checkpoint | Independent evidence |
