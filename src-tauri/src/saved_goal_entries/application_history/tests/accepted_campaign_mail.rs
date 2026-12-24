@@ -150,7 +150,7 @@ impl MailVisit {
             matches!(self.entries.get(&self.caller, agent).unwrap().route,
             Route::Agent { session } if session == agent)
         );
-        assert_eq!(snapshot.goal_id, evidence.goal.to_string());
+        assert!(snapshot.goal_id == evidence.goal.to_string());
         let state = serde_json::to_value(snapshot).unwrap();
         let attempt = json!(evidence.attempt);
         let accepted: Vec<_> = state["applications"]
@@ -162,10 +162,13 @@ impl MailVisit {
         let [application] = accepted.as_slice() else {
             panic!("expected exactly the original accepted attempt");
         };
-        assert_eq!(application["status"], "sent");
         let packet = &application["review"]["campaignMail"]["packet"];
-        assert_eq!(packet["campaignId"], json!(evidence.campaign));
-        assert_eq!(packet["assessmentId"], json!(evidence.assessment));
+        assert!(
+            application["status"] == "sent"
+                && packet["campaignId"] == json!(evidence.campaign)
+                && packet["assessmentId"] == json!(evidence.assessment),
+            "Agent did not carry the original accepted Campaign application"
+        );
         let reports: Vec<_> = state["reportedReplies"]
             .as_array()
             .unwrap()
@@ -177,7 +180,10 @@ impl MailVisit {
                        "note":row["note"],"recordedAt":row["recordedAt"]})
             })
             .collect();
-        assert_eq!(&json!(reports), expected);
+        assert!(
+            json!(reports) == *expected,
+            "Agent did not carry the original accepted application's replies"
+        );
     }
 }
 

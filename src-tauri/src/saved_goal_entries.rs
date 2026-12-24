@@ -272,6 +272,43 @@ impl Entries {
         Ok(entry.handle.to_string())
     }
 
+    fn open_person_agent(
+        &self,
+        caller: &Caller,
+        handle: Uuid,
+        issuer: Option<&dyn ApplicantAuthority>,
+        read_session: impl FnOnce(&Path, Uuid) -> Result<crate::goal_agent::PersonSession, Unavailable>,
+    ) -> Result<(String, crate::goal_agent::PersonSession), Unavailable> {
+        let original = self.get(caller, handle)?;
+        if matches!(original.route, Route::Direct) && original.applicant.is_some() {
+            // A Direct return carrying applicant authority cannot fall back
+            // to an ordinary Agent open after a failed owner check.
+            let issuer = issuer.ok_or(Unavailable)?;
+            let next = Uuid::new_v4();
+            let snapshot = self.with_applicant_route(
+                caller,
+                handle,
+                issuer,
+                ApplicantPurpose::Capture,
+                |entry, _, _, _, _, _| {
+                    if !matches!(entry.route, Route::Direct) {
+                        return Err(Unavailable);
+                    }
+                    let snapshot = read_session(&entry.caller.profile, entry.goal.id)?;
+                    Ok((snapshot, Some((next, Route::Agent { session: next }))))
+                },
+            )?;
+            return Ok((next.to_string(), snapshot));
+        }
+
+        let mut session = None;
+        let entry = self.transition(caller, handle, Move::OpenAgent, |root, goal| {
+            session = Some(read_session(root, goal)?);
+            Ok(())
+        })?;
+        Ok((entry, session.ok_or(Unavailable)?))
+    }
+
     pub(crate) fn leave(&self, caller: &Caller, handle: Uuid) -> Result<(), Unavailable> {
         let mut state = self.0.lock().map_err(|_| Unavailable)?;
         if let Some(entry) = state
@@ -373,18 +410,14 @@ pub(crate) async fn enter_person_agent(
 ) -> Result<OpenedPersonAgent, Unavailable> {
     let caller = Caller::from_window(&window)?;
     let handle = handle(input)?;
+    let issuer = applicant_issuer(&window, ApplicantPurpose::Capture);
     let worker_caller = caller.clone();
     let entries = Arc::clone(&state);
     let (entry, session) = tauri::async_runtime::spawn_blocking(move || {
-        let mut session = None;
-        let entry = entries.transition(&worker_caller, handle, Move::OpenAgent, |root, goal| {
-            session = Some(
-                crate::goal_agent::original_person_session(root, &goal.to_string())
-                    .map_err(|_| Unavailable)?,
-            );
-            Ok(())
-        })?;
-        Ok::<_, Unavailable>((entry, session.ok_or(Unavailable)?))
+        entries.open_person_agent(&worker_caller, handle, issuer.as_deref(), |root, goal| {
+            crate::goal_agent::original_person_session(root, &goal.to_string())
+                .map_err(|_| Unavailable)
+        })
     })
     .await
     .map_err(|_| Unavailable)??;
