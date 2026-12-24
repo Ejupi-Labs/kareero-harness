@@ -414,6 +414,87 @@ class KeyboardEvidence(unittest.TestCase):
         with self.assertRaisesRegex(cv.WindowFailure, '^campaign-tree$'):
             cv.Journey(app, Mock()).snapshot()
 
+    def empty_today_rows(self):
+        rows = self.owned_rows()[:6]
+        rows.extend([dict(row('nav', 'form', 'push button', 'Today', states=cv.AVAILABLE, position=2), pid=84),
+                     dict(row('empty', 'form', 'paragraph', 'No saved goals yet.', position=3), pid=84)])
+        return rows
+
+    def fresh_start(self, snapshots):
+        app = SimpleNamespace(process=SimpleNamespace(pid=42), window=None, title=None,
+            owned_windows=Mock(return_value=[('0x002a', 42, 'Kareero')]),
+            foreground=Mock(return_value=True),
+            snapshot=Mock(side_effect=[(rows, (0, 0, 100, 100)) for rows in snapshots]))
+        return app
+
+    def test_initial_session_waits_until_empty_today_and_the_create_action_are_live(self):
+        settled = self.empty_today_rows()
+        heading_only = [item for item in settled if item['id'] not in ('nav', 'empty', 'create')]
+        app = self.fresh_start([settled[:2], heading_only, settled])
+        with patch.object(workspace.time, 'monotonic', side_effect=[0, 0, 1, 2]), \
+             patch.object(workspace.time, 'sleep'), \
+             patch.object(workspace, 'check_today', wraps=workspace.check_today) as today:
+            workspace.Window.ready_ordinary(app, empty_today=True)
+        self.assertEqual(app.snapshot.call_count, 3)
+        today.assert_called_with(settled, (0, 0, 100, 100), 42)
+        self.assertEqual(app.campaign_ancestry, workspace.campaign_ancestry(settled))
+
+    def test_initial_session_cannot_accept_missing_disabled_or_duplicate_controls(self):
+        for change in (lambda rows: rows.pop(),
+                       lambda rows: rows.pop(5),
+                       lambda rows: rows[5]['states'].discard('ENABLED'),
+                       lambda rows: rows[6]['states'].discard('SENSITIVE'),
+                       lambda rows: rows.append(dict(rows[5], id='duplicate', position=4,
+                                                     states=rows[5]['states'] - {'FOCUSED'}))):
+            with self.subTest(change=change):
+                rows = self.empty_today_rows()
+                change(rows)
+                app = self.fresh_start([rows])
+                with patch.object(workspace.time, 'monotonic', side_effect=[0, 0, 36]), \
+                     patch.object(workspace.time, 'sleep'), \
+                     self.assertRaisesRegex(cv.WindowFailure, '^today-control$'):
+                    workspace.Window.ready_ordinary(app, empty_today=True)
+
+        partial = self.empty_today_rows()[:-1]
+        for later in ([], self.empty_today_rows()[:2]):
+            app = self.fresh_start([partial, later])
+            with patch.object(workspace.time, 'monotonic', side_effect=[0, 0, 1]), \
+                 patch.object(workspace.time, 'sleep'), \
+                 self.assertRaisesRegex(cv.WindowFailure, '^campaign-tree$'):
+                workspace.Window.ready_ordinary(app, empty_today=True)
+
+    def test_initial_session_refuses_replaced_application_frame_or_document_while_loading(self):
+        for changed in ('application', 'frame', 'document'):
+            with self.subTest(changed=changed):
+                first = [item for item in self.empty_today_rows() if item['id'] != 'empty']
+                second = self.empty_today_rows()
+                for item in second:
+                    for key in ('id', 'parent', 'actual_parent'):
+                        if item[key] == changed:
+                            item[key] = 'replacement'
+                app = self.fresh_start([first, second])
+                with patch.object(workspace.time, 'monotonic', side_effect=[0, 0, 1]), \
+                     patch.object(workspace.time, 'sleep'), \
+                     self.assertRaisesRegex(cv.WindowFailure, '^campaign-tree$'):
+                    workspace.Window.ready_ordinary(app, empty_today=True)
+
+    def test_initial_session_refuses_loss_of_foreground_or_competing_focus(self):
+        partial = self.empty_today_rows()[:-1]
+        app = self.fresh_start([partial, self.empty_today_rows()])
+        app.foreground.side_effect = [True, False]
+        with patch.object(workspace.time, 'monotonic', side_effect=[0, 0, 1]), \
+             patch.object(workspace.time, 'sleep'), \
+             self.assertRaisesRegex(cv.WindowFailure, '^window-identity$'):
+            workspace.Window.ready_ordinary(app, empty_today=True)
+        app.snapshot.assert_called_once_with(today=True, interactive=True)
+
+        settled = self.empty_today_rows()
+        settled[6]['states'].add('FOCUSED')
+        app = self.fresh_start([settled])
+        with patch.object(workspace.time, 'monotonic', side_effect=[0, 0]), \
+             self.assertRaisesRegex(cv.WindowFailure, '^campaign-tree$'):
+            workspace.Window.ready_ordinary(app, empty_today=True)
+
     def test_x_keyboard_ownership_remains_required_before_each_input(self):
         app = SimpleNamespace(window='0x002a', active=Mock())
         journey = cv.Journey(app, Mock())

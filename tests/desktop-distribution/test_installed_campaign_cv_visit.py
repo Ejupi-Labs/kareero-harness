@@ -1,9 +1,12 @@
 """Bound the separate installed Campaign evidence receipt and native fixture reply."""
 
+import ast
+import inspect
 import json
 import sys
 import unittest
 from types import SimpleNamespace
+from unittest.mock import MagicMock, Mock, patch
 
 if sys.platform == 'linux':
     import installed_campaign_cv_visit as visit
@@ -11,6 +14,25 @@ if sys.platform == 'linux':
 
 @unittest.skipUnless(sys.platform == 'linux', 'The installed journey uses a disposable Linux service.')
 class VisitControls(unittest.TestCase):
+    def test_only_the_initial_application_session_requires_empty_today(self):
+        calls = sorted((node for node in ast.walk(ast.parse(inspect.getsource(visit.desktop_visit)))
+                        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                        and node.func.id == 'app_session'), key=lambda node: node.lineno)
+        self.assertEqual(len(calls), 3)
+        self.assertEqual([[ast.literal_eval(keyword.value) for keyword in call.keywords
+                           if keyword.arg == 'empty_today'] for call in calls], [[True], [], []])
+
+        for empty_today in (True, False):
+            desktop, app, action = MagicMock(), Mock(), Mock()
+            desktop.__enter__.return_value = desktop
+            desktop.launch.return_value.__enter__.return_value = app
+            with patch.object(visit.windows, 'Desktop', return_value=desktop):
+                self.assertEqual(visit.app_session('launcher', 'digest', Mock(), action,
+                                                   empty_today=empty_today), action.return_value)
+            app.ready_ordinary.assert_called_once_with(empty_today=empty_today)
+            action.assert_called_once_with(app)
+            app.close.assert_called_once_with()
+
     def test_native_reply_requires_the_exact_successful_filtered_entry(self):
         value = {'schema': 'installed-campaign-source-input-v1', 'goalId': 'synthetic'}
         lines = ['running 1 test', f'test {visit.SELECTOR} ... ', json.dumps(value), 'ok',
