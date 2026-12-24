@@ -995,6 +995,8 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     const files = doc.createElement('section');
     files.className = 'campaign-cv-file';
     const fileHeading = heading('h2', 'CV file', undefined, 'cv-file');
+    fileHeading.id = 'campaign-cv-file-heading-' + binding.draftId;
+    files.setAttribute('aria-labelledby', fileHeading.id);
     files.append(fileHeading);
     const saveFileButton = () => button('Save this document', 'save-file', () => void saveFile(), editsHeld);
     function identifyReviewedRevision(submit: HTMLButtonElement) {
