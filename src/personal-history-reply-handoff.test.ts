@@ -194,7 +194,7 @@ describe('recording from the original application in Direct', () => {
           requestId: id(335), revision: 4, recordedAt: now, response: 'offer', note: '', receivedOn: null }] };
       });
       await f.click('Record reply in Agent');
-      await text(f.host, 'unavailable');
+      await text(f.host, 'Recording a reply for this application is unavailable.');
       expect(f.control('Record an employer reply')).toBeUndefined();
       expect(f.readOrdinary).not.toHaveBeenCalled();
       expect(f.submit).not.toHaveBeenCalled();
@@ -247,6 +247,47 @@ describe('recording from the original application in Direct', () => {
     await f.click('Cancel application report');
     await f.click('Record reply in Agent');
     await vi.waitFor(() => expect(f.control('Record an employer reply')).toBeTruthy());
+  });
+
+  it('rechecks unfinished personal work after the deliberate native preflight starts', async () => {
+    const f = fixture();
+    await f.open();
+    await vi.waitFor(() => expect(f.control('Record reply in Agent')).toBeTruthy());
+    let release!: () => void;
+    f.readReplies.mockImplementationOnce(async () => {
+      await new Promise<void>(resolve => { release = resolve; });
+      return { posting, reference: attempt, replies: [] };
+    });
+    await f.click('Record reply in Agent');
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+    await f.click('Record a prior application');
+    await vi.waitFor(() => expect(f.host.querySelector('input[type=date]')).toBeTruthy());
+    release();
+    await text(f.host, 'Finish or cancel the current application report');
+    expect(f.control('Cancel application report')).toBeTruthy();
+    expect(f.retained).not.toHaveBeenCalled();
+  });
+
+  it.each(['Enter', ' '])('holds the original %j press across the exact Agent handoff', async key => {
+    const f = fixture();
+    await f.open();
+    await vi.waitFor(() => expect(f.control('Record reply in Agent')).toBeTruthy());
+    const opener = f.control('Record reply in Agent')!;
+    opener.focus();
+    opener.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+    opener.click();
+    await vi.waitFor(() => expect(f.control('Record an employer reply')).toBeTruthy());
+    const editor = f.control('Record an employer reply')!;
+    editor.focus();
+    const repeated = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, repeat: true });
+    editor.dispatchEvent(repeated);
+    expect(repeated.defaultPrevented).toBe(true);
+    const release = new KeyboardEvent('keyup', { key, bubbles: true, cancelable: true });
+    editor.dispatchEvent(release);
+    expect(release.defaultPrevented).toBe(true);
+    expect(f.submit).not.toHaveBeenCalled();
+    await f.click('Record an employer reply');
+    expect(f.host.querySelector<HTMLFormElement>('.agent-employer-replies form')?.hidden).toBe(false);
   });
 
   it('enforces the complete goal-wide capacity when only the namesake has reports', async () => {
