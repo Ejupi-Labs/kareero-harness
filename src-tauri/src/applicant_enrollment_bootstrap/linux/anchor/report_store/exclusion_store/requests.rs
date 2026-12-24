@@ -37,7 +37,12 @@ struct Binding {
 impl Binding {
     fn header(self) -> Vec<u8> {
         let mut bytes = HEADER.to_vec();
-        for id in [self.applicant, self.enrollment, self.workspace, self.lineage] {
+        for id in [
+            self.applicant,
+            self.enrollment,
+            self.workspace,
+            self.lineage,
+        ] {
             bytes.extend(id.as_bytes());
         }
         bytes
@@ -192,7 +197,11 @@ impl Frame {
     fn encode(&self) -> Result<Vec<u8>, Unconfirmed> {
         let mut bytes = Vec::with_capacity(FRAME_BYTES);
         bytes.push(self.kind as u8);
-        bytes.extend(u32::try_from(self.head.operations).map_err(|_| Unconfirmed)?.to_le_bytes());
+        bytes.extend(
+            u32::try_from(self.head.operations)
+                .map_err(|_| Unconfirmed)?
+                .to_le_bytes(),
+        );
         bytes.extend(self.head.digest);
         bytes.extend(self.previous);
         let fields = [
@@ -201,7 +210,11 @@ impl Frame {
             self.original.domain.as_bytes(),
         ];
         for field in fields {
-            bytes.extend(u16::try_from(field.len()).map_err(|_| Unconfirmed)?.to_le_bytes());
+            bytes.extend(
+                u16::try_from(field.len())
+                    .map_err(|_| Unconfirmed)?
+                    .to_le_bytes(),
+            );
         }
         for field in fields {
             bytes.extend(field);
@@ -212,15 +225,27 @@ impl Frame {
         Ok(bytes)
     }
 
-    fn decode(bytes: &[u8; FRAME_BYTES], binding: Binding) -> Result<(Self, [u8; 32]), Unconfirmed> {
+    fn decode(
+        bytes: &[u8; FRAME_BYTES],
+        binding: Binding,
+    ) -> Result<(Self, [u8; 32]), Unconfirmed> {
         let digest = frame_digest(&bytes[..FRAME_BODY]);
         if bytes[FRAME_BODY..] != digest {
             return Err(Unconfirmed);
         }
-        let request_size = usize::from(u16::from_le_bytes(bytes[69..71].try_into().map_err(|_| Unconfirmed)?));
-        let name_size = usize::from(u16::from_le_bytes(bytes[71..73].try_into().map_err(|_| Unconfirmed)?));
-        let domain_size = usize::from(u16::from_le_bytes(bytes[73..75].try_into().map_err(|_| Unconfirmed)?));
-        if request_size > MAX_REQUEST_BYTES || name_size > MAX_NAME_BYTES || domain_size > MAX_DOMAIN_BYTES {
+        let request_size = usize::from(u16::from_le_bytes(
+            bytes[69..71].try_into().map_err(|_| Unconfirmed)?,
+        ));
+        let name_size = usize::from(u16::from_le_bytes(
+            bytes[71..73].try_into().map_err(|_| Unconfirmed)?,
+        ));
+        let domain_size = usize::from(u16::from_le_bytes(
+            bytes[73..75].try_into().map_err(|_| Unconfirmed)?,
+        ));
+        if request_size > MAX_REQUEST_BYTES
+            || name_size > MAX_NAME_BYTES
+            || domain_size > MAX_DOMAIN_BYTES
+        {
             return Err(Unconfirmed);
         }
         let name_at = FRAME_PREFIX + request_size;
@@ -237,7 +262,8 @@ impl Frame {
             std::str::from_utf8(&bytes[domain_at..end]).map_err(|_| Unconfirmed)?,
         )?;
         original.rolled_back = kind == FrameKind::RolledBack;
-        let operations = u32::from_le_bytes(bytes[1..5].try_into().map_err(|_| Unconfirmed)?) as usize;
+        let operations =
+            u32::from_le_bytes(bytes[1..5].try_into().map_err(|_| Unconfirmed)?) as usize;
         Ok((
             Self {
                 kind,
@@ -291,7 +317,11 @@ impl State {
         }
     }
 
-    fn read(file: &File, binding: Binding, allow_empty: bool) -> Result<(Self, usize), Unconfirmed> {
+    fn read(
+        file: &File,
+        binding: Binding,
+        allow_empty: bool,
+    ) -> Result<(Self, usize), Unconfirmed> {
         let size = usize::try_from(file.metadata()?.len()).map_err(|_| Unconfirmed)?;
         let mut state = Self::empty();
         if size == 0 && allow_empty {
@@ -325,7 +355,10 @@ impl State {
                 || frame.head.operations != previous.head.operations + 1
                 || frame.head.digest == previous.head.digest
                 || (previous.head.operations >= ORDINARY_OPERATIONS && !frame.original.closing)
-                || state.indices.insert(frame.original.id, state.originals.len()).is_some()
+                || state
+                    .indices
+                    .insert(frame.original.id, state.originals.len())
+                    .is_some()
             {
                 return Err(Unconfirmed);
             }
@@ -345,7 +378,8 @@ impl State {
                     state.disposed = Some(frame.original);
                 }
                 FrameKind::Pending
-                    if frame.head == state.position.head && frame.previous == state.position.tip =>
+                    if frame.head == state.position.head
+                        && frame.previous == state.position.tip =>
                 {
                     if state.indices.contains_key(&frame.original.id)
                         || state.originals.len() >= MAX_OPERATIONS
@@ -401,7 +435,11 @@ impl<'a> Requests<'a> {
         identity: ExclusionIdentity,
         first: bool,
     ) -> Result<Self, Unconfirmed> {
-        let Phase::Complete { requests: Some(original), .. } = &custody.record.identity.phase else {
+        let Phase::Complete {
+            requests: Some(original),
+            ..
+        } = &custody.record.identity.phase
+        else {
             return Err(Unconfirmed);
         };
         if !custody.current() {
@@ -409,7 +447,11 @@ impl<'a> Requests<'a> {
         }
         let owner = custody.record.owner;
         let parent = owner.control_parent;
-        let pin = open_child(parent, EXCLUSIONS.requests.ok_or(Unconfirmed)?, libc::O_PATH)?;
+        let pin = open_child(
+            parent,
+            EXCLUSIONS.requests.ok_or(Unconfirmed)?,
+            libc::O_PATH,
+        )?;
         if !matches(&pin, false, original) {
             return Err(Unconfirmed);
         }
@@ -424,7 +466,11 @@ impl<'a> Requests<'a> {
             workspace: identity.workspace,
             lineage: identity.lineage,
         };
-        let (state, size) = State::read(&file, binding, first && matches!(owner.access, WritingAccess::Write))?;
+        let (state, size) = State::read(
+            &file,
+            binding,
+            first && matches!(owner.access, WritingAccess::Write),
+        )?;
         let held = Self {
             custody,
             parent,
@@ -442,13 +488,18 @@ impl<'a> Requests<'a> {
     }
 
     fn original_current(&self) -> bool {
-        self.objects.current() && matches(&self.file, false, self.original) && self.custody.current()
+        self.objects.current()
+            && matches(&self.file, false, self.original)
+            && self.custody.current()
     }
 
     pub(crate) fn current(&self) -> bool {
         !self.disputed
             && self.contents.current()
-            && self.file.metadata().is_ok_and(|info| info.len() == self.size as u64)
+            && self
+                .file
+                .metadata()
+                .is_ok_and(|info| info.len() == self.size as u64)
             && self.original_current()
             && self.contents.current()
     }
@@ -464,7 +515,9 @@ impl<'a> Requests<'a> {
     }
 
     pub(crate) fn pending(&self) -> Option<&OriginalRequest> {
-        self.current().then_some(self.state.pending.as_ref()).flatten()
+        self.current()
+            .then_some(self.state.pending.as_ref())
+            .flatten()
     }
 
     pub(crate) fn qualify(&self, history: &LedgerHistory) -> Result<Recovery, Unconfirmed> {
@@ -533,7 +586,9 @@ impl<'a> Requests<'a> {
             None
         };
         let originals = selected.into_iter().map(|(_, original)| original).collect();
-        self.current().then_some(RequestPage { originals, next }).ok_or(Unconfirmed)
+        self.current()
+            .then_some(RequestPage { originals, next })
+            .ok_or(Unconfirmed)
     }
 
     pub(crate) fn stage(
@@ -547,20 +602,24 @@ impl<'a> Requests<'a> {
         if !self.accepts(account) || self.state.pending.is_some() || count >= MAX_OPERATIONS {
             return Err(Unconfirmed);
         }
-        let origin: RequestBinding = serde_json::from_slice(request.as_bytes()).map_err(|_| Unconfirmed)?;
+        let origin: RequestBinding =
+            serde_json::from_slice(request.as_bytes()).map_err(|_| Unconfirmed)?;
         if origin.entry.enrollment != account.enrollment
             || origin.entry.selection != account.selection
             || origin.entry.entry != account.entry
             || origin.entry.goal.goal != account.goal
             || self.state.indices.contains_key(&origin.id)
-            || self.state.disposed.as_ref().is_some_and(|prior| prior.id == origin.id)
+            || self
+                .state
+                .disposed
+                .as_ref()
+                .is_some_and(|prior| prior.id == origin.id)
         {
             return Err(Unconfirmed);
         }
-        let original = OriginalRequest::decode(self.binding, request.as_bytes(), company_name, domain)?;
-        if (count >= ORDINARY_OPERATIONS && !original.closing)
-            || (count == 0 && original.closing)
-        {
+        let original =
+            OriginalRequest::decode(self.binding, request.as_bytes(), company_name, domain)?;
+        if (count >= ORDINARY_OPERATIONS && !original.closing) || (count == 0 && original.closing) {
             return Err(Unconfirmed);
         }
         let mut expected = self.state.position;
@@ -633,14 +692,23 @@ impl<'a> Requests<'a> {
         Ok(())
     }
 
-    fn write(&mut self, offset: usize, bytes: &[u8], expected: Position) -> Result<(), Unconfirmed> {
+    fn write(
+        &mut self,
+        offset: usize,
+        bytes: &[u8],
+        expected: Position,
+    ) -> Result<(), Unconfirmed> {
         if !matches!(self.custody.record.owner.access, WritingAccess::Write)
             || !self.current()
-            || offset.checked_add(bytes.len()).is_none_or(|end| end > MAX_FILE_BYTES)
+            || offset
+                .checked_add(bytes.len())
+                .is_none_or(|end| end > MAX_FILE_BYTES)
         {
             return Err(Unconfirmed);
         }
-        let writable = OpenOptions::new().write(true).open(descriptor_path(&self.file))?;
+        let writable = OpenOptions::new()
+            .write(true)
+            .open(descriptor_path(&self.file))?;
         if !matches(&writable, false, self.original) || !self.current() {
             return Err(Unconfirmed);
         }

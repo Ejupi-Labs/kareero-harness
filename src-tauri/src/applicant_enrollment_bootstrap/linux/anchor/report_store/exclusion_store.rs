@@ -36,7 +36,11 @@ impl<'a> Custody<'a> {
         if !inner.current() {
             return Err(Unconfirmed);
         }
-        Ok(Self { inner, identity, first })
+        Ok(Self {
+            inner,
+            identity,
+            first,
+        })
     }
 
     pub(crate) fn identity(&self) -> ExclusionIdentity {
