@@ -172,6 +172,14 @@ pub(crate) fn freeze_exclusion(
     if evidence.account != account || owner.current(connection) != Some(account) {
         return Err(DecisionUnavailable);
     }
+    freeze_verified(account, evidence, scope)
+}
+
+fn freeze_verified(
+    account: Account,
+    evidence: VerifiedEmployerEvidence,
+    scope: DecisionScopeChoice,
+) -> NativeResult<FrozenRequest> {
     let custody = account.custody();
     let source = SourceId(evidence.association);
     let employer = EmployerResolution::Verified(VerifiedEmployer {
@@ -197,6 +205,10 @@ pub(crate) fn freeze_reinstatement(
     row: &DecisionRow,
 ) -> NativeResult<FrozenRequest> {
     let custody = held(&OwnerAdapter(owner), connection)?;
+    freeze_closure(custody, row)
+}
+
+fn freeze_closure(custody: Custody, row: &DecisionRow) -> NativeResult<FrozenRequest> {
     if custody != row.issued
         || row.closure_bytes.is_some()
         || !row.original.readable_by(custody.entry)
@@ -332,13 +344,7 @@ pub(crate) fn check_original(
     owner: &(impl HeldAccount + ?Sized),
     bytes: &[u8],
 ) -> NativeResult<Option<Receipt>> {
-    if bytes.is_empty() || bytes.len() > MAX_RECORD_BYTES {
-        return Err(DecisionUnavailable);
-    }
-    let request: Request = serde_json::from_slice(bytes).map_err(|_| DecisionUnavailable)?;
-    if request_bytes(&request)?.as_slice() != bytes {
-        return Err(DecisionUnavailable);
-    }
+    let request = canonical_request(bytes)?;
     let adapter = OwnerAdapter(owner);
     let issued = held(&adapter, connection)?;
     let result = super::check_original(connection, &adapter, &request)?;
@@ -347,6 +353,17 @@ pub(crate) fn check_original(
         return Err(DecisionUnavailable);
     }
     project_receipt(result, current)
+}
+
+fn canonical_request(bytes: &[u8]) -> NativeResult<Request> {
+    if bytes.is_empty() || bytes.len() > MAX_RECORD_BYTES {
+        return Err(DecisionUnavailable);
+    }
+    let request: Request = serde_json::from_slice(bytes).map_err(|_| DecisionUnavailable)?;
+    if request_bytes(&request)?.as_slice() != bytes {
+        return Err(DecisionUnavailable);
+    }
+    Ok(request)
 }
 
 pub(crate) struct ShelfCursor {
@@ -369,74 +386,82 @@ pub(crate) fn shelf(
         connection,
         &OwnerAdapter(owner),
         |_, _| Ok(()),
-        |snapshot, issued, ledger| {
-            let Some(ledger) = ledger else {
-                return if cursor.is_none() {
-                    Ok(Shelf {
-                        rows: Vec::new(),
-                        next: None,
-                    })
-                } else {
-                    Err(Unavailable)
-                };
-            };
-            let policy = serde_json::to_vec(&ledger.requests.values().collect::<Vec<_>>())
-                .map_err(|_| Unavailable)?;
-            let identity: [u8; 32] = Sha256::digest(policy).into();
-            if cursor.is_some_and(|cursor| {
-                cursor.issued != issued
-                    || cursor.revision != ledger.revision
-                    || cursor.snapshot != identity
-            }) {
-                return Err(Unavailable);
-            }
-            let goal = issued.entry.goal;
-            let mut applicable: Vec<_> = ledger
-                .decisions
-                .values()
-                .filter(|decision| {
-                    let scope = decision.original.scope;
-                    scope.owner == goal.owner
-                        && (scope.scope == Scope::ApplicantWide
-                            || scope.scope == Scope::Goal(goal.goal))
-                        && cursor.is_none_or(|cursor| decision.original.revision < cursor.before)
-                })
-                .collect();
-            applicable
-                .sort_unstable_by_key(|decision| std::cmp::Reverse(decision.original.revision));
-            let rows = applicable
-                .iter()
-                .take(SHELF_PAGE)
-                .map(|decision| {
-                    let original = read_record(snapshot, decision.original)?;
-                    let closure = decision
-                        .closure
-                        .map(|fact| read_record(snapshot, fact))
-                        .transpose()?;
-                    let (all_goals, this_goal) =
-                        ledger.active_scopes(decision.original.scope, goal.goal);
-                    row(
-                        original,
-                        closure,
-                        issued,
-                        RemainingCoverage {
-                            all_goals,
-                            this_goal,
-                        },
-                    )
-                })
-                .collect::<Result<Vec<_>>>()?;
-            let next = if applicable.len() > SHELF_PAGE {
-                Some(ShelfCursor {
-                    issued,
-                    revision: ledger.revision,
-                    snapshot: identity,
-                    before: applicable[SHELF_PAGE - 1].original.revision,
-                })
-            } else {
-                None
-            };
-            Ok(Shelf { rows, next })
-        },
+        |snapshot, issued, ledger| project_shelf(snapshot, issued, ledger, cursor),
     )?)
 }
+
+fn project_shelf(
+    snapshot: &impl DecisionRows,
+    issued: Custody,
+    ledger: Option<Ledger>,
+    cursor: Option<&ShelfCursor>,
+) -> Result<Shelf> {
+    let Some(ledger) = ledger else {
+        return if cursor.is_none() {
+            Ok(Shelf {
+                rows: Vec::new(),
+                next: None,
+            })
+        } else {
+            Err(Unavailable)
+        };
+    };
+    let policy = serde_json::to_vec(&ledger.requests.values().collect::<Vec<_>>())
+        .map_err(|_| Unavailable)?;
+    let identity: [u8; 32] = Sha256::digest(policy).into();
+    if cursor.is_some_and(|cursor| {
+        cursor.issued != issued || cursor.revision != ledger.revision || cursor.snapshot != identity
+    }) {
+        return Err(Unavailable);
+    }
+    let goal = issued.entry.goal;
+    let mut applicable: Vec<_> = ledger
+        .decisions
+        .values()
+        .filter(|decision| {
+            let scope = decision.original.scope;
+            scope.owner == goal.owner
+                && (scope.scope == Scope::ApplicantWide || scope.scope == Scope::Goal(goal.goal))
+                && cursor.is_none_or(|cursor| decision.original.revision < cursor.before)
+        })
+        .collect();
+    applicable.sort_unstable_by_key(|decision| std::cmp::Reverse(decision.original.revision));
+    let rows = applicable
+        .iter()
+        .take(SHELF_PAGE)
+        .map(|decision| {
+            let original = read_record(snapshot, decision.original)?;
+            let closure = decision
+                .closure
+                .map(|fact| read_record(snapshot, fact))
+                .transpose()?;
+            let (all_goals, this_goal) = ledger.active_scopes(decision.original.scope, goal.goal);
+            row(
+                original,
+                closure,
+                issued,
+                RemainingCoverage {
+                    all_goals,
+                    this_goal,
+                },
+            )
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let next = if applicable.len() > SHELF_PAGE {
+        Some(ShelfCursor {
+            issued,
+            revision: ledger.revision,
+            snapshot: identity,
+            before: applicable[SHELF_PAGE - 1].original.revision,
+        })
+    } else {
+        None
+    };
+    Ok(Shelf { rows, next })
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) mod prepared;
+
+#[cfg(all(test, target_os = "linux"))]
+mod prepared_tests;
