@@ -1122,6 +1122,173 @@ class FirefoxPopupControls(unittest.TestCase):
         rows[2]["empty_interfaces"] = frozenset({"Accessible", "Action", "Text", "Hypertext", "EditableText"})
         return rows if popup else rows[:3]
 
+    def no_layout_notification(self, popup=True):
+        rows = self.empty_notification()
+        notice, frame = rows[2], rows[1]
+        notice.update(rect=(-1, -1, -1, -1), empty_layout="no-layout",
+                      empty_interfaces=frozenset({"Accessible", "Component", "Action"}),
+                      empty_frame=(firefox.native_identity(frame), frame["ancestors"], frame["rect"]))
+        return rows if popup else rows[:3]
+
+    def no_layout_tree(self):
+        visible = {"VISIBLE", "SHOWING", "ENABLED", "SENSITIVE"}
+        notice = native_node("notification", "", visible)
+        notice.get_interfaces.return_value = ["Accessible", "Component", "Action", "Text"]
+        notice.queryAction.return_value.nActions = 0
+        notice.queryComponent.return_value.getExtents.return_value = types.SimpleNamespace(x=-1, y=-1, width=-1, height=-1)
+        desktop = self.permission_desktop(notice)
+        app = desktop.getChildAtIndex(0)
+        frame = app.getChildAtIndex(0)
+        return desktop, app, frame, notice
+
+    def test_native_tree_corroborates_two_direct_no_layout_reads_on_the_original_leaf_and_frame(self):
+        desktop, app, frame, notice = self.no_layout_tree()
+        with self.acquired_permissions(desktop), patch.object(firefox, "input_command") as send:
+            rows = firefox.firefox_tree(PID)
+            observed = next(row for row in rows if row["role"] == "notification")
+            state, offer = firefox.permission_offer(rows, VIEW, PID)
+            self.assertIsNone(offer)
+            proof = firefox.before_native_permission(rows, state)
+            self.assertEqual(proof.layout, "no-layout")
+            self.assertEqual(proof.rect, (-1, -1, -1, -1))
+            self.assertEqual(proof.identity[1:], (notice.path, PID))
+            self.assertEqual(proof.frame[0][1:], (frame.path, PID))
+            self.assertEqual(proof.frame[-1], (20, 30, 350, 30))
+            self.assertEqual(observed["empty_layout"], "no-layout")
+            self.assertEqual(notice.queryComponent.return_value.getExtents.call_count, 2)
+            self.assertGreaterEqual(notice.clear_cache.call_count, 2)
+            self.assertGreaterEqual(notice.get_interfaces.call_count, 2)
+            self.assertGreaterEqual(frame.queryComponent.return_value.getExtents.call_count, 2)
+            send.assert_not_called()
+            notice.queryAction.return_value.doAction.assert_not_called()
+            notice.queryEditableText.assert_not_called()
+
+    def test_native_absent_or_changed_layout_cannot_be_inferred_from_failed_or_partial_reads(self):
+        def extent(values):
+            return types.SimpleNamespace(**dict(zip(("x", "y", "width", "height"), values)))
+
+        for problem, expected in (
+                ("no Component", "geometry-interface"), ("first read", "geometry-read"),
+                ("second read", "geometry-read"), ("partial dimensions", "geometry"),
+                ("normal second", "geometry-changed"), ("different negatives", "geometry-changed"),
+                ("bool dimension", "geometry"), ("owner", "geometry-context"),
+                ("defunct", "geometry-context"), ("interface change", "geometry-context"),
+                ("zero frame", "frame-geometry"), ("changed frame", "frame-geometry")):
+            with self.subTest(problem=problem):
+                desktop, app, frame, notice = self.no_layout_tree()
+                component = notice.queryComponent.return_value.getExtents
+                if problem == "no Component":
+                    notice.get_interfaces.return_value.remove("Component")
+                elif problem == "first read":
+                    component.side_effect = RuntimeError("private coordinates")
+                elif problem == "second read":
+                    component.side_effect = [extent((-1, -1, -1, -1)), RuntimeError("private coordinates")]
+                elif problem == "partial dimensions":
+                    component.return_value = extent((-1, -1, -1, 0))
+                elif problem == "normal second":
+                    component.side_effect = [extent((-1, -1, -1, -1)), extent((1, 2, 0, 0))]
+                elif problem == "different negatives":
+                    component.side_effect = [extent((-1, -1, -1, -1)), extent((-1, 1, -1, -1))]
+                elif problem == "bool dimension":
+                    component.return_value = extent((-1, -1, True, 0))
+                elif problem == "owner":
+                    notice.get_process_id.return_value = PID + 1
+                elif problem == "defunct":
+                    def stale(_):
+                        notice.getState.return_value.contains.side_effect = {"DEFUNCT"}.__contains__
+                        return extent((-1, -1, -1, -1))
+                    component.side_effect = stale
+                elif problem == "interface change":
+                    notice.get_interfaces.side_effect = [["Accessible", "Component", "Action", "Text"],
+                                                         ["Accessible", "Component", "Action"]]
+                elif problem == "zero frame":
+                    frame.queryComponent.return_value.getExtents.return_value = extent((0, 0, 0, 600))
+                elif problem == "changed frame":
+                    frame.queryComponent.return_value.getExtents.side_effect = [extent((0, 0, 400, 600)),
+                                                                                extent((0, 0, 399, 600))]
+                with self.acquired_permissions(desktop), patch.object(firefox, "input_command") as send:
+                    rows = firefox.firefox_tree(PID)
+                    observed = next(row for row in rows if row["role"] == "notification")
+                    self.assertFalse(observed["empty_native"])
+                    self.assertNotIn("empty_layout", observed)
+                    self.assertEqual(observed["empty_native_reason"], "firefox-permission-before-empty-" + expected)
+                    self.assertIn(observed["empty_native_reason"], FIREFOX_FAILURES)
+                    self.assertIn("firefox-permission-preopen-first-empty-" + expected, FIREFOX_FAILURES)
+                    notice.queryAction.return_value.doAction.assert_not_called()
+                    send.assert_not_called()
+
+    def test_no_layout_requires_the_leaf_and_registration_to_still_be_in_the_live_tree(self):
+        for problem in ("missing", "substitute", "registration"):
+            with self.subTest(problem=problem):
+                desktop, app, frame, notice = self.no_layout_tree()
+                if problem == "registration":
+                    substitute = native_node("application", "Firefox", {"SHOWING", "VISIBLE"}, [frame])
+                    substitute.path = app.path
+                    # AT-SPI supplies the child index; keep the scripted result independent of it.
+                    results = iter([app, substitute])
+                    desktop.getChildAtIndex.side_effect = lambda _: next(results, substitute)
+                else:
+                    getter = frame.getChildAtIndex.side_effect
+                    substitute = None if problem == "missing" else self.no_layout_tree()[-1]
+                    if substitute is not None:
+                        substitute.path = notice.path
+                    results = iter([notice, substitute])
+                    frame.getChildAtIndex.side_effect = lambda index: next(results, substitute) if index == 2 else getter(index)
+                with self.acquired_permissions(desktop), patch.object(firefox, "input_command") as send:
+                    rows = firefox.firefox_tree(PID)
+                    found = next(row for row in rows if row["role"] == "notification")
+                    self.assertFalse(found["empty_native"])
+                    self.assertEqual(found["empty_native_reason"], "firefox-permission-before-empty-geometry-context")
+                    self.assertNotIn("empty_layout", found)
+                    send.assert_not_called()
+
+    def test_zero_action_no_layout_requires_the_preopen_baseline_and_exact_restored_frame(self):
+        first, second = self.no_layout_notification(False), self.no_layout_notification(False)
+        reviewed = self.no_layout_notification()
+        session = self.empty_notification_session(reviewed)
+        with patch.object(firefox, "input_command") as send:
+            with self.failure("firefox-permission-before-empty-baseline"):
+                session.require_no_permission_offer(reviewed)
+            session.permission_snapshot = Mock(side_effect=[first, second])
+            session.capture_empty_notification_baseline()
+            session.permission_snapshot = Mock(return_value=reviewed)
+            session.require_no_permission_offer(reviewed)
+            session.permission_context = firefox.permission_context(reviewed, PID)
+            session.permission_request_started = True
+            state, session.permission_prior = firefox.permission_offer(native_permission(), VIEW, PID)
+            self.assertEqual(state, "live")
+            session.permission_click_started = session.permission_click_completed = True
+            session.permission_snapshot = Mock(return_value=second)
+            self.assertTrue(session.permission_clear(first))
+            self.assertIsNone(session.permission_return)
+            changed = self.no_layout_notification(False)
+            changed[1]["rect"] = (10, 10, 120, 25)
+            changed[2]["empty_frame"] = (firefox.native_identity(changed[1]), changed[1]["ancestors"], changed[1]["rect"])
+            for replacement in (changed, self.empty_notification()[:3]):
+                with self.assertRaises(CheckFailure):
+                    session.permission_clear(replacement)
+                session.permission_snapshot = Mock(return_value=replacement)
+                with self.assertRaises(CheckFailure):
+                    session.permission_clear(first)
+            send.assert_not_called()
+
+    def test_no_layout_baseline_refuses_disappearance_switch_and_changed_frame_before_input(self):
+        laid_out = self.empty_notification()[:3]
+        no_layout = self.no_layout_notification(False)
+        changed = self.no_layout_notification(False)
+        changed[1]["rect"] = (10, 10, 120, 25)
+        changed[2]["empty_frame"] = (firefox.native_identity(changed[1]), changed[1]["ancestors"], changed[1]["rect"])
+        for old, new in ((laid_out, self.no_layout_notification()), (no_layout, self.empty_notification()),
+                         (no_layout, [*native_permission()[:2], *self.empty_notification()[3:]]),
+                         (no_layout, [*changed, *self.empty_notification()[3:]])):
+            with self.subTest(old=old[2]["rect"], new=new[2]["role"]):
+                session = self.empty_notification_session(old)
+                session.capture_empty_notification_baseline()
+                session.permission_snapshot = Mock(return_value=new)
+                with self.failure("firefox-permission-before-empty-baseline"), patch.object(firefox, "input_command") as send:
+                    session.require_no_permission_offer(new)
+                    send.assert_not_called()
+
     def fixture_surface(self, caption=MAIN_ROW[4]):
         rows = native_permission()[:2]
         rows[1].update(name=caption, caption=caption)
