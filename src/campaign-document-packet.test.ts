@@ -778,6 +778,34 @@ describe.each(['Campaign', 'Panta'])('%s packet document identity', entry => {
       }
     });
 
+  it('keeps Use as and the version visible when the complete filename is taller than the window', async () => {
+    await open(); chooseVersion(second);
+    const page = document.documentElement, view = window.innerHeight;
+    const box = checkbox(second), role = selector(second);
+    const name = box.labels![0], label = role.labels[0];
+    const version = name.querySelector('span')!;
+    const rect = (top: number, height: number) => () => new DOMRect(30, top + 900 - page.scrollTop, 390, height);
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 480 });
+    try {
+      page.scrollTop = 900;
+      name.getBoundingClientRect = rect(-710, 648);
+      version.getBoundingClientRect = rect(-140, 78);
+      label.getBoundingClientRect = rect(-39, 38);
+      role.getBoundingClientRect = rect(23, 58);
+      box.focus();
+      box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+      role.focus();
+      expect(document.activeElement).toBe(role);
+      expect(version.getBoundingClientRect().top).toBeGreaterThanOrEqual(8);
+      expect(label.getBoundingClientRect().top).toBeGreaterThanOrEqual(8);
+      expect(role.getBoundingClientRect().bottom).toBeLessThanOrEqual(472);
+      expect(name.getBoundingClientRect().top).toBeLessThan(0);
+    } finally {
+      page.scrollTop = 0;
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: view });
+    }
+  });
+
   it('reconciles an exact reviewed record advancing to saved on deliberate open', async () => {
     const { service } = await open([record(851, undefined, 'reviewed')]);
     vi.mocked(service.present).mockResolvedValueOnce(available(record(851)));
