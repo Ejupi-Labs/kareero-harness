@@ -3,7 +3,7 @@ use super::{
     ReadyShelf,
     check::{PendingValue, ReleasedValue},
     follow::{self, SavedCompany, SourceEvidence},
-    projection::{self, ScopedAssociation},
+    projection::ScopedAssociation,
 };
 use crate::{
     applicant_enrollment_bootstrap::linux::company_consent::ReviewedObservation,
