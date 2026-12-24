@@ -1702,6 +1702,155 @@ pub(crate) fn retain_campaign_email_claim(
     uuid::Uuid::parse_str(attempt).unwrap()
 }
 
+#[cfg(target_os = "linux")]
+struct VerifiedCampaignMailFixture {
+    mail: CampaignMailFixture,
+    verified: Mutex<Option<Account>>,
+}
+
+#[cfg(target_os = "linux")]
+impl Mail for VerifiedCampaignMailFixture {
+    fn account(&self, id: &str, generation: &str) -> Result<Account> {
+        self.mail.account(id, generation)
+    }
+
+    async fn verify(&self, account: &Account) -> Result<()> {
+        let checked = self.account(&account.id, &account.generation)?;
+        assert!(&checked == account);
+        assert!(self.verified.lock().unwrap().replace(checked).is_none());
+        Ok(())
+    }
+
+    async fn send(&self, envelope: Envelope) -> MailResult {
+        assert!(self.verified.lock().unwrap().take().as_ref() == Some(&envelope.account));
+        self.mail.send(envelope).await
+    }
+
+    async fn reconcile(&self, _: Lookup) -> MailResult {
+        panic!("this acceptance fixture must not reconcile")
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn settle_synthetic_campaign_packet(
+    root: &Path,
+    goal: &str,
+    packet: CampaignMailPacket,
+) -> uuid::Uuid {
+    use sha2::{Digest, Sha256};
+    approve_synthetic_campaign_packet(
+        root,
+        goal,
+        packet.campaign_id,
+        packet.assessment_id,
+        packet.operation,
+    );
+    let store = Store::new(root);
+    let approved = store.read(goal).expect("retained review approval");
+    let [original] = approved.applications.as_slice() else {
+        panic!("one approved original application")
+    };
+    assert!(original.status == DeliveryStatus::Approved && original.attempt_id.is_none());
+    let request = SendInput {
+        goal_id: goal.into(),
+        request_id: new_id(),
+        expected_revision: approved.revision,
+        application_id: original.id.clone(),
+        mandate_id: original.mandate_id.clone().unwrap(),
+    };
+    let mail = VerifiedCampaignMailFixture {
+        mail: CampaignMailFixture {
+            sent: Mutex::default(),
+            lost: false,
+        },
+        verified: Mutex::default(),
+    };
+    let sent = tauri::async_runtime::block_on(delivery::send(
+        root,
+        &LiveOperations::default(),
+        &mail,
+        request,
+    ))
+    .expect("native Campaign settlement");
+    let [record] = sent.applications.as_slice() else {
+        panic!("one settled original application")
+    };
+    assert!(
+        record.id == original.id
+            && record.review == original.review
+            && record.review_digest == original.review_digest
+            && record.status == DeliveryStatus::Sent
+            && record.expiry_before_handoff.is_none()
+    );
+    let receipt = record.receipt.as_ref().expect("native acceptance receipt");
+    let attempt = record.attempt_id.as_deref().expect("original attempt");
+    let id = uuid::Uuid::parse_str(attempt).expect("native attempt UUID");
+    assert!(!id.is_nil() && id.to_string() == attempt && receipt.attempt_id == attempt);
+    assert!(receipt.provider_ref == "synthetic-campaign-receipt");
+    assert!(
+        OffsetDateTime::parse(&receipt.settled_at, &Rfc3339).is_ok_and(|at| {
+            at.offset() == time::UtcOffset::UTC
+                && at.format(&Rfc3339).ok().as_deref() == Some(receipt.settled_at.as_str())
+        })
+    );
+    assert!(mail.verified.lock().unwrap().is_none());
+    let messages = mail.mail.sent.lock().unwrap();
+    let [message] = messages.as_slice() else {
+        panic!("exactly one verified synthetic send")
+    };
+    assert!(
+        message.attempt_id == attempt
+            && message.message_id == delivery::message_id(attempt)
+            && message.recipient == "hiring@example.invalid"
+            && message.subject == "Application for the synthetic vacancy"
+            && message.body == "Please find both reviewed documents."
+    );
+    assert!(
+        message.attachments.len() == 2
+            && original.review.attachments.len() == 2
+            && message
+                .attachments
+                .iter()
+                .zip(&original.review.attachments)
+                .all(|(sent, reviewed)| {
+                    sent.name == reviewed.name
+                        && sent.bytes.len() == reviewed.bytes
+                        && format!("{:x}", Sha256::digest(&sent.bytes)) == reviewed.sha256
+                })
+    );
+    let saved = store.read(goal).expect("reopen the settled original");
+    assert!(
+        serde_json::to_value(&saved.applications).unwrap()
+            == serde_json::to_value(&sent.applications).unwrap()
+    );
+    let source = &original.review.campaign_mail.as_ref().unwrap().source_url;
+    assert!(source == "https://boards.greenhouse.io/synthetic/jobs/42");
+    let url_key = format!("{:x}", Sha256::digest(source.as_bytes()));
+    let delivery_key = delivery::delivery_key(&original.review).unwrap();
+    let reservations = store
+        .read_history(|db| {
+            db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM delivery_claims
+                               WHERE goal_id=?1 AND attempt_id=?2 AND delivery_key=?3),
+                        EXISTS(SELECT 1 FROM submission_sources
+                               WHERE goal=?1 AND attempt=?2 AND channel='mail'
+                               AND settled=1 AND posting_key=?4 AND url_key=?5)",
+                rusqlite::params![
+                    goal,
+                    attempt,
+                    &delivery_key,
+                    &original.review.posting_identity,
+                    &url_key
+                ],
+                |row| Ok((row.get::<_, bool>(0)?, row.get::<_, bool>(1)?)),
+            )
+            .map_err(Into::into)
+        })
+        .expect("read native reservations");
+    assert!(reservations == Some((true, true)));
+    id
+}
+
 pub(crate) fn approve_synthetic_campaign_packet(
     root: &Path,
     goal: &str,

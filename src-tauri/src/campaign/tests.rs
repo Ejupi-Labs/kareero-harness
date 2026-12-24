@@ -72,6 +72,34 @@ pub(crate) fn save_report_email_occurrences(
     [super::prior_application_history::ShortlistRow; 2],
     Uuid,
 ) {
+    let (goal, rows, packet) = review_report_email_packet(root);
+    let attempt =
+        crate::goal_agent::tests::retain_campaign_email_claim(root, &goal.to_string(), packet);
+    (goal, rows, attempt)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn save_accepted_report_email_occurrences(
+    root: &Path,
+) -> (
+    Uuid,
+    [super::prior_application_history::ShortlistRow; 2],
+    Uuid,
+) {
+    let (goal, rows, packet) = review_report_email_packet(root);
+    let attempt =
+        crate::goal_agent::tests::settle_synthetic_campaign_packet(root, &goal.to_string(), packet);
+    (goal, rows, attempt)
+}
+
+#[cfg(target_os = "linux")]
+fn review_report_email_packet(
+    root: &Path,
+) -> (
+    Uuid,
+    [super::prior_application_history::ShortlistRow; 2],
+    crate::goal_agent::CampaignMailPacket,
+) {
     use crate::campaign_document_packet::{Member, Reviews, Role};
     use crate::career_documents::{DocumentStore, inspect};
     use std::io::Write;
@@ -126,16 +154,12 @@ pub(crate) fn save_report_email_occurrences(
         )
         .unwrap();
     let receipt = reviews.save(root, &reviewed.operation).unwrap();
-    let attempt = crate::goal_agent::tests::retain_campaign_email_claim(
-        root,
-        &goal.to_string(),
-        crate::goal_agent::CampaignMailPacket {
-            campaign_id: first.campaign_id,
-            assessment_id: first.assessment_id,
-            operation: receipt.operation,
-        },
-    );
-    (goal, rows, attempt)
+    let packet = crate::goal_agent::CampaignMailPacket {
+        campaign_id: first.campaign_id,
+        assessment_id: first.assessment_id,
+        operation: receipt.operation,
+    };
+    (goal, rows, packet)
 }
 
 #[cfg(target_os = "linux")]

@@ -37,7 +37,10 @@ fn save_the_accepted_campaign_email_from_the_selected_goal() {
         owner.confirm_named_with_writing(&config, &profile, presentation.review_id);
     assert!(matches!(
         confirmed,
-        NamedEnrollmentResult::Confirmed { restart_verified: true, .. }
+        NamedEnrollmentResult::Confirmed {
+            restart_verified: true,
+            ..
+        }
     ));
     assert_eq!(prepared, Some(true));
     let writing = settled_writing(&profile, &config);
@@ -98,7 +101,8 @@ fn read_the_accepted_campaign_email_in_a_new_process() {
     let bytes = |file: &File| {
         assert!(witness(file) == identity);
         let mut bytes = vec![0; usize::try_from(identity.2).unwrap()];
-        file.read_exact_at(&mut bytes, 0).expect("read accepted handoff");
+        file.read_exact_at(&mut bytes, 0)
+            .expect("read accepted handoff");
         assert!(witness(file) == identity);
         bytes
     };

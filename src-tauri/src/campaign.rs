@@ -1989,4 +1989,7 @@ pub(crate) mod draft_order_fixture;
 #[cfg(test)]
 mod tests;
 #[cfg(all(test, target_os = "linux"))]
-pub(crate) use tests::{save_personal_report_occurrences, save_report_email_occurrences};
+pub(crate) use tests::{
+    save_accepted_report_email_occurrences, save_personal_report_occurrences,
+    save_report_email_occurrences,
+};
