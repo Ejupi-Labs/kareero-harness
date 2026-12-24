@@ -45,14 +45,14 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-async function openSavedGoal(call: Invoke, officialCompanyChecks = false) {
+async function openSavedGoal(call: Invoke, officialCompanyChecks = false, officialCompanyWebsites = false) {
   const adapter: GoalAdapter = {
     today: vi.fn().mockResolvedValue({ ok: true, value: goal }),
     get: vi.fn().mockResolvedValue({ ok: true, value: goal }),
     listSavedGoals: vi.fn().mockResolvedValue({ ok: true, value: { goals: [], nextGoalId: null } }),
     create: vi.fn(),
   };
-  dispose = mountApp(root, { adapter, retainedInvoke: call, entrance: false, officialCompanyChecks }).dispose;
+  dispose = mountApp(root, { adapter, retainedInvoke: call, entrance: false, officialCompanyChecks, officialCompanyWebsites }).dispose;
   await vi.waitFor(() => expect(root.querySelector('[data-action="open-recent"]')).toBeTruthy());
   action('open-recent').click();
   await vi.waitFor(() => expect(root.querySelector('[data-action="open-agent"]')).toBeTruthy());
@@ -1580,8 +1580,8 @@ const sourceInput = (company: typeof railCompany, evidence: string) => ({
   input: { entry: id(3), company: company.company, evidence },
 });
 
-async function openCompanyDetail(call: Invoke, company = railCompany, officialCompanyChecks = true) {
-  await openSavedGoal(call, officialCompanyChecks);
+async function openCompanyDetail(call: Invoke, company = railCompany, checks = true, websites = false) {
+  await openSavedGoal(call, checks, websites);
   action('open-followed-companies').click();
   const selector = `[data-company-row="${company.company}"]`;
   await vi.waitFor(() => expect(root.querySelector(selector)).toBeTruthy());
@@ -1599,12 +1599,270 @@ it('keeps ordinary saved company details local before the source check is grante
   await openCompanyDetail(call, railCompany, false);
   await vi.waitFor(() => expect(root.querySelector('[data-company-reason]')?.textContent).toBe(beforeOfficialCheck.reason));
   expect(companyButton('Check saved follow').closest('[hidden]')).toBeNull();
+  expect(root.querySelector('[data-company-action="open-source"]')).toBeNull();
   const control = companyButton('Check official source');
   expect(control.closest('[hidden]')).toBeTruthy();
   control.click();
   companyButton('Go back to the list').click();
   expect(call.mock.calls.filter(([name]) =>
     name === 'check_company_official_source' || name === 'retire_company_evidence')).toEqual([]);
+});
+
+it('opens only the visible saved Page and preserves later reading position and selection', async () => {
+  const opening = deferred<unknown>();
+  const current = { ...currentSource, sourceUrl: 'https://alder.example/rail/new?lang=en#careers' };
+  const saved = { ...detail, current };
+  const call = vi.fn<Invoke>(async command => {
+    switch (command) {
+      case 'read_followed_companies_shelf': return { status: 'available', companies: [railCompany] };
+      case 'read_followed_company': return saved;
+      case 'open_company_source_website': return opening.promise;
+      case 'retire_company_evidence': return null;
+      default: return nativeCompanyRoute(command);
+    }
+  });
+  await openCompanyDetail(call, railCompany, false, true);
+  await vi.waitFor(() => expect(root.querySelector('[data-company-action="open-source"]')).toBeTruthy());
+  const open = companyButton('Open source website');
+  expectCompanyIdentity(open, railCompany, 'Open source website');
+  expect(open.closest('dd')?.textContent).toContain(current.sourceUrl);
+  const description = open.getAttribute('aria-describedby')!.split(/\s+/)
+    .map(reference => document.getElementById(reference)?.textContent).join(' ');
+  expect(description).toContain(current.sourceUrl);
+  expect(description).toContain('Opens this page in your default browser. The website may have changed.');
+  expect(open.getAttribute('aria-describedby')!.split(/\s+/).some(reference =>
+    document.getElementById(reference)?.querySelector('time')?.dateTime === new Date(current.observedAt * 1000).toISOString()
+    || document.getElementById(reference)?.getAttribute('datetime') === new Date(current.observedAt * 1000).toISOString())).toBe(true);
+  expect(root.querySelector('[data-company-current-source]')?.textContent).toContain(current.finalUrl);
+  expect(root.querySelectorAll('[data-company-action="open-source"]')).toHaveLength(1);
+  expect(root.querySelector('.followed-companies a')).toBeNull();
+  expect(call.mock.calls.filter(([name]) => name === 'open_company_source_website')).toEqual([]);
+
+  open.focus();
+  const keys = { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true };
+  expect(open.dispatchEvent(new KeyboardEvent('keydown', keys))).toBe(true);
+  open.click();
+  open.click();
+  await vi.waitFor(() => expect(call.mock.calls.filter(([name]) => name === 'open_company_source_website'))
+    .toEqual([['open_company_source_website', sourceInput(railCompany, saved.evidence)]]));
+  expect(open.dispatchEvent(new KeyboardEvent('keydown', { ...keys, repeat: true }))).toBe(false);
+  const back = companyButton('Go back to the list');
+  back.focus();
+  const quote = root.querySelector('[data-company-current-source] blockquote')!;
+  const selection = document.getSelection()!;
+  selection.setBaseAndExtent(quote.firstChild!, 0, quote.firstChild!, 10);
+  expect(document.activeElement).toBe(back);
+  expect(selection.anchorNode).toBe(quote.firstChild);
+  expect(selection.focusOffset).toBe(10);
+  opening.resolve({ status: 'handed_off' });
+  await vi.waitFor(() => expect(root.querySelector('[data-company-website-note]')?.textContent)
+    .toContain('Handed the page to your default browser.'));
+  expect(companyButton('Open source website')).toBe(open);
+  expect(document.activeElement).toBe(back);
+  expect(selection.anchorNode).toBe(quote.firstChild);
+  expect(selection.focusOffset).toBe(10);
+  expect(call.mock.calls.filter(([name]) => name === 'read_followed_company')).toHaveLength(1);
+  expect(call.mock.calls.filter(([name]) => name === 'check_company_official_source')).toEqual([]);
+  expect(open.dispatchEvent(new KeyboardEvent('keydown', { ...keys, repeat: true }))).toBe(false);
+  open.dispatchEvent(new KeyboardEvent('keyup', keys));
+  companyButton('Go back to the list').click();
+  await vi.waitFor(() => expect(call).toHaveBeenCalledWith('retire_company_evidence', sourceInput(railCompany, saved.evidence)));
+});
+
+it.each(['stale', 'unconfirmed', 'malformed', 'lost reply'] as const)(
+  'requires a fresh local saved detail after a %s website handoff', async outcome => {
+    let reads = 0;
+    let openings = 0;
+    const call = vi.fn<Invoke>(async command => {
+      switch (command) {
+        case 'read_followed_companies_shelf': return { status: 'available', companies: [railCompany] };
+        case 'read_followed_company': return ++reads === 1 ? beforeOfficialCheck : afterOfficialCheck;
+        case 'open_company_source_website':
+          if (++openings > 1) return { status: 'browser_error' };
+          if (outcome === 'lost reply') throw Error('A private transport value');
+          return outcome === 'malformed' ? { status: 'handed_off', url: source.sourceUrl } : { status: outcome };
+        case 'retire_company_evidence': return null;
+        default: return nativeCompanyRoute(command);
+      }
+    });
+    await openCompanyDetail(call, railCompany, false, true);
+    await vi.waitFor(() => expect(root.querySelector('[data-company-action="open-source"]')).toBeTruthy());
+    const open = companyButton('Open source website');
+    open.click();
+    await vi.waitFor(() => expect(root.querySelector('[data-company-website-note]')?.textContent)
+      .toContain(outcome === 'stale' ? 'Saved page selection is out of date.' : 'The browser handoff is unconfirmed.'));
+    expect(root.textContent).not.toContain('private transport value');
+    open.click();
+    expect(openings).toBe(1);
+    expect(reads).toBe(1);
+    const recovery = companyButton('Read saved evidence');
+    recovery.focus();
+    recovery.click();
+    await vi.waitFor(() => expect(root.querySelector('[data-company-current-source]')?.textContent).toContain(currentSource.excerpt));
+    expect(openings).toBe(1);
+    expect(call).toHaveBeenCalledWith('retire_company_evidence', sourceInput(railCompany, beforeOfficialCheck.evidence));
+    companyButton('Open source website').click();
+    await vi.waitFor(() => expect(root.querySelector('[data-company-website-note]')?.textContent).toContain('Could not open your default browser.'));
+    expect(call.mock.calls.filter(([name]) => name === 'open_company_source_website').map(([, args]) => args))
+      .toEqual([sourceInput(railCompany, beforeOfficialCheck.evidence), sourceInput(railCompany, afterOfficialCheck.evidence)]);
+    expect(companyButton('Open source website').getAttribute('aria-disabled')).toBeNull();
+  },
+);
+
+it('withholds the website during a competing Check and while its previous observation is retained', async () => {
+  const opening = deferred<unknown>();
+  const checking = deferred<unknown>();
+  let reads = 0;
+  const call = vi.fn<Invoke>(async command => {
+    switch (command) {
+      case 'read_followed_companies_shelf': return { status: 'available', companies: [railCompany] };
+      case 'read_followed_company': return ++reads === 1 ? beforeOfficialCheck : afterOfficialCheck;
+      case 'open_company_source_website': return opening.promise;
+      case 'check_company_official_source': return checking.promise;
+      case 'retire_company_evidence': return null;
+      default: return nativeCompanyRoute(command);
+    }
+  });
+  await openCompanyDetail(call, railCompany, true, true);
+  await vi.waitFor(() => expect(root.querySelector('[data-company-action="open-source"]')).toBeTruthy());
+  const open = companyButton('Open source website');
+  const check = companyButton('Check official source');
+  open.click();
+  check.click();
+  expect(check.getAttribute('aria-disabled')).toBe('true');
+  await vi.waitFor(() => expect(call).toHaveBeenCalledWith('open_company_source_website', sourceInput(railCompany, beforeOfficialCheck.evidence)));
+  expect(call.mock.calls.filter(([name]) => name === 'check_company_official_source')).toEqual([]);
+  opening.resolve({ status: 'handed_off' });
+  await vi.waitFor(() => expect(check.getAttribute('aria-disabled')).toBeNull());
+  check.focus();
+  check.click();
+  companyButton('Go back to the list').focus();
+  open.click();
+  checking.resolve({ status: 'changed' });
+  await vi.waitFor(() => expect(companyButton('View saved result')).toBeTruthy());
+  expect(open.getAttribute('aria-disabled')).toBe('true');
+  open.click();
+  expect(reads).toBe(1);
+  expect(call.mock.calls.filter(([name]) => name === 'open_company_source_website')).toHaveLength(1);
+  const view = companyButton('View saved result');
+  view.focus();
+  view.click();
+  await vi.waitFor(() => expect(companyButton('Open source website')).not.toBe(open));
+  expect(companyButton('Open source website').getAttribute('aria-disabled')).toBeNull();
+  expect(call.mock.calls.filter(([name]) => name === 'open_company_source_website')).toHaveLength(1);
+});
+
+it.each(['unavailable', 'wrong_publisher'] as const)('shows the dated evidence for %s with the website appropriately gated', async checkStatus => {
+  const call = vi.fn<Invoke>(async command => {
+    switch (command) {
+      case 'read_followed_companies_shelf': return { status: 'available', companies: [railCompany] };
+      case 'read_followed_company': return { ...beforeOfficialCheck, checkStatus };
+      default: return nativeCompanyRoute(command);
+    }
+  });
+  await openCompanyDetail(call, railCompany, false, true);
+  await vi.waitFor(() => expect(root.querySelector('[data-company-current-source]')?.textContent)
+    .toContain('Last successful observation'));
+  const current = root.querySelector('[data-company-current-source]')!;
+  expect(current.querySelector('time')?.dateTime).toBe(new Date(source.observedAt * 1000).toISOString());
+  if (checkStatus === 'wrong_publisher') {
+    expect(current.querySelector('[data-company-action="open-source"]')).toBeNull();
+    expect(current.textContent).toContain('Opening is unavailable because the publisher could not be confirmed.');
+  } else {
+    expect(current.querySelector('[data-company-action="open-source"]')).toBeTruthy();
+    expect(current.textContent).toContain('Could not verify the official page.');
+  }
+});
+
+it('withdraws an unadmitted website action when the reader immediately returns to the list', async () => {
+  const call = vi.fn<Invoke>(async command => {
+    switch (command) {
+      case 'read_followed_companies_shelf': return { status: 'available', companies: [railCompany] };
+      case 'read_followed_company': return beforeOfficialCheck;
+      case 'retire_company_evidence': return null;
+      default: return nativeCompanyRoute(command);
+    }
+  });
+  await openCompanyDetail(call, railCompany, false, true);
+  await vi.waitFor(() => expect(root.querySelector('[data-company-action="open-source"]')).toBeTruthy());
+  companyButton('Open source website').click();
+  companyButton('Go back to the list').click();
+  await vi.waitFor(() => expect(call).toHaveBeenCalledWith('retire_company_evidence',
+    sourceInput(railCompany, beforeOfficialCheck.evidence)));
+  expect(call.mock.calls.filter(([name]) => name === 'open_company_source_website')).toEqual([]);
+});
+
+it('retires a late private detail with website opening enabled on its own', async () => {
+  const reading = deferred<unknown>();
+  const call = vi.fn<Invoke>(async command => {
+    switch (command) {
+      case 'read_followed_companies_shelf': return { status: 'available', companies: [railCompany] };
+      case 'read_followed_company': return reading.promise;
+      case 'retire_company_evidence': return null;
+      default: return nativeCompanyRoute(command);
+    }
+  });
+  await openCompanyDetail(call, railCompany, false, true);
+  await vi.waitFor(() => expect(call).toHaveBeenCalledWith('read_followed_company', { input: { entry: id(3), company: railCompany.company } }));
+  companyButton('Go back to the list').click();
+  reading.resolve(beforeOfficialCheck);
+  await vi.waitFor(() => expect(call).toHaveBeenCalledWith('retire_company_evidence',
+    sourceInput(railCompany, beforeOfficialCheck.evidence)));
+  expect(root.querySelector('[data-company-current-source]')).toBeNull();
+  expect(call.mock.calls.filter(([name]) => name === 'open_company_source_website')).toEqual([]);
+});
+
+it('ignores an admitted handoff that settles after the reader leaves the original company', async () => {
+  const opening = deferred<unknown>();
+  const hotelSource = { ...source, ...hotelCompany, sourceUrl: 'https://hotel.example/work', finalUrl: 'https://hotel.example/jobs' };
+  const { company: _company, ...observation } = hotelSource;
+  const hotelDetail = { ...beforeOfficialCheck, company: hotelCompany, evidence: id(27), original: observation, current: observation };
+  const call = vi.fn<Invoke>(async (command, args) => {
+    switch (command) {
+      case 'read_followed_companies_shelf': return { status: 'available', companies: [railCompany, hotelCompany] };
+      case 'read_followed_company': return (args?.input as { company: string }).company === hotelCompany.company
+        ? hotelDetail : beforeOfficialCheck;
+      case 'open_company_source_website': return opening.promise;
+      case 'retire_company_evidence': return null;
+      default: return nativeCompanyRoute(command);
+    }
+  });
+  await openCompanyDetail(call, railCompany, false, true);
+  await vi.waitFor(() => expect(root.querySelector('[data-company-action="open-source"]')).toBeTruthy());
+  companyButton('Open source website').click();
+  await vi.waitFor(() => expect(call).toHaveBeenCalledWith('open_company_source_website',
+    sourceInput(railCompany, beforeOfficialCheck.evidence)));
+  companyButton('Go back to the list').click();
+  root.querySelector<HTMLButtonElement>(`[data-company-row="${hotelCompany.company}"]`)!.click();
+  await vi.waitFor(() => expectCompanyIdentity(companyButton('Open source website'), hotelCompany, 'Open source website'));
+  const hotelOpen = companyButton('Open source website');
+  hotelOpen.focus();
+  opening.resolve({ status: 'stale' });
+  await new Promise<void>(resolve => setTimeout(resolve, 0));
+  expect(root.querySelector('[data-company-website-note]')?.textContent).toBe('');
+  expect(document.activeElement).toBe(hotelOpen);
+  expect(hotelOpen.getAttribute('aria-disabled')).toBeNull();
+  expect(call.mock.calls.filter(([name]) => name === 'open_company_source_website')).toHaveLength(1);
+});
+
+it('uses the existing Direct owner-loss handling for an official website handoff', async () => {
+  const call = vi.fn<Invoke>(async command => {
+    switch (command) {
+      case 'read_followed_companies_shelf': return { status: 'available', companies: [railCompany] };
+      case 'read_followed_company': return beforeOfficialCheck;
+      case 'open_company_source_website': throw 'stale_parent';
+      case 'retire_company_evidence': return null;
+      default: return nativeCompanyRoute(command);
+    }
+  });
+  await openCompanyDetail(call, railCompany, false, true);
+  await vi.waitFor(() => expect(root.querySelector('[data-company-action="open-source"]')).toBeTruthy());
+  const open = companyButton('Open source website');
+  open.focus();
+  open.click();
+  await vi.waitFor(() => expect(status()).toBe('Followed companies are unavailable for this goal.'));
+  expect(root.querySelector('[data-company-current-source]')).toBeNull();
+  expect(document.activeElement).toBe(action('back-from-followed-companies'));
 });
 
 it('checks only the saved official page and shows a withdrawn invitation in dated history', async () => {

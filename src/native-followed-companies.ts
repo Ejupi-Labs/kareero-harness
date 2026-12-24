@@ -28,6 +28,8 @@ export type CompanyFollowCheck = CompanyFollowResult | { status: 'not_saved'; re
 export type CompanyHistory = { history: CompanySource[]; more: string | null };
 const sourceCheckStatuses = ['unchanged', 'changed', 'unavailable', 'wrong_publisher', 'unconfirmed'] as const;
 export type CompanySourceCheck = { status: typeof sourceCheckStatuses[number] };
+const sourceWebsiteStatuses = ['handed_off', 'browser_error', 'stale', 'unconfirmed'] as const;
+export type CompanySourceWebsite = { status: typeof sourceWebsiteStatuses[number] };
 const checkStatuses = ['confirmed', 'unchanged', 'changed', 'unavailable', 'wrong_publisher'] as const;
 export type CompanyDetails = CompanyHistory & {
   company: CompanySummary;
@@ -143,6 +145,10 @@ function sourceCheckOutcome(value: unknown): value is CompanySourceCheck {
   return record(value) && exact(value, ['status']) && sourceCheckStatuses.some(status => status === value.status);
 }
 
+function sourceWebsiteOutcome(value: unknown): value is CompanySourceWebsite {
+  return record(value) && exact(value, ['status']) && sourceWebsiteStatuses.some(status => status === value.status);
+}
+
 function details(value: unknown): value is CompanyDetails {
   return record(value) && exact(value, ['company', 'evidence', 'reason', 'original', 'current', 'checkStatus', ...historyKeys])
     && summary(value.company) && canonicalHandle(value.evidence) && companyText(value.reason, 4096) && source(value.original) && source(value.current)
@@ -151,13 +157,15 @@ function details(value: unknown): value is CompanyDetails {
 
 export function createFollowedCompaniesNative(
   child: SavedGoalFeatureEntry<'followed_companies'>, call: Invoke = invoke, onOwnerLoss?: () => void,
-  officialCompanyChecks = false,
+  officialCompanyChecks = false, officialCompanyWebsites = false,
 ) {
   function request<T>(
     command: string, input: Record<string, unknown>, accept: (value: unknown) => value is T,
     deadline = nativeDeadlineMs, releaseLate?: (value: T) => void,
+    admits?: () => boolean,
   ) {
     return child.useCurrent(async entry => {
+      if (admits && !admits()) return null;
       const response = call(command, { input: { entry, ...input } });
       try {
         const value = await waitForNativeResponse(response, deadline);
@@ -177,7 +185,7 @@ export function createFollowedCompaniesNative(
   }
 
   async function retireEvidence(company: string, evidence: string) {
-    if (!officialCompanyChecks) return;
+    if (!officialCompanyChecks && !officialCompanyWebsites) return;
     try {
       await request('retire_company_evidence', { company, evidence }, (value): value is null => value === null);
     } catch { /* The owning Direct entry can already have retired the evidence. */ }
@@ -190,6 +198,7 @@ export function createFollowedCompaniesNative(
 
   return {
     officialCompanyChecks,
+    officialCompanyWebsites,
     readShelf: () => request('read_followed_companies_shelf', {}, shelf),
     review: (url: string) => request('review_company_source', { url }, review),
     retire: async (reviewId: string) => {
@@ -221,6 +230,15 @@ export function createFollowedCompaniesNative(
       try {
         return await request('check_company_official_source', { company, evidence }, sourceCheckOutcome, officialCheckDeadlineMs)
           ?? { status: 'unconfirmed' };
+      } catch {
+        return { status: 'unconfirmed' };
+      }
+    },
+    async openSourceWebsite(company: string, evidence: string, admits: () => boolean): Promise<CompanySourceWebsite> {
+      if (!officialCompanyWebsites || !isGoalId(company) || !canonicalHandle(evidence)) return { status: 'unconfirmed' };
+      try {
+        return await request('open_company_source_website', { company, evidence }, sourceWebsiteOutcome,
+          nativeDeadlineMs, undefined, admits) ?? { status: 'unconfirmed' };
       } catch {
         return { status: 'unconfirmed' };
       }

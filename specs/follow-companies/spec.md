@@ -137,6 +137,10 @@ On this shelf, draw the normal focus outline whenever Back actually has focus, i
 
 After an interrupted save I can check the original attempt locally. When Kareero proves that the attempt could not write, I can [retry the same Follow](contracts/retry-the-original-follow-after-a-local-check.md) if my review is still valid and the company remains unfollowed for this goal. If another request won, I can reopen the saved company without changing it. This refines FR-003, FR-008–FR-011 and SC-004–SC-005.
 
+## Open the page shown in the saved observation
+
+As a person returning to a saved employer, I want to open the exact **Page** I can see in **Official source**. [Open the saved official website](contracts/open-the-saved-official-website.md) defines FR-006 and FR-008 for this action. Show the company, date and full address before the decision. A single explicit activation can hand the address to the browser. The saved receipt, observations and application stay unchanged. A publisher mismatch prevents opening. On a stale or uncertain result, explain what happened and allow a local reread. Never open a replacement address automatically.
+
 ## Recheck the official page on the selected Direct detail
 
 [Check the saved official source](contracts/check-the-saved-official-source.md) qualifies FR-005 through FR-011 for an existing Linux Direct association. Check only the saved official source on request. Show a newly observed invitation or its removal, unchanged information and uncertainty distinctly, without replacing the private reason, original outcome or any other goal’s evidence. The page check is a separate action from checking the local receipt.

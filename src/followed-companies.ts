@@ -4,7 +4,8 @@ import { verifiedOpeningActivationKey } from './verified-openings';
 import { focusWorkspaceControl } from './workspace-focus';
 import {
   companyText, officialPageUrl, type CompanyDetails, type CompanyFollowResult,
-  type CompanyReview, type CompanyShelf, type CompanySource, type CompanySourceCheck, type CompanySummary, type FollowedCompaniesNative,
+  type CompanyReview, type CompanyShelf, type CompanySource, type CompanySourceCheck,
+  type CompanySourceWebsite, type CompanySummary, type FollowedCompaniesNative,
 } from './native-followed-companies';
 
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' });
@@ -24,6 +25,13 @@ const sourceCheckCopy: Record<CompanySourceCheck['status'], string> = {
   unconfirmed: 'The official source check is unconfirmed for',
 };
 
+const websiteCopy: Record<CompanySourceWebsite['status'], string> = {
+  handed_off: 'Handed the page to your default browser.',
+  browser_error: 'Could not open your default browser.',
+  stale: 'Saved page selection is out of date.',
+  unconfirmed: 'The browser handoff is unconfirmed.',
+};
+
 function companyButton(label: string, action: string, primary = false, extra = '') {
   return `<button type="button" class="button button-${primary ? 'primary' : 'secondary'}" data-company-action="${action}" ${extra}>${escapeHtml(label)}</button>`;
 }
@@ -40,16 +48,33 @@ function sameLabel(a: Omit<CompanySummary, 'company'>, b: Omit<CompanySummary, '
   return a.name === b.name && a.officialDomain === b.officialDomain && a.qualifier === b.qualifier;
 }
 
-function sourceEvidence(source: CompanySource, title: string, preview = false) {
+function currentPage(source: CompanySource, website: { identity: string; status: CompanyDetails['checkStatus'] }) {
+  const page = `<span id="company-current-page" tabindex="-1">${escapeHtml(source.sourceUrl)}</span>`;
+  if (website.status === 'wrong_publisher') {
+    return `${page}<p class="hint">Opening is unavailable because the publisher could not be confirmed.</p>`;
+  }
+  const descriptions = 'company-current-page company-source-observed company-website-hint'
+    + (website.status === 'unavailable' ? ' company-source-disposition' : '');
+  return `<div class="company-page-action">${page}
+    ${companyButton('Open source website', 'open-source', false,
+      `aria-label="Open source website · ${escapeHtml(website.identity)}" aria-describedby="${descriptions}"`)}
+  </div>
+  <p id="company-website-hint" class="hint">Opens this page in your default browser. The website may have changed.</p>
+  <p data-company-website-note class="company-website-notice" role="status" aria-live="polite" aria-atomic="true"></p>
+  ${companyButton('Read saved evidence', 'read-website', false, 'hidden')}`;
+}
+
+function sourceEvidence(source: CompanySource, title: string, preview = false,
+  website?: { identity: string; status: CompanyDetails['checkStatus'] }) {
   const { channel } = source;
   const observed = new Date(source.observedAt * 1000);
   return `<section class="company-evidence">
     <h3>${escapeHtml(title)}</h3>
     <dl class="company-source-facts">
       <div><dt>Publisher</dt><dd>${escapeHtml(source.publisher)}</dd></div>
-      <div><dt>Observed</dt><dd><time datetime="${escapeHtml(observed.toISOString())}">${escapeHtml(dateFormat.format(observed))}</time></dd></div>
+      <div><dt>Observed</dt><dd${website ? ' id="company-source-observed"' : ''}><time datetime="${escapeHtml(observed.toISOString())}">${escapeHtml(dateFormat.format(observed))}</time></dd></div>
       ${source.publisherDate ? `<div><dt>Publication date</dt><dd>${escapeHtml(source.publisherDate)}</dd></div>` : ''}
-      <div><dt>Page</dt><dd>${escapeHtml(source.sourceUrl)}</dd></div>
+      <div><dt>Page</dt><dd>${website ? currentPage(source, website) : escapeHtml(source.sourceUrl)}</dd></div>
       ${source.finalUrl !== source.sourceUrl ? `<div><dt>Final page</dt><dd>${escapeHtml(source.finalUrl)}</dd></div>` : ''}
     </dl>
     <blockquote>${escapeHtml(source.excerpt)}</blockquote>
@@ -128,6 +153,36 @@ export function mountFollowedCompanies(
   function disable(button: HTMLButtonElement, value: boolean) {
     if (value) button.setAttribute('aria-disabled', 'true');
     else button.removeAttribute('aria-disabled');
+  }
+
+  function protectActivationKeys(buttons: HTMLButtonElement[], signal: AbortSignal, blockDisabled = false) {
+    let activation: { key: string; control: EventTarget } | undefined;
+    const blockedKeys = new Set<string>();
+    const controls = new Set<EventTarget>(buttons);
+    doc.addEventListener('keydown', event => {
+      const key = verifiedOpeningActivationKey(event);
+      if (!key || !event.target || !controls.has(event.target)) return;
+      if (event.repeat || activation || blockedKeys.has(key)
+        || (blockDisabled && (event.target as HTMLButtonElement).getAttribute('aria-disabled') === 'true')) {
+        if (activation?.key !== key) blockedKeys.add(key);
+        event.preventDefault();
+      } else if (!event.defaultPrevented) {
+        activation = { key, control: event.target };
+      }
+    }, { signal, capture: true });
+    doc.addEventListener('keyup', event => {
+      const key = verifiedOpeningActivationKey(event);
+      if (!key) return;
+      if (blockedKeys.delete(key)) event.preventDefault();
+      if (activation?.key === key) {
+        // A release belongs to the control that received the press.
+        if (event.target !== activation.control) event.preventDefault();
+        activation = undefined;
+      }
+    }, { signal, capture: true });
+    const releaseKeys = () => { activation = undefined; blockedKeys.clear(); };
+    view.addEventListener('blur', releaseKeys, { signal });
+    doc.addEventListener('visibilitychange', () => { if (doc.hidden) releaseKeys(); }, { signal });
   }
 
   function focusLease(trigger: HTMLElement, paneSignal: AbortSignal, ignoreBlockedRepeat = false) {
@@ -425,32 +480,7 @@ export function mountFollowedCompanies(
       if (reviewed && !committed) void native.retire(reviewed.review);
     }, { once: true });
 
-    let activation: { key: string; control: EventTarget } | undefined;
-    const blockedKeys = new Set<string>();
-    const followControls = new Set<EventTarget>([submit, check, retry]);
-    doc.addEventListener('keydown', event => {
-      const key = verifiedOpeningActivationKey(event);
-      if (!key || !event.target || !followControls.has(event.target)) return;
-      if (event.repeat || activation || blockedKeys.has(key)) {
-        if (activation?.key !== key) blockedKeys.add(key);
-        event.preventDefault();
-      } else if (!event.defaultPrevented) {
-        activation = { key, control: event.target };
-      }
-    }, { signal, capture: true });
-    doc.addEventListener('keyup', event => {
-      const key = verifiedOpeningActivationKey(event);
-      if (!key) return;
-      if (blockedKeys.delete(key)) event.preventDefault();
-      if (activation?.key === key) {
-        // A release from Check must not activate Retry after focus was moved.
-        if (event.target !== activation.control) event.preventDefault();
-        activation = undefined;
-      }
-    }, { signal, capture: true });
-    const releaseKeys = () => { activation = undefined; blockedKeys.clear(); };
-    view.addEventListener('blur', releaseKeys, { signal });
-    doc.addEventListener('visibilitychange', () => { if (doc.hidden) releaseKeys(); }, { signal });
+    protectActivationKeys([submit, check, retry], signal);
     update();
     url.focus();
   }
@@ -513,9 +543,10 @@ export function mountFollowedCompanies(
       detail.innerHTML = `
         <section class="company-reason"><h3>Why you follow</h3><p class="company-exact-text" data-company-reason>${escapeHtml(value.reason)}</p></section>
         <div data-company-current-source>
-          <p class="company-source-state">${escapeHtml(statusCopy[value.checkStatus])}</p>
+          <p class="company-source-state" id="company-source-disposition">${escapeHtml(statusCopy[value.checkStatus])}</p>
           ${lastSuccess ? '<p class="supporting">Last successful observation</p>' : ''}
-          ${sourceEvidence(value.current, 'Official source')}
+          ${sourceEvidence(value.current, 'Official source', false, native.officialCompanyWebsites
+            ? { identity, status: value.checkStatus } : undefined)}
         </div>
 
         ${historicalOriginal || value.history.length || value.more ? `<details class="company-disclosure company-history" data-company-history${historyOpen ? ' open' : ''}>
@@ -541,6 +572,9 @@ export function mountFollowedCompanies(
       let resolution: CompanySourceCheck | undefined;
       let refreshing = false;
       const keptSource = find('kept-source');
+      const website = detail.querySelector<HTMLButtonElement>('[data-company-action="open-source"]');
+      const websiteNotice = detail.querySelector<HTMLElement>('[data-company-website-note]');
+      let websiteNeedsReread = false;
       const history = host.querySelector<HTMLDetailsElement>('[data-company-history]');
       const historyNote = history?.querySelector<HTMLElement>('[data-company-history-note]');
       const historyControl = history?.querySelector<HTMLButtonElement>('[data-company-action="history"]');
@@ -568,9 +602,18 @@ export function mountFollowedCompanies(
         }
       };
 
-      async function reread(focus: ReturnType<typeof focusLease>, attempted: CompanySourceCheck, deliberate = false) {
+      function offerWebsiteRead(button: HTMLButtonElement) {
+        button.hidden = false;
+        disable(button, false);
+        if (paging.kind === 'retained' && historyNote) {
+          historyNote.textContent = 'Use Read saved evidence to continue loading earlier observations.';
+        }
+      }
+
+      async function reread(focus: ReturnType<typeof focusLease>, button: HTMLButtonElement,
+        attempted: CompanySourceCheck | 'website', deliberate = false) {
         refreshing = true;
-        disable(readSaved, true);
+        disable(button, true);
         retainHistory();
         retireEvidence();
         const latest = await readDetail();
@@ -581,28 +624,39 @@ export function mountFollowedCompanies(
           return;
         }
         refreshing = false;
-        if (!latest || latest.evidence === value.evidence
-          || (attempted.status !== 'unconfirmed' && latest.checkStatus !== attempted.status)) {
+        const matchingStatus = attempted === 'website' || attempted.status === 'unconfirmed'
+          || latest?.checkStatus === attempted.status;
+        if (!latest || latest.evidence === value.evidence || !matchingStatus || !canUpdate) {
           if (latest) void native.retireEvidence(company.company, latest.evidence);
-          sourceNotice.textContent = `The check result could not be confirmed for ${identity}. You can read the saved evidence.`;
-          offerRead({ status: 'unconfirmed' });
-          if (canUpdate) readSaved.focus({ preventScroll: true });
-          return;
-        }
-        if (!canUpdate) {
-          void native.retireEvidence(company.company, latest.evidence);
-          if (attempted.status !== 'unconfirmed') {
-            sourceNotice.textContent = `${sourceCheckCopy[attempted.status]} ${identity}.`;
+          if (attempted === 'website') {
+            if (websiteNotice) websiteNotice.textContent = latest && latest.evidence !== value.evidence
+              ? 'The dated evidence is still shown. Read it again when you’re ready.'
+              : 'Could not read the saved evidence. You can try reading it again.';
+            offerWebsiteRead(button);
+          } else if (!latest || latest.evidence === value.evidence || !matchingStatus) {
+            sourceNotice.textContent = `The check result could not be confirmed for ${identity}. You can read the saved evidence.`;
+            offerRead({ status: 'unconfirmed' });
+          } else {
+            if (attempted.status !== 'unconfirmed') {
+              sourceNotice.textContent = `${sourceCheckCopy[attempted.status]} ${identity}.`;
+            }
+            offerRead(attempted);
           }
-          offerRead(attempted);
+          if (canUpdate) button.focus({ preventScroll: true });
           return;
         }
-        sourceNotice.textContent = attempted.status === 'unconfirmed'
-          ? `Showing saved evidence for ${identity}. The earlier check remains unconfirmed.`
-          : `${sourceCheckCopy[attempted.status]} ${identity}.`;
+        if (attempted !== 'website') {
+          sourceNotice.textContent = attempted.status === 'unconfirmed'
+            ? `Showing saved evidence for ${identity}. The earlier check remains unconfirmed.`
+            : `${sourceCheckCopy[attempted.status]} ${identity}.`;
+        }
         const wasHistoryOpen = history?.open ?? false;
         showDetail(latest, wasHistoryOpen);
-        if (deliberate) {
+        if (attempted === 'website') {
+          const destination = detail.querySelector<HTMLButtonElement>('[data-company-action="open-source"]')
+            ?? detail.querySelector<HTMLElement>('#company-current-page');
+          destination?.focus({ preventScroll: true });
+        } else if (deliberate) {
           const earlier = wasHistoryOpen ? host.querySelector<HTMLDetailsElement>('[data-company-history]') : null;
           const more = earlier?.querySelector<HTMLButtonElement>('[data-company-action="history"]:not([hidden])');
           const destination = more ?? earlier?.querySelector<HTMLElement>('summary')
@@ -613,15 +667,16 @@ export function mountFollowedCompanies(
         }
       }
 
-      listen('check-official', detailSignal, trigger => {
+      const checkOfficial = listen('check-official', detailSignal, trigger => {
         if (!native.officialCompanyChecks || activeEvidence !== value.evidence) return;
         disable(trigger, true);
+        if (website) disable(website, true);
         const focus = focusLease(trigger, detailSignal);
         sourceNotice.textContent = `Checking the official page for ${identity}…`;
         void native.checkOfficialSource(company.company, value.evidence).then(result => {
           if (!stillReading()) { focus.release(); return; }
           if (result.status !== 'unconfirmed' && focus.owns()) {
-            void reread(focus, result);
+            void reread(focus, readSaved, result);
           } else {
             sourceNotice.textContent = `${sourceCheckCopy[result.status]} ${identity}.`;
             offerRead(result);
@@ -633,8 +688,33 @@ export function mountFollowedCompanies(
       });
       const readSaved = listen('read-saved', detailSignal, trigger => {
         if (!resolution || refreshing) return;
-        void reread(focusLease(trigger, detailSignal), resolution, true);
+        void reread(focusLease(trigger, detailSignal), trigger, resolution, true);
       });
+      if (website && websiteNotice) {
+        const readWebsite = listen('read-website', detailSignal, trigger => {
+          if (!websiteNeedsReread || refreshing) return;
+          void reread(focusLease(trigger, detailSignal), trigger, 'website');
+        });
+        listen('open-source', detailSignal, trigger => {
+          const admits = () => stillReading() && activeEvidence === value.evidence;
+          if (!admits()) return;
+          disable(trigger, true);
+          disable(checkOfficial, true);
+          websiteNotice.textContent = 'Opening the saved page…';
+          void native.openSourceWebsite(company.company, value.evidence, admits).then(result => {
+            if (!stillReading()) return;
+            websiteNotice.textContent = websiteCopy[result.status];
+            websiteNeedsReread = result.status === 'stale' || result.status === 'unconfirmed';
+            if (websiteNeedsReread) {
+              offerWebsiteRead(readWebsite);
+              return;
+            }
+            disable(trigger, false);
+            disable(checkOfficial, false);
+          });
+        });
+        protectActivationKeys([website, checkOfficial, readWebsite, readSaved], detailSignal, true);
+      }
       listen('check-saved', detailSignal, trigger => {
         disable(trigger, true);
         const status = find('check-note');
