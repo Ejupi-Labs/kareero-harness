@@ -259,3 +259,30 @@ pub(crate) async fn read_followed_company_history<R: tauri::Runtime>(
     )
     .await
 }
+
+#[tauri::command]
+pub(crate) async fn check_company_official_source<R: tauri::Runtime>(
+    window: WebviewWindow<R>,
+    state: State<'_, Arc<Entries>>,
+    request: Request<'_>,
+) -> Result<SourceDecision, Failure> {
+    let key = decode::<EvidenceKey>(window.label(), request.body())?;
+    match state.check_official_source(&window, key).await {
+        Ok(status) => Ok(status),
+        Err(_) if failure(&window, &state, key.entry) == StaleParent => Err(StaleParent),
+        Err(_) => Ok(SourceDecision::unconfirmed()),
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn retire_company_evidence<R: tauri::Runtime>(
+    window: WebviewWindow<R>,
+    state: State<'_, Arc<Entries>>,
+    request: Request<'_>,
+) -> Result<(), Failure> {
+    let key = decode::<EvidenceKey>(window.label(), request.body())?;
+    let caller = Caller::from_window(&window).map_err(|_| StaleParent)?;
+    state
+        .retire_official_page(&caller, key)
+        .map_err(|_| StaleParent)
+}

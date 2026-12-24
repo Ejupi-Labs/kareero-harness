@@ -82,14 +82,16 @@ impl OriginalSourceFixture {
         pre_effect: &dyn Fn(SourceCheckCut) -> bool,
     ) -> Result<CompanyCheckStatus, Unconfirmed> {
         with_original_company_writer(&self.config, &self.location, |writer| {
-            writer.check_company_source(
-                self.original.goal(),
-                company,
-                expected,
-                response,
-                &|selection, goal| held(&self.original, selection, goal),
-                pre_effect,
-            )
+            writer
+                .check_company_source(
+                    self.original.goal(),
+                    company,
+                    expected,
+                    response,
+                    &|selection, goal| held(&self.original, selection, goal),
+                    pre_effect,
+                )
+                .map(|committed| committed.status())
         })
     }
 

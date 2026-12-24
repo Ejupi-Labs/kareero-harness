@@ -16,6 +16,7 @@ pub(crate) use commands::*;
 #[cfg(test)]
 use commands::{Confirm, Lookup, ReviewHandle, decode};
 use commands::{EvidenceKey, HistoryPage, Selected};
+pub(crate) use official_page::SourceDecision;
 use official_page::{DetailWitness, SourceDetail, SourceSelection};
 #[cfg(test)]
 mod tests;

@@ -8,8 +8,8 @@ use crate::applicant_enrollment_bootstrap::linux::{
     company_shelf::{
         JOURNAL as COMPANY_JOURNAL, MAIN, MAX_BYTES, SHM, WAL,
         follow::{
-            CompanyCheckStatus, SavedCompany, SourceCheckCut, SourceCheckResponse, SourceEvidence,
-            apply_source_check, require_source_evidence,
+            SavedCompany, SourceCheckCut, SourceCheckResponse, SourceEvidence, apply_source_check,
+            require_source_evidence,
         },
         initialize_company_store, namespace_name, no_other_company_namespace,
         qualify_company_store,
@@ -246,7 +246,7 @@ impl OriginalCompanyWriter<'_> {
         response: SourceCheckResponse,
         current_goal: &dyn Fn(&ApplicantSelection, Uuid) -> bool,
         pre_effect: &dyn Fn(SourceCheckCut) -> bool,
-    ) -> Result<CompanyCheckStatus, Unconfirmed> {
+    ) -> Result<SourceEvidence, Unconfirmed> {
         let selection = self.selection();
         let Self {
             registry,
@@ -300,7 +300,7 @@ impl OriginalCompanyWriter<'_> {
         })
         .map_err(|_| Unconfirmed)?;
         (owner_current() && pair.current())
-            .then_some(committed.status())
+            .then_some(committed)
             .ok_or(Unconfirmed)
     }
 }
