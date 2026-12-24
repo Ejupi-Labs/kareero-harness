@@ -304,6 +304,9 @@ fn original_account_reopens_the_pending_request_and_anchors_its_exact_successor(
         )
         .is_err()
     );
+    println!(
+        "KAREERO_EMPLOYER_STORE_CHECK original_account_reopens_the_pending_request_and_anchors_its_exact_successor"
+    );
 }
 
 #[test]
@@ -368,4 +371,7 @@ fn an_unsettled_original_stays_checkable_across_a_read_and_blocks_a_second_stage
     )
     .unwrap();
     assert_eq!(std::fs::read(&path).unwrap(), before);
+    println!(
+        "KAREERO_EMPLOYER_STORE_CHECK an_unsettled_original_stays_checkable_across_a_read_and_blocks_a_second_stage"
+    );
 }

@@ -70,8 +70,11 @@ pub(crate) struct DeliberateDecision<'a> {
 
 pub(crate) enum CheckOutcome {
     Recorded {
-        receipt: Receipt,
+        receipt: Box<Receipt>,
+        /// The employer label frozen by the opening that owns this decision.
         employer: EmployerLabel,
+        /// The label frozen by the exact request being checked.
+        request_employer: EmployerLabel,
     },
     NoEffect,
     Unconfirmed,
@@ -345,10 +348,17 @@ fn project_check(
     let receipt =
         prepared::check_original(rows, held, original.bytes()).map_err(|_| Unconfirmed)?;
     match receipt {
-        Some(receipt) if !original.rolled_back() => Ok(CheckOutcome::Recorded {
-            receipt,
-            employer: original.into(),
-        }),
+        Some(receipt) if !original.rolled_back() => {
+            let opening = requests
+                .find(held.account, receipt.decision.original_request())?
+                .filter(|opening| !opening.rolled_back())
+                .ok_or(Unconfirmed)?;
+            Ok(CheckOutcome::Recorded {
+                receipt: Box::new(receipt),
+                employer: opening.into(),
+                request_employer: original.into(),
+            })
+        }
         None if original.rolled_back() => Ok(CheckOutcome::NoEffect),
         None => Ok(CheckOutcome::Unconfirmed),
         Some(_) => Err(Unconfirmed),
