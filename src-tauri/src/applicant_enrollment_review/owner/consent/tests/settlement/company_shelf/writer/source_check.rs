@@ -145,7 +145,7 @@ impl BeforeSourceEffect {
                 return true;
             }
         }
-        pending.take();
+        drop(pending.take());
         false
     }
 
@@ -154,7 +154,7 @@ impl BeforeSourceEffect {
             return false;
         }
         if cut == SourceCheckCut::BeginOwnChanges {
-            self.pending.borrow_mut().take();
+            drop(self.pending.borrow_mut().take());
             self.admissions.set(self.admissions.get() + 1);
         }
         true
@@ -182,13 +182,15 @@ fn existing_source_check_keeps_the_original_follow_and_retains_changed_evidence(
     same_page.source_body_digest = [0x12; 32];
     let watch = BeforeSourceEffect::observe(&fixture.pair);
     assert_eq!(
-        fixture.apply(
-            &company,
-            &original.expected,
-            SourceCheckResponse::Page(same_page),
-            &|cut| watch.at(cut)
-        ),
-        Ok(CompanyCheckStatus::Unchanged)
+        fixture
+            .apply(
+                &company,
+                &original.expected,
+                SourceCheckResponse::Page(same_page),
+                &|cut| watch.at(cut)
+            )
+            .unwrap(),
+        CompanyCheckStatus::Unchanged
     );
     assert_eq!(watch.admissions.get(), 1);
     let (_, unchanged) = fixture.read(&fixture.original, fixture.receipt);
@@ -203,13 +205,15 @@ fn existing_source_check_keeps_the_original_follow_and_retains_changed_evidence(
     revised.channel = None;
     let watch = BeforeSourceEffect::observe(&fixture.pair);
     assert_eq!(
-        fixture.apply(
-            &company,
-            &unchanged.expected,
-            SourceCheckResponse::Page(revised.clone()),
-            &|cut| watch.at(cut)
-        ),
-        Ok(CompanyCheckStatus::Changed)
+        fixture
+            .apply(
+                &company,
+                &unchanged.expected,
+                SourceCheckResponse::Page(revised.clone()),
+                &|cut| watch.at(cut)
+            )
+            .unwrap(),
+        CompanyCheckStatus::Changed
     );
     assert_eq!(watch.admissions.get(), 1);
     let (_, changed) = fixture.read(&fixture.original, fixture.receipt);
@@ -226,24 +230,28 @@ fn existing_source_check_keeps_the_original_follow_and_retains_changed_evidence(
     foreign.publisher = "A different publisher".into();
     let watch = BeforeSourceEffect::observe(&fixture.pair);
     assert_eq!(
-        fixture.apply(
-            &company,
-            &changed.expected,
-            SourceCheckResponse::Page(foreign),
-            &|cut| watch.at(cut)
-        ),
-        Ok(CompanyCheckStatus::WrongPublisher)
+        fixture
+            .apply(
+                &company,
+                &changed.expected,
+                SourceCheckResponse::Page(foreign),
+                &|cut| watch.at(cut)
+            )
+            .unwrap(),
+        CompanyCheckStatus::WrongPublisher
     );
     let (_, held_source) = fixture.read(&fixture.original, fixture.receipt);
     let watch = BeforeSourceEffect::observe(&fixture.pair);
     assert_eq!(
-        fixture.apply(
-            &company,
-            &held_source.expected,
-            SourceCheckResponse::Unavailable,
-            &|cut| watch.at(cut)
-        ),
-        Ok(CompanyCheckStatus::Unavailable)
+        fixture
+            .apply(
+                &company,
+                &held_source.expected,
+                SourceCheckResponse::Unavailable,
+                &|cut| watch.at(cut)
+            )
+            .unwrap(),
+        CompanyCheckStatus::Unavailable
     );
     let (_, unavailable) = fixture.read(&fixture.original, fixture.receipt);
     assert_eq!(unavailable.check_status, CompanyCheckStatus::Unavailable);
@@ -268,8 +276,8 @@ fn source_check_rejects_an_intervening_writer_even_when_its_status_is_identical(
         outcome
     };
     assert_eq!(
-        apply_now(&original.expected, SourceCheckResponse::Unavailable),
-        Ok(CompanyCheckStatus::Unavailable)
+        apply_now(&original.expected, SourceCheckResponse::Unavailable).unwrap(),
+        CompanyCheckStatus::Unavailable
     );
     let (_, earlier) = fixture.read(&fixture.original, fixture.receipt);
     let stale = BeforeSourceEffect::observe(&fixture.pair);
@@ -280,8 +288,8 @@ fn source_check_rejects_an_intervening_writer_even_when_its_status_is_identical(
         "the exact passive reread must leave the witness current"
     );
     assert_eq!(
-        apply_now(&earlier.expected, SourceCheckResponse::Unavailable),
-        Ok(CompanyCheckStatus::Unavailable)
+        apply_now(&earlier.expected, SourceCheckResponse::Unavailable).unwrap(),
+        CompanyCheckStatus::Unavailable
     );
     let after_same_status = fixture.store();
     assert_ne!(
@@ -304,13 +312,13 @@ fn source_check_rejects_an_intervening_writer_even_when_its_status_is_identical(
 
     let stale = BeforeSourceEffect::observe(&fixture.pair);
     assert_eq!(
-        apply_now(&earlier.expected, SourceCheckResponse::WrongPublisher),
-        Ok(CompanyCheckStatus::WrongPublisher)
+        apply_now(&earlier.expected, SourceCheckResponse::WrongPublisher).unwrap(),
+        CompanyCheckStatus::WrongPublisher
     );
     let (_, intervening) = fixture.read(&fixture.original, fixture.receipt);
     assert_eq!(
-        apply_now(&intervening.expected, SourceCheckResponse::Unavailable),
-        Ok(CompanyCheckStatus::Unavailable)
+        apply_now(&intervening.expected, SourceCheckResponse::Unavailable).unwrap(),
+        CompanyCheckStatus::Unavailable
     );
     let after_round_trip = fixture.store();
     assert!(fixture.read(&fixture.original, fixture.receipt).1 == earlier);
