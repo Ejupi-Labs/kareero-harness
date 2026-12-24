@@ -605,7 +605,7 @@ def visible_caption_path(tree, index, caption, *, shortlist):
     checked(tree[:2] == [application, frame] and frame['actual_parent'] == application['id'],
             'embedding-frame-parent')
     checked(document['actual_parent'] == pane['id'], 'embedding-document-parent')
-    checked(document['position'] == 0, 'embedding-document-position')
+    checked(pane['position'] == 0, 'embedding-pane-position')
     checked(pane['actual_parent'] is not None and pane['actual_parent'] not in index, 'embedding-return-parent')
     for row, detail in ((host, 'embedding-host-content'), (forward, 'embedding-forward-content'),
                         (pane, 'embedding-pane-content')):
