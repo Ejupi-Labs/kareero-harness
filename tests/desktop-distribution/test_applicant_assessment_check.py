@@ -139,8 +139,8 @@ class AssessmentChecks(unittest.TestCase):
         self.assertEqual(len(COMMANDS), 13)
         self.assertEqual(len(SETUP), 4)
         self.assertEqual(len(COEXISTENCE), 2)
-        self.assertEqual(len(CASES), 37)
-        self.assertEqual(len(set(CASES.values())), 37)
+        self.assertEqual(len(CASES), 40)
+        self.assertEqual(len(set(CASES.values())), 40)
         self.assertEqual(set(CHECKS), set(CASES))
         for case in (*SETUP, *COEXISTENCE, *COMMANDS, "writing-return"):
             lines = [] if case == "writing-return" else ["WRITING_CURRENT_PERSON_FIXTURE_ENTERED"]
@@ -158,6 +158,44 @@ class AssessmentChecks(unittest.TestCase):
             for signal in (CHECKS[case], lines[0]):
                 with self.assertRaises(CheckFailed):
                     check_output(case, success + "\n" + signal)
+
+    def test_company_shelf_reaches_the_registered_owner_and_preserves_earlier_work(self):
+        owner = "applicant_enrollment_review::owner::consent::tests::settlement::company_shelf::"
+        expected = {
+            "company-existing": ("existing_writing_and_report_effects_keep_their_original_owner_after_company_extension",
+                                 "existing originals=2 revisions=3"),
+            "company-settled": ("previously_settled_applicant_has_direct_company_navigation_without_a_company_write",
+                                "settled passive=1"),
+            "company-reader": ("projection::original_company_reader_requires_reconciled_lifecycle_and_current_goal",
+                               "reader scoped=1"),
+        }
+        self.assertEqual(driver.COMPANY_SHELF, tuple(expected))
+        # Here the ordinary helpers execute together. Enrollment and handoff
+        # belong only to the independent four-process visit.
+        inner = [line for case in REPORT_STEPS for line in progress(case)
+                 if line.split()[-1] not in ("enrollment", "unused_witness", "handoff", "complete")]
+        for case, (name, end) in expected.items():
+            self.assertEqual(CASES[case], owner + name)
+            signal = "KAREERO_COMPANY_SHELF_CHECK " + end
+            self.assertEqual(CHECKS[case], signal)
+            body = self.result(case)
+            output = body.replace(signal, "\n".join([*inner, signal])) if case == "company-existing" else body
+            check_output(case, output)
+            omitted = output.replace(signal, "")
+            for bad in (omitted, omitted + signal, output + signal, output.replace(signal, CHECKS["two-goals"]),
+                        output.replace(signal, signal + " more"), output.replace(" stdout ----", " other ----"),
+                        output.replace("0 ignored", "1 ignored"), output + "\n---- another stdout ----\n",
+                        output + "\ntest another ... ok\n", output + "\n" + inner[0],
+                        output.replace(signal, CHECKS["company-reader"] + "\n" + signal)):
+                with self.assertRaises(CheckFailed):
+                    check_output(case, bad)
+            if case == "company-existing":
+                for bad in (body, output.replace(inner[0], ""), output.replace(inner[1], inner[0]),
+                            output.replace(inner[-1], "").replace(signal, signal + "\n" + inner[-1])):
+                    with self.assertRaises(CheckFailed):
+                        check_output(case, bad)
+            with self.assertRaises(CheckFailed):
+                check_output("two-goals", self.result("two-goals") + signal)
 
     def test_application_check_observes_each_isolated_owner_and_all_four_processes(self):
         owner = "applicant_enrollment_review::owner::consent::tests::settlement::personal_reports::"
