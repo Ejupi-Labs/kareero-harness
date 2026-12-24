@@ -14,7 +14,7 @@ pub(crate) struct ReportIdentity {
 }
 
 impl ReportIdentity {
-    fn validate(self) -> Result<(), PrivateStoreUnavailable> {
+    pub(crate) fn validate(self) -> Result<(), PrivateStoreUnavailable> {
         if self.report_id.is_nil() || self.original_request_id.is_nil() {
             return Err(PrivateStoreUnavailable);
         }
@@ -109,40 +109,33 @@ impl ReportChangeRequest {
         }
     }
 
-    pub(crate) fn request_id(&self) -> Uuid {
-        self.key().request_id
-    }
-
-    pub(crate) fn expected_revision(&self) -> i64 {
-        self.key().expected_revision
-    }
-
-    pub(crate) fn identity(&self) -> ReportIdentity {
-        self.key().identity
-    }
-
-    pub(crate) fn action(&self) -> ReportChangeKind {
-        self.key().action
-    }
-
-    fn intent(&self, selection: &ReportSelection) -> Result<Vec<u8>, PrivateStoreUnavailable> {
+    pub(crate) fn validate_input(&self) -> Result<(), PrivateStoreUnavailable> {
         let key = self.key();
         key.identity.validate()?;
         if key.request_id.is_nil()
             || key.request_id == key.identity.original_request_id
-            || key.expected_revision < 1
+            || !(1..=9_007_199_254_740_991).contains(&key.expected_revision)
         {
             return Err(PrivateStoreUnavailable);
         }
+        if let Self::Correct {
+            application_date, ..
+        } = self
+        {
+            validate_application_date(application_date.as_deref())?;
+        }
+        Ok(())
+    }
+
+    fn intent(&self, selection: &ReportSelection) -> Result<Vec<u8>, PrivateStoreUnavailable> {
+        self.validate_input()?;
+        let key = self.key();
         let fields = match self {
             Self::Correct {
                 reported_channel,
                 application_date,
                 ..
-            } => {
-                validate_application_date(application_date.as_deref())?;
-                Some((reported_channel, application_date.as_deref()))
-            }
+            } => Some((reported_channel, application_date.as_deref())),
             Self::Withdraw { .. } => None,
         };
         selection.frozen_intent(
@@ -223,10 +216,6 @@ pub(crate) struct ReportChangeHistory {
 }
 
 impl ReportChangeHistory {
-    pub(crate) fn current_revision(&self) -> i64 {
-        self.current.revision
-    }
-
     pub(crate) fn withhold_changes(&mut self) {
         self.change_allowed = false;
     }
@@ -531,6 +520,11 @@ pub(crate) struct ReportChangeForm {
 }
 
 impl ReportChangeForm {
+    pub(crate) fn has_prepared_change(&self) -> Result<bool, PrivateStoreUnavailable> {
+        let state = self.pending.lock().map_err(|_| PrivateStoreUnavailable)?;
+        Ok(state.as_ref().is_some_and(|offer| offer.prepared.is_some()))
+    }
+
     pub(crate) fn settled(
         &self,
         pair: Option<PreparedPair<'_>>,

@@ -13,6 +13,9 @@ use std::sync::Arc;
 use tauri::{State, WebviewWindow};
 use uuid::Uuid;
 
+mod report_changes;
+pub(crate) use report_changes::*;
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct HistoryEntryInput {
@@ -287,6 +290,18 @@ fn offer_personal_report(
                     posting,
                 )
                 .map_err(|_| Unconfirmed)?;
+                if !original
+                    .changes
+                    .settled(
+                        pair.as_ref().map(report_store::ReportPair::read),
+                        custody,
+                        held,
+                        posting,
+                    )
+                    .map_err(|_| Unconfirmed)?
+                {
+                    return Err(Unconfirmed);
+                }
                 let request_id = original
                     .form
                     .offer_fresh(held, posting, &projection)
@@ -349,6 +364,18 @@ fn read_personal_report(
                     .form
                     .limit_offer_to_current(held, posting, &mut projection)
                     .map_err(|_| Unconfirmed)?;
+                if !original
+                    .changes
+                    .settled(
+                        pair.as_ref().map(report_store::ReportPair::read),
+                        custody,
+                        held,
+                        posting,
+                    )
+                    .map_err(|_| Unconfirmed)?
+                {
+                    projection.withhold_new_report();
+                }
                 serialized(projection)
             },
         )
@@ -458,6 +485,32 @@ fn save_personal_report(
     selected: &dyn HeldApplicantSelection,
     request: &ReportRequest,
 ) -> Result<String, Unavailable> {
+    // Navigation holds the entry throughout this visit. A previous original
+    // offer must not become a new write while a change remains unconfirmed.
+    // Do this before consuming the offer. An exact older receipt may still
+    // be checked. The initial recording needs no additional owner visit.
+    if original.changes.has_prepared_change()? {
+        let settled = with_report_owner(selected, WritingAccess::Read, |owner| {
+            report_store::with_existing_scoped(
+                owner,
+                &|| held.check_current().is_ok(),
+                |pair, custody| {
+                    original
+                        .changes
+                        .settled(
+                            pair.as_ref().map(report_store::ReportPair::read),
+                            custody,
+                            held,
+                            posting,
+                        )
+                        .map_err(|_| Unconfirmed)
+                },
+            )
+        })?;
+        if !settled {
+            return check_personal_report(held, posting, selected, request);
+        }
+    }
     // Freeze the deliberate request at the original child before obtaining
     // any first-use authority. Another matching invocation can only Check.
     if !original.form.validate_save(held, posting, request)? {

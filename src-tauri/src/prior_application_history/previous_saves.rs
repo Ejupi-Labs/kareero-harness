@@ -302,7 +302,7 @@ impl PersonalReportProjection {
         self.new_report.is_some()
     }
 
-    pub(super) fn withhold_new_report(&mut self) {
+    pub(crate) fn withhold_new_report(&mut self) {
         self.new_report = None;
     }
 
