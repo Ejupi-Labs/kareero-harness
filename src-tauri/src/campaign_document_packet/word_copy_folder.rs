@@ -348,6 +348,12 @@ impl Folder {
         match result {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                 self.current()?;
+                // A failed remote rename can be ambiguous. Only an unchanged
+                // original stage and a positively present output prove that
+                // this call met a collision without publishing.
+                stage.current()?;
+                require(optional_child(stage.parent, name)?.is_some())?;
+                self.movement.quiet()?;
                 return Ok(Outcome::Exists);
             }
             other => {
