@@ -104,17 +104,20 @@ COMPANY_WRITES = (
 CASES.update({name: COMPANY_OWNER + "writer::" + name for name in COMPANY_WRITES})
 CHECKS.update({name: "KAREERO_COMPANY_WRITE_CHECK " + name for name in COMPANY_WRITES})
 SOURCE_OWNER = COMPANY_OWNER + "writer::source_check::"
-SOURCE_COMPETITOR = "source_check_rejects_stale_evidence_held_by_another_process"
+SOURCE_PROCESS_CASES = (
+    "source_check_rejects_stale_evidence_held_by_another_process",
+    "first_source_check_can_commit_before_a_later_check",
+)
 SOURCE_CHECKS = {
     "existing_source_check_keeps_the_original_follow_and_retains_changed_evidence":
         "KAREERO_COMPANY_SHELF_CHECK source original=1 history=1",
     "source_check_rejects_an_intervening_writer_even_when_its_status_is_identical":
         "KAREERO_COMPANY_SHELF_CHECK source same=1 roundtrip=1",
-    SOURCE_COMPETITOR: "KAREERO_COMPANY_WRITE_CHECK " + SOURCE_COMPETITOR,
+    **{name: "KAREERO_COMPANY_WRITE_CHECK " + name for name in SOURCE_PROCESS_CASES},
     "only_the_current_detail_can_update_the_original_official_page":
         "KAREERO_COMPANY_SHELF_CHECK source named=1 withdrawn=1",
 }
-CASES.update({name: SOURCE_OWNER + ("processes::" if name == SOURCE_COMPETITOR else "") + name
+CASES.update({name: SOURCE_OWNER + ("processes::" if name in SOURCE_PROCESS_CASES else "") + name
               for name in SOURCE_CHECKS})
 CHECKS.update(SOURCE_CHECKS)
 COMPANY_CASES = (*COMPANY_SHELF, *COMPANY_WRITES, *SOURCE_CHECKS)
@@ -164,7 +167,7 @@ COMPANY_PANIC_SOURCES = {
     COMPANY_FIXTURE_SOURCE + "/projection.rs": ("company-projection", 1024, ("company-reader",)),
     COMPANY_FIXTURE_SOURCE + "/writer.rs": ("company-writer", 1024, COMPANY_WRITES),
     COMPANY_FIXTURE_SOURCE + "/writer/source_check.rs": ("source-check", 1024, tuple(SOURCE_CHECKS)),
-    COMPANY_FIXTURE_SOURCE + "/writer/source_check/processes.rs": ("source-process", 1024, (SOURCE_COMPETITOR,)),
+    COMPANY_FIXTURE_SOURCE + "/writer/source_check/processes.rs": ("source-process", 1024, SOURCE_PROCESS_CASES),
     "src/saved_goal_entries/application_history/tests.rs": ("report-fixture", 1200, ("company-existing",)),
     "src/saved_goal_entries/application_history/tests/report_revisions_visit.rs":
         ("report-revisions", 512, ("company-existing",)),
