@@ -244,17 +244,19 @@ fn original_shelf_cursor_is_independent_and_projects_no_native_request_data() {
         .publish_shelf(
             account,
             owner(),
-            empty_decisions(),
-            OriginalPage {
-                originals: vec![OriginalSummary {
-                    request: frozen.as_bytes().to_vec(),
-                    employer: label(),
-                    facts: prepared::inspect_original(frozen.as_bytes(), account).unwrap(),
-                    pending: false,
-                    rolled_back: false,
-                }],
-                next: Some(12),
-            },
+            HistoryPage::fixture(
+                Some(empty_decisions()),
+                OriginalPage {
+                    originals: vec![OriginalSummary {
+                        request: frozen.as_bytes().to_vec(),
+                        employer: label(),
+                        facts: prepared::inspect_original(frozen.as_bytes(), account).unwrap(),
+                        pending: false,
+                        rolled_back: false,
+                    }],
+                    next: Some(12),
+                },
+            ),
             now,
         )
         .unwrap();
@@ -312,17 +314,20 @@ fn shelf_originals_expire_and_evict_independently_of_the_confirmation_check() {
             .publish_shelf(
                 account,
                 owner(),
-                empty_decisions(),
-                OriginalPage {
-                    originals: vec![OriginalSummary {
-                        request: historical.as_bytes().to_vec(),
-                        employer: label(),
-                        facts: prepared::inspect_original(historical.as_bytes(), account).unwrap(),
-                        pending: false,
-                        rolled_back: false,
-                    }],
-                    next: None,
-                },
+                HistoryPage::fixture(
+                    Some(empty_decisions()),
+                    OriginalPage {
+                        originals: vec![OriginalSummary {
+                            request: historical.as_bytes().to_vec(),
+                            employer: label(),
+                            facts: prepared::inspect_original(historical.as_bytes(), account)
+                                .unwrap(),
+                            pending: false,
+                            rolled_back: false,
+                        }],
+                        next: None,
+                    },
+                ),
                 now,
             )
             .unwrap();
@@ -334,4 +339,36 @@ fn shelf_originals_expire_and_evict_independently_of_the_confirmation_check() {
         frozen.as_bytes()
     );
     assert!(views.original(account, key, now + LIFETIME).is_err());
+}
+
+#[test]
+fn pending_originals_allow_exact_checks_without_an_empty_decision_list() {
+    let account = account();
+    let now = Instant::now();
+    let original = request(account, DecisionScopeChoice::ThisGoal);
+    let mut views = Views::default();
+    let originals = OriginalPage {
+        originals: vec![OriginalSummary {
+            request: original.as_bytes().to_vec(),
+            employer: label(),
+            facts: prepared::inspect_original(original.as_bytes(), account).unwrap(),
+            pending: true,
+            rolled_back: false,
+        }],
+        next: Some(2),
+    };
+    let page = views
+        .publish_shelf(account, owner(), HistoryPage::fixture(None, originals), now)
+        .unwrap();
+    let position = views.shelf_position(account, page.next, now).unwrap();
+    assert!(matches!(position.originals, PagePart::Continue(2)));
+    let key = page.originals[0].selector;
+    let value = serde_json::to_value(page).unwrap();
+    assert_eq!(value["status"], "unresolved");
+    assert_eq!(value.as_object().unwrap().len(), 4);
+    assert!(value.get("decisions").is_none());
+    assert_eq!(
+        views.original(account, key, now).unwrap(),
+        original.as_bytes()
+    );
 }
