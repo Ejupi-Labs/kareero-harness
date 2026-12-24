@@ -2675,6 +2675,11 @@ class FirefoxPopupControls(unittest.TestCase):
                   "complete-unmarked:retained:inside:eligible:withheld:duplicates:0111112:attributes:labels")
         paired = dict(receipt, reason=reason)
         self.assertEqual(checked(paired), paired)
+        for verdict in ("extra-control-hidden", "extra-action-visible", "extra-link-hidden", "extra-label-visible",
+                        "help-duplicate", "help-placement", "help-geometry", "label-duplicate"):
+            fixed = dict(paired, reason=reason.replace("attributes", verdict))
+            self.assertEqual(checked(fixed), fixed)
+            self.assertIsNone(checked(dict(fixed, reason=fixed["reason"] + " private value")))
         self.assertIsNone(checked(dict(paired, reason=reason.replace("0111112", "0111119"))))
         self.assertIsNone(checked(dict(paired, reason=reason.replace("labels", "none"))))
         self.assertIsNone(checked(dict(paired, reason=reason.replace("attributes", "eligible"))))
@@ -2921,11 +2926,63 @@ class FirefoxPopupControls(unittest.TestCase):
                 self.assertEqual(state.split(":")[-2], detail)
                 send.assert_not_called()
 
+    def test_anonymous_panel_refuses_duplicate_overlapping_or_entangled_help_and_labels(self):
+        for issue, expected in (
+                ("link-duplicate", "help-duplicate"), ("link-overlap", "help-geometry"),
+                ("link-child", "extra-link-visible"), ("link-wording", "help-placement"),
+                ("label-duplicate", "label-duplicate"), ("label-description", "extra-label-visible"),
+        ):
+            with self.subTest(issue=issue):
+                session, _, rows = self.anonymous_paired_stock_permission(nested=False)
+                panel = rows[2]
+                allow = next(item for item in rows if item["native_path"] == "/notification/6")
+                caption = next(item for item in rows if firefox.has_permission_mark(item, "caption"))
+                if issue.startswith("link"):
+                    parent = caption if issue == "link-wording" else panel
+                    at = 2 if parent is caption else 7
+                    geometry = allow["rect"] if issue == "link-overlap" else (12, 340, 90, 20)
+                    link = self.anonymous_permission_extra(rows, parent, (*parent["path"], at),
+                                                           role="link", name="Learn more", rect=geometry)
+                    if issue == "link-duplicate":
+                        self.anonymous_permission_extra(rows, panel, (*panel["path"], 8),
+                                                        role="link", name="Learn more", rect=(12, 370, 90, 20))
+                    if issue == "link-child":
+                        self.anonymous_permission_extra(rows, link, (*link["path"], 0), role="static", name="")
+                else:
+                    label = self.anonymous_permission_extra(rows, allow, (*allow["path"], 0),
+                                                             role="label", name="Allow", rect=allow["rect"])
+                    if issue == "label-duplicate":
+                        self.anonymous_permission_extra(rows, allow, (*allow["path"], 1), role="label",
+                                                        name="Allow", rect=allow["rect"])
+                    else:
+                        label["description"] = "Deny"
+                with patch.object(firefox, "input_command") as send:
+                    state, offer = session.observe_permission(rows)
+                    self.assertIsNone(offer)
+                    self.assertEqual(state.split(":")[-2], expected)
+                send.assert_not_called()
+
+    def test_replacing_the_help_link_after_pointer_movement_prevents_click(self):
+        session, _, rows = self.anonymous_paired_stock_permission(nested=False)
+        panel = rows[2]
+        link = self.anonymous_permission_extra(rows, panel, (*panel["path"], 7), role="link", name="Learn more")
+        state, offer = session.observe_permission(rows)
+        self.assertEqual(state, "live")
+        session.permission_prior = offer
+        changed = [dict(item, native_path="/changed-help") if item is link else dict(item) for item in rows]
+        self.extension_structure(changed)
+        session.permission_snapshot.side_effect = [rows, changed]
+        with self.permission_clock(), self.failure(firefox.PERMISSION_OFFER_CHANGED), \
+                patch.object(firefox, "input_command") as send:
+            session.click_permission_offer(offer, 10)
+        self.assertEqual([call.args[:2] for call in send.call_args_list], [("xdotool", "mousemove")])
+        self.assertFalse(session.permission_click_started)
+
     def test_anonymous_paired_panel_refuses_incomplete_markers_and_hidden_competing_choices(self):
         for issue, diagnostic in (
                 ("attributes", "attributes"), ("list", "wording-witnesses"),
                 ("target", "choice-witnesses"), ("duplicate", "identifiers"),
-                ("outside", "containment"), ("hidden", "competing-choice"),
+                ("outside", "containment"), ("hidden", "extra-control-hidden"),
                 ("overlap", "overlap"), ("owner", "ownership"),
         ):
             with self.subTest(issue=issue):
@@ -3016,6 +3073,11 @@ class FirefoxPopupControls(unittest.TestCase):
             with self.subTest(nested=nested):
                 _, _, fixture = self.anonymous_paired_stock_permission(nested=nested)
                 root = fixture[2]
+                panel = next(item for item in fixture if item["native_path"] == "/nested-question") if nested else root
+                allow = next(item for item in fixture if item["native_path"] == "/notification/6")
+                self.anonymous_permission_extra(fixture, panel, (*panel["path"], 7), role="link", name="Learn more")
+                self.anonymous_permission_extra(fixture, allow, (*allow["path"], 0), role="label", name="Allow",
+                                                rect=allow["rect"])
 
                 def build(row):
                     descendants = [build(child) for child in sorted(fixture, key=lambda item: item["path"])

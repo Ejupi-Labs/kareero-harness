@@ -1299,7 +1299,52 @@ def stock_permission_buttons(scope, reject):
     return result, witnesses
 
 
-def panel_wording(scope, panel, observed, witnesses, button_hosts):
+def panel_description(row):
+    description = row["description"]
+    return {description} if description.replace("\ufffc", "").strip() else set()
+
+
+def panel_extras(scope, choices, button_hosts, viewport, wording=()):
+    """Recognize only passive inner labels and one separate stock help link."""
+    decisions = (*choices, *button_hosts)
+    help_links = []
+    labels = set()
+    for row in scope:
+        if row in decisions:
+            continue
+        visible = VISIBLE <= row["states"]
+        visibility = "visible" if visible else "hidden"
+        words = caption_values(row)
+        description = panel_description(row)
+        if row["role"] == "link":
+            require(visible and words == {"Learn more"} and not description and not row.get("permission_marks")
+                    and not (row["states"] & {"ACTIVE", "FOCUSED", "SELECTED", "EDITABLE"})
+                    and not any(descends(other, row) for other in scope), "extra-link-" + visibility)
+            require(not any(row is anchor or picker_descendant(row, anchor)
+                            for anchor in (*decisions, *wording)), "help-placement")
+            require(typed_bounds(row["rect"], positive=True) and in_view(row, viewport)
+                    and all(typed_bounds(anchor["rect"], positive=True)
+                            and not permission_rectangles_overlap(row, anchor) for anchor in decisions),
+                    "help-geometry")
+            require(not help_links, "help-duplicate")
+            help_links.append(row)
+        elif row["role"] in BUTTON_ROLES:
+            raise CheckFailure("extra-control-" + visibility)
+        elif permission_interactive(row) or {"ACTIVE", "FOCUSED"} & row["states"]:
+            raise CheckFailure("extra-action-" + visibility)
+        elif (words | description).intersection(PERMISSION_ACTIONS):
+            owners = [target for target, label in zip(choices, PERMISSION_ACTIONS, strict=True)
+                      if picker_descendant(row, target) and words == {label} and description <= {label}]
+            require(visible and row["role"] in ("text", "static", "label") and not row.get("permission_marks")
+                    and typed_bounds(row["rect"], positive=True) and in_view(row, viewport)
+                    and len(owners) == 1, "extra-label-" + visibility)
+            owner = native_identity(owners[0])
+            require(owner not in labels, "label-duplicate")
+            labels.add(owner)
+    return help_links
+
+
+def panel_wording(scope, panel, observed, witnesses, button_hosts, viewport):
     """Attribute every native word to its one verified place in the question."""
     caption, permissions_heading, collection_heading, *remainder = observed
     permission, collection, deny, allow = remainder
@@ -1321,11 +1366,14 @@ def panel_wording(scope, panel, observed, witnesses, button_hosts):
         hosts = [row for row in button_hosts if has_permission_mark(row, mark)]
         wording.append((target, hosts, {label}))
 
+    try:
+        help_links = panel_extras(scope, (deny, allow), button_hosts, viewport, (*observed[:-2], *witnesses))
+    except CheckFailure as failed:
+        return failed.reason
     for row in scope:
-        values = caption_values(row)
-        description = row["description"]
-        if description.replace("\ufffc", "").strip():
-            values.add(description)
+        if row in help_links:
+            continue
+        values = caption_values(row) | panel_description(row)
         if not values:
             continue
         if native_identity(row) == panel:
@@ -1374,7 +1422,7 @@ def permission_offer(rows, viewport, pid, prior=None, *, detailed=False, baselin
     if baseline is not None and (len(notifications) > 1 or paired_return):
         try:
             pair, paired_question = paired_permission_surface(rows, context, pid, notifications,
-                                                              baseline, prior, viewport if detailed else None)
+                                                              baseline, prior, viewport, detailed=detailed)
         except CheckFailure as failed:
             return failed.reason, None
         if paired_question is None:
@@ -1505,7 +1553,7 @@ def permission_presentation(rows, viewport, pid, prior, root, context, pair, *,
             return incomplete(kind + "-hidden")
     observed = [matches[0] for matches in required]
     if panel is not None:
-        wording_failure = panel_wording(scope, panel, observed, witnesses, button_hosts)
+        wording_failure = panel_wording(scope, panel, observed, witnesses, button_hosts, viewport)
         if wording_failure == "wording-hidden":
             return incomplete(wording_failure)
         if wording_failure is not None:
@@ -1725,7 +1773,7 @@ def same_transition(before, after, branches):
 PANEL_WITNESSES = ("permissions", "collection", "caption", "deny", "allow", "inner-button")
 
 
-def permission_panel(rows, question, tree, pid):
+def permission_panel(rows, question, tree, pid, viewport):
     """Prove the anonymous branch without dropping any native descendants."""
     path = question["path"]
     scope = [row for row in native(rows) if picker_descendant(row, question)]
@@ -1770,13 +1818,14 @@ def permission_panel(rows, question, tree, pid):
                 and inner[0]["role"] in BUTTONS and caption_values(inner[0]) == {label}
                 and VISIBLE <= inner[0]["states"], "choice-witnesses")
         choices.extend(inner)
-    require(not any(row not in (*hosts, *choices)
-                    and (permission_interactive(row) or caption_values(row).intersection(PERMISSION_ACTIONS))
-                    for row in scope), "competing-choice")
+    wording = [row for row in scope if row["role"] in ("heading", "list", "list item")
+               or (row.get("permission_marks") or set()) & {"caption", "permissions", "collection", "list-item"}
+               or caption_values(row).intersection(PERMISSION_LABELS)]
+    panel_extras(scope, choices, hosts, viewport, wording)
     return native_identity(panel)
 
 
-def paired_permission_surface(rows, context, pid, notifications, baseline, prior, diagnostic_viewport):
+def paired_permission_surface(rows, context, pid, notifications, baseline, prior, viewport, *, detailed):
     """Prove both native roots without pruning rows from the permission classifier."""
     original, trees = baseline
     prefix = "firefox-permission-offer-paired-"
@@ -1832,15 +1881,15 @@ def paired_permission_surface(rows, context, pid, notifications, baseline, prior
         panel_verdict = None
         if not marked and topology and not outside and question.get("permission_attributes") == "complete-unmarked":
             try:
-                panel = permission_panel(rows, question, tree, pid)
+                panel = permission_panel(rows, question, tree, pid, viewport)
             except CheckFailure as failed:
                 panel_verdict = failed.reason
         if (not marked and panel is None) or (topology and outside):
             if prior is not None and prior.pair is not None and prior.pair.panel is not None:
                 raise CheckFailure(PERMISSION_PROMPT_UNSETTLED)
             reason = prefix + "question"
-            if diagnostic_viewport is not None and prior is None:
-                reason = refused_pair_diagnostic(rows, context, pid, diagnostic_viewport, question,
+            if detailed and prior is None:
+                reason = refused_pair_diagnostic(rows, context, pid, viewport, question,
                                                  tree, topology=topology, outside=outside, panel_verdict=panel_verdict)
             raise CheckFailure(reason)
         require(topology, prefix + "topology")

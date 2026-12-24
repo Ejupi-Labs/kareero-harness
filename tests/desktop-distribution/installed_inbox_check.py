@@ -141,6 +141,9 @@ FIREFOX_QUESTION_PRESENTATION = frozenset({
 FIREFOX_QUESTION_PANEL_STATES = frozenset({
     "withheld", "attributes", "ownership", "container", "identifiers", "containment",
     "wording-witnesses", "choice-witnesses", "competing-choice",
+    "help-placement", "help-geometry", "help-duplicate", "label-duplicate",
+    *(f"extra-{kind}-{visibility}" for kind in ("control", "link", "action", "label")
+      for visibility in ("visible", "hidden")),
 }) | FIREFOX_QUESTION_PRESENTATION - {"eligible"}
 
 
