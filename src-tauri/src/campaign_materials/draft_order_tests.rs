@@ -4028,7 +4028,13 @@ fn equal_generated_bytes_keep_edited_packets_local_and_cannot_authorize_contact(
             )
             .unwrap()
         };
-        assert!(channel(&earlier.operation).channel_review.is_some());
+        // This campaign reports an email address. A browser form also requires
+        // an official API observation, independently of the packet origin.
+        assert!(earlier.allows_channel_context(root).unwrap());
+        let earlier_context = channel(&earlier.operation);
+        assert!(earlier_context.reference.is_none() && earlier_context.inspection_id.is_none());
+        assert!(earlier_context.channel_review.is_none());
+        assert!(!local.allows_channel_context(root).unwrap());
         let local_context = channel(&local.operation);
         assert!(local_context.reference.is_none() && local_context.inspection_id.is_none());
         assert!(local_context.channel_review.is_none());
@@ -4046,6 +4052,7 @@ fn equal_generated_bytes_keep_edited_packets_local_and_cannot_authorize_contact(
                 .get("localPreparation")
                 .is_none()
         );
+        assert!(!substituted.allows_channel_context(root).unwrap());
         let unmarked_context = channel(&substituted.operation);
         assert!(unmarked_context.reference.is_none() && unmarked_context.inspection_id.is_none());
         assert!(unmarked_context.channel_review.is_none());
