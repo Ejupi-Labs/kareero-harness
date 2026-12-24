@@ -118,6 +118,25 @@ class VisitControls(unittest.TestCase):
 
 
 class PostDraftReceiptDiagnostics(unittest.TestCase):
+    def test_live_inspection_diagnostics_require_the_exact_bound_file_checkpoint(self):
+        pins = SimpleNamespace(fields=lambda: {'syntheticPin': 'a' * 64})
+        at = visit.PHASES.index('campaign-file-bound') + 1
+        for stage in ('control', 'focus', 'read', 'position', 'arrival-owner', 'arrival-refused',
+                      'arrival-progress-timeout'):
+            reason = 'campaign-draft-original-inspect-' + stage
+            for count in (at - 1, at, at + 1):
+                with self.subTest(stage=stage, count=count):
+                    progress = visit.Progress()
+                    progress.phases = list(visit.PHASES[:count])
+                    progress.reason = reason
+                    receipt = visit.result(pins, progress, passed=False)
+                    self.assertEqual(receipt['reason'], reason if count == at else 'receipt')
+                    if count == at:
+                        self.assertEqual(visit.validate_result(receipt, pins, 1).reason, reason)
+                    else:
+                        with self.assertRaises(RuntimeError):
+                            visit.validate_result(dict(receipt, reason=reason), pins, 1)
+
     def test_post_draft_tree_and_editor_diagnostics_are_confined_to_original_save(self):
         pins = SimpleNamespace(fields=lambda: {'syntheticPin': 'a' * 64})
         at = visit.PHASES.index('campaign-draft-created') + 1
