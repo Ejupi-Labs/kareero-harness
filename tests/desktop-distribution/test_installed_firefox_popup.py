@@ -2281,7 +2281,6 @@ class FirefoxPopupControls(unittest.TestCase):
                                   create=True)
         popup_loop.start()
         self.addCleanup(popup_loop.stop)
-        self.addCleanup(registry.stop)
 
         def click(target, _):
             if present and target["native_path"] == "/extension-action":
