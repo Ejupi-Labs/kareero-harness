@@ -592,3 +592,86 @@ impl ColdEvidence {
         receipt
     }
 }
+
+#[test]
+fn production_employer_permissions_keep_both_controlled_commands_closed() {
+    let mut context: tauri::Context<MockRuntime> = tauri::generate_context!();
+    assert_production_employer_permissions(&mut context);
+}
+
+fn assert_production_employer_permissions(context: &mut tauri::Context<MockRuntime>) {
+    let authority = context.runtime_authority_mut();
+    for command in ["visit_employer_decisions", PRIVATE_COMMAND] {
+        assert!(
+            authority
+                .resolve_access(command, "main", "main", &tauri::ipc::Origin::Local)
+                .is_none()
+        );
+    }
+    assert!(
+        authority
+            .resolve_access(
+                "read_followed_companies_shelf",
+                "main",
+                "main",
+                &tauri::ipc::Origin::Local
+            )
+            .is_some()
+    );
+}
+
+#[test]
+fn controlled_employer_fixture_permissions_cover_only_its_local_main_handlers() {
+    use tauri::ipc::Origin;
+    let mut context = employer_context();
+    assert_eq!(
+        context.config().identifier,
+        env!("KAREERO_DESKTOP_IDENTIFIER")
+    );
+    let authority = context.runtime_authority_mut();
+    let remote = Origin::Remote {
+        url: "https://example.test/".parse().unwrap(),
+    };
+    for command in [
+        "read_followed_companies_shelf",
+        "visit_employer_decisions",
+        PRIVATE_COMMAND,
+    ] {
+        assert!(
+            authority
+                .resolve_access(command, "main", "main", &Origin::Local)
+                .is_some()
+        );
+        assert!(
+            authority
+                .resolve_access(command, "other", "other", &Origin::Local)
+                .is_none()
+        );
+        assert!(
+            authority
+                .resolve_access(command, "main", "main", &remote)
+                .is_none()
+        );
+    }
+    assert!(
+        authority
+            .resolve_access("read_followed_company", "main", "main", &Origin::Local)
+            .is_none()
+    );
+}
+
+#[test]
+fn controlled_employer_fixture_preserves_a_native_unavailable_refusal() {
+    let native = serde_json::to_value(Unavailable).unwrap();
+    assert!(decode_employer_reply("visit_employer_decisions", Err(native.clone())).is_null());
+    assert!(decode_employer_reply(PRIVATE_COMMAND, Err(native)).is_null());
+}
+
+#[test]
+#[should_panic(expected = "Unexpected employer fixture IPC response")]
+fn controlled_employer_fixture_stops_on_a_transport_rejection() {
+    decode_employer_reply(
+        "visit_employer_decisions",
+        Err(json!("Not registered in this test host")),
+    );
+}
