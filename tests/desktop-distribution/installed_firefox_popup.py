@@ -35,6 +35,17 @@ POPUP = "Kareero listing preview"
 DEBUG = "Debugging - Runtime / this-firefox"
 DEBUG_URL = "about:debugging#/runtime/this-firefox"
 RECEIPT = "This send reached Kareero on this device. Open Browser inbox in Kareero."
+QUIT_QUESTIONS = {
+    "Close window and quit Firefox?": ("Cancel", "Quit Firefox"),
+    "Quit Firefox or close current tab?": ("Cancel", "Close current tab", "Quit Firefox"),
+}
+CLOSE_BROWSER = "firefox-close-browser"
+CLOSE_PANEL = "firefox-close-panel"
+CLOSE_QUESTION = "firefox-close-question"
+CLOSE_CHOICES = "firefox-close-choices"
+CLOSE_INPUT = "firefox-close-input"
+CLOSE_DEADLINE = "firefox-close-deadline"
+CLOSE_EXIT = "firefox-close-exit"
 DESTINATION = "To Browser inbox on this device."
 NO_APPLICATION = "No application will be sent."
 UPGRADE_WARNING = "Saving upgrades the inbox. Older Kareero can’t open it."
@@ -2855,6 +2866,80 @@ def confirmed(rows, viewport):
     return "FOCUSED" in results[0]["states"] or check is not None
 
 
+def quit_contains(child, parent):
+    if not (VISIBLE <= child["states"] and typed_bounds(child["rect"], positive=True)
+            and typed_bounds(parent["rect"], positive=True)):
+        return False
+    x, y, width, height = child["rect"]
+    left, top, outer_width, outer_height = parent["rect"]
+    return left <= x and top <= y and x + width <= left + outer_width and y + height <= top + outer_height
+
+
+def quit_direct(child, parent):
+    return child["path"][:-1] == parent["path"] and picker_descendant(child, parent)
+
+
+def quit_prompt(rows, frame, tree, pid):
+    """Retain the exact native prompt to compare immediately before answering."""
+    chrome = native(rows)
+    require(not any(row["role"] in {"file chooser", "popup menu", "alert"}
+                    and row["states"] & {"ACTIVE", "FOCUSED", "SHOWING"} for row in chrome)
+            and not any(native_permission_fragments(chrome))
+            and not named(chrome, POPUP, ("document web",)), CLOSE_QUESTION)
+    dialogs = [row for row in chrome if row["role"] == "dialog" and
+               (VISIBLE <= row["states"] or row["states"] & {"ACTIVE", "FOCUSED"})]
+    if not dialogs:
+        # A question outside a native dialog is never an answerable prompt.
+        require(not any(row["name"] in QUIT_QUESTIONS or row["text"] in QUIT_QUESTIONS for row in chrome),
+                CLOSE_QUESTION)
+        return None
+    outer = [row for row in dialogs if row["name"] == ""]
+    require(len(outer) == 1, CLOSE_QUESTION)
+    outer = outer[0]
+    require(quit_direct(outer, frame) and quit_contains(outer, frame), CLOSE_QUESTION)
+    branch = [row for row in chrome if picker_descendant(row, outer)]
+    owned = [(path, identity, visible) for path, identity, visible in tree.nodes
+             if path[:len(outer["path"])] == outer["path"]]
+    require(all(identity[1] == pid for _, identity, _ in owned)
+            and all(row.get("owner") == pid for row in (outer, *branch)), CLOSE_QUESTION)
+    internals = [row for row in branch if row["role"] == "internal frame"]
+    panels = [row for row in branch if row["role"] in ("panel", "dialog") and row["name"] in QUIT_QUESTIONS]
+    require(len(internals) == len(panels) == 1, CLOSE_QUESTION)
+    internal, panel = internals[0], panels[0]
+    require(internal["name"] == "" and quit_direct(internal, outer) and quit_contains(internal, outer)
+            and quit_direct(panel, internal) and quit_contains(panel, internal), CLOSE_QUESTION)
+    expected = QUIT_QUESTIONS[panel["name"]]
+    nested = panel["role"] == "dialog"
+    if nested:
+        require(dialogs == [outer, panel] and len(expected) == 3 and panel["rect"] == internal["rect"], CLOSE_QUESTION)
+    else:
+        require(dialogs == [outer], CLOSE_QUESTION)
+    questions = [row for row in chrome if row["text"] in QUIT_QUESTIONS]
+    require(len(questions) == 1, CLOSE_QUESTION)
+    question = questions[0]
+    require(question["role"] == "section" and question["text"] == panel["name"] and
+            picker_descendant(question, panel) and quit_contains(question, panel), CLOSE_QUESTION)
+
+    controls = [row for row in branch if row["role"] in BUTTONS]
+    require(tuple(row["name"] for row in controls) == expected
+            and all(picker_descendant(row, panel) and quit_contains(row, panel)
+                    and ENABLED <= row["states"] and row["path"] > question["path"] for row in controls)
+            and {path for path, identity, _ in owned if identity[2] in PERMISSION_INTERACTIVE_ROLES}
+            == {row["path"] for row in controls}, CLOSE_CHOICES)
+    if nested:
+        body_and_message = {row["path"]: row for row in branch if row["role"] == "section"}
+        message = body_and_message.get(question["path"][:-1])
+        body = body_and_message.get(question["path"][:-2])
+        require(message is not None and body is not None and quit_direct(question, message)
+                and quit_direct(message, body) and quit_direct(body, panel)
+                and quit_contains(question, message) and quit_contains(message, body)
+                and quit_contains(body, panel) and all(quit_direct(row, panel) for row in controls), CLOSE_QUESTION)
+    focused = [row for row in rows if "FOCUSED" in row["states"]]
+    require(focused == [controls[-1]] and "FOCUSABLE" in controls[-1]["states"], CLOSE_CHOICES)
+    return tuple((native_identity(row), row["role"], row["name"], row["text"], row["rect"],
+                  frozenset(row["states"])) for row in (outer, *branch))
+
+
 class FirefoxSession:
     def __init__(self, firefox: Path, xpi: Path):
         self.firefox, self.xpi = firefox, xpi
@@ -2863,6 +2948,7 @@ class FirefoxSession:
         self.window = None
         self.descendants = set()
         self.closed = False
+        self.close_started = False
         self.send_started = False
         self.permission_return = None
         self.permission_context = None
@@ -4132,35 +4218,144 @@ class FirefoxSession:
         self.mark("firefox-receipt-confirmed")
         return stamp
 
-    def close(self):
-        require(not self.closed and self.observations == list(FIREFOX_STEPS[:-1]), "firefox-close")
-        self.activate()
-        if popup(self.snapshot())[0]:
-            self.key("Escape", "firefox-close")
-            self.wait(lambda rows: popup(rows)[0] is None, "firefox-close")
-        self.key("ctrl+q", "firefox-close")
-        deadline = time.monotonic() + 20
-        answered = False
-        while self.process.poll() is None and time.monotonic() < deadline:
-            try:
-                rows = self.snapshot()
-            except CheckFailure:
-                if self.process.poll() is not None:
-                    break
+    def closing_surface(self, *, after_request=False):
+        try:
+            require(self.load_binding is not None and self.load_principal() == self.load_binding[0]
+                    and self.preopen_notification is not None and self.preopen_tree is not None, CLOSE_BROWSER)
+            target = int(self.window, 16)
+            before = self.owned_windows(CLOSE_BROWSER)
+            if after_request and not before:
+                raise FirefoxTreeIncomplete()
+            require(len(before) == 1 and before[0][0] == self.window
+                    and self.x_focus(CLOSE_BROWSER) == (target, target), CLOSE_BROWSER)
+            rows = self.snapshot()
+            chrome = native(rows)
+            if after_request and not any(row["role"] == "frame" and VISIBLE <= row["states"] for row in chrome):
+                raise FirefoxTreeIncomplete()
+            viewport = self.window_viewport(self.window, CLOSE_BROWSER)
+            require(self.owned_windows(CLOSE_BROWSER) == before
+                    and self.x_focus(CLOSE_BROWSER) == (target, target), CLOSE_BROWSER)
+            context = permission_context(rows, self.process.pid)
+            require(context is not None, CLOSE_BROWSER)
+            original = self.preopen_notification[0]
+            # Other applications can leave AT-SPI after the Harness visits.
+            # Bind native object identities without pinning their Desktop indices.
+            require(context[0] == original[0] and context[1][1:] == original[1][1:]
+                    and context[2][1:] == original[2][1:] and context[3] == original[3] == before[0][4],
+                    CLOSE_BROWSER)
+            app = next(row for row in chrome if native_identity(row) == context[1])
+            frame = next(row for row in chrome if native_identity(row) == context[2])
+            require(app["name"] == "Firefox" and frame["rect"] == viewport, CLOSE_BROWSER)
+            if after_request and "native_tree" not in frame:
+                raise FirefoxTreeIncomplete()
+            tree = native_menu_tree(rows, context, self.process.pid, CLOSE_BROWSER)
+            require(tree.selected == self.preopen_tree.selected, CLOSE_BROWSER)
+            return rows, frame, tree
+        except FirefoxTreeIncomplete:
+            if after_request:
                 raise
-            dialogs = within(native(rows), "dialog", "")
-            viewport = self.viewport()
-            button = control(dialogs, "Quit Firefox", BUTTONS, viewport, "firefox-close")
-            if button and not answered:
-                require("Close window and quit Firefox?" in
-                        visible_values(dialogs, viewport, {"panel", "section", "label", "heading"}), "firefox-close")
-                answered = True
-                self.click(button, "firefox-close")
-            time.sleep(0.2)
-        require(self.process.poll() == 0, "firefox-close")
+            raise CheckFailure(CLOSE_BROWSER) from None
+        except CheckFailure:
+            # During direct exit the original X window can vanish between
+            # reads, before the original process has reported its status.
+            if after_request and self.process.poll() is None and not self.owned_windows(CLOSE_BROWSER):
+                raise FirefoxTreeIncomplete() from None
+            raise CheckFailure(CLOSE_BROWSER) from None
+
+    def close_panel(self, surface):
+        rows, frame, tree = surface
+        try:
+            state, _ = permission_offer(rows, frame["rect"], self.process.pid, detailed=True)
+            empty = before_native_permission(rows, state)
+            original = self.preopen_notification[1]
+            require(empty is None or original is not None and
+                    empty.identity[1:] == original.identity[1:], CLOSE_PANEL)
+            root, content = popup(rows)
+            visible_baseline = {identity for _, identity, visible in self.preopen_tree.nodes if visible}
+            prefix = root["path"] if root is not None else ()
+            panels = {"panel", "internal frame", "menu", "popup menu", "dialog", "file chooser", "alert", "document web"}
+            for path, identity, visible in tree.nodes:
+                if visible and identity not in visible_baseline and identity[2] in panels:
+                    require(prefix and identity[1] == self.process.pid
+                            and (path[:len(prefix)] == prefix or prefix[:len(path)] == path), CLOSE_PANEL)
+            require(not any(row["role"] in {"dialog", "file chooser", "popup menu", "alert"}
+                            and row["states"] & {"ACTIVE", "FOCUSED", "SHOWING"} for row in native(rows)), CLOSE_PANEL)
+            if root is None:
+                page = within(rows, "document web", TITLE)
+                require(TITLE in visible_values(page, frame["rect"], {"heading"})
+                        and {EMPLOYER, EXCERPT} <= visible_values(page, frame["rect"], {"paragraph"}), CLOSE_PANEL)
+                return None
+            receipt = named(content, "Delivery result", ("panel", "group", "section"))
+            require(root.get("owner") == self.process.pid and in_view(root, frame["rect"])
+                    and len(receipt) == 1 and receipt[0]["description"] == RECEIPT
+                    and in_view(receipt[0], root["rect"])
+                    and not named(content, "Send to Kareero", BUTTONS)
+                    and not named(content, "Retry send", BUTTONS)
+                    and not named(content, "Previous send", ("heading",)), CLOSE_PANEL)
+            return native_identity(root), root["rect"]
+        except CheckFailure:
+            raise CheckFailure(CLOSE_PANEL) from None
+
+    def close_key(self, key):
+        try:
+            self.key(key, CLOSE_INPUT)
+        except CheckFailure:
+            raise CheckFailure(CLOSE_INPUT) from None
+
+    def finish_close(self, deadline):
+        try:
+            status = self.process.wait(timeout=max(0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            raise CheckFailure(CLOSE_DEADLINE) from None
+        require(status == 0, CLOSE_EXIT)
         self.require_retired()
         self.closed = True
         self.mark("firefox-closed")
+
+    def close(self):
+        require(not self.closed and not self.close_started and self.send_started and self.process is not None
+                and self.observations == list(FIREFOX_STEPS[:-1]), CLOSE_BROWSER)
+        self.close_started = True
+        try:
+            require(self.load_binding is not None and self.load_principal() == self.load_binding[0], CLOSE_BROWSER)
+            self.activate()
+        except CheckFailure:
+            raise CheckFailure(CLOSE_BROWSER) from None
+        panel = self.close_panel(self.closing_surface())
+        if panel is not None:
+            self.close_key("Escape")
+            deadline = time.monotonic() + 5
+            while True:
+                live_panel = self.close_panel(self.closing_surface())
+                if live_panel is None:
+                    break
+                require(live_panel == panel and time.monotonic() < deadline, CLOSE_PANEL)
+                time.sleep(0.12)
+            require(self.close_panel(self.closing_surface()) is None, CLOSE_PANEL)
+        self.close_key("ctrl+q")
+
+        deadline = time.monotonic() + 20
+        while self.process.poll() is None and time.monotonic() < deadline:
+            try:
+                rows, frame, tree = self.closing_surface(after_request=True)
+                prompt = quit_prompt(rows, frame, tree, self.process.pid)
+                if prompt is not None:
+                    rows, frame, tree = self.closing_surface(after_request=True)
+                    require(quit_prompt(rows, frame, tree, self.process.pid) == prompt, CLOSE_QUESTION)
+                    require(time.monotonic() < deadline, CLOSE_DEADLINE)
+                    if self.process.poll() is None:
+                        self.close_key("Return")
+                    break
+            except FirefoxTreeIncomplete:
+                # The browser may already have taken the direct exit route.
+                # Lost accessibility evidence can only lead to a process wait.
+                break
+            except CheckFailure as failed:
+                if failed.reason != CLOSE_BROWSER or self.process.poll() is None:
+                    raise
+                break
+            time.sleep(0.12)
+        self.finish_close(deadline)
 
     def require_retired(self):
         deadline = time.monotonic() + 8

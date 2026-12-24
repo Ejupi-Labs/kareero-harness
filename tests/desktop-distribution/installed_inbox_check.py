@@ -340,7 +340,9 @@ FIREFOX_FAILURES = {
     "firefox-permission-checking", "firefox-permission-unavailable", "firefox-permission-allowed-offscreen",
     "firefox-permission-unread-incomplete", "firefox-permission-evidence", "firefox-permission-conflict",
     "firefox-focus", "firefox-destination", "firefox-duplicate-send", "firefox-unconfirmed-send",
-    "firefox-close", "firefox-retirement",
+    "firefox-close", "firefox-close-browser", "firefox-close-panel", "firefox-close-question",
+    "firefox-close-choices", "firefox-close-input", "firefox-close-deadline", "firefox-close-exit",
+    "firefox-retirement",
 }
 
 FIREFOX_VISIT = (
