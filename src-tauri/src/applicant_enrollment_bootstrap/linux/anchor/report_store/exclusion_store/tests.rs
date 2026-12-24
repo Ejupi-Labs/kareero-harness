@@ -237,7 +237,56 @@ fn original_account_reopens_the_pending_request_and_anchors_its_exact_successor(
         },
     )
     .unwrap();
-    assert!(std::fs::read(&path).unwrap().len() > before.len());
+    let intact = std::fs::read(&path).unwrap();
+    assert!(intact.len() > before.len());
+
+    // The pre-settlement snapshot contains only the header and staged slot.
+    // Leave the header, committed history, inode and SQLite pair untouched.
+    let header = before.iter().position(|&byte| byte == b'\n').unwrap() + 1 + 16 * 4;
+    let zero_slot = vec![0; before.len() - header];
+    let writable = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+    std::os::unix::fs::FileExt::write_all_at(&writable, &zero_slot, header as u64).unwrap();
+    writable.sync_all().unwrap();
+    drop(writable);
+
+    assert!(
+        with_protected_writing(
+            &fixture.config,
+            &fixture.root,
+            WritingAccess::Read,
+            |owner| {
+                with_existing(owner, &|| true, |_, custody| {
+                    custody.open_requests().map(|_| ())
+                })
+            }
+        )
+        .is_err()
+    );
+    assert!(
+        with_protected_writing(
+            &fixture.config,
+            &fixture.root,
+            WritingAccess::Write,
+            |owner| {
+                with_existing(owner, &|| true, |_, custody| {
+                    let account = account(owner, custody, goal, StoreAvailability::Established);
+                    let mut retained = custody.open_requests()?;
+                    retained.stage(
+                        account,
+                        &frozen(account),
+                        "Synthetic Rail Cooperative",
+                        "rail.example",
+                    )
+                })
+            }
+        )
+        .is_err()
+    );
+    let corrupt = std::fs::read(&path).unwrap();
+    assert_eq!(&corrupt[..header], &intact[..header]);
+    assert_eq!(&corrupt[header..before.len()], &zero_slot);
+    assert_eq!(&corrupt[before.len()..], &intact[before.len()..]);
+    std::fs::write(&path, intact).unwrap();
 
     let displaced = path.with_extension("displaced");
     std::fs::rename(&path, &displaced).unwrap();
