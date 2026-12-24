@@ -191,7 +191,11 @@ pub(crate) fn submit(
     let custody = account.custody();
     let request = &frozen.request;
     let authorize = || -> NativeResult<Account> {
-        revalidate(owner, account, Some((Intent::LiveReview, frozen.as_bytes())))?;
+        revalidate(
+            owner,
+            account,
+            Some((Intent::LiveReview, frozen.as_bytes())),
+        )?;
         revalidate(
             owner,
             account,
@@ -297,7 +301,14 @@ pub(super) fn with_history<T>(
     let verified = verified_for(source, employer)?;
     let account = held_account(owner)?;
     let custody = account.custody();
-    let result = project_history(custody, load(rows, custody)?, source, employer, verified, project)?;
+    let result = project_history(
+        custody,
+        load(rows, custody)?,
+        source,
+        employer,
+        verified,
+        project,
+    )?;
     revalidate(owner, account, None)?;
     Ok(result)
 }

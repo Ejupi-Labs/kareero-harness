@@ -196,7 +196,9 @@ fn original_and_exact_closure_survive_reopening_the_prepared_pair() {
     let global = owner.freeze(DecisionScopeChoice::AllGoals);
     let second = owner.submit(first.head, &global, 2_001);
 
-    let page = owner.read(|rows| adapter::shelf(rows, &owner, None)).unwrap();
+    let page = owner
+        .read(|rows| adapter::shelf(rows, &owner, None))
+        .unwrap();
     assert_eq!(page.rows.len(), 2);
     let original = page
         .rows
@@ -245,16 +247,31 @@ fn original_and_exact_closure_survive_reopening_the_prepared_pair() {
     assert_eq!(facts.scope, DecisionScopeChoice::ThisGoal);
     assert_eq!(facts.company, id(11));
     assert_eq!(facts.cue, "Synthetic Rail Cooperative");
-    owner.account.set(Account { entry: id(17), goal: id(18), ..owner.account.get() });
-    let other_goal = owner.read(|rows| adapter::shelf(rows, &owner, None)).unwrap();
+    owner.account.set(Account {
+        entry: id(17),
+        goal: id(18),
+        ..owner.account.get()
+    });
+    let other_goal = owner
+        .read(|rows| adapter::shelf(rows, &owner, None))
+        .unwrap();
     assert_eq!(other_goal.rows.len(), 1);
     assert_eq!(other_goal.rows[0].scope, DecisionScopeChoice::AllGoals);
     assert!(adapter::inspect_original(local.as_bytes(), owner.account.get()).is_err());
     let mut noncanonical = global.as_bytes().to_vec();
     noncanonical.push(b' ');
     assert!(adapter::inspect_original(&noncanonical, owner.account.get()).is_err());
-    assert!(owner.read(|rows| adapter::check_original(rows, &owner, local.as_bytes())).is_err());
-    assert!(owner.read(|rows| adapter::check_original(rows, &owner, global.as_bytes())).unwrap().is_some());
+    assert!(
+        owner
+            .read(|rows| adapter::check_original(rows, &owner, local.as_bytes()))
+            .is_err()
+    );
+    assert!(
+        owner
+            .read(|rows| adapter::check_original(rows, &owner, global.as_bytes()))
+            .unwrap()
+            .is_some()
+    );
     assert_eq!(owner.material(), contents);
 }
 
@@ -272,7 +289,10 @@ fn prepared_admission_separates_replay_stale_authority_and_original_retention() 
         panic!("same canonical request must recover its own receipt");
     };
     assert_eq!(replayed.head, committed.head);
-    assert_eq!(replayed.receipt.committed_at, committed.receipt.committed_at);
+    assert_eq!(
+        replayed.receipt.committed_at,
+        committed.receipt.committed_at
+    );
 
     let pending = owner.freeze(DecisionScopeChoice::AllGoals);
     owner.review.replace(Some(pending.as_bytes().to_vec()));
@@ -284,20 +304,43 @@ fn prepared_admission_separates_replay_stale_authority_and_original_retention() 
     owner.retain(&pending);
     let initial = owner.account.get();
     assert!(matches!(
-        owner.write(|rows| adapter::submit(rows, &owner, committed.head, &pending, || {
-            owner.account.set(Account { entry: id(44), ..initial });
-            at(2_002)
-        })),
+        owner.write(
+            |rows| adapter::submit(rows, &owner, committed.head, &pending, || {
+                owner.account.set(Account {
+                    entry: id(44),
+                    ..initial
+                });
+                at(2_002)
+            })
+        ),
         PreparedPairResult::RolledBack
     ));
-    assert!(adapter::revalidate(&owner, initial, Some((Intent::RetainedOriginal, pending.as_bytes()))).is_err());
+    assert!(
+        adapter::revalidate(
+            &owner,
+            initial,
+            Some((Intent::RetainedOriginal, pending.as_bytes()))
+        )
+        .is_err()
+    );
     owner.account.set(initial);
-    assert!(owner.read(|rows| adapter::check_original(rows, &owner, pending.as_bytes())).unwrap().is_none());
+    assert!(
+        owner
+            .read(|rows| adapter::check_original(rows, &owner, pending.as_bytes()))
+            .unwrap()
+            .is_none()
+    );
     assert!(matches!(
         owner.write(|rows| adapter::submit(rows, &owner, committed.head, &pending, || at(2_003))),
         PreparedPairResult::RolledBack
     ));
-    assert_eq!(owner.read(|rows| adapter::history(rows, &owner)).unwrap().head, committed.head);
+    assert_eq!(
+        owner
+            .read(|rows| adapter::history(rows, &owner))
+            .unwrap()
+            .head,
+        committed.head
+    );
 
     let next = owner.freeze(DecisionScopeChoice::AllGoals);
     owner.retain(&next);
@@ -305,7 +348,13 @@ fn prepared_admission_separates_replay_stale_authority_and_original_retention() 
         owner.write(|rows| adapter::submit(rows, &owner, LedgerHead::empty(), &next, || at(2_004))),
         PreparedPairResult::RolledBack
     ));
-    assert_eq!(owner.read(|rows| adapter::history(rows, &owner)).unwrap().head, committed.head);
+    assert_eq!(
+        owner
+            .read(|rows| adapter::history(rows, &owner))
+            .unwrap()
+            .head,
+        committed.head
+    );
 }
 
 #[test]
@@ -326,8 +375,16 @@ fn prepared_history_rejects_receipt_and_schema_corruption_without_repair() {
         ));
         let contents = owner.material();
         assert!(owner.read(|rows| adapter::history(rows, &owner)).is_err());
-        assert!(owner.read(|rows| adapter::shelf(rows, &owner, None)).is_err());
-        assert!(owner.read(|rows| adapter::check_original(rows, &owner, global.as_bytes())).is_err());
+        assert!(
+            owner
+                .read(|rows| adapter::shelf(rows, &owner, None))
+                .is_err()
+        );
+        assert!(
+            owner
+                .read(|rows| adapter::check_original(rows, &owner, global.as_bytes()))
+                .is_err()
+        );
         assert_eq!(owner.material(), contents);
     }
 }

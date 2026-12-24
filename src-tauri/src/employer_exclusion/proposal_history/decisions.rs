@@ -736,14 +736,15 @@ fn schema(connection: &impl DecisionRows) -> Result<bool> {
         OR tbl_name IN ('employer_exclusion_meta','employer_exclusion_events') ORDER BY name LIMIT 1 OFFSET ?1";
     let definitions = (0_i64..4)
         .map(|offset| {
-            connection.query_row(sql, [offset], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, Option<String>>(2)?,
-                ))
-            })
-            .optional()
+            connection
+                .query_row(sql, [offset], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                    ))
+                })
+                .optional()
         })
         .collect::<std::result::Result<Vec<_>, _>>()?;
     let mut definitions = definitions.iter().flatten().peekable();

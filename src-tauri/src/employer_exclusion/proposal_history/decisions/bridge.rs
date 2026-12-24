@@ -406,13 +406,11 @@ fn project_shelf(
             Err(Unavailable)
         };
     };
-    let policy =
-        serde_json::to_vec(&ledger.requests.values().collect::<Vec<_>>()).map_err(|_| Unavailable)?;
+    let policy = serde_json::to_vec(&ledger.requests.values().collect::<Vec<_>>())
+        .map_err(|_| Unavailable)?;
     let identity: [u8; 32] = Sha256::digest(policy).into();
     if cursor.is_some_and(|cursor| {
-        cursor.issued != issued
-            || cursor.revision != ledger.revision
-            || cursor.snapshot != identity
+        cursor.issued != issued || cursor.revision != ledger.revision || cursor.snapshot != identity
     }) {
         return Err(Unavailable);
     }
@@ -437,8 +435,7 @@ fn project_shelf(
                 .closure
                 .map(|fact| read_record(snapshot, fact))
                 .transpose()?;
-            let (all_goals, this_goal) =
-                ledger.active_scopes(decision.original.scope, goal.goal);
+            let (all_goals, this_goal) = ledger.active_scopes(decision.original.scope, goal.goal);
             row(
                 original,
                 closure,
