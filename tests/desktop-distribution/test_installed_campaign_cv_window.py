@@ -2071,5 +2071,191 @@ class OriginalDraftArrival(unittest.TestCase):
         journey.mark.assert_called_once_with('campaign-file-saved')
 
 
+@unittest.skipUnless(sys.platform == 'linux', 'The installed keyboard actor uses Linux accessibility.')
+class LiveInspect(unittest.TestCase):
+    version = OriginalDraftArrival.version
+    fixture = OriginalDraftArrival.fixture
+    event = staticmethod(OriginalDraftArrival.event)
+    clock = OriginalDraftArrival.clock
+
+    def saved(self):
+        fixture = self.fixture()
+        fixture.panel = ArrivalNode('section', parent=fixture.editor)
+        fixture.editor.children.remove(fixture.activation)
+        fixture.activation.parent = fixture.panel
+        fixture.panel.children.append(fixture.activation)
+        fixture.activation.name = cv.action_label('Inspect exported CV', self.version)
+        for index, name in enumerate((cv.FILENAME, f'Saved file version {self.version}', 'Revision 1 · 42 bytes')):
+            child = ArrivalNode('paragraph', name, fixture.editor)
+            fixture.editor.children.remove(child)
+            fixture.editor.children.insert(index + 1, child)
+        fixture.file = SimpleNamespace(
+            document=SimpleNamespace(version=self.version, size=42, digest='a' * 64),
+            lineage={'lineage': {'draftId': 'original-draft', 'revisionId': 'original-revision',
+                                 'root': {'operationId': 'original-review', 'reviewDigest': 'review-digest'},
+                                 'exportedReview': {'reviewDigest': 'export-review-digest'}}},
+        )
+        fixture.current = Mock(return_value=True)
+        fixture.journey.focus.side_effect = lambda *_args, **_kwargs: next(
+            node for node in fixture.projection() if node['id'] is fixture.activation)
+        fixture.journey.snapshot.side_effect = lambda: (fixture.projection(), (0, 0, 100, 100))
+        fixture.journey.activate = Mock()
+        scan = fixture.journey.scan
+        fixture.journey.scan = Mock(side_effect=lambda *args, **kwargs: scan(*args, **kwargs)
+                                   if args[1] != 'campaign-comparison' else None)
+        return fixture
+
+    def outcome(self, fixture, name, *, handoff=False):
+        group = ArrivalNode('grouping', name, fixture.panel, states={'FOCUSABLE'})
+        ArrivalNode('paragraph', name, group)
+        if handoff:
+            fixture.activation.states.discard('FOCUSED')
+            group.states.add('FOCUSED')
+        return group
+
+    def confirmed(self, fixture, *, version=None, handoff=False, pending=None, compare_parent=None):
+        version = version or self.version
+        name = f'File confirmed · {cv.FILENAME} · Version {version}. This check verifies the file only.'
+        if pending is None:
+            outcome = self.outcome(fixture, name, handoff=handoff)
+        else:
+            outcome = pending
+            outcome.name = outcome.children[0].name = name
+        compare = ArrivalNode('push button', cv.action_label('Compare saved text', version),
+                              compare_parent or fixture.panel, states=cv.AVAILABLE)
+        details = ArrivalNode('section', parent=fixture.panel)
+        ArrivalNode('heading', 'Confirmed file details', details)
+        for label, value in (('Size', '42 bytes'), ('SHA-256', 'a' * 64),
+                             ('Save-time lineage', 'Saved from a reviewed CV draft'), ('Draft', 'original-draft'),
+                             ('Saved revision and export claim', 'original-revision'), ('Original review', 'original-review'),
+                             ('Original review digest', 'review-digest'), ('Exported review digest', 'export-review-digest')):
+            ArrivalNode('term', label, details)
+            ArrivalNode('definition', value, details)
+        return outcome, compare, details
+
+    def back(self, fixture):
+        fixture.activation.name = cv.action_label('Back', self.version)
+
+    def run_live(self, fixture):
+        with (patch.object(cv, 'native_arrival_api', return_value=fixture.api),
+              patch.object(cv, 'belongs', side_effect=lambda pid, owner: owner == 42 and pid in (42, 84))):
+            cv.inspect_and_compare(fixture.journey, fixture.file, object(), 'live', current=fixture.current)
+
+    def test_exact_fresh_inspect_can_settle_immediately_later_or_without_a_notification(self):
+        for transition in ('immediate', 'delayed', 'without notification'):
+            with self.subTest(transition=transition):
+                fixture = self.saved()
+                pending = []
+
+                def confirm():
+                    outcome, _, _ = self.confirmed(fixture, handoff=transition == 'immediate',
+                                                    pending=pending[0] if pending else None)
+                    if transition != 'without notification':
+                        self.event(fixture, outcome, 'object:state-changed:showing')
+
+                def key(_):
+                    self.back(fixture)
+                    if transition == 'delayed':
+                        name = f'Checking the saved file… {cv.FILENAME} · Version {self.version}'
+                        pending.append(self.outcome(fixture, name))
+                    else:
+                        confirm()
+
+                fixture.journey.key.side_effect = key
+                with self.clock(confirm if transition == 'delayed' else None):
+                    self.run_live(fixture)
+                fixture.current.assert_called_once_with()
+                fixture.journey.key.assert_called_once_with('Return')
+                self.assertEqual(fixture.journey.snapshot.call_count, 3)
+                self.assertEqual(fixture.listener.deregister.call_count, len(cv.ARRIVAL_EVENTS))
+                self.assertEqual([call.args[0] for call in fixture.journey.activate.call_args_list],
+                                 [cv.action_label('Compare saved text', self.version),
+                                  cv.action_label('Back to file check', self.version)])
+                self.assertEqual([call.args[0] for call in fixture.journey.mark.call_args_list],
+                                 ['live-file-confirmed', 'live-original-text-compared'])
+
+    def test_stale_confirmation_missing_original_or_changed_native_focus_stops_before_return(self):
+        for fault in ('stale confirmation', 'missing original', 'changed focus'):
+            with self.subTest(fault=fault):
+                fixture = self.saved()
+                if fault == 'stale confirmation':
+                    self.confirmed(fixture)
+                elif fault == 'missing original':
+                    fixture.current.return_value = False
+                else:
+                    def lose_focus():
+                        fixture.activation.states.discard('FOCUSED')
+                        return True
+                    fixture.current.side_effect = lose_focus
+                with self.assertRaisesRegex(cv.WindowFailure, '^campaign-draft-original-inspect-'):
+                    self.run_live(fixture)
+                fixture.journey.key.assert_not_called()
+                fixture.journey.activate.assert_not_called()
+                fixture.journey.mark.assert_not_called()
+
+    def test_wrong_version_wrong_owner_refusal_pending_duplicate_or_crossed_controls_stop(self):
+        for fault in ('wrong version', 'wrong owner', 'refusal', 'pending', 'duplicate', 'late duplicate', 'crossed'):
+            with self.subTest(fault=fault):
+                fixture = self.saved()
+
+                def key(_):
+                    self.back(fixture)
+                    if fault == 'refusal':
+                        self.outcome(fixture, f'Unconfirmed · {cv.FILENAME} · Version {self.version}. The original '
+                                              'save could not be verified. Choose Back to check the receipt again.')
+                    elif fault == 'pending':
+                        self.outcome(fixture, f'Checking the saved file… {cv.FILENAME} · Version {self.version}')
+                    else:
+                        other = '22345678-1234-4234-8234-123456789abc' if fault == 'wrong version' else None
+                        parent = ArrivalNode('section', parent=fixture.editor) if fault == 'crossed' else None
+                        _, compare, _ = self.confirmed(fixture, version=other, compare_parent=parent)
+                        if fault == 'wrong owner':
+                            compare.pid = 86
+                        elif fault in ('duplicate', 'late duplicate'):
+                            duplicate = ArrivalNode('push button', compare.name, fixture.panel, states=cv.AVAILABLE)
+                            if fault == 'duplicate':
+                                fixture.panel.children.remove(duplicate)
+                                fixture.panel.children.insert(fixture.panel.children.index(compare), duplicate)
+
+                # The arrival scan ends at the next heading. The first complete
+                # file read must reject duplicates beyond the details heading.
+                refusal = {'duplicate': 'arrival-conflict$', 'late duplicate': 'read$'}.get(fault, 'arrival-')
+                fixture.journey.key.side_effect = key
+                with self.clock(), self.assertRaisesRegex(cv.WindowFailure, '^campaign-draft-original-inspect-' + refusal):
+                    self.run_live(fixture)
+                fixture.journey.key.assert_called_once_with('Return')
+                fixture.journey.activate.assert_not_called()
+                fixture.journey.mark.assert_not_called()
+                self.assertEqual(fixture.listener.deregister.call_count, len(cv.ARRIVAL_EVENTS))
+
+    def test_broken_read_and_interrupted_scan_are_terminal_with_recovery_queued(self):
+        for stage, failure_read in (('read', 3), ('position', 4)):
+            with self.subTest(stage=stage):
+                fixture = self.saved()
+                def key(_):
+                    self.back(fixture)
+                    self.confirmed(fixture)
+
+                def snapshot():
+                    rows = fixture.projection()
+                    call = fixture.journey.snapshot.call_count
+                    if call == failure_read:
+                        raise cv.WindowFailure('campaign-draft-tree-recheck-content')
+                    if stage == 'position' and call == 3:
+                        rows[-1]['rect'] = (0, 160, 25, 20)
+                    return rows, (0, 0, 100, 100)
+
+                fixture.journey.key.side_effect = key
+                fixture.journey.snapshot.side_effect = snapshot
+                fixture.journey.owned_keyboard = Mock()
+                with (self.clock(), patch.object(cv, 'command'),
+                      self.assertRaisesRegex(cv.WindowFailure, f'^campaign-draft-original-inspect-{stage}$')):
+                    self.run_live(fixture)
+                self.assertEqual(fixture.journey.snapshot.call_count, failure_read)
+                fixture.journey.key.assert_called_once_with('Return')
+                fixture.journey.activate.assert_not_called()
+                fixture.journey.mark.assert_not_called()
+
+
 if __name__ == '__main__':
     unittest.main()

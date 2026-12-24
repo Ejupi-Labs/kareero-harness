@@ -139,7 +139,9 @@ def result(pins, progress, *, passed, outer=False):
                        and progress.phases[-1:] == ['campaign-publication-selected'])
         original_save = (progress.reason in actor.POST_DRAFT_REASONS
                          and progress.phases[-1:] == ['campaign-draft-created'])
-        fields['reason'] = progress.reason if progress.reason in REASONS or draft_entry or original_save else 'receipt'
+        live_inspect = (progress.reason in actor.LIVE_INSPECT_REASONS
+                        and progress.phases[-1:] == ['campaign-file-bound'])
+        fields['reason'] = progress.reason if progress.reason in REASONS or draft_entry or original_save or live_inspect else 'receipt'
     return fields
 
 
@@ -151,7 +153,8 @@ def validate_result(value, pins, code, *, outer=False):
         check(value == result(pins, progress, passed=True, outer=outer), 'Incomplete campaign result.')
     else:
         reason = value.get('reason')
-        check(code == 1 and isinstance(reason, str) and reason in REASONS | actor.DRAFT_ENTRY_REASONS | actor.POST_DRAFT_REASONS
+        allowed = REASONS | actor.DRAFT_ENTRY_REASONS | actor.POST_DRAFT_REASONS | actor.LIVE_INSPECT_REASONS
+        check(code == 1 and isinstance(reason, str) and reason in allowed
               and type(value.get('observations')) is list, 'Wrong campaign failure.')
         progress.reason = value['reason']
         for phase in value['observations']:
@@ -259,7 +262,14 @@ def desktop_visit(archive, receipt, pins, progress):
             added = (cv.observe.DOCUMENTS, directory, *[directory + '/' + phase for phase in cv.observe.PHASES])
             changed_files(sources, saved_state, added=added, modified=(cv.observe.MATERIALS,))
             progress.mark('campaign-file-bound')
-            actor.inspect_and_compare(journey, file, inputs, 'live')
+
+            def saved_is_current():
+                try:
+                    return workspace.snapshot() == saved_state
+                except cv.observe.Refusal:
+                    return False
+
+            actor.inspect_and_compare(journey, file, inputs, 'live', current=saved_is_current)
             check(workspace.snapshot() == saved_state, 'File comparison changed the retained state.')
             progress.reason = 'setup-records'
             generation = actor.setup_record(journey, workspace, file)
