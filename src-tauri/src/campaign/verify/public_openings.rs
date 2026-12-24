@@ -30,6 +30,9 @@ use uuid::Uuid;
 pub(crate) mod assessment;
 #[path = "public_opening_case_fold.rs"]
 mod case_fold;
+#[cfg(test)]
+#[path = "public_opening_employer_settlement_tests.rs"]
+mod employer_settlement_tests;
 #[cfg(target_os = "linux")]
 #[path = "public_opening_entry.rs"]
 pub(crate) mod entry;
