@@ -242,7 +242,8 @@ fn verify_accepted_receipt(receipt: &DeliveryReceipt, attempt: &str) -> Result<(
                 .format(&Rfc3339)
                 .is_ok_and(|value| value == receipt.settled_at)
     });
-    if receipt.attempt_id != attempt
+    if uuid(attempt).is_err()
+        || receipt.attempt_id != attempt
         || text(&receipt.provider_ref, 256, false, false).as_deref()
             != Ok(receipt.provider_ref.as_str())
         || !native_time
@@ -256,5 +257,76 @@ fn campaign_packet(app: &Application) -> Result<&super::types::CampaignMailPacke
     match app.review.campaign_mail.as_deref().map(|mail| &mail.packet) {
         Some(MailPacketBinding::Campaign(packet)) => Ok(packet),
         _ => Err(unavailable()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::goal_agent::types::{new_id, now};
+
+    fn receipt_from_native_clock(attempt: &str) -> DeliveryReceipt {
+        DeliveryReceipt {
+            attempt_id: attempt.into(),
+            provider_ref: "synthetic-mail-reference".into(),
+            settled_at: now().unwrap(),
+        }
+    }
+
+    #[test]
+    fn accepted_receipt_uses_the_native_clock_and_original_provider_reference() {
+        let attempt = new_id();
+        let mut receipt = receipt_from_native_clock(&attempt);
+        verify_accepted_receipt(&receipt, &attempt).unwrap();
+
+        receipt.provider_ref = "é".repeat(256);
+        receipt.settled_at = "2026-02-01T10:34:27.431Z".into();
+        verify_accepted_receipt(&receipt, &attempt).unwrap();
+
+        receipt.provider_ref = " synthetic-mail-reference ".into();
+        assert_eq!(
+            text(&receipt.provider_ref, 256, false, false).unwrap(),
+            "synthetic-mail-reference"
+        );
+        assert!(verify_accepted_receipt(&receipt, &attempt).is_err());
+    }
+
+    #[test]
+    fn accepted_receipt_refuses_missing_invalid_and_stale_evidence() {
+        let attempt = new_id();
+        let mut receipt = receipt_from_native_clock(&attempt);
+        let other_attempt = new_id();
+        assert!(verify_accepted_receipt(&receipt, &other_attempt).is_err());
+        for id in ["", "not an attempt"] {
+            receipt.attempt_id = id.into();
+            assert!(verify_accepted_receipt(&receipt, &attempt).is_err());
+            assert!(verify_accepted_receipt(&receipt, id).is_err());
+        }
+        receipt.attempt_id = attempt.clone();
+
+        for reference in [
+            "".to_owned(),
+            "\u{2003}".into(),
+            "a\nb".into(),
+            "é".repeat(257),
+        ] {
+            receipt.provider_ref = reference;
+            assert!(verify_accepted_receipt(&receipt, &attempt).is_err());
+        }
+        receipt.provider_ref = "synthetic-mail-reference".into();
+        let mut missing = serde_json::to_value(&receipt).unwrap();
+        missing.as_object_mut().unwrap().remove("providerRef");
+        assert!(serde_json::from_value::<DeliveryReceipt>(missing).is_err());
+
+        for timestamp in [
+            "",
+            "2026-02-31T10:34:27Z",
+            "2026-02-01T10:34:27",
+            "2026-02-01T11:34:27+01:00",
+            "2026-02-01T10:34:27+00:00",
+        ] {
+            receipt.settled_at = timestamp.into();
+            assert!(verify_accepted_receipt(&receipt, &attempt).is_err());
+        }
     }
 }

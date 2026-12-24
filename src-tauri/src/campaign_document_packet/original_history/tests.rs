@@ -328,7 +328,7 @@ impl OriginalAttemptHistorySource for ControlledHistory<'_> {
     }
 }
 
-fn copy_for_change(source: &Path, destination: &Path, case: Case) {
+fn copy_fixture_profile(source: &Path, destination: &Path) {
     fs::create_dir(destination).unwrap();
     fs::set_permissions(destination, fs::Permissions::from_mode(0o700)).unwrap();
     fs::create_dir(destination.join("writing")).unwrap();
@@ -339,8 +339,24 @@ fn copy_for_change(source: &Path, destination: &Path, case: Case) {
         "goal-vacancies.sqlite3",
         "goals.sqlite3",
     ] {
-        fs::copy(source.join(name), destination.join(name)).unwrap();
+        let mut original = File::options()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(source.join(name))
+            .unwrap();
+        assert!(original.metadata().unwrap().is_file());
+        let mut copy = File::options()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(destination.join(name))
+            .unwrap();
+        std::io::copy(&mut original, &mut copy).unwrap();
     }
+}
+
+fn copy_for_change(source: &Path, destination: &Path, case: Case) {
+    copy_fixture_profile(source, destination);
     let packet = destination.join(FILE);
     match case {
         Case::HistoryMoved | Case::Restored | Case::Replaced => {
@@ -616,24 +632,26 @@ fn incomplete_campaign_settlement_cannot_publish_an_accepted_receipt() {
     let source = input("saved-official-occurrences.json");
     let applicant = &source["first"];
     let original = input("terminal.json");
+    assert_eq!(original["status"], "uncertain");
+    assert!(original["receipt"].is_null());
     let attempt = original["attemptId"].as_str().unwrap();
     let goal = applicant["goal"].as_str().unwrap();
-    with_fixture_history_child(
-        &root().join("profiles/matched"),
-        applicant,
-        0,
-        |held, posting, _, _| {
-            super::with_saved_campaign_mail(held, posting, |mail, current| {
+    let source_profile = root().join("profiles/matched");
+    let original_files = [HISTORY, FILE].map(|leaf| fs::read(source_profile.join(leaf)).unwrap());
+    let require_uncertain = |profile: &Path| {
+        with_fixture_history_child(profile, applicant, 0, |held, posting, _, _| {
+            super::original_history::with_saved_campaign_mail(held, posting, |mail, current| {
                 let OriginalCampaignMail::Uncertain { reference, .. } = mail else {
                     panic!("the unchanged original was not uncertain");
                 };
                 assert_eq!(reference, attempt);
                 current()
             })
-        },
-    )
-    .unwrap()
-    .unwrap();
+        })
+        .unwrap()
+        .unwrap();
+    };
+    require_uncertain(&source_profile);
     let receipt = |id: &str, reference: &str, settled: &str| json!({"attemptId":id,"providerRef":reference,"settledAt":settled});
     let recorded = "2026-02-01T10:34:27.431Z";
     let valid = receipt(attempt, "synthetic-provider-reference", recorded);
@@ -703,7 +721,8 @@ fn incomplete_campaign_settlement_cannot_publish_an_accepted_receipt() {
     for (name, status, receipt, reservation) in cases {
         let scratch = tempfile::tempdir_in(root().join("scratch")).unwrap();
         let profile = scratch.path().join("subject");
-        copy_for_change(&root().join("profiles/matched"), &profile, Case::Matched);
+        copy_fixture_profile(&source_profile, &profile);
+        require_uncertain(&profile);
         let path = profile.join(HISTORY);
         let db = Connection::open_with_flags(
             &path,
@@ -724,13 +743,17 @@ fn incomplete_campaign_settlement_cannot_publish_an_accepted_receipt() {
         db.close().unwrap();
         let before = fs::read(&path).unwrap();
         let result = with_fixture_history_child(&profile, applicant, 0, |held, posting, _, _| {
-            super::with_saved_campaign_mail(held, posting, |_, _| {
+            super::original_history::with_saved_campaign_mail(held, posting, |_, _| {
                 panic!("a disputed {name} reached the Campaign mail publisher")
             })
         })
         .unwrap();
         assert!(result.is_err(), "a disputed {name} was available");
         assert!(fs::read(&path).unwrap() == before);
+    }
+    require_uncertain(&source_profile);
+    for (leaf, before) in [HISTORY, FILE].into_iter().zip(original_files) {
+        assert!(fs::read(source_profile.join(leaf)).unwrap() == before);
     }
 }
 
