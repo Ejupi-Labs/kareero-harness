@@ -370,6 +370,34 @@ fn an_unsettled_original_stays_checkable_across_a_read_and_blocks_a_second_stage
         },
     )
     .unwrap();
+    // A replacement entry cannot call a settled list empty. It can still
+    // recover the applicable original without initializing or writing policy.
+    with_protected_writing(
+        &fixture.config,
+        &fixture.root,
+        WritingAccess::Read,
+        |owner| {
+            let entry = transaction::Entry {
+                goal,
+                entry: Uuid::new_v4(),
+            };
+            let live = || true;
+            let page =
+                transaction::read_page(owner, entry, &live, transaction::ShelfPosition::first())?;
+            assert!(page.decisions.is_none());
+            assert_eq!(page.originals.originals.len(), 1);
+            let pending = &page.originals.originals[0];
+            assert!(pending.pending);
+            assert_eq!(pending.request, original);
+            assert!(matches!(
+                transaction::check(owner, entry, &live, &pending.request)?,
+                transaction::CheckOutcome::Unconfirmed
+            ));
+            assert!(transaction::with_account(owner, entry, &live, |_| Ok(())).is_err());
+            Ok(())
+        },
+    )
+    .unwrap();
     assert_eq!(std::fs::read(&path).unwrap(), before);
     println!(
         "KAREERO_EMPLOYER_STORE_CHECK an_unsettled_original_stays_checkable_across_a_read_and_blocks_a_second_stage"
