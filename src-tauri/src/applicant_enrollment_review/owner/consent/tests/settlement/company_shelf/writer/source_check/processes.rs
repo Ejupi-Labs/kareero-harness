@@ -47,12 +47,7 @@ impl EvidenceHolder {
         let (_, module) = module_path!().split_once("::").unwrap();
         let test = format!("{module}::hold_original_source_evidence");
         let process = Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                &test,
-                "--ignored",
-                "--test-threads=1",
-            ])
+            .args(["--exact", &test, "--ignored", "--test-threads=1"])
             .stdin(Stdio::from(child_fd))
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -149,7 +144,11 @@ fn updated_page(detail: &CompanyDetail, excerpt: &str, digest: u8) -> ReviewedOb
 }
 
 fn child_page(detail: &CompanyDetail) -> ReviewedObservation {
-    updated_page(detail, "The official page describes the evening workshops.", 0x31)
+    updated_page(
+        detail,
+        "The official page describes the evening workshops.",
+        0x31,
+    )
 }
 
 #[test]
@@ -216,7 +215,10 @@ fn settle(
         expected
     );
     assert_eq!(watch.admissions.get(), 1);
-    assert!(fixture.store()[0] != before[0], "the winner must durably write");
+    assert!(
+        fixture.store()[0] != before[0],
+        "the winner must durably write"
+    );
 }
 
 fn require_refusal(fixture: &OriginalSourceFixture, holder: EvidenceHolder) -> CompanyDetail {

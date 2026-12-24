@@ -18,6 +18,9 @@ const WRITING_PERMISSION: &str = "allow-manage-writing-preference";
 const WRITING_CAPABILITY: &str = "personal-writing-linux";
 
 const COMPANY_CAPABILITY: &str = "followed-companies-linux";
+// Exercise the real associated native handlers in CI before granting access.
+const UNGRANTED_SOURCE_CHECKS: [&str; 2] =
+    ["check_company_official_source", "retire_company_evidence"];
 const COMPANY_PERMISSIONS: [(&str, &[&str]); 3] = [
     (
         "allow-open-saved-company",
@@ -102,7 +105,7 @@ fn registered_main_commands_have_bundled_permissions() {
     assert!(!registered.is_empty());
     // The writing command has its own Linux-only registration and ACL checks below.
     registered.remove(WRITING_COMMAND);
-    for command in direct_company_commands() {
+    for command in direct_company_commands().chain(UNGRANTED_SOURCE_CHECKS) {
         assert!(registered.remove(command));
         assert!(!granted.contains(command));
     }
@@ -139,7 +142,7 @@ fn the_shared_company_shelf_is_passive_and_direct_actions_are_separate() {
     ]);
     assert_eq!(grants.filter(is_company).collect::<BTreeSet<_>>(), expected);
     let mut expected = expected;
-    expected.extend(direct_company_commands());
+    expected.extend(direct_company_commands().chain(UNGRANTED_SOURCE_CHECKS));
     assert_eq!(
         registered_main_commands()
             .into_iter()
@@ -167,6 +170,27 @@ fn the_selected_company_has_exact_local_linux_grants() {
     let remote = Origin::Remote {
         url: "https://example.test/".parse().unwrap(),
     };
+    for command in UNGRANTED_SOURCE_CHECKS {
+        let expected = format!("#[cfg(target_os = \"linux\")]\nsaved_goal_entries::{command}");
+        assert_eq!(
+            main_handler_entries()
+                .filter(|item| item.rsplit("::").next() == Some(command))
+                .map(|item| item.lines().map(str::trim).collect::<Vec<_>>().join("\n"))
+                .collect::<Vec<_>>(),
+            [expected]
+        );
+        for (window, origin) in [
+            ("main", &Origin::Local),
+            ("other", &Origin::Local),
+            ("main", &remote),
+        ] {
+            assert!(
+                authority
+                    .resolve_access(command, window, "main", origin)
+                    .is_none()
+            );
+        }
+    }
     for (permission, commands) in COMPANY_PERMISSIONS {
         assert_eq!(allow(&manifests, permission).collect::<Vec<_>>(), commands);
         assert!(!permission_ids(&capabilities).contains(permission));
@@ -201,6 +225,13 @@ fn the_selected_company_has_exact_local_linux_grants() {
     let capabilities: BTreeMap<String, Capability> = serde_json::from_value(capabilities).unwrap();
     let manifests: BTreeMap<String, Manifest> = serde_json::from_value(manifests).unwrap();
     let app = &manifests[APP_ACL_KEY];
+    for command in UNGRANTED_SOURCE_CHECKS {
+        assert!(
+            app.permissions
+                .values()
+                .all(|p| !p.commands.allow.iter().any(|c| c == command))
+        );
+    }
     for (permission, commands) in COMPANY_PERMISSIONS {
         for &command in commands {
             let owners = app
@@ -224,6 +255,9 @@ fn the_selected_company_has_exact_local_linux_grants() {
         let selected = get_capabilities(&config, capabilities.clone(), None).unwrap();
         for candidate in [selected, capabilities.clone()] {
             let resolved = Resolved::resolve(&manifests, candidate, target).unwrap();
+            for command in UNGRANTED_SOURCE_CHECKS {
+                assert!(!resolved.allowed_commands.contains_key(command));
+            }
             for command in direct_company_commands() {
                 assert!(!resolved.denied_commands.contains_key(command));
                 let grants = resolved.allowed_commands.get(command);
