@@ -285,6 +285,40 @@ it.each([['save', false], ['save', true], ['check', false], ['check', true]] as 
     expect(wordCopy.mock.calls.map(([command]) => command)).toEqual([review, choose, finish]);
   });
 
+it.each(['review', 'chooser', 'finish'] as const)('settles a retained panel while hidden during %s without replay or focus', async stage => {
+  enable();
+  const data = savedPacketCvFixture(), reference = data.confirmed.reference;
+  let release!: () => void;
+  async function maybeHold(commandStage: typeof stage, value: unknown) {
+    if (commandStage === stage) await new Promise<void>(resolve => { release = resolve; });
+    return value;
+  }
+  const wordCopy = vi.fn<Invoke>(async command => {
+    if (command === review) return maybeHold('review', { state: 'ready', reference, letterIndex: null });
+    if (command === choose) return maybeHold('chooser', { state: 'chosen', reference, letterIndex: null, action: 'save', ticket });
+    return maybeHold('finish', { state: 'saved', reference, letterIndex: null, action: 'save' });
+  });
+  const f = mountSavedPacketFixture(disposals, { data, wordCopy });
+  await f.open();
+  await f.press(offer);
+  if (stage !== 'review') await f.press(save);
+  await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+  try {
+    document.dispatchEvent(new Event('visibilitychange'));
+    const focused = document.activeElement;
+    release();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(f.button(check)?.getAttribute('aria-disabled')).toBe('false');
+    expect(document.activeElement).toBe(focused);
+  } finally { hidden.mockRestore(); }
+  document.dispatchEvent(new Event('visibilitychange'));
+  expect(wordCopy.mock.calls.map(([command]) => command)).toEqual(stage === 'review' ? [review]
+    : stage === 'chooser' ? [review, choose] : [review, choose, finish]);
+  if (stage === 'chooser') expect(f.root.textContent).toContain('Folder choice ended');
+  if (stage === 'finish') expect(f.root.textContent).toContain('Word copy saved');
+});
+
 it('rejects non-v4 tickets, compromised echoes, invalid letter indexes, and leaked native metadata', async () => {
   enable();
   const { confirmed } = savedPacketCvFixture(), reference = confirmed.reference;
