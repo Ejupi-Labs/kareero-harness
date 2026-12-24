@@ -52,6 +52,23 @@ fn request(
     value
 }
 
+// ExportReceipt.binding identifies the editable draft, not the saved file.
+// Compare the full replies returned by the two ordinary read-only paths.
+fn verify_history_receipt(
+    goal: &str,
+    receipt: &Value,
+    history: &Value,
+    check_receipt: impl FnOnce(Value) -> Value,
+) {
+    let checked = check_receipt(json!({"kind":"draft_receipt","goalId":goal,"receipt":receipt}));
+    assert!(
+        history["binding"]["fileVersionId"].is_string()
+            && history["binding"]["opportunity"].is_object()
+            && &checked == history,
+        "History and the original receipt must identify the same saved file"
+    );
+}
+
 fn observe_recovery<T>(
     mode: &str,
     ordinary: impl FnOnce(&str) -> Value,
@@ -285,10 +302,9 @@ fn first_reservation_actor() {
                 };
                 let observed = historical(0, expected);
                 if expected != "unconfirmed" {
-                    assert!(
-                        observed["binding"] == receipts[0]["binding"],
-                        "Check changed the original saved binding"
-                    );
+                    verify_history_receipt(goal, &receipts[0], &observed, |input| {
+                        request(&root, &entries, &offers, false, input, expected)
+                    });
                 }
                 if mode == "cold" {
                     // Neither the equal-byte descendant nor the different file owns it.
