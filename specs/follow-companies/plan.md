@@ -103,6 +103,12 @@ Use the existing shelf and action identifiers in [the workspace stylesheet](../.
 
 Start with a failing pointer comparison. In the previous controlled reader, the original Back node retained focus while its computed outline style was none. Compare the current renderer before and after the change, including the keyboard path and an actual departure from Back. Check the [four edges in the rendered window](quickstart.md#see-where-mouse-focus-remains). Visual evidence, installed storage and spoken feedback each need separate verification.
 
+## Retry a Follow that could not start
+
+For [exact recovery](contracts/retry-the-original-follow-after-a-local-check.md), separate the short in-memory claim in `saved_goal_entries/feature/company_follow.rs` from the existing exclusive writer. Preserve the owner recheck on failure. Extend the passive release in `company_shelf/check.rs` and first-review checks in `company_shelf.rs`. Share the request, identity and winner tests in `company_shelf/follow.rs` with a retry that can only insert a new association. The ordinary save can also record a duplicate, so calling it unconditionally would misattribute a later winner.
+
+Keep the existing Direct command split in `company_records/commands.rs`. Decode the new answer only for the live local Check. Mount Retry in the same form after native and wire controls. Preserve the stock account, receipt, accessibility and installed gates.
+
 ## Recheck the official page on the selected Direct detail
 
 [Check the saved official source](contracts/check-the-saved-official-source.md) is the next Direct increment. Reuse original Ready custody, reviewed publisher proof and the bounded connector. Implement and qualify the existing-only writer separately from the child-local detail authorization and appearance. Verify late writers and equal dispositions in isolated processes before relying on physical denial witnesses. Keep the existing schema, stock foreground entry and passive actions. Do not grant the new source action before independent review.

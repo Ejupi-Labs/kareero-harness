@@ -47,6 +47,8 @@ Use an association-scoped history of exact observation references. An explicit C
 
 A durable committed receipt can be read under later authorized entry to the same scope. The native entry generation and unconfirmed form are transient. Complete restart can recover committed associations and receipts, and never treats loss of an uncommitted transient form or scope proof as a positive absence result. Keep reason and authority out of source requests, unrelated feature records and telemetry.
 
+The [live retry choice](contracts/retry-the-original-follow-after-a-local-check.md) belongs to one native submission in that entry. Retain the original deadline, attempt identity and distinction between still running, definitely stopped before effects, possibly written and verified receipt. Only the definite stop plus an authoritative Check can yield a fresh one-use choice. Neither this choice nor the no-write finding is a new stored outcome.
+
 ## NativeCompanyStoreLifecycle
 
 This is native owner metadata, separate from `CompanyIdentity`, `GoalFollow`, public observations and exact Follow outcome. It is not a renderer token or a feature row that can prove its own ownership. T003A recognizes positively qualified lifecycle evidence on the existing-only path; T003B establishes it under separate explicit approval and exclusive custody. The [canonical reader contract](contracts/company-shelf-reader.md) fixes the exact known framing, additive original-registry table and minimum durable production company schema, stable relational joins, bounds and typed shelf projection. The separately approved writer will populate that same core format; no qualification-only persistent fixture schema may stand in for it.

@@ -133,6 +133,10 @@ When I press **Back to goal** and move off the button before releasing, I can se
 
 On this shelf, draw the normal focus outline whenever Back actually has focus, including during a mouse press and after an outside release that leaves focus there. Keep all four edges visible with the status under the existing [passive release conditions](contracts/company-shelf-reader.md#keep-the-visible-back-group-through-passive-release). Remove the outline when Back loses focus. A hover or an earlier press alone must never show it. Keep the existing behavior for keyboard input, unavailable results, later scrolling, text selection and leaving the window. This refines FR-001 and SC-005.
 
+## Retry a Follow that could not start
+
+After an interrupted save I can check the original attempt locally. When Kareero proves that the attempt could not write, I can [retry the same Follow](contracts/retry-the-original-follow-after-a-local-check.md) if my review is still valid and the company remains unfollowed for this goal. If another request won, I can reopen the saved company without changing it. This refines FR-003, FR-008–FR-011 and SC-004–SC-005.
+
 ## Recheck the official page on the selected Direct detail
 
 [Check the saved official source](contracts/check-the-saved-official-source.md) qualifies FR-005 through FR-011 for an existing Linux Direct association. Check only the saved official source on request. Show a newly observed invitation or its removal, unchanged information and uncertainty distinctly, without replacing the private reason, original outcome or any other goal’s evidence. The page check is a separate action from checking the local receipt.

@@ -24,6 +24,7 @@ export type CompanyShelf = { status: 'unavailable' } | { status: 'first_review' 
 export type CompanyReview = { review: string; goal: string; firstUse: boolean; source: CompanySource };
 export type CompanyFollowResult = { status: 'unconfirmed' }
   | { status: 'saved' | 'already_followed'; company: CompanySummary };
+export type CompanyFollowCheck = CompanyFollowResult | { status: 'not_saved'; retry: string | null };
 export type CompanyHistory = { history: CompanySource[]; more: string | null };
 const sourceCheckStatuses = ['unchanged', 'changed', 'unavailable', 'wrong_publisher', 'unconfirmed'] as const;
 export type CompanySourceCheck = { status: typeof sourceCheckStatuses[number] };
@@ -119,6 +120,11 @@ function outcome(value: unknown): value is CompanyFollowResult {
       && exact(value, ['status', 'company']) && summary(value.company));
 }
 
+function followCheck(value: unknown): value is CompanyFollowCheck {
+  return outcome(value) || (record(value) && value.status === 'not_saved' && exact(value, ['status', 'retry'])
+    && (value.retry === null || canonicalHandle(value.retry)));
+}
+
 function historyFields(value: Record<string, unknown>): boolean {
   return Array.isArray(value.history) && value.history.length <= 20 && value.history.every(source)
     && (value.more === null || isGoalId(value.more));
@@ -128,7 +134,7 @@ function history(value: unknown): value is CompanyHistory {
   return record(value) && exact(value, historyKeys) && historyFields(value);
 }
 
-function evidenceHandle(value: unknown): value is string {
+function canonicalHandle(value: unknown): value is string {
   return typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value)
     && value !== '00000000-0000-0000-0000-000000000000';
 }
@@ -139,7 +145,7 @@ function sourceCheckOutcome(value: unknown): value is CompanySourceCheck {
 
 function details(value: unknown): value is CompanyDetails {
   return record(value) && exact(value, ['company', 'evidence', 'reason', 'original', 'current', 'checkStatus', ...historyKeys])
-    && summary(value.company) && evidenceHandle(value.evidence) && companyText(value.reason, 4096) && source(value.original) && source(value.current)
+    && summary(value.company) && canonicalHandle(value.evidence) && companyText(value.reason, 4096) && source(value.original) && source(value.current)
     && checkStatuses.some(status => status === value.checkStatus) && historyFields(value);
 }
 
@@ -191,7 +197,14 @@ export function createFollowedCompaniesNative(
       catch { /* The owning Direct entry can already have retired the review. */ }
     },
     submit: (reviewId: string, reason: string) => check('submit_company_follow', { review: reviewId, reason }),
-    checkReview: (reviewId: string) => check('check_company_follow', { review: reviewId }),
+    retry(reviewId: string, reason: string, retry: string) {
+      return canonicalHandle(retry) ? check('submit_company_follow', { review: reviewId, reason, retry })
+        : Promise.resolve(unconfirmed);
+    },
+    async checkReview(reviewId: string): Promise<CompanyFollowCheck> {
+      try { return await request('check_company_follow', { review: reviewId }, followCheck) ?? unconfirmed; }
+      catch { return unconfirmed; }
+    },
     async read(company: string) {
       const result = await request('read_followed_company', { company }, details, nativeDeadlineMs, late => {
         if (late.company.company === company) void retireEvidence(company, late.evidence);

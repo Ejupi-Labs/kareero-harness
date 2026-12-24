@@ -2075,3 +2075,197 @@ it.each(['displaced valid reread', 'failed reread'] as const)(
     expect(reads).toBe(3);
   },
 );
+
+async function openUnconfirmedCompanyFollow(call: Invoke, reason: string) {
+  await openSavedGoal(call);
+  action('open-followed-companies').click();
+  await vi.waitFor(() => expect(companyButton('Follow a company')).toBeTruthy());
+  companyButton('Follow a company').click();
+  const url = companyField<HTMLInputElement>('Official company page', source.sourceUrl);
+  const reasonField = companyField<HTMLTextAreaElement>('Why you follow', reason);
+  companyButton('Look up official source').click();
+  await vi.waitFor(() => expect(companyButton('Follow company').getAttribute('aria-disabled')).not.toBe('true'));
+  const submit = companyButton('Follow company');
+  submit.focus();
+  submit.click();
+  await vi.waitFor(() => expect(companyButton('Check this follow')).toBeTruthy());
+  return { url, reasonField };
+}
+
+it('retries only with the exact frozen reason and one fresh choice from the original local Check', async () => {
+  const reason = '  Vorrei conoscere l’officina.\n';
+  const review = id(22), firstChoice = id(61), secondChoice = id(62);
+  let submissions = 0, checks = 0;
+  const call = vi.fn<Invoke>(async command => {
+    switch (command) {
+      case 'read_followed_companies_shelf': return { status: 'first_review' };
+      case 'review_company_source': return { review, goal: goal.title, firstUse: true, source };
+      case 'submit_company_follow':
+        submissions++;
+        if (submissions === 2) throw new Error('No retry response');
+        return submissions === 1 ? { status: 'unconfirmed' } : { status: 'saved', company: railCompany };
+      case 'check_company_follow': return { status: 'not_saved', retry: ++checks === 1 ? firstChoice : secondChoice };
+      case 'read_followed_company': return detail;
+      default: return nativeCompanyRoute(command);
+    }
+  });
+  const { url, reasonField } = await openUnconfirmedCompanyFollow(call, reason);
+  expect(root.querySelector('[data-company-action="retry"]:not([hidden])')).toBeNull();
+  companyButton('Check this follow').click();
+  await vi.waitFor(() => expect(companyButton('Retry follow')).toBeTruthy());
+  const retry = companyButton('Retry follow');
+  expectCompanyIdentity(retry, railCompany, 'Retry follow');
+  expect(document.activeElement).toBe(retry);
+  expect(url.readOnly && reasonField.readOnly).toBe(true);
+  expect(reasonField.value).toBe(reason);
+  expect(root.textContent).toContain('Retry with the same page and reason.');
+  expect(root.textContent).toContain('also sets up saved companies');
+  const submissionCalls = () => call.mock.calls.filter(([name]) => name === 'submit_company_follow');
+  expect(submissionCalls()).toHaveLength(1);
+  retry.click();
+  retry.click();
+  await vi.waitFor(() => expect(document.activeElement).toBe(companyButton('Check this follow')));
+  expect(root.querySelector('[data-company-action="retry"]:not([hidden])')).toBeNull();
+  expect(submissionCalls()).toHaveLength(2);
+  companyButton('Check this follow').click();
+  await vi.waitFor(() => expect(companyButton('Retry follow').getAttribute('aria-disabled')).not.toBe('true'));
+  companyButton('Retry follow').click();
+  await vi.waitFor(() => expect(root.querySelector('[data-company-reason]')?.textContent).toBe(detail.reason));
+  expect(submissionCalls()).toEqual([
+    ['submit_company_follow', { input: { entry: id(3), review, reason } }],
+    ['submit_company_follow', { input: { entry: id(3), review, reason, retry: firstChoice } }],
+    ['submit_company_follow', { input: { entry: id(3), review, reason, retry: secondChoice } }],
+  ]);
+  expect(call.mock.calls.filter(([name]) => name === 'check_company_follow')).toEqual([
+    ['check_company_follow', { input: { entry: id(3), review } }],
+    ['check_company_follow', { input: { entry: id(3), review } }],
+  ]);
+  expect(call.mock.calls.filter(([name]) => name === 'review_company_source')).toHaveLength(1);
+});
+
+it('withdraws a retry choice when Check supersedes it and preserves the later reading selection', async () => {
+  const review = id(22), old = id(61), replacement = id(62);
+  const next = deferred<unknown>();
+  let checks = 0;
+  const call = vi.fn<Invoke>(async command => {
+    switch (command) {
+      case 'read_followed_companies_shelf': return { status: 'empty' };
+      case 'review_company_source': return { review, goal: goal.title, firstUse: false, source };
+      case 'submit_company_follow': return { status: 'unconfirmed' };
+      case 'check_company_follow': {
+        checks++;
+        if (checks === 1) return { status: 'not_saved', retry: old };
+        if (checks === 2) return next.promise;
+        return { status: 'not_saved', retry: old };
+      }
+      default: return nativeCompanyRoute(command);
+    }
+  });
+  await openUnconfirmedCompanyFollow(call, 'Rail opportunities');
+  companyButton('Check this follow').click();
+  await vi.waitFor(() => expect(companyButton('Retry follow')).toBeTruthy());
+  const oldRetry = companyButton('Retry follow');
+  const check = companyButton('Check this follow');
+  check.focus();
+  check.click();
+  oldRetry.click();
+  expect(call.mock.calls.filter(([name]) => name === 'submit_company_follow')).toHaveLength(1);
+  expect(oldRetry.hidden || oldRetry.getAttribute('aria-disabled') === 'true').toBe(true);
+  const quote = root.querySelector('[data-company-review] blockquote')!;
+  const selected = document.createRange();
+  selected.selectNodeContents(quote);
+  const selection = document.getSelection()!;
+  selection.removeAllRanges();
+  selection.addRange(selected);
+  document.dispatchEvent(new Event('selectionchange'));
+  next.resolve({ status: 'not_saved', retry: replacement });
+  try {
+    await vi.waitFor(() => expect(companyButton('Retry follow').getAttribute('aria-disabled')).not.toBe('true'));
+    expect(root.querySelector('[data-company-review] blockquote')).toBe(quote);
+    expect(selection.toString()).toBe(source.excerpt);
+    expect(document.activeElement).toBe(check);
+  } finally {
+    selection.removeAllRanges();
+  }
+  check.click();
+  await vi.waitFor(() => expect(checks).toBe(3));
+  await vi.waitFor(() => expect(check.getAttribute('aria-disabled')).not.toBe('true'));
+  expect(root.textContent).not.toContain('Retry with the same page and reason.');
+  expect(Array.from(root.querySelectorAll('button')).some(button =>
+    button.textContent === 'Retry follow' && !button.hidden && button.getAttribute('aria-disabled') !== 'true',
+  )).toBe(false);
+  expect(call.mock.calls.filter(([name]) => name === 'submit_company_follow')).toHaveLength(1);
+});
+
+it.each([
+  { status: 'not_saved', retry: null },
+  { status: 'not_saved', retry: '00000000-0000-0000-0000-000000000000' },
+  { status: 'not_saved', retry: id(61).replaceAll('-', '') },
+  { status: 'not_saved', retry: id(61), reason: 'Extra field' },
+])('holds a Follow without retry authority after Check returns %j', async reply => {
+  const call = vi.fn<Invoke>(async command => {
+    switch (command) {
+      case 'read_followed_companies_shelf': return { status: 'empty' };
+      case 'review_company_source': return { review: id(22), goal: goal.title, firstUse: false, source };
+      case 'submit_company_follow': return { status: 'not_saved', retry: id(62) };
+      case 'check_company_follow': return reply;
+      default: return nativeCompanyRoute(command);
+    }
+  });
+  await openUnconfirmedCompanyFollow(call, 'Rail opportunities');
+  expect(root.textContent).toContain('The follow is unconfirmed');
+  expect(root.textContent).not.toContain('Retry with the same page and reason.');
+  const check = companyButton('Check this follow');
+  check.click();
+  await vi.waitFor(() => expect(call).toHaveBeenCalledWith('check_company_follow', { input: { entry: id(3), review: id(22) } }));
+  await vi.waitFor(() => expect(check.getAttribute('aria-disabled')).not.toBe('true'));
+  expect(root.textContent).toContain(reply.retry === null
+    ? 'Return to the goal and reopen Followed companies to see what’s saved.'
+    : 'The follow is unconfirmed');
+  expect(root.textContent).not.toContain('Retry with the same page and reason.');
+  expect(call.mock.calls.filter(([name]) => name === 'submit_company_follow')).toHaveLength(1);
+});
+
+it('blocks a held activation key when the exact Check moves focus to Retry', async () => {
+  const call = vi.fn<Invoke>(async command => {
+    switch (command) {
+      case 'read_followed_companies_shelf': return { status: 'empty' };
+      case 'review_company_source': return { review: id(22), goal: goal.title, firstUse: false, source };
+      case 'submit_company_follow': return { status: 'unconfirmed' };
+      case 'check_company_follow': return { status: 'not_saved', retry: id(61) };
+      default: return nativeCompanyRoute(command);
+    }
+  });
+  await openUnconfirmedCompanyFollow(call, 'Rail opportunities');
+  const check = companyButton('Check this follow');
+  check.focus();
+  check.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  check.click(); // The first native keydown would synthesize this click.
+  await vi.waitFor(() => expect(document.activeElement).toBe(companyButton('Retry follow')));
+  const retry = companyButton('Retry follow');
+  const repeated = new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true });
+  const released = new KeyboardEvent('keyup', { key: 'Enter', bubbles: true, cancelable: true });
+  expect(retry.dispatchEvent(repeated)).toBe(false);
+  expect(retry.dispatchEvent(released)).toBe(false);
+  expect(call.mock.calls.filter(([name]) => name === 'submit_company_follow')).toHaveLength(1);
+  retry.click();
+  await vi.waitFor(() => expect(call.mock.calls.filter(([name]) => name === 'submit_company_follow')).toHaveLength(2));
+});
+
+it('never offers an original-form retry from a saved-row Check', async () => {
+  const call = vi.fn<Invoke>(async command => {
+    switch (command) {
+      case 'read_followed_companies_shelf': return { status: 'available', companies: [railCompany] };
+      case 'read_followed_company': return detail;
+      case 'check_saved_company_follow': return { status: 'not_saved', retry: id(61) };
+      default: return nativeCompanyRoute(command);
+    }
+  });
+  await openCompanyDetail(call);
+  await vi.waitFor(() => expect(companyButton('Check saved follow')).toBeTruthy());
+  companyButton('Check saved follow').click();
+  await vi.waitFor(() => expect(root.textContent).toContain('Could not confirm the original follow.'));
+  expect(root.querySelector('[data-company-action="retry"]')).toBeNull();
+  expect(root.querySelector('[data-company-reason]')?.textContent).toBe(detail.reason);
+  expect(call.mock.calls.some(([name]) => name === 'submit_company_follow')).toBe(false);
+});
