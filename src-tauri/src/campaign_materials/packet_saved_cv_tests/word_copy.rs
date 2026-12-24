@@ -125,6 +125,9 @@ fn choice_boundaries(root: &Path, reference: &Value, other: &Value, parent: &Pat
         submitted["input"][field] = wrong;
         assert_eq!(owner.finish("main", root, &submitted), unavailable);
     }
+    let expired = chosen(&owner, root, &request, parent);
+    owner.expire_for_test();
+    assert_eq!(owner.finish("main", root, &expired), unavailable);
     let ticket = chosen(&owner, root, &request, parent);
     assert_eq!(owner.finish("other", root, &ticket), unavailable);
     assert_eq!(owner.finish("main", parent, &ticket), unavailable);
