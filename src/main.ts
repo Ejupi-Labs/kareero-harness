@@ -3,7 +3,7 @@ import type { CvDraftWorkspace, LocalOrderIntent } from './campaign-cv-draft';
 import './styles.css';
 import { button, createStatusPublisher, escapeHtml } from './workspace-controls';
 import { watchPendingGoalFields } from './goal-field-position';
-import { earlierGoalFocus, isEarlierGoal, renderGoalEditor, renderToday, updateGoalFieldError, type Draft, type EarlierGoals, type TodayRead } from './goal-entry';
+import { earlierGoalFocus, isEarlierGoal, renderGoalEditor, renderToday, updateGoalFieldError, watchSavedGoalPress, type Draft, type EarlierGoals, type TodayRead } from './goal-entry';
 import { focusWithoutMovingReadingPosition, focusWorkspaceControl, restoringReadingPosition, revealWorkspaceControl, watchReadingPosition } from './workspace-focus';
 import { captureDocumentScroll } from './document-recovery-feedback';
 import { createConnectionSettings, createNativeConnectionSettingsService } from './connection-settings';
@@ -164,6 +164,11 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   let stopCaretCorrection: (() => void) | undefined;
   let todayPosition = 0;
   const reading = watchReadingPosition(doc);
+  const goalPress = watchSavedGoalPress(root, () => {
+    // Cancel a queued reveal and its resize follow-up on an already focused opener.
+    focusVersion++;
+    reading.trackFocus(null);
+  });
 
   root.innerHTML = `<div class="app-shell"><header class="app-header"><div class="brand"><img src="${markUrl}" alt="" width="32" height="32"><p>Kareero</p></div><nav class="workspace-nav" aria-label="Workspace"><button type="button" class="nav-current" data-action="today" data-focus="nav-today" aria-current="page">Today</button><button type="button" class="nav-link" data-action="settings" data-focus="nav-settings">Settings</button></nav></header><div class="workspace"><main id="main-content" class="content"></main><div class="entrance" aria-hidden="true"></div></div><footer class="app-footer"><details><summary>Artwork notice</summary><p>${escapeHtml(artworkNotice.replace(/^# Kareero artwork\s*/, ''))}</p></details></footer></div>`;
   const shell = root.querySelector<HTMLElement>('.app-shell')!;
@@ -1452,10 +1457,11 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     const preserve = target instanceof HTMLElement && restoringReadingPosition(target);
     // A shortlist retry lands at the heading once. It must not scroll back there after publication.
     const temporaryHeading = tracked && target.matches('.campaign-shortlist > h2');
-    reading.trackFocus(tracked && !preserve && !temporaryHeading ? target : null);
+    const pressed = goalPress.active(target);
+    reading.trackFocus(tracked && !preserve && !temporaryHeading && !pressed ? target : null);
     if (restoringFocus || preserve) return;
     const version = ++focusVersion;
-    if (!tracked) return;
+    if (!tracked || pressed) return;
     queueMicrotask(() => {
       if (disposed || version !== focusVersion || doc.activeElement !== target) return;
       revealWorkspaceControl(target, target.closest<HTMLElement>('[data-focus-context]'));
@@ -1503,6 +1509,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     profile.dispose();
     draftReview?.dispose();
     stopEntrance();
+    goalPress.dispose();
     reading.dispose();
     doc.removeEventListener('focusin', onFocusIn, true);
     stopCaretCorrection?.();
