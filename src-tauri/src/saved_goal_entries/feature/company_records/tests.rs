@@ -244,9 +244,13 @@ impl Entries {
         profile: &std::path::Path,
         issuer: &dyn ApplicantAuthority,
         goal: Uuid,
-        url: &str,
+        addresses: (&str, &str),
+        unsafe_address: &str,
         reason: &str,
+        assert_saved_unchanged: impl FnOnce(),
     ) {
+        let (url, final_url) = addresses;
+        use crate::applicant_enrollment_bootstrap::linux::company_shelf::follow::SourceCheckResponse;
         use provider_connections::company_source::ReadError;
         use std::{cell::Cell, future::ready};
         use tauri::{
@@ -297,8 +301,16 @@ impl Entries {
         .deserialize::<serde_json::Value>()
         .unwrap();
         let rows = response["companies"].as_array().unwrap();
-        assert_eq!(rows.len(), 1);
-        let company = Uuid::parse_str(rows[0]["company"].as_str().unwrap()).unwrap();
+        assert_eq!(rows.len(), 2);
+        let company_at = |domain| {
+            let item = rows
+                .iter()
+                .find(|row| row["officialDomain"] == domain)
+                .unwrap();
+            Uuid::parse_str(item["company"].as_str().unwrap()).unwrap()
+        };
+        let company = company_at("alder.example");
+        let namesake = company_at("other-alder.example");
         let read = || {
             let key = entries
                 .select_company_detail(&caller, Selected { entry, company })
@@ -308,6 +320,7 @@ impl Entries {
             assert_eq!(detail.evidence, key.evidence);
             assert_eq!(detail.reason, reason);
             assert_eq!(detail.current.source_url, url);
+            assert_eq!(detail.current.final_url, final_url);
             assert!(detail.current.channel.is_some());
             (key, detail.check_status)
         };
@@ -316,6 +329,107 @@ impl Entries {
             calls.set(calls.get() + 1);
             ready(Err(ReadError::Unavailable)).await
         };
+        let handed_off = std::cell::RefCell::new(Vec::new());
+        let sink = |address: &str| {
+            handed_off.borrow_mut().push(address.to_owned());
+            Ok(())
+        };
+        let open = |key| entries.open_official_page_with(&main, key, sink).unwrap();
+        let (stale, _) = read();
+        let (live_open, _) = read();
+        assert!(handed_off.borrow().is_empty());
+        for key in [
+            stale,
+            EvidenceKey {
+                company: Uuid::new_v4(),
+                ..live_open
+            },
+            EvidenceKey {
+                evidence: Uuid::new_v4(),
+                ..live_open
+            },
+        ] {
+            assert_eq!(open(key), WebsiteDecision::STALE);
+        }
+        let namesake_key = entries
+            .select_company_detail(
+                &caller,
+                Selected {
+                    entry,
+                    company: namesake,
+                },
+            )
+            .unwrap();
+        let namesake_detail = entries.read_current_company(&main, namesake_key).unwrap();
+        assert_eq!(namesake_detail.company.company, namesake);
+        assert_eq!(namesake_detail.current.source_url, unsafe_address);
+        assert_eq!(
+            open(EvidenceKey {
+                evidence: live_open.evidence,
+                ..namesake_key
+            }),
+            WebsiteDecision::STALE
+        );
+        assert_eq!(
+            open(EvidenceKey {
+                company,
+                ..namesake_key
+            }),
+            WebsiteDecision::STALE
+        );
+        assert_eq!(open(namesake_key), WebsiteDecision::STALE);
+        assert!(handed_off.borrow().is_empty());
+        let (live_open, _) = read();
+        let pending_open = entries.begin_website_open(&caller, live_open).unwrap();
+        assert_eq!(open(live_open), WebsiteDecision::STALE);
+        assert!(entries.begin_official_check(&main, live_open).is_err());
+        let status = entries
+            .finish_website_open(&main, pending_open, |address| {
+                assert!(entries.begin_official_check(&main, live_open).is_err());
+                sink(address)
+            })
+            .unwrap();
+        assert_eq!(status, WebsiteDecision::HANDED_OFF);
+        assert_eq!(handed_off.borrow().as_slice(), [url]);
+        assert_eq!(
+            entries
+                .open_official_page_with(&main, live_open, |_| Err(std::io::Error::other(
+                    "test browser failure"
+                )))
+                .unwrap(),
+            WebsiteDecision::BROWSER_ERROR
+        );
+        let check_first = entries.begin_official_check(&main, live_open).unwrap();
+        assert_eq!(open(live_open), WebsiteDecision::STALE);
+        assert_eq!(check_first.source_url(), url);
+        entries.retire_official_page(&caller, live_open).unwrap();
+
+        let (withdrawn, _) = read();
+        let open_before_withdrawal = entries.begin_website_open(&caller, withdrawn).unwrap();
+        entries.retire_official_page(&caller, withdrawn).unwrap();
+        assert_eq!(
+            entries
+                .finish_website_open(&main, open_before_withdrawal, sink)
+                .unwrap(),
+            WebsiteDecision::STALE
+        );
+        assert_eq!(handed_off.borrow().as_slice(), [url]);
+        assert_eq!(calls.get(), 0);
+        assert_saved_unchanged();
+        let (departing, _) = read();
+        assert_eq!(
+            entries
+                .open_official_page_with(&main, departing, |address| {
+                    sink(address)?;
+                    entries.retire_official_page(&caller, departing).unwrap();
+                    Ok(())
+                })
+                .unwrap(),
+            WebsiteDecision::STALE
+        );
+        assert_eq!(handed_off.borrow().as_slice(), [url, url]);
+        assert_eq!(calls.get(), 0);
+
         let (stale, _) = read();
         let (retired, _) = read();
         assert!(entries.begin_official_check(&main, stale).is_err());
@@ -346,7 +460,36 @@ impl Entries {
         // Losing a reply authorizes only the independent local detail.
         let (last, status) = read();
         assert_eq!(status, "unavailable");
+        assert_eq!(open(last), WebsiteDecision::HANDED_OFF);
+        assert_eq!(handed_off.borrow().as_slice(), [url, url, url]);
         assert_eq!(calls.get(), 2);
+        // Inject a publisher mismatch at the connector-response boundary.
+        // The real source Check persists the disposition; Open rereads it.
+        let pending = entries.begin_official_check(&main, last).unwrap();
+        let reply = entries
+            .finish_official_check(&main, pending, SourceCheckResponse::WrongPublisher)
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(reply).unwrap(),
+            json!({"status":"wrong_publisher"})
+        );
+        let (mismatch, status) = read();
+        assert_eq!(status, "wrong_publisher");
+        assert_eq!(open(mismatch), WebsiteDecision::STALE);
+        assert_eq!(handed_off.borrow().as_slice(), [url, url, url]);
+        assert_eq!(calls.get(), 2);
+
+        // A separate deliberate Check still works after a withheld Open.
+        let pending = entries.begin_official_check(&main, mismatch).unwrap();
+        let reply = entries
+            .finish_official_check(&main, pending, SourceCheckResponse::Unavailable)
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(reply).unwrap(),
+            json!({"status":"unavailable"})
+        );
+        let (last, _) = read();
+        println!("\nKAREERO_COMPANY_SHELF_CHECK website exact=1 crossed=0 withdrawn=0");
         entries
             .change_feature(
                 &caller,
@@ -381,4 +524,19 @@ fn an_overtaken_read_cannot_replace_the_newer_history_cursor_on_the_same_company
     );
     assert_eq!(cursor, actual_page.last().copied());
     assert_eq!(selected.claim(late).unwrap(), 2);
+}
+
+#[test]
+fn website_handoff_has_only_the_narrow_browser_status() {
+    for (reply, status) in [
+        (WebsiteDecision::HANDED_OFF, "handed_off"),
+        (WebsiteDecision::BROWSER_ERROR, "browser_error"),
+        (WebsiteDecision::STALE, "stale"),
+        (WebsiteDecision::UNCONFIRMED, "unconfirmed"),
+    ] {
+        assert_eq!(
+            serde_json::to_value(reply).unwrap(),
+            json!({"status":status})
+        );
+    }
 }

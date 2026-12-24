@@ -211,6 +211,11 @@ fn checked_url(value: &str) -> Option<Url> {
     .then_some(url)
 }
 
+/// Qualify a saved company page locally for default-browser handoff.
+pub fn is_public_company_page(address: &str) -> bool {
+    checked_url(address).is_some()
+}
+
 fn redirected(current: &Url, location: &str) -> Option<Url> {
     if !safe_reference(location) {
         return None;

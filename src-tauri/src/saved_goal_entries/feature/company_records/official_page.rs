@@ -21,6 +21,7 @@ pub(super) enum SourceSelection<T> {
     Reading(EvidenceKey),
     Ready(EvidenceKey, T),
     Checking(EvidenceKey),
+    Opening(EvidenceKey),
 }
 
 impl<T> SourceSelection<T> {
@@ -57,12 +58,32 @@ impl<T> SourceSelection<T> {
         }
     }
 
+    fn claim_open(&mut self, key: EvidenceKey) -> Result<T, Unavailable> {
+        if !matches!(self, Self::Ready(active, _) if *active == key) {
+            return Err(Unavailable);
+        }
+        match std::mem::replace(self, Self::Opening(key)) {
+            Self::Ready(_, value) => Ok(value),
+            _ => Err(Unavailable),
+        }
+    }
+
+    fn opening(&self, key: EvidenceKey) -> bool {
+        matches!(self, Self::Opening(active) if *active == key)
+    }
+
+    fn finish_open(&mut self, key: EvidenceKey, value: T) {
+        if self.opening(key) {
+            *self = Self::Ready(key, value);
+        }
+    }
+
     pub(super) fn checking(&self, key: EvidenceKey) -> bool {
         matches!(self, Self::Checking(active) if *active == key)
     }
 
     pub(super) fn retire(&mut self, key: EvidenceKey) {
-        if matches!(self, Self::Reading(active) | Self::Ready(active, _) | Self::Checking(active) if *active == key)
+        if matches!(self, Self::Reading(active) | Self::Ready(active, _) | Self::Checking(active) | Self::Opening(active) if *active == key)
         {
             *self = Self::Idle;
         }
@@ -113,6 +134,144 @@ impl Entries {
             records.source.retire(key);
             Ok(())
         })
+    }
+}
+
+pub(super) struct PendingWebsiteOpen {
+    caller: Caller,
+    key: EvidenceKey,
+    detail: Box<SourceDetail>,
+}
+
+enum WebsiteAdmission {
+    Stale,
+    Withheld,
+    Address(String),
+}
+
+#[derive(Debug, Eq, PartialEq, Serialize)]
+pub(crate) struct WebsiteDecision {
+    status: &'static str,
+}
+
+impl WebsiteDecision {
+    pub(super) const HANDED_OFF: Self = Self {
+        status: "handed_off",
+    };
+    pub(super) const BROWSER_ERROR: Self = Self {
+        status: "browser_error",
+    };
+    pub(super) const STALE: Self = Self { status: "stale" };
+    pub(super) const UNCONFIRMED: Self = Self {
+        status: "unconfirmed",
+    };
+}
+
+impl Entries {
+    pub(super) fn begin_website_open(
+        &self,
+        caller: &Caller,
+        key: EvidenceKey,
+    ) -> Result<PendingWebsiteOpen, Unavailable> {
+        self.with_company_records(caller, key.entry, |records| {
+            let saved = records.selected(key.entry, key.company)?.saved.clone();
+            let detail = records.source.claim_open(key)?;
+            if saved != *detail.expected.saved() || !detail.witness.current() {
+                records.source.retire(key);
+                return Err(Unavailable);
+            }
+            Ok(PendingWebsiteOpen {
+                caller: caller.clone(),
+                key,
+                detail,
+            })
+        })
+    }
+
+    pub(super) fn finish_website_open<R: tauri::Runtime>(
+        &self,
+        window: &WebviewWindow<R>,
+        pending: PendingWebsiteOpen,
+        sink: impl FnOnce(&str) -> std::io::Result<()>,
+    ) -> Result<WebsiteDecision, Unavailable> {
+        let PendingWebsiteOpen {
+            caller,
+            key,
+            detail,
+        } = pending;
+        if Caller::from_window(window)? != caller {
+            return Err(Unavailable);
+        }
+        let admitted = self.answer_company_query(
+            window,
+            &caller,
+            key.entry,
+            CompanyRead::Detail(detail.expected.saved()),
+            |visit, answer, witness| {
+                let CompanyAnswer::Detail(actual) = answer else {
+                    return Err(Unavailable);
+                };
+                if !visit.records.source.opening(key)
+                    || visit.records.selected(key.entry, key.company)?.saved
+                        != *detail.expected.saved()
+                    || actual.expected != detail.expected
+                    || !detail.witness.current()
+                    || !witness.current()
+                {
+                    return Ok(WebsiteAdmission::Stale);
+                }
+                let address = &actual.expected.current().source_url;
+                if actual.expected.status() == CompanyCheckStatus::WrongPublisher
+                    || !company_source::is_public_company_page(address)
+                {
+                    return Ok(WebsiteAdmission::Withheld);
+                }
+                Ok(WebsiteAdmission::Address(address.clone()))
+            },
+        );
+        let address = match admitted {
+            Ok(WebsiteAdmission::Address(address)) => address,
+            Ok(WebsiteAdmission::Withheld) => {
+                return self.with_company_records(&caller, key.entry, |records| {
+                    records.source.finish_open(key, detail);
+                    Ok(WebsiteDecision::STALE)
+                });
+            }
+            result => {
+                self.retire_official_page(&caller, key)?;
+                return result.map(|_| WebsiteDecision::STALE);
+            }
+        };
+        // The fresh reads and live selection admitted this exact address.
+        // Leave navigation available while the default browser receives it.
+        let result = if sink(&address).is_ok() {
+            WebsiteDecision::HANDED_OFF
+        } else {
+            WebsiteDecision::BROWSER_ERROR
+        };
+        self.with_company_records(&caller, key.entry, |records| {
+            if !records.source.opening(key) {
+                return Ok(WebsiteDecision::STALE);
+            }
+            records.source.finish_open(key, detail);
+            Ok(result)
+        })
+    }
+
+    pub(super) fn open_official_page_with<R: tauri::Runtime>(
+        &self,
+        window: &WebviewWindow<R>,
+        key: EvidenceKey,
+        sink: impl FnOnce(&str) -> std::io::Result<()>,
+    ) -> Result<WebsiteDecision, Unavailable> {
+        let caller = Caller::from_window(window)?;
+        match self.begin_website_open(&caller, key) {
+            Ok(pending) => self.finish_website_open(window, pending, sink),
+            Err(_) => {
+                self.current_company_child(&caller, key.entry)?;
+                Ok(WebsiteDecision::STALE)
+            }
+        }
     }
 }
 

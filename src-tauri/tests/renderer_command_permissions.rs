@@ -19,8 +19,11 @@ const WRITING_CAPABILITY: &str = "personal-writing-linux";
 
 const COMPANY_CAPABILITY: &str = "followed-companies-linux";
 // Exercise the real associated native handlers in CI before granting access.
-const UNGRANTED_SOURCE_CHECKS: [&str; 2] =
-    ["check_company_official_source", "retire_company_evidence"];
+const UNGRANTED_SOURCE_CHECKS: [&str; 3] = [
+    "check_company_official_source",
+    "open_company_source_website",
+    "retire_company_evidence",
+];
 const COMPANY_PERMISSIONS: [(&str, &[&str]); 3] = [
     (
         "allow-open-saved-company",

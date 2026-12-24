@@ -27,11 +27,18 @@ struct OriginalSourceFixture {
 
 impl OriginalSourceFixture {
     fn install() -> Option<Self> {
+        Self::install_page(URL, URL)
+    }
+
+    fn install_page(url: &str, final_url: &str) -> Option<Self> {
         let (location, config) = isolated_application_paths()?;
         confirm_with_original_writing(&location, &config);
         let initial = start_frame(&config, &location);
         let prefix = original_bytes(&config).1;
-        let original = input(&initial, goal(&location)).freeze().unwrap();
+        let mut reviewed = input(&initial, goal(&location));
+        reviewed.observation.source_url = url.into();
+        reviewed.observation.final_url = final_url.into();
+        let original = reviewed.freeze().unwrap();
         let receipt = submit_follow(&config, &location, &original).unwrap();
         assert_eq!(receipt.outcome, FollowOutcome::Saved);
         let pair = pair_location(
@@ -347,17 +354,33 @@ mod processes;
 
 #[test]
 fn only_the_current_detail_can_update_the_original_official_page() {
-    let Some(fixture) = OriginalSourceFixture::install() else {
+    let address = "https://alder.example/works?lang=it&page=2#careers";
+    let final_address = "https://alder.example/published-works";
+    let Some(fixture) = OriginalSourceFixture::install_page(address, final_address) else {
         return;
     };
+    // The durable projection accepts this attributed legacy page, but the
+    // narrower public-page policy must refuse its unsupported query field.
+    let unsafe_address = "https://other-alder.example/works?token=synthetic";
+    let mut namesake = input(&fixture.initial, fixture.original.goal());
+    namesake.observation.source_proof = PROOF.replace("alder.example", "other-alder.example");
+    namesake.observation.source_url = unsafe_address.into();
+    namesake.observation.final_url = "https://other-alder.example/works".into();
+    namesake.observation.channel = None;
+    let namesake = namesake.freeze().unwrap();
+    let namesake_receipt = submit_follow(&fixture.config, &fixture.location, &namesake).unwrap();
+    assert_eq!(namesake_receipt.outcome, FollowOutcome::Saved);
+    assert_ne!(namesake_receipt.company, fixture.receipt.company);
     let issuer = FirstApplicantAuthority::new(fixture.config.clone());
     let saved = fixture.store();
     crate::saved_goal_entries::Entries::verify_official_page(
         &fixture.location,
         &issuer,
         fixture.original.goal(),
-        URL,
+        (address, final_address),
+        unsafe_address,
         REASON,
+        || assert_eq!(fixture.store(), saved),
     );
     let (_, detail) = fixture.read(&fixture.original, fixture.receipt);
     assert_ne!(saved, fixture.store());
