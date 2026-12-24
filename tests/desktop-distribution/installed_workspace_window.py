@@ -162,6 +162,35 @@ def campaign_ancestry(projected):
                  for row in (application, frame))
 
 
+def campaign_document_path(projected):
+    reason = 'campaign-tree'
+    documents = [row for row in projected if row['role'] in ('document web', 'document frame')]
+    require(len(documents) <= 1, reason)
+    if not documents:
+        return None
+    index = {row['id']: row for row in projected}
+    document = documents[0]
+    require(document['role'] == document['native_role'], reason)
+    path = []
+    node = document
+    while node is not None:
+        path.append((node['id'], node['pid'], node['native_role'], node['parent'], node['actual_parent'], node['position']))
+        node = index[node['parent']] if node['parent'] is not None else None
+    require(tuple(reversed(path[-2:])) == campaign_ancestry(projected), reason)
+    return tuple(path)
+
+
+def check_campaign_start_focus(projected):
+    focused = [row for row in projected if 'FOCUSED' in row['states']]
+    # A native focus chain may include the application, frame and document.
+    # Two distinct content branches cannot both own the first keyboard input.
+    if focused:
+        leaf = focused[-1]
+        require(all(row['role'] in ('application', 'frame', 'window', 'scroll pane', 'document web', 'document frame')
+                    and leaf in scoped_rows(projected, row, 'campaign-tree') for row in focused[:-1]),
+                'campaign-tree')
+
+
 def one_exact(rows, expected, roles, reason):
     candidates = [row for row in rows if row['role'] in roles and expected in (row['name'], row['text'])]
     require(len(candidates) == 1 and exact(candidates[0], expected) and 'VISIBLE' in candidates[0]['states'], reason)
@@ -250,12 +279,15 @@ def check_today(rows, viewport, owner):
     require(len(windows) == 1 and windows[0]['role'] in ('frame', 'window')
             and windows[0]['name'] == 'Kareero' and windows[0]['pid'] == owner, 'today-window')
     scope = scoped_rows(rows, windows[0], 'today-tree')
+    verified = []
     for label, roles in (('Today', ('heading',)), ('Today', BUTTON_ROLES), ('Create a goal', BUTTON_ROLES),
                          ('No saved goals yet.', ('paragraph', 'label', 'static', 'text', 'section-text'))):
         node = one_exact(scope, label, roles, 'today-control')
         require(in_view(node, viewport), 'today-clipped')
         if roles == BUTTON_ROLES:
             require({'ENABLED', 'SENSITIVE', 'FOCUSABLE'} <= node['states'], 'today-control')
+        verified.append(node)
+    return verified
 
 
 def command(*args, reason):
@@ -517,6 +549,7 @@ class Window:
         self.observed = set()
         self.window = self.title = None
         self.campaign_ancestry = None
+        self.campaign_document_ancestry = None
         self.closed = False
 
     def installed(self):
@@ -634,24 +667,30 @@ class Window:
             time.sleep(0.15)
         raise WindowFailure(reason)
 
-    def ready_ordinary(self):
+    def ready_ordinary(self, *, empty_today=False):
         deadline = time.monotonic() + 35
         reason = 'campaign-readiness'
         while time.monotonic() < deadline:
             owned = self.owned_windows()
+            pinned = empty_today and getattr(self, 'campaign_ancestry', None) is not None
+            require(not pinned or bool(owned), 'window-identity')
             if owned:
                 require(len(owned) == 1 and owned[0][1:] == (self.process.pid, 'Kareero') and
                         (self.window is None or self.window == owned[0][0]), 'window-identity')
                 self.window, _, self.title = owned[0]
-                if self.foreground(waiting=True):
+                foreground = self.foreground(waiting=True)
+                require(not pinned or foreground, 'window-identity')
+                if foreground:
                     try:
                         rows, viewport = self.snapshot(today=True, interactive=True)
                     except WindowFailure as error:
                         if error.reason == 'window-identity':
                             raise
+                        require(not pinned, 'campaign-tree')
                         reason = 'campaign-tree'
                     else:
                         if not rows:
+                            require(not pinned, 'campaign-tree')
                             reason = 'campaign-readiness'
                             time.sleep(0.15)
                             continue
@@ -659,11 +698,32 @@ class Window:
                         current = campaign_ancestry(complete)
                         former = getattr(self, 'campaign_ancestry', None)
                         require(former is None or current == former, 'campaign-tree')
+                        if empty_today:
+                            self.campaign_ancestry = current
+                            document = campaign_document_path(complete)
+                            previous_document = getattr(self, 'campaign_document_ancestry', None)
+                            require(previous_document is None or document == previous_document, 'campaign-tree')
+                            self.campaign_document_ancestry = document
+                            check_campaign_start_focus(complete)
+                            if document is None:
+                                reason = 'campaign-readiness'
+                                time.sleep(0.15)
+                                continue
                         try:
-                            title = one_exact(complete, 'Today', ('heading',), 'campaign-readiness')
-                            require(in_view(title, viewport), 'campaign-readiness')
-                        except WindowFailure:
-                            reason = 'campaign-readiness'
+                            if empty_today:
+                                verified = check_today(complete, viewport, self.process.pid)
+                                page = next(row for row in complete if row['id'] == document[0][0])
+                                page_rows = scoped_rows(complete, page, 'campaign-tree')
+                                require({'VISIBLE', 'SHOWING'} <= page['states'] and 'EDITABLE' not in page['states']
+                                        and all(row in page_rows for row in verified),
+                                        'campaign-tree')
+                            else:
+                                title = one_exact(complete, 'Today', ('heading',), 'campaign-readiness')
+                                require(in_view(title, viewport), 'campaign-readiness')
+                        except WindowFailure as error:
+                            if empty_today and error.reason not in ('today-control', 'today-clipped'):
+                                raise
+                            reason = error.reason if empty_today else 'campaign-readiness'
                         else:
                             self.campaign_ancestry = current
                             return

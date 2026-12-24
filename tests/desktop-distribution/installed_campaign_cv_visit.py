@@ -176,9 +176,9 @@ def native_source(home, inputs, pins):
                 raise RuntimeError('Source process did not retire.')
 
 
-def app_session(launcher, digest, sample, action):
+def app_session(launcher, digest, sample, action, *, empty_today=False):
     with windows.Desktop(launcher, digest, sample) as desktop, desktop.launch(prepare_workspace=False) as app:
-        app.ready_ordinary()
+        app.ready_ordinary(empty_today=empty_today)
         value = action(app)
         app.close()
         return value
@@ -218,7 +218,8 @@ def desktop_visit(archive, receipt, pins, progress):
         progress.mark('birth-verified')
 
         progress.reason = 'inputs'
-        app_session(launcher, pins.first.desktop, sample, lambda app: actor.create_inputs(actor.Journey(app, progress.mark)))
+        app_session(launcher, pins.first.desktop, sample, lambda app: actor.create_inputs(actor.Journey(app, progress.mark)),
+                    empty_today=True)
         inputs_snapshot = workspace.snapshot()
         changed_files(original, inputs_snapshot, added=(cv.observe.WORKSPACE + '/' + cv.FACT_DB,),
                       modified=(cv.observe.WORKSPACE + '/' + cv.GOAL_DB,))
