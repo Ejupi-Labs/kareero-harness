@@ -1,6 +1,9 @@
 //! Release a passive verified opening only from this native child and its original Campaign snapshot.
 use super::super::public_opening_request::Read;
-use super::{PageOwner, assessment, page_from_snapshot, preview_from_snapshot};
+use super::{
+    Discovery, PageOwner, assessment, employer_search::EmployerDecisions, page_from_snapshot,
+    preview_from_snapshot, proof_key,
+};
 use crate::{
     campaign::{self, Error, Result},
     saved_goal_entries::{
@@ -11,11 +14,32 @@ use std::sync::Arc;
 use tauri::{Manager, WebviewWindow, ipc::Response};
 use uuid::Uuid;
 
+#[derive(Eq, PartialEq)]
+struct ResolvedRead {
+    outcome: PublicReadOutcome,
+    binding: Option<String>,
+}
+
+fn with_discovery<T>(
+    held: &HeldSavedGoal<'_>,
+    request: &Read,
+    action: impl FnOnce(Option<&dyn EmployerDecisions>) -> std::result::Result<T, Unavailable>,
+) -> std::result::Result<T, Unavailable> {
+    #[cfg(feature = "protected-employer-discovery")]
+    if matches!(request, Read::Search(_) | Read::Preview(_)) {
+        return held.with_employer_decisions(|policy| action(Some(policy)));
+    }
+    #[cfg(not(feature = "protected-employer-discovery"))]
+    let _ = (held, request);
+    action(None)
+}
+
 fn project(
     held: &HeldSavedGoal<'_>,
     request: &Read,
     original: Option<(&rusqlite::Connection, crate::store_file::Witness)>,
-) -> Result<String> {
+    decisions: Option<&dyn EmployerDecisions>,
+) -> Result<ResolvedRead> {
     if !held.assessment_history_allowed
         && (!matches!(request, Read::Search(_) | Read::Preview(_)) || original.is_none())
     {
@@ -28,15 +52,22 @@ fn project(
         enrollment_generation: held.applicant.enrollment_generation,
         selection_generation: held.applicant.selection_generation,
     };
-    let source = || {
-        original
-            .map(|(db, witness)| {
-                // Only this destination is held. Another goal's private label has its own read authority.
-                super::project_snapshot(db, witness, held.goal.clone(), campaign::now(), None)
-            })
-            .transpose()
+    let mut binding = None;
+    let mut source = || -> Result<Option<super::Snapshot>> {
+        let discovery = decisions.map(|policy| Discovery { owner, policy });
+        let Some((db, witness)) = original else {
+            // Even a genuinely absent Campaign file requires current decision custody.
+            binding = decisions.map(|policy| {
+                proof_key(&("protected-empty-campaign-v1", owner, held.goal, policy.binding()))
+            }).transpose()?;
+            return Ok(None);
+        };
+        // No other goal's private label is admitted by this grant.
+        let snapshot = super::project_snapshot(db, witness, held.goal.clone(), campaign::now(), None, discovery)?;
+        binding.clone_from(&snapshot.discovery_binding);
+        Ok(Some(snapshot))
     };
-    match request {
+    let wire = match request {
         Read::Search(input) => {
             serde_json::to_string(&page_from_snapshot(source()?, input.clone(), Some(owner))?)
         }
@@ -68,7 +99,8 @@ fn project(
             serde_json::to_string(&receipt)
         }
     }
-    .map_err(|_| Error::StoreUnavailable)
+    .map_err(|_| Error::StoreUnavailable)?;
+    Ok(ResolvedRead { outcome: PublicReadOutcome::Answer(wire), binding })
 }
 
 /// Only a positively verified existing Campaign snapshot can close a cursor.
@@ -167,26 +199,27 @@ mod supported {
             &self,
             held: &HeldSavedGoal<'_>,
             request: &Read,
-            expected: Option<&PublicReadOutcome>,
-        ) -> std::result::Result<PublicReadOutcome, Unavailable> {
+            decisions: Option<&dyn EmployerDecisions>,
+            expected: Option<&ResolvedRead>,
+        ) -> std::result::Result<ResolvedRead, Unavailable> {
             self.with_snapshot(
                 held.profile,
                 held.original_profile,
                 || held.check_current(),
                 |original| {
-                    let outcome = match project(held, request, original) {
-                        Ok(wire) => PublicReadOutcome::Answer(wire),
+                    let outcome = match project(held, request, original, decisions) {
+                        Ok(read) => read,
                         Err(Error::StaleRevision)
                             if original.is_some()
                                 && matches!(request, Read::Search(input) if input.continuation.is_some()) =>
                         {
-                            PublicReadOutcome::StaleCursor
+                            ResolvedRead { outcome: PublicReadOutcome::StaleCursor, binding: None }
                         }
                         Err(_) => return Err(Unavailable),
                     };
                     // A newly closed cursor can safely request an explicit restart.
                     // A different positive result cannot replace the original computation.
-                    if outcome != PublicReadOutcome::StaleCursor
+                    if outcome.outcome != PublicReadOutcome::StaleCursor
                         && expected.is_some_and(|previous| previous != &outcome)
                     {
                         return Err(Unavailable);
@@ -298,6 +331,10 @@ impl PinnedAssessmentSource {
     }
 
     pub(super) fn pin(held: &HeldSavedGoal<'_>, reference: String, at: i64) -> Result<Self> {
+        // Fresh review must share the decision lock with personal publication.
+        if cfg!(feature = "protected-employer-discovery") {
+            return Err(Error::ReviewUnavailable);
+        }
         let original =
             supported::OriginalCampaign::pin(held).map_err(|_| Error::ReviewUnavailable)?;
         let (workspace, observation) = original
@@ -364,7 +401,7 @@ impl PinnedAssessmentSource {
 pub(crate) struct ComputedPublicRead {
     original: supported::OriginalCampaign,
     request: Read,
-    outcome: PublicReadOutcome,
+    outcome: ResolvedRead,
 }
 
 impl ComputedPublicRead {
@@ -374,8 +411,11 @@ impl ComputedPublicRead {
         {
             return Err(Unavailable);
         }
-        let original = supported::OriginalCampaign::pin(held)?;
-        let outcome = original.read(held, &request, None)?;
+        let (original, outcome) = with_discovery(held, &request, |policy| {
+            let original = supported::OriginalCampaign::pin(held)?;
+            let outcome = original.read(held, &request, policy, None)?;
+            Ok((original, outcome))
+        })?;
         Ok(Self {
             original,
             request,
@@ -387,7 +427,10 @@ impl ComputedPublicRead {
         self,
         held: &HeldSavedGoal<'_>,
     ) -> std::result::Result<PublicReadOutcome, Unavailable> {
-        self.original.read(held, &self.request, Some(&self.outcome))
+        with_discovery(held, &self.request, |policy| {
+            self.original.read(held, &self.request, policy, Some(&self.outcome))
+                .map(|read| read.outcome)
+        })
     }
 
     #[cfg(test)]
@@ -441,6 +484,8 @@ pub(crate) fn read_error(purpose: ApplicantPurpose, failure: FeatureReadFailure)
             ApplicantPurpose::Feature(SavedGoalFeature::VerifiedOpenings),
             FeatureReadFailure::StaleParent,
         ) => Error::StaleParent,
+        #[cfg(feature = "protected-employer-discovery")]
+        (ApplicantPurpose::EmployerDiscovery, FeatureReadFailure::StaleParent) => Error::StaleParent,
         _ => Error::ReviewUnavailable,
     }
 }
@@ -457,6 +502,9 @@ pub(crate) fn complete_read(
 pub(crate) async fn read(window: WebviewWindow, child: Uuid, request: Read) -> Result<Response> {
     let feature = SavedGoalFeature::VerifiedOpenings;
     let purpose = match &request {
+        #[cfg(feature = "protected-employer-discovery")]
+        Read::Search(_) | Read::Preview(_) => ApplicantPurpose::EmployerDiscovery,
+        #[cfg(not(feature = "protected-employer-discovery"))]
         Read::Search(_) | Read::Preview(_) => ApplicantPurpose::Feature(feature),
         Read::History { .. } | Read::Check { .. } => ApplicantPurpose::AssessmentHistory,
     };

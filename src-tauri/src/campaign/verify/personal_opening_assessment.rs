@@ -600,6 +600,10 @@ fn assess(
     if let Some(receipt) = check(held, owner, &original)? {
         return Ok(receipt);
     }
+    // A cached review cannot cross the protected writer boundary either.
+    if cfg!(feature = "protected-employer-discovery") {
+        return Err(Error::ReviewUnavailable);
+    }
     let review = visit(owner, |visit| {
         if !visit.matching_review(&original)? {
             return Err(Error::StaleRevision);
