@@ -537,9 +537,6 @@ def publication_caption(tree, choice, context, *, shortlist=False):
     index = index_nodes(tree)
     require('VISIBLE' in owner['states'] and 'EDITABLE' not in owner['states'] and
             (shortlist or 'SHOWING' in owner['states']), view_reason)
-    siblings = [row for row in tree if row['parent'] == owner['parent'] and row['role'] == 'list item']
-    if not shortlist:
-        require(siblings == [owner], view_reason)
     # The visible text and the separate accessible description must both
     # identify this row. Neither one can replace the explicit relation.
     require(caption_words(choice.get('description', '')) == context,
@@ -551,6 +548,9 @@ def publication_caption(tree, choice, context, *, shortlist=False):
             and nearest_item(tree, related, relation_reason)['id'] == owner['id']
             and related['id'] not in ancestors(index, choice)
             and choice['id'] not in ancestors(index, related), relation_reason)
+    siblings = [row for row in tree if row['parent'] == owner['parent'] and row['role'] == 'list item']
+    if not shortlist:
+        require(siblings == [owner], view_reason)
     proof = caption_projection(tree, index, owner, choice, related, context, shortlist=shortlist)
     publication_context(tree, owner, choice, proof, shortlist=shortlist)
     return proof
