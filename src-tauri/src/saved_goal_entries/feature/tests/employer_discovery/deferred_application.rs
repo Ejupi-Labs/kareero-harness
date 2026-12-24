@@ -519,7 +519,12 @@ fn a_later_exclusion_preserves_the_original_application_arrival() {
         return;
     };
     let mut visit = Visit::open(&fixture);
+    let original = visit.approved(0);
     let approved = visit.approved(0);
+    assert_ne!(
+        original.applications[0].mandate_id,
+        approved.applications[1].mandate_id
+    );
     let input = visit.submit(&approved, 0);
     let (ready, observer) = visit.claim(&input).prepare().unwrap();
     let counts = observer.counts();
@@ -533,6 +538,23 @@ fn a_later_exclusion_preserves_the_original_application_arrival() {
     // The whole message has left the protected owner. The receiving end
     // remains untouched until the competing exclusion is durable.
     visit.exclude(DecisionScopeChoice::AllGoals);
+    // The competing approval is still unused. The employer decision must
+    // prevent that second claim even as the earlier message is in flight.
+    let pending = visit.read();
+    let another = visit.submit(&pending, 1);
+    let refused = visit.use_entry(|held| campaign::claim(held, &visit.account, &another));
+    assert!(matches!(
+        refused,
+        Err(AgentError {
+            code: "employer_excluded",
+            ..
+        })
+    ));
+    assert_eq!(
+        visit.use_entry(campaign::reservation_counts).unwrap(),
+        [1, 1, 1]
+    );
+    assert_eq!((counts.entries(), counts.arrivals()), (1, 0));
     let actual = observer.receive().unwrap().unwrap();
     assert_eq!((counts.entries(), counts.arrivals()), (1, 1));
     visit.reopen();
@@ -559,7 +581,7 @@ fn a_later_exclusion_preserves_the_original_application_arrival() {
     visit.retry_refused(&input);
 
     let second = visit.approved(1);
-    let sibling = visit.submit(&second, 1);
+    let sibling = visit.submit(&second, 2);
     let (ready, observer) = visit.claim(&sibling).prepare().unwrap();
     let lost = observer.counts();
     assert_eq!(
@@ -584,8 +606,10 @@ fn a_later_exclusion_preserves_the_original_application_arrival() {
         later.applications[0].receipt.as_ref().unwrap().attempt_id,
         receipt.attempt_id
     );
-    assert_eq!(later.applications[1].status, DeliveryStatus::Uncertain);
-    assert!(later.applications[1].receipt.is_none());
+    assert_eq!(later.applications[1].status, DeliveryStatus::Approved);
+    assert!(later.applications[1].attempt_id.is_none());
+    assert_eq!(later.applications[2].status, DeliveryStatus::Uncertain);
+    assert!(later.applications[2].receipt.is_none());
     assert!(
         visit
             .use_entry(|held| campaign::prevention(held, &sibling.application_id))
