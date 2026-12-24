@@ -807,8 +807,14 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     if (refreshAfterToday) { refreshAfterToday = false; void loadToday(); }
   }
 
+  function mayLeavePrivateExperience() {
+    if (route.kind === 'followed-companies') return companyWorkspace?.mayLeave() ?? true;
+    if (route === exclusionsGoal) return exclusionsWorkspace?.mayLeave() ?? true;
+    return true;
+  }
+
   function leaveCurrentGoal(enter: () => void) {
-    if (leavingGoal) return;
+    if (leavingGoal || !mayLeavePrivateExperience()) return;
     const previous = route;
     const leaveSearch = () => mountedSearchGoal ? search.beforeLeave() : true;
     const leaveWording = checkCvWordingLeave?.() ?? true;
@@ -817,7 +823,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     leavingGoal = true;
     void decision.then(canLeave => {
       leavingGoal = false;
-      if (canLeave && !disposed && previous === route) enter();
+      if (canLeave && !disposed && previous === route && mayLeavePrivateExperience()) enter();
     }, () => { leavingGoal = false; });
   }
 
@@ -922,7 +928,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   }
 
   function returnFromFollowedCompanies() {
-    if (route.kind !== 'followed-companies') return;
+    if (route.kind !== 'followed-companies' || !mayLeavePrivateExperience()) return;
     const { from, child } = route;
     const entry = child ? child.returnToParent() : from.entry;
     epoch++;
@@ -1231,6 +1237,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   }
 
   function enterEditor(resume: boolean) {
+    if (!mayLeavePrivateExperience()) return;
     if (!resume) {
       if (draft) return;
       draft = { title: '', aim: '', id: null, attempt: null, uncertain: false, conflict: false, saving: false, saved: null, message: '', error: null, discardPrompt: false };
@@ -1243,6 +1250,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   }
 
   async function openGoal(id: string, origin: DetailOrigin, returnFocus?: string, expandedSources?: string[], restoreHistoryAccess = false) {
+    if (!mayLeavePrivateExperience()) return;
     epoch++;
     const owner = epoch;
     refreshAfterToday = false;
@@ -1463,15 +1471,21 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       case 'applications':
         if (route.kind === 'today') { epoch++; refreshAfterToday = false; route = {kind: 'applications'}; render(); }
         break;
-      case 'compare-directions': epoch++; refreshAfterToday = false; route = {kind: 'directions'}; render(); break;
+      case 'compare-directions':
+        if (mayLeavePrivateExperience()) { epoch++; refreshAfterToday = false; route = {kind: 'directions'}; render(); }
+        break;
       case 'today': if (route.kind !== 'today') goToday('nav'); break;
-      case 'open-profile': epoch++; refreshAfterToday = false; route = { kind: 'profile' }; render(); break;
+      case 'open-profile':
+        if (mayLeavePrivateExperience()) { epoch++; refreshAfterToday = false; route = { kind: 'profile' }; render(); }
+        break;
       case 'create': enterEditor(false); break;
       case 'resume': enterEditor(true); break;
       case 'back-editor': goToday('editor'); break;
       case 'back-detail': goToday('detail'); break;
       case 'retry-today': if (todayRead !== 'loading') void loadToday(); break;
-      case 'open-goal-draft': epoch++; route = { kind: 'goal-draft' }; render(); break;
+      case 'open-goal-draft':
+        if (mayLeavePrivateExperience()) { epoch++; route = { kind: 'goal-draft' }; render(); }
+        break;
       case 'open-recent': if (recent) void openGoal(recent.id, 'recent'); break;
       case 'open-confirmed': if (confirmed) void openGoal(confirmed.id, 'confirmed'); break;
       case 'open-saved': if (draft?.saved) void openGoal(draft.saved.id, 'saved'); break;
