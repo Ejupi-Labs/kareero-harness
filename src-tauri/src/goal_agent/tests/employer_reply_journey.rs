@@ -140,6 +140,89 @@ fn assert_report(row: &Value, request: &Value, revision: u64) {
     assert_eq!(recorded.offset(), time::UtcOffset::UTC);
 }
 
+#[cfg(target_os = "linux")]
+const INTERVIEW: &str = "The bakery asked for an interview.\nBring a sample menu.";
+#[cfg(target_os = "linux")]
+const OFFER: &str = "Offered the morning shift.";
+
+// Exercise the ordinary recorder after leaving Direct. The disconnected adapter fails
+// every attempt to resolve an account, submit mail or reconcile delivery.
+#[cfg(target_os = "linux")]
+pub(crate) fn record_original_campaign_responses(root: &Path, goal: &str, attempt: uuid::Uuid) {
+    let before = reopen(root, goal);
+    let [app] = before.applications.as_slice() else {
+        panic!("one accepted Campaign application")
+    };
+    assert!(app.status == DeliveryStatus::Sent && app.review.campaign_mail.is_some());
+    assert!(app.receipt.as_ref().unwrap().attempt_id == attempt.to_string());
+    assert!(replies(&before) == json!([]));
+    let owners = ownership(root);
+    assert_ownership(&owners, goal, app, true);
+
+    let interview = request(
+        goal,
+        before.revision,
+        app,
+        "interview",
+        Some("2024-02-29"),
+        INTERVIEW,
+    );
+    let first = submit(root, &interview).expect("record a dated interview locally");
+    assert!(first.revision == before.revision + 1);
+    let offer = request(goal, first.revision, app, "offer", None, OFFER);
+    let second = submit(root, &offer).expect("record an offer with unknown day");
+    assert!(second.revision == first.revision + 1);
+    let history = replies(&second);
+    assert!(history.as_array().is_some_and(|reports| reports.len() == 2));
+    assert_report(&history[0], &interview, first.revision);
+    assert_report(&history[1], &offer, second.revision);
+    for original in [&interview, &offer] {
+        let replay = submit(root, original).expect("recover the exact original request");
+        assert!(replay.revision == second.revision && replies(&replay) == history);
+    }
+    let current = reopen(root, goal);
+    assert!(current.revision == second.revision && replies(&current) == history);
+    assert!(
+        serde_json::to_value(&current.applications).unwrap()
+            == serde_json::to_value(&before.applications).unwrap()
+    );
+    assert!(ownership(root) == owners);
+}
+
+// Read the Agent projection independently in each process. No response text,
+// receipt or account data crosses the process boundary in the test handoff.
+#[cfg(target_os = "linux")]
+pub(crate) fn expected_campaign_responses(root: &Path, goal: &str, attempt: uuid::Uuid) -> Value {
+    let session = reopen(root, goal);
+    let history = replies(&session);
+    let Some([interview, offer]) = history.as_array().map(Vec::as_slice) else {
+        panic!("two verified local responses")
+    };
+    let expected = |row: &Value, revision: u64, response: &str, day: Option<&str>, note: &str| {
+        assert!(row["goalId"] == goal && row["attemptId"] == json!(attempt));
+        assert!(
+            row["response"] == response
+                && row["receivedOn"] == json!(day)
+                && row["note"] == note
+                && row["revision"] == revision
+        );
+        let at = OffsetDateTime::parse(row["recordedAt"].as_str().unwrap(), &Rfc3339).unwrap();
+        assert!(at.offset() == time::UtcOffset::UTC);
+        json!({"revision":revision, "response":response, "receivedOn":day,
+            "note":note, "recordedAt":row["recordedAt"]})
+    };
+    json!([
+        expected(offer, session.revision, "offer", None, OFFER),
+        expected(
+            interview,
+            session.revision - 1,
+            "interview",
+            Some("2024-02-29"),
+            INTERVIEW
+        )
+    ])
+}
+
 type DeliveryClaim = (String, String, String);
 type PostingReservation = (String, Option<String>, String, String, String, i64);
 

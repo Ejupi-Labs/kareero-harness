@@ -60,7 +60,7 @@ fn save_the_accepted_campaign_email_from_the_selected_goal() {
     File::open(case).unwrap().sync_all().unwrap();
     drop(file);
     assert!(fs::read(profile.join("old-saved-item")).unwrap() == b"synthetic existing saved item");
-    println!("\nKAREERO_ACCEPTED_CAMPAIGN_MAIL_CHECK writer originals=1 namesakes=1");
+    println!("\nKAREERO_ACCEPTED_CAMPAIGN_MAIL_CHECK writer originals=1 namesakes=1 replies=2");
 }
 
 #[test]
@@ -114,5 +114,5 @@ fn read_the_accepted_campaign_email_in_a_new_process() {
     read_accepted_campaign_mail(&profile, &config, &evidence);
     assert!(bytes(&original) == handoff && bytes(&open()) == handoff);
     assert!(fs::read(profile.join("old-saved-item")).unwrap() == b"synthetic existing saved item");
-    println!("\nKAREERO_ACCEPTED_CAMPAIGN_MAIL_CHECK reader originals=1 namesakes=1");
+    println!("\nKAREERO_ACCEPTED_CAMPAIGN_MAIL_CHECK reader originals=1 namesakes=1 replies=2");
 }

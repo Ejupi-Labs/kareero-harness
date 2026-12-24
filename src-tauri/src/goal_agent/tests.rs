@@ -17,6 +17,10 @@ use crate::{
     vacancies::{Lead, SavedVacancy, Source},
     vacancy_store::VacancyStore,
 };
+#[cfg(target_os = "linux")]
+pub(crate) use employer_reply_journey::{
+    expected_campaign_responses, record_original_campaign_responses,
+};
 pub(crate) use network_mail_journey::submit_mail as network_mail_attempt;
 pub(crate) use network_mail_journey::{saved_mail_applications, submit_observed_mail};
 use serde_json::value::to_raw_value;
