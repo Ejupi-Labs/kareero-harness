@@ -116,11 +116,14 @@
 .personal-history-list > h2 { margin-block-end: .2rem; }
 .personal-history-counts, .personal-history-attempts { color: var(--muted); }
 .personal-history-limit { margin-block-start: .5rem; }
-.personal-history-entry, .personal-history-attempts {
+.personal-history-entry, .personal-history-attempts, .personal-history-email {
   margin-block-start: 1rem;
   border-block-start: 1px solid var(--border);
   padding-block-start: 1rem;
 }
+.personal-history-email { min-inline-size: 0; }
+.personal-history-email .vacancy-facts dd { min-inline-size: 0; overflow-wrap: anywhere; user-select: text; }
+.personal-history-other-channels { margin-block-start: .65rem; color: var(--muted); }
 .personal-history-original summary {
   inline-size: fit-content;
   padding-block: .45rem;

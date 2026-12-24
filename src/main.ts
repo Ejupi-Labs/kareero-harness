@@ -99,6 +99,7 @@ type Options = {
   vacancyAdapter?: VacancyAdapter;
   readCampaignShortlist?: ReadCampaignShortlist;
   priorApplicationReports?: PriorApplicationReports;
+  campaignEmailHistory?: boolean;
   previousReportSaves?: PreviousReportSaves;
   verifiedOpenings?: (goal: Goal, surface: 'direct' | 'agent') => VerifiedOpeningReader | undefined;
   inboxAdapter?: BrowserInbox;
@@ -429,7 +430,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         page.from.entry = page.child?.returnToParent();
         route = page.from;
         render('campaign-shortlist-heading', restorePosting === true ? { historyReturn: page.posting } : {});
-      }, options.priorApplicationReports, options.retainedInvoke, options.previousReportSaves);
+      }, options.priorApplicationReports, options.retainedInvoke, options.previousReportSaves, options.campaignEmailHistory);
       return;
     }
     if (agentSession && route.kind !== 'agent') { agentSession.dispose(); agentSession = null; }
