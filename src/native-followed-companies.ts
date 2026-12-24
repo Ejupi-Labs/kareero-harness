@@ -145,6 +145,7 @@ function details(value: unknown): value is CompanyDetails {
 
 export function createFollowedCompaniesNative(
   child: SavedGoalFeatureEntry<'followed_companies'>, call: Invoke = invoke, onOwnerLoss?: () => void,
+  officialCompanyChecks = false,
 ) {
   function request<T>(
     command: string, input: Record<string, unknown>, accept: (value: unknown) => value is T,
@@ -170,6 +171,7 @@ export function createFollowedCompaniesNative(
   }
 
   async function retireEvidence(company: string, evidence: string) {
+    if (!officialCompanyChecks) return;
     try {
       await request('retire_company_evidence', { company, evidence }, (value): value is null => value === null);
     } catch { /* The owning Direct entry can already have retired the evidence. */ }
@@ -181,6 +183,7 @@ export function createFollowedCompaniesNative(
   }
 
   return {
+    officialCompanyChecks,
     readShelf: () => request('read_followed_companies_shelf', {}, shelf),
     review: (url: string) => request('review_company_source', { url }, review),
     retire: async (reviewId: string) => {
@@ -201,6 +204,7 @@ export function createFollowedCompaniesNative(
     },
     checkSaved: (company: string) => check('check_saved_company_follow', { company }),
     async checkOfficialSource(company: string, evidence: string): Promise<CompanySourceCheck> {
+      if (!officialCompanyChecks) return { status: 'unconfirmed' };
       try {
         return await request('check_company_official_source', { company, evidence }, sourceCheckOutcome, officialCheckDeadlineMs)
           ?? { status: 'unconfirmed' };

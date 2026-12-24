@@ -457,7 +457,7 @@ export function mountFollowedCompanies(
         <div class="actions">${companyButton('Check saved follow', 'check-saved', false,
           `aria-label="Check saved follow · ${escapeHtml(identity)}"`)}</div>
         <p data-company-check-note role="status" aria-live="polite" aria-atomic="true"></p>
-        <div class="company-source-check">
+        <div class="company-source-check"${native.officialCompanyChecks ? '' : ' hidden'}>
           <p id="company-check-page" class="hint">Checks the saved page ${escapeHtml(value.original.sourceUrl)}. No application is sent.</p>
           <div class="actions">
             ${companyButton('Check official source', 'check-official', false,
@@ -543,7 +543,7 @@ export function mountFollowedCompanies(
       }
 
       listen('check-official', detailSignal, trigger => {
-        if (activeEvidence !== value.evidence) return;
+        if (!native.officialCompanyChecks || activeEvidence !== value.evidence) return;
         disable(trigger, true);
         const focus = focusLease(trigger, detailSignal);
         sourceNotice.textContent = `Checking the official page for ${identity}…`;
