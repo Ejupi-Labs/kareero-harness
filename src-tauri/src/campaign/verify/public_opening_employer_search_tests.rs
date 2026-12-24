@@ -8,6 +8,34 @@ use crate::campaign::verify::{self, RouteOutcome, RouteRequest};
 use std::path::Path;
 use uuid::Uuid;
 
+#[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
+pub(in crate::campaign) use super::employer_settlement_tests::board_mail_job;
+
+#[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
+pub(in crate::campaign) fn saved_employer_page(
+    root: &Path,
+    campaign_id: Uuid,
+    verification_id: Uuid,
+) -> Option<String> {
+    let mut db = crate::campaign::open(root, false).unwrap().unwrap();
+    let tx = db.transaction().unwrap();
+    let groups = super::publication_groups(&tx).unwrap();
+    let mut rows = groups
+        .values()
+        .flat_map(|group| &group.verified)
+        .filter(|row| {
+            row.current_campaign
+                && row.origin.campaign_id == campaign_id
+                && row.observation.verification_id == verification_id
+        });
+    let exact = rows.next()?;
+    assert!(rows.next().is_none());
+    exact
+        .employer_page
+        .as_ref()
+        .map(|page| page.company_url().to_owned())
+}
+
 const NOW: i64 = 20;
 const ALDER: Uuid = Uuid::from_u128(1);
 const NAMESAKE: Uuid = Uuid::from_u128(2);

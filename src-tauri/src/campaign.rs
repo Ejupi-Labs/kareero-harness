@@ -1994,5 +1994,7 @@ where
 pub(crate) mod draft_order_fixture;
 #[cfg(test)]
 mod tests;
+#[cfg(all(test, target_os = "linux", feature = "protected-employer-discovery"))]
+pub(crate) use tests::review_employer_packets;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use tests::{save_personal_report_occurrences, save_report_email_occurrences};
