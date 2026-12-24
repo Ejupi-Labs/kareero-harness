@@ -543,7 +543,10 @@ fn personal_report_commands_have_one_distinct_local_main_permission() {
             .map(String::as_str)
             .collect::<Vec<_>>();
         assert_eq!(grants, [permission]);
-        assert_eq!(HOST.matches(command).count(), 1);
+        let registrations = main_handler_entries()
+            .filter(|entry| entry.rsplit("::").next() == Some(command))
+            .count();
+        assert_eq!(registrations, 1, "Expected one registration for {command}");
     }
     for (name, cap) in capabilities.as_object().unwrap() {
         if name != "main-window" {
