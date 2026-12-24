@@ -1844,3 +1844,103 @@ it('treats a contradictory saved reread as unconfirmed and does not replace the 
   expect(reads).toBe(2);
   expect(call.mock.calls.filter(([name]) => name === 'check_company_official_source')).toHaveLength(1);
 });
+
+it.each(['nested scroll', 'manual wheel', 'collapsed selection', 'collapsed selection without event', 'stable selection notification'] as const)(
+  'uses the exact reading position at check settlement after a %s', async interaction => {
+    const settlement = deferred<unknown>();
+    let reads = 0;
+    const call = vi.fn<Invoke>(async command => {
+      switch (command) {
+        case 'read_followed_companies_shelf': return { status: 'available', companies: [railCompany] };
+        case 'read_followed_company': return ++reads === 1 ? beforeOfficialCheck : afterOfficialCheck;
+        case 'check_company_official_source': return settlement.promise;
+        case 'retire_company_evidence': return null;
+        default: return nativeCompanyRoute(command);
+      }
+    });
+    await openCompanyDetail(call);
+    await vi.waitFor(() => expect(companyButton('Check official source')).toBeTruthy());
+    const official = companyButton('Check official source');
+    const sourcePane = root.querySelector<HTMLElement>('[data-company-current-source]')!;
+    const quote = sourcePane.querySelector('blockquote')!;
+    const text = quote.firstChild!;
+    const selection = document.getSelection()!;
+    official.focus();
+    selection.collapse(text, 1);
+    try {
+      official.click();
+      await vi.waitFor(() => expect(call).toHaveBeenCalledWith(
+        'check_company_official_source', sourceInput(railCompany, beforeOfficialCheck.evidence),
+      ));
+      if (interaction === 'nested scroll') {
+        sourcePane.scrollTop = 42;
+        sourcePane.dispatchEvent(new Event('scroll'));
+      } else if (interaction === 'manual wheel') {
+        sourcePane.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 40 }));
+      } else {
+        if (interaction !== 'stable selection notification') selection.collapse(text, 2);
+        if (interaction !== 'collapsed selection without event') document.dispatchEvent(new Event('selectionchange'));
+      }
+      settlement.resolve({ status: 'changed' });
+      if (interaction === 'stable selection notification') {
+        await vi.waitFor(() => expect(root.querySelector('[data-company-current-source]')?.textContent)
+          .toContain(currentSource.excerpt));
+        expect(reads).toBe(2);
+      } else {
+        await vi.waitFor(() => expect(companyButton('View saved result')).toBeTruthy());
+        expect(root.querySelector('[data-company-current-source] blockquote')).toBe(quote);
+        expect(sourcePane.querySelector('time')?.dateTime).toBe(new Date(source.observedAt * 1000).toISOString());
+        expect(document.activeElement).toBe(official);
+        expect(selection.anchorNode).toBe(text);
+        expect(selection.anchorOffset).toBe(interaction.startsWith('collapsed') ? 2 : 1);
+        expect(selection.isCollapsed).toBe(true);
+        expect(sourcePane.scrollTop).toBe(interaction === 'nested scroll' ? 42 : 0);
+        expect(reads).toBe(1);
+      }
+      expect(call.mock.calls.filter(([name]) => name === 'check_company_official_source')).toHaveLength(1);
+    } finally {
+      selection.removeAllRanges();
+    }
+  },
+);
+
+it('keeps an explicit local read after the official check deadline and ignores its late answer', async () => {
+  const settlement = deferred<unknown>();
+  let reads = 0;
+  const call = vi.fn<Invoke>(async command => {
+    switch (command) {
+      case 'read_followed_companies_shelf': return { status: 'available', companies: [railCompany] };
+      case 'read_followed_company': return ++reads === 1 ? beforeOfficialCheck : afterOfficialCheck;
+      case 'check_company_official_source': return settlement.promise;
+      case 'retire_company_evidence': return null;
+      default: return nativeCompanyRoute(command);
+    }
+  });
+  await openCompanyDetail(call);
+  await vi.waitFor(() => expect(companyButton('Check official source')).toBeTruthy());
+  vi.useFakeTimers();
+  try {
+    const official = companyButton('Check official source');
+    official.focus();
+    official.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(call.mock.calls.filter(([name]) => name === 'check_company_official_source')).toEqual([
+      ['check_company_official_source', sourceInput(railCompany, beforeOfficialCheck.evidence)],
+    ]);
+    await vi.advanceTimersByTimeAsync(20_001);
+    const local = companyButton('Read saved evidence');
+    expect(reads).toBe(1);
+    local.focus();
+    local.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reads).toBe(2);
+    expect(root.querySelector('[data-company-current-source]')?.textContent).toContain(currentSource.excerpt);
+    settlement.resolve({ status: 'changed' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(root.textContent).toContain('Showing saved evidence');
+    expect(root.textContent).not.toContain('Official source changed for Alder Works');
+    expect(call.mock.calls.filter(([name]) => name === 'check_company_official_source')).toHaveLength(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
