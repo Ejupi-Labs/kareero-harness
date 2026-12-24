@@ -190,6 +190,41 @@ pub(super) fn record_claim(
     Ok(())
 }
 
+// A settlement extends the original use, including both reservations.
+// A substituted receipt in the public session must fail the next read.
+fn accepted_binding(prior: [u8; 32], receipt: &DeliveryReceipt) -> Result<[u8; 32]> {
+    store::digest(&("protected-campaign-acceptance-v1", prior, receipt))
+}
+
+pub(super) fn record_acceptance(
+    tx: &Transaction<'_>,
+    app: &Application,
+    proof: &Evidence,
+) -> Result<()> {
+    let receipt = app.receipt.as_ref().ok_or_else(unavailable)?;
+    if proof.approval.is_none()
+        || proof.prevented.is_some()
+        || app.status != DeliveryStatus::Sent
+        || app.attempt_id.as_ref() != Some(&receipt.attempt_id)
+    {
+        return Err(unavailable());
+    }
+    let digest = accepted_binding(proof.binding, receipt)?;
+    if tx.execute(
+        "UPDATE application_uses SET binding=?1 WHERE attempt=?2 AND mandate=?3 AND binding=?4",
+        params![
+            digest.as_slice(),
+            receipt.attempt_id,
+            app.mandate_id,
+            proof.binding.as_slice()
+        ],
+    )? != 1
+    {
+        return Err(unavailable());
+    }
+    Ok(())
+}
+
 fn prevention_binding(binding: [u8; 32], attempt: &str, reason: Prevention) -> Result<[u8; 32]> {
     store::digest(&(
         "protected-campaign-prevention-v1",
@@ -310,6 +345,9 @@ pub(super) fn original(
         return Err(unavailable());
     }
     result.binding = use_binding(db, result.binding, goal, app, &request)?;
+    if let Some(receipt) = &app.receipt {
+        result.binding = accepted_binding(result.binding, receipt)?;
+    }
     if hash != result.binding.as_slice() {
         return Err(unavailable());
     }

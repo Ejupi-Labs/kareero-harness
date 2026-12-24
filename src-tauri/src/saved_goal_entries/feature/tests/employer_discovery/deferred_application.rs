@@ -255,6 +255,11 @@ fn an_original_campaign_approval_cannot_resume_after_reinstatement() {
     let mut conflict = visit.approve(&recovered, 1);
     conflict.request_id = approve.request_id.clone();
     assert_eq!(visit.apply(&conflict).unwrap_err().code, "request_conflict");
+    visit
+        .use_entry(|held| {
+            campaign::integrity::require_original_approval(held, &recovered.applications[0].id)
+        })
+        .unwrap();
     let send = visit.submit(&recovered, 0);
     visit.exclude(DecisionScopeChoice::AllGoals);
     let blocked = visit.use_entry(|held| campaign::claim(held, &visit.account, &send));
@@ -513,6 +518,11 @@ fn a_later_exclusion_preserves_the_original_application_arrival() {
         .unwrap();
     assert_eq!(result.applications[0].status, DeliveryStatus::Sent);
     let receipt = result.applications[0].receipt.as_ref().unwrap();
+    visit
+        .use_entry(|held| {
+            campaign::integrity::require_original_receipt(held, &input.application_id)
+        })
+        .unwrap();
     assert_eq!(
         visit.use_entry(campaign::reservation_counts).unwrap(),
         [1, 1, 1]

@@ -18,6 +18,9 @@ pub(crate) use crate::goal_agent::types::{
 mod binding;
 mod local_transport;
 
+#[cfg(test)]
+pub(crate) mod integrity;
+
 /// A prepared, native, disposable account. Construction is separate from
 /// holding a saved goal or reserving any application files.
 pub(crate) struct LocalAccount(Account);
@@ -652,6 +655,7 @@ pub(crate) fn accept(held: &HeldSavedGoal<'_>, arrival: Acceptance) -> Result<Se
                 provider_ref: reference,
                 settled_at: now()?,
             });
+            binding::record_acceptance(tx, app, &proof)?;
             session.event(
                 "delivery_outcome",
                 "The local receiver accepted the reviewed application.",
