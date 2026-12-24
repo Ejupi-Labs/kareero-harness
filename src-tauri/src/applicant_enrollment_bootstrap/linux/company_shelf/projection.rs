@@ -555,5 +555,6 @@ pub(super) fn read_scope(
         }
         companies.push(company);
     }
+    super::follow::verify_duplicate_decisions(rows, ready, goal)?;
     Ok(companies)
 }

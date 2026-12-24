@@ -146,26 +146,65 @@ fn require_owner(ready: &ReadyShelf, follow: &ConfirmedFollow) -> Result<()> {
 
 fn matches_first_binding(ready: &ReadyShelf, follow: &ConfirmedFollow) -> Result<bool> {
     require_owner(ready, follow)?;
+    recorded_original(
+        ready,
+        follow.goal(),
+        follow.request(),
+        follow.intent_digest(),
+    )
+}
+
+fn recorded_original(
+    ready: &ReadyShelf,
+    goal: Uuid,
+    request: Uuid,
+    intent: [u8; 32],
+) -> Result<bool> {
     let original = ready.first_provisioning();
-    // In a Ready store, a valid later request does not match the first
-    // operation and can never be substituted for it.
-    if [
-        original.migration_operation,
-        original.provisioning_operation,
-    ]
-    .contains(&follow.request())
-    {
-        return Ok(false);
-    }
-    let digest = follow
+    let digest = original
+        .owner
         .provisioning_digest(
             original.namespace,
             original.migration_operation,
             original.migration_intent,
             original.provisioning_operation,
+            (goal, request, intent),
         )
         .map_err(|_| PrivateStoreUnavailable)?;
     Ok(digest == original.provisioning_intent)
+}
+
+/// The independent first provisioning authorizes a save, never a duplicate.
+/// Check once per scoped projection, including when a later request claims
+/// the same original reason and observation. The verified store caps the
+/// number of outcomes and the ordered keyset only moves forward.
+pub(super) fn verify_duplicate_decisions(
+    rows: &PreparedRows<'_>,
+    ready: &ReadyShelf,
+    goal: Uuid,
+) -> Result<()> {
+    let mut previous = Uuid::nil();
+    loop {
+        let next: Option<(Vec<u8>, Vec<u8>)> = rows
+            .query_row(
+                "SELECT request,intent_digest FROM followed_company_follow_outcomes
+             WHERE goal=?1 AND outcome='already_followed' AND request>?2
+             ORDER BY request LIMIT 1",
+                params![goal.as_bytes().as_slice(), previous.as_bytes().as_slice()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let Some((request, intent)) = next else {
+            return Ok(());
+        };
+        let request = uuid(request)?;
+        if request <= previous
+            || recorded_original(ready, goal, request, projection::digest(intent)?)?
+        {
+            return Err(PrivateStoreUnavailable);
+        }
+        previous = request;
+    }
 }
 
 fn require_first_binding(ready: &ReadyShelf, follow: &ConfirmedFollow) -> Result<()> {
@@ -446,6 +485,10 @@ pub(crate) fn save(
     let labels = projection::read(rows, ready, follow.goal())?;
     if let Some(recorded) = RecordedOutcome::by_request(rows, follow.request(), None)? {
         return check_attempt(rows, ready, follow, recorded).map(|_| ());
+    }
+    if !fresh && matches_first_binding(ready, follow)? {
+        // Never reconstruct a missing first outcome in a settled namespace.
+        return Err(PrivateStoreUnavailable);
     }
     let observation = follow.observation();
     let label = projection::reviewed_company_label(observation)?;

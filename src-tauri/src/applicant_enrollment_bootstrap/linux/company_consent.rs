@@ -216,12 +216,35 @@ impl ConfirmedFollow {
         original_migration: [u8; 32],
         provisioning: Uuid,
     ) -> Result<[u8; 32], Unconfirmed> {
-        if namespace.is_nil()
+        self.owner().provisioning_digest(
+            namespace,
+            migration,
+            original_migration,
+            provisioning,
+            (self.goal(), self.request(), self.intent_digest()),
+        )
+    }
+}
+
+impl OwnerBinding {
+    /// Use the same canonical decision for a submitted intent and a stored
+    /// receipt. A discarded duplicate proposal is never reconstructed.
+    pub(super) fn provisioning_digest(
+        &self,
+        namespace: Uuid,
+        migration: Uuid,
+        original_migration: [u8; 32],
+        provisioning: Uuid,
+        (goal, request, intent): (Uuid, Uuid, [u8; 32]),
+    ) -> Result<[u8; 32], Unconfirmed> {
+        if goal.is_nil()
+            || request.is_nil()
+            || namespace.is_nil()
             || migration.is_nil()
-            || migration == self.request()
+            || migration == request
             || provisioning.is_nil()
             || provisioning == migration
-            || provisioning == self.request()
+            || provisioning == request
         {
             return Err(Unconfirmed);
         }
@@ -230,14 +253,14 @@ impl ConfirmedFollow {
         binding(
             b"kareero-company-provisioning-v1",
             (
-                self.owner().canonical(),
+                self.canonical(),
                 id_hex(namespace),
                 id_hex(migration),
                 Hex(original_migration),
                 id_hex(provisioning),
-                id_hex(self.goal()),
-                id_hex(self.request()),
-                Hex(self.intent_digest()),
+                id_hex(goal),
+                id_hex(request),
+                Hex(intent),
             ),
         )
     }
