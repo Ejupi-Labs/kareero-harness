@@ -17,7 +17,9 @@ const saveId = id(316);
 const posting: PostingReference = { goalTitle: goal.title, title: original.review.draft.source.listingTitle,
   organization: 'Synthetic Warehouse', sourceUrl: 'https://boards.greenhouse.io/sample/jobs/42' };
 const namesake = { ...posting, sourceUrl: 'https://boards.greenhouse.io/sample/jobs/43' };
-const row = { ...draftContext, title: posting.title, rank: 1, disposition: 'eligible' as const, sourceHost: 'boards.greenhouse.io',
+if (!draftContext.campaignId || draftContext.pantaContextId) throw new Error('Expected the original Campaign posting');
+const row = { ...draftContext, campaignId: draftContext.campaignId, title: posting.title, rank: 1,
+  disposition: 'eligible' as const, sourceHost: 'boards.greenhouse.io',
   organization: posting.organization, sourceUrl: posting.sourceUrl, location: null, holds: [], findings: [], unresolvedCitations: [] };
 const otherRow = { ...row, assessmentId: id(318), sourceUrl: namesake.sourceUrl };
 const note = 'I was invited for an interview on the early shift.';
