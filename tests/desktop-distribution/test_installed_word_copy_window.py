@@ -74,7 +74,11 @@ class PacketWindow(unittest.TestCase):
         self.assertEqual((choice['id'], role['id']), ('choice', 'role'))
         tree.insert(4, row('caption-text', 'caption', 'text', f'{FILE.filename} · DOCX Version {VERSION}'))
         self.assertEqual(actor.library_choice(tree, FILE)[0]['id'], 'choice')
-        for fault in ('missing label', 'wrong version', 'additional selection', 'wrong role branch'):
+        tree = library()
+        tree.pop()
+        self.assertIsNone(actor.library_choice(tree, FILE)[1])
+        for fault in ('missing label', 'empty labels', 'ambiguous labels', 'wrong version',
+                      'additional selection', 'wrong role branch'):
             with self.subTest(fault=fault):
                 tree = library()
                 if fault == 'missing label':

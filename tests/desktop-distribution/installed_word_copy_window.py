@@ -135,13 +135,16 @@ def library_choice(tree, document):
     require(len(choice['label_ids']) == 1 and
             not any('CHECKED' in row['states'] for row in checkboxes if row != choice), phase)
     roles = [row for row in tree if row['native_role'] in cv.SELECTS and VISIBLE <= row['states']
-             and caption_ids.intersection(row['label_ids'])]
+             and (row in scope or caption_ids.intersection(row['label_ids']) or
+                  row['name'] == f'Use as {caption}')]
     if not roles:
         return choice, None
     role = unique(roles, phase)
-    other = set(role['label_ids']) - caption_ids
-    label = unique((index[key] for key in other if key in index), phase)
-    require(role in scope and label in scope and len(role['label_ids']) == 2 and cv.values(label) == {'Use as'}, phase)
+    labels = set(role['label_ids'])
+    require(role in scope and len(role['label_ids']) == len(labels) == 2
+            and len(labels & caption_ids) == 1, phase)
+    label = index.get(next(iter(labels - caption_ids)))
+    require(label in scope and cv.values(label) == {'Use as'}, phase)
     return choice, role
 
 
