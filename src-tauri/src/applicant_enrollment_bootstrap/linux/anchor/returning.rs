@@ -143,7 +143,8 @@ pub(super) fn with_account_control<T>(
     let receipt_file = open_child(path.last(), ORIGINAL, libc::O_RDONLY | libc::O_NONBLOCK)?;
     ancestry.observe(&receipt_file, true)?;
     let control_names = AbsentReadNames::observe(path.last(), &[PENDING, settlement::STAGED])?;
-    let (control, origin, digest) = read_published_control(&path, &receipt_file)?;
+    let (control, origin, publication_bytes) = read_published_control(&path, &receipt_file)?;
+    let digest: [u8; 32] = Sha256::digest(&publication_bytes).into();
     let settlement = HeldSettlement::open(path.last(), &digest)?;
     let evidence = settlement.evidence();
     if origin.version != 2
@@ -173,6 +174,7 @@ pub(super) fn with_account_control<T>(
         path,
         control,
         original: origin.clone(),
+        publication_bytes,
         review: Box::new(scope),
         context: origin.recovery_context,
     };

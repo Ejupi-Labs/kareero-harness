@@ -65,7 +65,7 @@ fn empty_originals() -> OriginalPage {
 }
 
 fn decision_rows(
-    rows: &PreparedRows<'_>,
+    ledger: &PassiveLedger<'_, '_>,
     held: &Authority<'_>,
     requests: &Requests<'_>,
     position: PagePart<&ShelfCursor>,
@@ -75,7 +75,7 @@ fn decision_rows(
         PagePart::Continue(cursor) => Some(cursor),
         PagePart::End => return Ok(empty_decisions()),
     };
-    let page = prepared::shelf(rows, held, cursor).map_err(|_| Unconfirmed)?;
+    let page = ledger.shelf(held, cursor).map_err(|_| Unconfirmed)?;
     let qualified = page
         .rows
         .into_iter()
@@ -196,9 +196,9 @@ pub(crate) fn read_page(
             custody,
             requests,
             account,
-            |rows, held, history, recovery| {
+            |_, held, ledger, recovery| {
                 let stamp = HistoryStamp {
-                    ledger: history.head,
+                    ledger: ledger.history().head,
                     requests: Some(requests.position()),
                     unresolved: recovery == Recovery::Pending,
                 };
@@ -212,7 +212,7 @@ pub(crate) fn read_page(
                 let decisions = if stamp.unresolved {
                     None
                 } else {
-                    Some(decision_rows(rows, held, requests, position.decisions)?)
+                    Some(decision_rows(&ledger, held, requests, position.decisions)?)
                 };
                 let originals = original_rows(
                     held,

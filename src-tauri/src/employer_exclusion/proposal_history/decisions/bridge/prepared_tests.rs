@@ -19,6 +19,14 @@ const DIRECTORY: &str = "workspace";
 const MAIN: &str = "exclusions.sqlite3";
 const JOURNAL: &str = "exclusions.sqlite3-journal";
 
+thread_local! {
+    static LEDGER_LOADS: Cell<usize> = const { Cell::new(0) };
+}
+
+pub(super) fn observe_ledger_load() {
+    LEDGER_LOADS.with(|loads| loads.set(loads.get() + 1));
+}
+
 fn id(value: u128) -> Uuid {
     Uuid::from_u128(value)
 }
@@ -183,6 +191,69 @@ impl adapter::HeldAccount for Fixture {
             Intent::RetainedOriginal => self.retained.borrow().iter().any(|entry| entry == bytes),
         }
     }
+}
+
+#[test]
+fn one_passive_ledger_supplies_the_shelf_and_exact_request_check() {
+    let owner = Fixture::new();
+    let original = owner.freeze(DecisionScopeChoice::ThisGoal);
+    let first = owner.submit(LedgerHead::empty(), &original, 2_000);
+
+    let observe = |expected: LedgerHead, rows_expected| {
+        owner
+            .read(|rows| {
+                let before = LEDGER_LOADS.with(Cell::get);
+                let ledger = adapter::passive_ledger(rows, &owner)?;
+                assert_eq!(ledger.history().head, expected);
+                let page = ledger.shelf(&owner, None)?;
+                assert_eq!(page.rows.len(), rows_expected);
+                let receipt = ledger.check_original(&owner, original.as_bytes())?.unwrap();
+                assert_eq!(receipt.outcome, ReceiptOutcome::Excluded);
+                assert_eq!(receipt.decision.original_request(), original.as_bytes());
+                assert_eq!(receipt.decision.coverage.all_goals, rows_expected == 2);
+                assert_eq!(LEDGER_LOADS.with(Cell::get), before + 1);
+                Ok(())
+            })
+            .unwrap();
+    };
+    observe(first.head, 1);
+
+    let other = owner.freeze(DecisionScopeChoice::AllGoals);
+    let second = owner.submit(first.head, &other, 2_001);
+    observe(second.head, 2);
+}
+
+#[test]
+fn a_passive_ledger_requires_the_original_current_account_and_request_bytes() {
+    let owner = Fixture::new();
+    let original = owner.freeze(DecisionScopeChoice::AllGoals);
+    owner.submit(LedgerHead::empty(), &original, 2_000);
+    let account = owner.account.get();
+    owner
+        .read(|rows| {
+            let ledger = adapter::passive_ledger(rows, &owner)?;
+            owner.account.set(Account {
+                selection: id(44),
+                ..account
+            });
+            assert!(ledger.shelf(&owner, None).is_err());
+            assert!(ledger.check_original(&owner, original.as_bytes()).is_err());
+            owner.account.set(account);
+
+            owner.retained.borrow_mut().clear();
+            assert!(ledger.check_original(&owner, original.as_bytes()).is_err());
+            owner.retain(&original);
+            let mut changed = original.as_bytes().to_vec();
+            changed.push(b' ');
+            assert!(ledger.check_original(&owner, &changed).is_err());
+            assert!(
+                ledger
+                    .check_original(&owner, original.as_bytes())?
+                    .is_some()
+            );
+            Ok(())
+        })
+        .unwrap();
 }
 
 #[test]

@@ -192,7 +192,7 @@ impl ApplicationBinding {
 
 fn project_application<T>(
     account: Account,
-    history: Option<&LedgerHistory>,
+    history: Option<PolicyLedger<'_>>,
     employer: ProposalEmployer,
     application: Uuid,
     mandate: Uuid,
@@ -201,9 +201,7 @@ fn project_application<T>(
     let empty = Ledger::default();
     let ledger = match (account.availability, history) {
         (StoreAvailability::Fresh, None) => &empty,
-        (StoreAvailability::Established, Some(history)) if history.head.operations > 0 => {
-            history.ledger.as_ref().ok_or(DecisionUnavailable)?
-        }
+        (StoreAvailability::Established, Some(history)) => history.for_account(account)?,
         _ => return Err(DecisionUnavailable),
     };
     let custody = account.custody();

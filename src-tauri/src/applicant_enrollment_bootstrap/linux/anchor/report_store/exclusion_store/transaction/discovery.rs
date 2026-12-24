@@ -1,5 +1,6 @@
 //! Read the current original decision policy without granting a decision action.
 use super::*;
+use prepared::PolicyLedger;
 pub(crate) use prepared::{ApplicationDecision, ApplicationStamp, ProposalEmployer};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
@@ -13,7 +14,7 @@ pub(crate) struct DiscoveryPolicy {
 /// stays in this reader, which independently proves settlement or unused custody.
 pub(crate) struct ApplicationPolicy<'a> {
     account: &'a Account,
-    history: Option<&'a LedgerHistory>,
+    history: Option<PolicyLedger<'a>>,
     current: &'a dyn Fn() -> bool,
 }
 
@@ -39,7 +40,7 @@ impl ApplicationPolicy<'_> {
         prepared::check_application(self, employer, application, mandate, stamp)
     }
 
-    pub(crate) fn evidence(&self) -> Option<(Account, Option<&LedgerHistory>)> {
+    pub(crate) fn evidence(&self) -> Option<(Account, Option<PolicyLedger<'_>>)> {
         (self.current)().then_some((*self.account, self.history))
     }
 }
@@ -70,18 +71,19 @@ pub(crate) fn with_discovery_policy<T>(
                 digest.update(b"unused");
                 None
             }
-            (Some((_, history, Recovery::Settled)), Some(requests))
+            (Some((_, ledger, Recovery::Settled)), Some(requests))
                 if account.availability == StoreAvailability::Established
-                    && history.head.operations > 0 =>
+                    && ledger.history().head.operations > 0 =>
             {
-                let revision = history.discovery_revision().map_err(|_| Unconfirmed)?;
+                let history = ledger.policy().ok_or(Unconfirmed)?;
+                let revision = history.revision().map_err(|_| Unconfirmed)?;
                 digest.update(b"established");
                 digest.update(revision.to_be_bytes());
-                digest.update(history.head.digest);
+                digest.update(ledger.history().head.digest);
                 digest.update(requests.discovery_binding());
                 for company in employers {
                     if history
-                        .discovery_excludes(account, company)
+                        .excludes(account, company)
                         .map_err(|_| Unconfirmed)?
                     {
                         excluded.insert(company);
