@@ -143,6 +143,54 @@ fn safe_reference(value: &str) -> bool {
     })
 }
 
+fn public_page_fields(url: &Url) -> bool {
+    let mut keys = std::collections::BTreeSet::new();
+    url.query_pairs().all(|(key, value)| {
+        let valid = match key.as_ref() {
+            "lang" | "language" | "locale" | "hl" => {
+                let mut parts = value.split(['-', '_']);
+                parts.next().is_some_and(|language| {
+                    (2..=3).contains(&language.len())
+                        && language.bytes().all(|byte| byte.is_ascii_alphabetic())
+                }) && value.len() <= 20
+                    && parts.all(|part| {
+                        (2..=8).contains(&part.len())
+                            && part.bytes().all(|byte| byte.is_ascii_alphanumeric())
+                    })
+            }
+            "page" => {
+                value.len() <= 4
+                    && !value.is_empty()
+                    && value.bytes().all(|byte| byte.is_ascii_digit())
+            }
+            _ => false,
+        };
+        valid && keys.insert(key.into_owned())
+    }) && url.fragment().is_none_or(|value| {
+        matches!(
+            value,
+            "about"
+                | "application"
+                | "applications"
+                | "careers"
+                | "company"
+                | "contact"
+                | "jobs"
+                | "recruitment"
+                | "rail-applications"
+                | "unsolicited-applications"
+                | "candidature"
+                | "candidatures"
+                | "candidature-spontanee"
+                | "recrutement"
+                | "organization"
+                | "publisher"
+                | "webpage"
+                | "website"
+        )
+    })
+}
+
 fn checked_url(value: &str) -> Option<Url> {
     if !safe_reference(value) || !value.get(..8)?.eq_ignore_ascii_case("https://") {
         return None;
@@ -159,18 +207,7 @@ fn checked_url(value: &str) -> Option<Url> {
         && url.password().is_none()
         && url.port_or_known_default() == Some(443)
         && dns_name(host)
-        && !url.query_pairs().any(|(key, _)| {
-            matches!(
-                key.to_ascii_lowercase().as_str(),
-                "access_token"
-                    | "api_key"
-                    | "authorization"
-                    | "credential"
-                    | "password"
-                    | "sessionid"
-                    | "token"
-            )
-        }))
+        && public_page_fields(&url))
     .then_some(url)
 }
 

@@ -22,13 +22,13 @@ const MAX_EXCERPT: usize = 16_384;
 #[derive(Default)]
 struct Capture {
     text: String,
-    links: Vec<String>,
+    links: Vec<PassageLink>,
     nested: bool,
     overflow: bool,
 }
 
 enum CaptureKind {
-    Heading,
+    Heading(u8),
     Link { href: String, brand: bool },
     Passage,
 }
@@ -37,6 +37,7 @@ struct Element {
     tag: String,
     hidden: bool,
     capture: Option<(CaptureKind, Capture)>,
+    headings: Option<Vec<(u8, String)>>,
 }
 
 struct IdentityText {
@@ -44,9 +45,15 @@ struct IdentityText {
     href: Option<String>,
 }
 
+pub(super) struct PassageLink {
+    pub(super) href: String,
+    pub(super) text: String,
+}
+
 pub(super) struct Passage {
     pub(super) text: String,
-    pub(super) links: Vec<String>,
+    pub(super) links: Vec<PassageLink>,
+    headings: Vec<String>,
     in_main: bool,
 }
 
@@ -186,9 +193,15 @@ impl State {
                 continue;
             };
             if capture.overflow || capture.nested {
+                if matches!(kind, CaptureKind::Heading(_)) {
+                    self.overflow = true;
+                }
                 continue;
             }
             let Some(text) = clean_text(&capture.text, MAX_EXCERPT) else {
+                if matches!(kind, CaptureKind::Heading(_)) && !capture.text.trim().is_empty() {
+                    self.overflow = true;
+                }
                 continue;
             };
             if self.passages.len() + self.identity.len() >= MAX_CAPTURES {
@@ -196,9 +209,22 @@ impl State {
                 return;
             }
             match kind {
-                CaptureKind::Heading => self.identity.push(IdentityText { text, href: None }),
+                CaptureKind::Heading(level) => {
+                    if let Some(headings) = self
+                        .elements
+                        .iter_mut()
+                        .rev()
+                        .find_map(|element| element.headings.as_mut())
+                    {
+                        headings.retain(|(rank, _)| *rank < level);
+                        headings.push((level, text.clone()));
+                    }
+                    if level <= 2 {
+                        self.identity.push(IdentityText { text, href: None });
+                    }
+                }
                 CaptureKind::Link { href, brand } => {
-                    self.capture_link(&href);
+                    self.capture_link(&href, &text);
                     if brand {
                         self.identity.push(IdentityText {
                             text,
@@ -206,11 +232,21 @@ impl State {
                         });
                     }
                 }
-                CaptureKind::Passage => self.passages.push(Passage {
-                    text,
-                    links: capture.links,
-                    in_main,
-                }),
+                CaptureKind::Passage => {
+                    let headings = self
+                        .elements
+                        .iter()
+                        .filter_map(|element| element.headings.as_ref())
+                        .flatten()
+                        .map(|(_, title)| title.clone())
+                        .collect();
+                    self.passages.push(Passage {
+                        text,
+                        links: capture.links,
+                        headings,
+                        in_main,
+                    });
+                }
             }
         }
     }
@@ -236,13 +272,16 @@ impl State {
         }
     }
 
-    fn capture_link(&mut self, href: &str) {
+    fn capture_link(&mut self, href: &str, text: &str) {
         for element in &mut self.elements {
             if let Some((CaptureKind::Passage, capture)) = element.capture.as_mut() {
                 if capture.links.len() >= MAX_LINKS || href.len() > super::MAX_URL_BYTES {
                     capture.overflow = true;
                 } else {
-                    capture.links.push(href.to_owned());
+                    capture.links.push(PassageLink {
+                        href: href.to_owned(),
+                        text: text.to_owned(),
+                    });
                 }
             }
         }
@@ -355,7 +394,9 @@ impl State {
             }
         }
         let capture = match name {
-            "h1" | "h2" if primary_content => Some(CaptureKind::Heading),
+            "h1" | "h2" | "h3" | "h4" | "h5" | "h6" if primary_content => {
+                Some(CaptureKind::Heading(name.as_bytes()[1] - b'0'))
+            }
             "a" if primary_content => {
                 let brand = self.has("header");
                 let in_passage = self.elements.iter().any(|element| {
@@ -386,6 +427,8 @@ impl State {
                     tag: name.to_owned(),
                     hidden,
                     capture: capture.map(|kind| (kind, Capture::default())),
+                    headings: (matches!(name, "body" | "main" | "section" | "article") && !hidden)
+                        .then(Vec::new),
                 });
             }
         }
@@ -633,6 +676,30 @@ struct Organization {
     id: Option<Url>,
     identifier: Option<String>,
     jurisdiction: Option<String>,
+    legal_name: Option<String>,
+    departments: Vec<String>,
+}
+
+fn departments(organization: &Value) -> Result<Vec<String>, ReadError> {
+    let Some(value) = organization.get("department") else {
+        return Ok(Vec::new());
+    };
+    let entries = value
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_else(|| std::slice::from_ref(value));
+    if entries.len() > 16 {
+        return Err(ReadError::Unattributable);
+    }
+    entries
+        .iter()
+        .map(|entry| {
+            if !schema_type(entry, &["Organization"]) {
+                return Err(ReadError::Unattributable);
+            }
+            optional_identity(entry, "name", 256)?.ok_or(ReadError::Unattributable)
+        })
+        .collect()
 }
 
 fn organization(value: &Value, page: &Url) -> Result<Organization, ReadError> {
@@ -676,6 +743,8 @@ fn organization(value: &Value, page: &Url) -> Result<Organization, ReadError> {
         id,
         identifier: organization_identifier(value)?,
         jurisdiction: optional_identity(value, "jurisdiction", 128)?,
+        legal_name: optional_identity(value, "legalName", 256)?,
+        departments: departments(value)?,
     })
 }
 
@@ -694,7 +763,26 @@ fn publisher_matches(value: &Value, company: &Organization, page: &Url) -> bool 
     let id = value.get("@id");
     let name = value.get("name");
     let website = value.get("url");
+    let identifier_agrees = value.get("identifier").is_none()
+        || organization_identifier(value)
+            .ok()
+            .flatten()
+            .is_some_and(|id| company.identifier.as_ref() == Some(&id));
+    let jurisdiction_agrees = value.get("jurisdiction").is_none()
+        || optional_identity(value, "jurisdiction", 128)
+            .ok()
+            .flatten()
+            .is_some_and(|jurisdiction| company.jurisdiction.as_ref() == Some(&jurisdiction));
+    let legal_name_agrees = value.get("legalName").is_none()
+        || optional_identity(value, "legalName", 256)
+            .ok()
+            .flatten()
+            .is_some_and(|name| company.legal_name.as_deref().unwrap_or(&company.name) == name);
+
     (id.is_some() || name.is_some() && website.is_some())
+        && identifier_agrees
+        && jurisdiction_agrees
+        && legal_name_agrees
         && id.is_none_or(reference)
         && name.is_none_or(|name| name.as_str() == Some(company.name.as_str()))
         && website.is_none_or(|url| {
@@ -735,6 +823,31 @@ fn publisher_date(value: &str) -> Option<String> {
     (date.len() == 10 && chrono::NaiveDate::parse_from_str(&date, "%Y-%m-%d").is_ok()
         || chrono::DateTime::parse_from_rfc3339(&date).is_ok())
     .then_some(date)
+}
+
+fn passage_scope<'a>(
+    passage: &Passage,
+    company: &'a Organization,
+    brand: bool,
+) -> Option<Option<&'a str>> {
+    let mut matched = false;
+    let mut recruiting = false;
+    let mut department = None;
+    for heading in &passage.headings {
+        if heading == &company.name {
+            matched = true;
+        } else if let Some(name) = company.departments.iter().find(|name| *name == heading) {
+            if department.is_some_and(|previous| previous != name.as_str()) {
+                return None;
+            }
+            department = Some(name.as_str());
+        } else if channel::recruiting_heading(heading) {
+            recruiting = true;
+        } else {
+            return None;
+        }
+    }
+    (matched || brand && recruiting).then_some(department)
 }
 
 pub(super) fn parse_page(
@@ -779,7 +892,7 @@ pub(super) fn parse_page(
         }
     }
 
-    let named = state
+    let mut named = state
         .identity
         .iter()
         .filter(|visible| visible.text == company.name);
@@ -837,12 +950,16 @@ pub(super) fn parse_page(
         }
         date = Some(supplied);
     }
+    let brand_owned = named.any(brand);
     let evidence = if state.visible_mains <= 1 {
         channel::from_passages(
             state
                 .passages
                 .iter()
-                .filter(|passage| state.visible_mains == 0 || passage.in_main),
+                .filter(|passage| state.visible_mains == 0 || passage.in_main)
+                .filter_map(|passage| {
+                    passage_scope(passage, &company, brand_owned).map(|scope| (passage, scope))
+                }),
             final_url,
         )
     } else {

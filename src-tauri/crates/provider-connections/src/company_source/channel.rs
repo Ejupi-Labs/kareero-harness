@@ -34,7 +34,7 @@ const ENGLISH_BEFORE: &[&str] = &[
     "we also welcome",
     "we accept your",
     "we welcome your",
-    "accepting",
+    "we are accepting",
     "welcome your",
 ];
 const ENGLISH_AFTER: &[&str] = &[
@@ -119,6 +119,13 @@ const CONFLICT: &[&str] = &[
     "general enquiries",
     "for enquiries",
     "unable",
+    "stopped",
+    "closed",
+    "suspended",
+    "sospese",
+    "sospeso",
+    "suspendues",
+    "interrompu",
     "unless",
     "if",
     "only",
@@ -132,6 +139,12 @@ const CONFLICT: &[&str] = &[
     "at this time unavailable",
     "this vacancy",
     "current vacancy",
+    "current vacancies",
+    "open vacancies",
+    "advertised positions",
+    "currently advertised",
+    "posizioni aperte",
+    "offres en cours",
     "for this opening",
     "this position",
     "this role",
@@ -263,10 +276,46 @@ fn destination(value: &str, page: &Url) -> Option<String> {
     Some(url.to_string())
 }
 
-fn destinations(passage: &Passage, page: &Url) -> Option<BTreeSet<String>> {
-    let mut result = BTreeSet::new();
+pub(super) fn recruiting_heading(heading: &str) -> bool {
+    let lowercase = heading.to_lowercase();
+    matches!(
+        lowercase.as_str(),
+        "careers"
+            | "jobs"
+            | "join us"
+            | "join our team"
+            | "work with us"
+            | "recruitment"
+            | "unsolicited applications"
+            | "speculative applications"
+            | "spontaneous applications"
+            | "lavora con noi"
+            | "carriere"
+            | "candidature spontanee"
+            | "candidatura spontanea"
+            | "carrières"
+            | "recrutement"
+            | "rejoignez nous"
+            | "rejoignez-nous"
+            | "candidatures spontanées"
+            | "candidature spontanée"
+    )
+}
+
+struct Witness<'a> {
+    destination: String,
+    visible: &'a str,
+    linked: bool,
+}
+
+fn witnesses<'a>(passage: &'a Passage, page: &Url) -> Option<Vec<Witness<'a>>> {
+    let mut result = Vec::new();
     for link in &passage.links {
-        result.insert(destination(link, page)?);
+        result.push(Witness {
+            destination: destination(&link.href, page)?,
+            visible: &link.text,
+            linked: true,
+        });
     }
     for value in passage.text.split_whitespace().map(|word| {
         word.trim_matches(|c| {
@@ -295,23 +344,30 @@ fn destinations(passage: &Passage, page: &Url) -> Option<BTreeSet<String>> {
         })
     }) {
         let lower = value.to_ascii_lowercase();
-        if lower.starts_with("https://") || lower.starts_with("mailto:") {
-            result.insert(destination(value, page)?);
+        let target = if lower.starts_with("https://") || lower.starts_with("mailto:") {
+            destination(value, page)?
         } else if ["http://", "ftp://", "tel:", "javascript:"]
             .iter()
             .any(|scheme| lower.starts_with(scheme))
         {
             return None;
         } else if value.contains('@') {
-            result.insert(email(value)?);
-        }
+            email(value)?
+        } else {
+            continue;
+        };
+        result.push(Witness {
+            destination: target,
+            visible: value,
+            linked: false,
+        });
     }
     Some(result)
 }
 
-fn invitation_clause(text: &str) -> bool {
-    // A separate sentence naming a general contact is not part of an
-    // invitation's instructions, even in the same HTML paragraph.
+fn clauses(text: &str) -> Vec<&str> {
+    let mut sentences = Vec::new();
+    let mut start = 0;
     let mut characters = text.char_indices().peekable();
     while let Some((offset, c)) = characters.next() {
         if matches!(c, '.' | '!' | '?' | ';')
@@ -319,57 +375,208 @@ fn invitation_clause(text: &str) -> bool {
                 .peek()
                 .is_some_and(|(_, next)| next.is_whitespace())
         {
-            let rest = text[offset + c.len_utf8()..].trim_start();
-            if !rest.is_empty() && !rest.starts_with([')', ']', '»', '”']) {
-                return false;
-            }
+            let end = offset + c.len_utf8();
+            sentences.push(text[start..end].trim());
+            start = end;
         }
     }
-    true
+    if !text[start..].trim().is_empty() {
+        sentences.push(text[start..].trim());
+    }
+    sentences
+}
+
+fn qualified_scope(words: &[Word], department: Option<&str>) -> Option<(usize, usize)> {
+    let qualifier = department?.split_whitespace().next()?.to_lowercase();
+    ["unsolicited", "speculative"].into_iter().find_map(|kind| {
+        ["applications", "application"]
+            .into_iter()
+            .find_map(|form| phrase(words, &format!("{kind} {qualifier} {form}")))
+    })
+}
+
+fn application_witness(witness: &Witness<'_>) -> bool {
+    let label = words(witness.visible);
+    let generic = [
+        "privacy",
+        "policy",
+        "confidentialité",
+        "informativa",
+        "contact",
+        "feedback",
+        "enquiries",
+    ];
+    if any_phrase(&label, &generic) {
+        return false;
+    }
+    if witness.destination.starts_with("mailto:") {
+        return true;
+    }
+    let Some(url) = checked_url(&witness.destination) else {
+        return false;
+    };
+    let path = words(url.path());
+    let applying = [
+        "application",
+        "applications",
+        "apply",
+        "candidature",
+        "candidatures",
+        "autocandidatura",
+        "postuler",
+    ];
+    !any_phrase(&path, &generic) && (any_phrase(&label, &applying) || any_phrase(&path, &applying))
+}
+
+fn connector(value: &str) -> bool {
+    let tokens = words(value);
+    [
+        "to",
+        "at",
+        "via",
+        "through",
+        "using",
+        "at the",
+        "to the",
+        "via the",
+        "through the",
+        "a",
+        "al",
+        "alla",
+        "tramite",
+        "attraverso",
+        "sul",
+        "sulla",
+        "all indirizzo",
+        "à",
+        "au",
+        "sur",
+        "via",
+        "par",
+        "à l adresse",
+        "sur la page",
+    ]
+    .iter()
+    .any(|literal| matches_words(&tokens, literal))
+}
+
+fn adjacent_instruction(prefix: &str) -> bool {
+    let tokens = words(prefix);
+    [
+        "follow the directions at",
+        "follow the directions at the",
+        "follow the instructions at",
+        "follow the instructions at the",
+        "send your cv to",
+        "email your cv to",
+        "submit your application at",
+        "segui le istruzioni su",
+        "segui le istruzioni sulla pagina",
+        "invia il tuo cv a",
+        "inviaci il tuo cv a",
+        "suivez les instructions sur",
+        "suivez les instructions sur la page",
+        "envoyez votre cv à",
+        "adressez votre cv à",
+    ]
+    .iter()
+    .any(|literal| matches_words(&tokens, literal))
+}
+
+fn binds(text: &str, scope_end: usize, next: Option<&str>, witness: &Witness<'_>) -> bool {
+    if !application_witness(witness) {
+        return false;
+    }
+    if let Some(after_scope) = text.get(scope_end..)
+        && let Some((offset, _)) = after_scope.match_indices(witness.visible).next()
+    {
+        let before_target = after_scope[..offset].trim();
+        if connector(before_target)
+            || before_target.is_empty()
+                && witness.linked
+                && matches!(
+                    witness.visible.to_lowercase().as_str(),
+                    "con il tuo cv" | "avec votre cv" | "with your cv"
+                )
+        {
+            return true;
+        }
+    }
+    if let Some(next) = next
+        && let Some((offset, _)) = next.match_indices(witness.visible).next()
+    {
+        // A separate sentence must itself direct the person to the exact
+        // witness. An unrelated contact or policy link cannot complete it.
+        return adjacent_instruction(next[..offset].trim());
+    }
+    false
 }
 
 pub(super) fn from_passages<'a>(
-    passages: impl Iterator<Item = &'a Passage>,
+    passages: impl Iterator<Item = (&'a Passage, Option<&'a str>)>,
     page: &Url,
 ) -> Option<ApplicationChannel> {
     let mut channel = None;
-    for passage in passages {
-        let tokens = words(&passage.text);
-        let matching: Vec<_> = [
-            (ENGLISH_SCOPE, ENGLISH_BEFORE, ENGLISH_AFTER),
-            (ITALIAN_SCOPE, ITALIAN_BEFORE, ITALIAN_AFTER),
-            (FRENCH_SCOPE, FRENCH_BEFORE, FRENCH_AFTER),
-        ]
-        .into_iter()
-        .filter_map(|(scopes, before, after)| {
-            scopes
-                .iter()
-                .find_map(|literal| phrase(&tokens, literal))
-                .map(|span| (span, before, after))
-        })
-        .collect();
-        if matching.is_empty() {
+    for (passage, department) in passages {
+        let text_clauses = clauses(&passage.text);
+        let mut invitation = None;
+        for (index, clause) in text_clauses.iter().enumerate() {
+            let tokens = words(clause);
+            let mut matching = [
+                (ENGLISH_SCOPE, ENGLISH_BEFORE, ENGLISH_AFTER),
+                (ITALIAN_SCOPE, ITALIAN_BEFORE, ITALIAN_AFTER),
+                (FRENCH_SCOPE, FRENCH_BEFORE, FRENCH_AFTER),
+            ]
+            .into_iter()
+            .filter_map(|(scopes, before, after)| {
+                scopes
+                    .iter()
+                    .find_map(|literal| phrase(&tokens, literal))
+                    .map(|span| (span, before, after))
+            });
+            let qualified = qualified_scope(&tokens, department)
+                .map(|span| (span, ENGLISH_BEFORE, ENGLISH_AFTER));
+            let ordinary = matching.next();
+            if ordinary.is_some() && qualified.is_some() || matching.next().is_some() {
+                return None;
+            }
+            if let Some((scope, before, after)) = ordinary.or(qualified) {
+                if invitation.is_some() {
+                    return None;
+                }
+                let span = tokens[scope.0].start..tokens[scope.1 - 1].end;
+                let bound = directs(&tokens, scope, before, after);
+                invitation = Some((index, span, bound));
+            }
+        }
+        let Some((index, span, affirmative)) = invitation else {
             continue;
-        }
-        let [(scope, before, after)] = matching.as_slice() else {
-            return None;
         };
-        if any_phrase(&tokens, CONFLICT) {
+        if any_phrase(&words(&passage.text), CONFLICT) {
             return None;
         }
-        let targets = destinations(passage, page)?;
+        let witnesses = witnesses(passage, page)?;
+        let targets: BTreeSet<_> = witnesses
+            .iter()
+            .map(|witness| witness.destination.as_str())
+            .collect();
         if targets.is_empty() {
             continue;
         }
+        let clause = text_clauses[index];
+        let adjacent = text_clauses.get(index + 1).copied();
         if targets.len() != 1
-            || !directs(&tokens, *scope, before, after)
-            || !invitation_clause(&passage.text)
+            || !affirmative
+            || !witnesses.iter().any(|witness| {
+                passage.text.match_indices(witness.visible).count() == 1
+                    && binds(clause, span.end, adjacent, witness)
+            })
         {
             return None;
         }
         let value = ApplicationChannel {
-            destination: targets.into_iter().next()?,
-            scope: passage.text[tokens[scope.0].start..tokens[scope.1 - 1].end].to_owned(),
+            destination: targets.into_iter().next()?.to_owned(),
+            scope: department.unwrap_or(&clause[span]).to_owned(),
             instructions: passage.text.clone(),
             excerpt: passage.text.clone(),
         };
