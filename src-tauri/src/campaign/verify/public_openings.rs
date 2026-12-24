@@ -736,9 +736,28 @@ fn project_snapshot(
     permitted_label: Option<&Goal>,
     discovery: Option<Discovery<'_>>,
 ) -> Result<Snapshot> {
-    let groups = publication_groups(db)?;
+    project_groups(
+        &publication_groups(db)?,
+        bound_root,
+        destination,
+        now,
+        permitted_label,
+        discovery,
+    )
+}
+
+// Fresh personal admission keeps these already read publications alive through
+// the last custody check. Re-evaluating the clock must not reopen the pager.
+fn project_groups(
+    groups: &BTreeMap<OpeningIdentity, Publications>,
+    bound_root: Witness,
+    destination: Goal,
+    now: i64,
+    permitted_label: Option<&Goal>,
+    discovery: Option<Discovery<'_>>,
+) -> Result<Snapshot> {
     let protection = discovery
-        .map(|held| held.qualify(&destination, &groups, now))
+        .map(|held| held.qualify(&destination, groups, now))
         .transpose()?;
     let mut listings = Vec::new();
     let mut held = BTreeMap::new();
@@ -749,7 +768,7 @@ fn project_snapshot(
             .map(|protected| {
                 protected
                     .outcomes
-                    .get(&identity)
+                    .get(identity)
                     .copied()
                     .ok_or(Error::ReviewUnavailable)
             })
@@ -757,7 +776,7 @@ fn project_snapshot(
         if matches!(admission, Some(Admission::Matched(employer)) if employer.excluded) {
             continue;
         }
-        let current = latest_eligible(&group, now);
+        let current = latest_eligible(group, now);
         if group.verified.is_empty() {
             unattributed.insert(SourceHold::ProvenanceUnavailable);
         }
