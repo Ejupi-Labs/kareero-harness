@@ -35,7 +35,9 @@ REASONS = frozenset({'account-paths', 'session-start', 'window-start', 'window-i
     'campaign-focus', 'campaign-control', 'campaign-input', 'campaign-publication',
     'campaign-shortlist-ready', 'campaign-shortlist-identity', 'campaign-shortlist-activation',
     'campaign-picker-ready', 'campaign-picker-identity', 'campaign-picker-activation',
-    'campaign-draft', 'campaign-file', 'campaign-comparison', 'campaign-setup', 'campaign-history'})
+    'campaign-draft', 'campaign-file', 'campaign-comparison', 'campaign-setup', 'campaign-history'}
+    | {f'campaign-{view}-{detail}' for view in ('shortlist', 'picker')
+       for detail in ('choice', 'description', 'relation', 'caption-projection', 'enclosing-view')})
 STATES = ('FOCUSED', 'FOCUSABLE', 'VISIBLE', 'SHOWING', 'ENABLED', 'SENSITIVE', 'EDITABLE')
 BUTTON_ROLES = ('push button', 'button')
 LABEL_ROLES = ('label', 'static', 'heading')

@@ -1,5 +1,6 @@
 """Bound the installed Campaign CV journey to the actual desktop and keyboard."""
 
+from collections import namedtuple
 import re
 import time
 
@@ -18,6 +19,9 @@ LANGUAGE = 'Document language (language code, for example en or fr-CH)'
 MATERIAL_FORM = 'Choose what to include'
 ID = r'[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}'
 MATCHES = 'Text matches · 3 paragraphs. Page layout and CV approval require separate checks.'
+CAPTION_ROLES = {'paragraph', 'section-text', 'static', 'text'}
+CAPTION_REFUSALS = ('choice', 'description', 'relation', 'caption-projection', 'enclosing-view')
+CaptionProof = namedtuple('CaptionProof', 'caption related leaf')
 
 
 def index_nodes(tree):
@@ -227,8 +231,9 @@ class Journey:
         self.ancestry = current
         return projected, view
 
-    def wait(self, test, reason, limit=15):
+    def wait(self, test, reason, limit=15, *, preserve=()):
         deadline = time.monotonic() + limit
+        refusal = reason
         while time.monotonic() < deadline:
             try:
                 tree, view = self.snapshot()
@@ -239,8 +244,10 @@ class Journey:
                 if error.reason in ('window-identity', 'campaign-window', 'campaign-readiness', 'campaign-tree',
                                     'campaign-keyboard', 'campaign-focus'):
                     raise
+                if error.reason in preserve:
+                    refusal = error.reason
             time.sleep(.12)
-        raise WindowFailure(reason)
+        raise WindowFailure(refusal)
 
     def owned_keyboard(self):
         self.app.active()
@@ -419,12 +426,30 @@ def read_profile_source(journey, words, source, caption):
     journey.scan(groups, reason)
 
 
-def publication_context(tree, owner, choice, caption, *, shortlist=False):
-    reason = 'campaign-shortlist-identity' if shortlist else 'campaign-picker-identity'
+def publication_reason(shortlist, detail):
+    return 'campaign-' + ('shortlist-' if shortlist else 'picker-') + detail
+
+
+def caption_words(text):
+    # Native line layout can add ordinary whitespace around complete words.
+    # In particular, do not join tokens or normalize a character inside a URL.
+    return re.sub(r'[ \t\r\n]+', ' ', text).strip(' ')
+
+
+def caption_values(row):
+    return {word for value in (row['name'], row['text']) if (word := caption_words(value))}
+
+
+def publication_context(tree, owner, choice, proof, *, shortlist=False):
+    reason = publication_reason(shortlist, 'enclosing-view')
     index = index_nodes(tree)
     heading = leaf_projection(tree, 'Campaign shortlist' if shortlist else 'Campaign document packet', reason, {'heading'})
-    evidence = [owner, choice, caption, heading]
-    if not shortlist:
+    evidence = [owner, choice, proof.caption, proof.related, proof.leaf, heading]
+    if shortlist:
+        title = leaf_projection(tree, ROLE, reason, {'heading'}, within=children(tree, owner))
+        require(nearest_item(tree, title, reason)['id'] == owner['id'], reason)
+        evidence.append(title)
+    else:
         evidence.append(leaf_projection(tree, 'Current eligible assessment.', reason))
     paths = [ancestors(index, item) for item in evidence]
     common = next((key for key in paths[0] if all(key in path for path in paths[1:])), None)
@@ -471,45 +496,72 @@ def visible_caption_path(tree, index, caption, reason):
     require(not forward['states'] & {'SENSITIVE', 'ENABLED'}, reason)
 
 
+def caption_projection(tree, index, owner, choice, related, context, *, shortlist):
+    reason = publication_reason(shortlist, 'caption-projection')
+    view_reason = publication_reason(shortlist, 'enclosing-view')
+    # A directly related native text leaf can still belong to a read-only
+    # paragraph. Prove the whole projection instead of borrowing the leaf's
+    # text from another paragraph or ignoring a conflicting wrapper.
+    caption = related
+    while caption['parent'] != owner['id'] and index[caption['parent']]['role'] in CAPTION_ROLES:
+        caption = index[caption['parent']]
+    members = []
+    current = caption
+    while True:
+        require(current['role'] in CAPTION_ROLES and 'VISIBLE' in current['states']
+                and (shortlist or 'SHOWING' in current['states']) and 'EDITABLE' not in current['states'], reason)
+        require(nearest_item(tree, current, view_reason)['id'] == owner['id']
+                and current['actual_parent'] == current['parent']
+                and current.get('pid') == owner.get('pid'), view_reason)
+        require(not caption_values(current) or caption_values(current) == {context}, reason)
+        members.append(current)
+        direct = [row for row in tree if row['parent'] == current['id']]
+        if not direct:
+            break
+        require(len(direct) == 1, reason)
+        require(direct[0]['position'] == 0, view_reason)
+        current = direct[0]
+    require(related in members and caption_values(current) == {context}, reason)
+    require(caption['id'] not in ancestors(index, choice) and tree.index(current) < tree.index(choice), reason)
+    member_ids = {row['id'] for row in members}
+    require(all(row['id'] in member_ids for row in children(tree, owner)
+                if row['role'] in CAPTION_ROLES and context in caption_values(row)), reason)
+    visible_caption_path(tree, index, current, view_reason)
+    return CaptionProof(caption, related, current)
+
+
 def publication_caption(tree, choice, context, *, shortlist=False):
-    reason = 'campaign-shortlist-identity' if shortlist else 'campaign-picker-identity'
-    owner = nearest_item(tree, choice, reason)
-    rows = children(tree, owner)
+    view_reason = publication_reason(shortlist, 'enclosing-view')
+    relation_reason = publication_reason(shortlist, 'relation')
+    owner = nearest_item(tree, choice, view_reason)
     index = index_nodes(tree)
     require('VISIBLE' in owner['states'] and 'EDITABLE' not in owner['states'] and
-            (shortlist or 'SHOWING' in owner['states']), reason)
-    if shortlist:
-        title = leaf_projection(tree, ROLE, reason, {'heading'}, within=rows)
-        require(nearest_item(tree, title, reason)['id'] == owner['id'], reason)
+            (shortlist or 'SHOWING' in owner['states']), view_reason)
     siblings = [row for row in tree if row['parent'] == owner['parent'] and row['role'] == 'list item']
     if not shortlist:
-        require(siblings == [owner], reason)
-    # The description must identify the separate read-only paragraph in the
-    # selected row. A label assembled from the whole list item is insufficient.
-    related = choice.get('description_ids', ())
-    require(choice.get('description') == context and len(related) == 1 and related[0] in index, reason)
-    caption = index[related[0]]
-    require(caption in rows and caption['role'] in {'paragraph', 'section-text'} and
-            values(caption) == {context}, reason)
-    if shortlist:
-        require(nearest_item(tree, caption, reason)['id'] == owner['id'], reason)
-    require(not any(row['role'] in BUTTON_ROLES or 'EDITABLE' in row['states'] for row in children(tree, caption)), reason)
-    leaf = leaf_projection(tree, context, reason, {'paragraph', 'section-text', 'static', 'text'}, within=rows)
-    require(leaf['id'] == caption['id'] or caption['id'] in ancestors(index, leaf), reason)
-    require(caption['id'] not in ancestors(index, choice) and tree.index(caption) < tree.index(choice), reason)
-    require('VISIBLE' in caption['states'] and (shortlist or 'SHOWING' in caption['states'])
-            and 'EDITABLE' not in caption['states'], reason)
-    visible_caption_path(tree, index, caption, reason)
-    publication_context(tree, owner, choice, caption, shortlist=shortlist)
-    return caption
+        require(siblings == [owner], view_reason)
+    # The visible text and the separate accessible description must both
+    # identify this row. Neither one can replace the explicit relation.
+    require(caption_words(choice.get('description', '')) == context,
+            publication_reason(shortlist, 'description'))
+    targets = choice.get('description_ids', ())
+    require(len(targets) == 1 and targets[0] in index, relation_reason)
+    related = index[targets[0]]
+    require(related['role'] in CAPTION_ROLES and owner['id'] in ancestors(index, related)
+            and nearest_item(tree, related, relation_reason)['id'] == owner['id']
+            and related['id'] not in ancestors(index, choice)
+            and choice['id'] not in ancestors(index, related), relation_reason)
+    proof = caption_projection(tree, index, owner, choice, related, context, shortlist=shortlist)
+    publication_context(tree, owner, choice, proof, shortlist=shortlist)
+    return proof
 
 
 def publication_control(tree, action, context, *, shortlist=False):
-    reason = 'campaign-shortlist-identity' if shortlist else 'campaign-picker-identity'
+    reason = publication_reason(shortlist, 'choice')
     choices = [row for row in tree if row['role'] in BUTTON_ROLES and row['name'] == action and 'VISIBLE' in row['states']]
     if shortlist and len(choices) > 1:
-        choices = [choice for choice in choices if choice.get('description') == context]
-        require(bool(choices), reason)
+        choices = [choice for choice in choices if caption_words(choice.get('description', '')) == context]
+        require(bool(choices), publication_reason(shortlist, 'description'))
     require(len(choices) <= 1, reason)
     if choices:
         publication_caption(tree, choices[0], context, shortlist=shortlist)
@@ -517,18 +569,17 @@ def publication_control(tree, action, context, *, shortlist=False):
 
 
 def activate_publication(journey, action, context, *, shortlist=False):
-    identity = 'campaign-shortlist-identity' if shortlist else 'campaign-picker-identity'
-    activation = 'campaign-shortlist-activation' if shortlist else 'campaign-picker-activation'
+    choice_reason = publication_reason(shortlist, 'choice')
+    activation = publication_reason(shortlist, 'activation')
+    refusals = tuple(publication_reason(shortlist, detail) for detail in CAPTION_REFUSALS)
 
     def binding(tree, choice):
-        owner = nearest_item(tree, choice, identity)
-        caption = publication_caption(tree, choice, context, shortlist=shortlist)
-        evidence, common = publication_context(tree, owner, choice, caption, shortlist=shortlist)
-        if shortlist:
-            evidence.append(leaf_projection(tree, ROLE, identity, {'heading'}, within=children(tree, owner)))
+        owner = nearest_item(tree, choice, publication_reason(shortlist, 'enclosing-view'))
+        proof = publication_caption(tree, choice, context, shortlist=shortlist)
+        evidence, common = publication_context(tree, owner, choice, proof, shortlist=shortlist)
         index = index_nodes(tree)
         return common, tuple(tuple((index[key]['id'], index[key]['parent'], index[key]['actual_parent'],
-                                    index[key]['position'], index[key]['role'], index[key].get('pid'))
+                                    index[key]['position'], index[key]['role'], index[key]['native_role'], index[key].get('pid'))
                                    for key in [node['id'], *ancestors(index, node)]) for node in evidence)
 
     def observe(tree, view):
@@ -536,14 +587,14 @@ def activate_publication(journey, action, context, *, shortlist=False):
         if choices:
             return binding(tree, choices[0])
 
-    original = journey.wait(observe, identity)
+    original = journey.wait(observe, choice_reason, preserve=refusals)
 
     def pinned(tree):
         try:
             choices = publication_control(tree, action, context, shortlist=shortlist)
             require(len(choices) == 1 and binding(tree, choices[0]) == original, activation)
         except WindowFailure as error:
-            if error.reason == identity:
+            if error.reason in refusals:
                 raise WindowFailure(activation) from None
             raise
         return choices
@@ -554,12 +605,12 @@ def activate_publication(journey, action, context, *, shortlist=False):
             require(time.monotonic() < deadline, activation)
             tree, view = journey.snapshot()
             choice = unique(pinned(tree), activation)
-            caption = publication_caption(tree, choice, context, shortlist=True)
-            if in_view(choice, view) and in_view(caption, view):
+            proof = publication_caption(tree, choice, context, shortlist=True)
+            if in_view(choice, view) and in_view(proof.leaf, view):
                 break
             left, top, _, height = view
             journey.owned_keyboard()
-            rect = caption['rect']
+            rect = proof.leaf['rect']
             require(rect and rect[3] > 0, activation)
             direction = '4' if rect[1] < top else '5'
             command('xdotool', 'mousemove', str(left + 8), str(top + height // 2),
@@ -569,9 +620,9 @@ def activate_publication(journey, action, context, *, shortlist=False):
             raise WindowFailure(activation)
 
     def witness(tree, choice, view):
-        caption = publication_caption(tree, choice, context, shortlist=shortlist)
+        proof = publication_caption(tree, choice, context, shortlist=shortlist)
         owner = nearest_item(tree, choice, activation)
-        return in_view(caption, view) and (not shortlist or 'SHOWING' in owner['states'])
+        return in_view(proof.leaf, view) and (not shortlist or 'SHOWING' in owner['states'])
 
     journey.activate(action, activation, selector=pinned, verified=True, witness=witness)
 
