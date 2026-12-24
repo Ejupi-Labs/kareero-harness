@@ -194,7 +194,7 @@ export function mountCampaignWordCopy({ slot, opener, original, service, current
       if (choice.state !== 'chosen') { status.textContent = messages.unavailable; return; }
       finishing = true;
       status.textContent = action === 'save' ? 'Saving the selected Word files…' : 'Checking the selected Word files…';
-      const result = await boundedReply(() => service.finish(original, selected, action, choice.ticket),
+      const result = await boundedReply<WordCopyResult>(() => service.finish(original, selected, action, choice.ticket),
         { state: 'unconfirmed' });
       if (retained() && request === pending) publishResult(result.state, selected, action);
     } catch {
