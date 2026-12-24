@@ -1,0 +1,12 @@
+# Reach the editable CV for the chosen publication
+
+The Linux installed visit can now [return to the exact goal](return-to-the-selected-goal-in-the-original-document.md) and select the intended publication. The last confirmed view was **Prepare documents**. A refusal shared by several later screens leaves open where the person lost the path to the CV.
+
+## Keep the visible document and the selected job
+
+1. Reacquire the selected packet and the single, named **Prepare a document from confirmed facts** in its own document and window. Do not equate packet loading or a disabled control with an enabled action. Preserve native process, document, button identity, visible position and actual enabled state when focusing and before one keyboard activation. A changed target or competing action must stop the visit.
+2. Require the genuine material form after activation. Independently identify the document language, CV variant and two selected facts with their source labels in order. Verify their actual state immediately before the single **Review draft text** action. Do not replay an activation while waiting for the next view.
+3. Match the exact publication caption, language, reviewed opportunity paragraph and its provenance, then each reviewed fact and provenance in order in the current review. Accommodate presentation-only wrappers only with the same independent evidence and original document. Require the actual **Take over editing** button for this review and the new **Campaign CV draft** heading before recording draft creation.
+4. Distinguish packet control availability, focus loss, material arrival, form or review action, ordered review evidence, takeover and editor arrival using closed, content-free refusal reasons confined to their real receipt stage. Keep all existing incomplete reasons valid only on their prior stages. Test missing, ambiguous, reordered, borrowed, disabled and replaced controls, and active-document changes through focus.
+
+This is a verifier change. Keep the application, stock keyboard, image, package and workflow unchanged. Preserve one actual revision-one Word export, exact original file and lineage, the later reordered revision-two draft and comparisons after restart. Separate native multi-export evidence cannot replace this installed visit.
