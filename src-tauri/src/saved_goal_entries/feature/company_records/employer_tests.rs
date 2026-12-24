@@ -57,6 +57,9 @@ struct ColdEvidence {
     retired_review: Value,
 }
 
+const PERSONAL_EXPERIENCE: &str = "I met the workshop team. Ask about part-time schedules.";
+const PRIVATE_COMMAND: &str = "visit_private_experience";
+
 fn employer_window(
     profile: &std::path::Path,
 ) -> (
@@ -70,7 +73,8 @@ fn employer_window(
         .manage(Arc::clone(&entries))
         .invoke_handler(tauri::generate_handler![
             read_followed_companies_shelf,
-            super::super::employer_decisions::visit_employer_decisions
+            super::super::employer_decisions::visit_employer_decisions,
+            super::super::employer_decisions::experience::visit_private_experience
         ])
         .build(tauri::generate_context!())
         .unwrap();
@@ -145,6 +149,9 @@ impl Entries {
         let request = |command: &str, input: Value| {
             let value = native_reply(&main, command, input);
             assert!(!value.to_string().contains(private_reason));
+            if command != PRIVATE_COMMAND {
+                assert!(!value.to_string().contains(PERSONAL_EXPERIENCE));
+            }
             value
         };
         let visit = |input| request("visit_employer_decisions", input);
@@ -186,6 +193,30 @@ impl Entries {
             key
         };
         let first = choose(employer.handle);
+        let open_note = |evidence: Uuid| request(PRIVATE_COMMAND, json!({
+            "entry":entry, "action":"open-company", "evidence":evidence,
+        }));
+        let write_note = |editor: &Value, text: &str| request(PRIVATE_COMMAND, json!({
+            "entry":entry, "action":"save", "location":"company", "editor":editor, "text":text,
+        }));
+        let original_note = open_note(first.evidence);
+        assert_eq!(original_note["status"], "ready");
+        assert!(original_note["text"].is_null());
+        let stale_note = open_note(first.evidence);
+        let editor = &original_note["editor"];
+        assert_ne!(editor, &stale_note["editor"]);
+        assert_eq!(write_note(editor, "   ")["status"], "invalid");
+        let saved = write_note(editor, PERSONAL_EXPERIENCE);
+        assert_eq!(saved["status"], "ready");
+        assert_ne!(editor, &saved["editor"]);
+        assert_eq!(saved["text"], PERSONAL_EXPERIENCE);
+        assert_eq!(write_note(&stale_note["editor"], "lost draft")["status"], "conflict");
+        assert_ne!(write_note(editor, "second submission")["status"], "ready");
+        let check_note = |editor: &Value| request(PRIVATE_COMMAND, json!({
+            "entry":entry, "action":"check", "editor":editor, "location":"company",
+        }));
+        assert_eq!(check_note(editor)["text"], PERSONAL_EXPERIENCE);
+        unchanged();
         let review = |evidence: Uuid| {
             visit(json!({"action":"review-exclusion","entry":entry,"evidence":evidence}))
         };
@@ -199,6 +230,10 @@ impl Entries {
         assert_eq!(old["owner"], initial["owner"]);
         let namesake = choose(namesake_subject.handle);
         assert_ne!(namesake.company, first.company);
+        assert!(check_note(editor).is_null());
+        let separate_note = open_note(namesake.evidence);
+        assert_eq!(separate_note["status"], "ready");
+        assert!(separate_note["text"].is_null());
         assert_ne!(confirm(&old["review"], "this-goal")["status"], "excluded");
         assert_ne!(review(first.evidence)["status"], "ready");
         let key = choose(employer.handle);
@@ -355,6 +390,40 @@ impl Entries {
         assert_eq!(broader["state"], "active");
         assert_eq!(closed["state"], "closed");
         assert!(closed.get("selector").is_none());
+        assert!(!history.to_string().contains(PERSONAL_EXPERIENCE));
+        assert_ne!(closed["note"], broader["note"]);
+        assert_ne!(broader["note"], broader["selector"]);
+        let private = |input| native_reply(&main, PRIVATE_COMMAND, input);
+        let from_history = |note: &Value| private(json!({
+            "entry":fresh, "action":"open-history", "note":note,
+        }));
+        assert!(from_history(&broader["selector"]).is_null());
+        let current = from_history(&closed["note"]);
+        assert_eq!(current["status"], "ready");
+        assert_eq!(current["text"], PERSONAL_EXPERIENCE);
+        let edited = private(json!({
+            "entry":fresh, "action":"save", "editor":current["editor"], "location":"history",
+            "text":"I spoke with the team again.",
+        }));
+        assert_eq!(edited["status"], "ready");
+        assert_eq!(from_history(&broader["note"])["text"], "I spoke with the team again.");
+        assert!(private(json!({
+            "entry":fresh, "action":"remove", "editor":edited["editor"], "location":"history",
+            "text":"unrelated",
+        })).is_null());
+        let removed = private(json!({
+            "entry":fresh, "action":"remove", "editor":edited["editor"], "location":"history",
+        }));
+        assert_eq!(removed["status"], "ready");
+        assert!(removed["text"].is_null());
+        let recovered = private(json!({
+            "entry":fresh, "action":"check", "editor":edited["editor"], "location":"history",
+        }));
+        assert_eq!(recovered["status"], "ready");
+        assert!(recovered["text"].is_null());
+        assert_ne!(private(json!({
+            "entry":fresh, "action":"check", "editor":current["editor"], "location":"history",
+        }))["status"], "ready");
         assert_eq!(closed["employer"], expected.opening["employer"]);
         assert_eq!(closed["committedAt"], expected.opening["committedAt"]);
         assert_eq!(closed["closedAt"], expected.closure["decision"]["closedAt"]);
