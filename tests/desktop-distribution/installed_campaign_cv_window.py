@@ -738,6 +738,9 @@ def draft_comparison_groups(tree, file, inputs):
     owner = unique([row for row in tree if row['role'] in ('panel', 'section', 'grouping', 'group')
                     and row['name'] == summary and 'VISIBLE' in row['states']
                     and row['id'] in ancestors(index, summary_node)], reason)
+    close = unique(named_buttons(tree, action_label('Close comparison', file.document.version)), reason)
+    require(close['parent'] == owner['parent'] and tree.index(close) < tree.index(owner)
+            and AVAILABLE <= close['states'], reason)
     # WebKit may expose the labelled paragraph itself or its deepest text leaf.
     # A reported label relation must stay with this same named result.
     lineage = {summary_node['id'], *ancestors(index, summary_node)}
@@ -768,7 +771,7 @@ def draft_comparison_groups(tree, file, inputs):
                 require(False, reason)
         return [[item] for item in leaves]
 
-    groups = exact_leaves(area[:begins[0]], (summary, earlier, scope))
+    groups = [[close], *exact_leaves(area[:begins[0]], (summary, earlier, scope))]
     for number, (heading, words) in enumerate(zip(headings, expected)):
         end = begins[number + 1] if number + 1 < len(begins) else len(area)
         groups.append([heading])
@@ -784,8 +787,12 @@ def draft_comparison_groups(tree, file, inputs):
 
 def draft_comparison_returned(tree, view, file, expected=None):
     version = file.document.version
-    result = f"2 sections changed · Revision {file.later_revision['ordinal']}"
-    if any(result in values(row) for row in tree):
+    obsolete = {f"2 sections changed · Revision {file.later_revision['ordinal']}",
+                f'Saved Word · {FILENAME} · Version {version}',
+                'Only saved text and order are compared. Unsaved edits and page layout are excluded.',
+                'Order changed', 'Saved Word · Paragraph 2', 'Saved Word · Paragraph 3',
+                'Current draft · Paragraph 2', 'Current draft · Paragraph 3'}
+    if any(obsolete & values(row) for row in tree):
         return False
     if any(named_buttons(tree, action_label(action, version)) for action in ('Close comparison', 'Cancel comparison')):
         return False
