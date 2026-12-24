@@ -1745,6 +1745,41 @@ class OriginalDraftArrival(unittest.TestCase):
                 fixture.journey.key.assert_called_once_with('Return')
                 fixture.journey.snapshot.assert_called_once_with()
 
+    def test_retained_result_from_a_different_path_does_not_schedule_a_read(self):
+        fixture = self.fixture(flat_file=True)
+        other = ArrivalNode('push button', 'Earlier action', fixture.editor, states=cv.AVAILABLE)
+        fixture.editor.children.remove(other)
+        fixture.editor.children.insert(1, other)
+        fixture.tree[:] = fixture.projection()
+        fixture.journey.focus.return_value = next(item for item in fixture.tree if item['id'] is fixture.activation)
+
+        def move(_):
+            fixture.editor.children.remove(other)
+            fixture.editor.children.append(other)
+            other.name = self.reviewed
+
+        fixture.journey.key.side_effect = move
+        with (self.clock(), self.assertRaisesRegex(
+                cv.WindowFailure, '^campaign-draft-original-review-arrival-no-signal-timeout$')):
+            self.activate(fixture)
+        fixture.journey.key.assert_called_once_with('Return')
+        fixture.journey.snapshot.assert_called_once_with()
+
+    def test_changed_presentation_during_recheck_refuses_without_a_second_return(self):
+        fixture = self.fixture(flat_file=True)
+
+        def present(_):
+            button = ArrivalNode('push button', self.reviewed, fixture.editor, states=cv.AVAILABLE)
+            fixture.journey.app.active.side_effect = lambda: setattr(button, 'name', 'Another action')
+
+        fixture.journey.key.side_effect = present
+        with (self.clock(), self.assertRaisesRegex(
+                cv.WindowFailure, '^campaign-draft-original-review-arrival-presentation$')):
+            self.activate(fixture)
+        fixture.journey.key.assert_called_once_with('Return')
+        fixture.journey.snapshot.assert_called_once_with()
+        self.assertEqual(fixture.listener.deregister.call_count, len(cv.ARRIVAL_EVENTS))
+
     def test_post_input_presentation_cannot_cross_the_next_heading(self):
         fixture = self.fixture(flat_editor=True, flat_file=True)
 
