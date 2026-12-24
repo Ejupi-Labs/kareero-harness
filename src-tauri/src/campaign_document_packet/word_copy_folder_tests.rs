@@ -247,3 +247,56 @@ fn after_a_publication_loses_its_source_the_next_check_does_not_repeat_save() {
     );
     assert_eq!(names(&f.chosen).len(), 1);
 }
+
+#[test]
+fn a_late_collision_leaves_the_other_directory_and_retires_only_the_stage() {
+    let f = Fixture::new();
+    let folder = f.folder();
+    let output = f.output();
+    assert_eq!(
+        folder.save(f.packet, CV, None, || {
+            if !names(&f.chosen).is_empty() && !output.exists() {
+                fs::create_dir(&output).unwrap();
+                fs::write(output.join("CV variant.docx"), b"already present").unwrap();
+            }
+            true
+        }),
+        Outcome::Exists
+    );
+    assert_eq!(
+        fs::read(output.join("CV variant.docx")).unwrap(),
+        b"already present"
+    );
+    assert_eq!(names(&f.chosen).len(), 1);
+}
+
+#[test]
+fn an_exact_but_substituted_publication_is_uncertain_until_a_new_check() {
+    let f = Fixture::new();
+    let folder = f.folder();
+    let output = f.output();
+    let published = f.chosen.with_file_name("first publication");
+    assert_eq!(
+        folder.save(f.packet, CV, None, || {
+            if output.exists() {
+                fs::rename(&output, &published).unwrap();
+                fs::create_dir(&output).unwrap();
+                fs::write(output.join("CV variant.docx"), CV).unwrap();
+            }
+            true
+        }),
+        Outcome::Unconfirmed
+    );
+    assert_eq!(fs::read(published.join("CV variant.docx")).unwrap(), CV);
+    assert_eq!(f.folder().check(f.packet, CV, None), Outcome::Matches);
+}
+
+#[test]
+fn the_destination_leaf_cannot_read_the_active_workspace() {
+    let f = Fixture::new();
+    fs::rename(&f.workspace, f.output()).unwrap();
+    fs::write(f.output().join("CV variant.docx"), CV).unwrap();
+    let folder = Folder::open(&f.output(), &f.chosen).unwrap();
+    assert_eq!(folder.check(f.packet, CV, None), Outcome::Unconfirmed);
+    assert_eq!(fs::read(f.output().join("CV variant.docx")).unwrap(), CV);
+}
