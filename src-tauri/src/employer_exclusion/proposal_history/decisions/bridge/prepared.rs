@@ -2,7 +2,13 @@
 use super::*;
 use private_sqlite::PreparedRows;
 
+#[cfg(feature = "protected-employer-discovery")]
+mod application_policy;
 mod review_coverage;
+#[cfg(feature = "protected-employer-discovery")]
+pub(crate) use application_policy::{
+    ApplicationDecision, ApplicationStamp, ProposalEmployer, check_application, stamp_application,
+};
 pub(crate) use review_coverage::{ReviewCoverage, recheck_opening, review_coverage};
 
 pub(crate) trait HeldAccount {
@@ -357,11 +363,6 @@ fn project_prepared_history<T>(
         None => return Err(DecisionUnavailable),
     };
     Ok(project_history(
-        custody,
-        Some(ledger),
-        source,
-        employer,
-        verified,
-        project,
+        custody, &ledger, source, employer, verified, project,
     )?)
 }
