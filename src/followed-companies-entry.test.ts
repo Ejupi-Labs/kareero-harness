@@ -1646,11 +1646,14 @@ it('opens only the visible saved Page and preserves later reading position and s
   await vi.waitFor(() => expect(call.mock.calls.filter(([name]) => name === 'open_company_source_website'))
     .toEqual([['open_company_source_website', sourceInput(railCompany, saved.evidence)]]));
   expect(open.dispatchEvent(new KeyboardEvent('keydown', { ...keys, repeat: true }))).toBe(false);
+  const back = companyButton('Go back to the list');
+  back.focus();
   const quote = root.querySelector('[data-company-current-source] blockquote')!;
   const selection = document.getSelection()!;
   selection.setBaseAndExtent(quote.firstChild!, 0, quote.firstChild!, 10);
-  const back = companyButton('Go back to the list');
-  back.focus();
+  expect(document.activeElement).toBe(back);
+  expect(selection.anchorNode).toBe(quote.firstChild);
+  expect(selection.focusOffset).toBe(10);
   opening.resolve({ status: 'handed_off' });
   await vi.waitFor(() => expect(root.querySelector('[data-company-website-note]')?.textContent)
     .toContain('Handed the page to your default browser.'));
