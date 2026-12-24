@@ -1363,6 +1363,45 @@ it('retains a confirmed change when the refreshed history conflicts and refuses 
   expect(f.changesSave).toHaveBeenCalledTimes(1); expect(f.changesCheck).not.toHaveBeenCalled(); app.dispose();
 });
 
+it('keeps entered correction fields when another version wins and requires a fresh deliberate choice', async () => {
+  const f = personalChanges();
+  const app = await f.mountDefaultTransport(); await f.open(0); await f.openChange('Correct report');
+  const channel = f.card().querySelector<HTMLSelectElement>('select')!, date = f.card().querySelector<HTMLInputElement>('input[type=date]')!;
+  channel.value = 'employer_website'; channel.dispatchEvent(new Event('change', { bubbles: true }));
+  date.value = ''; date.dispatchEvent(new Event('input', { bubbles: true }));
+  await vi.waitFor(() => expect(f.active(f.text('Save correction'))).toBe(true));
+  // Another attributable correction becomes current before this draft's deliberate Save.
+  f.revisions.push({ requestId: savedId(1400), action: 'corrected', report: { ...f.original, revision: 2,
+    reportedChannel: 'other', applicationDate: '2024-03-01', changedAt: '2026-03-02T12:00:00Z' } });
+  f.text('Save correction').click();
+  await vi.waitFor(() => expect(f.card().textContent).toContain('Change unavailable'));
+  expect(channel.value).toBe('employer_website'); expect(date.value).toBe('');
+  expect(channel.disabled).toBe(false); expect(f.active(f.text('Save correction'))).toBe(false);
+  expect(f.changesSave).not.toHaveBeenCalled();
+  expect(f.card().querySelector(':scope > div')?.textContent).toContain('Application date2024-03-01');
+  f.text('Cancel').click(); await f.openChange('Correct report');
+  expect(f.card().querySelector<HTMLSelectElement>('select')?.value).toBe('other');
+  expect(f.card().querySelector<HTMLInputElement>('input[type=date]')?.value).toBe('2024-03-01');
+  app.dispose();
+});
+
+it('withholds changes when a separate original remains unconfirmed on the selected posting', async () => {
+  const f = personalChanges();
+  f.read.mockImplementation(async index => {
+    const result = f.result(index);
+    if (index !== 0) return result;
+    return { kind: 'available', posting: result.posting, reports: result.reports,
+      originals: [...result.originals, { requestId: savedId(1450), saveNumber: 2, state: 'unconfirmed',
+        reportedChannel: 'unknown', applicationDate: null, receipt: null }] };
+  });
+  const app = await f.mountDefaultTransport(); f.historyAction(0).click();
+  await vi.waitFor(() => expect(f.card()).toBeTruthy());
+  expect(f.active(f.action('Correct report'))).toBe(false); expect(f.active(f.action('Withdraw report'))).toBe(false);
+  f.action('Correct report').click(); f.action('Withdraw report').click();
+  expect(f.card().querySelector('form')).toBeNull();
+  expect(f.changesRead).not.toHaveBeenCalled(); expect(f.changesSave).not.toHaveBeenCalled(); app.dispose();
+});
+
 it('does not expose a change from a departed posting and permits existing changes at the original report limit', async () => {
   const f = personalChanges();
   for (let i = 2; i <= 20; i++) f.saves[0].push({ requestId: savedId(1100 + i), report: nativeReport(i) });

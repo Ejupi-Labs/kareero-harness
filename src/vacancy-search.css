@@ -132,7 +132,56 @@
   padding-inline-start: 1rem;
   border-inline-start: .15rem solid var(--border);
 }
-.personal-application-history :is(h1, h2, .personal-history-entry):focus-visible {
+/* Changes belong to the same saved report and use one compact, attributable form. */
+#personal-history-record-help { margin-block: 0 .5rem; color: var(--muted); }
+.personal-history-change-actions { margin-block-start: .65rem; }
+.personal-history-change-actions .button { min-block-size: 2.75rem; }
+.personal-history-change-form, .personal-history-changes, .personal-history-change-result {
+  margin-block-start: .9rem;
+  padding: .8rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: .4rem;
+  min-inline-size: 0;
+}
+.personal-history-change-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  align-items: end;
+  gap: .75rem 1rem;
+}
+.personal-history-change-form :is(h4, .actions, .personal-history-change-notice, .personal-history-change-context, .personal-history-change-confirmation) {
+  grid-column: 1 / -1;
+  margin: 0;
+}
+.personal-history-change-form label { min-inline-size: 0; }
+.personal-history-change-form :is(input, select) {
+  display: block;
+  margin-block-start: .35rem;
+  min-block-size: 3rem;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  font-weight: 400;
+  border-color: var(--muted);
+}
+.personal-history-change-context { color: var(--muted); overflow-wrap: anywhere; }
+.personal-history-change-notice:empty { display: none; }
+.personal-history-change-result { border-inline-start: .2rem solid var(--success); }
+.personal-history-change-result h4 { color: var(--success); }
+.personal-history-revision + .personal-history-revision {
+  margin-block-start: .85rem;
+  padding-block-start: .65rem;
+  border-block-start: 1px solid var(--border);
+}
+.personal-history-change-form .button[aria-disabled="true"], .personal-history-change-actions .button[aria-disabled="true"] {
+  background: var(--soft);
+  color: var(--muted);
+  border-color: var(--border);
+  cursor: not-allowed;
+}
+@media (forced-colors: active) {
+  .personal-history-change-form .button[aria-disabled="true"], .personal-history-change-actions .button[aria-disabled="true"] { color: GrayText; border-color: GrayText; }
+}
+.personal-application-history :is(h1, h2, h4, .personal-history-entry):focus-visible {
   outline: 3px solid var(--focus);
   outline-offset: .2rem;
 }

@@ -2,6 +2,7 @@ import { previousReportSaves, registeredPreviousReportSaves, type PreviousReport
 import { invoke } from '@tauri-apps/api/core';
 import { personalApplicationReports, type PersonalReports } from './personal-application-reports';
 import { mountPersonalReportHistory } from './personal-report-history-view';
+import { personalReportChanges } from './personal-report-changes';
 import { isGoalId, waitForNativeResponse, type Invoke } from './local-goals';
 import type { SavedGoalFeatureEntry } from './retained-search-entry';
 
@@ -369,7 +370,8 @@ export function mountPriorApplicationHistory(
     if ('originals' in page) {
       if (entry) {
         leave.onclick = () => back(true);
-        mountPersonalReportHistory(section, title, leave, posting, entry, personal, page, lifetime.signal, currentPosting);
+        mountPersonalReportHistory(section, title, leave, posting, entry, personal, personalReportChanges(call, posting),
+          page, lifetime.signal, currentPosting);
       }
       return;
     }
