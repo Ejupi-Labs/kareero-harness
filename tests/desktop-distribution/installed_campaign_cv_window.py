@@ -3,7 +3,8 @@
 import re
 import time
 
-from installed_workspace_window import WindowFailure, require, command, in_view, campaign_window_rows, campaign_ancestry, BUTTON_ROLES
+from installed_workspace_window import (WindowFailure, require, command, in_view, campaign_window_rows,
+                                        campaign_ancestry, campaign_document_path, BUTTON_ROLES)
 from installed_campaign_cv_records import GOAL, ROLE, FACTS, SOURCE_URL
 
 VALUES = {'text', 'static', 'label', 'paragraph', 'section-text', 'heading', 'description term', 'term', 'definition'}
@@ -209,6 +210,7 @@ class Journey:
     def __init__(self, app, mark):
         self.app, self.mark = app, mark
         self.ancestry = getattr(app, 'campaign_ancestry', None)
+        self.starting_document_path = getattr(app, 'campaign_document_ancestry', None)
 
     def snapshot(self):
         try:
@@ -220,6 +222,8 @@ class Journey:
         projected = campaign_window_rows(rows, self.app.process.pid)
         current = campaign_ancestry(projected)
         require(self.ancestry is None or current == self.ancestry, 'campaign-tree')
+        if self.starting_document_path is not None:
+            require(campaign_document_path(projected) == self.starting_document_path, 'campaign-tree')
         self.ancestry = current
         return projected, view
 
@@ -277,6 +281,9 @@ class Journey:
         if witness is not None:
             require(witness(tree, chosen, view), reason)
         self.key('Return')
+        if name == 'Create a goal' and self.starting_document_path is not None:
+            self.starting_document_path = None
+            self.app.campaign_document_ancestry = None
 
     def text(self, label, value, roles=ENTRIES):
         selector = lambda tree: named_input(tree, label, roles)
