@@ -417,16 +417,18 @@ class AssessmentChecks(unittest.TestCase):
                     with self.assertRaises(CheckFailed):
                         check_output(case, bad)
 
-    def test_only_the_summed_existing_applicant_visit_has_an_extended_deadline(self):
+    def test_only_the_complete_company_visit_and_restart_editor_have_extended_deadlines(self):
         with patch.object(driver.subprocess, "run") as run:
             for case, selector in CASES.items():
                 with self.subTest(case=case):
                     flags = ["--ignored"] if case in driver.REPORT_RETURN else []
                     inventory = ["--list", *flags, "--exact", selector]
                     visit = [selector, *flags, "--exact", "--show-output", "--test-threads=1"]
+                    expected = {"company-existing": 360, "report-editor": 240}.get(case, 120)
                     for arguments, limit in (
-                            (inventory, 120), (visit, 360 if case == "company-existing" else 120),
-                            (visit + ["--ignored"], 120)):
+                            (inventory, 120), (visit, expected), (visit + ["--ignored"], 120),
+                            (visit[:-1], 120), (visit[:-1] + ["--test-threads=2"], 120),
+                            (visit[:1] + visit[2:], 120), (visit[:1] + visit[1:][::-1], 120)):
                         run.reset_mock()
                         driver.invoke("test-binary", "case", {}, arguments)
                         run.assert_called_once()
@@ -560,6 +562,8 @@ class AssessmentChecks(unittest.TestCase):
             ("bad_handoff", "Personal application restart writer handoff failed", 1),
             ("changed_handoff", "Personal application restart reader handoff failed", 2),
             ("editor_failed", "Personal application restart editor last step applicant", 3),
+            ("editor_timeout", "Personal application restart editor native timeout", 3),
+            ("editor_encoding", "Personal application restart editor observation failed", 3),
             ("verifier_failed", "Personal application restart verifier last step applicant", 4),
             ("correction_changed_handoff", "Personal application restart editor handoff failed", 3),
             ("verification_changed_handoff", "Personal application restart verifier handoff failed", 4),
@@ -579,6 +583,11 @@ class AssessmentChecks(unittest.TestCase):
                     path = root / "ordinary-report-receipts.json"
                     if fault == "launch" and case == writer:
                         raise OSError("private /account/path")
+                    if fault == "editor_timeout" and case == editor:
+                        raise subprocess.TimeoutExpired(
+                            "private /account/path", 240, output=CHECKS[editor].encode(), stderr=b"private notice")
+                    if fault == "editor_encoding" and case == editor:
+                        raise UnicodeError("private /account/path")
                     if (fault == "writer_failed" and case == writer or
                             fault == "reader_failed" and case == reader or
                             fault == "editor_failed" and case == editor or
@@ -616,7 +625,7 @@ class AssessmentChecks(unittest.TestCase):
                     with self.assertRaises(CheckFailed):
                         driver.prove_report_return(root_home, Path("tests"))
                     printed.assert_called_once_with(expected, flush=True)
-                self.assertEqual(len(visits), count)
+                self.assertEqual(visits, list(driver.REPORT_RETURN[:count]))
                 self.assertFalse(any(root_home.iterdir()))
 
     def reports(self):
