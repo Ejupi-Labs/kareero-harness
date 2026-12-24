@@ -60,10 +60,10 @@ jobs:
           python3 -ISB -m unittest discover -s tests/desktop-distribution -p test_applicant_assessment_check.py
           binary="$(cargo test --manifest-path src-tauri/Cargo.toml --workspace --locked --no-run --message-format=json |
             python3 -ISB "$driver" select)"
-          openings_binary="$(cargo test --manifest-path src-tauri/Cargo.toml --locked --lib \
-            --features verified-employer-openings --no-run --message-format=json |
-            python3 -ISB "$driver" select verified-employer-openings)"
-          test "$binary" != "$openings_binary"
+          discovery_binary="$(cargo test --manifest-path src-tauri/Cargo.toml --locked --lib \
+            --features protected-employer-discovery --no-run --message-format=json |
+            python3 -ISB "$driver" select protected-employer-discovery)"
+          test "$binary" != "$discovery_binary"
 
           # Use a fresh registered home. The hosted runner's own home is never modified.
           account=kareero-check
@@ -84,7 +84,7 @@ jobs:
           created=yes
           sudo -n install -d -m 0700 -o "$account" -g "$account" "$stage/home"
           sudo -n install -m 0550 -g "$account" "$binary" "$stage/assessment-tests"
-          sudo -n install -m 0550 -g "$account" "$openings_binary" "$stage/assessment-tests-verified-employer-openings"
+          sudo -n install -m 0550 -g "$account" "$discovery_binary" "$stage/assessment-tests-protected-employer-discovery"
           sudo -n install -m 0440 -g "$account" "$driver" "$stage/check.py"
           sudo -n chgrp "$account" "$stage"
           sudo -n chmod 0750 "$stage"
