@@ -1371,6 +1371,11 @@ const detail = {
   company: railCompany, reason: '  My original reason for rail.\n', original: source, current: currentSource,
   checkStatus: 'changed', history: [source], more: id(24),
 };
+function expectCompanyIdentity(element: Element | null, company: typeof railCompany, action = '') {
+  expect(element?.getAttribute('aria-label')).toBe(
+    [action, company.name, company.officialDomain, company.qualifier].filter(Boolean).join(' · '),
+  );
+}
 function companyButton(label: string) {
   const button = Array.from(root.querySelectorAll('button')).find(node => !node.hidden && node.textContent?.trim() === label);
   if (!button) throw new Error(`Followed-company control is missing: ${label}`);
@@ -1418,11 +1423,16 @@ it('looks up only on request, preserves a held form and reads the exact winning 
   await vi.waitFor(() => expect(companyButton('Follow company').getAttribute('aria-disabled')).not.toBe('true'));
   expect(root.querySelector('main')?.textContent).toContain('also sets up saved companies');
   expect(call).toHaveBeenCalledWith('review_company_source', { input: { entry: id(3), url: source.sourceUrl } });
+  expectCompanyIdentity(companyButton('Follow company'), railCompany, 'Follow company');
+  const identity = root.querySelector('[data-company-confirmation]');
+  expect(identity?.textContent).toBe('Alder Works · alder.example · Rail');
+  expect(identity?.nextElementSibling?.contains(companyButton('Follow company'))).toBe(true);
   expect(reasonField.value).toBe(reason);
   companyButton('Follow company').focus();
   companyButton('Follow company').click();
   await vi.waitFor(() => expect(companyButton('Check this follow')).toBeTruthy());
   expect(document.activeElement).toBe(companyButton('Check this follow'));
+  expectCompanyIdentity(companyButton('Check this follow'), railCompany, 'Check this follow');
   expect(reasonField.value).toBe(reason);
   expect(reasonField.readOnly).toBe(true);
   expect(call.mock.calls.filter(([name]) => name === 'submit_company_follow')).toEqual([
@@ -1466,6 +1476,8 @@ it('retires the reviewed URL on edit and rejects an out-of-date official reply w
   companyField<HTMLInputElement>('Official company page', 'https://alder.example/third');
   await vi.waitFor(() => expect(call).toHaveBeenCalledWith('retire_company_review', { input: { entry: id(3), review: reviewed } }));
   expect(root.textContent).not.toContain(newest.excerpt);
+  expect(root.querySelector('[data-company-confirmation]')?.textContent).toBe('');
+  expect(root.querySelector('[data-company-action="submit"]')?.hasAttribute('aria-label')).toBe(false);
   expect(call.mock.calls.some(([name]) => name === 'submit_company_follow')).toBe(false);
 });
 
@@ -1484,12 +1496,19 @@ it('opens and returns to a distinguishable saved row with passive receipt and hi
   await vi.waitFor(() => expect(root.querySelectorAll('[data-company-row]')).toHaveLength(2));
   expect(root.textContent).toContain(railCompany.officialDomain);
   expect(root.textContent).toContain(hotelCompany.officialDomain);
+  root.querySelector<HTMLButtonElement>(`[data-company-row="${hotelCompany.company}"]`)!.click();
+  expect(document.activeElement).toBe(root.querySelector('#company-detail-heading'));
+  expectCompanyIdentity(document.activeElement, hotelCompany);
+  companyButton('Go back to the list').click();
+  expect(document.activeElement).toBe(root.querySelector(`[data-company-row="${hotelCompany.company}"]`));
   root.querySelector<HTMLButtonElement>(`[data-company-row="${railCompany.company}"]`)!.click();
   await vi.waitFor(() => expect(root.querySelector('[data-company-reason]')?.textContent).toBe(detail.reason));
   root.querySelector<HTMLDetailsElement>('[data-company-history]')!.open = true;
   companyButton('Load earlier observations').click();
   await vi.waitFor(() => expect(root.textContent).toContain('An earlier rail publication.'));
   expect(call).toHaveBeenCalledWith('read_followed_company_history', { input: { entry: id(3), company: railCompany.company, after: detail.more } });
+  expectCompanyIdentity(root.querySelector('#company-detail-heading'), railCompany);
+  expectCompanyIdentity(companyButton('Check saved follow'), railCompany, 'Check saved follow');
   companyButton('Check saved follow').click();
   await vi.waitFor(() => expect(root.textContent).toContain('Original follow confirmed.'));
   expect(call).toHaveBeenCalledWith('check_saved_company_follow', { input: { entry: id(3), company: railCompany.company } });
