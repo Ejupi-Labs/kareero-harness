@@ -2664,6 +2664,9 @@ class FirefoxPopupControls(unittest.TestCase):
             self.assertIsNone(checked(dict(paired, observations=list(check.FIREFOX_VISIT[:end]))))
         for invalid in (reason + ":extra", reason.replace("duplicate", "private"),
                         reason.replace("duplicate", "complete-marked"),
+                        reason.replace("duplicate", "unreadable"),
+                        reason.replace("inside:eligible:", "inside:ineligible:"),
+                        reason.replace("eligible:eligible:root", "ineligible:withheld:eligible"),
                         reason.replace("retained", "changed")):
             self.assertIsNone(checked(dict(paired, reason=invalid)))
         self.assertIsNone(check.checked_result(dict(check.new_receipt(pins), reason=reason), pins, 0))
