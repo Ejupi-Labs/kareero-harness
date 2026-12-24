@@ -68,3 +68,6 @@ pub(crate) fn prepare_first_then<T>(
         visit(Pair(pair), &Custody::new(guard)?)
     })
 }
+
+#[cfg(test)]
+mod tests;
