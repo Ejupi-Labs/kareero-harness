@@ -31,6 +31,14 @@ DIAGNOSTICS = {"identity", "session", "owner", "tree", "tree-forward", "tree-fin
                "parent-unavailable", "return-changed"}
 FIRST_FACT_READER_FAILURES = {stage + "-" + diagnostic for stage in DIAGNOSTIC_STAGES for diagnostic in DIAGNOSTICS}
 
+REVIEWED_READER_BOUNDARIES = frozenset(("reviewed-word-pre-tab", "reviewed-word-pre-return"))
+REVIEWED_READER_FAILURES = {
+    boundary + "-" + detail
+    for boundary in REVIEWED_READER_BOUNDARIES
+    for detail in ("client", "foreground", "keyboard", "inventory", "disagreement", "cleanup",
+                   *("reader-" + fault for fault in DIAGNOSTICS))
+}
+
 
 def failure_message(error):
     # Never serialize a native exception, its arguments, accessible names,
@@ -44,6 +52,10 @@ def failure_message(error):
 
 
 def diagnostic_reason(window, category, payload):
+    if category in REVIEWED_READER_BOUNDARIES:
+        fault = next((name for name in DIAGNOSTICS if payload == ("reader-fault:" + name).encode("ascii")),
+                     "unclassified")
+        return category + "-reader-" + fault
     stage = getattr(window, "_form_diagnostic", None)
     if stage not in DIAGNOSTIC_STAGES:
         return category + "-unavailable"
@@ -137,28 +149,67 @@ def reviewed_word_snapshot(window, reason):
     from installed_desktop_window import input_command
     from installed_inbox_check import CheckFailure, require
 
+    require(reason in REVIEWED_READER_BOUNDARIES, "reviewed-word-window")
+
+    def observe(detail, read):
+        try:
+            return read()
+        except (CheckFailure, ValueError, TypeError, OSError, subprocess.SubprocessError):
+            raise CheckFailure(reason + "-" + detail) from None
+
+    def subject():
+        return window.process.pid, window.generation, window.window
+
+    original = subject()
+
     def witness():
-        window.active()
-        pid, generation, xid = window.process.pid, window.generation, window.window
-        target = int(xid, 16)
-        focus = input_command("xdotool", "getwindowfocus", reason=reason).strip()
-        require(focus.isdecimal() and int(focus) == target, reason)
-        listing = input_command("wmctrl", "-lp", reason=reason)
+        observe("foreground", window.active)
+        require(subject() == original, reason + "-foreground")
+        pid, _, xid = original
+        target = observe("foreground", lambda: int(xid, 16))
+        focus = observe("keyboard", lambda: input_command("xdotool", "getwindowfocus",
+                                                           reason=reason + "-keyboard").strip())
+        require(focus.isascii() and focus.isdecimal() and int(focus) == target, reason + "-keyboard")
+        listing = observe("inventory", lambda: input_command("wmctrl", "-lp", reason=reason + "-inventory"))
         owned_rows = [line.split(None, 4) for line in listing.splitlines()]
         owned_rows = [row for row in owned_rows if len(row) == 5 and row[2] == str(pid)]
-        require(len(owned_rows) == 1 and int(owned_rows[0][0], 16) == target
-                and owned_rows[0][4] == "Kareero", reason)
-        client = window.client()
-        require(valid_client(client), reason)
-        return pid, generation, xid, tuple(client)
+        require(len(owned_rows) == 1 and owned_rows[0][4] == "Kareero"
+                and observe("inventory", lambda: int(owned_rows[0][0], 16)) == target, reason + "-inventory")
+        client = observe("client", window.client)
+        require(valid_client(client), reason + "-client")
+        require(subject() == original, reason + "-foreground")
+        return tuple(client)
 
-    try:
-        witness_before = witness()
-        rows = read_once(window, require, reason, reviewed_client=witness_before[-1])
-        require(witness() == witness_before, reason)
-        return rows
-    except (CheckFailure, ValueError, TypeError, OSError, subprocess.SubprocessError):
-        raise CheckFailure(reason) from None
+    deadline = time.monotonic() + 15
+    client = witness()
+    first = None
+    deferred = False
+    for attempt in range(3):
+        require(time.monotonic() < deadline, reason + "-reader-timeout")
+        try:
+            rows = read_once(window, require, reason, reviewed_client=client,
+                             deadline=deadline, defer=attempt == 0)
+        except CheckFailure as failure:
+            if str(failure) == "window-identity":
+                raise CheckFailure(reason + "-foreground") from None
+            if str(failure) in REVIEWED_READER_FAILURES and str(failure).startswith(reason + "-"):
+                raise
+            raise CheckFailure(reason + "-reader-unclassified") from None
+        require(witness() == client, reason + "-client")
+        require(time.monotonic() < deadline, reason + "-reader-timeout")
+        if rows is None:
+            require(attempt == 0, reason + "-reader-local-parent")
+            deferred = True
+        elif not deferred:
+            return rows, client
+        elif first is None:
+            first = rows
+        else:
+            require(first == rows, reason + "-disagreement")
+            return rows, client
+        time.sleep(0.12)
+        require(witness() == client, reason + "-client")
+    raise CheckFailure(reason + "-disagreement")
 
 
 def group_gone(pid):
@@ -244,7 +295,8 @@ def read_once(window, require, category, *, deadline=None, defer=False, reviewed
                 failure = diagnostic_reason(window, category, b"reader-fault:transport")
             finally:
                 if child is not None:
-                    require(retire(child), category + "-retirement")
+                    require(retire(child), category + ("-cleanup" if category in REVIEWED_READER_BOUNDARIES
+                                                       else "-retirement"))
     except OSError:
         failure = diagnostic_reason(window, category, b"reader-fault:transport")
     finally:
@@ -485,8 +537,6 @@ def read_form(pid, generation, *, reviewed_client=None):
             if native_parent is None:
                 raise ValueError("reader-parent-absent")
             if node.getRoleName() != "scroll pane":
-                if reviewed:
-                    raise ValueError("reader-tree")
                 # Never borrow a second parent. Identify an owned local change
                 # only to let a new observer read the entire settled view.
                 process = node.get_process_id()

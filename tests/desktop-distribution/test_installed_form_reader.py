@@ -256,15 +256,20 @@ class ReviewedWordReaderTests(unittest.TestCase):
                 with patch.dict(sys.modules, modules), patch.object(reader, 'read_once', return_value=rows) as live:
                     if fault == 'child failure':
                         live.side_effect = Failure('Native data must stay private')
-                    if fault is None:
-                        self.assertIs(reader.reviewed_word_snapshot(window, 'reviewed-word-focus'), rows)
+                    stage = 'reviewed-word-pre-tab'
+                    reason = {None: None, 'foreign focus': 'keyboard', 'other owned window': 'inventory',
+                              'changed client': 'client', 'child failure': 'reader-unclassified'}[fault]
+                    if reason is None:
+                        self.assertEqual(reader.reviewed_word_snapshot(window, stage), (rows, view.client))
                     else:
-                        with self.assertRaisesRegex(Failure, '^reviewed-word-focus$'):
-                            reader.reviewed_word_snapshot(window, 'reviewed-word-focus')
+                        with self.assertRaisesRegex(Failure, '^' + stage + '-' + reason + '$'):
+                            reader.reviewed_word_snapshot(window, stage)
                     if fault in ('foreign focus', 'other owned window'):
                         live.assert_not_called()
                     else:
-                        live.assert_called_once_with(window, check, 'reviewed-word-focus', reviewed_client=view.client)
+                        live.assert_called_once()
+                        self.assertEqual(live.call_args.args, (window, check, stage))
+                        self.assertEqual(live.call_args.kwargs['reviewed_client'], view.client)
 
     def test_reviewed_snapshot_settles_only_one_positive_local_parent_refusal(self):
         class Failure(Exception):
@@ -298,7 +303,7 @@ class ReviewedWordReaderTests(unittest.TestCase):
                         with self.assertRaisesRegex(Failure, '^' + stage + '-' + refusal + '$'):
                             reader.reviewed_word_snapshot(window, stage)
                     else:
-                        self.assertEqual(reader.reviewed_word_snapshot(window, stage), complete)
+                        self.assertEqual(reader.reviewed_word_snapshot(window, stage), (complete, client))
                 self.assertEqual(observe.call_count, len(replies))
                 deadlines = {call.kwargs['deadline'] for call in observe.call_args_list}
                 self.assertEqual(len(deadlines), 1)
@@ -755,6 +760,13 @@ class FormReaderTests(unittest.TestCase):
                     view.returned.actual_states.add("FOCUSABLE")
                 with self.assertRaisesRegex(ValueError, "^reader-" + expected + "$"):
                     read_cached_roots(view.root)
+                view_nodes = (view.root, view.root.children[0], view.host, view.forward, view.pane,
+                              view.document, view.field)
+                for index, node in enumerate(view_nodes):
+                    node.path = f'/org/a11y/atspi/accessible/{index}'
+                    node.app = SimpleNamespace(bus_name=f':1.{node.pid}')
+                with self.assertRaisesRegex(ValueError, "^reader-" + expected + "$"):
+                    read_cached_roots(view.root, reviewed_client=(10, 12, 120, 20))
                 if kind == "foreign":
                     self.assertEqual(alternate.refreshes, 0)
 

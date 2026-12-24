@@ -365,7 +365,7 @@ class CapturedAttachmentControls(unittest.TestCase):
             ("operation substituted", "origin", True),
             ("saved time changed", "origin", True),
             ("letter changed", "origin", True),
-            ("keyboard window changed", "window", True),
+            ("keyboard window changed", "pre-return-keyboard", True),
         )
         for case, reason, after_tab in cases:
             with self.subTest(case=case):
@@ -403,9 +403,12 @@ class CapturedAttachmentControls(unittest.TestCase):
                     after[-5]["name"] += " edited"
                 mark = Mock()
                 driver = Mock(window="0x29", generation="original", process=types.SimpleNamespace(pid=17))
+                driver.client.return_value = (0, 0, 960, 700)
                 snapshot = Mock(side_effect=[
-                    strict_reviewed_rows(before, unrelated_focus=case == "digest unrelated focus"),
-                    strict_reviewed_rows(after, unrelated_focus=case == "save unrelated focus"),
+                    (strict_reviewed_rows(before, unrelated_focus=case == "digest unrelated focus"),
+                     driver.client.return_value),
+                    (strict_reviewed_rows(after, unrelated_focus=case == "save unrelated focus"),
+                     driver.client.return_value),
                 ])
                 with patch.dict(sys.modules, {"installed_desktop_window": desktop}), patch.multiple(
                         capture, reviewed_word_snapshot=snapshot, read_reviewed_folder=Mock()):
@@ -466,8 +469,9 @@ class CapturedAttachmentControls(unittest.TestCase):
             mark = Mock()
             before, _, _ = reviewed_save_tree("digest")
             after, _, _ = reviewed_save_tree("save")
-            snapshot = Mock(side_effect=[strict_reviewed_rows(before, structural_focus=True),
-                                         strict_reviewed_rows(after, structural_focus=True)])
+            driver.client.return_value = (0, 0, 960, 700)
+            snapshot = Mock(side_effect=[(strict_reviewed_rows(before, structural_focus=True), driver.client.return_value),
+                                         (strict_reviewed_rows(after, structural_focus=True), driver.client.return_value)])
             with self.subTest(agrees=agrees), patch.dict(sys.modules, {"installed_desktop_window": desktop}), patch.multiple(capture,
                     reviewed_word_snapshot=snapshot,
                     read_reviewed_folder=Mock(side_effect=None if agrees else CheckFailure("reviewed-word-folder"),
@@ -501,6 +505,7 @@ class CapturedAttachmentControls(unittest.TestCase):
                 boundary = "reviewed-word-pre-return" if after_tab else "reviewed-word-pre-tab"
                 refusal = boundary + "-reader-local-parent"
                 driver = Mock(window="0x29", generation="original", process=types.SimpleNamespace(pid=17))
+                driver.client.return_value = (0, 0, 960, 700)
                 mark = Mock()
 
                 def receive(_window, stage):
@@ -508,7 +513,7 @@ class CapturedAttachmentControls(unittest.TestCase):
                         raise CheckFailure(refusal)
                     self.assertTrue(after_tab)
                     self.assertEqual(stage, "reviewed-word-pre-tab")
-                    return strict_reviewed_rows(before, structural_focus=True)
+                    return strict_reviewed_rows(before, structural_focus=True), driver.client.return_value
 
                 with (patch.dict(sys.modules, {"installed_desktop_window": desktop}),
                       patch.object(capture, "reviewed_word_snapshot", side_effect=receive),
