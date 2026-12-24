@@ -1448,6 +1448,41 @@ it('looks up only on request, preserves a held form and reads the exact winning 
   expect(root.querySelector('.followed-companies a')).toBeNull();
 });
 
+it('preserves the reviewed employer selection while a delayed follow settles', async () => {
+  const submitted = deferred<unknown>();
+  const call = vi.fn<Invoke>(async command => {
+    switch (command) {
+      case 'read_followed_companies_shelf': return { status: 'empty' };
+      case 'review_company_source': return { review: id(22), goal: goal.title, firstUse: false, source };
+      case 'submit_company_follow': return submitted.promise;
+      default: return nativeCompanyRoute(command);
+    }
+  });
+  await openSavedGoal(call);
+  action('open-followed-companies').click();
+  await vi.waitFor(() => expect(companyButton('Follow a company')).toBeTruthy());
+  companyButton('Follow a company').click();
+  companyField<HTMLInputElement>('Official company page', source.sourceUrl);
+  companyField<HTMLTextAreaElement>('Why you follow', 'Rail opportunities');
+  companyButton('Look up official source').click();
+  await vi.waitFor(() => expect(companyButton('Follow company').getAttribute('aria-disabled')).not.toBe('true'));
+  const submit = companyButton('Follow company');
+  submit.focus();
+  submit.click();
+  const confirmation = root.querySelector('[data-company-confirmation]')!;
+  const selected = confirmation.firstChild!;
+  const selection = document.getSelection()!;
+  selection.setBaseAndExtent(selected, 0, selected, railCompany.name.length);
+  document.dispatchEvent(new Event('selectionchange'));
+  submitted.resolve({ status: 'saved', company: railCompany });
+  await vi.waitFor(() => expect(companyButton('View saved company')).toBeTruthy());
+  expectCompanyIdentity(companyButton('View saved company'), railCompany, 'View saved company');
+  expect(confirmation.firstChild).toBe(selected);
+  expect(selection.toString()).toBe(railCompany.name);
+  expect(call.mock.calls.some(([name]) => name === 'read_followed_company')).toBe(false);
+  selection.removeAllRanges();
+});
+
 it('retires the reviewed URL on edit and rejects an out-of-date official reply without disclosing it', async () => {
   const stale = deferred<unknown>();
   const newest = { ...source, excerpt: 'Evidence for the current page.' };
