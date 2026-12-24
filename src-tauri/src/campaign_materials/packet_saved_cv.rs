@@ -175,6 +175,27 @@ pub(crate) fn read(
     scope: FrozenScope<'_>,
     member: &Member,
 ) -> Result<Original, Reason> {
+    read_original(root, scope, member, Kind::Cv)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn read_letter(
+    root: &Path,
+    scope: FrozenScope<'_>,
+    member: &Member,
+) -> Result<Original, Reason> {
+    if member.role != crate::campaign_document_packet::Role::CoverLetter {
+        return Err(Reason::UnsupportedOriginal);
+    }
+    read_original(root, scope, member, Kind::Letter)
+}
+
+fn read_original(
+    root: &Path,
+    scope: FrozenScope<'_>,
+    member: &Member,
+    kind: Kind,
+) -> Result<Original, Reason> {
     let documents = DocumentStore::new(root);
     let (operation_id, origin) = documents
         .document_operation(&member.file_version_id, &member.content_digest)
@@ -199,7 +220,7 @@ pub(crate) fn read(
     let draft = &stored.draft;
     let request = &draft.request;
     let edited = draft.requires_local_packet();
-    if request.kind != Kind::Cv || edited && !scope.permits_edited_cv {
+    if request.kind != kind || (edited && (kind != Kind::Cv || !scope.permits_edited_cv)) {
         return Err(Reason::UnsupportedOriginal);
     }
     if !stored.save_attempted
@@ -223,7 +244,7 @@ pub(crate) fn read(
     };
     check_original_paragraphs(&documents, original)?;
 
-    let (saved, bytes) = exact_file(root, &operation, member, &stored)?;
+    let (saved, bytes) = exact_word(root, &operation, member, &stored, filename(&kind))?;
     let token = stored.token.clone();
     Ok(Original {
         review: review_state(operation, stored, Some(saved)),
@@ -239,6 +260,19 @@ pub(super) fn exact_file(
     member: &Member,
     stored: &Stored,
 ) -> Result<(StoredDocument, Vec<u8>), Reason> {
+    if stored.draft.request.kind != Kind::Cv {
+        return Err(Reason::UnsupportedOriginal);
+    }
+    exact_word(root, operation, member, stored, CV_FILENAME)
+}
+
+fn exact_word(
+    root: &Path,
+    operation: &Operation,
+    member: &Member,
+    stored: &Stored,
+    expected_filename: &str,
+) -> Result<(StoredDocument, Vec<u8>), Reason> {
     let saved = saved_document(root, operation, stored)
         .map_err(|_| Reason::FileUnconfirmed)?
         .ok_or(Reason::FileUnconfirmed)?;
@@ -247,7 +281,7 @@ pub(super) fn exact_file(
             operation: &operation.operation_id.to_string(),
             review_digest: &operation.review_digest,
             token: &stored.token,
-            filename: CV_FILENAME,
+            filename: expected_filename,
             content_digest: &stored.digest,
             bytes: &stored.bytes,
         })
