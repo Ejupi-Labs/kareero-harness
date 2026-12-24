@@ -336,3 +336,5 @@ fn source_check_rejects_an_intervening_writer_even_when_its_status_is_identical(
     assert_eq!(fixture.store(), after_round_trip);
     println!("\nKAREERO_COMPANY_SHELF_CHECK source same=1 roundtrip=1");
 }
+
+mod processes;
