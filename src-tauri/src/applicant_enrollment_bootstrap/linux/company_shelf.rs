@@ -6,7 +6,7 @@ use super::{
     company_lifecycle::{ReadyShelf, ShelfAttestation},
     descriptor_path, observed_leaf, open_child,
 };
-use crate::saved_goal_entries::{CompanyWritingRoot, FollowedCompanyShelf, Unavailable};
+use crate::saved_goal_entries::{CompanyWritingRoot, Unavailable};
 use private_sqlite::{
     PreparedPair, PreparedPairCustody, PreparedPairUse, PrivateStore, read_prepared_pair,
 };
@@ -19,7 +19,19 @@ use uuid::Uuid;
 
 mod check;
 pub(crate) mod follow;
-pub(crate) use check::PendingFollowCheck;
+pub(crate) use check::{CompanyAnswer, CompanyRead, PendingFollowCheck};
+
+/// A qualified listing is private until final release. The entry issues a
+/// fresh, scoped handle instead of returning the native row identities.
+#[derive(Eq, PartialEq)]
+pub(crate) enum CompanyListing {
+    Unavailable,
+    FirstReview,
+    Empty,
+    Available {
+        companies: Vec<follow::SavedCompany>,
+    },
+}
 mod projection;
 mod schema;
 
@@ -193,7 +205,7 @@ impl DomainContinuity {
 pub(crate) struct PendingCompanyRead {
     goal: Uuid,
     attestation: ShelfAttestation,
-    result: FollowedCompanyShelf,
+    result: CompanyListing,
     continuity: Option<DomainContinuity>,
 }
 
@@ -217,7 +229,7 @@ impl PendingCompanyRead {
         let admitted = Self::read_original(root, goal, owner_current);
         let (result, continuity) = match admitted {
             Ok((result, continuity)) => (result, Some(continuity)),
-            Err(_) => (FollowedCompanyShelf::Unavailable, None),
+            Err(_) => (CompanyListing::Unavailable, None),
         };
         Self {
             goal,
@@ -231,7 +243,7 @@ impl PendingCompanyRead {
         root: &CompanyWritingRoot<'_>,
         goal: Uuid,
         owner_current: &dyn Fn() -> Result<(), Unavailable>,
-    ) -> Result<(FollowedCompanyShelf, DomainContinuity), Unconfirmed> {
+    ) -> Result<(CompanyListing, DomainContinuity), Unconfirmed> {
         owner_current().map_err(|_| Unconfirmed)?;
         if goal.is_nil() {
             return Err(Unconfirmed);
@@ -247,10 +259,9 @@ impl PendingCompanyRead {
                 if !no_apparent_company_namespace(root.directory)? || !names.current() {
                     return Err(Unconfirmed);
                 }
-                // This proof identifies a possible first review. Keep the
-                // existing public hold until source and writer admission land.
+                // Invitation to review only. No count or setup until consent.
                 Ok((
-                    FollowedCompanyShelf::Unavailable,
+                    CompanyListing::FirstReview,
                     DomainContinuity::Unextended(names),
                 ))
             }
@@ -265,7 +276,7 @@ impl PendingCompanyRead {
                     return Err(Unconfirmed);
                 }
                 Ok((
-                    FollowedCompanyShelf::Empty,
+                    CompanyListing::Empty,
                     DomainContinuity::NeverUsed(continuity),
                 ))
             }
@@ -278,7 +289,7 @@ impl PendingCompanyRead {
                     reader_counts::increment(&reader_counts::SNAPSHOT);
                     // A rejected domain projection is a value until the
                     // independently held prepared read has closed successfully.
-                    Ok(projection::read(rows, ready, goal))
+                    Ok(follow::saved_companies(rows, ready, goal))
                 })
                 .map_err(|_| Unconfirmed)?;
                 #[cfg(test)]
@@ -295,9 +306,9 @@ impl PendingCompanyRead {
                 reader_counts::increment(&reader_counts::FINAL_ORIGINAL);
                 let companies = companies.map_err(|_| Unconfirmed)?;
                 let result = if companies.is_empty() {
-                    FollowedCompanyShelf::Empty
+                    CompanyListing::Empty
                 } else {
-                    FollowedCompanyShelf::Available { companies }
+                    CompanyListing::Available { companies }
                 };
                 Ok((result, original.continuity.clone()))
             }
@@ -338,7 +349,7 @@ impl PendingCompanyRead {
 /// have completed their own fresh release. The intervening owner boundary is
 /// part of this protected use even though the pair has already closed.
 pub(crate) struct ReleasedCompanyRead {
-    result: FollowedCompanyShelf,
+    result: CompanyListing,
     continuity: Option<(DomainContinuity, DomainContinuity)>,
 }
 impl ReleasedCompanyRead {
@@ -359,12 +370,12 @@ impl ReleasedCompanyRead {
 
     fn unavailable() -> Self {
         Self {
-            result: FollowedCompanyShelf::Unavailable,
+            result: CompanyListing::Unavailable,
             continuity: None,
         }
     }
 
-    pub(crate) fn finish(self) -> FollowedCompanyShelf {
+    pub(crate) fn finish(self) -> CompanyListing {
         if self
             .continuity
             .as_ref()
@@ -372,7 +383,7 @@ impl ReleasedCompanyRead {
         {
             self.result
         } else {
-            FollowedCompanyShelf::Unavailable
+            CompanyListing::Unavailable
         }
     }
 }

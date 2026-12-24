@@ -306,6 +306,7 @@ pub(crate) fn cold(
 
 /// A stable bounded page over verified receipts for one already-held goal.
 /// Request IDs order the page; the v1 outcome has no chronology field.
+#[cfg(test)]
 pub(crate) fn cold_current_goal(
     rows: &PreparedRows<'_>,
     ready: &ReadyShelf,

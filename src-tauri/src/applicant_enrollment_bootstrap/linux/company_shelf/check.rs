@@ -161,3 +161,106 @@ impl ReleasedFollowCheck {
         Ok(*self.0.finish()?.receipt())
     }
 }
+
+/// Each query starts with a native receipt or a previously released original
+/// row. No SQL, label, request ID or selected goal can come from the webview.
+pub(crate) enum CompanyRead<'a> {
+    Detail(&'a follow::SavedCompany),
+    History(&'a follow::SavedCompany, &'a follow::CompanyObservation),
+    Original(&'a follow::SavedCompany),
+    Result(&'a follow::FollowReceipt),
+}
+
+#[derive(Eq, PartialEq)]
+pub(crate) enum CompanyAnswer {
+    Detail(Box<follow::CompanyDetail>),
+    History(Vec<follow::CompanyObservation>),
+    Original(Box<follow::SavedCompany>),
+}
+
+pub(crate) struct PendingAnswer(PendingValue<CompanyAnswer>);
+pub(crate) struct ReleasedAnswer(ReleasedValue<CompanyAnswer>);
+
+impl CompanyRead<'_> {
+    fn project(
+        &self,
+        rows: &PreparedRows<'_>,
+        ready: &ReadyShelf,
+        goal: Uuid,
+    ) -> Result<CompanyAnswer, PrivateStoreUnavailable> {
+        match self {
+            Self::Detail(saved) => Ok(CompanyAnswer::Detail(Box::new(follow::read_company(
+                rows, ready, goal, saved,
+            )?))),
+            Self::History(saved, after) => Ok(CompanyAnswer::History(
+                follow::read_company_history(rows, ready, goal, saved, Some(after))?,
+            )),
+            Self::Original(saved) => {
+                let saved = follow::saved_companies(rows, ready, goal)?
+                    .into_iter()
+                    .find(|row| row == *saved)
+                    .ok_or(PrivateStoreUnavailable)?;
+                Ok(CompanyAnswer::Original(Box::new(saved)))
+            }
+            Self::Result(verified) => {
+                if verified.goal != goal
+                    || follow::cold(rows, ready, goal, verified.request)?.receipt() != *verified
+                {
+                    return Err(PrivateStoreUnavailable);
+                }
+                // A duplicate refers to the first saved reason and evidence.
+                // Only its own receipt can confirm the duplicate decision.
+                let saved = follow::saved_companies(rows, ready, goal)?
+                    .into_iter()
+                    .find(|row| {
+                        let first = row.original_receipt().receipt();
+                        first.association == verified.association
+                            && first.company == verified.company
+                            && first.observation == verified.observation
+                            && first.goal == verified.goal
+                            && match verified.outcome {
+                                follow::FollowOutcome::Saved => first.request == verified.request,
+                                follow::FollowOutcome::AlreadyFollowed => {
+                                    first.request != verified.request
+                                }
+                            }
+                    })
+                    .ok_or(PrivateStoreUnavailable)?;
+                Ok(CompanyAnswer::Original(Box::new(saved)))
+            }
+        }
+    }
+
+    pub(crate) fn read(
+        &self,
+        root: &CompanyWritingRoot<'_>,
+        goal: Uuid,
+        owner_current: &dyn Fn() -> Result<(), Unavailable>,
+    ) -> Result<PendingAnswer, Unavailable> {
+        PendingValue::read(root, goal, owner_current, |rows, ready| {
+            self.project(rows, ready, goal)
+        })
+        .map(PendingAnswer)
+    }
+
+    pub(crate) fn release(
+        &self,
+        prior: PendingAnswer,
+        root: &CompanyWritingRoot<'_>,
+        goal: Uuid,
+        owner_current: &dyn Fn() -> Result<(), Unavailable>,
+    ) -> Result<ReleasedAnswer, Unavailable> {
+        prior
+            .0
+            .release(root, goal, owner_current, |rows, ready| {
+                self.project(rows, ready, goal)
+            })
+            .map(ReleasedAnswer)
+    }
+}
+
+impl ReleasedAnswer {
+    pub(crate) fn finish(self) -> Result<CompanyAnswer, Unavailable> {
+        self.0.finish()
+    }
+}
