@@ -523,6 +523,11 @@ fn staged_campaign_email_read_has_no_registration_or_effective_access() {
     for (window, webview) in [("main", "main"), ("other", "other"), ("other", "main")] {
         assert!(authority.resolve_access(command, window, webview, &Origin::Local).is_none());
     }
+    let remote = Origin::Remote {
+        url: "https://example.test/".parse().unwrap(),
+    };
+    assert!(authority.resolve_access(command, "main", "main", &remote).is_none());
+
 }
 
 #[test]

@@ -153,6 +153,16 @@ fn stage_history_projection(
     Ok(body)
 }
 
+fn finish_staged_history_read(
+    read: impl FnOnce(&mut Option<String>) -> Result<(), Unavailable>,
+    release: impl FnOnce() -> Result<(), Unavailable>,
+) -> Result<String, Unavailable> {
+    let mut staged = None;
+    read(&mut staged)?;
+    release()?;
+    staged.ok_or(Unavailable)
+}
+
 #[cfg(target_os = "linux")]
 #[derive(Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
@@ -161,7 +171,7 @@ enum CampaignEmailPage {
         posting: PostingReference,
         reference: String,
         preview: String,
-        receipt: Option<()>,
+        receipt: (),
     },
     ProvedEmpty { posting: PostingReference },
 }
@@ -182,7 +192,7 @@ pub(crate) fn original_campaign_email_body(
             {
                 return Err(Unavailable);
             }
-            CampaignEmailPage::Uncertain { posting, reference, preview, receipt: None }
+            CampaignEmailPage::Uncertain { posting, reference, preview, receipt: () }
         }
         OriginalCampaignMail::ProvedEmpty => CampaignEmailPage::ProvedEmpty { posting },
     };
@@ -198,28 +208,28 @@ pub(crate) fn read_campaign_email_page(
 ) -> Result<String, Unavailable> {
     let scope = HistoryEntryScope::current(held, posting)?;
     check_owner(held, custody)?;
-    let mut staged = None;
-    crate::campaign_document_packet::original_history::with_saved_campaign_mail(
-        held,
-        posting,
-        |mail, mail_current| {
-            let current = || {
-                mail_current()?;
-                check_owner(held, custody)?;
-                if HistoryEntryScope::current(held, posting)? != scope {
-                    return Err(Unavailable);
-                }
+    finish_staged_history_read(
+        |staged| crate::campaign_document_packet::original_history::with_saved_campaign_mail(
+            held,
+            posting,
+            |mail, mail_current| {
+                let current = || {
+                    mail_current()?;
+                    check_owner(held, custody)?;
+                    if HistoryEntryScope::current(held, posting)? != scope {
+                        return Err(Unavailable);
+                    }
+                    Ok(())
+                };
+                *staged = Some(stage_history_projection(
+                    pair, custody, held, posting, None, &current,
+                    |rows| original_campaign_email_body(rows.posting, mail),
+                )?);
                 Ok(())
-            };
-            staged = Some(stage_history_projection(
-                pair, custody, held, posting, None, &current,
-                |rows| original_campaign_email_body(rows.posting, mail),
-            )?);
-            Ok(())
-        },
-    )?;
-    check_owner(held, custody)?;
-    staged.ok_or(Unavailable)
+            },
+        ),
+        || check_owner(held, custody).map_err(|_| Unavailable),
+    )
 }
 
 /// Prepare the actual IPC JSON body before releasing either original source.
@@ -233,8 +243,7 @@ pub(crate) fn read_application_history_page(
     attempts: &dyn OriginalAttemptHistorySource,
 ) -> Result<String, Unavailable> {
     let original = HistoryEntryScope::current(held, posting)?;
-    let mut published = None;
-    reports.with_existing_report_store(
+    finish_staged_history_read(|published| reports.with_existing_report_store(
         held,
         posting,
         Box::new(|pair, custody, report_original| {
@@ -285,7 +294,7 @@ pub(crate) fn read_application_history_page(
                             .map_err(|_| Unavailable)
                         },
                     )?;
-                    published = Some(body);
+                    *published = Some(body);
                     Ok(())
                 }),
             )?;
@@ -293,7 +302,40 @@ pub(crate) fn read_application_history_page(
             check_owner(held, custody)?;
             Ok(())
         }),
-    )?;
-    held.check_current()?;
-    published.ok_or(Unavailable)
+    ), || held.check_current())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn history_suppresses_staged_bytes_when_either_original_fails_release() {
+        let response = || {
+            original_campaign_email_body(
+                PostingReference {
+                    goal_title: "Engineering work".into(),
+                    title: "Mechanical engineer".into(),
+                    organization: None,
+                    source_url: "https://boards.greenhouse.io/example/jobs/123".into(),
+                },
+                crate::goal_agent::campaign_history::OriginalCampaignMail::ProvedEmpty,
+            )
+        };
+        let contents_staged = Cell::new(false);
+        for (mail_closed, report_released) in [(false, true), (true, false), (true, true)] {
+            contents_staged.set(false);
+            let result = finish_staged_history_read(
+                |staged| {
+                    *staged = Some(response()?);
+                    contents_staged.set(true);
+                    mail_closed.then_some(()).ok_or(Unavailable)
+                },
+                || report_released.then_some(()).ok_or(Unavailable),
+            );
+            assert!(contents_staged.get());
+            assert_eq!(result.is_ok(), mail_closed && report_released);
+        }
+    }
 }

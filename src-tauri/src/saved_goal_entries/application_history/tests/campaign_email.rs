@@ -55,6 +55,16 @@ fn original_campaign_email_has_only_uncertain_or_proved_empty_shapes() {
             .is_err()
         );
     }
+    for (count, accepted) in [(400, true), (401, false)] {
+        let mut selected = posting();
+        selected.title = "é".repeat(count);
+        let preview = selected.title.clone();
+        let body = original_campaign_email_body(
+            selected,
+            OriginalCampaignMail::Uncertain { reference: reference.clone(), preview },
+        );
+        assert_eq!(body.is_ok(), accepted);
+    }
     assert!(serde_json::from_value::<EntryInput>(json!({"entry":reference})).is_ok());
     assert!(serde_json::from_value::<EntryInput>(json!({"entry":reference,"posting":posting_json})).is_err());
 }
