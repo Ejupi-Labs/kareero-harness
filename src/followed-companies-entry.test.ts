@@ -1792,6 +1792,117 @@ it('withdraws an unadmitted website action when the reader immediately returns t
   expect(call.mock.calls.filter(([name]) => name === 'open_company_source_website')).toEqual([]);
 });
 
+it('withdraws an unadmitted official check on Back even when the same company reopens', async () => {
+  let reads = 0;
+  const call = vi.fn<Invoke>(async command => {
+    switch (command) {
+      case 'read_followed_companies_shelf': return { status: 'available', companies: [railCompany] };
+      case 'read_followed_company': return ++reads === 1 ? beforeOfficialCheck : afterOfficialCheck;
+      case 'check_company_official_source': return { status: 'unconfirmed' };
+      case 'retire_company_evidence': return null;
+      default: return nativeCompanyRoute(command);
+    }
+  });
+  await openCompanyDetail(call);
+  await vi.waitFor(() => expect(companyButton('Check official source')).toBeTruthy());
+  companyButton('Check official source').click();
+  companyButton('Go back to the list').click();
+  root.querySelector<HTMLButtonElement>(`[data-company-row="${railCompany.company}"]`)!.click();
+  await vi.waitFor(() => expect(root.querySelector('[data-company-current-source]')?.textContent)
+    .toContain(currentSource.excerpt));
+
+  const checkCalls = () => call.mock.calls.filter(([name]) => name === 'check_company_official_source');
+  expect(call).toHaveBeenCalledWith('retire_company_evidence', sourceInput(railCompany, beforeOfficialCheck.evidence));
+  expect(checkCalls()).toEqual([]);
+  companyButton('Check official source').click();
+  await vi.waitFor(() => expect(checkCalls())
+    .toEqual([['check_company_official_source', sourceInput(railCompany, afterOfficialCheck.evidence)]]));
+});
+
+it('names the current saved Page for an official check when the original address differs', async () => {
+  const current = { ...currentSource, sourceUrl: 'https://alder.example/rail/new?lang=en#careers' };
+  const call = vi.fn<Invoke>(async command => {
+    switch (command) {
+      case 'read_followed_companies_shelf': return { status: 'available', companies: [railCompany] };
+      case 'read_followed_company': return { ...detail, current };
+      default: return nativeCompanyRoute(command);
+    }
+  });
+  await openCompanyDetail(call);
+  await vi.waitFor(() => expect(companyButton('Check official source')).toBeTruthy());
+  const description = document.getElementById(companyButton('Check official source').getAttribute('aria-describedby')!);
+  expect(description?.textContent).toBe(`Checks the saved page ${current.sourceUrl}. No application is sent.`);
+});
+
+it.each([
+  { websites: false, initialStatus: 'confirmed', outcome: 'changed' },
+  { websites: false, initialStatus: 'confirmed', outcome: 'unconfirmed' },
+  { websites: true, initialStatus: 'wrong_publisher', outcome: 'changed' },
+  { websites: true, initialStatus: 'wrong_publisher', outcome: 'unconfirmed' },
+] as const)('protects official check activation with $initialStatus evidence and a $outcome reply', async ({
+  websites, initialStatus, outcome,
+}) => {
+  const settlement = deferred<unknown>();
+  const initial = { ...beforeOfficialCheck, checkStatus: initialStatus };
+  let reads = 0;
+  let checks = 0;
+  const call = vi.fn<Invoke>(async command => {
+    switch (command) {
+      case 'read_followed_companies_shelf': return { status: 'available', companies: [railCompany] };
+      case 'read_followed_company': return ++reads === 1 ? initial : afterOfficialCheck;
+      case 'check_company_official_source': return ++checks === 1 ? settlement.promise : { status: 'unconfirmed' };
+      case 'retire_company_evidence': return null;
+      default: return nativeCompanyRoute(command);
+    }
+  });
+  const key = (target: EventTarget, type: 'keydown' | 'keyup', repeat = false) => target.dispatchEvent(
+    new KeyboardEvent(type, { key: 'Enter', code: 'Enter', repeat, bubbles: true, cancelable: true }),
+  );
+  await openCompanyDetail(call, railCompany, true, websites);
+  await vi.waitFor(() => expect(companyButton('Check official source')).toBeTruthy());
+  expect(root.querySelector('[data-company-action="open-source"]')).toBeNull();
+  const check = companyButton('Check official source');
+  check.focus();
+  expect(key(check, 'keydown')).toBe(true);
+  check.click(); // Simulate the native Enter activation.
+  await vi.waitFor(() => expect(checks).toBe(1));
+  expect(key(check, 'keydown', true)).toBe(false);
+  settlement.resolve({ status: outcome });
+
+  if (outcome === 'changed') {
+    await vi.waitFor(() => expect(companyButton('Check official source')).not.toBe(check));
+    const updated = companyButton('Check official source');
+    expect(document.activeElement).toBe(updated);
+    expect(key(updated, 'keyup')).toBe(false);
+  } else {
+    await vi.waitFor(() => expect(document.activeElement).toBe(companyButton('Read saved evidence')));
+    const recovery = companyButton('Read saved evidence');
+    expect(key(recovery, 'keydown', true)).toBe(false);
+    expect(key(recovery, 'keyup')).toBe(false);
+    expect(reads).toBe(1);
+    expect(checks).toBe(1);
+
+    expect(key(recovery, 'keydown')).toBe(true);
+    recovery.click(); // A new physical press can perform the local reread.
+    const heading = root.querySelector<HTMLElement>('#company-detail-heading')!;
+    await vi.waitFor(() => expect(document.activeElement).toBe(heading));
+    expect(key(heading, 'keyup')).toBe(false);
+  }
+
+  expect(reads).toBe(2);
+  expect(checks).toBe(1);
+  expect(call.mock.calls.filter(([name]) => name === 'open_company_source_website')).toEqual([]);
+  const updated = companyButton('Check official source');
+  updated.focus();
+  expect(key(updated, 'keydown')).toBe(true);
+  updated.click();
+  expect(key(updated, 'keyup')).toBe(true);
+  await vi.waitFor(() => expect(call.mock.calls.filter(([name]) => name === 'check_company_official_source')).toEqual([
+    ['check_company_official_source', sourceInput(railCompany, initial.evidence)],
+    ['check_company_official_source', sourceInput(railCompany, afterOfficialCheck.evidence)],
+  ]));
+});
+
 it('retires a late private detail with website opening enabled on its own', async () => {
   const reading = deferred<unknown>();
   const call = vi.fn<Invoke>(async command => {
