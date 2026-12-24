@@ -146,6 +146,11 @@ SEARCH_FAILURES = {
 
 
 REVIEWED_WORD_STAGES = {
+    'reviewed-word-origin': 'saved-search-word-pair-matched',
+    'reviewed-word-digest-focus': 'saved-search-word-pair-matched',
+    'reviewed-word-save-focus': 'saved-search-word-pair-matched',
+    'reviewed-word-window': 'saved-search-word-pair-matched',
+    'reviewed-word-tab': 'saved-search-word-pair-matched',
     'reviewed-word-save': 'saved-search-word-pair-matched',
     'reviewed-word-folder': 'reviewed-word-save-activated',
 }
