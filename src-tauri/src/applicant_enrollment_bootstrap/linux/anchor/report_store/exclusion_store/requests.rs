@@ -48,6 +48,15 @@ impl Binding {
         bytes
     }
 
+    fn of(account: Account) -> Self {
+        Self {
+            applicant: account.applicant,
+            enrollment: account.enrollment,
+            workspace: account.workspace,
+            lineage: account.lineage,
+        }
+    }
+
     fn accepts(self, account: Account) -> bool {
         account.applicant == self.applicant
             && account.enrollment == self.enrollment
@@ -137,6 +146,29 @@ impl OriginalRequest {
         })
     }
 
+    fn confirmed(
+        account: Account,
+        request: &FrozenRequest,
+        company_name: &str,
+        domain: &str,
+    ) -> Result<Self, Unconfirmed> {
+        let origin: RequestBinding =
+            serde_json::from_slice(request.as_bytes()).map_err(|_| Unconfirmed)?;
+        if origin.entry.enrollment != account.enrollment
+            || origin.entry.selection != account.selection
+            || origin.entry.entry != account.entry
+            || origin.entry.goal.goal != account.goal
+        {
+            return Err(Unconfirmed);
+        }
+        Self::decode(
+            Binding::of(account),
+            request.as_bytes(),
+            company_name,
+            domain,
+        )
+    }
+
     pub(crate) fn bytes(&self) -> &[u8] {
         &self.bytes
     }
@@ -152,6 +184,19 @@ impl OriginalRequest {
     fn applies(&self, account: Account) -> bool {
         self.scope == DecisionScopeChoice::AllGoals || self.goal == account.goal
     }
+}
+
+pub(super) fn validate_confirmation(
+    account: Account,
+    request: &FrozenRequest,
+    company_name: &str,
+    domain: &str,
+) -> Result<(), Unconfirmed> {
+    let original = OriginalRequest::confirmed(account, request, company_name, domain)?;
+    if account.availability == StoreAvailability::Fresh && original.closing {
+        return Err(Unconfirmed);
+    }
+    Ok(())
 }
 
 fn valid_domain(domain: &str) -> bool {
@@ -598,24 +643,17 @@ impl<'a> Requests<'a> {
         if !self.accepts(account) || self.state.pending.is_some() || count >= MAX_OPERATIONS {
             return Err(Unconfirmed);
         }
-        let origin: RequestBinding =
-            serde_json::from_slice(request.as_bytes()).map_err(|_| Unconfirmed)?;
-        if origin.entry.enrollment != account.enrollment
-            || origin.entry.selection != account.selection
-            || origin.entry.entry != account.entry
-            || origin.entry.goal.goal != account.goal
-            || self.state.indices.contains_key(&origin.id)
+        let original = OriginalRequest::confirmed(account, request, company_name, domain)?;
+        let id = original.id;
+        if self.state.indices.contains_key(&id)
             || self
                 .state
                 .disposed
                 .as_ref()
-                .is_some_and(|prior| prior.id == origin.id)
+                .is_some_and(|prior| prior.id == id)
+            || (count >= ORDINARY_OPERATIONS && !original.closing)
+            || (count == 0 && original.closing)
         {
-            return Err(Unconfirmed);
-        }
-        let original =
-            OriginalRequest::decode(self.binding, request.as_bytes(), company_name, domain)?;
-        if (count >= ORDINARY_OPERATIONS && !original.closing) || (count == 0 && original.closing) {
             return Err(Unconfirmed);
         }
         let mut expected = self.state.position;
@@ -635,7 +673,7 @@ impl<'a> Requests<'a> {
             (HEADER_BYTES, frame)
         };
         self.write(offset, &bytes, expected)?;
-        self.staged = Some(origin.id);
+        self.staged = Some(id);
         Ok(())
     }
 

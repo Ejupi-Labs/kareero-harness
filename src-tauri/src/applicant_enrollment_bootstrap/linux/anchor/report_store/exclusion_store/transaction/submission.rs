@@ -1,0 +1,180 @@
+use super::*;
+use private_sqlite::write_prepared_pair;
+
+pub(super) fn run(
+    owner: &HeldWritingOwner<'_>,
+    entry: Entry,
+    live: &dyn Fn() -> bool,
+    decision: DeliberateDecision<'_>,
+    clock: impl FnOnce() -> OffsetDateTime,
+) -> Result<CheckOutcome, Unconfirmed> {
+    let bytes = decision.request.as_bytes();
+    if !matches!(owner.access, WritingAccess::Write) || !live() || !(decision.review)(bytes) {
+        return Err(Unconfirmed);
+    }
+    let mut clock = Some(clock);
+    let existing = with_existing(owner, live, |pair, custody| {
+        let Some(pair) = pair else {
+            let account = account(owner, custody, entry, StoreAvailability::Fresh)?;
+            validate_confirmation(
+                account,
+                decision.request,
+                &decision.employer.company_name,
+                &decision.employer.domain,
+            )?;
+            return Ok(None);
+        };
+        let account = account(owner, custody, entry, StoreAvailability::Established)?;
+        let mut requests = custody.open_requests()?;
+        let (history, recovery, admitted) = read_verified(
+            &pair,
+            custody,
+            &requests,
+            account,
+            |_, held, history, recovery| Ok((history, recovery, held.account)),
+        )?;
+        if recovery == Recovery::Pending || requests.find(admitted, bytes)?.is_some() {
+            return Err(Unconfirmed);
+        }
+        validate_confirmation(
+            admitted,
+            decision.request,
+            &decision.employer.company_name,
+            &decision.employer.domain,
+        )?;
+        if !(decision.review)(bytes) || !live() {
+            return Err(Unconfirmed);
+        }
+        if recovery == Recovery::CommittedPending {
+            requests.settle(&history)?;
+        }
+        let clock = clock.take().ok_or(Unconfirmed)?;
+        perform(&pair, custody, &mut requests, admitted, &decision, clock).map(Some)
+    })?;
+    if let Some(result) = existing {
+        return Ok(result);
+    }
+
+    // Only the positively unused owner takes this path. The earlier exact
+    // opening proof and current review are checked again across provisioning.
+    let still_reviewing = || live() && (decision.review)(bytes);
+    prepare_first_then(owner, &still_reviewing, |pair, custody| {
+        let account = account(owner, custody, entry, StoreAvailability::Fresh)?;
+        let mut requests = custody.open_requests()?;
+        let clock = clock.take().ok_or(Unconfirmed)?;
+        perform(&pair, custody, &mut requests, account, &decision, clock)
+    })
+}
+
+struct WriterGuard<'a> {
+    authority: Authority<'a>,
+    bytes: &'a [u8],
+}
+
+impl WriterGuard<'_> {
+    fn current(&self) -> bool {
+        self.authority.current().is_some()
+            && self.authority.holds_intent(Intent::LiveReview, self.bytes)
+            && self
+                .authority
+                .holds_intent(Intent::RetainedOriginal, self.bytes)
+    }
+}
+
+impl PreparedPairCustody for WriterGuard<'_> {
+    fn originals_current(&self, at: PreparedPairUse) -> bool {
+        self.current() && self.authority.custody.originals_current(at) && self.current()
+    }
+
+    fn admit_content_writes(&self) -> bool {
+        self.current() && self.authority.custody.admit_content_writes() && self.current()
+    }
+}
+
+fn perform(
+    pair: &Pair<'_>,
+    custody: &Custody<'_>,
+    requests: &mut Requests<'_>,
+    account: Account,
+    decision: &DeliberateDecision<'_>,
+    clock: impl FnOnce() -> OffsetDateTime,
+) -> Result<CheckOutcome, Unconfirmed> {
+    let bytes = decision.request.as_bytes();
+    // Require the writer descriptor before staging. A route refusal at this
+    // point leaves the independent slot available for the next confirmation.
+    let writer = pair.write()?;
+    if !custody.current() || !requests.current() || !(decision.review)(bytes) {
+        return Err(Unconfirmed);
+    }
+    if !(decision.retain)(bytes) || !custody.current() || !(decision.review)(bytes) {
+        return Err(Unconfirmed);
+    }
+    requests.stage(
+        account,
+        decision.request,
+        &decision.employer.company_name,
+        &decision.employer.domain,
+    )?;
+    let expected = requests.settled_head();
+    let result = {
+        let guard = WriterGuard {
+            authority: Authority {
+                account,
+                custody,
+                requests: Some(requests),
+                review: Some(decision.review),
+            },
+            bytes,
+        };
+        write_prepared_pair(writer, &guard, |rows| {
+            prepared::submit(rows, &guard.authority, expected, decision.request, clock)
+                .map_err(|_| PrivateStoreUnavailable)
+        })
+    };
+
+    // Release only from a new read of the held originals after SQLite closes.
+    // The historical proof uses the retained intent independently of Review.
+    let observed = Account {
+        availability: StoreAvailability::Established,
+        ..account
+    };
+    let (history, recovery, receipt) = read_verified(
+        pair,
+        custody,
+        requests,
+        observed,
+        |rows, held, history, recovery| {
+            Ok((
+                history,
+                recovery,
+                project_check(rows, held, requests, bytes)?,
+            ))
+        },
+    )?;
+    match (&result, recovery, receipt) {
+        (
+            PreparedPairResult::CommittedCandidate(candidate),
+            Recovery::CommittedPending,
+            receipt @ CheckOutcome::Recorded { .. },
+        ) if candidate.before == expected && candidate.head == history.head => {
+            requests.settle(&history)?;
+            Ok(receipt)
+        }
+        (
+            PreparedPairResult::CheckOriginal,
+            Recovery::CommittedPending,
+            receipt @ CheckOutcome::Recorded { .. },
+        ) => {
+            requests.settle(&history)?;
+            Ok(receipt)
+        }
+        (PreparedPairResult::RolledBack, Recovery::Pending, CheckOutcome::Unconfirmed) => {
+            requests.discard_rolled_back(&history, &result)?;
+            Ok(CheckOutcome::NoEffect)
+        }
+        (PreparedPairResult::CheckOriginal, Recovery::Pending, CheckOutcome::Unconfirmed) => {
+            Ok(CheckOutcome::Unconfirmed)
+        }
+        _ => Err(Unconfirmed),
+    }
+}

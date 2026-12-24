@@ -3,6 +3,7 @@
 use super::*;
 
 mod requests;
+pub(crate) mod transaction;
 pub(crate) use requests::Requests;
 
 pub(crate) fn issue_unused(
@@ -87,3 +88,6 @@ pub(crate) fn prepare_first_then<T>(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod transaction_tests;
