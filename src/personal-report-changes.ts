@@ -23,11 +23,11 @@ function exact(value: unknown, keys: string[]) {
     Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
 }
 
-function sameJob(value: PostingReference, expected: PostingReference) {
+export function samePersonalPosting(value: PostingReference, expected: PostingReference) {
   return exact(value, ['title', 'organization', 'goalTitle', 'sourceUrl']) && samePosting(value, expected);
 }
 
-function summary(report: ApplicantReport): report is Required<ApplicantReport> {
+export function personalReportSummary(report: ApplicantReport): report is Required<ApplicantReport> {
   return exact(report, ['reportId', 'origin', 'revision', 'reportedChannel', 'applicationDate', 'withdrawn', 'savedAt', 'changedAt']) &&
     validReport(report) && report.revision !== undefined && report.revision <= maxRevision &&
     Date.parse(report.changedAt!) >= Date.parse(report.savedAt);
@@ -42,18 +42,18 @@ export function samePersonalRevision(a: ApplicantReport, b: ApplicantReport) {
     a.savedAt === b.savedAt && a.changedAt === b.changedAt && a.withdrawn === b.withdrawn && sameValues(a, b);
 }
 
-function target(entry: string, original: OriginalReportReceipt, current: ApplicantReport, posting: PostingReference) {
+export function personalReportIdentity(entry: string, original: OriginalReportReceipt, current: ApplicantReport, posting: PostingReference) {
   if (!isGoalId(entry) || !exact(original, ['kind', 'requestId', 'report', 'posting']) ||
-      original.kind !== 'committed_original' || !isGoalId(original.requestId) || !sameJob(original.posting, posting)) return null;
+      original.kind !== 'committed_original' || !isGoalId(original.requestId) || !samePersonalPosting(original.posting, posting)) return null;
   const first = original.report;
-  if (!summary(first) || first.revision !== 1 || first.withdrawn || first.savedAt !== first.changedAt ||
-    !summary(current) || first.reportId !== current.reportId || first.savedAt !== current.savedAt ||
+  if (!personalReportSummary(first) || first.revision !== 1 || first.withdrawn || first.savedAt !== first.changedAt ||
+    !personalReportSummary(current) || first.reportId !== current.reportId || first.savedAt !== current.savedAt ||
     (current.revision === 1 && !samePersonalRevision(first, current))) return null;
   return { reportId: first.reportId, originalRequestId: original.requestId };
 }
 
 function follows(previous: ApplicantReport, report: ApplicantReport, withdraw: boolean) {
-  return summary(previous) && !previous.withdrawn && summary(report) && report.reportId === previous.reportId &&
+  return personalReportSummary(previous) && !previous.withdrawn && personalReportSummary(report) && report.reportId === previous.reportId &&
     report.savedAt === previous.savedAt && report.revision === previous.revision + 1 &&
     Date.parse(report.changedAt) >= Date.parse(previous.changedAt) && report.withdrawn === withdraw &&
     sameValues(previous, report) === withdraw;
@@ -75,7 +75,7 @@ function validRequest(request: ReportChangeRequest, identity: Identity, previous
 export function personalReportChanges(call: Invoke, selected: PostingReference) {
   const posting = { ...selected };
   async function read(entry: string, original: OriginalReportReceipt, current: ApplicantReport) {
-    const identity = target(entry, original, current, posting);
+    const identity = personalReportIdentity(entry, original, current, posting);
     if (!identity) return null;
     const entries: ReportRevision[] = [];
     const seen = new Set<string>();
@@ -84,15 +84,15 @@ export function personalReportChanges(call: Invoke, selected: PostingReference) 
       const afterRevision = entries.length || null;
       const page = await call('read_prior_application_report_changes', { input: { entry, identity, afterRevision } }) as Page;
       if (!exact(page, ['posting', 'reportId', 'originalRequestId', 'current', 'entries', 'continuation', 'changeAllowed']) ||
-        !sameJob(page.posting, posting) || page.reportId !== identity.reportId || page.originalRequestId !== identity.originalRequestId ||
-        !summary(page.current) || !samePersonalRevision(current, page.current) || !Array.isArray(page.entries) ||
+        !samePersonalPosting(page.posting, posting) || page.reportId !== identity.reportId || page.originalRequestId !== identity.originalRequestId ||
+        !personalReportSummary(page.current) || !samePersonalRevision(current, page.current) || !Array.isArray(page.entries) ||
         page.entries.length < 1 || page.entries.length > pageSize || typeof page.changeAllowed !== 'boolean' ||
         (changeAllowed !== undefined && changeAllowed !== page.changeAllowed) ||
         (page.changeAllowed && (current.withdrawn || current.revision === maxRevision))) return null;
       changeAllowed = page.changeAllowed;
       for (const row of page.entries) {
         if (!exact(row, ['requestId', 'action', 'report']) || !isGoalId(row.requestId) ||
-            seen.has(row.requestId) || !summary(row.report) || row.report.revision !== entries.length + 1) return null;
+            seen.has(row.requestId) || !personalReportSummary(row.report) || row.report.revision !== entries.length + 1) return null;
         const prior = entries.at(-1);
         if (!prior) {
           if (row.action !== 'recorded' || row.requestId !== identity.originalRequestId ||
@@ -111,28 +111,28 @@ export function personalReportChanges(call: Invoke, selected: PostingReference) 
   }
 
   async function offer(entry: string, original: OriginalReportReceipt, current: ApplicantReport, action: ReportChangeAction) {
-    const identity = target(entry, original, current, posting);
+    const identity = personalReportIdentity(entry, original, current, posting);
     if (!identity || current.withdrawn || current.revision === maxRevision || (action !== 'correct' && action !== 'withdraw')) return null;
     const input = { entry, identity, expectedRevision: current.revision, action };
     const raw = await call('offer_prior_application_report_change', { input }) as Omit<typeof input, 'entry'> &
       { posting: PostingReference; requestId: string };
     return exact(raw, ['posting', 'identity', 'expectedRevision', 'action', 'requestId']) &&
       exact(raw.identity, ['reportId', 'originalRequestId']) && raw.identity.reportId === identity.reportId &&
-      raw.identity.originalRequestId === identity.originalRequestId && sameJob(raw.posting, posting) &&
+      raw.identity.originalRequestId === identity.originalRequestId && samePersonalPosting(raw.posting, posting) &&
       raw.action === action && raw.expectedRevision === current.revision && isGoalId(raw.requestId) &&
       raw.requestId !== identity.originalRequestId ? raw.requestId : null;
   }
 
   async function observe(command: 'save_prior_application_report_change' | 'check_prior_application_report_change',
     entry: string, original: OriginalReportReceipt, previous: ApplicantReport, request: ReportChangeRequest): Promise<ReportChangeResult> {
-    const identity = target(entry, original, previous, posting);
+    const identity = personalReportIdentity(entry, original, previous, posting);
     if (!identity || !validRequest(request, identity, previous)) return { kind: 'unavailable' };
     const frozen = Object.freeze({ ...request });
     const raw = await call(command, { input: { entry, request: frozen } }) as ReportChangeResult;
     if (exact(raw, ['kind']) && raw.kind === 'unconfirmed') return { kind: 'unconfirmed' };
     if (exact(raw, ['kind', 'requestId', 'originalRequestId', 'posting', 'action', 'report']) &&
         raw.kind === 'committed_change' && raw.requestId === frozen.requestId && raw.originalRequestId === frozen.originalRequestId &&
-        sameJob(raw.posting, posting) && raw.action === frozen.action && follows(previous, raw.report, frozen.action === 'withdraw') &&
+        samePersonalPosting(raw.posting, posting) && raw.action === frozen.action && follows(previous, raw.report, frozen.action === 'withdraw') &&
         (frozen.action === 'withdraw' || sameValues(frozen, raw.report))) return structuredClone(raw);
     return { kind: 'unavailable' };
   }

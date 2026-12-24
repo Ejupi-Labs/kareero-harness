@@ -478,7 +478,9 @@ fn change_one_report_on_the_actual_selected_goal() {
         crate::saved_goal_entries::change_ordinary_reports(profile, config, evidence);
     });
     println!("\nKAREERO_REPORT_PROGRESS editor complete");
-    println!("\nKAREERO_PERSONAL_APPLICATION_CHECK editor originals=2 revisions=3 namesakes=1");
+    println!(
+        "\nKAREERO_PERSONAL_APPLICATION_CHECK editor originals=2 revisions=3 namesakes=1 responses=1"
+    );
 }
 
 #[test]
@@ -489,7 +491,9 @@ fn read_the_original_and_its_changes_in_a_new_process() {
         crate::saved_goal_entries::verify_ordinary_report_changes(profile, config, evidence);
     });
     println!("\nKAREERO_REPORT_PROGRESS verifier complete");
-    println!("\nKAREERO_PERSONAL_APPLICATION_CHECK verifier originals=2 revisions=3 namesakes=1");
+    println!(
+        "\nKAREERO_PERSONAL_APPLICATION_CHECK verifier originals=2 revisions=3 namesakes=1 responses=1"
+    );
 }
 
 mod accepted_campaign_mail;
@@ -530,7 +534,9 @@ fn retry_the_verified_personal_report_after_restart() {
         );
     });
     println!("\nKAREERO_REPORT_PROGRESS retrier complete");
-    println!("\nKAREERO_PERSONAL_APPLICATION_CHECK retrier originals=3 reports=3 namesakes=1");
+    println!(
+        "\nKAREERO_PERSONAL_APPLICATION_CHECK retrier originals=3 reports=3 namesakes=1 responses=2"
+    );
 }
 
 #[test]
@@ -543,5 +549,7 @@ fn read_the_recovered_personal_report_after_restart() {
         );
     });
     println!("\nKAREERO_REPORT_PROGRESS witness complete");
-    println!("\nKAREERO_PERSONAL_APPLICATION_CHECK witness originals=3 reports=3 namesakes=1");
+    println!(
+        "\nKAREERO_PERSONAL_APPLICATION_CHECK witness originals=3 reports=3 namesakes=1 responses=2"
+    );
 }

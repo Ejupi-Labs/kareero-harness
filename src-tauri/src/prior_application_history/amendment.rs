@@ -3,6 +3,10 @@
 use super::*;
 use std::sync::Mutex;
 
+#[path = "responses.rs"]
+mod responses;
+pub(crate) use responses::*;
+
 const MAX_REVISIONS: usize = 256;
 const REVISION_PAGE: usize = 20;
 
@@ -245,6 +249,7 @@ pub(crate) enum ReportChangeResult {
 
 struct Chain {
     entries: Vec<ReportRevisionEntry>,
+    response_allowed: bool,
     change_allowed: bool,
 }
 
@@ -355,12 +360,10 @@ fn chain_for(
         params![selection.goal.as_bytes(), selection.occurrence],
         |row| row.get(0),
     )?;
+    let response_allowed = !current.report.withdrawn && originals_settled && !ambiguous;
     Ok(Chain {
-        change_allowed: !current.report.withdrawn
-            && entries.len() < MAX_REVISIONS
-            && originals_settled
-            && room
-            && !ambiguous,
+        response_allowed,
+        change_allowed: response_allowed && entries.len() < MAX_REVISIONS && room,
         entries,
     })
 }
@@ -528,12 +531,14 @@ struct PendingChange {
 #[derive(Default)]
 pub(crate) struct ReportChangeForm {
     pending: Mutex<Option<PendingChange>>,
+    pub(crate) responses: ReportResponseForm,
 }
 
 impl ReportChangeForm {
     pub(crate) fn has_prepared_change(&self) -> Result<bool, PrivateStoreUnavailable> {
         let state = self.pending.lock().map_err(|_| PrivateStoreUnavailable)?;
-        Ok(state.as_ref().is_some_and(|offer| offer.prepared.is_some()))
+        Ok(state.as_ref().is_some_and(|offer| offer.prepared.is_some())
+            || self.responses.has_pending()?)
     }
 
     pub(crate) fn settled(
@@ -543,6 +548,14 @@ impl ReportChangeForm {
         held: &HeldSavedGoal<'_>,
         posting: &OwnedPosting,
     ) -> Result<bool, PrivateStoreUnavailable> {
+        if !self.responses.settled(
+            pair.as_ref().map(admission::lend_report_pair),
+            custody,
+            held,
+            posting,
+        )? {
+            return Ok(false);
+        }
         self.check_settlement(custody, held, posting, |offer| {
             Self::settled_offer(offer, pair, custody, held, posting)
         })
@@ -556,6 +569,12 @@ impl ReportChangeForm {
         held: &HeldSavedGoal<'_>,
         posting: &OwnedPosting,
     ) -> Result<bool, PrivateStoreUnavailable> {
+        if !self
+            .responses
+            .settled_in_snapshot(snapshot, custody, held, posting)?
+        {
+            return Ok(false);
+        }
         self.check_settlement(custody, held, posting, |offer| {
             let Some(request) = &offer.prepared else {
                 return Ok(true);
@@ -631,6 +650,14 @@ impl ReportChangeForm {
         let scope = HistoryEntryScope::current(held, posting)?;
         let physical = physical_scope(&pair, custody)?;
         check_owner(held, custody)?;
+        if !self.responses.settled(
+            Some(admission::lend_report_pair(&pair)),
+            custody,
+            held,
+            posting,
+        )? {
+            return Err(PrivateStoreUnavailable);
+        }
         let history = read_report_changes(
             admission::lend_report_pair(&pair),
             custody,
@@ -727,6 +754,17 @@ impl ReportChangeForm {
             );
             if !matches!(exact, ReportChangeResult::Unconfirmed) {
                 return exact;
+            }
+            if !matches!(
+                self.responses.settled(
+                    Some(admission::lend_report_pair(&read_pair)),
+                    custody,
+                    held,
+                    posting
+                ),
+                Ok(true)
+            ) {
+                return ReportChangeResult::Unconfirmed;
             }
             let Some(offer) = state.as_mut().filter(|offer| offer.key == key) else {
                 return ReportChangeResult::Unconfirmed;

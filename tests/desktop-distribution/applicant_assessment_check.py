@@ -145,16 +145,16 @@ CASES["report-editor"] = REPORT_OWNER + "change_one_report_on_the_actual_selecte
 CASES["report-verifier"] = REPORT_OWNER + "read_the_original_and_its_changes_in_a_new_process"
 CHECKS["report-writer"] = "KAREERO_PERSONAL_APPLICATION_CHECK writer originals=2 namesakes=1"
 CHECKS["report-reader"] = "KAREERO_PERSONAL_APPLICATION_CHECK reader originals=2 namesakes=1"
-CHECKS["report-editor"] = "KAREERO_PERSONAL_APPLICATION_CHECK editor originals=2 revisions=3 namesakes=1"
-CHECKS["report-verifier"] = "KAREERO_PERSONAL_APPLICATION_CHECK verifier originals=2 revisions=3 namesakes=1"
+CHECKS["report-editor"] = "KAREERO_PERSONAL_APPLICATION_CHECK editor originals=2 revisions=3 namesakes=1 responses=1"
+CHECKS["report-verifier"] = "KAREERO_PERSONAL_APPLICATION_CHECK verifier originals=2 revisions=3 namesakes=1 responses=1"
 CASES["report-retainer"] = REPORT_OWNER + "retain_the_interrupted_personal_report"
 CASES["report-resolver"] = REPORT_OWNER + "resolve_the_interrupted_personal_report_after_restart"
 CASES["report-retrier"] = REPORT_OWNER + "retry_the_verified_personal_report_after_restart"
 CASES["report-witness"] = REPORT_OWNER + "read_the_recovered_personal_report_after_restart"
 CHECKS["report-retainer"] = "KAREERO_PERSONAL_APPLICATION_CHECK retainer originals=3 reports=2 namesakes=1"
 CHECKS["report-resolver"] = "KAREERO_PERSONAL_APPLICATION_CHECK resolver originals=3 reports=2 namesakes=1"
-CHECKS["report-retrier"] = "KAREERO_PERSONAL_APPLICATION_CHECK retrier originals=3 reports=3 namesakes=1"
-CHECKS["report-witness"] = "KAREERO_PERSONAL_APPLICATION_CHECK witness originals=3 reports=3 namesakes=1"
+CHECKS["report-retrier"] = "KAREERO_PERSONAL_APPLICATION_CHECK retrier originals=3 reports=3 namesakes=1 responses=2"
+CHECKS["report-witness"] = "KAREERO_PERSONAL_APPLICATION_CHECK witness originals=3 reports=3 namesakes=1 responses=2"
 ACCEPTED_RETURN = ("mail-writer", "mail-reader")
 ACCEPTED_OWNER = REPORT_OWNER + "accepted_campaign_mail::"
 CASES["mail-writer"] = ACCEPTED_OWNER + "save_the_accepted_campaign_email_from_the_selected_goal"
@@ -171,13 +171,13 @@ REPORT_STEPS = {
                       "original_email", "sibling_email", "namesake", "unrelated", "complete"),
     "report-editor": ("handoff", "applicant", "history", "originals", "correction_offer",
                       "correction_save", "correction_check", "withdrawal_offer", "withdrawal_check",
-                      "earlier_correction", "original_email", "sibling_email", "namesake", "unrelated", "complete"),
+                      "earlier_correction", "responses", "original_email", "sibling_email", "namesake", "unrelated", "complete"),
     "report-verifier": ("handoff", "applicant", "history", "chain", "correction_check", "withdrawal_check",
-                        "originals", "original_email", "sibling_email", "namesake", "unrelated", "complete"),
+                        "originals", "responses", "original_email", "sibling_email", "namesake", "unrelated", "complete"),
     "report-retainer": ("handoff", "applicant", "history", "retained", "shortlist", "namesake", "complete"),
     "report-resolver": ("handoff", "applicant", "history", "fenced", "shortlist", "namesake", "complete"),
-    "report-retrier": ("handoff", "applicant", "history", "recovered", "shortlist", "namesake", "complete"),
-    "report-witness": ("handoff", "applicant", "history", "committed", "shortlist", "namesake", "complete"),
+    "report-retrier": ("handoff", "applicant", "history", "recovered", "responses", "shortlist", "namesake", "complete"),
+    "report-witness": ("handoff", "applicant", "history", "committed", "responses", "shortlist", "namesake", "complete"),
 }
 REPORT_PROGRESS = "KAREERO_REPORT_PROGRESS"
 # The company shelf fixture calls only the four ordinary report helpers.
