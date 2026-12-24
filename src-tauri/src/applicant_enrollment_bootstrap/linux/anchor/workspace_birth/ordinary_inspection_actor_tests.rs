@@ -79,13 +79,14 @@ fn the_withheld_reply_boundary_cannot_run_readback_or_retry() {
     );
     assert_eq!(*order.borrow(), ["withheld", "ordinary"]);
 
-    let refused = std::panic::catch_unwind(|| {
+    let entered = std::cell::Cell::new(false);
+    let refused = std::panic::catch_unwind(AssertUnwindSafe(|| {
         after_confirmation(
             "reserve-withheld",
             ReservationResult::Uncertain,
-            || panic!("a withheld success was traced after uncertainty"),
-            || panic!("readback is not a confirmation"),
+            || entered.set(true),
+            || entered.set(true),
         );
-    });
-    assert!(refused.is_err());
+    }));
+    assert!(refused.is_err() && !entered.get());
 }
