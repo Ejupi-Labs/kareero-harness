@@ -35,7 +35,7 @@ enum VisitState {
     #[default]
     Empty,
     LookingUp(ReviewTicket),
-    Reviewed(Review),
+    Reviewed(Box<Review>),
     Submitted(SubmissionRecord),
 }
 
@@ -64,7 +64,7 @@ struct SubmissionRecord {
     token: Uuid,
     follow: Arc<ConfirmedFollow>,
     goal: Option<OriginalContinuity>,
-    settled: bool,
+    settled: Option<follow::FollowReceipt>,
 }
 
 enum Submission {
@@ -74,7 +74,7 @@ enum Submission {
 
 impl CompanyVisit {
     fn begin(&mut self, now: Instant) -> Result<Uuid, Unavailable> {
-        if matches!(&self.state, VisitState::Submitted(record) if !record.settled) {
+        if matches!(&self.state, VisitState::Submitted(record) if record.settled.is_none()) {
             return Err(Unavailable);
         }
         let token = Uuid::new_v4();
@@ -116,14 +116,14 @@ impl CompanyVisit {
         if !ticket.accepts(token, now) || goal.is_nil() || !remained_current(&continuity) {
             return Err(Unavailable);
         }
-        self.state = VisitState::Reviewed(Review {
+        self.state = VisitState::Reviewed(Box::new(Review {
             ticket: *ticket,
             request: Uuid::new_v4(),
             owner,
             goal,
             observation,
             continuity,
-        });
+        }));
         Ok(())
     }
 
@@ -182,7 +182,7 @@ impl CompanyVisit {
                     token,
                     follow: Arc::clone(&follow),
                     goal: None,
-                    settled: false,
+                    settled: None,
                 });
                 Ok(Submission::New(follow))
             }
@@ -217,14 +217,25 @@ impl CompanyVisit {
         Ok(())
     }
 
-    fn settle(&mut self, token: Uuid, follow: &Arc<ConfirmedFollow>) -> Result<(), Unavailable> {
+    fn settle(
+        &mut self,
+        token: Uuid,
+        follow: &Arc<ConfirmedFollow>,
+        receipt: follow::FollowReceipt,
+    ) -> Result<(), Unavailable> {
         if !Arc::ptr_eq(&self.submitted(token)?, follow) {
             return Err(Unavailable);
         }
         let VisitState::Submitted(record) = &mut self.state else {
             return Err(Unavailable);
         };
-        record.settled = true;
+        if receipt.goal != follow.goal()
+            || receipt.request != follow.request()
+            || record.settled.is_some_and(|prior| prior != receipt)
+        {
+            return Err(Unavailable);
+        }
+        record.settled = Some(receipt);
         Ok(())
     }
 }
@@ -674,13 +685,23 @@ impl Entries {
                             Instant::now(),
                             writer.owner(),
                             goal,
-                            &reason,
+                            reason,
                         )? {
                             Submission::New(follow) => {
                                 visit.remember_goal(token, original.clone())?;
                                 follow
                             }
-                            Submission::Existing(_) => return Ok(None),
+                            Submission::Existing(earlier) => {
+                                // A competing confirmation can have consumed
+                                // the ticket between the two acquisitions.
+                                if earlier.goal() != goal
+                                    || earlier.owner() != writer.owner()
+                                    || earlier.reason() != reason
+                                {
+                                    return Err(Unavailable);
+                                }
+                                return Ok(None);
+                            }
                         };
                         drop(visit);
                         let current = |owner: &ApplicantSelection, selected_goal| {
@@ -801,7 +822,7 @@ impl Entries {
             },
         )?;
         let receipt = released.finish()?;
-        if expected.is_some_and(|prior| !same_receipt(prior, &receipt)) {
+        if expected.is_some_and(|prior| prior != &receipt) {
             return Err(Unavailable);
         }
         self.with_locked_entry(caller, child, |entry| {
@@ -818,7 +839,7 @@ impl Entries {
                 .company_visit
                 .lock()
                 .map_err(|_| Unavailable)?
-                .settle(token, &original)?;
+                .settle(token, &original, receipt)?;
             Ok(receipt)
         })
     }
@@ -844,6 +865,7 @@ impl Entries {
     }
 }
 
+#[cfg(test)]
 fn same_receipt(a: &follow::FollowReceipt, b: &follow::FollowReceipt) -> bool {
     a.request == b.request
         && a.goal == b.goal
