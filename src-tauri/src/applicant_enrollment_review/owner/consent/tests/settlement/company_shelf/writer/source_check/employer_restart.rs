@@ -14,6 +14,8 @@ const MAX_HANDOFF_BYTES: usize = 8 * 1024;
 const MAX_FAILURE_BYTES: usize = 1024 * 1024;
 const HANDOFF: &str = "EMPLOYER_RESTART_ORIGINALS ";
 const READ_COMPLETE: &str = "EMPLOYER_RESTART_READ_COMPLETE";
+const DRAFTS_WRITTEN: &str = "OPEN_APPLICATION_RESTART_WRITE_COMPLETE revisions=2";
+const DRAFTS_READ: &str = "OPEN_APPLICATION_RESTART_READ_COMPLETE revisions=2";
 const CHILD_FAILURE: &str = "EMPLOYER_CHILD_FAILURE";
 const FAILED_RESULT: &str = "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; ";
 
@@ -93,6 +95,9 @@ fn panic_location(line: &str, selector: &str) -> Option<(&'static str, u16)> {
     let path = path.strip_prefix("src-tauri/").unwrap_or(path);
     let source = match path {
         "src/saved_goal_entries/feature/company_records/employer_tests.rs" => "employer-choice",
+        "src/saved_goal_entries/feature/company_records/employer_tests/open_application_visit.rs" => {
+            "employer-choice"
+        }
         concat!(
             "src/applicant_enrollment_review/owner/consent/tests/settlement/company_shelf/",
             "writer/source_check/employer_restart.rs"
@@ -125,6 +130,8 @@ fn child_failure(output: &Output, role: RestartChild) -> Option<String> {
         CHILD_FAILURE,
         HANDOFF.trim_end(),
         READ_COMPLETE,
+        DRAFTS_WRITTEN,
+        DRAFTS_READ,
         "KAREERO_EMPLOYER_STORE_CHECK",
     ]
     .into_iter()
@@ -290,6 +297,13 @@ pub(super) fn prove(profile: &Path, config: &Path) {
     let handoff = {
         let role = RestartChild::Writer;
         let output = completed(child(role).stdin(Stdio::null()).output().unwrap(), role);
+        assert_eq!(
+            output
+                .lines()
+                .filter(|line| *line == DRAFTS_WRITTEN)
+                .count(),
+            1
+        );
         let mut handoffs = output.lines().filter_map(|line| line.strip_prefix(HANDOFF));
         let handoff = handoffs
             .next()
@@ -314,6 +328,10 @@ pub(super) fn prove(profile: &Path, config: &Path) {
     transferred.expect("transfer the original receipts to the cold reader");
     assert_eq!(
         output.lines().filter(|line| *line == READ_COMPLETE).count(),
+        1
+    );
+    assert_eq!(
+        output.lines().filter(|line| *line == DRAFTS_READ).count(),
         1
     );
     let (_, afterward) = snapshot(profile, config);
@@ -341,6 +359,10 @@ fn write_original_employer_choices() {
     let control = fixture.config.join("applicant-enrollment");
     let owner = control.join("employer-exclusions.owner");
     let original = fs::read(&owner).unwrap();
+    let unused: serde_json::Value = serde_json::from_slice(&original).unwrap();
+    assert!(unused["phase"]["state"] == "unused");
+    assert!(!control.join("employer-exclusions.spent").exists());
+    assert!(!control.join("employer-exclusions.requests").exists());
     let evidence = Entries::prove_original_employer_choice(
         &fixture.location,
         &issuer,
@@ -352,6 +374,21 @@ fn write_original_employer_choices() {
             assert!(!control.join("employer-exclusions.spent").exists());
             assert!(!control.join("employer-exclusions.requests").exists());
         },
+        &owner,
+        |include_company_pair| {
+            snapshot(&fixture.location, &fixture.config)
+                .1
+                .into_iter()
+                .filter(|object| {
+                    include_company_pair
+                        || ![
+                            fixture.pair.join("followed-companies.sqlite3"),
+                            fixture.pair.join("followed-companies.sqlite3-journal"),
+                        ]
+                        .contains(&object.path)
+                })
+                .collect::<Vec<_>>()
+        },
     );
     assert!(control.join("employer-exclusions.spent").is_file());
     assert!(control.join("employer-exclusions.requests").is_file());
@@ -361,6 +398,7 @@ fn write_original_employer_choices() {
 
     let handoff = serde_json::to_string(&evidence).unwrap();
     assert!(handoff.len() <= MAX_HANDOFF_BYTES && !handoff.contains(REASON));
+    println!("{DRAFTS_WRITTEN}");
     println!("{HANDOFF}{handoff}");
 }
 
@@ -378,5 +416,6 @@ fn read_original_employer_choices() {
     let evidence = serde_json::from_slice(&bytes).unwrap();
     let issuer = FirstApplicantAuthority::new(config);
     Entries::prove_cold_employer_choice(&profile, &issuer, evidence);
+    println!("{DRAFTS_READ}");
     println!("{READ_COMPLETE}");
 }
