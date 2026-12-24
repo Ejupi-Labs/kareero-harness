@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use std::{cell::RefCell, time::Instant};
 use store::{CheckOutcome, EmployerLabel};
 use time::OffsetDateTime;
+pub(super) mod experience;
 mod history;
 mod request;
 mod selectors;
@@ -23,7 +24,12 @@ use request::Action;
 use selectors::{OwnerLabel, Views};
 
 #[derive(Default)]
-pub(super) struct DecisionViews(RefCell<Views>);
+pub(super) struct DecisionViews(RefCell<Views>, RefCell<experience::Editors>);
+
+enum VisitAction {
+    Decision(Action),
+    Note(experience::NoteAction),
+}
 
 struct Session<'a> {
     owner: &'a HeldWritingOwner<'a>,
@@ -322,11 +328,18 @@ impl Entries {
         &self,
         caller: &Caller,
         issuer: &dyn ApplicantAuthority,
-        action: Action,
+        action: VisitAction,
         prepared: Option<SavedEmployerReview>,
     ) -> Result<Value, Unavailable> {
-        let purpose = action.purpose();
-        let handle = action.entry();
+        let (purpose, handle, access, needs_company) = match &action {
+            VisitAction::Decision(value) => (
+                value.purpose(), value.entry(), value.access(), value.on_company(),
+            ),
+            VisitAction::Note(value) => (
+                value.purpose(), value.entry(), value.access(),
+                value.purpose() == ApplicantPurpose::SavedEmployerDecision,
+            ),
+        };
         self.with_applicant_route_checks(
             caller,
             handle,
@@ -334,9 +347,9 @@ impl Entries {
             purpose,
             |entry, applicant, goal, held, check, held_check, continuity| {
                 let on_company = Self::is_direct_company_child(entry);
-                let correct_route = if matches!(action, Action::Check { .. }) {
+                let correct_route = if matches!(action, VisitAction::Decision(Action::Check { .. })) {
                     on_company || matches!(entry.route, Route::Direct)
-                } else if action.on_company() {
+                } else if needs_company {
                     on_company
                 } else {
                     matches!(entry.route, Route::Direct)
@@ -363,7 +376,6 @@ impl Entries {
                 } else {
                     None
                 };
-                let access = action.access();
                 let mut work = Some((action, selected, prepared));
                 let mut result = None;
                 held.with_exclusion_owner(access, &mut |owner| {
@@ -375,18 +387,29 @@ impl Entries {
                     {
                         return Err(Unavailable);
                     }
-                    let account =
-                        store::selected_account(owner, id, &live).map_err(|_| Unavailable)?;
                     let (action, company, review) = work.take().ok_or(Unavailable)?;
-                    let session = Session {
-                        owner,
-                        entry: id,
-                        account,
-                        goal: &goal.title,
-                        live: &live,
-                        state: &visit.employer_decisions,
-                    };
-                    result = Some(session.perform(action, company, review)?);
+                    result = Some(match action {
+                        VisitAction::Decision(action) => {
+                            let account = store::selected_account(owner, id, &live)
+                                .map_err(|_| Unavailable)?;
+                            let session = Session {
+                                owner,
+                                entry: id,
+                                account,
+                                goal: &goal.title,
+                                live: &live,
+                                state: &visit.employer_decisions,
+                            };
+                            session.perform(action, company, review)?
+                        }
+                        VisitAction::Note(action) => experience::NoteVisit {
+                            owner,
+                            entry: id,
+                            live: &live,
+                            views: &visit.employer_decisions,
+                            selected: company,
+                        }.perform(action, review)?,
+                    });
                     live().then_some(()).ok_or(Unavailable)
                 })?;
                 check()?;
@@ -415,7 +438,7 @@ pub(crate) fn visit_employer_decisions<R: tauri::Runtime>(
         return Err(Unavailable);
     }
     let issuer = applicant_issuer(&window, action.purpose()).ok_or(Unavailable)?;
-    state.visit_employer(&caller, issuer.as_ref(), action, review)
+    state.visit_employer(&caller, issuer.as_ref(), VisitAction::Decision(action), review)
 }
 
 #[cfg(test)]
