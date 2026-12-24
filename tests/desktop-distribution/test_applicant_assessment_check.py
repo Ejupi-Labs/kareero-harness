@@ -398,6 +398,19 @@ class AssessmentChecks(unittest.TestCase):
                 self.assertEqual(CASES[case], owner + nested + case)
                 self.assertEqual(CHECKS[case], marker)
                 output = self.result(case)
+                if case == "only_the_selected_company_can_be_excluded_and_restored_under_the_original_goal":
+                    cold = "KAREERO_EMPLOYER_STORE_CHECK cold=1 originals=3 active=1 closed=1"
+                    with self.assertRaises(CheckFailed):
+                        check_output(case, output)
+                    output = output.replace(marker, marker + "\n" + cold)
+                    for bad in (output.replace("originals=3", "originals=2"), output.replace("cold=1", "cold=0"),
+                                output.replace("active=1", "active=2"), output.replace("closed=1", "closed=0"),
+                                output.replace(cold, cold + "\n" + cold),
+                                output.replace(marker + "\n" + cold, cold + "\n" + marker),
+                                output.replace(cold, "") + cold + "\n",
+                                output.replace(cold, cold + " extra")):
+                        with self.assertRaises(CheckFailed):
+                            check_output(case, bad)
                 if case == "only_the_current_detail_can_update_the_original_official_page":
                     opening = "KAREERO_COMPANY_SHELF_CHECK website exact=1 crossed=0 withdrawn=0"
                     with self.assertRaises(CheckFailed):
