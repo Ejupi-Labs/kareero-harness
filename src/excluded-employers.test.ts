@@ -1,0 +1,282 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import {
+  mountExcludedEmployers, mountSavedEmployerExclusion,
+  type ExcludedEmployersPort, type ExclusionOutcome, type ExclusionSelector,
+  type SavedEmployerExclusionPort,
+} from './excluded-employers';
+
+const selector = <Kind extends string>(value: string) => value as ExclusionSelector<Kind>;
+const evidence = 'saved-company-evidence';
+const employer = { name: 'Alder', officialDomain: 'alder.example', officialCue: 'Alder Rail Division' };
+const namesake = { ...employer, officialCue: 'Alder Hospitality Division' };
+const owner = { account: 'Account for River', applicant: 'River Chen', goal: 'Rail systems' };
+const exclusion = { review: selector<'exclusion-review'>('rail-review'), original: selector<'original'>('rail-original') };
+const committedAt = '2026-12-19T13:01:00Z';
+const closedAt = '2026-12-22T13:01:00Z';
+const activeGoal = { employer, scope: 'this-goal', committedAt, state: 'active' } as const;
+const closedGoal = { ...activeGoal, state: 'closed', closedAt } as const;
+const goalRow = selector<'decision-row'>('rail-goal-row');
+const reinstatement = {
+  review: selector<'reinstatement-review'>('rail-goal-reinstatement'),
+  original: selector<'original'>('rail-goal-reinstatement-original'),
+};
+
+let root: HTMLElement;
+let current: boolean;
+let dispose: (() => void) | undefined;
+
+beforeEach(() => {
+  root = document.createElement('main');
+  document.body.append(root);
+  current = true;
+});
+
+afterEach(() => {
+  dispose?.();
+  dispose = undefined;
+  root.remove();
+  window.getSelection()?.removeAllRanges();
+});
+
+function button(label: string, scope: ParentNode = root) {
+  const match = Array.from(scope.querySelectorAll('button'))
+    .find(control => control.textContent === label && !control.closest('[hidden]'));
+  if (!match) throw new Error(`Action is missing: ${label}`);
+  return match;
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(done => { resolve = done; });
+  return { promise, resolve };
+}
+
+function selectText(node: Node) {
+  const selection = root.ownerDocument.getSelection()!;
+  selection.selectAllChildren(node);
+  return selection;
+}
+
+function savedPort() {
+  return {
+    identifySavedEmployer: vi.fn<SavedEmployerExclusionPort['identifySavedEmployer']>()
+      .mockResolvedValue({ status: 'verified', employer }),
+    reviewSavedEmployer: vi.fn<SavedEmployerExclusionPort['reviewSavedEmployer']>()
+      .mockResolvedValue({ status: 'ready', owner, employer, ...exclusion }),
+    confirmExclusion: vi.fn<SavedEmployerExclusionPort['confirmExclusion']>()
+      .mockResolvedValue({ status: 'not-confirmed' }),
+    checkOriginal: vi.fn<SavedEmployerExclusionPort['checkOriginal']>()
+      .mockResolvedValue({ status: 'not-confirmed' }),
+  } satisfies SavedEmployerExclusionPort;
+}
+
+function mountSaved(port: SavedEmployerExclusionPort) {
+  root.innerHTML = '<div><p>Private Follow reason</p><div data-entry></div></div><div data-review></div>';
+  const opener = root.querySelector<HTMLElement>('[data-entry]')!;
+  const panel = root.querySelector<HTMLElement>('[data-review]')!;
+  dispose = mountSavedEmployerExclusion({ opener, panel, evidence, port, current: () => current }).dispose;
+  return panel;
+}
+
+async function startExclusion() {
+  await vi.waitFor(() => expect(button('Exclude employer')).toBeTruthy());
+  button('Exclude employer').click();
+  await vi.waitFor(() => expect(root.querySelectorAll('input[type="radio"]')).toHaveLength(2));
+}
+
+function chooseGoal() {
+  const choice = root.querySelector<HTMLInputElement>('input[value="this-goal"]')!;
+  choice.focus();
+  choice.click();
+}
+
+it('opens a passive exact review, starts with neither scope selected and restores its opener on Cancel', async () => {
+  const port = savedPort();
+  const panel = mountSaved(port);
+  await startExclusion();
+  expect(port.identifySavedEmployer.mock.calls[0]?.[0]).toBe(evidence);
+  expect(port.reviewSavedEmployer.mock.calls[0]?.[0]).toBe(evidence);
+  expect(panel.textContent).toContain(owner.account);
+  expect(panel.textContent).toContain(owner.applicant);
+  expect(panel.textContent).toContain(employer.officialCue);
+  expect(panel.textContent).toContain(owner.goal);
+  expect(panel.textContent).toContain('current and future goals');
+  expect(panel.textContent).not.toContain('Private Follow reason');
+  expect(panel.querySelector(':checked')).toBeNull();
+  const confirm = button('Confirm exclusion');
+  expect(confirm.getAttribute('aria-disabled')).toBe('true');
+  confirm.click();
+  expect(port.confirmExclusion).not.toHaveBeenCalled();
+  button('Cancel').click();
+  expect(port.confirmExclusion).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(button('Exclude employer'));
+  expect(panel.textContent).toBe('');
+});
+
+it('does not open a review for unproved saved evidence or a changed namesake', async () => {
+  const port = savedPort();
+  port.identifySavedEmployer.mockResolvedValueOnce({ status: 'unavailable' });
+  const panel = mountSaved(port);
+  await vi.waitFor(() => expect(port.identifySavedEmployer).toHaveBeenCalledOnce());
+  await Promise.resolve();
+  expect(root.querySelector('button')).toBeNull();
+  dispose?.();
+
+  port.reviewSavedEmployer.mockResolvedValueOnce({ status: 'ready', owner, employer: namesake, ...exclusion });
+  const replacement = mountSaved(port);
+  await vi.waitFor(() => expect(button('Exclude employer')).toBeTruthy());
+  button('Exclude employer').click();
+  await vi.waitFor(() => expect(replacement.textContent).toContain('Review unavailable'));
+  expect(replacement.querySelector('input')).toBeNull();
+  expect(replacement.textContent).not.toContain(namesake.officialCue);
+  expect(port.confirmExclusion).not.toHaveBeenCalled();
+  expect(panel.textContent).toBe('');
+});
+
+it('freezes the selected goal, submits once, and checks a lost reply without replay or late focus or selection loss', async () => {
+  const port = savedPort();
+  const pending = deferred<ExclusionOutcome>();
+  port.confirmExclusion.mockReturnValue(pending.promise);
+  port.checkOriginal.mockResolvedValue({
+    status: 'excluded', decision: closedGoal, applicableCoverage: ['all-goals'],
+  });
+  const panel = mountSaved(port);
+  await startExclusion();
+  chooseGoal();
+  const confirm = button('Confirm exclusion');
+  expect(confirm.getAttribute('aria-label')).toContain(employer.officialCue);
+  expect(confirm.getAttribute('aria-label')).toContain(owner.goal);
+  confirm.click();
+  confirm.click();
+  expect(port.confirmExclusion.mock.calls).toEqual([[exclusion.review, 'this-goal', expect.any(AbortSignal)]]);
+  const all = panel.querySelector<HTMLInputElement>('input[value="all-goals"]')!;
+  all.click();
+  expect(all.checked).toBe(false);
+  const back = button('Back to saved company');
+  back.focus();
+  const pendingFeedback = panel.querySelector<HTMLElement>('[role="status"]')!;
+  const selection = selectText(pendingFeedback);
+  const selected = selection.toString();
+  expect(selected).toContain('Saving');
+  pending.resolve({ status: 'not-confirmed' });
+  await vi.waitFor(() => expect(button('Check original decision')).toBeTruthy());
+  expect(document.activeElement).toBe(back);
+  expect(selection.toString()).toBe(selected);
+
+  selection.removeAllRanges();
+  button('Check original decision').click();
+  await vi.waitFor(() => expect(panel.textContent).toContain('Exclusion saved'));
+  expect(panel.textContent).toContain('Closed');
+  expect(panel.textContent).toContain('All my goals');
+  expect(panel.textContent).toContain('Rail systems');
+  expect(panel.querySelector(`time[datetime="${committedAt}"]`)).toBeTruthy();
+  expect(port.checkOriginal.mock.calls).toEqual([[exclusion.original, expect.any(AbortSignal)]]);
+  expect(port.confirmExclusion).toHaveBeenCalledOnce();
+});
+
+it('leaves a pending review without exposing a result into a replaced applicant or goal', async () => {
+  const port = savedPort();
+  const pending = deferred<ExclusionOutcome>();
+  port.confirmExclusion.mockReturnValue(pending.promise);
+  const panel = mountSaved(port);
+  await startExclusion();
+  chooseGoal();
+  button('Confirm exclusion').click();
+  button('Back to saved company').click();
+  expect(document.activeElement).toBe(button('Exclude employer'));
+  expect(port.confirmExclusion.mock.calls[0]?.[2].aborted).toBe(true);
+  current = false;
+  pending.resolve({ status: 'excluded', decision: activeGoal, applicableCoverage: ['this-goal'] });
+  await Promise.resolve();
+  expect(panel.textContent).toBe('');
+});
+
+function shelfPort() {
+  return {
+    readShelf: vi.fn<ExcludedEmployersPort['readShelf']>().mockResolvedValue({
+      status: 'available', owner, next: null,
+      decisions: [
+        { ...activeGoal, selector: goalRow, applicableCoverage: ['this-goal', 'all-goals'] },
+        { ...activeGoal, scope: 'all-goals', selector: selector<'decision-row'>('rail-all-row'),
+          applicableCoverage: ['this-goal', 'all-goals'] },
+        { ...closedGoal, employer: namesake, applicableCoverage: [] },
+      ],
+      originals: [
+        { kind: 'exclusion', employer, scope: 'this-goal', selector: exclusion.original },
+      ],
+    }),
+    reviewReinstatement: vi.fn<ExcludedEmployersPort['reviewReinstatement']>()
+      .mockResolvedValue({ status: 'ready', owner, decision: activeGoal, remaining: ['all-goals'], ...reinstatement }),
+    confirmReinstatement: vi.fn<ExcludedEmployersPort['confirmReinstatement']>()
+      .mockResolvedValue({ status: 'reinstated', decision: closedGoal, applicableCoverage: ['all-goals'] }),
+    checkOriginal: vi.fn<ExcludedEmployersPort['checkOriginal']>().mockResolvedValue({
+      status: 'excluded', decision: closedGoal, applicableCoverage: ['all-goals'],
+    }),
+  } satisfies ExcludedEmployersPort;
+}
+
+it('cold-reads applicable active and closed decisions, reviews exact reinstatement and names its remaining scope', async () => {
+  const port = shelfPort();
+  dispose = mountExcludedEmployers(root, port, () => current).dispose;
+  button('Excluded employers').click();
+  await vi.waitFor(() => expect(root.textContent).toContain('Active decisions'));
+  expect(root.textContent).toContain('Closed decisions');
+  expect(root.textContent).toContain(namesake.officialCue);
+  expect(port.readShelf.mock.calls).toEqual([[null, expect.any(AbortSignal)]]);
+  expect(port.confirmReinstatement).not.toHaveBeenCalled();
+
+  const reviews = Array.from(root.querySelectorAll('button')).filter(b => b.textContent === 'Review reinstatement');
+  expect(reviews).toHaveLength(2);
+  expect(reviews[0].getAttribute('aria-label')).toContain(owner.goal);
+  expect(reviews[1].getAttribute('aria-label')).toContain('All my goals');
+  reviews[0].click();
+  await vi.waitFor(() => expect(button('Confirm reinstatement')).toBeTruthy());
+  expect(port.reviewReinstatement.mock.calls).toEqual([[goalRow, expect.any(AbortSignal)]]);
+  expect(root.textContent).toContain('An exclusion would remain for All my goals');
+  expect(port.confirmReinstatement).not.toHaveBeenCalled();
+  button('Cancel').click();
+  expect(document.activeElement).toBe(reviews[0]);
+
+  reviews[0].click();
+  await vi.waitFor(() => expect(button('Confirm reinstatement')).toBeTruthy());
+  button('Confirm reinstatement').click();
+  await vi.waitFor(() => expect(root.textContent).toContain('Reinstatement saved'));
+  expect(port.confirmReinstatement.mock.calls).toEqual([[reinstatement.review, expect.any(AbortSignal)]]);
+  expect(root.textContent).toContain('Applicable exclusions at readback');
+  expect(root.textContent).toContain('All my goals');
+});
+
+it('recovers the exact retained original from a fresh shelf and distinguishes a later active winner', async () => {
+  const port = shelfPort();
+  dispose = mountExcludedEmployers(root, port, () => current).dispose;
+  const opener = button('Excluded employers');
+  opener.click();
+  await vi.waitFor(() => expect(button('Check this exclusion')).toBeTruthy());
+  button('Check this exclusion').click();
+  await vi.waitFor(() => expect(root.textContent).toContain('Exclusion saved'));
+  expect(port.checkOriginal.mock.calls).toEqual([[exclusion.original, expect.any(AbortSignal)]]);
+  expect(port.reviewReinstatement).not.toHaveBeenCalled();
+  expect(port.confirmReinstatement).not.toHaveBeenCalled();
+  expect(root.textContent).toContain('Closed');
+  expect(root.textContent).toContain('Active decisions');
+  button('Back to Opportunities').click();
+  expect(document.activeElement).toBe(opener);
+});
+
+it('presents an unavailable shelf as unavailable and suppresses a late displaced page', async () => {
+  const port = shelfPort();
+  port.readShelf.mockResolvedValueOnce({ status: 'unavailable' });
+  const next = deferred<Awaited<ReturnType<ExcludedEmployersPort['readShelf']>>>();
+  port.readShelf.mockReturnValueOnce(next.promise);
+  dispose = mountExcludedEmployers(root, port, () => current).dispose;
+  button('Excluded employers').click();
+  await vi.waitFor(() => expect(root.textContent).toContain('Excluded employers are unavailable'));
+  expect(root.textContent).not.toContain('No saved exclusions');
+  button('Back to Opportunities').click();
+  button('Excluded employers').click();
+  button('Back to Opportunities').click();
+  next.resolve({ status: 'available', owner, decisions: [], originals: [], next: null });
+  await Promise.resolve();
+  expect(root.textContent).not.toContain('No saved exclusions');
+});
