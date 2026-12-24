@@ -46,7 +46,31 @@ export function attachSavedCvPair(
   let ownNotice: string | undefined;
   let waiting = false;
 
+  let delayedNotice: AbortController | undefined;
+  function selectingNotice() {
+    const selection = doc.getSelection();
+    return !!selection && !selection.isCollapsed && selection.rangeCount > 0 &&
+      selection.getRangeAt(0).intersectsNode(notice);
+  }
+
   function report(message: string) {
+    delayedNotice?.abort();
+    delayedNotice = undefined;
+    if (selectingNotice()) {
+      // Retire the read immediately. A selection belongs to the reader until
+      // release, even when it covers the progress text itself.
+      const owner = new AbortController();
+      const prior = notice.firstChild;
+      delayedNotice = owner;
+      doc.addEventListener('selectionchange', () => {
+        if (selectingNotice()) return;
+        owner.abort();
+        if (delayedNotice !== owner) return;
+        delayedNotice = undefined;
+        if (panel.isConnected && panel.contains(notice) && notice.firstChild === prior) report(message);
+      }, { signal: owner.signal });
+      return;
+    }
     ownNotice = message;
     notice.textContent = message;
   }
@@ -59,6 +83,8 @@ export function attachSavedCvPair(
   }
 
   function clear() {
+    delayedNotice?.abort();
+    delayedNotice = undefined;
     request?.abort();
     request = undefined;
     stopWaiting();
@@ -74,7 +100,7 @@ export function attachSavedCvPair(
       reviewed.hidden = false;
     }
     trigger.setAttribute('aria-expanded', 'false');
-    if (ownNotice !== undefined && notice.textContent === ownNotice) notice.textContent = '';
+    if (ownNotice !== undefined && notice.textContent === ownNotice && !selectingNotice()) notice.textContent = '';
     ownNotice = undefined;
   }
 
