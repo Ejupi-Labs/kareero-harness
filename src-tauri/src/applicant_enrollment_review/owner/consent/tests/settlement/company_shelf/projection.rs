@@ -484,7 +484,7 @@ fn original_company_reader_requires_reconciled_lifecycle_and_current_goal() {
     fs::rename(&journal, &moved).unwrap();
     check(first, unavailable.clone(), false);
     fs::copy(&moved, &journal).unwrap();
-    check(first, unavailable, false);
+    check(first, unavailable.clone(), false);
     fs::remove_file(&journal).unwrap();
     fs::rename(&moved, &journal).unwrap();
     check(first, label("rail.test"), false);
@@ -596,7 +596,7 @@ fn original_company_reader_requires_reconciled_lifecycle_and_current_goal() {
         });
     };
     point_duplicate_at(later);
-    measure(unavailable.clone(), 1);
+    measure(unavailable, 1);
     point_duplicate_at(reviewed);
     measure(both, 2);
 
