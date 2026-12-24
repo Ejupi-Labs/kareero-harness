@@ -94,6 +94,46 @@ impl IdentityProof {
     }
 }
 
+pub(super) fn check_reviewed_observation(
+    value: &super::super::company_consent::ReviewedObservation,
+) -> Result<()> {
+    let proof = IdentityProof::parse(&value.source_proof)?;
+    let address = |raw: &str| {
+        let url = url::Url::parse(raw).map_err(|_| PrivateStoreUnavailable)?;
+        if !identity_text(raw, 4096)
+            || url.scheme() != "https"
+            || url.host_str() != Some(proof.official_domain.as_str())
+            || !url.username().is_empty()
+            || url.password().is_some()
+        {
+            return Err(PrivateStoreUnavailable);
+        }
+        Ok(url.origin())
+    };
+    let origin = address(&value.source_url)?;
+    if origin != address(&value.final_url)?
+        || origin != address(&proof.source_authority)?
+        || value.publisher != proof.publisher
+        || value.observed_at < 0
+        || !value
+            .publisher_date
+            .as_deref()
+            .is_none_or(|day| identity_text(day, 128))
+        || !bounded_text(&value.excerpt, 16384)
+    {
+        return Err(PrivateStoreUnavailable);
+    }
+    if let Some(channel) = &value.channel
+        && (!identity_text(&channel.destination, 4096)
+            || !bounded_text(&channel.scope, 1024)
+            || !bounded_text(&channel.instructions, 16384)
+            || !bounded_text(&channel.excerpt, 16384))
+    {
+        return Err(PrivateStoreUnavailable);
+    }
+    Ok(())
+}
+
 struct Association {
     id: Vec<u8>,
     company: Vec<u8>,

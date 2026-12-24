@@ -98,6 +98,12 @@ pub(crate) fn company_reader_close_cut_consumed() -> bool {
     reader_counts::consumed()
 }
 
+pub(super) fn check_reviewed_observation(
+    value: &super::company_consent::ReviewedObservation,
+) -> Result<(), Unconfirmed> {
+    projection::check_reviewed_observation(value).map_err(|_| Unconfirmed)
+}
+
 const MAIN: &CStr = c"followed-companies.sqlite3";
 const JOURNAL: &CStr = c"followed-companies.sqlite3-journal";
 const WAL: &CStr = c"followed-companies.sqlite3-wal";

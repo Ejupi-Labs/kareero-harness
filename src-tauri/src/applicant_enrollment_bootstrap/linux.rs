@@ -15,6 +15,7 @@ use std::{
 };
 
 pub(crate) mod anchor;
+pub(crate) mod company_consent;
 pub(crate) mod company_lifecycle;
 pub(crate) mod company_shelf;
 mod registry;
