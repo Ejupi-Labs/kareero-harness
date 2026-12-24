@@ -3,7 +3,9 @@ use super::*;
 use crate::campaign_materials::draft_order::saved_binding::{Lookup, OriginalObservation};
 use crate::saved_cv_inspection::{
     contract::{SavedBinding, sha256},
-    native_custody::{ChildWitnesses, check_settled_child, create_reserved_child},
+    native_custody::{
+        ChildWitnesses, SettledInspection, create_reserved_child, read_settled_child,
+    },
 };
 use ordinary_records::{Endpoint, Inspection, Lifecycle, Publication, Setup};
 use std::sync::{Arc, Mutex};
@@ -16,6 +18,23 @@ const LEDGER: &CStr = c"saved-cv-inspection-custody.sqlite3";
 pub(crate) enum Status {
     SetupAvailable,
     Uninspected,
+    Reserved,
+}
+
+#[derive(Eq, PartialEq)]
+enum CheckEvidence {
+    SetupAvailable,
+    Settled(SettledInspection),
+}
+
+impl CheckEvidence {
+    fn status(&self) -> Status {
+        match self {
+            Self::SetupAvailable => Status::SetupAvailable,
+            Self::Settled(SettledInspection::Uninspected) => Status::Uninspected,
+            Self::Settled(SettledInspection::Reserved(_)) => Status::Reserved,
+        }
+    }
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Failure {
@@ -422,7 +441,12 @@ impl Held {
         self.current()
     }
 
-    fn release(self, source: OriginalObservation, status: Status) -> Result<Record, Failure> {
+    fn release(
+        self,
+        source: OriginalObservation,
+        evidence: CheckEvidence,
+    ) -> Result<Record, Failure> {
+        let status = evidence.status();
         self.current().map_err(|_| Failure::Workspace)?;
         self.source_current(&source, true)
             .map_err(|_| Failure::OriginalSave)?;
@@ -470,6 +494,7 @@ impl Held {
             verified: self.verified,
             records,
             source,
+            evidence,
             lost: false,
         };
         let seal = ParentSeal {
@@ -538,6 +563,7 @@ struct Released {
     verified: VerifiedPublication,
     records: (Vec<u8>, Vec<u8>, Vec<u8>),
     source: OriginalObservation,
+    evidence: CheckEvidence,
     lost: bool,
 }
 impl Released {
@@ -593,13 +619,15 @@ impl Released {
             refused: Cell::new(false),
         };
         self.source.recheck(&owner).map_err(|_| Unconfirmed)?;
-        verify_child(
+        let current = verify_child(
             &workspace,
             &self.verified.lifecycle,
             self.source.version(),
             owner.workspace(),
             &|| self.parent_current().is_ok() && self.source.physical_current(&owner).is_ok(),
+            &|lock| self.account.parents.continuity.observe(lock, true).is_ok(),
         )?;
+        require(current == self.evidence)?;
         self.source.recheck(&owner).map_err(|_| Unconfirmed)?;
         if self.verified.lifecycle == Lifecycle::Published {
             self.access_for_setup(&workspace)?;
@@ -649,26 +677,28 @@ fn verify_child(
     saved: &crate::saved_cv_inspection::contract::VerifiedSavedVersion,
     path: &Path,
     current: &dyn Fn() -> bool,
-) -> Result<Status, Unconfirmed> {
+    observe_lock: &dyn Fn(&File) -> bool,
+) -> Result<CheckEvidence, Unconfirmed> {
     require(current())?;
     match lifecycle {
         Lifecycle::Published => {
             absent(workspace, CHILD)?;
             require(current())?;
-            Ok(Status::SetupAvailable)
+            Ok(CheckEvidence::SetupAvailable)
         }
         Lifecycle::SetupSettled(setup, inspection) => {
-            check_settled_child(
+            let proof = read_settled_child(
                 workspace,
                 path,
                 setup.generation,
                 &child_witnesses(inspection),
                 saved,
                 current,
+                observe_lock,
             )
             .map_err(|_| Unconfirmed)?;
             require(current())?;
-            Ok(Status::Uninspected)
+            Ok(CheckEvidence::Settled(proof))
         }
         _ => Err(Unconfirmed),
     }
@@ -731,20 +761,21 @@ pub(crate) fn check(
     let held = Held::open(root, false).map_err(|_| Failure::Workspace)?;
     let source = held.read_source(lookup)?;
     observe_child(&held).map_err(|_| Failure::Inspection)?;
-    let status = verify_child(
+    let evidence = verify_child(
         &held.records.workspace,
         &held.verified.lifecycle,
         source.version(),
         root,
         &|| live() && held.source_physical(&source).is_ok(),
+        &|lock| held.account.parents.continuity.observe(lock, true).is_ok(),
     )
     .map_err(|_| Failure::Inspection)?;
     held.source_current(&source, true)
         .map_err(|_| Failure::OriginalSave)?;
-    if status == Status::SetupAvailable {
+    if evidence == CheckEvidence::SetupAvailable {
         held.access_for_setup().map_err(|_| Failure::Workspace)?;
     }
-    let record = held.release(source, status)?;
+    let record = held.release(source, evidence)?;
     if !live() {
         return Err(Failure::Workspace);
     }
@@ -842,17 +873,21 @@ pub(crate) fn setup(
     held.append(publication, &source, consent, "setup-settled")
         .map_err(|_| Failure::Inspection)?;
     observe_child(&held).map_err(|_| Failure::Inspection)?;
-    verify_child(
+    let evidence = verify_child(
         &held.records.workspace,
         &held.verified.lifecycle,
         source.version(),
         root,
         &|| consent.current() && held.source_physical(&source).is_ok(),
+        &|lock| held.account.parents.continuity.observe(lock, true).is_ok(),
     )
     .map_err(|_| Failure::Inspection)?;
     held.source_current(&source, true)
         .map_err(|_| Failure::OriginalSave)?;
-    let record = held.release(source, Status::Uninspected)?;
+    if evidence != CheckEvidence::Settled(SettledInspection::Uninspected) {
+        return Err(Failure::Inspection);
+    }
+    let record = held.release(source, evidence)?;
     if !consent.current() {
         return Err(Failure::Workspace);
     }

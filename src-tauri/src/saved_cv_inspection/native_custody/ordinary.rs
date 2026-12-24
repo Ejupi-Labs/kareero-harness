@@ -40,7 +40,7 @@ const CHILD_NAME: &CStr = c"saved-cv-inspection";
 const PROVISION_NAME: &CStr = c"saved-cv-inspection-provision.json";
 const LEDGER_NAME: &CStr = c"saved-cv-inspection-custody.sqlite3";
 const JOURNAL: &[u8] = b"saved-cv-inspection-custody.sqlite3-journal";
-const EMPTY_LEDGER_LIMIT: u64 = 1024 * 1024;
+const LEDGER_LIMIT: u64 = 1024 * 1024;
 const DIRECTORY: i32 = libc::O_RDONLY | libc::O_DIRECTORY;
 const EVENTS: u32 = libc::IN_CREATE
     | libc::IN_DELETE
@@ -445,7 +445,7 @@ fn verify_child(
             with_file(ledger, |ledger| {
                 require(
                     original(ledger, false)? == expected.ledger
-                        && ledger.metadata().checked()?.len() <= EMPTY_LEDGER_LIMIT,
+                        && ledger.metadata().checked()?.len() <= LEDGER_LIMIT,
                 )?;
                 let mut bytes = Vec::new();
                 manifest.take(1025).read_to_end(&mut bytes).checked()?;
@@ -708,8 +708,45 @@ pub(crate) fn check_settled_child(
     result.and(closed)
 }
 
-#[cfg(test)]
 #[path = "ordinary_reservation.rs"]
 mod reservation;
+
+#[derive(Eq, PartialEq)]
+#[cfg_attr(test, derive(Clone, Debug))]
+pub(crate) enum SettledInspection {
+    Uninspected,
+    Reserved(Box<reservation::UnpublishedReservation>),
+}
+
+/// An inspection child may be pristine or have one proved unpublished Start.
+/// A lock that appeared on a pristine child never serves as evidence of absence.
+pub(crate) fn read_settled_child(
+    workspace: &File,
+    path: &Path,
+    generation: Uuid,
+    expected: &ChildWitnesses,
+    saved: &VerifiedSavedVersion,
+    current: &dyn Fn() -> bool,
+    observe_lock: &dyn Fn(&File) -> bool,
+) -> Result<SettledInspection> {
+    if super::leaf_absent(
+        &path.join(CHILD),
+        crate::saved_cv_inspection::contract::INSPECTION_LOCK_FILE,
+    ) {
+        check_settled_child(workspace, path, generation, expected, saved, current)?;
+        Ok(SettledInspection::Uninspected)
+    } else {
+        reservation::read_unpublished_child(
+            workspace,
+            path,
+            generation,
+            expected,
+            saved,
+            current,
+            observe_lock,
+        )
+        .map(|proof| SettledInspection::Reserved(Box::new(proof)))
+    }
+}
 #[cfg(test)]
 pub(crate) use reservation::{read_first_child, reserve_first_child};

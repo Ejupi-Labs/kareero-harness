@@ -50,6 +50,9 @@ pub(crate) enum Reply {
     Uninspected {
         binding: Box<SavedBinding>,
     },
+    Reserved {
+        binding: Box<SavedBinding>,
+    },
     Prepared {
         binding: Box<SavedBinding>,
         workspace: String,
@@ -195,6 +198,7 @@ impl Selected {
             }
             Status::SetupAvailable => Err(Reason::Workspace),
             Status::Uninspected => Ok(Reply::Uninspected { binding }),
+            Status::Reserved => Ok(Reply::Reserved { binding }),
         }
     }
 

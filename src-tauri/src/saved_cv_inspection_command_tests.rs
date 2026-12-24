@@ -7,7 +7,9 @@ use std::time::Instant;
 #[test]
 fn an_interrupted_inspection_reply_contains_only_its_original_binding() {
     let binding = crate::fault_controls::binding();
-    let reply = Reply::Reserved { binding: Box::new(binding.clone()) };
+    let reply = Reply::Reserved {
+        binding: Box::new(binding.clone()),
+    };
     let value = serde_json::to_value(reply).unwrap();
     assert_eq!(value, json!({"state": "reserved", "binding": binding}));
 }
