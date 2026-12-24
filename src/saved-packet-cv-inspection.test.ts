@@ -27,7 +27,11 @@ const draftPacket = (override?: (command: string) => { value: unknown } | undefi
   mountSavedPacketDraftFixture(disposals, override);
 
 describe('checking a saved packet CV inspection record', () => {
-  it.each([['Direct', 'setup_available', 'Setup available'], ['Agent', 'uninspected', 'Uninspected']] as const)(
+  const reserved = 'Inspection reserved for this version. No saved pages were confirmed.';
+  it.each([
+    ['Direct', 'setup_available', 'Setup available'], ['Agent', 'uninspected', 'Uninspected'],
+    ['Direct', 'reserved', reserved], ['Agent', 'reserved', reserved],
+  ] as const)(
     'checks the exact packet from %s with result %s through only passive native commands', async (path, state, message) => {
       const f = fixture();
       f.checks.mockResolvedValueOnce({ state, binding: f.binding });
@@ -61,14 +65,18 @@ describe('checking a saved packet CV inspection record', () => {
     expect(f.checks).not.toHaveBeenCalled();
   });
 
-  it.each(['generic original', 'failed Check', 'wrong binding'] as const)(
+  it.each(['generic original', 'failed Check', 'wrong binding', 'other reservation', 'extra claim'] as const)(
     'preserves the original text for %s and reports only unconfirmed inspection', async kind => {
       const f = fixture();
       if (kind === 'generic original') f.files.mockResolvedValue({ state: 'confirmed', binding: {
         ...f.binding, lineage: { kind: 'legacy', proof: 'generic_save_under_v2' },
       } });
       else if (kind === 'failed Check') f.checks.mockRejectedValue(new Error('Unavailable workspace'));
-      else f.checks.mockResolvedValue({ state: 'setup_available', binding: { ...f.binding, fileVersionId: id(987) } });
+      else if (kind === 'extra claim') f.checks.mockResolvedValue({ state: 'reserved', binding: f.binding, operationId: id(975) });
+      else f.checks.mockResolvedValue({
+        state: kind === 'other reservation' ? 'reserved' : 'setup_available',
+        binding: { ...f.binding, fileVersionId: id(987) },
+      });
       await f.open();
       await f.press('Compare saved text');
       await visible(f.root, 'Text matches');
@@ -276,7 +284,8 @@ describe('checking a saved packet CV inspection record', () => {
     f.prohibitWrites();
   });
 
-  it('ignores a pending Check after Back and starts a cold read without a previous record', async () => {
+  it.each([['setup_available', 'Setup available'], ['reserved', reserved]] as const)(
+    'ignores a pending %s after Back and starts a cold read without a previous record', async (state, result) => {
     const f = fixture();
     let reply!: (result: unknown) => void;
     f.checks.mockImplementationOnce(() => new Promise(resolve => { reply = resolve; }));
@@ -284,14 +293,14 @@ describe('checking a saved packet CV inspection record', () => {
     await f.press(label);
     await vi.waitFor(() => expect(reply).toBeTypeOf('function'));
     await f.press('Back to packet');
-    reply({ state: 'setup_available', binding: f.binding });
+    reply({ state, binding: f.binding });
     await tick();
-    expect(f.root.textContent).not.toContain('Setup available');
+    expect(f.root.textContent).not.toContain(result);
     expect(f.root.querySelector('[data-saved-packet-cv-reader]')).toBeNull();
     await f.readOriginal();
     await vi.waitFor(() => expect(f.button(label)).toBeTruthy());
     expect(f.checks).toHaveBeenCalledTimes(1);
-    expect(f.root.textContent).not.toContain('Setup available');
+    expect(f.root.textContent).not.toContain(result);
     f.prohibitWrites();
   });
 });
