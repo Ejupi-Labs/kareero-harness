@@ -110,3 +110,43 @@ fn installed_readback_requires_both_original_revisions_and_a_separate_private_no
         assert!(!drafts_match(&changed, &source, &witness.documents));
     }
 }
+
+#[test]
+fn installed_company_follow_uses_the_admitted_original_owner_and_first_confirmation() {
+    let Some((profile, config)) = isolated_application_paths() else {
+        return;
+    };
+    let original = confirm_with_original_writing(&profile, &config);
+    let frame = start_frame(&config, &profile);
+    let exact_goal = goal(&profile);
+    let mut crossed = input(&frame, exact_goal);
+    crossed.owner.writing_child = Uuid::new_v4();
+    let seen = std::cell::RefCell::new(Vec::new());
+    assert!(
+        seed_company_follow(&config, &profile, exact_goal, crossed, |stage| {
+            seen.borrow_mut().push(stage)
+        })
+        .is_err()
+    );
+    assert_eq!(seen.replace(Vec::new()), ["writer"]);
+
+    let mut first = input(&frame, exact_goal);
+    first.observation.source_proof =
+        PROOF.replace(r#""qualifier":null"#, r#""qualifier":"/works""#);
+    let exact_request = first.request;
+    let saved = seed_company_follow(&config, &profile, exact_goal, first, |stage| {
+        seen.borrow_mut().push(stage)
+    })
+    .unwrap();
+    assert_eq!(
+        *seen.borrow(),
+        ["writer", "proof", "save", "confirmation", "follow"]
+    );
+    assert_eq!(saved.request, exact_request);
+    assert_eq!(saved.goal, exact_goal);
+    assert!(saved.outcome == FollowOutcome::Saved);
+    assert_eq!(
+        original.applicant_id,
+        Uuid::parse_str(&frame.applicant).unwrap()
+    );
+}

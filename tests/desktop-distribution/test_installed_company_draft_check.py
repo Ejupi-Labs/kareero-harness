@@ -38,7 +38,9 @@ def output(role, line):
 
 
 SEED_STAGES = (
-    "invocation", "account", "owner", "unused", "goal", "original-follow", "peer-follow",
+    "invocation", "account", "owner", "unused", "goal",
+    "original-writer", "original-proof", "original-save", "original-confirmation", "original-follow",
+    "peer-writer", "peer-proof", "peer-save", "peer-confirmation", "peer-follow",
     "documents", "originals", "empty-histories", "handoff",
 )
 PREPARATION = "KAREERO_COMPANY_PREPARATION "
@@ -105,6 +107,15 @@ class InstalledCompanyDraft(unittest.TestCase):
                     draft.result(failed_seed(seed_marks(SEED_STAGES[:count])), draft.SEED, 101)
                 self.assertEqual(str(failure.exception), "fixture-seed-" + failed_stage)
                 self.assertIn(str(failure.exception), draft.ACTOR_REASONS)
+
+    def test_follow_progress_cannot_cross_companies_or_disclose_the_native_error(self):
+        admitted = SEED_STAGES.index("original-proof")
+        prefix = seed_marks(SEED_STAGES[:admitted])
+        for wrong in ("peer-proof", "original-save", "original-writer", "original-proof private native message"):
+            with self.subTest(wrong=wrong), self.assertRaisesRegex(applicant.CheckFailure, "^fixture-seed-result$"):
+                draft.result(failed_seed([*prefix, PREPARATION + wrong]), draft.SEED, 101)
+        with self.assertRaisesRegex(applicant.CheckFailure, "^fixture-seed-original-proof$"):
+            draft.result(failed_seed(prefix), draft.SEED, 101)
 
     def test_failed_preparer_may_have_only_the_two_empty_success_headings(self):
         failed = failed_seed(seed_marks()[:2])
