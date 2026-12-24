@@ -1,7 +1,7 @@
 import { escapeHtml } from './workspace-controls';
 import {
   companyText, officialPageUrl, type CompanyDetails, type CompanyFollowResult,
-  type CompanyReview, type CompanyShelf, type CompanySource, type CompanySummary, type FollowedCompaniesNative,
+  type CompanyReview, type CompanyShelf, type CompanySource, type CompanySourceCheck, type CompanySummary, type FollowedCompaniesNative,
 } from './native-followed-companies';
 
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' });
@@ -9,8 +9,16 @@ const statusCopy: Record<CompanyDetails['checkStatus'], string> = {
   confirmed: 'Original source confirmed.',
   unchanged: 'The official source was unchanged at its last check.',
   changed: 'The official source has changed since you followed this company.',
-  unavailable: 'The last source check could not verify the page. Saved evidence is still available.',
-  wrong_publisher: 'The last source check could not confirm the publisher. Saved evidence is still available.',
+  unavailable: 'Could not verify the official page.',
+  wrong_publisher: 'Could not confirm the same publisher.',
+};
+
+const sourceCheckCopy: Record<CompanySourceCheck['status'], string> = {
+  unchanged: 'Official source unchanged for',
+  changed: 'Official source changed for',
+  unavailable: 'Could not verify the official page for',
+  wrong_publisher: 'Could not confirm the same publisher for',
+  unconfirmed: 'The official source check is unconfirmed for',
 };
 
 function companyButton(label: string, action: string, primary = false, extra = '') {
@@ -130,13 +138,21 @@ export function mountFollowedCompanies(
       if (doc.getSelection()?.isCollapsed === false) retire();
     }, { signal });
     view.addEventListener('blur', retire, { signal });
+    view.addEventListener('scroll', () => {
+      if (view.scrollX !== left || view.scrollY !== top) retire();
+    }, { signal });
+    view.addEventListener('resize', retire, { signal });
+    view.visualViewport?.addEventListener('scroll', retire, { signal });
+    view.visualViewport?.addEventListener('resize', retire, { signal });
     const abort = () => { retire(); temporary.abort(); };
     paneSignal.addEventListener('abort', abort, { once: true });
-    return () => {
-      paneSignal.removeEventListener('abort', abort);
-      temporary.abort();
-      return owns && !doc.hidden && doc.activeElement === trigger && doc.hasFocus()
-        && view.scrollX === left && view.scrollY === top && doc.getSelection()?.isCollapsed !== false;
+    return {
+      owns: () => owns && !doc.hidden && doc.activeElement === trigger && doc.hasFocus()
+        && view.scrollX === left && view.scrollY === top && doc.getSelection()?.isCollapsed !== false,
+      release() {
+        paneSignal.removeEventListener('abort', abort);
+        temporary.abort();
+      },
     };
   }
 
@@ -289,13 +305,14 @@ export function mountFollowedCompanies(
         return;
       }
       const token = reviewed;
-      const owns = focusLease(trigger, signal);
+      const focus = focusLease(trigger, signal);
       frozen = true;
       busy = checking ? 'check' : 'submit';
       announce(checking ? 'Checking the original follow…' : 'Saving this follow…');
       update();
       const result = await (checking ? native.checkReview(token.review) : native.submit(token.review, reason.value));
-      const canMove = owns();
+      const canMove = focus.owns();
+      focus.release();
       if (!active() || reviewed !== token) return;
       busy = null;
       if (result.status === 'unconfirmed' || !sameLabel(result.company, token.source)) {
@@ -355,60 +372,180 @@ export function mountFollowedCompanies(
         <p data-company-note role="status" aria-live="polite" aria-atomic="true">Reading saved company evidence…</p>
         <div class="actions">${companyButton('Go back to the list', 'back')}</div>
         <div data-company-detail></div>
+        <p class="company-source-notice" data-company-source-note role="status" aria-live="polite" aria-atomic="true"></p>
       </section>`);
     listen('back', signal, () => returnToList(company));
     host.querySelector<HTMLElement>('#company-detail-heading')!.focus();
     const note = find('note');
     const detail = find('detail');
-    void native.read(company.company).then(value => {
-      if (!active()) return;
-      if (!value || !sameLabel(value.company, company)) {
-        note.textContent = 'The saved company evidence is unavailable.';
-        return;
+    const sourceNotice = find('source-note');
+    const identity = companyIdentity(company);
+    let rendered: AbortController | undefined;
+    let activeEvidence: string | null = null;
+
+    function retireEvidence() {
+      if (activeEvidence === null) return;
+      const evidence = activeEvidence;
+      activeEvidence = null;
+      void native.retireEvidence(company.company, evidence);
+    }
+
+    signal.addEventListener('abort', () => {
+      rendered?.abort();
+      retireEvidence();
+    }, { once: true });
+
+    async function readDetail(): Promise<CompanyDetails | null> {
+      let result: CompanyDetails | null;
+      try { result = await native.read(company.company); }
+      catch { return null; }
+      if (result && (!active() || !sameLabel(result.company, company))) {
+        void native.retireEvidence(company.company, result.evidence);
+        return null;
       }
-      note.textContent = statusCopy[value.checkStatus];
+      return result;
+    }
+
+    function showDetail(value: CompanyDetails) {
+      rendered?.abort();
+      rendered = new AbortController();
+      const detailSignal = rendered.signal;
+      const stillReading = () => active() && !detailSignal.aborted;
+      activeEvidence = value.evidence;
+      const historicalOriginal = evidenceChanged(value.original, value.current);
+      const lastSuccess = value.checkStatus === 'unavailable' || value.checkStatus === 'wrong_publisher';
+      const otherHistory = (history: CompanySource[]) => historicalOriginal
+        ? history.filter(source => evidenceChanged(source, value.original))
+        : history;
+      note.textContent = '';
       detail.innerHTML = `
         <section class="company-reason"><h3>Why you follow</h3><p class="company-exact-text" data-company-reason>${escapeHtml(value.reason)}</p></section>
-        ${sourceEvidence(value.current, 'Official source')}
-        ${evidenceChanged(value.original, value.current) ? sourceEvidence(value.original, 'Original reviewed source') : ''}
-        ${value.history.length || value.more ? `<details class="company-disclosure company-history" data-company-history>
+        <div data-company-current-source>
+          <p class="company-source-state">${escapeHtml(statusCopy[value.checkStatus])}</p>
+          ${lastSuccess ? '<p class="supporting">Last successful observation</p>' : ''}
+          ${sourceEvidence(value.current, 'Official source')}
+        </div>
+
+        ${historicalOriginal || value.history.length || value.more ? `<details class="company-disclosure company-history" data-company-history>
           <summary>Earlier observations</summary>
-          <ol data-company-history-items>${historyItems(value.history)}</ol>
+          ${historicalOriginal ? sourceEvidence(value.original, 'Original reviewed source') : ''}
+          <ol data-company-history-items>${historyItems(otherHistory(value.history))}</ol>
           ${companyButton('Load earlier observations', 'history', false, value.more ? '' : 'hidden')}
           <p data-company-history-note role="status" aria-live="polite"></p>
         </details>` : ''}
         <div class="actions">${companyButton('Check saved follow', 'check-saved', false,
-          `aria-label="Check saved follow · ${escapeHtml(companyIdentity(company))}"`)}</div>
-        <p data-company-check-note role="status" aria-live="polite" aria-atomic="true"></p>`;
-      listen('check-saved', signal, trigger => {
+          `aria-label="Check saved follow · ${escapeHtml(identity)}"`)}</div>
+        <p data-company-check-note role="status" aria-live="polite" aria-atomic="true"></p>
+        <div class="company-source-check">
+          <p id="company-check-page" class="hint">Checks the saved page ${escapeHtml(value.original.sourceUrl)}. No application is sent.</p>
+          <div class="actions">
+            ${companyButton('Check official source', 'check-official', false,
+              `aria-label="Check official source · ${escapeHtml(identity)}" aria-describedby="company-check-page"`)}
+            ${companyButton('View saved result', 'read-saved', false, 'hidden')}
+          </div>
+          <p data-company-kept-source class="hint" hidden></p>
+        </div>`;
+
+      let resolution: CompanySourceCheck | undefined;
+      let refreshing = false;
+      const keptSource = find('kept-source');
+      const offerRead = (result: CompanySourceCheck) => {
+        resolution = result;
+        readSaved.textContent = result.status === 'unconfirmed' ? 'Read saved evidence' : 'View saved result';
+        readSaved.hidden = false;
+        disable(readSaved, false);
+        keptSource.hidden = false;
+        keptSource.textContent = result.status === 'unavailable' || result.status === 'wrong_publisher'
+          ? 'The dated evidence still shown is the last successful observation.'
+          : 'The dated evidence still shown is from before this check.';
+      };
+
+      async function reread(focus: ReturnType<typeof focusLease>, attempted: CompanySourceCheck) {
+        refreshing = true;
+        disable(readSaved, true);
+        retireEvidence();
+        const latest = await readDetail();
+        const canUpdate = focus.owns();
+        focus.release();
+        if (!stillReading()) {
+          if (latest) void native.retireEvidence(company.company, latest.evidence);
+          return;
+        }
+        refreshing = false;
+        if (!latest || latest.evidence === value.evidence
+          || (attempted.status !== 'unconfirmed' && latest.checkStatus !== attempted.status)) {
+          if (latest) void native.retireEvidence(company.company, latest.evidence);
+          sourceNotice.textContent = `The check result could not be confirmed for ${identity}. You can read the saved evidence.`;
+          offerRead({ status: 'unconfirmed' });
+          if (canUpdate) readSaved.focus({ preventScroll: true });
+          return;
+        }
+        if (!canUpdate) {
+          void native.retireEvidence(company.company, latest.evidence);
+          if (attempted.status !== 'unconfirmed') {
+            sourceNotice.textContent = `${sourceCheckCopy[attempted.status]} ${identity}.`;
+          }
+          offerRead(attempted);
+          return;
+        }
+        sourceNotice.textContent = attempted.status === 'unconfirmed'
+          ? `Showing saved evidence for ${identity}. The earlier check remains unconfirmed.`
+          : `${sourceCheckCopy[attempted.status]} ${identity}.`;
+        showDetail(latest);
+        control('check-official').focus({ preventScroll: true });
+      }
+
+      listen('check-official', detailSignal, trigger => {
+        if (activeEvidence !== value.evidence) return;
+        disable(trigger, true);
+        const focus = focusLease(trigger, detailSignal);
+        sourceNotice.textContent = `Checking the official page for ${identity}…`;
+        void native.checkOfficialSource(company.company, value.evidence).then(result => {
+          if (!stillReading()) { focus.release(); return; }
+          if (result.status !== 'unconfirmed' && focus.owns()) {
+            void reread(focus, result);
+          } else {
+            sourceNotice.textContent = `${sourceCheckCopy[result.status]} ${identity}.`;
+            offerRead(result);
+            const moveToRead = focus.owns();
+            focus.release();
+            if (moveToRead) readSaved.focus({ preventScroll: true });
+          }
+        });
+      });
+      const readSaved = listen('read-saved', detailSignal, trigger => {
+        if (!resolution || refreshing) return;
+        void reread(focusLease(trigger, detailSignal), resolution);
+      });
+      listen('check-saved', detailSignal, trigger => {
         disable(trigger, true);
         const status = find('check-note');
         status.textContent = 'Checking the original follow…';
         void native.checkSaved(company.company).then(result => {
-          if (!active()) return;
+          if (!stillReading()) return;
           disable(trigger, false);
           status.textContent = result.status !== 'unconfirmed' && sameLabel(result.company, company)
             ? result.status === 'saved' ? 'Original follow confirmed.' : 'Already followed for this goal.'
             : 'Could not confirm the original follow.';
         });
       });
-      if (value.history.length || value.more) {
+      if (historicalOriginal || value.history.length || value.more) {
         let cursor = value.more;
-        listen('history', signal, trigger => {
+        listen('history', detailSignal, trigger => {
           if (!cursor) return;
           const originalCursor = cursor;
           disable(trigger, true);
           const status = find('history-note');
           status.textContent = 'Reading earlier observations…';
           void native.history(company.company, originalCursor).then(page => {
-            if (!active()) return;
+            if (!stillReading()) return;
             disable(trigger, false);
             if (!page) {
               status.textContent = 'Earlier observations are unavailable.';
               return;
             }
             cursor = page.more;
-            find('history-items').insertAdjacentHTML('beforeend', historyItems(page.history));
+            find('history-items').insertAdjacentHTML('beforeend', historyItems(otherHistory(page.history)));
             status.textContent = cursor ? 'Earlier observations loaded.' : 'All saved observations are shown.';
             if (!cursor) {
               if (doc.activeElement === trigger) {
@@ -418,14 +555,18 @@ export function mountFollowedCompanies(
               trigger.hidden = true;
             }
           }, () => {
-            if (!active()) return;
+            if (!stillReading()) return;
             disable(trigger, false);
             status.textContent = 'Earlier observations are unavailable.';
           });
         });
       }
-    }, () => {
-      if (active()) note.textContent = 'The saved company evidence is unavailable.';
+    }
+
+    void readDetail().then(value => {
+      if (!active()) return;
+      if (value) showDetail(value);
+      else note.textContent = 'The saved company evidence is unavailable.';
     });
   }
 

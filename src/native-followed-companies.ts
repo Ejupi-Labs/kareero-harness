@@ -25,9 +25,12 @@ export type CompanyReview = { review: string; goal: string; firstUse: boolean; s
 export type CompanyFollowResult = { status: 'unconfirmed' }
   | { status: 'saved' | 'already_followed'; company: CompanySummary };
 export type CompanyHistory = { history: CompanySource[]; more: string | null };
+const sourceCheckStatuses = ['unchanged', 'changed', 'unavailable', 'wrong_publisher', 'unconfirmed'] as const;
+export type CompanySourceCheck = { status: typeof sourceCheckStatuses[number] };
 const checkStatuses = ['confirmed', 'unchanged', 'changed', 'unavailable', 'wrong_publisher'] as const;
 export type CompanyDetails = CompanyHistory & {
   company: CompanySummary;
+  evidence: string;
   reason: string;
   original: CompanySource;
   current: CompanySource;
@@ -35,6 +38,9 @@ export type CompanyDetails = CompanyHistory & {
 };
 
 const nativeDeadlineMs = 15_000;
+// Allow the complete connector deadline and time to rejoin and verify the
+// native store after that read. A timeout never dispatches a second check.
+const officialCheckDeadlineMs = 20_000;
 const unconfirmed: CompanyFollowResult = { status: 'unconfirmed' };
 const summaryKeys = ['name', 'officialDomain', 'qualifier'] as const;
 const historyKeys = ['history', 'more'] as const;
@@ -122,25 +128,51 @@ function history(value: unknown): value is CompanyHistory {
   return record(value) && exact(value, historyKeys) && historyFields(value);
 }
 
+function evidenceHandle(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value)
+    && value !== '00000000-0000-0000-0000-000000000000';
+}
+
+function sourceCheckOutcome(value: unknown): value is CompanySourceCheck {
+  return record(value) && exact(value, ['status']) && sourceCheckStatuses.some(status => status === value.status);
+}
+
 function details(value: unknown): value is CompanyDetails {
-  return record(value) && exact(value, ['company', 'reason', 'original', 'current', 'checkStatus', ...historyKeys])
-    && summary(value.company) && companyText(value.reason, 4096) && source(value.original) && source(value.current)
+  return record(value) && exact(value, ['company', 'evidence', 'reason', 'original', 'current', 'checkStatus', ...historyKeys])
+    && summary(value.company) && evidenceHandle(value.evidence) && companyText(value.reason, 4096) && source(value.original) && source(value.current)
     && checkStatuses.some(status => status === value.checkStatus) && historyFields(value);
 }
 
 export function createFollowedCompaniesNative(
   child: SavedGoalFeatureEntry<'followed_companies'>, call: Invoke = invoke, onOwnerLoss?: () => void,
 ) {
-  function request<T>(command: string, input: Record<string, unknown>, accept: (value: unknown) => value is T) {
+  function request<T>(
+    command: string, input: Record<string, unknown>, accept: (value: unknown) => value is T,
+    deadline = nativeDeadlineMs, releaseLate?: (value: T) => void,
+  ) {
     return child.useCurrent(async entry => {
-      const value = await waitForNativeResponse(call(command, { input: { entry, ...input } }), nativeDeadlineMs);
-      return accept(value) ? value : null;
+      const response = call(command, { input: { entry, ...input } });
+      try {
+        const value = await waitForNativeResponse(response, deadline);
+        return accept(value) ? value : null;
+      } catch (error) {
+        if (releaseLate) void response.then(value => {
+          if (accept(value)) releaseLate(value);
+        }, () => {});
+        throw error;
+      }
     }).catch((error: unknown) => {
       // A lost response keeps the original Check. Only a confirmed native
       // withdrawal closes all private content in the still-current child.
       if (error === 'stale_parent') onOwnerLoss?.();
       throw error;
     });
+  }
+
+  async function retireEvidence(company: string, evidence: string) {
+    try {
+      await request('retire_company_evidence', { company, evidence }, (value): value is null => value === null);
+    } catch { /* The owning Direct entry can already have retired the evidence. */ }
   }
 
   async function check(command: string, input: Record<string, unknown>) {
@@ -158,7 +190,9 @@ export function createFollowedCompaniesNative(
     submit: (reviewId: string, reason: string) => check('submit_company_follow', { review: reviewId, reason }),
     checkReview: (reviewId: string) => check('check_company_follow', { review: reviewId }),
     async read(company: string) {
-      const result = await request('read_followed_company', { company }, details);
+      const result = await request('read_followed_company', { company }, details, nativeDeadlineMs, late => {
+        if (late.company.company === company) void retireEvidence(company, late.evidence);
+      });
       return result?.company.company === company ? result : null;
     },
     async history(company: string, after: string) {
@@ -166,6 +200,15 @@ export function createFollowedCompaniesNative(
       return result?.more !== after ? result : null;
     },
     checkSaved: (company: string) => check('check_saved_company_follow', { company }),
+    async checkOfficialSource(company: string, evidence: string): Promise<CompanySourceCheck> {
+      try {
+        return await request('check_company_official_source', { company, evidence }, sourceCheckOutcome, officialCheckDeadlineMs)
+          ?? { status: 'unconfirmed' };
+      } catch {
+        return { status: 'unconfirmed' };
+      }
+    },
+    retireEvidence,
   };
 }
 
