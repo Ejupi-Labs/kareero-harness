@@ -591,19 +591,16 @@ fn actual_follow_reuses_only_exact_identity_and_keeps_each_original_receipt() {
     other_review.observation.source_body_digest = [0x62; 32];
     let duplicate = other_review.freeze().unwrap();
     let acknowledged = submit_follow(&config, &location, &duplicate).unwrap();
-    assert_eq!(
-        acknowledged,
-        FollowReceipt {
-            request: duplicate.request(),
-            outcome: FollowOutcome::AlreadyFollowed,
-            ..saved
-        }
-    );
-    assert_eq!(submit_follow(&config, &location, &original).unwrap(), saved);
-    assert_eq!(
-        submit_follow(&config, &location, &duplicate).unwrap(),
+    assert!(
         acknowledged
+            == FollowReceipt {
+                request: duplicate.request(),
+                outcome: FollowOutcome::AlreadyFollowed,
+                ..saved
+            }
     );
+    assert!(submit_follow(&config, &location, &original).unwrap() == saved);
+    assert!(submit_follow(&config, &location, &duplicate).unwrap() == acknowledged);
 
     let mut second = input(&initial, second_goal);
     second.reason = "Il motivo per l’altro obiettivo.".into();
@@ -671,7 +668,170 @@ fn actual_follow_reuses_only_exact_identity_and_keeps_each_original_receipt() {
         .unwrap();
     assert_eq!(totals, (2, 3, 3, 4));
     connection.close().unwrap();
+    record_controlled_later_observation(&pair, saved);
+    let inspect = |rows: &PreparedRows<'_>, ready: &ReadyShelf| {
+        let first = follow::cold(rows, ready, first_goal, original_request)?;
+        assert!(first.receipt() == &saved);
+        assert!(first.is_first_save());
+        assert_eq!(first.intent_digest(), original.intent_digest());
+        let recorded_duplicate = follow::cold(rows, ready, first_goal, duplicate.request())?;
+        assert!(recorded_duplicate.receipt() == &acknowledged);
+        assert!(!recorded_duplicate.is_first_save());
+        assert_eq!(
+            recorded_duplicate.intent_digest(),
+            duplicate.intent_digest()
+        );
+        assert!(follow::cold(rows, ready, first_goal, independently_saved.request).is_err());
+        let page = follow::cold_current_goal(rows, ready, first_goal, None)?;
+        assert_eq!(page.len(), 3);
+        assert!(page.contains(&first));
+        assert!(page.contains(&recorded_duplicate));
+        assert!(
+            page.windows(2)
+                .all(|pair| pair[0].receipt().request < pair[1].receipt().request)
+        );
+        assert_eq!(
+            follow::cold_current_goal(rows, ready, first_goal, page.first())?
+                .iter()
+                .map(|witness| witness.receipt().request)
+                .collect::<Vec<_>>(),
+            page[1..]
+                .iter()
+                .map(|witness| witness.receipt().request)
+                .collect::<Vec<_>>(),
+        );
+        assert!(follow::cold_current_goal(rows, ready, second_goal, page.first()).is_err());
+        follow::confirm_first(rows, ready, &original)
+    };
+    let recover = || {
+        write_company_follow(
+            &config,
+            &location,
+            &original,
+            &|selection, goal| {
+                selection.applicant_id == original.owner().applicant && goal == first_goal
+            },
+            |_, _, _| panic!("cold receipt read reached a mutation"),
+            inspect,
+        )
+    };
+    assert!(recover().unwrap() == saved);
+
+    edit_controlled_company_pair(&pair, |rows| {
+        rows.execute(
+            "UPDATE followed_company_follows SET reason='Altered private reason' WHERE id=?1",
+            [saved.association.as_bytes().as_slice()],
+        )?;
+        Ok(())
+    });
+    let missing = write_company_follow(
+        &config,
+        &location,
+        &original,
+        &|_, _| true,
+        |_, _, _| panic!("an altered winning reason reached a mutation"),
+        |rows, ready| {
+            assert!(follow::cold(rows, ready, first_goal, original_request).is_err());
+            follow::confirm(rows, ready, &original)
+        },
+    );
+    assert!(missing.is_err());
+    edit_controlled_company_pair(&pair, |rows| {
+        rows.execute(
+            "UPDATE followed_company_follows SET reason=?1 WHERE id=?2",
+            rusqlite::params![
+                format!("  {REASON}\n"),
+                saved.association.as_bytes().as_slice()
+            ],
+        )?;
+        rows.execute(
+            "DELETE FROM followed_company_follow_outcomes WHERE request=?1",
+            [original_request.as_bytes().as_slice()],
+        )?;
+        Ok(())
+    });
+    assert!(
+        write_company_follow(
+            &config,
+            &location,
+            &duplicate,
+            &|_, _| true,
+            |_, _, _| panic!("a duplicate without its original reached another mutation"),
+            |rows, ready| {
+                assert!(follow::cold(rows, ready, first_goal, duplicate.request()).is_err());
+                follow::confirm(rows, ready, &duplicate)
+            },
+        )
+        .is_err()
+    );
     println!(
         "\nKAREERO_COMPANY_WRITE_CHECK actual_follow_reuses_only_exact_identity_and_keeps_each_original_receipt"
     );
+}
+
+fn edit_controlled_company_pair(
+    pair: &Path,
+    edit: impl FnOnce(&rusqlite::Transaction<'_>) -> rusqlite::Result<()>,
+) {
+    let main = pair.join("followed-companies.sqlite3");
+    let journal = pair.join("followed-companies.sqlite3-journal");
+    let identity = || {
+        [&main, &journal]
+            .map(|path| ObjectWitness::original(&File::open(path).unwrap(), false).unwrap())
+    };
+    let prior = identity();
+    let mut db =
+        rusqlite::Connection::open_with_flags(&main, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
+            .unwrap();
+    let mode: String = db
+        .query_row("PRAGMA journal_mode=PERSIST", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(mode, "persist");
+    let rows = db.transaction().unwrap();
+    edit(&rows).unwrap();
+    rows.commit().unwrap();
+    db.close().unwrap();
+    assert!(identity() == prior);
+}
+
+fn record_controlled_later_observation(pair: &Path, original: FollowReceipt) {
+    let observation = Uuid::new_v4();
+    let final_url = "https://alder.example/works/current";
+    let excerpt = "A later official observation for Alder Works.";
+    let body = [0x73; 32];
+    let time = DATE + 600;
+    let canonical = serde_json::to_vec(&(
+        observation.simple().to_string(),
+        original.association.simple().to_string(),
+        original.company.simple().to_string(),
+        URL,
+        final_url,
+        "Alder Works",
+        time,
+        Some("2023-11-14"),
+        excerpt,
+        hex(&body),
+        PROOF,
+        None::<String>,
+        None::<String>,
+        None::<String>,
+        None::<String>,
+    ))
+    .unwrap();
+    let mut digest = Sha256::new();
+    digest.update(b"kareero-company-observation-v1\0");
+    digest.update(canonical);
+    let evidence: [u8; 32] = digest.finalize().into();
+    edit_controlled_company_pair(pair, |rows| {
+        assert_eq!(rows.execute(
+            "INSERT INTO followed_company_observations VALUES (?1,?2,?3,?4,?5,'Alder Works',?6,'2023-11-14',?7,?8,?9,NULL,NULL,NULL,NULL,?10)",
+            rusqlite::params![observation.as_bytes().as_slice(), original.association.as_bytes().as_slice(),
+                original.company.as_bytes().as_slice(), URL, final_url, time, excerpt, body.as_slice(), PROOF, evidence.as_slice()],
+        )?, 1);
+        assert_eq!(rows.execute(
+            "UPDATE followed_company_follows SET current_observation=?1,check_status='changed' WHERE id=?2",
+            rusqlite::params![observation.as_bytes().as_slice(), original.association.as_bytes().as_slice()],
+        )?, 1);
+        Ok(())
+    });
 }
