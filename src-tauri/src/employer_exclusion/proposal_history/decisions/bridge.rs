@@ -386,14 +386,14 @@ pub(crate) fn shelf(
         connection,
         &OwnerAdapter(owner),
         |_, _| Ok(()),
-        |snapshot, issued, ledger| project_shelf(snapshot, issued, ledger, cursor),
+        |snapshot, issued, ledger| project_shelf(snapshot, issued, ledger.as_ref(), cursor),
     )?)
 }
 
 fn project_shelf(
     snapshot: &impl DecisionRows,
     issued: Custody,
-    ledger: Option<Ledger>,
+    ledger: Option<&Ledger>,
     cursor: Option<&ShelfCursor>,
 ) -> Result<Shelf> {
     let Some(ledger) = ledger else {
