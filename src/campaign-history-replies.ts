@@ -94,20 +94,32 @@ export function mountCampaignHistoryReplies(host: HTMLElement, reference: string
   }
 
   function showRecordAction(replies: CampaignHistoryReply[], opening: Visit) {
-    if (!reader.record || replies.length >= replyLimit) return;
+    const handoff = reader.record;
+    if (!handoff) return;
+    if (replies.length >= replyLimit) {
+      result.textContent = 'This goal has reached its saved reply limit.';
+      return;
+    }
     const record = make('button', 'Record reply in Agent', 'button button-secondary');
     record.type = 'button';
     record.dataset.replyHistoryNavigation = '';
     actions.append(record);
+    const unavailable = () => !!transfer || record.getAttribute('aria-disabled') === 'true';
+    let blockedPointer = false;
+    record.addEventListener('pointerdown', event => {
+      if (event.button === 0) blockedPointer = unavailable();
+    }, { signal });
+    record.addEventListener('pointercancel', () => { blockedPointer = false; }, { signal });
     record.addEventListener('click', async event => {
-      if (!live() || visit !== opening || transfer || event.defaultPrevented || event.detail > 1 ||
-          record.getAttribute('aria-disabled') === 'true') return;
+      const wasBlocked = event.detail > 0 && blockedPointer;
+      blockedPointer = false;
+      if (!live() || visit !== opening || unavailable() || wasBlocked || event.defaultPrevented || event.detail > 1) return;
       const request = new AbortController();
       transfer = request;
       record.setAttribute('aria-disabled', 'true');
       result.textContent = 'Checking the original application…';
       let outcome: HistoryReplyTransition;
-      try { outcome = await reader.record!(replies, request.signal); }
+      try { outcome = await handoff(replies, request.signal); }
       catch { outcome = 'unavailable'; }
       if (!live() || visit !== opening || transfer !== request || request.signal.aborted) return;
       transfer = undefined;

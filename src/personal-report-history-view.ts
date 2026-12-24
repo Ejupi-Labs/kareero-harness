@@ -115,7 +115,7 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
   let view = initial;
   let form: Form | null = null;
   let busy = false;
-  let handoffPending = false;
+  let handoffPending: AbortSignal | undefined;
   let unlisted: OriginalReportReceipt | null = null;
   let permitted = initial.newReport === 'offered';
   const used = new Set(initial.originals.map(original => original.requestId));
@@ -275,7 +275,9 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
     if (form && !form.completed) return form.request
       ? 'Check this report before recording an employer reply.'
       : 'Finish or cancel the current application report before recording an employer reply.';
-    if (pending.size) return 'Check or resolve the pending personal report before recording an employer reply.';
+    if ([...pending.values()].some(card => card.original.state === 'unconfirmed' || card.needsCheck || card.consentId)) {
+      return 'Check or resolve the pending personal report before recording an employer reply.';
+    }
     if (unlisted || changeBlocked) return 'Return to the shortlist and reopen this posting to finish checking your personal report.';
     if (busy) return 'Wait for the current personal report action to finish before recording an employer reply.';
     return '';
@@ -303,19 +305,25 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
     if (!current()) return 'unavailable';
     if (!authorized) { email.withdraw(); return 'unavailable'; }
     if (!replies || !sameCampaignReplies(shown, replies)) return 'unavailable';
+    const release = () => {
+      if (handoffPending !== transfer) return;
+      handoffPending = undefined;
+      if (live()) renderAction();
+    };
+    transfer.addEventListener('abort', release, { once: true });
     try {
       return await open({
         reference, replies, signal: transfer,
         begin() {
-          if (!canMove()) return false;
-          handoffPending = true;
+          if (handoffPending || !canMove()) return false;
+          handoffPending = transfer;
           renderAction();
           return true;
         },
       });
     } finally {
-      handoffPending = false;
-      if (live()) renderAction();
+      transfer.removeEventListener('abort', release);
+      release();
     }
   }
 
