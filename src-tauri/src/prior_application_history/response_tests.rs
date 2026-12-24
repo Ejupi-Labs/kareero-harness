@@ -50,7 +50,7 @@ fn the_interview_belongs_only_to_the_second_website_application_after_reopening(
             let form = ReportChangeForm::default();
             let other_window = ReportChangeForm::default();
             let lease = ReportSettlementLease::hold(held, posting, &|_| true).unwrap();
-            let history = |id| {
+            let history = |id: &ReportIdentity| {
                 json!(
                     read_report_responses(
                         namespace.pair(&read),
@@ -78,7 +78,7 @@ fn the_interview_belongs_only_to_the_second_website_application_after_reopening(
                     namespace.pair(&read)
                 ))
             };
-            let check = |request| {
+            let check = |request: &ReportResponseRequest| {
                 json!(check_report_response(
                     namespace.pair(&read),
                     &namespace,
@@ -140,7 +140,7 @@ fn the_interview_belongs_only_to_the_second_website_application_after_reopening(
             let write = namespace.files(true);
             let read = namespace.files(false);
             let id = identity(&second);
-            let check = |request| {
+            let check = |request: &ReportResponseRequest| {
                 json!(check_report_response(
                     namespace.pair(&read),
                     &namespace,
@@ -149,7 +149,7 @@ fn the_interview_belongs_only_to_the_second_website_application_after_reopening(
                     request
                 ))
             };
-            let history = |id| {
+            let history = |id: &ReportIdentity| {
                 json!(
                     read_report_responses(
                         namespace.pair(&read),
@@ -193,7 +193,7 @@ fn the_interview_belongs_only_to_the_second_website_application_after_reopening(
                 form.responses
                     .offer(namespace.pair(&read), &namespace, held, posting, &id, rev)
             };
-            let save = |request| {
+            let save = |request: &ReportResponseRequest| {
                 json!(form.responses.save(
                     request,
                     &namespace,
