@@ -51,6 +51,10 @@ pub(super) struct HeldSettlement {
 }
 
 impl HeldSettlement {
+    pub(super) fn lock_exclusive(&self) -> Result<File, Unconfirmed> {
+        lock_original(&self.file)
+    }
+
     pub(super) fn open(parent: &File, origin: &[u8; 32]) -> Result<Self, Unconfirmed> {
         let file = open_child(parent, PUBLISHED, libc::O_RDONLY | libc::O_NONBLOCK)?;
         let continuity = OriginalContinuity::new()?;

@@ -2,7 +2,7 @@
 use super::{
     ApplicantContext, ControlOrigin, ObjectWitness, ReviewedPreparation, Unconfirmed,
     anchor::{ExpectedDirectoryCreation, settlement::OriginalEnrollment},
-    company_lifecycle::{CompanyContext, ShelfAttestation},
+    company_lifecycle::{CompanyContext, Lifecycle, RegistryTransition, ShelfAttestation},
     descriptor_path, open_child,
 };
 use crate::applicant_enrollment_commands::EnrollmentReceipt;
@@ -139,6 +139,48 @@ impl OriginalRegistryPair<'_> {
             },
             journal: self.journal.as_fd(),
         }
+    }
+
+    pub(super) fn write_company_transition(
+        &self,
+        custody: &impl PreparedPairCustody,
+        journal: &File,
+        chain: &Lifecycle,
+        transition: RegistryTransition,
+    ) -> Result<(), Unconfirmed> {
+        let scope = self.identity()?;
+        if ObjectWitness::original(journal, false)? != ObjectWitness::original(self.journal, false)?
+        {
+            return Err(Unconfirmed);
+        }
+        let writable = PreparedPair {
+            journal: journal.as_fd(),
+            ..self.prepared()
+        };
+        let changed = write_prepared_pair(writable, custody, |rows| {
+            let extended = schema::require_reader_schema(rows, &scope)?;
+            if extended == matches!(transition, RegistryTransition::Migrate) {
+                return Err(PrivateStoreUnavailable);
+            }
+            transition.apply(chain, rows, || {
+                rows.execute(schema::COMPANY_EXTENSION, [])?;
+                Ok(())
+            })?;
+            if !schema::require_reader_schema(rows, &scope)? {
+                return Err(PrivateStoreUnavailable);
+            }
+            Ok(())
+        });
+        if !matches!(changed, PreparedPairResult::CommittedCandidate(())) {
+            return Err(Unconfirmed);
+        }
+        read_prepared_pair(self.prepared(), custody, |rows| {
+            if !schema::require_reader_schema(rows, &scope)? {
+                return Err(PrivateStoreUnavailable);
+            }
+            transition.require_target(chain, rows)
+        })
+        .map_err(|_| Unconfirmed)
     }
 
     /// Use only after the native owner has rejoined a prepared, never

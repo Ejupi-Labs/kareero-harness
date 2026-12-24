@@ -350,3 +350,5 @@ fn previously_settled_applicant_has_direct_company_navigation_without_a_company_
     assert_eq!(original_bytes(&config), before);
     println!("\nKAREERO_COMPANY_SHELF_CHECK settled passive=1");
 }
+
+mod writer;

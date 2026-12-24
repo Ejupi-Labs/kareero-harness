@@ -265,6 +265,7 @@ impl PreparedRegistryContent {
 pub(in super::super) struct NamespaceContinuity {
     names: Vec<CString>,
     all_names: bool,
+    ignored: Option<CString>,
     queue: Arc<Mutex<Option<EventQueue>>>,
 }
 
@@ -275,6 +276,12 @@ impl NamespaceContinuity {
 
     pub(in super::super) fn observe_all(parent: &File) -> Result<Self, Unconfirmed> {
         Self::observe_names(parent, &[], true)
+    }
+
+    pub(super) fn observe_except(parent: &File, ignored: &CStr) -> Result<Self, Unconfirmed> {
+        let mut continuity = Self::observe_all(parent)?;
+        continuity.ignored = Some(ignored.to_owned());
+        Ok(continuity)
     }
 
     fn observe_names(parent: &File, names: &[&CStr], all_names: bool) -> Result<Self, Unconfirmed> {
@@ -291,6 +298,7 @@ impl NamespaceContinuity {
         Ok(Self {
             names: names.iter().map(|name| (*name).to_owned()).collect(),
             all_names,
+            ignored: None,
             queue: Arc::new(Mutex::new(Some(queue))),
         })
     }
@@ -305,11 +313,15 @@ impl NamespaceContinuity {
         if queue
             .drain(|_, name| {
                 if name.is_empty()
-                    || self.all_names
-                    || self
-                        .names
-                        .iter()
-                        .any(|expected| expected.to_bytes() == name)
+                    || (self
+                        .ignored
+                        .as_ref()
+                        .is_none_or(|ignored| ignored.to_bytes() != name)
+                        && (self.all_names
+                            || self
+                                .names
+                                .iter()
+                                .any(|expected| expected.to_bytes() == name)))
                 {
                     Err(Unconfirmed)
                 } else {

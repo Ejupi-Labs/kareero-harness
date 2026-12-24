@@ -75,6 +75,20 @@ fn fixture_chain(
     (extension, heads, frames)
 }
 
+pub(super) fn matched_never_used(config: &Path, location: &Path, initial: &Frame, prefix: &[u8]) {
+    let registry = reserved_child(config, location);
+    fixture_registry_edit(&registry, &fixture_registry_definition());
+    let (extension, heads, frames) = fixture_chain(initial.clone(), None);
+    write_extension(
+        &config
+            .join("applicant-enrollment")
+            .join("applicant-preparation.log"),
+        prefix,
+        &extension,
+    );
+    fixture_registry_row(&registry, &frames[1], heads[0], "never_used");
+}
+
 fn fixture_registry_row(registry: &Path, frame: &Frame, head: [u8; 32], phase: &str) {
     let main = registry.join("applicant-registry.sqlite3");
     let journal = registry.join("applicant-registry.sqlite3-journal");

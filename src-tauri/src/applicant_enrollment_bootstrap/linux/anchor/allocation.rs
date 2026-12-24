@@ -14,6 +14,9 @@ use crate::saved_goal_entries::{
 use private_sqlite::{PreparedPairCustody, PreparedPairResult, PreparedPairUse};
 use std::os::unix::fs::OpenOptionsExt;
 
+mod company_writer;
+pub(crate) use company_writer::write_company_follow;
+
 const REGISTRY_SIDECARS: &[&CStr] = &[
     c"applicant-registry.sqlite3-wal",
     c"applicant-registry.sqlite3-shm",
@@ -1129,22 +1132,41 @@ struct PreparedRegistryRead<'a> {
     consent: Box<dyn PassiveRegistryConsent + 'a>,
     continuity: OriginalContinuity,
     registry_names: AbsentReadNames,
+    writable: Option<WritableRegistry>,
+}
+
+struct WritableRegistry {
+    journal: File,
+    database: PreparedRegistryContent,
+    control_contents: OriginalContinuity,
 }
 
 impl<'a> PreparedRegistryRead<'a> {
     fn admit(outer: &'a HeldControl<'a>) -> Result<Self, Unconfirmed> {
+        Self::admit_original(outer, false)
+    }
+
+    fn admit_original(outer: &'a HeldControl<'a>, writable: bool) -> Result<Self, Unconfirmed> {
         if outer.original.version != 2 || !outer.still_current() {
             return Err(Unconfirmed);
         }
         let consent = outer.review.hold_passive_registry().ok_or(Unconfirmed)?;
-        let mut control_log = File::open(descriptor_path(&outer.control))?;
-        if unsafe { libc::flock(control_log.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } != 0
+        let mut control_log = OpenOptions::new()
+            .read(true)
+            .append(writable)
+            .open(descriptor_path(&outer.control))?;
+        let lock = if writable {
+            libc::LOCK_EX
+        } else {
+            libc::LOCK_SH
+        };
+        if unsafe { libc::flock(control_log.as_raw_fd(), lock | libc::LOCK_NB) } != 0
             || ObjectWitness::original(&control_log, false)? != outer.original.origin.control
         {
             return Err(Unconfirmed);
         }
         let continuity = OriginalContinuity::new()?;
-        continuity.observe(&control_log, true)?;
+        continuity.observe(&control_log, !writable)?;
         let existing = read_existing_preparation(&mut control_log)?;
         let records = &existing.records;
         let [
@@ -1191,8 +1213,8 @@ impl<'a> PreparedRegistryRead<'a> {
         let registry_names = AbsentReadNames::observe(&child, REGISTRY_SIDECARS)?;
         let main = open_child(&child, REGISTRY, libc::O_PATH)?;
         let journal_pin = open_child(&child, JOURNAL, libc::O_PATH)?;
-        continuity.observe(&main, true)?;
-        continuity.observe(&journal_pin, true)?;
+        continuity.observe(&main, !writable)?;
+        continuity.observe(&journal_pin, !writable)?;
         if ObjectWitness::original(&main, false)? != *main_id
             || ObjectWitness::original(&journal_pin, false)? != *journal_id
         {
@@ -1202,6 +1224,27 @@ impl<'a> PreparedRegistryRead<'a> {
         if ObjectWitness::original(&journal, false)? != *journal_id {
             return Err(Unconfirmed);
         }
+        let writable = if writable {
+            let write_journal = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(descriptor_path(&journal_pin))?;
+            if ObjectWitness::original(&write_journal, false)? != *journal_id {
+                return Err(Unconfirmed);
+            }
+            let database = PreparedRegistryContent::new()?;
+            database.watch(&main)?;
+            database.watch(&journal)?;
+            let control_contents = OriginalContinuity::new()?;
+            control_contents.observe(&control_log, true)?;
+            Some(WritableRegistry {
+                journal: write_journal,
+                database,
+                control_contents,
+            })
+        } else {
+            None
+        };
         let mut held = Self {
             allocated: AllocatedWorkspace {
                 control: outer,
@@ -1217,6 +1260,7 @@ impl<'a> PreparedRegistryRead<'a> {
             consent,
             continuity,
             registry_names,
+            writable,
         };
         if let Some(lifecycle) = held.preparation.lifecycle.as_ref() {
             let published = open_child(
@@ -1279,6 +1323,10 @@ impl<'a> PreparedRegistryRead<'a> {
                 && complete_digest(&mut original_log)? == self.preparation.complete_digest)
         };
         self.consent.original_review_current()
+            && self
+                .writable
+                .as_ref()
+                .is_none_or(|write| write.database.current() && write.control_contents.current())
             && self
                 .extension_settlement
                 .as_ref()

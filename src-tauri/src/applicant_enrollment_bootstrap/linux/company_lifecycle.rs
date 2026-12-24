@@ -11,6 +11,9 @@ use sha2::{Digest, Sha256};
 use std::io::Read;
 use uuid::Uuid;
 
+mod write;
+pub(super) use write::{CompanyAppend, RegistryTransition};
+
 const DISCRIMINATOR: &[u8] = b"kareero-company-lifecycle-v1\n";
 const MAX_EXTENSION: usize = 65_536;
 const MAX_PAYLOAD: usize = 8192;
@@ -201,15 +204,19 @@ impl Lifecycle {
         settlement_digest: [u8; 32],
         original_registry_scope: [u8; 32],
     ) -> bool {
-        let mut digest = Sha256::new();
-        digest.update(CHAIN_SEED);
-        digest.update(prefix_digest);
-        digest.update(settlement_digest);
-        digest.update(original_registry_scope);
-        let seed: [u8; 32] = digest.finalize().into();
+        let seed = Self::seed(prefix_digest, settlement_digest, original_registry_scope);
         self.frames
             .first()
-            .is_some_and(|(first, _)| first.previous.0 == seed)
+            .is_some_and(|(first, _)| first.previous == seed)
+    }
+
+    fn seed(prefix: [u8; 32], settlement: [u8; 32], registry: [u8; 32]) -> Hex<32> {
+        let mut digest = Sha256::new();
+        digest.update(CHAIN_SEED);
+        digest.update(prefix);
+        digest.update(settlement);
+        digest.update(registry);
+        Hex(digest.finalize().into())
     }
 
     fn parse(extension: &[u8]) -> Result<Option<Self>, Unconfirmed> {
@@ -382,39 +389,11 @@ impl CompanyContext<'_> {
                 if !last.matches_row(rows, "ready", &frames[5].1)? {
                     return Ok(ShelfAttestation::Unavailable);
                 }
-                let directory = last.directory.as_ref().ok_or(PrivateStoreUnavailable)?;
-                let main = last.main.as_ref().ok_or(PrivateStoreUnavailable)?;
-                let journal = last.journal.as_ref().ok_or(PrivateStoreUnavailable)?;
-                let canonical = serde_json::to_vec(&(
-                    last.original_control_digest,
-                    last.settlement_digest,
-                    last.registry_scope,
-                    last.applicant,
-                    last.enrollment,
-                    last.writing_child,
-                    &last.writing_root,
-                    last.namespace,
-                    directory,
-                    main,
-                    journal,
-                ))
-                .map_err(|_| PrivateStoreUnavailable)?;
-                let mut scope = Sha256::new();
-                scope.update(STORE_SCOPE);
-                scope.update(canonical);
-                let scope: [u8; 32] = scope.finalize().into();
-                if last.store_scope != Some(Hex(scope)) {
+                let ready = last.ready_pair()?;
+                if last.store_scope != Some(Hex(ready.scope)) {
                     return Ok(ShelfAttestation::Unavailable);
                 }
-                Ok(ShelfAttestation::Ready(Box::new(ReadyShelf {
-                    namespace: Uuid::from_bytes(last.namespace.0),
-                    applicant: original.receipt.applicant_id,
-                    enrollment: original.receipt.enrollment_generation,
-                    directory: directory.clone(),
-                    main: main.clone(),
-                    journal: journal.clone(),
-                    scope,
-                })))
+                Ok(ShelfAttestation::Ready(Box::new(ready)))
             }
             _ => Ok(ShelfAttestation::Unavailable),
         }
@@ -422,6 +401,38 @@ impl CompanyContext<'_> {
 }
 
 impl Frame {
+    fn ready_pair(&self) -> Result<ReadyShelf, PrivateStoreUnavailable> {
+        let directory = self.directory.clone().ok_or(PrivateStoreUnavailable)?;
+        let main = self.main.clone().ok_or(PrivateStoreUnavailable)?;
+        let journal = self.journal.clone().ok_or(PrivateStoreUnavailable)?;
+        let canonical = serde_json::to_vec(&(
+            self.original_control_digest,
+            self.settlement_digest,
+            self.registry_scope,
+            self.applicant,
+            self.enrollment,
+            self.writing_child,
+            &self.writing_root,
+            self.namespace,
+            &directory,
+            &main,
+            &journal,
+        ))
+        .map_err(|_| PrivateStoreUnavailable)?;
+        let mut scope = Sha256::new();
+        scope.update(STORE_SCOPE);
+        scope.update(canonical);
+        Ok(ReadyShelf {
+            namespace: Uuid::from_bytes(self.namespace.0),
+            applicant: Uuid::from_bytes(self.applicant.0),
+            enrollment: Uuid::from_bytes(self.enrollment.0),
+            directory,
+            main,
+            journal,
+            scope: scope.finalize().into(),
+        })
+    }
+
     fn matches_row(
         &self,
         rows: &PreparedRows<'_>,

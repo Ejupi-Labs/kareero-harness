@@ -1,0 +1,734 @@
+//! Exclusive native custody for the original followed-company lifecycle.
+use super::*;
+use crate::applicant_enrollment_bootstrap::linux::{
+    company_consent::{ConfirmedFollow, OwnerBinding},
+    company_lifecycle::{
+        CompanyAppend, Lifecycle, ReadyShelf, RegistryTransition, ShelfAttestation,
+    },
+    company_shelf::{
+        JOURNAL as COMPANY_JOURNAL, MAIN, MAX_BYTES, SHM, WAL, initialize_company_store,
+        namespace_name, no_other_company_namespace, qualify_company_store,
+    },
+};
+use private_sqlite::{
+    PreparedPair, PreparedRows, PrivateStore, PrivateStoreUnavailable, read_prepared_pair,
+    write_prepared_pair,
+};
+use std::cell::RefCell;
+use std::os::fd::AsFd;
+
+/// The goal predicate must use the caller's held Direct entry and goal
+/// witness. It runs inside native storage callbacks and cannot reacquire an
+/// account or store hold. The domain controls rows, never the transaction.
+pub(crate) fn write_company_follow<T>(
+    config: &Path,
+    profile: &Path,
+    follow: &ConfirmedFollow,
+    current_goal: &dyn Fn(&ApplicantSelection, Uuid) -> bool,
+    effect: impl FnOnce(&PreparedRows<'_>, &ReadyShelf, bool) -> Result<(), PrivateStoreUnavailable>,
+    confirm: impl Fn(&PreparedRows<'_>, &ReadyShelf) -> Result<T, PrivateStoreUnavailable>,
+) -> Result<T, Unconfirmed> {
+    returning::with_account_control(
+        config,
+        profile,
+        libc::LOCK_EX,
+        |origin, settlement, _, _| {
+            let _settlement_lock = settlement.lock_exclusive()?;
+            let mut registry = PreparedRegistryRead::admit_original(origin, true)?;
+            let evidence = settlement.evidence();
+            let original_registry = registry.pair()?;
+            let (original_control_digest, settlement_digest) =
+                settlement.company_original_digests();
+            let receipt = &evidence.receipt;
+            let owner = OwnerBinding {
+                applicant: receipt.applicant_id,
+                enrollment: receipt.enrollment_generation,
+                selection: receipt.selection_generation,
+                enrollment_operation: receipt.operation_id,
+                original_control_digest,
+                settlement_digest,
+                registry_scope: original_registry.identity()?,
+                writing_child: evidence.writing_child,
+            };
+            let selection = ApplicantSelection {
+                applicant_id: owner.applicant,
+                enrollment_generation: owner.enrollment,
+                selection_generation: owner.selection,
+            };
+            if registry.preparation.prefix_digest != evidence.preparation_digest
+                || &owner != follow.owner()
+                || follow.goal().is_nil()
+                || !current_goal(&selection, follow.goal())
+            {
+                return Err(Unconfirmed);
+            }
+            // This descriptor remains open through pager close. No extra
+            // ordinary main descriptor can be closed while SQLite is active.
+            let _registry_lock = lock_original(&registry.main)?;
+            let writing_name =
+                super::super::super::registry::writing_child_name(evidence.writing_child)?;
+            let location = original_registry
+                .parent_path
+                .join(original_registry.workspace_name)
+                .join(writing_name.to_str().map_err(|_| Unconfirmed)?);
+            let root = original_registry
+                .open_writing_root(owner.writing_child, &evidence.writing_original)?;
+            let guard = WritingDirectory {
+                root: lock_original(&root)?,
+                location,
+                original: evidence,
+                namespace: OriginalContinuity::new()?,
+                current_goal: &|| current_goal(&selection, follow.goal()),
+            };
+            guard.namespace.observe(&guard.root, false)?;
+            let initial = guard.attestation(&registry, settlement)?;
+            let (ready, creation) = match initial {
+                ShelfAttestation::Unextended => {
+                    let started = Lifecycle::start(
+                        follow,
+                        registry.preparation.prefix_digest,
+                        &evidence.writing_original,
+                    )?;
+                    let name = namespace_name(started.resulted_in.namespace()?)?;
+                    let empty = EmptyNamespace::observe(&guard, name)?;
+                    registry.append_company(started, &|registry| {
+                        guard.current(registry) && empty.current()
+                    })?;
+                    guard.change_registry(&registry, RegistryTransition::Migrate, &|| {
+                        empty.current()
+                    })?;
+                    let settled = registry.chain()?.settle_migration()?;
+                    registry.append_company(settled, &|registry| {
+                        guard.current(registry) && empty.current()
+                    })?;
+                    if !matches!(
+                        guard.attestation(&registry, settlement)?,
+                        ShelfAttestation::NeverUsed { .. }
+                    ) {
+                        return Err(Unconfirmed);
+                    }
+                    let (ready, created) = provision(&mut registry, &guard, empty, follow)?;
+                    (ready, Some(created))
+                }
+                ShelfAttestation::NeverUsed { namespace } => {
+                    // A previous migration can qualify the namespace for a
+                    // later explicit Follow. It cannot replay the earlier
+                    // frozen request that stopped after migration.
+                    if registry.chain()?.started_for(follow)? {
+                        return Err(Unconfirmed);
+                    }
+                    let empty = EmptyNamespace::observe(&guard, namespace_name(namespace)?)?;
+                    let (ready, created) = provision(&mut registry, &guard, empty, follow)?;
+                    (ready, Some(created))
+                }
+                ShelfAttestation::Ready(ready) => (*ready, None),
+                ShelfAttestation::Unavailable => return Err(Unconfirmed),
+            };
+            let fresh = creation.is_some();
+            let pair = CompanyWritePair::open(&guard, &ready, creation.as_ref())?;
+            if fresh
+                && (pair.main.metadata()?.len() != 0 || pair.write_journal.metadata()?.len() != 0)
+            {
+                return Err(Unconfirmed);
+            }
+            let owner_current = || guard.current(&registry);
+            let custody = PairWriteCustody {
+                pair: &pair,
+                owner_current: &owner_current,
+            };
+            // An exact already recorded request is returned from a passive
+            // transaction. A conflicting request can never re-enter the writer.
+            if !fresh {
+                let prior = read_prepared_pair(pair.prepared(false)?, &custody, |rows| {
+                    qualify_company_store(rows, &ready)?;
+                    if request_exists(rows, follow)? {
+                        require_outcome(rows, follow, false)?;
+                        Ok(Some(confirm(rows, &ready)?))
+                    } else {
+                        Ok(None)
+                    }
+                })
+                .map_err(|_| Unconfirmed)?;
+                if let Some(original) = prior {
+                    return Ok(original);
+                }
+            }
+            let saved = write_prepared_pair(pair.prepared(true)?, &custody, |rows| {
+                if fresh {
+                    initialize_company_store(rows, &ready)?;
+                } else {
+                    qualify_company_store(rows, &ready)?;
+                    if request_exists(rows, follow)? {
+                        return Err(PrivateStoreUnavailable);
+                    }
+                }
+                effect(rows, &ready, fresh)?;
+                qualify_company_store(rows, &ready)?;
+                require_outcome(rows, follow, fresh)?;
+                confirm(rows, &ready)?;
+                Ok(())
+            });
+            if !matches!(saved, PreparedPairResult::CommittedCandidate(())) {
+                return Err(Unconfirmed);
+            }
+            // Commit and actual close are required before the domain can
+            // confirm an original, and before the independent Ready event.
+            let recovered = |rows: &PreparedRows<'_>| {
+                qualify_company_store(rows, &ready)?;
+                require_outcome(rows, follow, fresh)?;
+                confirm(rows, &ready)
+            };
+            let candidate = read_prepared_pair(pair.prepared(false)?, &custody, recovered)
+                .map_err(|_| Unconfirmed)?;
+            if fresh {
+                let physical = || pair.current();
+                guard.change_registry(&registry, RegistryTransition::Ready, &physical)?;
+                let publication = registry.chain()?.publish_ready()?;
+                registry.append_company(publication, &|registry| {
+                    guard.current(registry) && pair.current()
+                })?;
+                if guard.attestation(&registry, settlement)?
+                    != ShelfAttestation::Ready(Box::new(ready.clone()))
+                {
+                    return Err(Unconfirmed);
+                }
+                // A fresh pair rejoins the published witnesses and reads the
+                // exact original outcome again; the pre-publication value was
+                // useful only as admission to the final two effects.
+                let reopened = CompanyWritePair::open(&guard, &ready, creation.as_ref())?;
+                let owner_current = || guard.current(&registry);
+                let final_custody = PairWriteCustody {
+                    pair: &reopened,
+                    owner_current: &owner_current,
+                };
+                return read_prepared_pair(reopened.prepared(false)?, &final_custody, recovered)
+                    .map_err(|_| Unconfirmed);
+            }
+            Ok(candidate)
+        },
+    )
+}
+
+fn request_exists(
+    rows: &PreparedRows<'_>,
+    follow: &ConfirmedFollow,
+) -> Result<bool, PrivateStoreUnavailable> {
+    Ok(rows.query_row(
+        "SELECT EXISTS(SELECT 1 FROM followed_company_follow_outcomes WHERE request=?1)",
+        [follow.request().as_bytes().as_slice()],
+        |row| row.get(0),
+    )?)
+}
+
+fn require_outcome(
+    rows: &PreparedRows<'_>,
+    follow: &ConfirmedFollow,
+    first: bool,
+) -> Result<(), PrivateStoreUnavailable> {
+    let exact: bool = rows.query_row(
+        "SELECT EXISTS(SELECT 1 FROM followed_company_follow_outcomes AS r
+          JOIN followed_company_follows AS f ON f.id=r.association AND f.goal=r.goal AND f.company=r.company
+          JOIN followed_company_observations AS o ON (o.id,o.association,o.company)=(r.original_observation,r.association,r.company)
+          WHERE r.request=?1 AND r.goal=?2 AND r.intent_digest=?3 AND f.reviewed_observation=o.id
+            AND EXISTS (SELECT 1 FROM followed_company_follow_outcomes AS saved
+                        WHERE saved.association=f.id AND saved.goal=f.goal AND saved.company=f.company
+                          AND saved.original_observation=o.id AND saved.outcome='saved')
+            AND (?4=0 OR (r.outcome='saved' AND (SELECT count(*) FROM followed_company_follows)=1
+                AND (SELECT count(*) FROM followed_company_identities)=1
+                AND (SELECT count(*) FROM followed_company_observations)=1
+                AND (SELECT count(*) FROM followed_company_follow_outcomes)=1)))",
+        rusqlite::params![follow.request().as_bytes().as_slice(), follow.goal().as_bytes().as_slice(), follow.intent_digest().as_slice(), first],
+        |row| row.get(0),
+    )?;
+    exact.then_some(()).ok_or(PrivateStoreUnavailable)
+}
+
+impl PreparedRegistryRead<'_> {
+    fn chain(&self) -> Result<&Lifecycle, Unconfirmed> {
+        self.preparation.lifecycle.as_ref().ok_or(Unconfirmed)
+    }
+
+    fn append_company(
+        &mut self,
+        next: CompanyAppend,
+        check: &dyn Fn(&Self) -> bool,
+    ) -> Result<(), Unconfirmed> {
+        if !self.current() || !check(self) {
+            return Err(Unconfirmed);
+        }
+        let mut current = File::open(descriptor_path(&self.control_log))?;
+        let limit = MAX_CONTROL_BYTES + 65_536;
+        let mut expected = Vec::new();
+        (&mut current).take(limit + 1).read_to_end(&mut expected)?;
+        if expected.len() as u64 > limit
+            || <[u8; 32]>::from(Sha256::digest(&expected)) != self.preparation.complete_digest
+        {
+            return Err(Unconfirmed);
+        }
+        expected.extend(&next.bytes);
+        let predicted = read_existing_preparation(expected.as_slice())?;
+        if predicted.prefix_digest != self.preparation.prefix_digest
+            || predicted.lifecycle.as_ref() != Some(&next.resulted_in)
+            || !self.current()
+            || !check(self)
+        {
+            return Err(Unconfirmed);
+        }
+        (&self.control_log).write_all(&next.bytes)?;
+        self.control_log.sync_all()?;
+
+        let observation = OriginalContinuity::new()?;
+        observation.observe(&self.control_log, true)?;
+        let durable = read_existing_preparation(File::open(descriptor_path(&self.control_log))?)?;
+        if durable.complete_digest != predicted.complete_digest {
+            return Err(Unconfirmed);
+        }
+        self.writable.as_mut().ok_or(Unconfirmed)?.control_contents = observation;
+        self.preparation = durable;
+        (self.current() && check(self))
+            .then_some(())
+            .ok_or(Unconfirmed)
+    }
+}
+
+struct WritingDirectory<'a> {
+    root: File,
+    location: PathBuf,
+    original: &'a settlement::OriginalEnrollment,
+    namespace: OriginalContinuity,
+    current_goal: &'a dyn Fn() -> bool,
+}
+
+impl WritingDirectory<'_> {
+    fn current(&self, registry: &PreparedRegistryRead<'_>) -> bool {
+        (self.current_goal)()
+            && self.namespace.current()
+            && registry.current()
+            && ObjectWitness::original(&self.root, true).ok().as_ref()
+                == Some(&self.original.writing_original)
+            && registry
+                .pair()
+                .and_then(|pair| {
+                    pair.open_writing_root(
+                        self.original.writing_child,
+                        &self.original.writing_original,
+                    )
+                })
+                .is_ok()
+            && self.namespace.current()
+            && (self.current_goal)()
+    }
+
+    fn attestation(
+        &self,
+        registry: &PreparedRegistryRead<'_>,
+        settlement: &settlement::HeldSettlement,
+    ) -> Result<ShelfAttestation, Unconfirmed> {
+        let (original_control_digest, settlement_digest) = settlement.company_original_digests();
+        let company = CompanyContext {
+            lifecycle: registry.preparation.lifecycle.as_ref(),
+            prefix_digest: registry.preparation.prefix_digest,
+            original_control_digest,
+            settlement_digest,
+        };
+        let current = || self.current(registry);
+        let original = registry
+            .pair()?
+            .read_returning_enrollment(
+                &WhileCurrent(&current),
+                &registry.allocated.control.original.reviewed,
+                self.original,
+                |_| Ok(()),
+                true,
+                Some(company),
+            )
+            .map_err(|_| Unconfirmed)?;
+        if current() {
+            Ok(original.company)
+        } else {
+            Err(Unconfirmed)
+        }
+    }
+
+    fn change_registry(
+        &self,
+        registry: &PreparedRegistryRead<'_>,
+        transition: RegistryTransition,
+        physical_current: &dyn Fn() -> bool,
+    ) -> Result<(), Unconfirmed> {
+        let custody = RegistryWriteCustody {
+            registry,
+            current: &|| self.current(registry) && physical_current(),
+        };
+        registry.pair()?.write_company_transition(
+            &custody,
+            &registry.writable.as_ref().ok_or(Unconfirmed)?.journal,
+            registry.chain()?,
+            transition,
+        )
+    }
+}
+
+struct WhileCurrent<'a>(&'a dyn Fn() -> bool);
+
+impl PreparedPairCustody for WhileCurrent<'_> {
+    fn originals_current(&self, _: PreparedPairUse) -> bool {
+        (self.0)()
+    }
+}
+
+struct RegistryWriteCustody<'a, 'outer> {
+    registry: &'a PreparedRegistryRead<'outer>,
+    current: &'a dyn Fn() -> bool,
+}
+
+impl PreparedPairCustody for RegistryWriteCustody<'_, '_> {
+    fn originals_current(&self, at: PreparedPairUse) -> bool {
+        (self.current)()
+            && (at != PreparedPairUse::BeforeClose
+                || self.registry.writable.as_ref().is_some_and(|writer| {
+                    writer
+                        .database
+                        .finish_pager_write(&self.registry.main, &self.registry.journal)
+                }))
+            && (self.current)()
+    }
+
+    fn admit_content_writes(&self) -> bool {
+        (self.current)()
+            && self
+                .registry
+                .writable
+                .as_ref()
+                .is_some_and(|writer| writer.database.begin_pager_write())
+            && (self.current)()
+    }
+}
+
+struct EmptyNamespace<'a, 'original> {
+    guard: &'a WritingDirectory<'original>,
+    name: CString,
+    names: NamespaceContinuity,
+}
+
+impl<'a, 'original> EmptyNamespace<'a, 'original> {
+    fn observe(guard: &'a WritingDirectory<'original>, name: CString) -> Result<Self, Unconfirmed> {
+        let names = NamespaceContinuity::observe_all(&guard.root)?;
+        let empty = Self { guard, name, names };
+        empty.current().then_some(empty).ok_or(Unconfirmed)
+    }
+
+    fn current(&self) -> bool {
+        self.names.current()
+            && matches!(no_other_company_namespace(&self.guard.root, None), Ok(true))
+            && self.names.current()
+    }
+
+    fn create(self, current: impl Fn() -> bool) -> Result<NewCompanyDirectory, Unconfirmed> {
+        let parent = &self.guard.root;
+        let other_names = NamespaceContinuity::observe_except(parent, &self.name)?;
+        let mut creation = ExpectedDirectoryCreation::observe(parent, &self.name)?;
+        if !self.current() || !current() {
+            return Err(Unconfirmed);
+        }
+        if unsafe { libc::mkdirat(parent.as_raw_fd(), self.name.as_ptr(), 0o700) } != 0 {
+            return Err(Unconfirmed);
+        }
+        let directory = open_child(parent, &self.name, DIRECTORY)?;
+        let witness = ObjectWitness::original(&directory, true)?;
+        creation.confirm()?;
+        require_empty(&directory)?;
+        directory.sync_all()?;
+        parent.sync_all()?;
+        let created = NewCompanyDirectory {
+            name: self.name,
+            directory,
+            witness,
+            creation: RefCell::new(creation),
+            other_names,
+        };
+        (created.current(parent) && current())
+            .then_some(created)
+            .ok_or(Unconfirmed)
+    }
+}
+
+struct NewCompanyDirectory {
+    name: CString,
+    directory: File,
+    witness: ObjectWitness,
+    creation: RefCell<ExpectedDirectoryCreation>,
+    other_names: NamespaceContinuity,
+}
+
+impl NewCompanyDirectory {
+    fn current(&self, parent: &File) -> bool {
+        self.other_names.current()
+            && matches!(
+                no_other_company_namespace(parent, Some(&self.name)),
+                Ok(true)
+            )
+            && named_directory(parent, &self.name).ok().as_ref() == Some(&self.witness)
+            && self.creation.borrow_mut().confirm().is_ok()
+    }
+}
+
+fn named_directory(parent: &File, name: &CStr) -> Result<ObjectWitness, Unconfirmed> {
+    let directory = open_child(parent, name, libc::O_PATH | libc::O_DIRECTORY)?;
+    ObjectWitness::original(&directory, true)
+}
+
+struct NewCompanyLeaf {
+    name: &'static CStr,
+    witness: ObjectWitness,
+    creation: RefCell<ExpectedDirectoryCreation>,
+}
+
+impl NewCompanyLeaf {
+    fn create(
+        parent: &File,
+        name: &'static CStr,
+        current: impl Fn() -> bool,
+    ) -> Result<Self, Unconfirmed> {
+        let mut creation = ExpectedDirectoryCreation::observe_file(parent, name)?;
+        if !current() || !matches!(observed_leaf(parent, name), Ok(None)) {
+            return Err(Unconfirmed);
+        }
+        let file = open_child(parent, name, NEW_FILE)?;
+        let witness = ObjectWitness::original(&file, false)?;
+        creation.confirm()?;
+        if file.metadata()?.len() != 0 {
+            return Err(Unconfirmed);
+        }
+        file.sync_all()?;
+        parent.sync_all()?;
+        let leaf = Self {
+            name,
+            witness,
+            creation: RefCell::new(creation),
+        };
+        (leaf.current(parent) && current())
+            .then_some(leaf)
+            .ok_or(Unconfirmed)
+    }
+
+    fn current(&self, parent: &File) -> bool {
+        observed_leaf(parent, self.name).ok().flatten().as_ref() == Some(&self.witness)
+            && self.creation.borrow_mut().confirm().is_ok()
+    }
+}
+
+struct CreatedCompanyPair {
+    directory: NewCompanyDirectory,
+    main: NewCompanyLeaf,
+    journal: NewCompanyLeaf,
+    absent: AbsentReadNames,
+}
+
+impl CreatedCompanyPair {
+    fn current(&self, writing_root: &File) -> bool {
+        self.directory.current(writing_root)
+            && self.absent.current()
+            && self.main.current(&self.directory.directory)
+            && self.journal.current(&self.directory.directory)
+    }
+}
+
+fn provision(
+    registry: &mut PreparedRegistryRead<'_>,
+    root: &WritingDirectory<'_>,
+    empty: EmptyNamespace<'_, '_>,
+    follow: &ConfirmedFollow,
+) -> Result<(ReadyShelf, CreatedCompanyPair), Unconfirmed> {
+    let start = registry.chain()?.start_provisioning(follow)?;
+    registry.append_company(start, &|registry| root.current(registry) && empty.current())?;
+    root.change_registry(registry, RegistryTransition::Reserve, &|| empty.current())?;
+
+    let directory = empty.create(|| root.current(registry))?;
+    let absent = AbsentReadNames::observe(&directory.directory, &[WAL, SHM])?;
+    let frame = registry
+        .chain()?
+        .record_directory(directory.witness.clone())?;
+    registry.append_company(frame, &|registry| {
+        root.current(registry) && directory.current(&root.root) && absent.current()
+    })?;
+
+    let main = NewCompanyLeaf::create(&directory.directory, MAIN, || {
+        root.current(registry) && directory.current(&root.root) && absent.current()
+    })?;
+    let frame = registry.chain()?.record_main(main.witness.clone())?;
+    registry.append_company(frame, &|registry| {
+        root.current(registry)
+            && directory.current(&root.root)
+            && main.current(&directory.directory)
+            && absent.current()
+    })?;
+
+    let journal = NewCompanyLeaf::create(&directory.directory, COMPANY_JOURNAL, || {
+        root.current(registry)
+            && directory.current(&root.root)
+            && main.current(&directory.directory)
+            && absent.current()
+    })?;
+    let created = CreatedCompanyPair {
+        directory,
+        main,
+        journal,
+        absent,
+    };
+    let frame = registry
+        .chain()?
+        .record_journal(created.journal.witness.clone())?;
+    registry.append_company(frame, &|registry| {
+        root.current(registry) && created.current(&root.root)
+    })?;
+    Ok((registry.chain()?.established_pair()?, created))
+}
+
+struct CompanyWritePair<'a, 'owner> {
+    root: &'a WritingDirectory<'owner>,
+    ready: &'a ReadyShelf,
+    created: Option<&'a CreatedCompanyPair>,
+    namespace: CString,
+    directory: File,
+    main: File,
+    read_journal: File,
+    write_journal: File,
+    names: NamespaceContinuity,
+    pair_names: NamespaceContinuity,
+    sidecars: AbsentReadNames,
+    originals: OriginalContinuity,
+    content: PreparedRegistryContent,
+}
+
+impl<'a, 'owner> CompanyWritePair<'a, 'owner> {
+    fn open(
+        root: &'a WritingDirectory<'owner>,
+        ready: &'a ReadyShelf,
+        created: Option<&'a CreatedCompanyPair>,
+    ) -> Result<Self, Unconfirmed> {
+        let namespace = namespace_name(ready.namespace)?;
+        let names = NamespaceContinuity::observe(&root.root, &[&namespace])?;
+        let directory = open_child(&root.root, &namespace, DIRECTORY)?;
+        if ObjectWitness::original(&directory, true)? != ready.directory {
+            return Err(Unconfirmed);
+        }
+        let sidecars = AbsentReadNames::observe(&directory, &[WAL, SHM])?;
+        let originals = OriginalContinuity::new()?;
+        originals.observe(&directory, false)?;
+        let pair_names = NamespaceContinuity::observe(&directory, &[MAIN, COMPANY_JOURNAL])?;
+        let main = open_child(&directory, MAIN, libc::O_PATH)?;
+        let journal = open_child(&directory, COMPANY_JOURNAL, libc::O_PATH)?;
+        originals.observe(&main, false)?;
+        originals.observe(&journal, false)?;
+        if ObjectWitness::original(&main, false)? != ready.main
+            || ObjectWitness::original(&journal, false)? != ready.journal
+        {
+            return Err(Unconfirmed);
+        }
+        let content = PreparedRegistryContent::new()?;
+        content.watch(&main)?;
+        content.watch(&journal)?;
+        let read_journal = File::open(descriptor_path(&journal))?;
+        let write_journal = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(descriptor_path(&journal))?;
+        let pair = Self {
+            root,
+            ready,
+            created,
+            namespace,
+            directory,
+            main,
+            read_journal,
+            write_journal,
+            names,
+            pair_names,
+            sidecars,
+            originals,
+            content,
+        };
+        pair.current().then_some(pair).ok_or(Unconfirmed)
+    }
+
+    fn prepared(&self, writable: bool) -> Result<PreparedPair<'_>, Unconfirmed> {
+        Ok(PreparedPair {
+            main: PrivateStore {
+                root_path: &self.root.location,
+                root: self.root.root.as_fd(),
+                directory_name: self.namespace.to_str().map_err(|_| Unconfirmed)?,
+                directory: self.directory.as_fd(),
+                leaf_name: MAIN.to_str().map_err(|_| Unconfirmed)?,
+                leaf: self.main.as_fd(),
+            },
+            journal: if writable {
+                self.write_journal.as_fd()
+            } else {
+                self.read_journal.as_fd()
+            },
+        })
+    }
+
+    fn current(&self) -> bool {
+        let named = |name, expected: &ObjectWitness| {
+            observed_leaf(&self.directory, name).ok().flatten().as_ref() == Some(expected)
+        };
+        let original = |file, expected: &ObjectWitness| {
+            ObjectWitness::original(file, false).ok().as_ref() == Some(expected)
+                && file.metadata().is_ok_and(|meta| meta.len() <= MAX_BYTES)
+        };
+        self.names.current()
+            && self.pair_names.current()
+            && self.sidecars.current()
+            && self.originals.current()
+            && self.content.current()
+            && self
+                .created
+                .is_none_or(|created| created.current(&self.root.root))
+            && named_directory(&self.root.root, &self.namespace)
+                .ok()
+                .as_ref()
+                == Some(&self.ready.directory)
+            && ObjectWitness::original(&self.directory, true).ok().as_ref()
+                == Some(&self.ready.directory)
+            && named(MAIN, &self.ready.main)
+            && named(COMPANY_JOURNAL, &self.ready.journal)
+            && original(&self.main, &self.ready.main)
+            && original(&self.read_journal, &self.ready.journal)
+            && original(&self.write_journal, &self.ready.journal)
+            && self.ready.main != self.ready.journal
+            && self.names.current()
+            && self.pair_names.current()
+            && self.sidecars.current()
+            && self.originals.current()
+            && self.content.current()
+    }
+}
+
+struct PairWriteCustody<'a, 'pair, 'owner> {
+    pair: &'a CompanyWritePair<'pair, 'owner>,
+    owner_current: &'a dyn Fn() -> bool,
+}
+
+impl PreparedPairCustody for PairWriteCustody<'_, '_, '_> {
+    fn originals_current(&self, at: PreparedPairUse) -> bool {
+        (self.owner_current)()
+            && self.pair.current()
+            && (at != PreparedPairUse::BeforeClose
+                || self
+                    .pair
+                    .content
+                    .finish_pager_write(&self.pair.main, &self.pair.write_journal))
+            && self.pair.current()
+            && (self.owner_current)()
+    }
+
+    fn admit_content_writes(&self) -> bool {
+        (self.owner_current)()
+            && self.pair.current()
+            && self.pair.content.begin_pager_write()
+            && self.pair.current()
+            && (self.owner_current)()
+    }
+}
