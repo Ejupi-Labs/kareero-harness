@@ -13,6 +13,14 @@ MAX_LINE = 16 * 1024 * 1024
 
 
 def image_digest(path: Path) -> str:
+    return _image_digest(path, 62)
+
+
+def arm64_image_digest(path: Path) -> str:
+    return _image_digest(path, 183)
+
+
+def _image_digest(path: Path, machine: int) -> str:
     info = path.lstat()
     if not stat.S_ISREG(info.st_mode) or not info.st_mode & stat.S_IXUSR:
         raise ValueError("artifact is not an executable regular file")
@@ -22,7 +30,7 @@ def image_digest(path: Path) -> str:
             len(header) != 64
             or header[:7] != b"\x7fELF\x02\x01\x01"
             or int.from_bytes(header[16:18], "little") not in (2, 3)
-            or int.from_bytes(header[18:20], "little") != 62
+            or int.from_bytes(header[18:20], "little") != machine
             or header[20:24] != b"\x01\x00\x00\x00"
             or int.from_bytes(header[52:54], "little") != 64
         ):
@@ -34,6 +42,14 @@ def image_digest(path: Path) -> str:
 
 
 def select_artifact(metadata, records, manifest: Path, target_dir: Path):
+    return _select_artifact(metadata, records, manifest, target_dir, arm64=False)
+
+
+def select_arm64_artifact(metadata, records, manifest: Path, target_dir: Path):
+    return _select_artifact(metadata, records, manifest, target_dir, arm64=True)
+
+
+def _select_artifact(metadata, records, manifest: Path, target_dir: Path, *, arm64: bool):
     manifest = manifest.resolve()
     target_dir = target_dir.resolve()
     expected_dir = target_dir / "debug/deps"
@@ -81,11 +97,15 @@ def select_artifact(metadata, records, manifest: Path, target_dir: Path):
             or path.resolve() != path
         ):
             raise ValueError("unexpected Cargo test artifact")
+        if arm64 and (entry.get("features") != [] or entry.get("fresh") is not False
+                      or entry["profile"].get("debuginfo") not in (0, None)
+                      or path.lstat().st_nlink != 1):
+            raise ValueError("unexpected hosted build profile or linked test file")
         candidates.append(path)
     if not finished or len(candidates) != 1:
         raise ValueError("a unique successful Cargo test build is required")
     path = candidates[0]
-    return path, image_digest(path)
+    return path, (arm64_image_digest if arm64 else image_digest)(path)
 
 
 def main():
