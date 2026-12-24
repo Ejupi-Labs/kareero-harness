@@ -12,7 +12,7 @@ use serde_json::json;
 
 const TITLE: &str = "Synthetic bakery posting";
 const PUBLISHER: &str = "Synthetic Bakery";
-pub(super) const SELECTED_CUE: &str = "rail.example · Synthetic 47";
+pub(super) const SELECTED_CUE: &str = "rail.example · Trade register: Synthetic 47";
 
 struct Publisher {
     page: &'static str,
