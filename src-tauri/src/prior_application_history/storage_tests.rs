@@ -1482,7 +1482,7 @@ fn ordinary_check_requires_its_original_admission_but_preserves_legacy_receipts(
         let read = namespace.files(false);
         let write = namespace.files(true);
         let ordinary_check = |request: &ReportRequest| {
-            json!(read_recorded_original(
+            json!(read_admitted_original(
                 namespace.pair(&read),
                 &namespace,
                 held,

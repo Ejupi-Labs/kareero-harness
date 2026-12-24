@@ -427,7 +427,7 @@ impl NewReportSave {
                 if !(settlement.current)(PreparedPairUse::OriginalObjects) {
                     return ReportResult::Unavailable;
                 }
-                read_recorded_original(
+                read_admitted_original(
                     read_pair,
                     custody,
                     settlement.original,
@@ -551,7 +551,7 @@ impl RetainedReportSave {
         if !(settlement.current)(PreparedPairUse::OriginalObjects) {
             return ReportResult::Unavailable;
         }
-        read_recorded_original(
+        read_admitted_original(
             read_pair,
             custody,
             held,
@@ -561,8 +561,9 @@ impl RetainedReportSave {
     }
 }
 
-/// Read the first revision joined to its exact committed request. A later
-/// same-posting report or correction cannot supply the original result.
+/// Historical controlled exact receipt lookup. Earlier recognized layouts
+/// may have committed operation and revision evidence without an admission.
+#[cfg(test)]
 pub(crate) fn read_recorded_original(
     pair: PreparedPair<'_>,
     custody: &impl ReportWritingNamespace,
@@ -575,7 +576,31 @@ pub(crate) fn read_recorded_original(
         custody,
         held,
         posting,
-        OriginalReportLookup::Submitted(request),
+        OriginalReportLookup::Submitted {
+            request,
+            require_admission: false,
+        },
+    )
+}
+
+/// The ordinary Save and Check require their own retained original admission.
+/// A legacy address, partial row, or unrelated report cannot supply their receipt.
+pub(crate) fn read_admitted_original(
+    pair: PreparedPair<'_>,
+    custody: &impl ReportWritingNamespace,
+    held: &HeldSavedGoal<'_>,
+    posting: &OwnedPosting,
+    request: &ReportRequest,
+) -> ReportResult {
+    check_original_report(
+        pair,
+        custody,
+        held,
+        posting,
+        OriginalReportLookup::Submitted {
+            request,
+            require_admission: true,
+        },
     )
 }
 
@@ -599,7 +624,10 @@ pub(crate) fn recover_recorded_original(
 }
 
 enum OriginalReportLookup<'a> {
-    Submitted(&'a ReportRequest),
+    Submitted {
+        request: &'a ReportRequest,
+        require_admission: bool,
+    },
     #[cfg(test)]
     Retained(Uuid),
 }
@@ -614,13 +642,16 @@ fn check_original_report(
     let Ok(selection) = ReportSelection::from_entry(held, posting) else {
         return ReportResult::Unavailable;
     };
-    let (request_id, submitted_intent) = match lookup {
-        OriginalReportLookup::Submitted(request) => match request.intent(&selection) {
-            Ok(intent) => (request.request_id, Some(intent)),
+    let (request_id, submitted_intent, require_admission) = match lookup {
+        OriginalReportLookup::Submitted {
+            request,
+            require_admission,
+        } => match request.intent(&selection) {
+            Ok(intent) => (request.request_id, Some(intent), require_admission),
             Err(_) => return ReportResult::Unavailable,
         },
         #[cfg(test)]
-        OriginalReportLookup::Retained(id) if !id.is_nil() => (id, None),
+        OriginalReportLookup::Retained(id) if !id.is_nil() => (id, None, false),
         #[cfg(test)]
         OriginalReportLookup::Retained(_) => return ReportResult::Unavailable,
     };
@@ -658,11 +689,28 @@ fn check_original_report(
         if !selected_operation || !submitted_fields_match {
             return Ok(ReportResult::Unavailable);
         }
+        // The operation and revision can be internally valid even when their
+        // reverse admission link is missing. Require this independent join in
+        // the same settled snapshot before releasing an ordinary disposition.
+        let admitted = if require_admission {
+            match previous_saves::find_owned_original(rows, &selection, held, request_id) {
+                Ok(Some(original)) => Some(original),
+                _ => return Ok(ReportResult::Unavailable),
+            }
+        } else {
+            None
+        };
         if outcome == "fenced_absent" {
-            let Some(original) =
-                previous_saves::find_owned_original(rows, &selection, held, request_id)?
-            else {
-                return Ok(ReportResult::Unconfirmed);
+            let original = match admitted {
+                Some(original) => original,
+                None => {
+                    let Some(original) =
+                        previous_saves::find_owned_original(rows, &selection, held, request_id)?
+                    else {
+                        return Ok(ReportResult::Unconfirmed);
+                    };
+                    original
+                }
             };
             return Ok(
                 if unspent_report_fence(rows, request_id, original.invocation)?.is_some() {
@@ -678,7 +726,7 @@ fn check_original_report(
         // A modern retained original must still join the same enrolled owner.
         // Legacy committed receipts remain exact-read addressable under their
         // recognized schema even when no historical admission was available.
-        if schema::has_admissions(rows)? {
+        if !require_admission && schema::has_admissions(rows)? {
             let retained: bool = rows.query_row(
                 "SELECT EXISTS(SELECT 1 FROM report_admissions WHERE request=?1 AND enrollment IS NOT NULL)",
                 [request_id.as_bytes()],
