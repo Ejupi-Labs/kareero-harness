@@ -289,7 +289,10 @@ fn an_exact_but_substituted_publication_is_uncertain_until_a_new_check() {
             if output.exists() {
                 fs::rename(&output, &published).unwrap();
                 fs::create_dir(&output).unwrap();
-                fs::write(output.join("CV variant.docx"), CV).unwrap();
+                fs::set_permissions(&output, fs::Permissions::from_mode(0o700)).unwrap();
+                let file = output.join("CV variant.docx");
+                fs::write(&file, CV).unwrap();
+                fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
             }
             true
         }),
