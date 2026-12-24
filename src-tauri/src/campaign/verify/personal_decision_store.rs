@@ -73,6 +73,7 @@ pub(super) fn check_held(
     Store::from_held(root, grant, scope, false, current)?.check_receipt(input, &request, validate)
 }
 
+#[cfg(not(feature = "protected-employer-discovery"))]
 pub(super) fn publish(
     root: &File,
     scope: Scope,
