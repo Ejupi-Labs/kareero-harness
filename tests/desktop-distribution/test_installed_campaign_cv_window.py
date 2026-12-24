@@ -1655,6 +1655,14 @@ class OriginalDraftArrival(unittest.TestCase):
         editor_heading = fixture.draft.children[0]
         read_editor_heading = editor_heading.getState
         early_reads = []
+        recognized = []
+        notify = cv.DraftArrival.save_notification
+
+        def observe(arrival, target):
+            result = notify(arrival, target)
+            if result:
+                recognized.append(target)
+            return result
 
         def save(_):
             group = ArrivalNode('grouping', f'{cv.FILENAME} Saved file version {self.version} Revision 1 · 42 bytes',
@@ -1671,12 +1679,48 @@ class OriginalDraftArrival(unittest.TestCase):
             self.event(fixture, group, 'object:state-changed:showing')
 
         fixture.journey.key.side_effect = save
-        with self.clock(lambda: setattr(editor_heading, 'getState', read_editor_heading)):
+        with (self.clock(lambda: setattr(editor_heading, 'getState', read_editor_heading)),
+              patch.object(cv.DraftArrival, 'save_notification', observe)):
             self.assertEqual(self.activate(fixture, 'save'), 15)
         self.assertEqual(early_reads, [])
+        self.assertEqual(recognized, [fixture.editor.children[-2]])
         fixture.journey.key.assert_called_once_with('Return')
         fixture.journey.snapshot.assert_called_once_with()
         self.assertEqual(fixture.listener.deregister.call_count, len(cv.ARRIVAL_EVENTS))
+
+    def test_named_file_region_rejects_an_early_refusal_before_a_later_healthy_view(self):
+        for wrapped in (False, True):
+            with self.subTest(wrapped=wrapped):
+                fixture = self.save_fixture()
+                fixture.editor.role = 'landmark'
+                fixture.editor.name = 'CV file'
+                fixture.tree[:] = fixture.projection()
+                fixture.journey.focus.return_value = next(item for item in fixture.tree if item['id'] is fixture.activation)
+                transient = []
+                replaced = []
+
+                def save(_):
+                    parent = ArrivalNode('section', parent=fixture.editor) if wrapped else fixture.editor
+                    status = ArrivalNode('paragraph', 'This file save is unconfirmed. Check this file save for its receipt.', parent)
+                    transient.append(parent if wrapped else status)
+                    self.event(fixture, status, 'object:state-changed:showing')
+
+                def replace_refusal():
+                    node = transient[0]
+                    fixture.editor.children.remove(node)
+                    node.parent = None
+                    ArrivalNode('grouping', f'{cv.FILENAME} Saved file version {self.version} Revision 1 · 42 bytes',
+                                fixture.editor)
+                    replaced.append(True)
+
+                fixture.journey.key.side_effect = save
+                with (self.clock(replace_refusal), self.assertRaisesRegex(
+                        cv.WindowFailure, '^campaign-draft-original-save-arrival-refused$')):
+                    self.activate(fixture, 'save')
+                self.assertEqual(replaced, [])
+                fixture.journey.key.assert_called_once_with('Return')
+                fixture.journey.snapshot.assert_called_once_with()
+                self.assertEqual(fixture.listener.deregister.call_count, len(cv.ARRIVAL_EVENTS))
 
     def test_a_named_file_region_must_keep_its_own_name_and_current_heading(self):
         for changed in ('name', 'heading'):
