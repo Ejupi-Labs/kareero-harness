@@ -20,6 +20,13 @@ SCHEMA = "linux-saved-cv-v8"
 EARLIER_WRITER_COMMIT = "a94770b7ea8e0e1994f4d01eca7ed70844a256c6"
 EARLIER_WRITER_TREE = "a3259ae9e5f50d68934a3ebd3f39544027ae86fc"
 REPORT_BYTES = 4096
+# Publication requires this exact v8 schedule even if supplied an older
+# progress reader that would otherwise accept its own shorter sequence.
+EXPECTED_VISIT_STEPS = tuple((phase, ordinal) for phase, count in (
+    ("parent", 8), ("ordinary", 59), ("native-choice", 3), ("published-save", 4),
+    ("inspection", 4), ("first-reservation", 4), ("later-word-save", 8),
+    ("reorder", 12), ("final-verification", 1),
+) for ordinal in range(1, count + 1))
 PUBLICATION_EXPECTED = {
     "ordinaryCases": 59, "ordinaryActors": 122, "ordinaryColdReads": 59,
     "ordinaryInterruptions": 42, "ordinaryColdConfirmed": 9,
@@ -252,7 +259,7 @@ def supervised_result(result, executable, phase, trace, cleanup):
     if cleanup not in ("confirmed", "unconfirmed"):
         cleanup = "unconfirmed"
     if result["outcome"] == "PASS":
-        if last != VISIT_STEPS[-1]:
+        if VISIT_STEPS != EXPECTED_VISIT_STEPS or last != EXPECTED_VISIT_STEPS[-1]:
             result = fallback("REPORT", executable)
         elif cleanup != "confirmed":
             result = fallback("CLEANUP", executable)
