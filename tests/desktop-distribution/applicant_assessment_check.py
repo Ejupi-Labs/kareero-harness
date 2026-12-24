@@ -81,7 +81,8 @@ FOLLOW_RETRY = (
     "KAREERO_COMPANY_SHELF_CHECK exact retry refusal=1 recovered=1",
     "KAREERO_COMPANY_SHELF_CHECK exact retry winner=1 extra_receipt=0",
 )
-COMPANY_SHELF = ("company-direct", "company-existing", "company-settled", "company-reader")
+COMPANY_DRAFT_FOLLOWS = "company-draft-follows"
+COMPANY_SHELF = ("company-direct", "company-existing", "company-settled", "company-reader", COMPANY_DRAFT_FOLLOWS)
 CASES["company-direct"] = (COMPANY_OWNER +
                            "review_an_official_source_and_recover_its_actual_follow_from_the_selected_goal")
 CHECKS["company-direct"] = "KAREERO_COMPANY_SHELF_CHECK direct saved=1 returned=1"
@@ -94,6 +95,11 @@ CASES["company-reader"] = (COMPANY_OWNER +
 CHECKS["company-existing"] = "KAREERO_COMPANY_SHELF_CHECK existing originals=2 revisions=3"
 CHECKS["company-settled"] = "KAREERO_COMPANY_SHELF_CHECK settled passive=1"
 CHECKS["company-reader"] = "KAREERO_COMPANY_SHELF_CHECK reader scoped=1"
+CASES[COMPANY_DRAFT_FOLLOWS] = (
+    COMPANY_OWNER + "writer::source_check::installed_draft::tests::"
+    "installed_company_follow_uses_the_admitted_original_owner_and_first_confirmation"
+)
+CHECKS[COMPANY_DRAFT_FOLLOWS] = "KAREERO_COMPANY_SHELF_CHECK draft original=1 peer=1"
 COMPANY_WRITES = (
     "explicit_follow_provisions_one_original_and_a_later_owner_read_recovers_it",
     "rolled_back_first_follow_leaves_an_unconfirmed_original_and_never_replays",
@@ -500,6 +506,9 @@ def check_output(case, output):
     for role, marker in ((ENROLLED_DISCOVERY, DISCOVERY_CONFIRMED), *CAMPAIGN_MARKERS.items()):
         if case != role:
             require(not any(marker in line for line in lines))
+    draft_follows = CHECKS[COMPANY_DRAFT_FOLLOWS]
+    require([line for line in lines if draft_follows in line]
+            == ([draft_follows] if case == COMPANY_DRAFT_FOLLOWS else []))
     signals = [line for line in lines if line.startswith(CHECK_SIGNALS)]
     if case in LOCAL_LETTER_CASES:
         require(not signals)

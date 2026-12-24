@@ -168,4 +168,5 @@ fn installed_company_follow_uses_the_admitted_original_owner_and_first_confirmat
         original.applicant_id,
         Uuid::parse_str(&frame.applicant).unwrap()
     );
+    println!("KAREERO_COMPANY_SHELF_CHECK draft original=1 peer=1");
 }
