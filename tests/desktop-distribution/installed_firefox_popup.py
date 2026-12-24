@@ -3860,6 +3860,9 @@ class FirefoxSession:
                         and state not in FIREFOX_PERMISSION_MENU_ACTION_DIAGNOSTICS
                         and not paired_diagnostic_reason(state) and
                         state not in (PERMISSION_OFFER_AMBIGUOUS, PERMISSION_OFFER_CHANGED), state)
+                # Once the paired menu is proved, a lost observation ends this offer.
+                if initial is not None and initial.pair is not None and initial.pair.menu is not None:
+                    raise CheckFailure(PERMISSION_OFFER_CHANGED if state == "absent" else state)
                 consecutive = False
                 reason = state if state != "absent" else "firefox-permission-prompt"
             time.sleep(0.12)
