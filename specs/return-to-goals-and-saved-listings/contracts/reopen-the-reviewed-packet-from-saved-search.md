@@ -13,6 +13,12 @@ Keep both previously reviewed parts of the attachment contract. Preserve the per
 - Return to the exact personal result, then its search and original goal. Require the original query, matching row and usable keyboard focus. Verify the original Agent selection remains on the prepared vacancy. Close the window and independently check the existing goals, both receipts, packet, selection and files remain bound and unchanged. Preserve complete cleanup. A replaced capture, mismatched document, missing return, unobserved action, lost ownership, wrong reference or leftover actor cannot establish acceptance.
 - Use the ordinary packaged renderer, native backend and physical input. Preserve the existing accessible ownership, focus and evidence checks. No injected selection, fabricated receiver status or editor shortcut. Keep each window within the established individual allowance. Select this longer exercise only for the explicit extended route. Keep the assessment and local packet checks and existing three-window exercise independently available. Never infer an employer reply or delivery from this return.
 
+## Search effect on the original Agent session
+
+The deliberate query has its own existing native effect. In window four use **laboratoire** once, distinct from the original **Technicienne**. Require exactly one additional vacancies_searched request, digest and event against session revision 3. Preserve the three earlier requests and events. Keep the goal, selected vacancy, selected packet, original application and file checks unchanged. A missing, extra, repeated or altered search fails the exercise. The original mode retains its 54 observations and 720 seconds. The selected four-window mode adds only the fourth window's 240 seconds. Keep the same stop grace and per-action times.
+
+Return through **Back to saved version**, **Back to listing** and **Back to saved results**. Require the exact retained result control and query on return. Do not select **Use** for either result.
+
 ## Verification
 
 Record failing cases before development for exact mode selection and timeout, unchanged original route, two same-title jobs, missing or crossed query and identity, wrong packet or file, keyboard return, altered records, incomplete progress and cleanup. Verify the complete installed journey after review. Keep both modes of operation, broader visual, accessibility and platform checks separately accountable. An employer reply can still be recorded only for an accepted application.
