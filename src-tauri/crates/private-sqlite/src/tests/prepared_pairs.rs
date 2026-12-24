@@ -417,3 +417,96 @@ fn the_original_writer_and_cold_reader_retain_their_sqlite_locks_until_close() {
     );
     assert!(reader.2.get());
 }
+
+#[test]
+fn joined_original_read_owners_supply_physical_witnesses_inside_the_prepared_writer() {
+    struct JoinedOwners<'a> {
+        goal: &'a dyn Fn() -> Result<(), PrivateStoreUnavailable>,
+        campaign: &'a dyn Fn() -> Result<(), PrivateStoreUnavailable>,
+        moved: Option<PathBuf>,
+        writes: &'a Cell<usize>,
+    }
+    impl PreparedPairCustody for JoinedOwners<'_> {
+        fn originals_current(&self, _: PreparedPairUse) -> bool {
+            (self.goal)().is_ok() && (self.campaign)().is_ok()
+        }
+        fn admit_content_writes(&self) -> bool {
+            self.writes.set(self.writes.get() + 1);
+            if let Some(path) = &self.moved {
+                let other = path.with_file_name("original-temporarily-moved");
+                fs::rename(path, &other).unwrap();
+                fs::rename(other, path).unwrap();
+            }
+            self.originals_current(PreparedPairUse::OriginalObjects)
+        }
+    }
+    for disputed in [None, Some("goal"), Some("campaign")] {
+        let goal = StoreFixture::new();
+        let campaign = StoreFixture::new();
+        let goal_bytes = fs::read(goal.path()).unwrap();
+        let campaign_bytes = fs::read(campaign.path()).unwrap();
+        let (_temp, report) = pristine();
+        let writes = Cell::new(0);
+        let result = read_snapshot_with_held_witness(
+            goal.store(),
+            || true,
+            |db, full_goal, held_goal| {
+                assert_eq!(value(db)?, 41);
+                full_goal()?;
+                held_goal()?;
+                read_snapshot_with_campaign_held_witness(
+                    campaign.store(),
+                    || true,
+                    |db, full_campaign, held_campaign, _| {
+                        assert_eq!(value(db)?, 41);
+                        full_campaign()?;
+                        held_campaign()?;
+                        let custodian = JoinedOwners {
+                            goal: held_goal,
+                            campaign: held_campaign,
+                            moved: match disputed {
+                                Some("goal") => Some(goal.path()),
+                                Some("campaign") => Some(campaign.path()),
+                                _ => None,
+                            },
+                            writes: &writes,
+                        };
+                        let saved = write_prepared_pair(report.pair(), &custodian, |rows| {
+                            rows.execute(CREATE, [])?;
+                            rows.execute(ADD, [])?;
+                            Ok(())
+                        });
+                        if disputed.is_none() {
+                            assert_eq!(saved, PreparedPairResult::CommittedCandidate(()));
+                            held_goal()?;
+                            held_campaign()?;
+                            full_campaign()?;
+                            full_goal()?;
+                        } else {
+                            assert_eq!(saved, PreparedPairResult::CheckOriginal);
+                            // Restoring the original name must not restore its witness.
+                            assert!(if disputed == Some("goal") {
+                                held_goal().is_err()
+                            } else {
+                                held_campaign().is_err()
+                            });
+                        }
+                        Ok(())
+                    },
+                )
+            },
+        );
+        assert_eq!(writes.get(), 1);
+        if disputed.is_none() {
+            assert_eq!(result, Ok::<(), PrivateStoreUnavailable>(()));
+            let reader = HeldPair::open(&report.path, false);
+            assert_eq!(count(&reader), Ok(1));
+        } else {
+            assert_eq!(result, Err(PrivateStoreUnavailable));
+            assert_eq!(report.main.metadata().unwrap().len(), 0);
+            assert_eq!(report.journal.metadata().unwrap().len(), 0);
+        }
+        assert!(fs::read(goal.path()).unwrap() == goal_bytes);
+        assert!(fs::read(campaign.path()).unwrap() == campaign_bytes);
+    }
+}
