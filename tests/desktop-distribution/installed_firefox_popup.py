@@ -793,7 +793,7 @@ def firefox_tree(pid, *, chooser_only=False, browser_caption=None, debugger=Fals
         visited += 1
         require(visited <= 2200 and len(ancestors) <= 55, "firefox-accessibility")
         native_branch = not any(role == "document web" for role, _ in ancestors)
-        if native_branch:
+        if native_branch or (read_permission_request and ("document web", POPUP) in ancestors):
             node.clear_cache()
         role = node.getRoleName()
         notification_branch = native_branch and (role == "notification" or
@@ -4198,6 +4198,13 @@ class FirefoxSession:
         proof = reviewed_popup_identity(root, content)
         observed = STAMP.fullmatch(proof[-1])
         require(observed is not None and observed.group(1) == stamp, popup_reason)
+        # The earlier scroll established visibility. Match the complete reviewed
+        # document now, including labelled fields below the current viewport.
+        # A stable but different first sample cannot become the new baseline.
+        labelled = [value(row) for row in content if row["role"] == "description value" and value(row)]
+        require(sorted(labelled) == sorted((SOURCE, URL, proof[-1])), popup_reason)
+        for role, expected in (("heading", TITLE), ("paragraph", EMPLOYER), ("paragraph", EXCERPT)):
+            require(sum(row["role"] == role and value(row) == expected for row in content) == 1, popup_reason)
         try:
             instant = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
         except ValueError:
