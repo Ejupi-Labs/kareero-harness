@@ -500,7 +500,7 @@ class AssessmentChecks(unittest.TestCase):
         step = after.split("\n      - ", 1)[0]
         self.assertIn("timeout-minutes: 24\n", step)
         self.assertEqual(step.count("RuntimeMaxSec="), 1)
-        for setting in ("RuntimeMaxSec=1200s", "TimeoutStopSec=10s", "KillMode=control-group",
+        for setting in ("RuntimeMaxSec=1320s", "TimeoutStopSec=10s", "KillMode=control-group",
                         "PrivateNetwork=yes", "NoNewPrivileges=yes", "ProtectSystem=strict", "ProtectHome=yes"):
             self.assertIn("--property=" + setting + " ", step)
         self.assertIn("trap cleanup EXIT", step)
