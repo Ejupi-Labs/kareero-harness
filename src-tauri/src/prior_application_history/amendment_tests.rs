@@ -396,3 +396,277 @@ fn change_request_requires_exact_action_fields() {
     valid["action"] = json!("withdraw");
     assert!(serde_json::from_value::<ReportChangeRequest>(valid).is_err());
 }
+
+#[test]
+fn unindexed_operation_capacity_allows_the_last_append_and_preserves_every_original() {
+    for change_last in [false, true] {
+        let (_scratch, profile, owner) = personal_report_fixture();
+        with_fixture_report_form(&profile, &owner, 0, |held, posting, _, _| {
+            let namespace = FixtureNamespace::new(&profile, DIRECTORY, held.applicant);
+            namespace.create_pair();
+            let write = namespace.files(true);
+            let read = namespace.files(false);
+            let physical = physical_scope(&namespace.pair(&write), &namespace).unwrap();
+            let mut unrelated = ReportSelection::from_entry(held, posting).unwrap();
+            assert_eq!(
+                write_prepared_pair(namespace.pair(&write), &namespace, |rows| {
+                    schema::initialize_unindexed_fixture(rows, unrelated.applicant, &physical)?;
+                    for number in 0u16..254 {
+                        unrelated.occurrence = Sha256::digest(number.to_be_bytes()).into();
+                        populate_existing_report(rows, &unrelated, Uuid::new_v4(), Uuid::new_v4())?;
+                    }
+                    Ok(())
+                }),
+                PreparedPairResult::CommittedCandidate(())
+            );
+            let (initial, receipt) = original(&namespace, held, posting, false);
+            assert_eq!(receipt["kind"], "committed_original");
+            let id = identity(&receipt);
+            let form = ReportChangeForm::default();
+            let request = withdrawal(
+                &id,
+                form.offer(
+                    namespace.pair(&read),
+                    &namespace,
+                    held,
+                    posting,
+                    &id,
+                    1,
+                    ReportChangeKind::Withdraw,
+                )
+                .unwrap(),
+                1,
+            );
+            let guard = ReportSettlementLease::hold(held, posting, &|_| true).unwrap();
+            if change_last {
+                assert_eq!(
+                    json!(form.save(
+                        &request,
+                        &namespace,
+                        &guard,
+                        namespace.pair(&write),
+                        namespace.pair(&read)
+                    ))["kind"],
+                    "committed_change"
+                );
+            } else {
+                assert_eq!(
+                    original(&namespace, held, posting, false).1["kind"],
+                    "committed_original"
+                );
+                assert_eq!(
+                    json!(form.save(
+                        &request,
+                        &namespace,
+                        &guard,
+                        namespace.pair(&write),
+                        namespace.pair(&read)
+                    ))["kind"],
+                    "unavailable"
+                );
+            }
+            let before = file_bytes(&profile.join(DIRECTORY));
+            assert_eq!(
+                original(&namespace, held, posting, false).1["kind"],
+                "unavailable"
+            );
+            assert_eq!(file_bytes(&profile.join(DIRECTORY)), before);
+            let chain = json!(
+                read_report_changes(namespace.pair(&read), &namespace, held, posting, &id, None)
+                    .unwrap()
+            );
+            assert_eq!(chain["changeAllowed"], false);
+            assert_eq!(chain["entries"][0]["report"], receipt["report"]);
+            assert_eq!(
+                json!(read_admitted_original(
+                    namespace.pair(&read),
+                    &namespace,
+                    held,
+                    posting,
+                    &initial
+                )),
+                receipt
+            );
+            assert!(
+                !read_personal_reports(Some(namespace.pair(&read)), &namespace, held, posting)
+                    .unwrap()
+                    .new_report_offered()
+            );
+            assert_eq!(
+                read_prepared_pair(namespace.pair(&read), &namespace, |rows| {
+                    Ok(
+                        rows.query_row("SELECT count(*) FROM report_operations", [], |row| {
+                            row.get::<_, i64>(0)
+                        })?,
+                    )
+                })
+                .unwrap(),
+                256
+            );
+            assert_eq!(file_bytes(&profile.join(DIRECTORY)), before);
+        })
+        .unwrap();
+    }
+}
+
+#[test]
+fn a_foreign_child_cannot_spend_an_offer_and_damaged_predecessors_withhold_changes() {
+    use crate::saved_goal_entries::with_fixture_reopened_history;
+    let (_scratch, profile, owner) = personal_report_fixture();
+    with_fixture_reopened_history(
+        &profile,
+        &owner,
+        |held, posting, _| {
+            let namespace = FixtureNamespace::new(&profile, DIRECTORY, held.applicant);
+            namespace.create_pair();
+            let read = namespace.files(false);
+            let write = namespace.files(true);
+            assert_eq!(
+                initialize_original(namespace.pair(&write), &namespace, held, posting),
+                PreparedPairResult::CommittedCandidate(())
+            );
+            let (_, receipt) = original(&namespace, held, posting, false);
+            let id = identity(&receipt);
+            let form = ReportChangeForm::default();
+            let guard = ReportSettlementLease::hold(held, posting, &|_| true).unwrap();
+            let first = correction(
+                &id,
+                form.offer(
+                    namespace.pair(&read),
+                    &namespace,
+                    held,
+                    posting,
+                    &id,
+                    1,
+                    ReportChangeKind::Correct,
+                )
+                .unwrap(),
+                1,
+                "other",
+                Value::Null,
+            );
+            assert_eq!(
+                json!(form.save(
+                    &first,
+                    &namespace,
+                    &guard,
+                    namespace.pair(&write),
+                    namespace.pair(&read)
+                ))["kind"],
+                "committed_change"
+            );
+            let second = correction(
+                &id,
+                form.offer(
+                    namespace.pair(&read),
+                    &namespace,
+                    held,
+                    posting,
+                    &id,
+                    2,
+                    ReportChangeKind::Correct,
+                )
+                .unwrap(),
+                2,
+                "unknown",
+                Value::Null,
+            );
+            assert_eq!(
+                json!(form.save(
+                    &second,
+                    &namespace,
+                    &guard,
+                    namespace.pair(&write),
+                    namespace.pair(&read)
+                ))["kind"],
+                "committed_change"
+            );
+            let pending = withdrawal(
+                &id,
+                form.offer(
+                    namespace.pair(&read),
+                    &namespace,
+                    held,
+                    posting,
+                    &id,
+                    3,
+                    ReportChangeKind::Withdraw,
+                )
+                .unwrap(),
+                3,
+            );
+            (receipt, form, first, second, pending)
+        },
+        |held, posting, _, (receipt, old_form, first, second, pending)| {
+            let namespace = FixtureNamespace::new(&profile, DIRECTORY, held.applicant);
+            let read = namespace.files(false);
+            let write = namespace.files(true);
+            let id = identity(receipt);
+            let guard = ReportSettlementLease::hold(held, posting, &|_| true).unwrap();
+            let before = file_bytes(&profile.join(DIRECTORY));
+            assert_eq!(
+                json!(old_form.save(
+                    pending,
+                    &namespace,
+                    &guard,
+                    namespace.pair(&write),
+                    namespace.pair(&read)
+                ))["kind"],
+                "unavailable"
+            );
+            assert_eq!(file_bytes(&profile.join(DIRECTORY)), before);
+            let first_id: Uuid = serde_json::from_value(json!(first)["requestId"].clone()).unwrap();
+            let selection = ReportSelection::from_entry(held, posting).unwrap();
+            let falsified_intent = selection
+                .frozen_intent(
+                    first_id,
+                    "corrected",
+                    Some((id.report_id, 1)),
+                    Some((&ReportedChannel::Email, Some("2028-02-29"))),
+                )
+                .unwrap();
+            // Both independently stored rows agree, but this intermediate correction
+            // is actually unchanged from the original and therefore impossible.
+            assert_eq!(
+                write_prepared_pair(namespace.pair(&write), &namespace, |rows| {
+                    rows.execute(
+                        "UPDATE report_operations SET frozen_intent=?1 WHERE request=?2",
+                        params![falsified_intent, first_id.as_bytes()],
+                    )?;
+                    rows.execute("UPDATE report_revisions SET channel='email', application_date='2028-02-29' WHERE request=?1", [first_id.as_bytes()])?;
+                    Ok(())
+                }),
+                PreparedPairResult::CommittedCandidate(())
+            );
+            let damaged = file_bytes(&profile.join(DIRECTORY));
+            assert!(
+                read_report_changes(namespace.pair(&read), &namespace, held, posting, &id, None)
+                    .is_err()
+            );
+            assert!(
+                ReportChangeForm::default()
+                    .offer(
+                        namespace.pair(&read),
+                        &namespace,
+                        held,
+                        posting,
+                        &id,
+                        3,
+                        ReportChangeKind::Withdraw
+                    )
+                    .is_err()
+            );
+            assert_eq!(
+                json!(check_report_change(
+                    namespace.pair(&read),
+                    &namespace,
+                    held,
+                    posting,
+                    second
+                ))["kind"],
+                "unavailable"
+            );
+            assert_eq!(file_bytes(&profile.join(DIRECTORY)), damaged);
+        },
+    );
+}

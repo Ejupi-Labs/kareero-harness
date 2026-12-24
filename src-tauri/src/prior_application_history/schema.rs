@@ -309,3 +309,19 @@ pub(super) fn new_recording_available(
     )?;
     Ok(!outstanding)
 }
+
+#[cfg(test)]
+pub(super) fn initialize_unindexed_fixture(
+    rows: &PreparedRows<'_>,
+    applicant: Uuid,
+    scope: &[u8; 32],
+) -> Result<(), PrivateStoreUnavailable> {
+    for (_, definition) in TABLES {
+        rows.execute(definition, [])?;
+    }
+    rows.execute(
+        "INSERT INTO report_store VALUES(1, 'kareero-applicant-reported-history', 1, ?1, ?2)",
+        params![applicant.as_bytes(), scope],
+    )?;
+    validate(rows, applicant, scope)
+}
