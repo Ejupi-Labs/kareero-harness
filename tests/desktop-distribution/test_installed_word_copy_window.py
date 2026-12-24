@@ -85,6 +85,23 @@ class PacketWindow(unittest.TestCase):
                          [('draft-back', True), ('preparation-back', True), ('save-packet', False)])
         pick.assert_called_once_with(journey, FILE)
 
+    def test_conflicting_focus_is_terminal_even_if_the_pinned_action_is_disabled(self):
+        view = (0, 0, 100, 100)
+        control = row('back', 'panel', 'push button', 'Back to packet')
+        panel = row('panel', None, 'section')
+        ready = [panel, control]
+        disabled = dict(control, states=control['states'] - {'ENABLED'})
+        conflict = [panel, disabled, row('first', 'panel', 'push button', states={'FOCUSED'}),
+                    row('second', 'panel', 'push button', states={'FOCUSED'})]
+        arrived = [panel, dict(control, states=control['states'] | {'FOCUSED'})]
+        journey = Mock()
+        journey.snapshot.side_effect = [(tree, view) for tree in (ready, conflict, arrived, arrived)]
+        with self.assertRaises(actor.WindowFailure) as refused:
+            actor.activate_pre_packet(journey, 'preparation-back', lambda tree: tree[1], reverse=True)
+        self.assertEqual(refused.exception.reason, 'campaign-focus')
+        self.assertEqual(journey.snapshot.call_count, 2)
+        journey.key.assert_not_called()
+
     def test_pre_packet_activation_checks_reverse_focus_and_fresh_target(self):
         view = (0, 0, 100, 100)
         control = row('back', 'panel', 'push button', 'Back to packet')
