@@ -2,6 +2,7 @@
 
 import sys
 import unittest
+from collections import deque
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -1399,6 +1400,183 @@ class PostDraftTreeDiagnostics(unittest.TestCase):
         journey.starting_document_path = ('foreign-document',)
         with self.assertRaisesRegex(cv.WindowFailure, '^campaign-draft-tree-document$'):
             journey.snapshot()
+
+
+class ArrivalNode:
+    def __init__(self, role, name='', parent=None, pid=84, states=()):
+        self.role, self.name, self.parent, self.pid = role, name, parent, pid
+        self.children = []
+        self.states = {'VISIBLE', 'SHOWING', *states}
+        if parent is not None:
+            parent.children.append(self)
+        self.registration = parent.registration if parent is not None else self
+
+    @property
+    def childCount(self):
+        return len(self.children)
+
+    def getChildAtIndex(self, index):
+        return self.children[index]
+
+    def getRoleName(self):
+        return self.role
+
+    def get_parent(self):
+        return self.parent
+
+    def get_process_id(self):
+        return self.pid
+
+    def getApplication(self):
+        return self.registration
+
+    def getState(self):
+        return SimpleNamespace(contains=self.states.__contains__)
+
+    def clear_cache(self):
+        pass
+
+
+@unittest.skipUnless(sys.platform == 'linux', 'The installed keyboard actor uses Linux accessibility.')
+class OriginalDraftArrival(unittest.TestCase):
+    reviewed = 'Save this document Reviewed revision 1. File not yet saved.'
+    version = '12345678-1234-4234-8234-123456789abc'
+
+    def fixture(self):
+        events = deque()
+        context = SimpleNamespace(pending=lambda: bool(events), iteration=lambda _: events.popleft()())
+        listener = SimpleNamespace(register_with_app=Mock(return_value=True), deregister=Mock(return_value=True))
+        acquire = Mock(return_value=listener)
+        atspi = SimpleNamespace(EventListener=SimpleNamespace(new=acquire), Accessible=ArrivalNode)
+        at = SimpleNamespace(**{f'STATE_{value}': value for value in cv.AVAILABLE | {'FOCUSED', 'DEFUNCT'}})
+        host = ArrivalNode('application', pid=42)
+        frame = ArrivalNode('frame', parent=host, pid=42)
+        doc = ArrivalNode('document web', parent=frame)
+        worker = ArrivalNode('application')
+        doc.registration = worker
+        editor = ArrivalNode('section', parent=doc)
+        activation = ArrivalNode('push button', 'Review CV file', editor, states={'FOCUSED', *cv.AVAILABLE})
+        tree = [dict(row(node, parent, node.role, name=node.name), pid=node.pid)
+                for node, parent in ((host, None), (frame, host), (doc, frame), (editor, doc), (activation, editor))]
+        app = SimpleNamespace(process=SimpleNamespace(pid=42), active=Mock(), window='0x12')
+        journey = cv.Journey(app, Mock())
+        journey.after_draft = True
+        journey.starting_document_path = cv.campaign_document_path(tree)
+        journey.snapshot = Mock(return_value=(tree, (0, 0, 100, 100)))
+        journey.focus = Mock(return_value=tree[-1])
+        tree[-1]['states'].update(activation.states)
+        journey.key = Mock()
+        return SimpleNamespace(
+            events=events, context=context, listener=listener, acquire=acquire, tree=tree, journey=journey,
+            api=(atspi, context, at), doc=doc, activation=activation, editor=editor, worker=worker,
+        )
+
+    @staticmethod
+    def event(fixture, source, kind='object:state-changed:focused', child=None):
+        callback, data = fixture.acquire.call_args.args
+        callback(SimpleNamespace(rawType=kind, source=source, detail1=1, any_data=child), data)
+
+    def activate(self, fixture, stage='review'):
+        start = fixture.activation.name
+        with patch.object(cv, 'native_arrival_api', return_value=fixture.api), +                patch.object(cv, 'belongs', side_effect=lambda pid, owner: owner == 42 and pid in (42, 84)):
+            return fixture.journey.activate(start, retain=False, verified=True, arrival=stage)
+
+    def test_immediate_review_and_deferred_saved_section_each_require_one_return(self):
+        for stage in ('review', 'save'):
+            with self.subTest(stage=stage):
+                fixture = self.fixture()
+                if stage == 'save':
+                    fixture.activation.name = self.reviewed
+                    fixture.tree[-1]['name'] = self.reviewed
+
+                def key(_):
+                    if stage == 'review':
+                        button = ArrivalNode('push button', self.reviewed, fixture.editor, states={'FOCUSED', *cv.AVAILABLE})
+                        self.event(fixture, button)
+                    else:
+                        section = ArrivalNode('section', parent=fixture.doc)
+                        ArrivalNode('push button', 'Check this file save', section, states={'FOCUSED', *cv.AVAILABLE})
+                        saved = ArrivalNode('grouping', f'CV variant.docx Saved file version {self.version} Revision 1 · 42 bytes',
+                                            section, states={'FOCUSED'})
+                        fixture.events.append(lambda: self.event(fixture, section.children[0]))
+                        fixture.events.append(lambda: self.event(fixture, fixture.doc, 'object:children-changed:add', section))
+                        fixture.events.append(lambda: self.event(fixture, saved))
+
+                fixture.journey.key.side_effect = key
+                deadline = self.activate(fixture, stage)
+                self.assertGreater(deadline, cv.time.monotonic())
+                fixture.journey.key.assert_called_once_with('Return')
+                self.assertEqual(fixture.journey.after_draft, stage)
+                self.assertEqual(fixture.journey.snapshot.call_count, 1)
+                registered = fixture.listener.register_with_app.call_args_list
+                self.assertTrue(registered)
+                self.assertTrue(all(call.args[-1] is fixture.worker for call in registered))
+                self.assertEqual(fixture.listener.deregister.call_count, len(registered))
+
+    def test_stale_focus_and_wrong_owned_document_never_prove_arrival(self):
+        for problem, detail in (('stale', 'timeout'), ('wrong document', 'document'),
+                                ('changed owner', 'owner'), ('competing', 'conflict')):
+            with self.subTest(problem=problem):
+                fixture = self.fixture()
+                stale = ArrivalNode('push button', self.reviewed, fixture.editor, states={'FOCUSED', *cv.AVAILABLE})
+                fixture.tree.append(dict(row(stale, fixture.editor, stale.role, name=stale.name), pid=84))
+                fixture.events.append(lambda: self.event(fixture, stale))
+
+                def key(_):
+                    if problem == 'stale':
+                        self.event(fixture, stale)
+                    elif problem == 'wrong document':
+                        foreign = ArrivalNode('document web', parent=fixture.doc.parent)
+                        foreign.registration = fixture.worker
+                        self.event(fixture, ArrivalNode('push button', self.reviewed, foreign, states=cv.AVAILABLE))
+                    elif problem == 'changed owner':
+                        self.event(fixture, ArrivalNode('push button', self.reviewed, fixture.editor, pid=86, states=cv.AVAILABLE))
+                    else:
+                        for _ in range(2):
+                            self.event(fixture, ArrivalNode('push button', self.reviewed, fixture.editor, states=cv.AVAILABLE))
+
+                fixture.journey.key.side_effect = key
+                tick = [0]
+                with patch.object(cv.time, 'monotonic', side_effect=lambda: tick[0]), +                        patch.object(cv.time, 'sleep', side_effect=lambda amount: tick.__setitem__(0, tick[0] + amount)), +                        self.assertRaisesRegex(cv.WindowFailure, f'^campaign-draft-original-review-arrival-{detail}$'):
+                    self.activate(fixture)
+                fixture.journey.key.assert_called_once_with('Return')
+                self.assertGreater(fixture.listener.deregister.call_count, 0)
+                self.assertEqual(fixture.journey.snapshot.call_count, 1)
+
+    def test_registration_and_teardown_fail_closed(self):
+        for step in ('registration', 'teardown'):
+            with self.subTest(step=step):
+                fixture = self.fixture()
+                if step == 'registration':
+                    fixture.listener.register_with_app.side_effect = [True, False]
+                else:
+                    fixture.listener.deregister.side_effect = [False, True, True]
+                fixture.journey.key.side_effect = lambda _: self.event(
+                    fixture, ArrivalNode('push button', self.reviewed, fixture.editor, states=cv.AVAILABLE))
+                with self.assertRaisesRegex(cv.WindowFailure, f'^campaign-draft-original-review-arrival-{step}$'):
+                    self.activate(fixture)
+                self.assertGreater(fixture.listener.deregister.call_count, 0)
+                self.assertEqual(fixture.journey.key.call_count, int(step == 'teardown'))
+
+    def test_first_complete_arrival_failure_does_not_wait_for_restoration(self):
+        fixture = self.fixture()
+        fixture.journey.key.side_effect = lambda _: self.event(
+            fixture, ArrivalNode('push button', self.reviewed, fixture.editor, states=cv.AVAILABLE))
+        deadline = self.activate(fixture)
+        self.assertTrue(fixture.listener.deregister.called)
+        refusal = cv.WindowFailure('campaign-draft-tree-recheck-content')
+        fixture.journey.snapshot.side_effect = [refusal, (fixture.tree, (0, 0, 100, 100))]
+        with self.assertRaisesRegex(cv.WindowFailure, '^campaign-draft-tree-recheck-content$'):
+            fixture.journey.arrival_snapshot(deadline, 'review')
+        self.assertEqual(fixture.journey.snapshot.call_count, 2)
+        fixture.journey.key.assert_called_once_with('Return')
+
+    def test_other_activations_do_not_install_arrival_listeners(self):
+        fixture = self.fixture()
+        with patch.object(cv, 'native_arrival_api') as api:
+            fixture.journey.activate('Review CV file', verified=True)
+        api.assert_not_called()
+        fixture.journey.key.assert_called_once_with('Return')
 
 
 if __name__ == '__main__':
