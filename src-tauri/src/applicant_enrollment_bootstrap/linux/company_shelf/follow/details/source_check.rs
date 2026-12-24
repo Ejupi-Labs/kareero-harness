@@ -61,6 +61,13 @@ pub(crate) struct VerifiedEmployerEvidence {
 }
 
 impl VerifiedEmployerEvidence {
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "The later two-owner join consumes this native readback"
+        )
+    )]
     pub(crate) fn opening(&self) -> Option<(&str, &str, &str)> {
         self.opening
             .as_ref()

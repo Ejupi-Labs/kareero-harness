@@ -9,23 +9,36 @@ const TITLE: &str = "Rail engineer";
 const REPLACEMENT: &str = "https://boards.greenhouse.io/alder/jobs/42";
 
 fn reviewed(board: Option<&str>, date: i64, suffix: &str) -> ReviewedObservation {
+    reviewed_company("rail", "Synthetic 47", board, date, suffix)
+}
+
+fn reviewed_company(
+    team: &str,
+    registration: &str,
+    board: Option<&str>,
+    date: i64,
+    suffix: &str,
+) -> ReviewedObservation {
+    let authority = format!("https://alder.example/teams/{team}");
+    let node = format!("{authority}#organization");
+    let opening_page = format!("{authority}/jobs/engineer");
     let mut nodes = vec![
         json!({
             "@context": "https://schema.org",
             "@type": "Organization",
-            "@id": "https://alder.example/teams/rail#organization",
+            "@id": node,
             "name": "Alder Works",
-            "url": "https://alder.example/teams/rail",
-            "identifier": {"@type": "PropertyValue", "propertyID": "Trade register", "value": "Synthetic 47"}
+            "url": authority,
+            "identifier": {"@type": "PropertyValue", "propertyID": "Trade register", "value": registration}
         }),
-        json!({"@type": "WebPage", "url": PAGE, "datePublished": "2026-03-01"}),
+        json!({"@type": "WebPage", "url": opening_page, "datePublished": "2026-03-01"}),
     ];
     if let Some(board) = board {
         nodes.push(json!({
             "@type": "JobPosting",
             "title": TITLE,
-            "hiringOrganization": {"@id": "https://alder.example/teams/rail#organization"},
-            "mainEntityOfPage": PAGE,
+            "hiringOrganization": {"@id": node},
+            "mainEntityOfPage": opening_page,
             "url": board
         }));
     }
@@ -33,7 +46,7 @@ fn reviewed(board: Option<&str>, date: i64, suffix: &str) -> ReviewedObservation
     let body = format!(
         r#"<html><head><script type="application/ld+json">{graph}</script></head><body><main><h1>Alder Works</h1><p>Open position.</p></main></body></html>{suffix}"#
     );
-    let (page, job) = observed_opening(body.as_bytes(), PAGE, date).unwrap();
+    let (page, job) = observed_opening(body.as_bytes(), &opening_page, date).unwrap();
     assert_eq!(job.is_some(), board.is_some());
     ReviewedObservation::from_source_with_opening(page, job).unwrap()
 }
@@ -338,25 +351,62 @@ fn missing_or_substituted_company_openings_refuse_cold_reuse() {
     let Some(fixture) = install(Some(BOARD)) else {
         return;
     };
+    let mut namesake = input(&fixture.initial, fixture.receipt.goal);
+    namesake.observation = reviewed_company("works", "Synthetic 48", Some(REPLACEMENT), DATE, "");
+    let namesake = namesake.freeze().unwrap();
+    let peer = submit_follow(&fixture.config, &fixture.location, &namesake).unwrap();
     let (company, _) = fixture.read(&fixture.original, fixture.receipt);
-    assert!(verified(&fixture, &company).is_ok());
-    edit_controlled_company_pair(&fixture.pair, |rows| {
-        rows.execute(
-            "UPDATE followed_company_openings SET board_url=?1",
-            [REPLACEMENT],
-        )?;
-        Ok(())
-    });
+    let (other, _) = fixture.read(&namesake, peer);
+    assert_eq!(company.label().name, other.label().name);
+    assert_eq!(
+        company.label().official_domain,
+        other.label().official_domain
+    );
+    assert_ne!(peer.company, fixture.receipt.company);
+    assert_eq!(
+        verified(&fixture, &company).unwrap().opening(),
+        Some((PAGE, BOARD, TITLE))
+    );
+    assert_eq!(
+        verified(&fixture, &other).unwrap().opening(),
+        Some((
+            "https://alder.example/teams/works/jobs/engineer",
+            REPLACEMENT,
+            TITLE
+        ))
+    );
+
+    let original = fixture.receipt.observation;
+    let swap = |original_board: &str, peer_board: &str| {
+        edit_controlled_company_pair(&fixture.pair, |rows| {
+            assert_eq!(
+                rows.execute(
+                    "UPDATE followed_company_openings
+                 SET board_url=CASE WHEN observation=?1 THEN ?2 ELSE ?3 END",
+                    rusqlite::params![original.as_bytes().as_slice(), original_board, peer_board],
+                )?,
+                2
+            );
+            Ok(())
+        });
+    };
+    swap(REPLACEMENT, BOARD);
     let changed = fixture.store();
     assert!(verified(&fixture, &company).is_err());
+    assert!(verified(&fixture, &other).is_err());
     assert_eq!(fixture.store(), changed);
-    edit_controlled_company_pair(&fixture.pair, |rows| {
-        rows.execute("UPDATE followed_company_openings SET board_url=?1", [BOARD])?;
-        Ok(())
-    });
+
+    swap(BOARD, REPLACEMENT);
     assert!(verified(&fixture, &company).is_ok());
+    assert!(verified(&fixture, &other).is_ok());
     edit_controlled_company_pair(&fixture.pair, |rows| {
-        rows.execute("DELETE FROM followed_company_openings", [])?;
+        assert_eq!(
+            rows.execute(
+                "DELETE FROM followed_company_openings WHERE observation=?1",
+                [original.as_bytes().as_slice()],
+            )?,
+            1
+        );
         Ok(())
     });
     let missing = fixture.store();
