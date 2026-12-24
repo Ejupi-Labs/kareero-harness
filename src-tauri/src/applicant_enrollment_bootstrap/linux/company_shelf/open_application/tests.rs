@@ -51,6 +51,19 @@ fn introduction_and_selected_version_are_literal_and_closed() {
     assert!(!changed.valid());
 }
 
+#[test]
+fn earlier_revision_cursor_is_exclusive_and_cannot_cross_the_head() {
+    let first = page_revisions(7, None).unwrap().collect::<Vec<_>>();
+    assert_eq!(first, [7, 6, 5, 4, 3]);
+    let next = page_revisions(7, first.last().copied())
+        .unwrap()
+        .collect::<Vec<_>>();
+    assert_eq!(next, [2, 1]);
+    assert!(page_revisions(0, None).unwrap().next().is_none());
+    assert!(page_revisions(7, Some(0)).is_err());
+    assert!(page_revisions(7, Some(8)).is_err());
+}
+
 struct Pair {
     temp: tempfile::TempDir,
     root: File,
