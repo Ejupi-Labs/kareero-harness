@@ -339,9 +339,9 @@ it.each(surface)('confirms the first career fact in an entered application via %
   assertFirstFactAnswers(first);
   expect(f.confirmedFact).toBeNull();
   expect(calls('confirm_profile_fact')).toHaveLength(0);
-  expect(document.activeElement).toBe(button(packet(first), 'Add a career fact'));
+  expect(document.activeElement).toBe(button(packet(first), 'Resume career fact'));
 
-  await activate(button(packet(first), 'Add a career fact'));
+  await activate(button(packet(first), 'Resume career fact'));
   expect(input(first.host, 'What did you do?').value).toBe(fact.contribution);
   type(input(first.host, 'Source reference'), fact.source);
   await activate(button(first.host, 'Review fact'));

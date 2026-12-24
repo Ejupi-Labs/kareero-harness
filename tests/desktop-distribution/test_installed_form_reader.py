@@ -330,6 +330,24 @@ class FormReaderTests(unittest.TestCase):
                 self.assertEqual(rows[1]['text'], answer)
                 self.assertEqual(rows[1]['labelled_by'], expected)
 
+    def test_partial_profile_return_requires_one_resume_action_and_no_new_fact_action(self):
+        import installed_first_fact as visit
+        approval = choice('I approve this motivation for the letter')
+        approval['states'] = (approval['states'] - {'FOCUSED'}) | {'CHECKED'}
+        resume = choice('Resume career fact', role='push button')
+        add = choice('Add a career fact', role='push button')
+        with patch.object(visit, 'form_observation'):
+            for returned, expected, wrong in ((False, add, resume), (True, resume, add)):
+                with self.subTest(returned=returned):
+                    window = Mock()
+                    window.snapshot.return_value = [approval, expected]
+                    visit.empty_application(window, require, returned=returned)
+                    window.expect.assert_called_once_with(expected['name'], reason='first-fact-empty')
+                    for actions in ([], [wrong], [expected, wrong], [expected, expected]):
+                        window.snapshot.return_value = [approval, *actions]
+                        with self.assertRaises(ValueError):
+                            visit.empty_application(window, require, returned=returned)
+
     def test_first_fact_return_requires_original_live_fields_checked_approval_and_unchecked_initial_focus(self):
         from installed_first_fact import require_initial_include, verify_application_values
         include = choice('Include synthetic contribution')

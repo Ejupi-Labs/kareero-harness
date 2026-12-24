@@ -210,6 +210,6 @@ jobs:
             entered=0
             bash tests/desktop-distribution/run_installed_packet.sh "$1" "$output/package.json" "$EXPECTED_REVISION" "$tree" first-fact || entered=$?
             case "$entered" in 0|42) ;; *) exit "$entered" ;; esac
-            bash tests/desktop-distribution/run_installed_inbox.sh "$1" "$output/package.json" "$EXPECTED_REVISION" "$tree" first-fact-attachments
+            bash tests/desktop-distribution/run_installed_inbox.sh "$1" "$output/package.json" "$EXPECTED_REVISION" "$tree" first-fact-attachment-handback
             exit "$entered"
           fi
