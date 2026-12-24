@@ -139,8 +139,8 @@ class AssessmentChecks(unittest.TestCase):
         self.assertEqual(len(COMMANDS), 13)
         self.assertEqual(len(SETUP), 4)
         self.assertEqual(len(COEXISTENCE), 2)
-        self.assertEqual(len(CASES), 55)
-        self.assertEqual(len(set(CASES.values())), 55)
+        self.assertEqual(len(CASES), 56)
+        self.assertEqual(len(set(CASES.values())), 56)
         self.assertEqual(set(CHECKS), set(CASES))
         for case in (*SETUP, *COEXISTENCE, *COMMANDS, "writing-return"):
             lines = [] if case == "writing-return" else ["WRITING_CURRENT_PERSON_FIXTURE_ENTERED"]
@@ -340,6 +340,8 @@ class AssessmentChecks(unittest.TestCase):
                 "KAREERO_COMPANY_SHELF_CHECK source same=1 roundtrip=1",
             "source_check_rejects_stale_evidence_held_by_another_process":
                 "KAREERO_COMPANY_WRITE_CHECK source_check_rejects_stale_evidence_held_by_another_process",
+            "first_source_check_can_commit_before_a_later_check":
+                "KAREERO_COMPANY_WRITE_CHECK first_source_check_can_commit_before_a_later_check",
             "only_the_current_detail_can_update_the_original_official_page":
                 "KAREERO_COMPANY_SHELF_CHECK source named=1 withdrawn=1",
         }
@@ -347,7 +349,11 @@ class AssessmentChecks(unittest.TestCase):
         self.assertEqual({name for name, value in CASES.items() if value.startswith(owner)}, set(expected))
         for case, marker in expected.items():
             with self.subTest(case=case):
-                nested = "processes::" if case.endswith("another_process") else ""
+                process_case = case in (
+                    "source_check_rejects_stale_evidence_held_by_another_process",
+                    "first_source_check_can_commit_before_a_later_check",
+                )
+                nested = "processes::" if process_case else ""
                 self.assertIn(case, driver.COMPANY_CASES)
                 self.assertEqual(CASES[case], owner + nested + case)
                 self.assertEqual(CHECKS[case], marker)
