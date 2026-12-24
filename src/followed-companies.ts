@@ -219,7 +219,7 @@ export function mountFollowedCompanies(
     function update() {
       const identity = reviewed ? companyIdentity(reviewed.source) : '';
       confirmation.hidden = !identity;
-      confirmation.textContent = identity;
+      if (confirmation.textContent !== identity) confirmation.textContent = identity;
       for (const button of [submit, check, showSaved]) {
         if (identity) button.setAttribute('aria-label', `${button.textContent} · ${identity}`);
         else button.removeAttribute('aria-label');
