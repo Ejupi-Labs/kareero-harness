@@ -2286,7 +2286,7 @@ class FirefoxPopupControls(unittest.TestCase):
             if present and target["native_path"] == "/extension-action":
                 events.emit(events.event(session.preopen_notification[0][0]))
 
-        session.click = Mock(side_effect=click)
+        session._send_click = Mock(side_effect=click)
         return session
 
     def assert_popup_listener_retired(self, session, *, clicks=2):
@@ -2301,7 +2301,7 @@ class FirefoxPopupControls(unittest.TestCase):
         self.assertEqual(events.registered, set())
         self.assertIsNone(events.callback)
         self.assertIsNone(events.wake)
-        paths = [call.args[0]["native_path"] for call in session.click.call_args_list]
+        paths = [call.args[0]["native_path"] for call in session._send_click.call_args_list]
         self.assertEqual(paths, ["/extensions", "/extension-action"][:clicks])
         self.assertFalse(session.permission_request_started)
         self.assertFalse(session.send_started)
@@ -2336,7 +2336,7 @@ class FirefoxPopupControls(unittest.TestCase):
                             events.jobs.append(lambda: events.emit(event))
 
                 events.listener.register_with_app.side_effect = register
-                session.click.side_effect = click
+                session._send_click.side_effect = click
                 with self.permission_clock():
                     self.assertTrue(session.open_popup())
                 self.assertEqual(session.preopen_popup[2][1:], ("/extension-popup", PID))
@@ -2382,13 +2382,39 @@ class FirefoxPopupControls(unittest.TestCase):
                     if problem in candidates:
                         events.emit(candidates[problem])
 
-                session.click.side_effect = click
+                session._send_click.side_effect = click
                 with self.permission_clock(), self.assertRaises(CheckFailure) as refused:
                     session.open_popup()
                 self.assertIn(refused.exception.reason, FIREFOX_FAILURES)
                 self.assertIsNone(session.preopen_popup)
                 self.assertEqual(session.permission_snapshot.call_count, 6 if problem == "address" else 5)
                 self.assert_popup_listener_retired(session)
+
+    def test_last_window_check_cannot_queue_the_presentation_for_a_later_click(self):
+        baseline = self.extension_menu_surface("before")
+        menu = self.extension_menu_surface("menu")
+        popup = self.extension_menu_surface("popup")
+        session = self.extension_menu_session(baseline, baseline, menu, menu, popup, present=False)
+        events = session.popup_events
+        event = events.event(session.preopen_notification[0][0])
+        earlier = []
+
+        def window_checked():
+            if events.registered and session.permission_snapshot.call_count == 5:
+                earlier.append(session.preopen_addon_clicked)
+                events.jobs.append(lambda: events.emit(event))
+            return MAIN
+
+        session.active.side_effect = window_checked
+        with self.permission_clock(), self.assertRaises(CheckFailure) as refused:
+            session.open_popup()
+        self.assertIn(refused.exception.reason, FIREFOX_FAILURES)
+        self.assertTrue(earlier)
+        self.assertFalse(any(earlier))
+        self.assertFalse(events.jobs)
+        self.assertEqual(session.permission_snapshot.call_count, 5)
+        self.assertIsNone(session.preopen_popup)
+        self.assert_popup_listener_retired(session)
 
     def test_listener_failure_or_stale_busy_queue_refuses_before_permission_and_send(self):
         for problem in ("register", "drain", "unregister"):
@@ -2417,10 +2443,10 @@ class FirefoxPopupControls(unittest.TestCase):
         session = self.extension_menu_session(baseline, baseline, menu, menu, popup)
         with self.permission_clock():
             self.assertTrue(session.open_popup())
-        self.assertEqual([call.args[0]["native_path"] for call in session.click.call_args_list],
+        self.assertEqual([call.args[0]["native_path"] for call in session._send_click.call_args_list],
                          ["/extensions", "/extension-action"])
         session.require_no_permission_offer(popup)
-        self.assertEqual(session.click.call_count, 2)
+        self.assertEqual(session._send_click.call_count, 2)
 
     def test_menu_activation_refuses_unaccounted_shift_wrong_ancestry_or_surface(self):
         def unaccounted(rows):
@@ -2459,7 +2485,7 @@ class FirefoxPopupControls(unittest.TestCase):
                 session = self.extension_menu_session(baseline, baseline, menu)
                 with self.permission_clock(), self.assertRaises(CheckFailure):
                     session.open_popup()
-                self.assertEqual([call.args[0]["native_path"] for call in session.click.call_args_list], ["/extensions"])
+                self.assertEqual([call.args[0]["native_path"] for call in session._send_click.call_args_list], ["/extensions"])
 
     def test_reacquired_menu_action_and_focus_are_required_before_addon_click(self):
         baseline = self.extension_menu_surface("before")
@@ -2472,7 +2498,7 @@ class FirefoxPopupControls(unittest.TestCase):
                 session.x_focus.side_effect = [(int(MAIN, 16), int(MAIN, 16)), (17, 17)]
             with self.permission_clock(), self.assertRaises(CheckFailure):
                 session.open_popup()
-            self.assertEqual([call.args[0]["native_path"] for call in session.click.call_args_list], ["/extensions"])
+            self.assertEqual([call.args[0]["native_path"] for call in session._send_click.call_args_list], ["/extensions"])
 
     def test_popup_wait_requires_a_document_before_the_first_traversal(self):
         baseline = self.extension_menu_surface("before")
@@ -2491,7 +2517,7 @@ class FirefoxPopupControls(unittest.TestCase):
                 events.jobs.append(lambda: events.emit(events.event(original, title="Another document")))
                 events.jobs.append(delayed)
 
-        session.click.side_effect = click
+        session._send_click.side_effect = click
         with self.permission_clock():
             self.assertTrue(session.open_popup())
         self.assertEqual(session.permission_snapshot.call_count, 6)
@@ -2525,7 +2551,7 @@ class FirefoxPopupControls(unittest.TestCase):
                 with self.permission_clock(), self.assertRaises(CheckFailure):
                     session.open_popup()
                 self.assertEqual(session.permission_snapshot.call_count, 6)
-                self.assertEqual(session.click.call_count, 2)
+                self.assertEqual(session._send_click.call_count, 2)
                 self.assertIsNone(session.preopen_popup)
                 self.assertFalse(session.permission_request_started)
 
@@ -2539,7 +2565,7 @@ class FirefoxPopupControls(unittest.TestCase):
         with self.permission_clock(), self.failure("firefox-permission-preopen-popup-context"):
             session.open_popup()
         self.assertEqual(session.permission_snapshot.call_count, 6)
-        self.assertEqual(session.click.call_count, 2)
+        self.assertEqual(session._send_click.call_count, 2)
         self.assertIsNone(session.preopen_popup)
         self.assert_popup_listener_retired(session)
 
@@ -2586,7 +2612,7 @@ class FirefoxPopupControls(unittest.TestCase):
                     session.x_focus.side_effect = [focused, focused, focused, (17, 17)]
                 with self.permission_clock(), self.assertRaises(CheckFailure):
                     session.open_popup()
-                self.assertEqual(session.click.call_count, 2)
+                self.assertEqual(session._send_click.call_count, 2)
                 self.assertIsNone(session.preopen_popup)
                 self.assertFalse(session.permission_request_started)
 
