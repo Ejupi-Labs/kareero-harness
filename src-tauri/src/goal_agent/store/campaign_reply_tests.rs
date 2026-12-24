@@ -52,10 +52,11 @@ fn a_complete_campaign_reply_session_never_synthesizes_missing_or_crossed_state(
     let db = ordinary(4);
     let goal = new_id();
     assert!(complete_campaign_reply_session(&db, &goal).is_err());
+    assert!(check_campaign_population(&goal, &goal, 0, 0, 0).is_err());
     for (revision, data) in [
         (1, state(&new_id(), 1)),
         (1, state(&goal, 2)),
-        (0, state(&goal, 0)),
+        (1, state(&goal, 0)),
         (
             1,
             json!({"goalId": goal, "revision": 1, "applications": []}),
