@@ -33,7 +33,7 @@ use crate::{
     },
     prior_application_history::{
         OriginalReportForm, ReportAdmission, ReportRequest, ReportResult, ReportSettlementLease,
-        initialize_original, read_personal_reports, read_recorded_original,
+        initialize_original, read_admitted_original, read_personal_reports,
     },
 };
 
@@ -403,7 +403,7 @@ fn check_personal_report(
             |pair, custody| {
                 let result = match pair {
                     Some(pair) => {
-                        read_recorded_original(pair.read(), custody, held, posting, request)
+                        read_admitted_original(pair.read(), custody, held, posting, request)
                     }
                     None => ReportResult::Unconfirmed,
                 };
@@ -439,7 +439,7 @@ fn save_to_pair(
             admitted.record(custody, &settlement, pair.write()?, pair.read())
         }
         ReportAdmission::ReadOriginal => {
-            read_recorded_original(pair.read(), custody, held, posting, request)
+            read_admitted_original(pair.read(), custody, held, posting, request)
         }
     };
     serialized(result)
