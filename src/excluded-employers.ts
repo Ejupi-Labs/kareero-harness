@@ -1,5 +1,6 @@
 import './excluded-employers.css';
 import { escapeHtml } from './workspace-controls';
+import { waitForNativeResponse } from './local-goals';
 import { focusWorkspaceControl } from './workspace-focus';
 import { verifiedOpeningActivationKey } from './verified-openings';
 import type {
@@ -12,6 +13,8 @@ export type {
 } from './excluded-employers-port';
 
 const utcDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' });
+const decisionResponseWaitMs = 15_000;
+let ownerSummarySequence = 0;
 
 function sameEmployer(a: VerifiedEmployer, b: VerifiedEmployer) {
   return a.name === b.name && a.officialDomain === b.officialDomain && a.officialCue === b.officialCue;
@@ -33,13 +36,13 @@ function coverageText(scopes: readonly ExclusionScope[], owner: ExclusionOwner) 
   return scopes.map(scope => scopeName(scope, owner)).join(' and ') || 'None';
 }
 
-function facts(entries: readonly (readonly [string, string])[]) {
-  return `<dl class="excluded-facts">${entries.map(([label, value]) =>
+function facts(entries: readonly (readonly [string, string])[], id?: string) {
+  return `<dl class="excluded-facts"${id ? ` id="${id}"` : ''}>${entries.map(([label, value]) =>
     `<div><dt>${label}</dt><dd>${escapeHtml(value)}</dd></div>`).join('')}</dl>`;
 }
 
-function ownerFacts(owner: ExclusionOwner) {
-  return facts([['Account', owner.account], ['Applicant', owner.applicant], ['Saved goal', owner.goal]]);
+function ownerFacts(owner: ExclusionOwner, id?: string) {
+  return facts([['Account', owner.account], ['Applicant', owner.applicant], ['Saved goal', owner.goal]], id);
 }
 
 function employerFacts(employer: VerifiedEmployer) {
@@ -112,6 +115,15 @@ function feedback(region: HTMLElement, signal: AbortSignal) {
   };
 }
 
+async function waitForOutcome(request: () => Promise<ExclusionOutcome>): Promise<ExclusionOutcome> {
+  try {
+    // Limit this wait without retiring the view or its original Check selector.
+    return await waitForNativeResponse(request(), decisionResponseWaitMs);
+  } catch {
+    return { status: 'not-confirmed' };
+  }
+}
+
 function outcomeMarkup(outcome: ExclusionOutcome, owner: ExclusionOwner) {
   if (!('decision' in outcome)) {
     const message = {
@@ -159,6 +171,7 @@ function beginReview(host: HTMLElement, title: string, view: ReturnType<typeof v
     </div>
     <div class="excluded-feedback" data-exclusion-feedback role="status" aria-live="polite"></div>
   </section>`;
+  const ownerSummaryId = `excluded-employer-owner-${++ownerSummarySequence}`;
   const leave = action(host, 'back');
   const confirm = action(host, 'confirm');
   const check = action(host, 'check');
@@ -168,7 +181,7 @@ function beginReview(host: HTMLElement, title: string, view: ReturnType<typeof v
   publish('<p>Opening review…</p>');
   bind(leave, view.signal, back);
   showHeading(host);
-  return { leave, confirm, check, publish, details: host.querySelector<HTMLElement>('[data-exclusion-facts]')! };
+  return { leave, confirm, check, publish, ownerSummaryId, details: host.querySelector<HTMLElement>('[data-exclusion-facts]')! };
 }
 
 function wireConfirmation(
@@ -187,9 +200,10 @@ function wireConfirmation(
     backLabel: string;
   },
 ) {
-  const { confirm, check, publish, leave } = controls;
+  const { confirm, check, publish, leave, ownerSummaryId } = controls;
   const label = options.kind === 'exclusion' ? 'Confirm exclusion' : 'Confirm reinstatement';
   confirm.textContent = label;
+  confirm.setAttribute('aria-describedby', ownerSummaryId);
   confirm.hidden = false;
   let originalScope: ExclusionScope | null = null;
   let pending = false;
@@ -206,15 +220,10 @@ function wireConfirmation(
     pending = true;
     publish(checking ? '<p>Checking the original decision…</p>'
       : options.kind === 'exclusion' ? '<p>Saving exclusion…</p>' : '<p>Saving reinstatement…</p>');
-    let outcome: ExclusionOutcome;
-    try {
-      outcome = await (checking ? options.check() : options.confirm(scope));
-    } catch {
-      outcome = { status: 'not-confirmed' };
-    }
+    const response = await waitForOutcome(() => checking ? options.check() : options.confirm(scope));
     if (!view.active()) return;
     pending = false;
-    outcome = expectedOutcome(outcome, scope, options.kind, options.employer, options.target);
+    const outcome = expectedOutcome(response, scope, options.kind, options.employer, options.target);
     uncertain = outcome.status === 'not-confirmed';
     // Keep an already focused Check in place even if its answer is final.
     if (uncertain) check.hidden = false;
@@ -282,7 +291,7 @@ export function mountSavedEmployerExclusion({ opener, panel, source, evidence, p
         controls.publish('<p>Review unavailable. Return to the saved company to read its evidence.</p>');
         return;
       }
-      controls.details.innerHTML = `${employerFacts(result.employer)}${ownerFacts(result.owner)}
+      controls.details.innerHTML = `${employerFacts(result.employer)}${ownerFacts(result.owner, controls.ownerSummaryId)}
         <fieldset class="excluded-scopes">
           <legend>Exclusion scope</legend>
           <label><input type="radio" name="excluded-employer-scope" value="this-goal">
@@ -417,7 +426,7 @@ export function mountExcludedEmployers(host: HTMLElement, port: ExcludedEmployer
         const remaining = result.remaining.length
           ? `An exclusion would remain for ${coverageText(result.remaining, result.owner)}.`
           : 'This would close the last applicable exclusion for this employer.';
-        controls.details.innerHTML = `${employerFacts(result.decision.employer)}${ownerFacts(result.owner)}
+        controls.details.innerHTML = `${employerFacts(result.decision.employer)}${ownerFacts(result.owner, controls.ownerSummaryId)}
           ${decisionFacts(result.decision, result.owner)}<p>${escapeHtml(remaining)}</p>
           <p>Reinstatement does not resume a message.</p>`;
         wireConfirmation(controls, review, {
@@ -501,11 +510,9 @@ export function mountExcludedEmployers(host: HTMLElement, port: ExcludedEmployer
             disable(check, true);
             publishOriginal('<p>Checking the original decision…</p>');
             void (async () => {
-              let result: ExclusionOutcome;
-              try { result = await port.checkOriginal(original.selector, view.signal); }
-              catch { result = { status: 'not-confirmed' }; }
+              const response = await waitForOutcome(() => port.checkOriginal(original.selector, view.signal));
               if (!view.active()) return;
-              result = expectedOutcome(result, original.scope, original.kind, original.employer);
+              const result = expectedOutcome(response, original.scope, original.kind, original.employer);
               disable(check, result.status !== 'not-confirmed');
               publishOriginal(outcomeMarkup(result, page.owner));
             })();
