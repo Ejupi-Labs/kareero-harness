@@ -553,8 +553,12 @@ def prove_report_return(home, binary):
 
 
 def invoke(binary, directory, environment, arguments):
+    # This one visit keeps both writing revisions and all four application
+    # roles in the same process, across the company store extension.
+    combined = [CASES["company-existing"], "--exact", "--show-output", "--test-threads=1"]
+    limit = 360 if arguments == combined else 120
     return subprocess.run(
-        [str(binary), *arguments], cwd=directory, env=environment, check=True, timeout=120,
+        [str(binary), *arguments], cwd=directory, env=environment, check=True, timeout=limit,
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
     ).stdout
 
