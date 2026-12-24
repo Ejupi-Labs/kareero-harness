@@ -17,6 +17,14 @@ During the one confirmed Send receipt, remember the exact original native popup 
 
 In either case require a second complete, positively verified panel-free observation immediately before the single quit request. Refuse reappearance, a different same-named panel, another visible surface, missing fixture, changed focus or window, incomplete tree and any permission ambiguity. Distinguish those terminal outcomes and an unconfirmed dismissal by fixed categories. Never retry Send, extend an input budget, change terminal receipt constraints or count a forced exit as success. Keep the original quit question, zero exit and account retirement requirements. Cover both routes, changed identities and lost or contradictory observations with independent controls.
 
+## Verify the completed access decision before quitting
+
+Check the already completed permission exchange against each fresh owned Firefox surface before leaving the receipt and immediately before quit. Retain the verified notification branch, the original blank surface if present and the actual post-grant departure observations. The popup retaining a listing is not proof of a particular native notification state.
+
+- Reuse the same verified frame, client area, process generation and complete tree for the question and panel checks. An independently established clean surface, an unchanged positively empty baseline or an exact already retired notification with the original positive departure evidence may be recognized only under their existing strict rules. Check all competing surfaces. Never infer absence from a failed, partial or uninterpretable read.
+- Refuse a live question or action, an unexplained fragment, a replacement, a stale branch without corroborated departure, conflicting identity or missing evidence. Distinguish the pre-quit check and bounded categories without emitting text, paths, identities or permission values. Reject those outcomes earlier in the visit.
+- Check empty, retired and competing surfaces in the receipt, optional dismissal and final observation. Keep quit-time and post-quit checks independent. Do not query the live fixture after its required retirement. No extra key, permission, Send, retry, widening of authority or artifact upload.
+
 ## One exit request
 
 Only after a single verified receipt and the required Harness returns, restore
