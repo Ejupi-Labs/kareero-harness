@@ -14,6 +14,8 @@ const MAX_HANDOFF_BYTES: usize = 8 * 1024;
 const HANDOFF: &str = "EMPLOYER_RESTART_ORIGINALS ";
 const READ_COMPLETE: &str = "EMPLOYER_RESTART_READ_COMPLETE";
 
+mod failure_tests;
+
 fn child(name: &str) -> (String, Command) {
     let (_, module) = module_path!().split_once("::").unwrap();
     let selector = format!("{module}::{name}");
