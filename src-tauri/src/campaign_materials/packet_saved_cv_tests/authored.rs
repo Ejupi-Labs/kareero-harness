@@ -29,7 +29,12 @@ fn reverse_order(root: &Path, view: &DraftView) -> DraftView {
     current
 }
 
-fn reference(packet: &packet::Receipt, goal: Uuid, campaign: Uuid, member: usize) -> Value {
+pub(super) fn reference(
+    packet: &packet::Receipt,
+    goal: Uuid,
+    campaign: Uuid,
+    member: usize,
+) -> Value {
     json!({
         "packet": packet,
         "memberIndex": member,
@@ -37,7 +42,7 @@ fn reference(packet: &packet::Receipt, goal: Uuid, campaign: Uuid, member: usize
     })
 }
 
-fn contact_paths(
+pub(super) fn contact_paths(
     root: &Path,
     adoption: &draft_order_fixture::Adoption,
     campaign: Uuid,
@@ -82,7 +87,7 @@ fn contact_paths(
 
 // Re-seal the exact stored binding after removing only the local classification.
 // The refusal must not depend on a caller supplying an old packet digest.
-fn retain_unmarked_packet(root: &Path, saved: &packet::Receipt) -> packet::Receipt {
+pub(super) fn retain_unmarked_packet(root: &Path, saved: &packet::Receipt) -> packet::Receipt {
     let db = Connection::open(root.join(PACKETS)).unwrap();
     let record: String = db
         .query_row(
