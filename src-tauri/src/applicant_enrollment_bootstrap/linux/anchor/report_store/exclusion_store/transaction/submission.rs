@@ -49,19 +49,40 @@ pub(super) fn run(
         };
         let account = account(owner, custody, entry, StoreAvailability::Established)?;
         let mut requests = custody.open_requests()?;
-        let (history, recovery, admitted) = read_verified(
-            &pair,
-            custody,
-            &requests,
-            account,
-            |rows, held, history, recovery| {
-                if recovery == Recovery::Pending {
+        let (admitted, settlement) = match untouched_first(&pair, custody, &requests)? {
+            Some(original) if !original.rolled_back() => return Err(Unconfirmed),
+            Some(original) => {
+                let account = Account {
+                    availability: StoreAvailability::Fresh,
+                    ..account
+                };
+                let held = Authority {
+                    account,
+                    custody,
+                    requests: Some(&requests),
+                    review: None,
+                };
+                check_review(None, &held, &decision)?;
+                if untouched_first(&pair, custody, &requests)? != Some(original) {
                     return Err(Unconfirmed);
                 }
-                check_review(Some(rows), held, &decision)?;
-                Ok((history, recovery, held.account))
-            },
-        )?;
+                (account, None)
+            }
+            None => read_verified(
+                &pair,
+                custody,
+                &requests,
+                account,
+                |rows, held, history, recovery| {
+                    if recovery == Recovery::Pending {
+                        return Err(Unconfirmed);
+                    }
+                    check_review(Some(rows), held, &decision)?;
+                    let settlement = (recovery == Recovery::CommittedPending).then_some(history);
+                    Ok((held.account, settlement))
+                },
+            )?,
+        };
         if requests.find(admitted, bytes)?.is_some() {
             return Err(Unconfirmed);
         }
@@ -74,7 +95,7 @@ pub(super) fn run(
         if !(decision.review)(bytes) || !live() {
             return Err(Unconfirmed);
         }
-        if recovery == Recovery::CommittedPending {
+        if let Some(history) = settlement {
             requests.settle(&history)?;
         }
         let clock = clock.take().ok_or(Unconfirmed)?;
@@ -163,7 +184,30 @@ fn perform(
         })
     };
 
-    // Release only from a new read of the held originals after SQLite closes.
+    // The first writer can genuinely roll back before changing either file.
+    // The passive pager cannot read that pair, so prove its exact predecessor
+    // and live staged request from the held originals after the writer closes.
+    if account.availability == StoreAvailability::Fresh
+        && let Some(original) = untouched_first(pair, custody, requests)?
+    {
+        if original.rolled_back()
+            || requests.find(account, bytes)? != Some(original)
+            || !(decision.review)(bytes)
+        {
+            return Err(Unconfirmed);
+        }
+        requests.discard_rolled_back(expected, &result)?;
+        let disposed = untouched_first(pair, custody, requests)?.ok_or(Unconfirmed)?;
+        if !disposed.rolled_back()
+            || requests.find(account, bytes)? != Some(disposed)
+            || !(decision.review)(bytes)
+        {
+            return Err(Unconfirmed);
+        }
+        return Ok(CheckOutcome::NoEffect);
+    }
+
+    // For a materialized pair, read the held originals after SQLite closes.
     // The historical proof uses the retained intent independently of Review.
     let observed = Account {
         availability: StoreAvailability::Established,
@@ -200,7 +244,7 @@ fn perform(
             Ok(receipt)
         }
         (PreparedPairResult::RolledBack, Recovery::Pending, CheckOutcome::Unconfirmed) => {
-            requests.discard_rolled_back(&history, &result)?;
+            requests.discard_rolled_back(history.head, &result)?;
             Ok(CheckOutcome::NoEffect)
         }
         (PreparedPairResult::CheckOriginal, Recovery::Pending, CheckOutcome::Unconfirmed) => {

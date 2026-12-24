@@ -158,7 +158,7 @@ pub(crate) fn read_page(
                 originals: empty_originals(),
             });
         };
-        if first_request_pending(pair, custody, requests)? {
+        if let Some(original) = untouched_first(pair, custody, requests)? {
             if position.previous.is_some()
                 || !matches!(position.decisions, PagePart::Start)
                 || !matches!(position.originals, PagePart::Start)
@@ -171,17 +171,23 @@ pub(crate) fn read_page(
                 requests: Some(requests),
                 review: None,
             };
-            let originals = original_rows(&held, requests, Recovery::Pending, PagePart::Start)?;
-            if !first_request_pending(pair, custody, requests)? {
+            let recovery = if original.rolled_back() {
+                Recovery::Settled
+            } else {
+                Recovery::Pending
+            };
+            let originals = original_rows(&held, requests, recovery, PagePart::Start)?;
+            if untouched_first(pair, custody, requests)? != Some(original) {
                 return Err(Unconfirmed);
             }
+            let unresolved = recovery == Recovery::Pending;
             return Ok(HistoryPage {
                 stamp: HistoryStamp {
                     ledger: LedgerHead::empty(),
                     requests: Some(requests.position()),
-                    unresolved: true,
+                    unresolved,
                 },
-                decisions: None,
+                decisions: (!unresolved).then(empty_decisions),
                 originals,
             });
         }
