@@ -60,25 +60,11 @@ pub(super) struct HistoryPage {
     pub(super) after: Uuid,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Envelope<T> {
-    input: T,
-}
-
 pub(super) fn decode<T: serde::de::DeserializeOwned>(
     window: &str,
     body: &InvokeBody,
 ) -> Result<T, Failure> {
-    let InvokeBody::Json(payload) = body else {
-        return Err(StaleParent);
-    };
-    if window != "main" {
-        return Err(StaleParent);
-    }
-    serde_json::from_value::<Envelope<T>>(payload.clone())
-        .map(|value| value.input)
-        .map_err(|_| StaleParent)
+    super::super::company_shelf::company_envelope(window, body)
 }
 
 fn failure<R: tauri::Runtime>(window: &WebviewWindow<R>, state: &Entries, entry: Uuid) -> Failure {

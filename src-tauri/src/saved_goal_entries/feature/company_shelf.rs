@@ -198,26 +198,37 @@ pub(crate) enum FollowedCompanyShelfError {
     Unavailable,
 }
 
+/// Serde also accepts positional arrays for structs. These commands
+/// require a named input object inside one named envelope.
+pub(super) fn company_envelope<T: serde::de::DeserializeOwned>(
+    window: &str,
+    body: &tauri::ipc::InvokeBody,
+) -> Result<T, FollowedCompanyShelfError> {
+    use FollowedCompanyShelfError::StaleParent;
+    let tauri::ipc::InvokeBody::Json(payload) = body else {
+        return Err(StaleParent);
+    };
+    if window != "main" {
+        return Err(StaleParent);
+    }
+    let input = payload
+        .as_object()
+        .filter(|envelope| envelope.len() == 1)
+        .and_then(|envelope| envelope.get("input"))
+        .filter(|input| input.is_object())
+        .ok_or(StaleParent)?;
+    serde_json::from_value(input.clone()).map_err(|_| StaleParent)
+}
+
 pub(super) fn company_shelf_input(
     window: &str,
     body: &tauri::ipc::InvokeBody,
 ) -> Result<Uuid, FollowedCompanyShelfError> {
-    let stale = || FollowedCompanyShelfError::StaleParent;
-    if window != "main" {
-        return Err(stale());
-    }
-    let tauri::ipc::InvokeBody::Json(payload) = body else {
-        return Err(stale());
-    };
-    #[derive(serde::Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Envelope {
-        input: EntryInput,
-    }
-    let request: Envelope = serde_json::from_value(payload.clone()).map_err(|_| stale())?;
-    let child = Uuid::parse_str(&request.input.entry).map_err(|_| stale())?;
-    if child.is_nil() || child.to_string() != request.input.entry {
-        return Err(stale());
+    let request: EntryInput = company_envelope(window, body)?;
+    let child =
+        Uuid::parse_str(&request.entry).map_err(|_| FollowedCompanyShelfError::StaleParent)?;
+    if child.is_nil() || child.to_string() != request.entry {
+        return Err(FollowedCompanyShelfError::StaleParent);
     }
     Ok(child)
 }
