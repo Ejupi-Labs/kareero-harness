@@ -87,6 +87,36 @@ fn registered_main_commands_have_bundled_permissions() {
 }
 
 #[test]
+fn company_shelf_has_only_the_current_local_passive_grant() {
+    let (capabilities, manifests) = compiled_acl();
+    let permissions = permission_ids(&capabilities);
+    let passive = "allow-read-followed-companies-shelf";
+    assert!(permissions.contains(passive));
+    assert_eq!(
+        allow(&manifests, passive).collect::<Vec<_>>(),
+        ["read_followed_companies_shelf"]
+    );
+    let grants = permissions
+        .into_iter()
+        .flat_map(|permission| allow(&manifests, permission));
+    let is_company =
+        |command: &&str| command.contains("followed_compan") || command.contains("follow_company");
+    let expected = BTreeSet::from([
+        "enter_followed_companies",
+        "return_from_followed_companies",
+        "read_followed_companies_shelf",
+    ]);
+    assert_eq!(grants.filter(is_company).collect::<BTreeSet<_>>(), expected);
+    assert_eq!(
+        registered_main_commands()
+            .into_iter()
+            .filter(is_company)
+            .collect::<BTreeSet<_>>(),
+        expected
+    );
+}
+
+#[test]
 fn personal_writing_registration_is_only_for_linux() {
     let entries: Vec<_> = main_handler_entries()
         .filter(|entry| entry.rsplit("::").next() == Some(WRITING_COMMAND))

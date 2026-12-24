@@ -887,7 +887,7 @@ pub(crate) async fn return_from_followed_companies(
 mod tests;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use tests::{
-    PersonalOpeningEvidence, assert_first_public_routes, assert_personal_opening_cycle,
-    assert_personal_opening_directory_capacity, with_first_public_reply_fixture,
-    write_personal_opening_cycle,
+    PersonalOpeningEvidence, assert_company_shelf_wire, assert_first_public_routes,
+    assert_personal_opening_cycle, assert_personal_opening_directory_capacity,
+    with_first_public_reply_fixture, write_personal_opening_cycle,
 };

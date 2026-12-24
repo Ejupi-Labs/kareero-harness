@@ -16,6 +16,8 @@ use crate::{
 use serde::Serialize;
 use std::io::Write;
 
+mod projection;
+
 // This independent, test-only producer constructs the documented exact format
 // under the disposable ordinary enrollment. No production writer is added.
 #[derive(Clone, Serialize)]
