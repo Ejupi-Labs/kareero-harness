@@ -130,9 +130,13 @@ fn installed_company_follow_uses_the_admitted_original_owner_and_first_confirmat
     );
     assert_eq!(seen.replace(Vec::new()), ["writer"]);
 
-    let mut first = input(&frame, exact_goal);
-    first.observation.source_proof =
-        PROOF.replace(r#""qualifier":null"#, r#""qualifier":"/works""#);
+    let [first, peer] = company_inputs(&frame, exact_goal);
+    for (record, domain) in [(&first, "alder.example"), (&peer, "other-alder.example")] {
+        let proof: Value = serde_json::from_str(&record.observation.source_proof).unwrap();
+        assert_eq!(proof["official_domain"], domain);
+        assert_eq!(proof["qualifier"], "/works");
+        assert_eq!(proof["source_authority"], record.observation.source_url);
+    }
     let exact_request = first.request;
     let saved = seed_company_follow(&config, &profile, exact_goal, first, true, |stage| {
         seen.borrow_mut().push(stage)
@@ -145,6 +149,21 @@ fn installed_company_follow_uses_the_admitted_original_owner_and_first_confirmat
     assert_eq!(saved.request, exact_request);
     assert_eq!(saved.goal, exact_goal);
     assert!(saved.outcome == FollowOutcome::Saved);
+    seen.borrow_mut().clear();
+    let other = seed_company_follow(&config, &profile, exact_goal, peer, false, |stage| {
+        seen.borrow_mut().push(stage)
+    })
+    .unwrap();
+    assert_eq!(
+        *seen.borrow(),
+        ["writer", "proof", "save", "confirmation", "follow"]
+    );
+    assert_eq!(other.goal, exact_goal);
+    assert_ne!(other.company, saved.company);
+    assert_ne!(other.association, saved.association);
+    assert_ne!(other.request, saved.request);
+    assert!(other.outcome == FollowOutcome::Saved);
+
     assert_eq!(
         original.applicant_id,
         Uuid::parse_str(&frame.applicant).unwrap()

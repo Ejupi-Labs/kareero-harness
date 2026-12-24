@@ -699,6 +699,20 @@ fn preparation_observed(stage: &str) {
     println!("KAREERO_COMPANY_PREPARATION {stage}");
 }
 
+fn company_inputs(frame: &Frame, goal: Uuid) -> [FollowInput; 2] {
+    let proof = PROOF.replace(r#""qualifier":null"#, r#""qualifier":"/works"#);
+    let mut first = input(frame, goal);
+    first.observation.source_proof = proof.clone();
+    let mut peer = input(frame, goal);
+    peer.reason = PEER_REASON.into();
+    peer.observation.source_proof = proof.replace("alder.example", "other-alder.example");
+    peer.observation.source_url = PEER_PAGE.into();
+    peer.observation.final_url = PEER_PAGE.into();
+    peer.observation.source_body_digest = [73; 32];
+    peer.observation.channel = None;
+    [first, peer]
+}
+
 fn seed_company_follow(
     config: &Path,
     profile: &Path,
@@ -834,16 +848,7 @@ fn seed_installed_open_application_companies() {
 
     let goal = goal(&account.profile);
     preparation_observed("goal");
-    let proof = PROOF.replace(r#""qualifier":null"#, r#""qualifier":"/works"#);
-    let mut first = input(&stores.frame, goal);
-    first.observation.source_proof = proof.clone();
-    let mut peer = input(&stores.frame, goal);
-    peer.reason = PEER_REASON.into();
-    peer.observation.source_proof = proof.replace("alder.example", "other-alder.example");
-    peer.observation.source_url = PEER_PAGE.into();
-    peer.observation.final_url = PEER_PAGE.into();
-    peer.observation.source_body_digest = [73; 32];
-    peer.observation.channel = None;
+    let [first, peer] = company_inputs(&stores.frame, goal);
     let follows = [(first, "original", true), (peer, "peer", false)].map(|(input, name, first)| {
         seed_company_follow(
             &account.config,
