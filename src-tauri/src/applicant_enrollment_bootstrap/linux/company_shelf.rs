@@ -17,6 +17,9 @@ use std::{
 };
 use uuid::Uuid;
 
+mod check;
+pub(crate) mod follow;
+pub(crate) use check::PendingFollowCheck;
 mod projection;
 mod schema;
 
@@ -195,6 +198,12 @@ pub(crate) struct PendingCompanyRead {
 }
 
 impl PendingCompanyRead {
+    pub(crate) fn review_eligible(&self) -> bool {
+        self.continuity
+            .as_ref()
+            .is_some_and(DomainContinuity::current)
+    }
+
     #[cfg(test)]
     pub(crate) fn first_review_eligible(&self) -> bool {
         matches!(&self.continuity, Some(DomainContinuity::Unextended(names)) if names.current())
@@ -333,6 +342,21 @@ pub(crate) struct ReleasedCompanyRead {
     continuity: Option<(DomainContinuity, DomainContinuity)>,
 }
 impl ReleasedCompanyRead {
+    /// A proved original without a company namespace can review a page.
+    /// No setup occurs until the applicant confirms the complete proposal.
+    pub(crate) fn finish_review(self) -> Result<bool, Unavailable> {
+        let (prior, fresh) = self.continuity.ok_or(Unavailable)?;
+        if !prior.current() || !fresh.current() {
+            return Err(Unavailable);
+        }
+        match (&prior, &fresh) {
+            (DomainContinuity::Unextended(_), DomainContinuity::Unextended(_))
+            | (DomainContinuity::NeverUsed(_), DomainContinuity::NeverUsed(_)) => Ok(true),
+            (DomainContinuity::Ready { .. }, DomainContinuity::Ready { .. }) => Ok(false),
+            _ => Err(Unavailable),
+        }
+    }
+
     fn unavailable() -> Self {
         Self {
             result: FollowedCompanyShelf::Unavailable,
