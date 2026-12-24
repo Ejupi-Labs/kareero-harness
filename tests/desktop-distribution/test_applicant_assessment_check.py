@@ -507,7 +507,7 @@ class AssessmentChecks(unittest.TestCase):
                 binary = home.parent / "assessment-tests"
                 order = []
                 standalone = [case for case in CASES if case not in
-                              (*driver.REPORT_RETURN, *driver.ACCEPTED_RETURN, *driver.OPTED_IN_CASES)]
+                              (*driver.REPORT_RETURN, *driver.ACCEPTED_RETURN, *driver.EMPLOYER_RETURN, *driver.OPTED_IN_CASES)]
 
                 def prove(path, chosen, case):
                     self.assertEqual((path, chosen), (home, binary))
@@ -646,7 +646,8 @@ class AssessmentChecks(unittest.TestCase):
                 patch("builtins.print"):
             for case, selector in CASES.items():
                 with self.subTest(case=case):
-                    flags = ["--ignored"] if case in (*driver.REPORT_RETURN, *driver.ACCEPTED_RETURN) else []
+                    flags = ["--ignored"] if case in (*driver.REPORT_RETURN, *driver.ACCEPTED_RETURN,
+                                                        *driver.EMPLOYER_RETURN) else []
                     inventory = ["--list", *flags, "--exact", selector]
                     visit = [selector, *flags, "--exact", "--show-output", "--test-threads=1"]
                     expected = {"company-existing": 360, "report-editor": 240}.get(case, 120)
@@ -659,6 +660,11 @@ class AssessmentChecks(unittest.TestCase):
                         run.reset_mock()
                         employer.reset_mock()
                         driver.invoke("test-binary", "case", {}, arguments)
+                        if case in driver.EMPLOYER_RETURN and arguments == visit:
+                            run.assert_not_called()
+                            employer.assert_called_once_with(["test-binary", *visit], "case", {},
+                                                             360 if case == "restored-writer" else 120)
+                            continue
                         if case in driver.RETIRED_VISITS and arguments == visit:
                             run.assert_not_called()
                             employer.assert_called_once_with(["test-binary", *visit], "case", {},
@@ -1004,18 +1010,21 @@ class AssessmentChecks(unittest.TestCase):
             with patch.object(driver, "prove_case", side_effect=observe), \
                     patch.object(driver, "prove_protected_unit") as units, \
                     patch.object(driver, "prove_report_return") as report, \
-                    patch.object(driver, "prove_accepted_mail_return") as accepted, patch("builtins.print"):
+                    patch.object(driver, "prove_accepted_mail_return") as accepted, \
+                    patch.object(driver, "prove_history_return") as joined, patch("builtins.print"):
                 driver.prove_all_cases(home, default_binary)
                 driver.prove_opening_cases(home, proof_binary)
             self.assertEqual([call.args for call in units.call_args_list],
                              [(home, proof_binary, selector) for selector in driver.PROTECTED_UNITS])
             self.assertEqual([case for binary, case in visits if binary == default_binary],
                              [case for case in CASES if case not in
-                              (*driver.REPORT_RETURN, *driver.ACCEPTED_RETURN, *driver.OPTED_IN_CASES)])
+                              (*driver.REPORT_RETURN, *driver.ACCEPTED_RETURN, *driver.EMPLOYER_RETURN, *driver.OPTED_IN_CASES)])
             self.assertEqual([case for binary, case in visits if binary == proof_binary],
                              [*driver.OPENING_CASES, focused, enrolled, *campaign_markers])
             report.assert_called_once_with(home, default_binary)
             accepted.assert_called_once_with(home, default_binary)
+            joined.assert_called_once_with(home, proof_binary, driver.EMPLOYER_RETURN, driver.ACCEPTED_EVIDENCE,
+                                           driver.check_accepted_mail_record, "Restored employer application restart")
 
     def test_protected_controls_require_the_exact_test_before_admitting_an_applicant(self):
         expected = (
@@ -1359,6 +1368,39 @@ class AssessmentChecks(unittest.TestCase):
                         good.replace(signal, signal + "\nKAREERO_REPORT_PROGRESS writer enrollment")):
                 with self.assertRaises(CheckFailed):
                     check_output(case, bad)
+
+    def test_restoring_an_employer_requires_the_same_dated_interview_and_cold_read(self):
+        owner = ("applicant_enrollment_review::owner::consent::tests::settlement::"
+                 "personal_reports::accepted_campaign_mail::")
+        self.assertEqual(driver.EMPLOYER_RETURN, ("restored-writer", "restored-reader"))
+        for case, name, ordinary in zip(driver.EMPLOYER_RETURN, (
+            "restore_the_selected_employer_after_recording_the_interview",
+            "return_to_the_original_interview_after_restoring_the_employer",
+        ), driver.ACCEPTED_RETURN):
+            self.assertEqual(CASES[case], owner + name)
+            signal = CHECKS[ordinary] + " restored=1"
+            self.assertEqual(CHECKS[case], signal)
+            good = self.result(case)
+            check_output(case, good)
+            for bad in (good.replace(signal, CHECKS[ordinary]), good + signal,
+                        good.replace(" restored=1", " restored=0"), good.replace(" replies=2", ""),
+                        good.replace(" replies=2", " replies=1"), good.replace(CASES[case], CASES[ordinary]),
+                        good.replace(" stdout ----", " other ----"), good.replace("0 ignored", "1 ignored"),
+                        good + "test another_case ... ok\n", good + "\n---- another stdout ----\n",
+                        good.replace(signal, "unrelated " + signal + "\n" + signal)):
+                with self.assertRaises(CheckFailed):
+                    check_output(case, bad)
+
+    def test_reader_failure_cannot_publish_the_writer_as_a_restored_interview(self):
+        with tempfile.TemporaryDirectory() as name:
+            home = Path(name)
+            binary = home.parent / "assessment-tests-protected-employer-discovery"
+            with patch.object(driver, "prove_case"), patch.object(driver, "prove_protected_unit"), \
+                    patch.object(driver, "prove_history_return", side_effect=CheckFailed), \
+                    patch("builtins.print") as announced, self.assertRaises(CheckFailed):
+                driver.prove_opening_cases(home, binary)
+            for role in driver.EMPLOYER_RETURN:
+                self.assertNotIn(CHECKS[role], [call.args[0] for call in announced.call_args_list])
 
     def test_mail_handoff_has_only_distinct_public_ids_and_the_private_state_digest(self):
         with tempfile.TemporaryDirectory() as name:
