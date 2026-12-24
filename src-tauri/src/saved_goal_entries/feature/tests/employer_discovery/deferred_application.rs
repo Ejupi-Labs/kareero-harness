@@ -51,12 +51,12 @@ impl<'a> Visit<'a> {
                 &issuer,
             )
             .unwrap();
-        let selected = follow_opening(fixture, goal, "rail", "Synthetic 47", PAGE, BOARD);
+        let selected = follow_opening(fixture, goal, "rail", RAIL_REGISTER, PAGE, BOARD);
         let other = follow_opening(
             fixture,
             goal,
             "signal",
-            "Synthetic 83",
+            SIGNAL_REGISTER,
             OTHER_PAGE,
             OTHER_BOARD,
         );
@@ -177,6 +177,7 @@ impl<'a> Visit<'a> {
             self.fixture,
             self.current,
             self.selected,
+            RAIL_REGISTER,
             scope,
             observed() + 2,
         );
@@ -596,6 +597,7 @@ fn a_later_exclusion_preserves_the_original_application_arrival() {
         visit.fixture,
         visit.current,
         visit.other,
+        SIGNAL_REGISTER,
         DecisionScopeChoice::ThisGoal,
         observed() + 4,
     );

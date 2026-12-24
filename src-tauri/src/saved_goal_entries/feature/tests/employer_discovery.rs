@@ -37,6 +37,8 @@ const BOARD: &str = "https://boards.greenhouse.io/synthetic/jobs/42";
 const OTHER_PAGE: &str = "https://rail.example/teams/signal/jobs/engineer";
 const OTHER_BOARD: &str = "https://boards.greenhouse.io/synthetic/jobs/43";
 const TITLE: &str = "Rail engineer";
+const RAIL_REGISTER: &str = "Synthetic 47";
+const SIGNAL_REGISTER: &str = "Synthetic 83";
 const PUBLISHER: &str = "Synthetic Rail Cooperative";
 fn observed() -> i64 {
     static TIME: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
@@ -138,6 +140,7 @@ fn exclude_company(
     fixture: &local_letter_test_owner::Fixture,
     entry: store::Entry,
     saved: FollowReceipt,
+    registration: &str,
     scope: DecisionScopeChoice,
     at: i64,
 ) {
@@ -148,7 +151,7 @@ fn exclude_company(
             association: saved.association,
             observation: saved.observation,
             observed_at: OffsetDateTime::from_unix_timestamp(observed()).unwrap(),
-            cue: "rail.example · Synthetic 47".into(),
+            cue: format!("rail.example · {registration}"),
         })
     };
     let (review, exclusion) = with_protected_writing(
@@ -378,12 +381,12 @@ fn discovery_joins_the_real_enrolled_company_and_policy_owners() {
     assert_eq!(std::fs::read(&owner).unwrap(), owner_before);
     assert!(!requests.exists());
 
-    let saved = follow_opening(&fixture, goal, "rail", "Synthetic 47", PAGE, BOARD);
+    let saved = follow_opening(&fixture, goal, "rail", RAIL_REGISTER, PAGE, BOARD);
     let namesake = follow_opening(
         &fixture,
         goal,
         "signal",
-        "Synthetic 83",
+        SIGNAL_REGISTER,
         OTHER_PAGE,
         OTHER_BOARD,
     );
@@ -517,6 +520,7 @@ fn discovery_joins_the_real_enrolled_company_and_policy_owners() {
         &fixture,
         entry,
         saved,
+        RAIL_REGISTER,
         DecisionScopeChoice::AllGoals,
         observed(),
     );
@@ -603,7 +607,7 @@ fn discovery_joins_the_real_enrolled_company_and_policy_owners() {
         results(later_child)["unavailableSources"],
         json!(["employer_unconfirmed"])
     );
-    let at_destination = follow_opening(&fixture, later_goal, "rail", "Synthetic 47", PAGE, BOARD);
+    let at_destination = follow_opening(&fixture, later_goal, "rail", RAIL_REGISTER, PAGE, BOARD);
     assert_eq!(at_destination.company, saved.company);
     assert_ne!(at_destination.association, saved.association);
     let excluded_later = original(later_child).unwrap();
@@ -646,6 +650,7 @@ fn discovery_joins_the_real_enrolled_company_and_policy_owners() {
         &fixture,
         later_entry,
         at_destination,
+        RAIL_REGISTER,
         DecisionScopeChoice::ThisGoal,
         observed() + 2,
     );
