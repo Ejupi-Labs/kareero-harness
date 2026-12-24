@@ -54,7 +54,8 @@ class InstalledInboxReceiptTests(unittest.TestCase):
             with self.subTest(reason=reason):
                 receipt = check.new_receipt(self.pins, **options)
                 receipt.update(observations=list(check.FIREFOX_VISIT[:stop]), reason=reason,
-                               permissionReturn='retained', viewports=[{'width': 960, 'height': 700}] * 2)
+                               permissionReturn='retained', viewports=[{'width': 960, 'height': 700}] * 4,
+                               recordsSha256='b' * 64)
                 self.assertEqual(check.checked_result(receipt, self.pins, 0, **options), receipt)
                 receipt['observations'].pop()
                 self.assertIsNone(check.checked_result(receipt, self.pins, 0, **options))

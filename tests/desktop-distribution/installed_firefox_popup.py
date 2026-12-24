@@ -4644,16 +4644,19 @@ class FirefoxSession:
 
         def result(rows):
             root, content = self.popup_rows(rows)
-            return (rows, root) if root and confirmed(content, root["rect"]) else None
-
-        rows, root = self.wait(result, "firefox-unconfirmed-send", seconds=20)
-        frames = [row for row in native(rows) if row["role"] == "frame" and
-                  "native_tree" in row and picker_descendant(root, row)]
-        if len(frames) == 1:
+            if not root or not confirmed(content, root["rect"]):
+                return None
+            frames = [row for row in native(rows) if row["role"] == "frame" and "native_tree" in row]
+            if not frames:
+                return None
+            matching = [frame for frame in frames if picker_descendant(root, frame)]
+            require(len(frames) == len(matching) == 1, "firefox-unconfirmed-send")
             try:
-                self.confirmed_receipt_branch = receipt_branch(root, frames[0], self.process.pid)
+                return receipt_branch(root, matching[0], self.process.pid)
             except CheckFailure:
-                self.confirmed_receipt_branch = None
+                raise CheckFailure("firefox-unconfirmed-send") from None
+
+        self.confirmed_receipt_branch = self.wait(result, "firefox-unconfirmed-send", seconds=20)
         self.mark("firefox-receipt-confirmed")
         return stamp
 

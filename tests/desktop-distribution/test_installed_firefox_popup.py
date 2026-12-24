@@ -5885,9 +5885,38 @@ class FirefoxPopupControls(unittest.TestCase):
 
     def test_successful_send_returns_the_observation_and_does_not_close_the_browser(self):
         session = self.send_session()
-        session.wait = Mock(return_value=True)
+        session.process = Mock(pid=PID)
+        _, frame, _, _ = self.quit_rows()
+        root = dict(row(firefox.POPUP, "document web", rect=VIEW,
+                        ancestors=(*frame["ancestors"], ("frame", frame["name"]))),
+                    path=(*frame["path"], 0), native_path="/receipt", owner=PID)
+        frame["native_tree"] = (
+            (frame["path"], frame["native_path"], PID, "frame", True),
+            (root["path"], root["native_path"], PID, "document web", True),
+        )
+        receipt = row("Delivery result", "group", focused=True, description=firefox.RECEIPT)
+        receipt_rows = [frame, root, receipt]
+        send_rows = session.popup_rows.return_value
+        incomplete = [dict(frame), root, receipt]
+        incomplete[0].pop("native_tree")
+        contradictory = [dict(frame, native_tree=frame["native_tree"][:-1]), root, receipt]
+        session.popup_rows.side_effect = lambda rows: (root, [receipt]) if rows in (
+            receipt_rows, incomplete, contradictory) else send_rows
+
+        def observe(predicate, reason, **options):
+            if options.get("seconds") == 20:
+                self.assertIsNone(predicate(incomplete))
+                with self.failure("firefox-unconfirmed-send"):
+                    predicate(contradictory)
+                return predicate(receipt_rows)
+            return True
+
+        session.wait = Mock(side_effect=observe)
         self.assertEqual(session.send_once(), STAMP)
         self.assertEqual(session.observations, list(firefox.FIREFOX_STEPS[:-1]))
+        self.assertEqual(session.confirmed_receipt_branch, (
+            (frame["native_path"], PID, "frame"), (root["native_path"], PID, "document web"),
+        ))
         self.assertFalse(session.closed)
         with self.failure("firefox-duplicate-send"):
             session.send_once()
@@ -6017,7 +6046,7 @@ class FirefoxPopupControls(unittest.TestCase):
                 if exits:
                     self.assertEqual(len(calls.mock_calls), 4)
                 else:
-                    self.assertEqual(calls.mock_calls[3:], [
+                    self.assertEqual(calls.mock_calls[4:], [
                         call.surface(after_request=True, allow_unselected=True),
                         call.surface(after_request=True), call.key("Return", "firefox-close-input"),
                         call.wait(timeout=20)])
