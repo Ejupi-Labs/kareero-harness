@@ -1269,11 +1269,7 @@ def stock_permission_buttons(scope, reject):
             choices = direct
             witnesses.append(wrapper)
         result.append(choices)
-    extras = [row for row in scope if VISIBLE <= row["states"] and permission_interactive(row)
-              and row not in (*result[0], *result[1], *witnesses)]
-    if any(row["role"] in BUTTONS or caption_values(row).intersection(PERMISSION_ACTIONS) for row in extras):
-        reject("duplicates")
-    return result, witnesses, extras
+    return result, witnesses
 
 
 def permission_rectangles_overlap(left, right):
@@ -1364,11 +1360,11 @@ def permission_offer(rows, viewport, pid, prior=None, *, detailed=False):
     def reject(detail):
         raise CheckFailure(detail)
 
-    witnesses, extras = [], []
+    witnesses, button_hosts = [], []
     if stock:
         try:
             required, witnesses = stock_permission_wording(scope, reject)
-            choices, button_hosts, extras = stock_permission_buttons(scope, reject)
+            choices, button_hosts = stock_permission_buttons(scope, reject)
         except CheckFailure as failed:
             return refusal(failed.reason)
         required.extend(choices)
@@ -1377,6 +1373,11 @@ def permission_offer(rows, viewport, pid, prior=None, *, detailed=False):
         required = [named(scope, label, PERMISSION_PROMPT_ROLES) for label in PERMISSION_LABELS]
         required += [named(scope, label, BUTTONS) for label in PERMISSION_ACTIONS]
     if any(len(matches) > 1 for matches in required):
+        return refusal("duplicates")
+    deny_matches, allow_matches = required[-2:]
+    extras = [row for row in scope if VISIBLE <= row["states"] and permission_interactive(row)
+              and row not in (*deny_matches, *allow_matches, *button_hosts)]
+    if any(row["role"] in BUTTONS or caption_values(row).intersection(PERMISSION_ACTIONS) for row in extras):
         return refusal("duplicates")
     for group, kind in ((required[:-2], "wording"), (required[-2:], "choice")):
         if any(len(matches) != 1 for matches in group):
@@ -1390,17 +1391,16 @@ def permission_offer(rows, viewport, pid, prior=None, *, detailed=False):
         return incomplete("disabled")
     if not VISIBLE <= root["states"]:
         return incomplete("container")
-    deny = [observed[-2], *(row for row in witnesses if has_permission_mark(row, "deny"))]
-    allow = [observed[-1], *(row for row in witnesses if has_permission_mark(row, "allow"))]
+    deny = [observed[-2], *(row for row in button_hosts if has_permission_mark(row, "deny"))]
+    allow = [observed[-1], *(row for row in button_hosts if has_permission_mark(row, "allow"))]
     if any(permission_rectangles_overlap(left, right) for left in deny for right in allow):
         return refusal("overlap")
     if any(not typed_bounds(row["rect"], positive=True) or
            any(permission_rectangles_overlap(row, target) for target in (*deny, *allow)) for row in extras):
         return refusal("overlap")
-    # Keep the whole observed stock subtree, including a neutral wrapper or
-    # non-overlapping link. Each subsequent proof must still explain that
-    # inventory before the same physical Allow can be used.
-    retained = sorted(scope, key=lambda row: row["path"]) if stock else observed
+    # Bind the whole native notification for both presentations. Even a
+    # harmless non-overlapping link must survive the independent reread.
+    retained = sorted(scope, key=lambda row: row["path"])
     evidence = tuple((native_identity(row), row["role"], row["name"], frozenset(row["states"]), row["rect"],
                       row["text"], row["description"], row.get("permission_marks"))
                      for row in (root, *retained))
