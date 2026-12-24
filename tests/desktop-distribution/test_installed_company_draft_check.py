@@ -37,6 +37,29 @@ def output(role, line):
             "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 401 filtered out; finished in 1.71s\n\n").encode()
 
 
+SEED_STAGES = (
+    "invocation", "account", "owner", "unused", "goal", "original-follow", "peer-follow",
+    "documents", "originals", "empty-histories", "handoff",
+)
+PREPARATION = "KAREERO_COMPANY_PREPARATION "
+
+
+def seed_marks(stages=SEED_STAGES):
+    return [PREPARATION + stage for stage in stages]
+
+
+def failed_seed(lines):
+    selector = draft.MODULE + draft.SEED
+    captured = "\n".join(lines)
+    return (f"\nrunning 1 test\ntest {selector} ... FAILED\n\nfailures:\n\n"
+            f"---- {selector} stdout ----\n{captured}\n"
+            "\nthread '<fixture>' panicked at private source location:\n"
+            "private diagnostic requiring redaction\n\n\n"
+            f"failures:\n    {selector}\n\n"
+            "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; "
+            "401 filtered out; finished in 1.71s\n\n").encode()
+
+
 class InstalledCompanyDraft(unittest.TestCase):
     def setUp(self):
         self.item = example()
@@ -65,7 +88,7 @@ class InstalledCompanyDraft(unittest.TestCase):
                 draft.handoff(changed, self.owner)
 
     def test_only_one_complete_role_can_supply_the_private_evidence(self):
-        seed = output(draft.SEED, draft.PREFIX + message(self.item).decode())
+        seed = output(draft.SEED, "\n".join([*seed_marks(), draft.PREFIX + message(self.item).decode()]))
         proof = output(draft.READ, draft.CONFIRMED)
         self.assertEqual(draft.result(seed, draft.SEED), message(self.item))
         self.assertIsNone(draft.result(proof, draft.READ))
@@ -74,6 +97,71 @@ class InstalledCompanyDraft(unittest.TestCase):
                     proof.replace(b"\nsuccesses:", b"\n" + draft.CONFIRMED.encode() + b"\nsuccesses:", 1)):
             with self.assertRaises(applicant.CheckFailure):
                 draft.result(bad, draft.READ)
+
+    def test_failed_preparer_reports_only_the_next_stage_of_an_exact_prefix(self):
+        for count, failed_stage in enumerate((*SEED_STAGES, "test")):
+            with self.subTest(count=count):
+                with self.assertRaises(applicant.CheckFailure) as failure:
+                    draft.result(failed_seed(seed_marks(SEED_STAGES[:count])), draft.SEED, 101)
+                self.assertEqual(str(failure.exception), "fixture-seed-" + failed_stage)
+                self.assertIn(str(failure.exception), draft.ACTOR_REASONS)
+
+    def test_untrusted_or_ambiguous_seed_transcript_supplies_no_stage(self):
+        first, second, third = seed_marks()[:3]
+        private = draft.PREFIX + message(self.item).decode()
+        marked_success = output(draft.SEED, "\n".join([*seed_marks(), private]))
+        for body in ([second], [first, third], [first, first], [first, second + " substituted"],
+                     [*seed_marks(), first], [first, "private text", second], [first, private],
+                     [first, "KAREERO_OTHER " + "private text"], [first + " "]):
+            with self.subTest(body=body[:2]):
+                with self.assertRaisesRegex(applicant.CheckFailure, "^fixture-seed-result$"):
+                    draft.result(failed_seed(body), draft.SEED, 101)
+        for transcript in (marked_success.replace(b"\nsuccesses:", ("\n" + first + "\nsuccesses:").encode(), 1),
+                           marked_success.replace(b"1 passed", b"2 passed"),
+                           output(draft.SEED, "\n".join([*seed_marks()[:-1], private])),
+                           output(draft.SEED, "\n".join(seed_marks())),
+                           failed_seed([first]).replace(b" stdout ----", b" stderr ----"),
+                           marked_success + b"a" * 32769, b""):
+            with self.subTest(length=len(transcript)):
+                with self.assertRaisesRegex(applicant.CheckFailure, "^fixture-seed-result$"):
+                    draft.result(transcript, draft.SEED, 101)
+
+    def test_seed_exit_and_test_report_must_agree_before_handoff_or_stage_credit(self):
+        private = draft.PREFIX + message(self.item).decode()
+        successful = output(draft.SEED, "\n".join([*seed_marks(), private]))
+        with self.assertRaisesRegex(applicant.CheckFailure, "^fixture-seed-exit$"):
+            draft.result(successful, draft.SEED, 101)
+        with self.assertRaisesRegex(applicant.CheckFailure, "^fixture-seed-exit$"):
+            draft.result(failed_seed(seed_marks(SEED_STAGES[:2])), draft.SEED, 0)
+        self.assertEqual(draft.result(successful, draft.SEED, 0), message(self.item))
+        with self.assertRaisesRegex(applicant.CheckFailure, "^fixture-verify$"):
+            draft.result(output(draft.READ, draft.CONFIRMED), draft.READ, 101)
+
+    def test_actor_reads_refusal_transcript_on_failed_process_without_retry(self):
+        with tempfile.TemporaryDirectory() as root:
+            home = Path(root) / "home"
+            home.mkdir()
+            image = home.parent / "company-fixture"
+            binary = b"pinned synthetic actor"
+            image.write_bytes(binary)
+            image.chmod(0o550)
+            actual = image.stat()
+            verified = type("VerifiedActor", (), dict(
+                st_mode=actual.st_mode, st_uid=0, st_gid=draft.os.getegid(), st_nlink=1))()
+            environment = {key: root for key in ("HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME",
+                                                  "XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR",
+                                                  "PATH", "LANG")}
+
+            def refuse(command, **kwargs):
+                kwargs["stdout"].write(failed_seed(seed_marks(SEED_STAGES[:2])))
+                return subprocess.CompletedProcess(command, 101)
+
+            with (patch.object(draft.os, "fstat", return_value=verified),
+                  patch.dict(draft.os.environ, environment, clear=True),
+                  patch.object(draft.subprocess, "run", side_effect=refuse) as run):
+                with self.assertRaisesRegex(applicant.CheckFailure, "^fixture-seed-owner$"):
+                    draft.actor(home, {**PINS, "fixtureSha256": draft.sha(binary)}, draft.SEED)
+            run.assert_called_once()
 
     def test_external_failure_retains_the_exact_draft_scope_until_cleanup(self):
         script = Path(__file__).with_name("run_installed_applicant.sh").read_text()
