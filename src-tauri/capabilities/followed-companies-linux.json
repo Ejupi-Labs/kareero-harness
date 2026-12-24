@@ -1,0 +1,9 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "followed-companies-linux",
+  "description": "Open a saved company or confirm one reviewed Follow under the selected Direct goal.",
+  "local": true,
+  "windows": ["main"],
+  "platforms": ["linux"],
+  "permissions": ["allow-open-saved-company", "allow-review-company-source", "allow-confirm-company-follow"]
+}

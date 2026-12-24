@@ -2,3 +2,18 @@
 identifier = "allow-read-followed-companies-shelf"
 description = "Read the current Direct followed-company shelf under its native applicant owner."
 commands.allow = ["read_followed_companies_shelf"]
+
+[[permission]]
+identifier = "allow-open-saved-company"
+description = "Read a verified saved company, its earlier official evidence and the exact local outcome under the current Direct goal."
+commands.allow = ["read_followed_company", "read_followed_company_history", "check_saved_company_follow", "check_company_follow"]
+
+[[permission]]
+identifier = "allow-review-company-source"
+description = "Review the single selected public company page or discard the current proposal."
+commands.allow = ["review_company_source", "retire_company_review"]
+
+[[permission]]
+identifier = "allow-confirm-company-follow"
+description = "Confirm the currently reviewed company and its private reason for one saved goal."
+commands.allow = ["submit_company_follow"]

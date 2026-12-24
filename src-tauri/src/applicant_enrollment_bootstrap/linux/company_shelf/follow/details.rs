@@ -260,7 +260,7 @@ fn history_page(
             break;
         };
         let observed = read_observation(rows, ready, goal, linked, uuid(next)?)?;
-        previous = Some((observed.observation.observed_at, observed.id));
+        previous = Some((observed.observation.observed_at, observed.id()));
         history.push(observed);
     }
     Ok(history)

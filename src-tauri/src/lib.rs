@@ -554,6 +554,20 @@ pub fn run() {
             saved_goal_entries::return_from_prior_application_history,
             saved_goal_entries::enter_followed_companies,
             saved_goal_entries::read_followed_companies_shelf,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::read_followed_company,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::read_followed_company_history,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::check_saved_company_follow,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::check_company_follow,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::review_company_source,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::retire_company_review,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::submit_company_follow,
             saved_goal_entries::return_from_followed_companies,
             retained_entries::list_retained_panta_collections,
             get_goal,
