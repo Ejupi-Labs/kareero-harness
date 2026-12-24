@@ -446,7 +446,8 @@ pub(crate) fn check(
     request.require()?;
     require(expected.saved() == saved)?;
     let linked = follow::current_row(rows, ready, goal, saved)?;
-    association_head(rows, goal, &linked)?;
+    // A missing request is inconclusive if earlier revisions have vanished.
+    require(association_head(rows, goal, &linked)? >= request.expected_head)?;
     let historical =
         follow::read_observation(rows, ready, goal, &linked, expected.observation_id())?;
     require(

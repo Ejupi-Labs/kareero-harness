@@ -32,3 +32,8 @@ commands.allow = ["open_company_source_website"]
 identifier = "allow-retire-company-evidence"
 description = "Withdraw the selected saved page when leaving or changing company details."
 commands.allow = ["retire_company_evidence"]
+
+[[permission]]
+identifier = "allow-visit-open-application"
+description = "Prepare, save and read a private draft for the selected followed company on this device."
+commands.allow = ["visit_open_application"]
