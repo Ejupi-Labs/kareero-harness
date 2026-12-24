@@ -235,7 +235,22 @@ fn check_company_shelf_wire(
         let mut details = (*wanted).clone();
         details["company"]["company"] = json!(token);
         let saved = json!({"status": "saved", "company": details["company"]});
-        assert_eq!(detail(next, token), Ok(details));
+        let mut handles = HashSet::new();
+        for _ in 0..2 {
+            let mut observed = detail(next, token).expect("authorized detail");
+            let evidence = observed
+                .as_object_mut()
+                .unwrap()
+                .remove("evidence")
+                .expect("current source handle");
+            let text = evidence.as_str().unwrap();
+            let id = Uuid::parse_str(text).unwrap();
+            assert_eq!(id.to_string(), text);
+            assert_eq!(id.get_version_num(), 4);
+            assert_ne!(id, *token);
+            assert!(handles.insert(id));
+            assert_eq!(observed, details);
+        }
         assert_eq!(check(next, token), Ok(saved));
         for old in &tokens {
             assert_eq!(detail(next, old), Err(json!("stale_parent")));
