@@ -303,7 +303,10 @@ impl Entries {
         let rows = response["companies"].as_array().unwrap();
         assert_eq!(rows.len(), 2);
         let company_at = |domain| {
-            let item = rows.iter().find(|row| row["officialDomain"] == domain).unwrap();
+            let item = rows
+                .iter()
+                .find(|row| row["officialDomain"] == domain)
+                .unwrap();
             Uuid::parse_str(item["company"].as_str().unwrap()).unwrap()
         };
         let company = company_at("alder.example");
@@ -349,13 +352,31 @@ impl Entries {
             assert_eq!(open(key), WebsiteDecision::STALE);
         }
         let namesake_key = entries
-            .select_company_detail(&caller, Selected { entry, company: namesake })
+            .select_company_detail(
+                &caller,
+                Selected {
+                    entry,
+                    company: namesake,
+                },
+            )
             .unwrap();
         let namesake_detail = entries.read_current_company(&main, namesake_key).unwrap();
         assert_eq!(namesake_detail.company.company, namesake);
         assert_eq!(namesake_detail.current.source_url, unsafe_address);
-        assert_eq!(open(EvidenceKey { evidence: live_open.evidence, ..namesake_key }), WebsiteDecision::STALE);
-        assert_eq!(open(EvidenceKey { company, ..namesake_key }), WebsiteDecision::STALE);
+        assert_eq!(
+            open(EvidenceKey {
+                evidence: live_open.evidence,
+                ..namesake_key
+            }),
+            WebsiteDecision::STALE
+        );
+        assert_eq!(
+            open(EvidenceKey {
+                company,
+                ..namesake_key
+            }),
+            WebsiteDecision::STALE
+        );
         assert_eq!(open(namesake_key), WebsiteDecision::STALE);
         assert!(handed_off.borrow().is_empty());
         let (live_open, _) = read();
@@ -445,8 +466,13 @@ impl Entries {
         // Inject a publisher mismatch at the connector-response boundary.
         // The real source Check persists the disposition; Open rereads it.
         let pending = entries.begin_official_check(&main, last).unwrap();
-        let reply = entries.finish_official_check(&main, pending, SourceCheckResponse::WrongPublisher).unwrap();
-        assert_eq!(serde_json::to_value(reply).unwrap(), json!({"status":"wrong_publisher"}));
+        let reply = entries
+            .finish_official_check(&main, pending, SourceCheckResponse::WrongPublisher)
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(reply).unwrap(),
+            json!({"status":"wrong_publisher"})
+        );
         let (mismatch, status) = read();
         assert_eq!(status, "wrong_publisher");
         assert_eq!(open(mismatch), WebsiteDecision::STALE);
@@ -455,8 +481,13 @@ impl Entries {
 
         // A separate deliberate Check still works after a withheld Open.
         let pending = entries.begin_official_check(&main, mismatch).unwrap();
-        let reply = entries.finish_official_check(&main, pending, SourceCheckResponse::Unavailable).unwrap();
-        assert_eq!(serde_json::to_value(reply).unwrap(), json!({"status":"unavailable"}));
+        let reply = entries
+            .finish_official_check(&main, pending, SourceCheckResponse::Unavailable)
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(reply).unwrap(),
+            json!({"status":"unavailable"})
+        );
         let (last, _) = read();
         println!("\nKAREERO_COMPANY_SHELF_CHECK website exact=1 crossed=0 withdrawn=0");
         entries
