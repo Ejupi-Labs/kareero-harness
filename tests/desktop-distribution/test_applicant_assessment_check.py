@@ -273,6 +273,85 @@ class AssessmentChecks(unittest.TestCase):
         self.assertEqual(driver.company_failure_evidence("company-reader", self.failed_report("company-reader", [known])),
                          (None, None))
 
+    def test_only_one_complete_employer_failure_identifies_a_writer_or_reader(self):
+        case = driver.SELECTED_EMPLOYER
+        restart = driver.COMPANY_FIXTURE_SOURCE + "/writer/source_check/employer_restart.rs"
+        panic = f"thread '{CASES[case]}' (401) panicked at {restart}:148:24:"
+        for role, source in (("writer", "employer-choice"), ("reader", "employer-restart"),
+                             ("writer", "source-check")):
+            marker = f"EMPLOYER_CHILD_FAILURE {role} {source} 217"
+            failure = self.failed_report(case, [marker, panic])
+            evidence = ((role, "failed"), (source, 217))
+            self.assertEqual(driver.company_failure_evidence(case, failure), evidence)
+            for bad in (failure.replace(marker, marker + "\n" + marker),
+                        failure.replace(marker, marker + " /private"),
+                        failure.replace(marker, marker.replace(role, "other")),
+                        failure.replace(marker, marker.replace(source, "private")),
+                        failure.replace(marker, marker.replace("217", "1025")),
+                        failure.replace(marker, marker.replace("217", "01")),
+                        self.failed_report(case, [panic, marker]),
+                        self.failed_report(case, [marker, panic, panic]),
+                        self.failed_report(case, [CHECKS[case], marker, panic]),
+                        failure.replace("running 1 test\n", "").replace(marker, "running 1 test\n" + marker),
+                        failure.replace("0.01s", "0.01s unexpected"),
+                        failure.replace("826 filtered out; finished in 0.01s", "partial"),
+                        failure + "/private/more\n",
+                        failure.replace(restart, "/private/" + restart)):
+                self.assertEqual(driver.company_failure_evidence(case, bad), (None, None))
+        self.assertEqual(driver.company_failure_evidence(case, self.failed_report(case, [panic])),
+                         (None, ("employer-restart", 148)))
+
+    def test_child_failure_is_classified_after_group_retirement_and_disposal_without_its_output(self):
+        case = driver.SELECTED_EMPLOYER
+        path = driver.COMPANY_FIXTURE_SOURCE + "/writer/source_check/employer_restart.rs"
+        report = self.failed_report(case, [
+            "EMPLOYER_CHILD_FAILURE reader employer-choice 347",
+            f"thread '{CASES[case]}' panicked at {path}:82:23:",
+            "private original decision and owner",
+        ])
+        with tempfile.TemporaryDirectory() as name:
+            home = Path(name)
+            with patch.object(driver.subprocess, "Popen") as launch, \
+                    patch.object(driver.subprocess, "run", return_value=Mock(stdout=CASES[case] + ": test\n")), \
+                    patch.object(driver, "require_retired_group") as retired, patch("builtins.print") as printed:
+                child = launch.return_value.__enter__.return_value
+                child.pid = 901
+                child.returncode = 101
+                child.communicate.return_value = (report.encode(), None)
+                with self.assertRaises(CheckFailed):
+                    driver.prove_case(home, Path("tests"), case)
+                retired.assert_called_once_with(901)
+                printed.assert_called_once_with(
+                    f"Company assessment {case} native failed last reader failed panic employer-choice line 347",
+                    flush=True)
+                self.assertEqual(list(home.iterdir()), [])
+                for invalid in (b"\xff", b"private", report.encode() + b"x" * (1024 * 1024)):
+                    child.communicate.return_value = (invalid, None)
+                    with self.assertRaises(subprocess.CalledProcessError) as raised:
+                        driver.employer_visit(["tests", CASES[case]], home, {}, 120)
+                    self.assertIsNone(raised.exception.output)
+                    self.assertEqual(raised.exception.evidence, (None, None))
+
+    def test_pending_decision_failures_cannot_borrow_the_cold_company_case(self):
+        case = "original_account_reopens_the_pending_request_and_anchors_its_exact_successor"
+        path = "src/applicant_enrollment_bootstrap/linux/anchor/report_store/exclusion_store/tests.rs"
+        panic = f"thread '{CASES[case]}' panicked at {path}:129:21:"
+        result = self.failed_report(case, [panic])
+        self.assertEqual(driver.company_failure_evidence(case, result), (None, ("employer-original", 129)))
+        for denied in (self.failed_report(case, ["EMPLOYER_CHILD_FAILURE reader employer-choice 347", panic]),
+                       result.replace("tests.rs", "transaction_tests.rs"), result.replace(":129:", ":1025:")):
+            self.assertEqual(driver.company_failure_evidence(case, denied), (None, None))
+        with tempfile.TemporaryDirectory() as name:
+            home = Path(name)
+            with patch.object(driver, "invoke", side_effect=[CASES[case] + ": test\n",
+                    subprocess.CalledProcessError(101, ["tests"], output=result)]), patch("builtins.print") as printed:
+                with self.assertRaises(CheckFailed):
+                    driver.prove_case(home, Path("tests"), case)
+                self.assertEqual(list(home.iterdir()), [])
+                printed.assert_called_once_with(
+                    f"Company assessment {case} native failed last unknown panic employer-original line 129",
+                    flush=True)
+
     def test_company_case_emits_fixed_native_failure_after_disposing_the_case(self):
         case = "company-existing"
         source = "src/saved_goal_entries/application_history/tests.rs"
