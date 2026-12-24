@@ -1,5 +1,6 @@
 import { previousReportSaves, registeredPreviousReportSaves, type PreviousReportSaves, type OriginalReportReceipt } from './previous-report-saves';
 import { invoke } from '@tauri-apps/api/core';
+import { personalApplicationReports, type PersonalReports } from './personal-application-reports';
 import { isGoalId, waitForNativeResponse, type Invoke } from './local-goals';
 import type { SavedGoalFeatureEntry } from './retained-search-entry';
 
@@ -55,6 +56,9 @@ export function mountPriorApplicationHistory(
   back: () => void, reports?: PriorApplicationReports, call: Invoke = invoke, originalSaves?: PreviousReportSaves,
 ) {
   const doc = host.ownerDocument;
+  const personal = personalApplicationReports(call, posting);
+  let personalOnly = false;
+  function reportWriter() { return personalOnly ? personal : reports; }
   let live = true;
   const lifetime = new AbortController();
   // Inserting even plain text inside a selected range changes the applicant's selected words.
@@ -126,7 +130,7 @@ export function mountPriorApplicationHistory(
   title.focus();
 
   function openForm(focusFields: boolean) {
-    if (!live || !entry || !reports || record.disabled) return;
+    if (!live || !entry || !reportWriter() || record.disabled) return;
     noReports.remove();
     record.hidden = true;
     record.disabled = true;
@@ -209,7 +213,8 @@ export function mountPriorApplicationHistory(
     });
 
     async function submit(request: ReportRequest, action: HTMLButtonElement) {
-      if (!live || !entry || !reports || busy || committed) return;
+      const writer = reportWriter();
+      if (!live || !entry || !writer || busy || committed) return;
       busy = true;
       let settled = false;
       presentOutsideSelection([status], () => {
@@ -236,7 +241,7 @@ export function mountPriorApplicationHistory(
           original = request;
         }
         reply = await waitForNativeResponse(entry.useCurrent(child => action === save
-          ? reports.save(child, request) : reports.check(child, request)), 10_000);
+          ? writer.save(child, request) : writer.check(child, request)), 10_000);
       } catch { /* The original local operation may have committed. */ }
       finally { watch.abort(); settled = true; }
       if (!live) return;
@@ -326,12 +331,22 @@ export function mountPriorApplicationHistory(
     });
   });
   const newActionArea = element('div');
-  const previous = previousReportSaves(doc, posting, entry, originalSaves ?? registeredPreviousReportSaves(call, posting), lifetime.signal, presentOutsideSelection, title, newActionArea, offered => {
+  const registered = registeredPreviousReportSaves(call, posting);
+  const previous = previousReportSaves(doc, posting, entry, originalSaves ?? {
+    checkByReadingOriginals: true,
+    async read(child) {
+      if (!personalOnly) return registered.read(child);
+      return await personal.read(child) ?? { kind: 'unavailable' };
+    },
+  }, lifetime.signal, presentOutsideSelection, title, newActionArea, offered => {
+    const writer = reportWriter();
     newActionArea.replaceChildren();
-    if (offered && typeof reports?.save === 'function' && typeof reports.check === 'function') {
+    if (offered && typeof writer?.save === 'function' && typeof writer.check === 'function') {
       record.disabled = false;
-      newActionArea.append(element('p', 'Record a separate applicant report for this posting.'), record);
-    } else if (!reports?.save || !reports.check) {
+      newActionArea.append(element('p', personalOnly
+        ? 'Add an application you sent outside Kareero. This saves a record on this device.'
+        : 'Record a separate applicant report for this posting.'), record);
+    } else if (!writer?.save || !writer.check) {
       newActionArea.append(element('p', 'Recording a prior application is unavailable.'));
     }
   });
@@ -356,9 +371,10 @@ export function mountPriorApplicationHistory(
   doc.addEventListener('focusin', e => { if (e.target !== more) ownsMoreFocus = false; }, { signal: lifetime.signal });
   doc.defaultView?.addEventListener('blur', () => { ownsMoreFocus = false; }, { signal: lifetime.signal });
 
-  function showPage(page: HistoryPage, after: string | null) {
+  function showPage(page: HistoryPage | PersonalReports, after: string | null) {
     loading = false;
-    cursor = page.continuation ?? null;
+    personalOnly = 'originals' in page;
+    cursor = 'continuation' in page ? page.continuation ?? null : null;
     if (cursor) seenCursors.add(cursor);
     const additions = page.reports.map(report => {
       const row = reportSummary(doc, report, 'h2');
@@ -368,10 +384,11 @@ export function mountPriorApplicationHistory(
     });
     reportRows.append(...additions);
     if (page.reports.length) lastReportId = page.reports[page.reports.length - 1].reportId;
-    else if (!after) reportRows.append(noReports);
+    else if (!after && (!('originals' in page) || !page.originals.length)) reportRows.append(noReports);
 
-    // Every successful page returns the complete, current attempt facet.
-    attemptRows.replaceChildren(...page.attempts.map(attempt => {
+    if ('originals' in page) {
+      attemptRows.replaceChildren(element('p', 'Applications sent through Kareero are unavailable.'));
+    } else attemptRows.replaceChildren(...page.attempts.map(attempt => {
       const group = element('section');
       group.append(element('h2', 'Kareero application'), element('p', attempt.reference), element('p', attempt.preview),
         element('p', attempt.outcome), element('p', attempt.receipt ?? 'No confirmed delivery receipt'));
@@ -379,9 +396,14 @@ export function mountPriorApplicationHistory(
     }));
     if (!after) {
       status.textContent = '';
-      content.append(previous.panel, reportRows, attemptRows, more, newActionArea);
-      if (cursor) status.after(moreStatus);
-      void previous.open();
+      if ('originals' in page) {
+        content.append(attemptRows, newActionArea, reportRows, previous.panel);
+        previous.openVerified(page);
+      } else {
+        content.append(previous.panel, reportRows, attemptRows, more, newActionArea);
+        if (cursor) status.after(moreStatus);
+        void previous.open();
+      }
     } else {
       moreStatus.textContent = cursor ? 'More reported applications loaded.' : 'All reported applications shown.';
       if (ownsMoreFocus && doc.hasFocus() && doc.activeElement === more && !doc.getSelection()?.toString()) {
@@ -400,11 +422,20 @@ export function mountPriorApplicationHistory(
   async function readPage(after: string | null) {
     try {
       if (!entry || !await currentPosting() || !live) throw new Error('Unavailable');
-      const raw = await waitForNativeResponse(entry.useCurrent(child => reports
-        ? reports.read(child, after)
-        : call('read_prior_application_history', { input: { entry: child, after } })), 10_000);
-      if (!live) return;
-      const page = checkedHistoryPage(raw, posting, lastReportId, seenCursors, !reports);
+      let page: HistoryPage | PersonalReports | null;
+      try {
+        const raw = await waitForNativeResponse(entry.useCurrent(child => reports
+          ? reports.read(child, after)
+          : call('read_prior_application_history', { input: { entry: child, after } })), 10_000);
+        if (!live) return;
+        page = checkedHistoryPage(raw, posting, lastReportId, seenCursors, !reports);
+      } catch {
+        // The separate, local authority can still establish personal reports
+        // when there is no complete attempt reader. Never splice in a page.
+        if (after || reports || originalSaves || !live || !await currentPosting() || !live) throw new Error('Unavailable');
+        page = await waitForNativeResponse(entry.useCurrent(child => personal.read(child)), 10_000);
+        if (!live) return;
+      }
       if (!page) throw new Error('Unavailable');
       const affected = after ? [reportRows, attemptRows, more, moreStatus] : [content, status];
       presentOutsideSelection(affected, deferred => {
