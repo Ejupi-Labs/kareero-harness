@@ -1457,7 +1457,7 @@ class OriginalDraftArrival(unittest.TestCase):
     reviewed = 'Save this document Reviewed revision 1. File not yet saved.'
     version = '12345678-1234-4234-8234-123456789abc'
 
-    def fixture(self):
+    def fixture(self, *, flat_editor=False, flat_file=False):
         events = deque()
         context = SimpleNamespace(pending=lambda: bool(events), iteration=lambda _: events.popleft()())
         listener = SimpleNamespace(register_with_app=Mock(return_value=True), deregister=Mock(return_value=True))
@@ -1469,10 +1469,10 @@ class OriginalDraftArrival(unittest.TestCase):
         doc = ArrivalNode('document web', parent=frame)
         worker = ArrivalNode('application')
         doc.registration = worker
-        draft = ArrivalNode('section', parent=doc)
+        draft = doc if flat_editor else ArrivalNode('section', parent=doc)
         ArrivalNode('heading', 'Campaign CV draft', draft)
         earlier_status = ArrivalNode('paragraph', 'A previous editor status', draft)
-        editor = ArrivalNode('section', parent=draft)
+        editor = draft if flat_file else ArrivalNode('section', parent=draft)
         ArrivalNode('heading', 'CV file', editor)
         activation = ArrivalNode('push button', 'Review CV file', editor, states={'FOCUSED', *cv.AVAILABLE})
 
@@ -1678,6 +1678,106 @@ class OriginalDraftArrival(unittest.TestCase):
                 fixture.journey.snapshot.assert_called_once_with()
                 self.assertEqual(fixture.listener.deregister.call_count, len(cv.ARRIVAL_EVENTS))
 
+    def test_both_unnamed_sections_can_share_a_workspace_with_other_headings(self):
+        for flat_editor, flat_file in ((False, True), (True, False), (True, True)):
+            with self.subTest(flat_editor=flat_editor, flat_file=flat_file):
+                fixture = self.fixture(flat_editor=flat_editor, flat_file=flat_file)
+                preceding = ArrivalNode('heading', 'Fact sections', fixture.draft)
+                fixture.draft.children.remove(preceding)
+                fixture.draft.children.insert(1, preceding)
+                fixture.tree[:] = fixture.projection()
+                fixture.journey.focus.return_value = next(item for item in fixture.tree if item['id'] is fixture.activation)
+
+                def present(_):
+                    fixture.draft.children.remove(fixture.earlier_status)
+                    fixture.earlier_status.parent = None
+                    ArrivalNode('push button', self.reviewed, fixture.editor, states=cv.AVAILABLE)
+
+                fixture.journey.key.side_effect = present
+                with self.clock():
+                    self.assertEqual(self.activate(fixture), 15)
+                fixture.journey.key.assert_called_once_with('Return')
+                fixture.journey.snapshot.assert_called_once_with()
+
+    def test_pre_input_binding_refuses_a_crossed_ambiguous_or_foreign_review_action(self):
+        for problem in ('before file heading', 'after another heading', 'duplicate heading', 'different branch'):
+            with self.subTest(problem=problem):
+                fixture = self.fixture(flat_file=problem != 'different branch')
+                if problem in ('after another heading', 'duplicate heading'):
+                    title = 'CV file' if problem == 'duplicate heading' else 'Other file'
+                    heading = ArrivalNode('heading', title, fixture.editor)
+                    fixture.editor.children.remove(heading)
+                    fixture.editor.children.insert(-1, heading)
+                else:
+                    fixture.editor.children.remove(fixture.activation)
+                    if problem == 'different branch':
+                        fixture.activation.parent = ArrivalNode('section', parent=fixture.draft)
+                        fixture.activation.parent.children.append(fixture.activation)
+                    else:
+                        fixture.editor.children.insert(-1, fixture.activation)
+                fixture.tree[:] = fixture.projection()
+                fixture.journey.focus.return_value = next(item for item in fixture.tree if item['id'] is fixture.activation)
+
+                with (self.clock(), self.assertRaisesRegex(
+                        cv.WindowFailure, '^campaign-draft-original-review-arrival-binding$')):
+                    self.activate(fixture)
+                fixture.journey.key.assert_not_called()
+
+    def test_a_retained_handle_can_present_a_genuinely_new_review_or_saved_version(self):
+        for stage in ('review', 'save'):
+            with self.subTest(stage=stage):
+                fixture = self.fixture(flat_editor=True, flat_file=True)
+                retained = fixture.activation
+                result = self.reviewed
+                if stage == 'save':
+                    fixture.activation.name = self.reviewed
+                    retained = ArrivalNode('paragraph', 'Saving the retained file…', fixture.editor)
+                    result = f'Saved file version {self.version}'
+                fixture.tree[:] = fixture.projection()
+                fixture.journey.focus.return_value = next(item for item in fixture.tree if item['id'] is fixture.activation)
+
+                def present(_):
+                    retained.name = result
+
+                fixture.journey.key.side_effect = present
+                with self.clock():
+                    self.assertEqual(self.activate(fixture, stage), 15)
+                fixture.journey.key.assert_called_once_with('Return')
+                fixture.journey.snapshot.assert_called_once_with()
+
+    def test_post_input_presentation_cannot_cross_the_next_heading(self):
+        fixture = self.fixture(flat_editor=True, flat_file=True)
+
+        def present(_):
+            boundary = ArrivalNode('section', parent=fixture.editor)
+            ArrivalNode('heading', 'Another file', boundary)
+            ArrivalNode('push button', self.reviewed, fixture.editor, states=cv.AVAILABLE)
+
+        fixture.journey.key.side_effect = present
+        with (self.clock(), self.assertRaisesRegex(
+                cv.WindowFailure, '^campaign-draft-original-review-arrival-no-signal-timeout$')):
+            self.activate(fixture)
+        fixture.journey.key.assert_called_once_with('Return')
+
+    def test_saved_read_requires_the_unique_inspection_action_after_file_evidence_in_the_same_region(self):
+        inspect_name = cv.action_label('Inspect exported CV', self.version)
+        start = [row('editor', 'doc', 'section'),
+                 row('editor-heading', 'editor', 'heading', 'Campaign CV draft'),
+                 row('file', 'editor', 'section'),
+                 row('file-heading', 'file', 'heading', 'CV file')]
+        evidence = [row('name', 'file', 'paragraph', cv.FILENAME),
+                    row('version', 'file', 'paragraph', f'Saved file version {self.version}'),
+                    row('length', 'file', 'paragraph', 'Revision 1 · 42 bytes')]
+        inspect = row('inspect', 'file', 'push button', inspect_name)
+        tree = [row('doc', None, 'document web'), *start]
+        self.assertEqual(cv.saved_file([*tree, *evidence, inspect])[:2], (self.version, 42))
+        for invalid in (
+                [inspect, *evidence],
+                [*evidence, row('next', 'file', 'heading', 'Another file'), inspect],
+                [*evidence, dict(inspect, parent='editor', actual_parent='editor')]):
+            with self.assertRaisesRegex(cv.WindowFailure, '^campaign-draft-original-file-inspect$'):
+                cv.saved_file([*tree, *invalid])
+
     def test_reads_a_new_editor_in_the_original_slot_without_a_notification(self):
         fixture = self.fixture()
 
@@ -1716,8 +1816,8 @@ class OriginalDraftArrival(unittest.TestCase):
         fixture.journey.snapshot.assert_called_once_with()
 
     def test_direct_arrival_refuses_moved_wrong_or_unreadable_file_sections(self):
-        for problem, detail in (('trailing section', 'document'), ('wrong heading', 'document'),
-                                ('changed owner', 'owner'), ('broken read', 'signal'), ('detached', 'document')):
+        for problem, detail in (('trailing section', 'section'), ('wrong heading', 'section'),
+                                ('changed owner', 'owner'), ('broken read', 'signal'), ('detached', 'section')):
             with self.subTest(problem=problem):
                 fixture = self.fixture()
 
