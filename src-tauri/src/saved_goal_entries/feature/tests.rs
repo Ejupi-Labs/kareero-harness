@@ -535,16 +535,14 @@ pub(crate) fn assert_first_public_routes(
             )
             .is_err()
         );
-        assert!(
-            with_held_selection(
-                issuer,
-                ApplicantPurpose::PriorApplicationHistory,
-                profile,
-                goal,
-                |_| -> Result<(), Unavailable> { panic!("unrelated applicant purpose entered") }
-            )
-            .is_err()
-        );
+        with_held_selection(
+            issuer, ApplicantPurpose::PriorApplicationHistory, profile, goal,
+            |held| {
+                assert_eq!(held.selection()?, expected);
+                assert!(held.assessment_writing_root().is_none());
+                Ok(())
+            },
+        ).unwrap();
         let parent = if agent {
             Uuid::parse_str(
                 &root

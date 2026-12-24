@@ -891,7 +891,7 @@ fn first_selected_public_reader_holds_originals_and_both_parent_routes() {
         SavedGoalFeature::VerifiedOpenings
     )));
     assert!(!issuer.permits(ApplicantPurpose::AssessmentHistory));
-    assert!(!issuer.permits(ApplicantPurpose::PriorApplicationHistory));
+    assert!(issuer.permits(ApplicantPurpose::PriorApplicationHistory));
     assert!(!issuer.permits(ApplicantPurpose::Feature(
         SavedGoalFeature::FollowedCompanies
     )));
@@ -900,6 +900,7 @@ fn first_selected_public_reader_holds_originals_and_both_parent_routes() {
         ApplicantPurpose::OpeningReview,
         ApplicantPurpose::OpeningCommit,
         ApplicantPurpose::OpeningHistory,
+        ApplicantPurpose::PriorApplicationHistory,
     ];
     let goal = Uuid::new_v4();
     for purpose in personal_purposes {
@@ -1007,6 +1008,7 @@ fn first_selected_public_reader_holds_originals_and_both_parent_routes() {
         (ApplicantPurpose::OpeningReview, false),
         (ApplicantPurpose::OpeningCommit, true),
         (ApplicantPurpose::OpeningHistory, true),
+        (ApplicantPurpose::PriorApplicationHistory, false),
     ] {
         issuer
             .with_purpose_hold(purpose, &location, goal, &mut |held| {
@@ -1025,7 +1027,6 @@ fn first_selected_public_reader_holds_originals_and_both_parent_routes() {
     }
     for purpose in [
         ApplicantPurpose::AssessmentHistory,
-        ApplicantPurpose::PriorApplicationHistory,
         ApplicantPurpose::Feature(SavedGoalFeature::FollowedCompanies),
     ] {
         assert!(
@@ -1212,5 +1213,6 @@ fn a_completed_predecessor_lends_the_first_selection_on_a_new_process_without_ch
 mod original_preparation;
 mod personal_opening;
 mod personal_opening_restart;
+mod personal_reports;
 mod writing_current_person;
 pub(crate) use writing_current_person::local_letter_test_owner;
