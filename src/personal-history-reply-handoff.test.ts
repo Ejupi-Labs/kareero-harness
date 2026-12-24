@@ -29,11 +29,11 @@ function accepted(changes: { application?: number; attempt?: string; posting?: P
   return { id: id(idNumber), status: 'sent', reviewDigest: 'b'.repeat(64), attemptId: acceptedAttempt, mandateId: null,
     receipt: { attemptId: acceptedAttempt, providerRef: 'synthetic-mail-receipt-' + idNumber, settledAt: now }, followup: null,
     review: { accountId: 'earlier-account', accountLabel: 'synthetic@example.test', accountGeneration: 'old-generation',
-      recipient: 'hiring@example.test', subject: 'Warehouse application', body: 'Synthetic material', vacancyId: row.selection.vacancyId,
-      vacancyTitle: posting.title, postingIdentity: 'c'.repeat(64), packetOperationId: operation.packetVersionId,
+      recipient: 'hiring@example.test', subject: 'Warehouse application', body: 'Synthetic material', vacancyId: changes.posting ? '9'.repeat(64) : row.selection.vacancyId,
+      vacancyTitle: posting.title, postingIdentity: (changes.posting ? 'f' : 'c').repeat(64), packetOperationId: operation.packetVersionId,
       packetVersion: 1, attachments: [{ name: 'CV.docx', bytes: 42, sha256: 'd'.repeat(64) }],
       campaignMail: { packet: { campaignId: row.campaignId, assessmentId: changes.assessment ?? row.assessmentId, operation },
-        verificationId: original.review.draft.source.officialSource!.verificationId,
+        verificationId: changes.posting ? id(320) : original.review.draft.source.officialSource!.verificationId,
         sourceUrl: (changes.posting ?? posting).sourceUrl, evidenceDigest: 'e'.repeat(64), excerpt: 'Send a CV to the hiring team.' },
     },
   };
@@ -160,7 +160,7 @@ describe('recording from the original application in Direct', () => {
     const response = f.host.querySelector<HTMLSelectElement>('.agent-reply-fields select')!;
     response.value = 'interview';
     response.dispatchEvent(new Event('input', { bubbles: true }));
-    const field = f.host.querySelector<HTMLTextAreaElement>('.agent-reply-form textarea')!;
+    const field = f.host.querySelector<HTMLTextAreaElement>('.agent-employer-replies textarea')!;
     field.value = note;
     field.dispatchEvent(new Event('input', { bubbles: true }));
     const back = await f.click('Back to application history');
