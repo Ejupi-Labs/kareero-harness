@@ -1558,6 +1558,28 @@ class OriginalDraftArrival(unittest.TestCase):
                 self.assertGreater(fixture.listener.deregister.call_count, 0)
                 self.assertEqual(fixture.journey.key.call_count, int(step == 'teardown'))
 
+    def test_arrival_does_not_replace_the_original_window_or_registration(self):
+        for problem, reason in (
+                ('window', 'window-identity'),
+                ('registration', 'campaign-draft-original-review-arrival-registration')):
+            with self.subTest(problem=problem):
+                fixture = self.fixture()
+
+                def key(_):
+                    button = ArrivalNode('push button', self.reviewed, fixture.editor, states=cv.AVAILABLE)
+                    if problem == 'window':
+                        fixture.journey.app.active.side_effect = cv.WindowFailure('window-identity')
+                    else:
+                        fixture.doc.registration = ArrivalNode('application')
+                    self.event(fixture, button)
+
+                fixture.journey.key.side_effect = key
+                with self.assertRaisesRegex(cv.WindowFailure, '^' + reason + '$'):
+                    self.activate(fixture)
+                fixture.journey.key.assert_called_once_with('Return')
+                self.assertTrue(fixture.listener.deregister.called)
+                self.assertEqual(fixture.journey.snapshot.call_count, 1)
+
     def test_first_complete_arrival_failure_does_not_wait_for_restoration(self):
         fixture = self.fixture()
         fixture.journey.key.side_effect = lambda _: self.event(
@@ -1577,6 +1599,22 @@ class OriginalDraftArrival(unittest.TestCase):
             fixture.journey.activate('Review CV file', verified=True)
         api.assert_not_called()
         fixture.journey.key.assert_called_once_with('Return')
+
+    def test_save_uses_each_original_action_then_its_own_arrival_deadline(self):
+        journey = Mock()
+        reviewed, saved = (object(), (0, 0, 100, 100)), (object(), (0, 0, 100, 100))
+        journey.activate.side_effect = [100, 200]
+        journey.arrival_snapshot.side_effect = [reviewed, saved]
+        with patch.object(cv, 'saved_file', return_value=(self.version, 42, [])):
+            self.assertEqual(cv.save_original(journey, object()), (self.version, 42))
+        self.assertEqual([entry[0] for entry in journey.mock_calls],
+                         ['scan', 'activate', 'arrival_snapshot', 'scan', 'activate', 'arrival_snapshot', 'scan', 'mark'])
+        self.assertEqual([(entry.args[0], entry.kwargs['arrival']) for entry in journey.activate.call_args_list],
+                         [('Review CV file', 'review'), (self.reviewed, 'save')])
+        self.assertEqual([entry.args for entry in journey.arrival_snapshot.call_args_list],
+                         [(100, 'review'), (200, 'save')])
+        self.assertEqual([entry.kwargs.get('arrival') for entry in journey.scan.call_args_list], [None, 100, 200])
+        journey.mark.assert_called_once_with('campaign-file-saved')
 
 
 if __name__ == '__main__':
