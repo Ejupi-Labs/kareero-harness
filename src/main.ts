@@ -79,14 +79,16 @@ type PriorHistoryRoute = { kind: 'prior-application-history'; from: Detail; post
 type VerifiedChild = SavedGoalFeatureEntry<'verified_openings'>;
 type AgentToolRoute = { child?: VerifiedChild; entry?: RetainedSearchEntry; kind: 'agent-tool'; from: AgentRoute; tool: AgentTool;
   historyBack?: HTMLButtonElement; historyBackPress?: ListingEnterPress };
+type VerifiedOpeningsRoute = { child?: VerifiedChild; kind: 'verified-openings'; from: Detail; goal: Goal; history: boolean; searchTerms?: string };
 type FollowedCompaniesRoute = {
   kind: 'followed-companies';
   from: Detail;
   goal: Goal;
   child?: SavedGoalFeatureEntry<'followed_companies'>;
   status: string;
+  searchTerms?: string;
 };
-type WorkRoute = PriorHistoryRoute | FollowedCompaniesRoute | { child?: VerifiedChild; kind: 'verified-openings'; from: Detail; goal: Goal; history: boolean } | { kind: 'goal-material-history'; from: Detail; letter?: HistoryLetterEntry } | { kind: 'today' } | { kind: 'editor' } | { kind: 'profile' } | { kind: 'directions' } | { kind: 'goal-draft' } | ListingRoute | { kind: 'applications' } | Detail | AgentRoute | AgentToolRoute;
+type WorkRoute = PriorHistoryRoute | FollowedCompaniesRoute | VerifiedOpeningsRoute | { kind: 'goal-material-history'; from: Detail; letter?: HistoryLetterEntry } | { kind: 'today' } | { kind: 'editor' } | { kind: 'profile' } | { kind: 'directions' } | { kind: 'goal-draft' } | ListingRoute | { kind: 'applications' } | Detail | AgentRoute | AgentToolRoute;
 type SettingsRoute = ({ kind: 'settings' } | { kind: 'connections' } | { kind: 'portal-passwords' } | { kind: 'career-documents' } | { kind: 'browser-companion' } | { kind: 'vacancy-sources' } | { kind: 'writing-preferences' })
   & { from: WorkRoute; entry?: RetainedSearchEntry; focus: string | null; direct: boolean };
 type Route = WorkRoute | SettingsRoute;
@@ -526,7 +528,10 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         };
         verifiedOpenings = page.history
           ? mountVerifiedOpeningHistory(content, page.goal, reader?.history ?? reader?.assessment, 'Back to goal', back)
-          : mountVerifiedOpenings(content, page.goal, reader, 'Back to goal', back, pendingAssessments(page.goal), verifiedEntryKey);
+          : mountVerifiedOpenings(content, page.goal, reader, 'Back to goal', back, pendingAssessments(page.goal), verifiedEntryKey, {
+            terms: page.searchTerms,
+            reviewCompanies: page.child ? terms => openFollowedCompanies({ page, terms }) : undefined,
+          });
       }
       return;
     }
@@ -535,7 +540,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         <h1 id="followed-companies-heading" tabindex="-1" data-focus="followed-companies-heading">Followed companies</h1>
         <p id="followed-companies-goal" class="followed-companies-goal">${escapeHtml(route.goal.title)}</p>
         <div id="followed-companies-answer" role="status" aria-live="off" aria-atomic="true"><p id="followed-companies-status" class="followed-companies-status">${escapeHtml(route.status)}</p></div>
-        <div class="actions">${button('Back to goal', 'back-from-followed-companies', { secondary: true })}</div>
+        <div class="actions">${button(route.searchTerms === undefined ? 'Back to goal' : 'Back to search results', 'back-from-followed-companies', { secondary: true })}</div>
         <div data-followed-companies-workspace></div>
       </section>`;
       if (companyOpener) {
@@ -854,8 +859,9 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     } else showToday(route.kind);
   }
 
-  function openFollowedCompanies() {
-    const from = route;
+  function openFollowedCompanies(reopening?: { page: VerifiedOpeningsRoute; terms: string }) {
+    if (reopening && (route !== reopening.page || reopening.page.history)) return;
+    const from = reopening?.page.from ?? route;
     if (from.kind !== 'detail' || from.state !== 'ready' || !from.goal) return;
     const goal = from.goal;
     const active = doc.activeElement;
@@ -865,10 +871,11 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       const owns = focusVersion === initialFocus && doc.activeElement === active && stillReading() &&
         !doc.hidden && doc.hasFocus();
       epoch++;
-      const child = from.entry?.openFeature('followed_companies');
+      const parent = reopening ? { ...from, entry: reopening.page.child?.returnToParent() } : rememberOpenSources(from);
+      const child = parent.entry?.openFeature('followed_companies');
       const heldStatus = companyEntryUnavailable;
       const page: FollowedCompaniesRoute = {
-        kind: 'followed-companies', from: rememberOpenSources(from), goal, child,
+        kind: 'followed-companies', from: parent, goal, child, searchTerms: reopening?.terms,
         status: child ? companyOpeningStatus : heldStatus,
       };
       const wrapper = active instanceof HTMLButtonElement && active.matches('[data-action="open-followed-companies"]')
@@ -929,9 +936,15 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
 
   function returnFromFollowedCompanies() {
     if (route.kind !== 'followed-companies' || !mayLeavePrivateExperience()) return;
-    const { from, child } = route;
+    const { from, child, searchTerms, goal } = route;
     const entry = child ? child.returnToParent() : from.entry;
     epoch++;
+    if (searchTerms !== undefined) {
+      route = { kind: 'verified-openings', from: { ...from, entry }, goal, history: false, searchTerms,
+        child: entry?.openFeature('verified_openings') };
+      render();
+      return;
+    }
     route = { ...from, entry };
     render('open-followed-companies');
   }
@@ -1530,10 +1543,16 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       verifiedEntryKey = verifiedOpeningActivationKey(event);
     }
     if (event.defaultPrevented || event.isComposing) return;
-    if (event.target instanceof HTMLButtonElement && event.target.matches('[data-action="open-followed-companies"]')) {
+    if (event.target instanceof HTMLButtonElement && event.target.matches('[data-action="open-followed-companies"], [data-review-followed-companies]')) {
       const key = verifiedOpeningActivationKey(event);
       if (key && event.repeat) { event.preventDefault(); return; }
       if (key) companyEntryKey = key;
+    }
+    if (route.kind === 'followed-companies' && route.searchTerms !== undefined && event.target instanceof HTMLButtonElement
+      && event.target.matches('[data-action="back-from-followed-companies"]')) {
+      const key = verifiedOpeningActivationKey(event);
+      if (key && event.repeat) { event.preventDefault(); return; }
+      if (key) verifiedEntryKey = key;
     }
     if (route.kind === 'agent-tool' && route.tool.kind === 'verified-opening-history') {
       const earlier = route.historyBackPress;

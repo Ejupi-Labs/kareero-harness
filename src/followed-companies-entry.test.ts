@@ -2677,3 +2677,67 @@ it('never offers an original-form retry from a saved-row Check', async () => {
   expect(root.querySelector('[data-company-reason]')?.textContent).toBe(detail.reason);
   expect(call.mock.calls.some(([name]) => name === 'submit_company_follow')).toBe(false);
 });
+
+it('reviews employers as a sibling of Direct search and reopens the same query at a fresh first page', async () => {
+  const continuation = { offset: 20, seal: 'd'.repeat(64) };
+  const refreshed = deferred<{ openings: unknown[]; next: null; unavailableSources: string[] }>();
+  const opening = { reference: 'a'.repeat(64), title: 'Earlier search row', employer: 'Exact Works',
+    identity: { authority: 'greenhouse', tenant: 'exact-works', postingId: '44' }, verificationId: id(10),
+    apiUrl: 'https://boards-api.greenhouse.io/v1/boards/exact-works/jobs/44',
+    sourceUrl: 'https://boards.greenhouse.io/exact-works/jobs/44', observedAt: 1760700000,
+    responseSha256: 'b'.repeat(64), contentSha256: 'c'.repeat(64), textSha256: 'e'.repeat(64), originGoalLabel: null };
+  const call = vi.fn<Invoke>(async (command, args) => {
+    const input = args?.input as { entry: string; request?: { terms: string; continuation: unknown } };
+    switch (command) {
+      case 'open_saved_goal_entry': return { goal, entry: id(2) };
+      case 'enter_verified_openings': return input.entry === id(2) ? id(3) : id(7);
+      case 'return_from_verified_openings': return id(4);
+      case 'enter_followed_companies': return id(5);
+      case 'read_followed_companies_shelf': return { status: 'unavailable' };
+      case 'return_from_followed_companies': return id(6);
+      case 'leave_saved_goal_entry': return null;
+      case 'goal_campaign_search':
+        if (input.entry === id(7)) return refreshed.promise;
+        if (input.request?.continuation) return { openings: [], next: null, unavailableSources: ['employer_unconfirmed'] };
+        if (input.request?.terms) return { openings: [opening], next: continuation, unavailableSources: [] };
+        return { openings: [], next: null, unavailableSources: [] };
+      default: throw new Error(`Unexpected navigation command: ${command}`);
+    }
+  });
+  const control = (label: string) => {
+    const matching = [...root.querySelectorAll('button')].find(button => button.textContent === label);
+    if (!matching) throw new Error(`Missing control: ${label}`);
+    return matching;
+  };
+  await openSavedGoal(call);
+  action('verified-openings').click();
+  const input = root.querySelector<HTMLInputElement>('#verified-opening-terms')!;
+  input.value = 'Rail electronics';
+  input.dispatchEvent(new Event('input'));
+  input.form!.requestSubmit();
+  await vi.waitFor(() => expect(root.textContent).toContain(opening.title));
+  control('Next page of verified openings').click();
+  const review = await vi.waitFor(() => control('Review followed companies'));
+  review.focus();
+  review.click();
+  await vi.waitFor(() => expect(status()).toBe('Saved company records are unavailable.'));
+  expect(root.querySelector('#verified-opening-terms')).toBeNull();
+  expect(root.querySelector('#followed-companies-goal')?.textContent).toBe(goal.title);
+  expect(root.textContent).not.toContain(opening.employer);
+  expect(call).toHaveBeenCalledWith('return_from_verified_openings', entryInput(id(3)));
+  expect(call).toHaveBeenCalledWith('enter_followed_companies', entryInput(id(4)));
+  expect(call).toHaveBeenCalledWith('read_followed_companies_shelf', entryInput(id(5)));
+  expect(action('back-from-followed-companies').textContent).toBe('Back to search results');
+  action('back-from-followed-companies').click();
+  await vi.waitFor(() => expect(call).toHaveBeenCalledWith('goal_campaign_search', { input: {
+    action: 'current_verified_opening', entry: id(7), request: { action: 'search', terms: 'Rail electronics', continuation: null },
+  } }));
+  expect(call).toHaveBeenCalledWith('return_from_followed_companies', entryInput(id(5)));
+  expect(call).toHaveBeenCalledWith('enter_verified_openings', entryInput(id(6)));
+  expect(call.mock.calls.filter(([command]) => command === 'open_saved_goal_entry')).toHaveLength(1);
+  expect(root.querySelector<HTMLInputElement>('#verified-opening-terms')?.value).toBe('Rail electronics');
+  expect(root.querySelector('.verified-opening-results li')).toBeNull();
+  expect(root.textContent).not.toContain(opening.title);
+  refreshed.resolve({ openings: [], next: null, unavailableSources: [] });
+  await vi.waitFor(() => expect(root.textContent).toContain('No verified openings match this search.'));
+});
