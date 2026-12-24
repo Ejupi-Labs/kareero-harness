@@ -28,6 +28,8 @@ use serde_json::Value;
 use serde_json::json;
 use time::OffsetDateTime;
 
+mod cold_replay;
+
 const PAGE: &str = "https://rail.example/teams/rail/jobs/engineer";
 const BOARD: &str = "https://boards.greenhouse.io/synthetic/jobs/42";
 const OTHER_PAGE: &str = "https://rail.example/teams/signal/jobs/engineer";
@@ -702,6 +704,22 @@ fn discovery_joins_the_real_enrolled_company_and_policy_owners() {
         DiscoveryMatch::Clear(saved.company)
     );
 
+    let cold_history = personal(
+        reopened_child,
+        json!({"action":"history","continuation":null}),
+    )
+    .unwrap();
+    assert!(
+        cold_replay::prove(
+            &fixture,
+            [goal, later_goal],
+            &assessed,
+            &receipt,
+            &cold_history
+        ),
+        "the isolated cold assessment replay did not preserve the original receipt and stores"
+    );
+    assert_eq!(pages(reopened_child), [BOARD, OTHER_BOARD]);
     local_letter_test_owner::retire(&fixture);
     assert!(original(reopened_child).is_err());
     println!("PROTECTED_EMPLOYER_DISCOVERY_ENROLLED_OWNER_CONFIRMED");
