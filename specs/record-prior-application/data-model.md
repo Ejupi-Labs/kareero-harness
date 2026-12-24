@@ -77,3 +77,5 @@ The [official vacancy writer](../../src-tauri/src/vacancy_store.rs) stores a can
 ## Campaign email shown in personal History
 
 [AC-003c](contracts/read-the-original-campaign-email.md) projects one existing mail attempt or a proved empty channel for the current child. Its reference is the original attempt ID, a canonical lowercase hyphenated RFC 4122 version 4 UUID. Its preview is the original reviewed vacancy title. A null receipt carries the existing uncertainty. The public posting fields are a display check only. No added record, durable key, report admission, continuation or access token survives this read.
+
+[AC-003d](contracts/read-the-accepted-campaign-email.md) adds an accepted result only for the existing settled mail source and its original matching receipt. Its four fields are status, posting, reference and preview. The original provider identifier and time remain private. This result carries no new authority and makes no claim about arrival at the employer.
