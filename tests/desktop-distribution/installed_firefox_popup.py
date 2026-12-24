@@ -73,6 +73,9 @@ STAMP = re.compile(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z) \(UTC\)")
 STATES = ("FOCUSED", "FOCUSABLE", "SHOWING", "VISIBLE", "SENSITIVE", "ENABLED", "SELECTED", "ACTIVE", "EDITABLE",
           "DEFUNCT")
 BUTTON_ROLES = BUTTONS + ("toggle button",)
+PERMISSION_INTERACTIVE_ROLES = {*BUTTON_ROLES, "check box", "radio button", "switch", "link", "menu item",
+                                "check menu item", "radio menu item", "entry", "combo box", "slider", "spin button"}
+PERMISSION_INTERACTIVE_STATES = {"FOCUSABLE", "FOCUSED", "EDITABLE", "SELECTED"}
 VISIBLE = {"VISIBLE", "SHOWING"}
 ENABLED = {"VISIBLE", "ENABLED", "SENSITIVE"}
 # about:debugging passes about-debugging-tmp-extension-install-message
@@ -1136,6 +1139,10 @@ def native_permission_fragments(chrome):
     return relevant, visible
 
 
+def permission_interactive(row):
+    return row["role"] in PERMISSION_INTERACTIVE_ROLES or bool(row["states"] & PERMISSION_INTERACTIVE_STATES)
+
+
 def stock_permission_caption(scope, reject):
     descriptions = [row for row in scope if has_permission_mark(row, "caption")]
     if not descriptions:
@@ -1154,7 +1161,10 @@ def stock_permission_caption(scope, reject):
     description = descriptions[0]
     if any(row is not description and not picker_descendant(row, description) for row in matching):
         reject("duplicates")
-    rows = [row for row in scope if picker_descendant(row, description) and caption_values(row)]
+    descendants = [row for row in scope if picker_descendant(row, description)]
+    if any(permission_interactive(row) for row in (description, *descendants)):
+        reject("wording-conflict")
+    rows = [row for row in descendants if caption_values(row)]
     # The XUL description may report one flattened string, or the exact
     # bold add-on name and its following localized suffix as separate rows.
     full = {PERMISSION_CAPTION}
@@ -1163,9 +1173,6 @@ def stock_permission_caption(scope, reject):
         reject("wording-conflict")
     pieces = ({ADDON}, {PERMISSION_CAPTION_SUFFIX})
     if any(caption_values(row) not in (*pieces, full) for row in rows):
-        reject("wording-conflict")
-    if any(row["role"] in BUTTONS or row["states"] & {"EDITABLE", "FOCUSABLE", "FOCUSED"}
-           for row in (description, *rows)):
         reject("wording-conflict")
     split = [row for row in rows if caption_values(row) in pieces]
     if split:
@@ -1185,9 +1192,12 @@ def stock_permission_wording(scope, reject):
     headings = [[row for row in scope if row["role"] in ("heading", "label", "section", "static", "text")
                  and title in caption_values(row)] for title in PERMISSION_LABELS[1:3]]
     for title, matches in zip(PERMISSION_LABELS[1:3], headings, strict=True):
-        if any(caption_values(row) != {title} for row in matches):
+        if any(permission_interactive(row) or not caption_values(row) <= {title} for heading in matches
+               for row in scope if row is heading or picker_descendant(row, heading)):
             reject("wording-conflict")
 
+    if any(has_permission_mark(row, "permissions") and has_permission_mark(row, "collection") for row in scope):
+        reject("permissions")
     items = [row for row in scope if (has_permission_mark(row, "list-item") or row["role"] == "list item")
              and (caption_values(row) or VISIBLE <= row["states"])]
     groups = []
@@ -1195,20 +1205,28 @@ def stock_permission_wording(scope, reject):
     for mark, word in zip(("permissions", "collection"), PERMISSION_ITEMS, strict=True):
         matches = [item for item in items if {text.removeprefix("• ") for text in caption_values(item)} == {word}]
         lists = [row for row in scope if has_permission_mark(row, mark)]
+        if not lists:
+            lists = [row for row in scope if row["role"] == "list" and
+                     not (has_permission_mark(row, "permissions") or has_permission_mark(row, "collection")) and
+                     any(picker_descendant(item, row) for item in matches)]
         if len(lists) > 1 or any(not picker_descendant(item, lists[0]) for item in matches if lists):
             reject("permissions")
         if any(not has_permission_mark(item, "list-item") and word in caption_values(item) and not lists
                for item in matches):
             reject("permissions")
-        for item in matches:
-            for leaf in scope:
-                if not picker_descendant(leaf, item) or not caption_values(leaf):
-                    continue
-                if (leaf["role"] in BUTTONS or leaf["states"] & {"FOCUSABLE", "FOCUSED", "EDITABLE"}
-                        or not caption_values(leaf) <= {word, "• " + word, "•"}):
-                    reject("permissions")
-                if VISIBLE <= leaf["states"]:
-                    evidence.append(leaf)
+        if lists:
+            container = lists[0]
+            contents = [row for row in scope if row is container or picker_descendant(row, container)]
+        else:
+            contents = [row for row in scope if any(row is item or picker_descendant(row, item) for item in matches)]
+        for row in contents:
+            words = caption_values(row)
+            on_item = any(row is item or picker_descendant(row, item) or picker_descendant(item, row)
+                          for item in matches)
+            if permission_interactive(row) or words and (not on_item or not words <= {word, "• " + word, "•"}):
+                reject("permissions")
+            if words and VISIBLE <= row["states"] and row not in matches and row not in lists:
+                evidence.append(row)
         groups.append(matches)
         observed_lists.extend(lists)
     if any(item not in (*groups[0], *groups[1]) for item in items):
@@ -1245,16 +1263,24 @@ def stock_permission_buttons(scope, reject):
                         or not typed_bounds(direct[0]["rect"], positive=True)
                         or not in_view(direct[0], wrapper["rect"])):
                     reject("duplicates")
-                if any(child not in direct and child["role"] in BUTTONS and VISIBLE <= child["states"]
-                       and picker_descendant(child, wrapper) for child in scope):
-                    reject("duplicates")
+            if any(child not in direct and permission_interactive(child) and VISIBLE <= child["states"]
+                   and picker_descendant(child, wrapper) for child in scope):
+                reject("duplicates")
             choices = direct
             witnesses.append(wrapper)
         result.append(choices)
-    if any(row["role"] in BUTTONS and VISIBLE <= row["states"] and row not in (*result[0], *result[1], *witnesses)
-           for row in scope):
+    extras = [row for row in scope if VISIBLE <= row["states"] and permission_interactive(row)
+              and row not in (*result[0], *result[1], *witnesses)]
+    if any(row["role"] in BUTTONS or caption_values(row).intersection(PERMISSION_ACTIONS) for row in extras):
         reject("duplicates")
-    return result, witnesses
+    return result, witnesses, extras
+
+
+def permission_rectangles_overlap(left, right):
+    left_x, left_y, left_width, left_height = left["rect"]
+    right_x, right_y, right_width, right_height = right["rect"]
+    return (max(left_x, right_x) < min(left_x + left_width, right_x + right_width)
+            and max(left_y, right_y) < min(left_y + left_height, right_y + right_height))
 
 
 def disputed_permission_window(chrome, context):
@@ -1338,11 +1364,11 @@ def permission_offer(rows, viewport, pid, prior=None, *, detailed=False):
     def reject(detail):
         raise CheckFailure(detail)
 
-    witnesses = []
+    witnesses, extras = [], []
     if stock:
         try:
             required, witnesses = stock_permission_wording(scope, reject)
-            choices, button_hosts = stock_permission_buttons(scope, reject)
+            choices, button_hosts, extras = stock_permission_buttons(scope, reject)
         except CheckFailure as failed:
             return refusal(failed.reason)
         required.extend(choices)
@@ -1366,16 +1392,18 @@ def permission_offer(rows, viewport, pid, prior=None, *, detailed=False):
         return incomplete("container")
     deny = [observed[-2], *(row for row in witnesses if has_permission_mark(row, "deny"))]
     allow = [observed[-1], *(row for row in witnesses if has_permission_mark(row, "allow"))]
-    for denied in deny:
-        deny_x, deny_y, deny_width, deny_height = denied["rect"]
-        for allowed in allow:
-            allow_x, allow_y, allow_width, allow_height = allowed["rect"]
-            if (max(deny_x, allow_x) < min(deny_x + deny_width, allow_x + allow_width)
-                    and max(deny_y, allow_y) < min(deny_y + deny_height, allow_y + allow_height)):
-                return refusal("overlap")
+    if any(permission_rectangles_overlap(left, right) for left in deny for right in allow):
+        return refusal("overlap")
+    if any(not typed_bounds(row["rect"], positive=True) or
+           any(permission_rectangles_overlap(row, target) for target in (*deny, *allow)) for row in extras):
+        return refusal("overlap")
+    # Keep the whole observed stock subtree, including a neutral wrapper or
+    # non-overlapping link. Each subsequent proof must still explain that
+    # inventory before the same physical Allow can be used.
+    retained = sorted(scope, key=lambda row: row["path"]) if stock else observed
     evidence = tuple((native_identity(row), row["role"], row["name"], frozenset(row["states"]), row["rect"],
-                      row["text"], row.get("permission_marks"))
-                     for row in (root, *observed, *witnesses))
+                      row["text"], row["description"], row.get("permission_marks"))
+                     for row in (root, *retained))
     offer = PermissionOffer(context, native_identity(root), evidence, observed[-1])
     return "live", offer
 
