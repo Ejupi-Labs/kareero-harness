@@ -11,6 +11,12 @@ use private_sqlite::{PreparedRows, PrivateStoreUnavailable};
 use rusqlite::{OptionalExtension, Row, params};
 use uuid::Uuid;
 
+mod details;
+pub(crate) use details::{
+    CompanyCheckStatus, CompanyDetail, CompanyObservation, SavedCompany, read_company,
+    read_company_history, saved_companies,
+};
+
 type Result<T> = std::result::Result<T, PrivateStoreUnavailable>;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -92,13 +98,20 @@ impl RecordedOutcome {
         })
     }
 
-    fn by_request(rows: &PreparedRows<'_>, request: Uuid) -> Result<Option<Self>> {
+    fn by_request(
+        rows: &PreparedRows<'_>,
+        request: Uuid,
+        goal: Option<Uuid>,
+    ) -> Result<Option<Self>> {
         rows.query_row(
             "SELECT request,goal,company,association,original_observation,
                      CASE WHEN length(intent_digest)=32 THEN intent_digest ELSE X'' END,outcome
              FROM followed_company_follow_outcomes
-             WHERE request=?1",
-            [request.as_bytes().as_slice()],
+             WHERE request=?1 AND (?2 IS NULL OR goal=?2)",
+            params![
+                request.as_bytes().as_slice(),
+                goal.as_ref().map(|id| id.as_bytes().as_slice())
+            ],
             Self::read,
         )
         .optional()?
@@ -186,8 +199,8 @@ pub(crate) fn confirm(
 ) -> Result<FollowReceipt> {
     require_owner(ready, follow)?;
     projection::read(rows, ready, follow.goal())?;
-    let recorded =
-        RecordedOutcome::by_request(rows, follow.request())?.ok_or(PrivateStoreUnavailable)?;
+    let recorded = RecordedOutcome::by_request(rows, follow.request(), Some(follow.goal()))?
+        .ok_or(PrivateStoreUnavailable)?;
     check_attempt(rows, ready, follow, recorded)
 }
 
@@ -296,7 +309,8 @@ fn cold_scoped(
     goal: Uuid,
     request: Uuid,
 ) -> Result<ColdReceipt> {
-    let recorded = RecordedOutcome::by_request(rows, request)?.ok_or(PrivateStoreUnavailable)?;
+    let recorded =
+        RecordedOutcome::by_request(rows, request, Some(goal))?.ok_or(PrivateStoreUnavailable)?;
     if recorded.receipt.goal != goal || recorded.receipt.request != request {
         return Err(PrivateStoreUnavailable);
     }
@@ -430,7 +444,7 @@ pub(crate) fn save(
         require_first_binding(ready, follow)?;
     }
     let labels = projection::read(rows, ready, follow.goal())?;
-    if let Some(recorded) = RecordedOutcome::by_request(rows, follow.request())? {
+    if let Some(recorded) = RecordedOutcome::by_request(rows, follow.request(), None)? {
         return check_attempt(rows, ready, follow, recorded).map(|_| ());
     }
     let observation = follow.observation();
