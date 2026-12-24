@@ -1338,7 +1338,13 @@ def panel_extras(scope, choices, button_hosts, viewport, wording=()):
             require(visible and row["role"] in ("text", "static", "label") and not row.get("permission_marks")
                     and typed_bounds(row["rect"], positive=True) and in_view(row, viewport)
                     and len(owners) == 1, "extra-label-" + visibility)
-            owner = native_identity(owners[0])
+            target = owners[0]
+            opposite = [anchor for anchor in decisions if anchor is not target and not picker_descendant(target, anchor)]
+            require(typed_bounds(target["rect"], positive=True) and in_view(row, target["rect"])
+                    and len(opposite) == 2 and all(typed_bounds(anchor["rect"], positive=True)
+                                                  and not permission_rectangles_overlap(row, anchor)
+                                                  for anchor in opposite), "label-geometry")
+            owner = native_identity(target)
             require(owner not in labels, "label-duplicate")
             labels.add(owner)
     return help_links
@@ -1818,9 +1824,10 @@ def permission_panel(rows, question, tree, pid, viewport):
                 and inner[0]["role"] in BUTTONS and caption_values(inner[0]) == {label}
                 and VISIBLE <= inner[0]["states"], "choice-witnesses")
         choices.extend(inner)
-    wording = [row for row in scope if row["role"] in ("heading", "list", "list item")
-               or (row.get("permission_marks") or set()) & {"caption", "permissions", "collection", "list-item"}
-               or caption_values(row).intersection(PERMISSION_LABELS)]
+    wording = [row for row in scope if row is not panel
+               and (row["role"] in ("heading", "list", "list item")
+                    or (row.get("permission_marks") or set()) & {"caption", "permissions", "collection", "list-item"}
+                    or caption_values(row).intersection(PERMISSION_LABELS))]
     panel_extras(scope, choices, hosts, viewport, wording)
     return native_identity(panel)
 
