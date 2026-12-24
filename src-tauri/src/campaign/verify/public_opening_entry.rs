@@ -405,6 +405,24 @@ pub(super) enum AssessmentAccess<'a> {
     ),
 }
 
+// The last source observation and the company page can expire at different
+// times. Keep no positive answer if custody checks crossed a clock boundary.
+fn confirm_qualified_second(
+    qualified: &std::cell::Cell<i64>,
+    clock: impl Fn() -> i64,
+    recheck: impl FnOnce(i64) -> std::result::Result<(), Unavailable>,
+) -> std::result::Result<(), Unavailable> {
+    let now = clock();
+    if qualified.get() != now {
+        recheck(now)?;
+        if clock() != now {
+            return Err(Unavailable);
+        }
+        qualified.set(now);
+    }
+    Ok(())
+}
+
 impl AssessmentAccess<'_> {
     fn resolve<T>(
         self,
@@ -470,18 +488,15 @@ impl AssessmentAccess<'_> {
                         let checked_at = std::cell::Cell::new(at);
                         let still_eligible = || {
                             check()?;
-                            let now = campaign::now();
-                            if checked_at.get() != now {
+                            confirm_qualified_second(&checked_at, campaign::now, |now| {
                                 let actual = discovery
                                     .qualify(held.goal, &groups, now)
                                     .map_err(|_| Unavailable)?;
                                 if actual.binding != expected {
                                     return Err(Unavailable);
                                 }
-                                checked_at.set(now);
-                                check()?;
-                            }
-                            Ok(())
+                                check()
+                            })
                         };
                         still_eligible().map_err(|_| Error::ReviewUnavailable)?;
                         let outcome = action(workspace, listing.observation, &still_eligible);
@@ -651,13 +666,21 @@ fn the_older_of_two_official_observations_can_expire_during_publication() {
         let qualified = Cell::new(86_398);
         let eligible = |now| {
             (super::positive_age(now, company) && super::positive_age(now, opening))
-                .then_some(()).ok_or(Unavailable)
+                .then_some(())
+                .ok_or(Unavailable)
         };
-        assert!(confirm_qualified_second(&qualified, || clock.get(), |now| {
-            eligible(now)?;
-            clock.set(now + 1);
-            Ok(())
-        }).is_err());
+        assert!(
+            confirm_qualified_second(
+                &qualified,
+                || clock.get(),
+                |now| {
+                    eligible(now)?;
+                    clock.set(now + 1);
+                    Ok(())
+                }
+            )
+            .is_err()
+        );
         assert_eq!(qualified.get(), 86_398);
         assert!(confirm_qualified_second(&qualified, || clock.get(), eligible).is_err());
         clock.set(86_399);

@@ -704,6 +704,8 @@ impl<'a, C: Fn() -> Result<()>> Store<'a, C> {
         // Scanning existing receipts can outlast the remaining source lifetime.
         // Confirm this applicant, posting and fact selection at publication.
         self.rejoin()?;
+        // Directory verification may cross the earlier observation's expiry.
+        (self.current)()?;
         if unsafe {
             libc::linkat(
                 libc::AT_FDCWD,

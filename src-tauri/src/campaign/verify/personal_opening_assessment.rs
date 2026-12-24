@@ -692,12 +692,11 @@ fn publish_review(
                     let current = || {
                         held.check_current().map_err(|_| Error::ReviewUnavailable)?;
                         check_facts()?;
-                        check_source().map_err(|_| Error::ReviewUnavailable)?;
                         visit(owner, |visit| visit.require_ticket(ticket))?;
                         if !positive_age(campaign::now(), observation.observed_at) {
                             return Err(Error::StaleEvidence);
                         }
-                        Ok(())
+                        check_source().map_err(|_| Error::ReviewUnavailable)
                     };
                     current()?;
                     if !positive_age(at, observation.observed_at) {
