@@ -13,6 +13,9 @@ use std::collections::BTreeMap;
 #[path = "packet_saved_cv_tests/authored.rs"]
 mod authored;
 
+#[path = "packet_saved_cv_tests/membership.rs"]
+mod membership;
+
 const REPEATED: &str = "Checked the same delivery.";
 const DOCUMENT_NAME: &str = "CV variant.docx";
 const PACKETS: &str = "campaign-document-packets.sqlite3";
