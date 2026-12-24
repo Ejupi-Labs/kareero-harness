@@ -350,7 +350,7 @@ fn actual_current_company_entry_binds_the_original_goal_and_discards_late_eviden
         .begin_company_lookup_for(&caller, child, &authority, URL.into())
         .unwrap();
     let visible = entries
-        .finish_company_lookup_for(&caller, child, &authority, admitted, observation())
+        .finish_company_lookup_for(&caller, child, &authority, admitted, (observation(), None))
         .unwrap();
     assert_eq!(visible.goal, "Original goal");
     assert_eq!(visible.source.source_url, URL);
@@ -361,7 +361,7 @@ fn actual_current_company_entry_binds_the_original_goal_and_discards_late_eviden
     let newer = enter(replacement);
     assert!(
         entries
-            .finish_company_lookup_for(&caller, child, &authority, old, observation())
+            .finish_company_lookup_for(&caller, child, &authority, old, (observation(), None))
             .is_err()
     );
     assert!(
@@ -375,7 +375,7 @@ fn actual_current_company_entry_binds_the_original_goal_and_discards_late_eviden
     authority.continuity.0.store(false, Ordering::Release);
     assert!(
         entries
-            .finish_company_lookup_for(&caller, newer, &authority, next, observation())
+            .finish_company_lookup_for(&caller, newer, &authority, next, (observation(), None))
             .is_err()
     );
 }
@@ -418,7 +418,7 @@ pub(crate) fn assert_direct_company_follow(
         let reply =
             tauri::async_runtime::block_on(entries.observe_company_source(&pending, async {
                 transports.set(transports.get() + 1);
-                ready(Ok(observation())).await
+                ready(Ok((observation(), None))).await
             }))
             .unwrap();
         entries

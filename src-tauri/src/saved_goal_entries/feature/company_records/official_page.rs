@@ -7,7 +7,8 @@ use crate::applicant_enrollment_bootstrap::linux::{
     anchor::with_original_source_writer,
     company_shelf::follow::{CompanyCheckStatus, SourceCheckCut, SourceCheckResponse},
 };
-use provider_connections::company_source::{self, CompanyObservation, ReadError};
+use super::super::company_follow::{OfficialSourceRead, read_selected_page};
+use provider_connections::company_source::{self, ReadError};
 use std::{
     cell::Cell,
     future::{Future, poll_fn},
@@ -497,9 +498,9 @@ impl PendingPageCheck {
 
     fn response(
         &self,
-        result: Result<CompanyObservation, ReadError>,
+        result: Result<OfficialSourceRead, ReadError>,
     ) -> Result<SourceCheckResponse, Unavailable> {
-        let Ok(value) = result else {
+        let Ok((value, job)) = result else {
             return Ok(SourceCheckResponse::Unavailable);
         };
         if value.source_url != self.source_url() {
@@ -509,7 +510,7 @@ impl PendingPageCheck {
         let other = value.source_proof.name != label.name
             || value.source_proof.official_domain != label.official_domain
             || value.publisher != self.detail.expected.current().publisher;
-        let Ok(reviewed) = ReviewedObservation::from_source(value) else {
+        let Ok(reviewed) = ReviewedObservation::from_source_with_opening(value, job) else {
             return Ok(SourceCheckResponse::Unavailable);
         };
         let retained = &self.detail.expected.current().source_proof;
@@ -586,7 +587,7 @@ impl Entries {
     pub(super) async fn observe_official_page(
         &self,
         pending: &PendingPageCheck,
-        transport: impl Future<Output = Result<CompanyObservation, ReadError>>,
+        transport: impl Future<Output = Result<OfficialSourceRead, ReadError>>,
     ) -> Result<SourceCheckResponse, Unavailable> {
         let mut transport = std::pin::pin!(transport);
         let key = pending.key;
@@ -756,7 +757,7 @@ impl Entries {
                 .await
                 .map_err(|_| Unavailable)??;
         let reply = self
-            .observe_official_page(&pending, company_source::read(pending.source_url()))
+            .observe_official_page(&pending, read_selected_page(pending.source_url()))
             .await?;
         let entries = Arc::clone(self);
         let current = (*window).clone();

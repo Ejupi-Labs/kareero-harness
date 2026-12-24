@@ -420,6 +420,28 @@ impl From<CompanyObservation> for CompanySourcePreview {
     }
 }
 
+pub(super) type OfficialSourceRead = (CompanyObservation, Option<company_source::CompanyJob>);
+
+/// The selected URL is read once, inside the existing cancellable authority check.
+pub(super) async fn read_selected_page(url: &str) -> Result<OfficialSourceRead, ReadError> {
+    if cfg!(feature = "verified-employer-openings") {
+        company_source::read_with_opening(url).await
+    } else {
+        company_source::read(url).await.map(|page| (page, None))
+    }
+}
+
+fn review_selected_page(
+    (page, job): OfficialSourceRead,
+) -> Result<(ReviewedObservation, CompanySourcePreview), Unavailable> {
+    let reviewed = match job {
+        None => ReviewedObservation::from_source(page.clone()),
+        Some(job) => ReviewedObservation::from_source_with_opening(page.clone(), Some(job)),
+    }
+    .map_err(|_| Unavailable)?;
+    Ok((reviewed, page.into()))
+}
+
 struct PendingLookup {
     caller: Caller,
     child: Uuid,
@@ -536,8 +558,8 @@ impl Entries {
     async fn observe_company_source(
         &self,
         pending: &PendingLookup,
-        transport: impl Future<Output = Result<CompanyObservation, ReadError>>,
-    ) -> Result<CompanyObservation, Unavailable> {
+        transport: impl Future<Output = Result<OfficialSourceRead, ReadError>>,
+    ) -> Result<OfficialSourceRead, Unavailable> {
         let mut transport = std::pin::pin!(transport);
         poll_fn(|context| {
             let result = self.with_locked_entry(&pending.caller, pending.child, |entry| {
@@ -572,17 +594,16 @@ impl Entries {
         child: Uuid,
         issuer: &dyn ApplicantAuthority,
         pending: PendingLookup,
-        value: CompanyObservation,
+        page: OfficialSourceRead,
     ) -> Result<CompanyReviewPreview, Unavailable> {
         if pending.caller != *caller
             || pending.child != child
-            || value.source_url != pending.url
+            || page.0.source_url != pending.url
             || !remained_current(&pending.continuity)
         {
             return Err(Unavailable);
         }
-        let observation =
-            ReviewedObservation::from_source(value.clone()).map_err(|_| Unavailable)?;
+        let (observation, source) = review_selected_page(page)?;
         let PendingLookup {
             token,
             goal,
@@ -648,7 +669,7 @@ impl Entries {
                 review: token,
                 goal: goal_title,
                 first_use,
-                source: value.into(),
+                source,
             })
         })
     }
@@ -671,7 +692,7 @@ impl Entries {
         .map_err(|_| Unavailable)??;
         let token = pending.token;
         let value = self
-            .observe_company_source(&pending, company_source::read(&pending.url))
+            .observe_company_source(&pending, read_selected_page(&pending.url))
             .await;
         let result = match value {
             Ok(value) => {
