@@ -118,7 +118,26 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
   let inspection: Inspection | null = null;
   let changeBlocked = false;
   const pending = new Map<string, RecoveryCard>();
-  const heldActivationKeys = new Set<string>();
+  type RecoveryPress = { control: HTMLButtonElement | null; blocked: boolean };
+  type PointerPress = RecoveryPress & { id: number };
+  const keys = new Map<string, RecoveryPress>();
+  const pointers = new Map<number, PointerPress>();
+  const released = new Map<string, PointerPress>();
+  let lastPointer: PointerPress | undefined;
+  const capture = { capture: true, signal };
+
+  function recoveryControl(target: EventTarget | null) {
+    const control = target instanceof Element ? target.closest<HTMLButtonElement>('button[data-report-recovery]') : null;
+    return control && section.contains(control) ? control : null;
+  }
+  function unavailable(control: HTMLButtonElement) {
+    return busy || control.disabled || control.getAttribute('aria-disabled') === 'true';
+  }
+  function blockRecoveryPresses(control: HTMLButtonElement) {
+    for (const presses of [keys, pointers, released]) {
+      for (const press of presses.values()) if (press.control === control) press.blocked = true;
+    }
+  }
   function activationKey(event: KeyboardEvent) {
     if (event.key === 'Enter') return event.code === 'NumpadEnter' || event.location === 3 ? 'NumpadEnter' : 'Enter';
     return event.key === ' ' ? 'Space' : null;
@@ -126,17 +145,57 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
   doc.addEventListener('keydown', event => {
     const key = activationKey(event);
     if (!key || event.isComposing) return;
-    if (event.target instanceof HTMLButtonElement && section.contains(event.target) &&
-      event.target.hasAttribute('data-report-recovery') && (event.repeat || heldActivationKeys.has(key))) {
-      event.preventDefault();
-    }
-    heldActivationKeys.add(key);
-  }, { capture: true, signal });
+    const control = recoveryControl(event.target);
+    const held = keys.has(key) || event.repeat;
+    const blocked = held || !!(control && unavailable(control));
+    if (control && blocked) event.preventDefault();
+    if (!keys.has(key)) keys.set(key, { control, blocked });
+  }, capture);
   doc.addEventListener('keyup', event => {
     const key = activationKey(event);
-    if (key) heldActivationKeys.delete(key);
-  }, { capture: true, signal });
-  doc.defaultView?.addEventListener('blur', () => heldActivationKeys.clear(), { signal });
+    if (!key) return;
+    const press = keys.get(key);
+    keys.delete(key);
+    const control = recoveryControl(event.target);
+    // Space can activate the button on release, after Check has enabled it.
+    if (key === 'Space' && control && (press?.control !== control || press.blocked || unavailable(control))) {
+      event.preventDefault();
+    }
+  }, capture);
+  doc.addEventListener('pointerdown', event => {
+    if (event.button !== 0) return;
+    const control = recoveryControl(event.target);
+    lastPointer = { id: event.pointerId, control, blocked: !!(control && unavailable(control)) };
+    pointers.set(event.pointerId, lastPointer);
+  }, capture);
+  function releasePointer(event: PointerEvent) {
+    const press = pointers.get(event.pointerId);
+    if (!press) return;
+    pointers.delete(event.pointerId);
+    press.blocked ||= event.type === 'pointercancel';
+    released.set(event.pointerType, press);
+    lastPointer = press;
+  }
+  doc.addEventListener('pointerup', releasePointer, capture);
+  doc.addEventListener('pointercancel', releasePointer, capture);
+  doc.addEventListener('click', event => {
+    const control = recoveryControl(event.target);
+    // Keyboard and assistive clicks have no pointer press to inherit.
+    if (!control || event.detail === 0) return;
+    const pointer = typeof PointerEvent !== 'undefined' && event instanceof PointerEvent ? event : null;
+    const press = pointer?.pointerType ? pointers.get(pointer.pointerId) ?? released.get(pointer.pointerType) : lastPointer;
+    if ((pointer?.pointerType && pointer.pointerId !== press?.id) ||
+      (press && (press.blocked || press.control !== control || unavailable(control)))) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+  }, capture);
+  doc.defaultView?.addEventListener('blur', () => {
+    keys.clear();
+    for (const press of pointers.values()) press.blocked = true;
+    for (const press of released.values()) press.blocked = true;
+    pointers.clear();
+  }, { signal });
   let statusVersion = 0;
   function announce(message: string, screenOnly = false) {
     const version = ++statusVersion;
@@ -278,7 +337,10 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
   function allowedToRecord() { return permitted && !busy && !changeLocked() && (!form || form.completed); }
   function setAvailable(control: HTMLButtonElement, enabled: boolean) {
     if (enabled) control.removeAttribute('aria-disabled');
-    else control.setAttribute('aria-disabled', 'true');
+    else {
+      if (control.hasAttribute('data-report-recovery')) blockRecoveryPresses(control);
+      control.setAttribute('aria-disabled', 'true');
+    }
   }
   function renderCardActions(card: ReportCard) {
     const sync = (control: HTMLButtonElement, shown: boolean, enabled: boolean) => {
@@ -306,8 +368,10 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
       if (shown) {
         if (!control.isConnected) card.actions.append(control);
         setAvailable(control, available && enabled);
-      } else if (doc.activeElement === control || selectionIn([control])) setAvailable(control, false);
-      else control.remove();
+      } else {
+        setAvailable(control, false);
+        if (doc.activeElement !== control && !selectionIn([control])) control.remove();
+      }
     }
   }
 
@@ -519,6 +583,7 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
     const save = make('button', 'Save application report', 'button button-primary');
     save.type = 'submit'; save.setAttribute('aria-disabled', 'true');
     const check = button('Check this report', () => { if (next.request) void submit(next.request, check, 'check'); });
+    check.dataset.reportRecovery = '';
     check.hidden = true;
     const actions = make('div', '', 'actions form-actions'); actions.append(save);
     node.append(make('h2', 'Record a prior application'), channelLabel, dateLabel, actions);
@@ -610,13 +675,15 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
 
     if (reply?.kind !== 'committed_original') {
       let refreshed = false;
-      if (checking) {
-        // Check the original without settling it. A complete read may expose
-        // a retained admission for the just-submitted form, but not a receipt
-        // for this request unless Check itself returned the matching receipt.
+      const observed = reply?.kind;
+      if (checking && (observed === 'unconfirmed' || observed === 'proved_absent')) {
+        // Check and the whole History read must agree about this original.
+        // An unconfirmed form with no admission can keep its fields and Check,
+        // but cannot acquire authority to resolve another original.
         refreshed = await refresh(undefined, async next => {
           const original = next.originals.find(item => item.requestId === request.requestId);
-          return !original || original.state !== 'committed_original' && sameReportRequest(original, request);
+          if (!original) return !card && !!heldForm && observed === 'unconfirmed';
+          return original.state === observed && sameReportRequest(original, request);
         });
       }
       visit.stop();
@@ -640,10 +707,9 @@ export function mountPersonalReportHistory(section: HTMLElement, title: HTMLElem
       if (offered) announce('You can now retry the original report.');
       else if (operation === 'prepare') announce('Couldn’t confirm the resolution. Check this report before trying again.');
       else if (operation === 'retry') announce('Couldn’t confirm the retry. Check this report.');
-      else if (reply?.kind === 'proved_absent' && refreshed && current?.original.state === 'proved_absent') {
-        announce('Check complete. The original report was not saved.');
-      }
       else if (saving) announce('Couldn’t confirm this save. Check this report.');
+      else if (!refreshed) announce('Check unavailable. Check this report again.');
+      else if (observed === 'proved_absent') announce('Check complete. The original report was not saved.');
       else announce('Check complete. The original report is still unconfirmed.');
       if (!selectionIn([counts])) renderCounts();
       renderAction(); return;
