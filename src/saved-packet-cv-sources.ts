@@ -1,5 +1,6 @@
 import type { ConfirmedPacketCv } from './native-saved-campaign-packet-cv';
 import { revealSavedCvControl } from './saved-cv-receipt-view';
+import { savedTime } from './saved-opportunities';
 import { focusWithoutMovingReadingPosition } from './workspace-focus';
 
 /** Render only the selected evidence in the already verified original review. */
@@ -49,7 +50,7 @@ export function presentPacketCvSources(doc: Document, original: ConfirmedPacketC
     section.append(title);
     if (type && confirmedAt) {
       const confirmed = element('p');
-      const date = element('time', confirmedAt);
+      const date = element('time', savedTime(confirmedAt));
       date.dateTime = confirmedAt;
       confirmed.append(type + ' · Confirmed ', date);
       section.append(confirmed);

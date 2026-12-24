@@ -365,8 +365,8 @@ export function mountSavedPacketCvReader(options: ReaderOptions) {
         view.panel.remove();
         if (!mayReturn) return;
         focusWithoutMovingReadingPosition(action);
-        position.restore();
         if (mayRestoreSelection && remembered && selection?.isCollapsed) selection.setBaseAndExtent(...remembered);
+        position.restore();
       }
       doc.addEventListener('selectionchange', () => {
         if (selection && !selection.isCollapsed && !retainsSelection?.()) selectedElsewhere = true;
