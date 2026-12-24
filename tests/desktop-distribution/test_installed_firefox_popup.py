@@ -1798,6 +1798,7 @@ class FirefoxPopupControls(unittest.TestCase):
                 popup = self.extension_menu_surface("popup")
                 if returning:
                     session = self.returning_menu_session(before, pending, menu)
+                    session.permission_snapshot.reset_mock()
                     session.permission_snapshot.side_effect = iter((before, pending, menu, menu))
                 else:
                     session = self.extension_menu_session(before, before, pending, menu, menu, popup)
@@ -1996,7 +1997,7 @@ class FirefoxPopupControls(unittest.TestCase):
         self.assertEqual([call.args[0]["native_path"] for call in session.click.call_args_list],
                          ["/extensions", "/extension-action"])
         self.assertEqual(session.permission_snapshot.call_count, 8)
-        self.assertEqual(session.x_focus.call_count, 5)
+        self.assertEqual(session.x_focus.call_count, 6)
 
     def test_popup_wait_refuses_a_lost_original_even_if_a_later_popup_restores_it(self):
         for problem in ("tab", "notice", "tree", "notice action", "frame", "other sibling", "menu action"):
@@ -2036,7 +2037,7 @@ class FirefoxPopupControls(unittest.TestCase):
         popup = self.extension_menu_surface("popup")
         session = self.extension_menu_session(baseline, baseline, menu, menu, baseline, popup)
         focused = (int(MAIN, 16), int(MAIN, 16))
-        session.x_focus.side_effect = [focused, focused, (17, 17), focused]
+        session.x_focus.side_effect = [focused, focused, focused, (17, 17), focused]
         with self.permission_clock(), self.failure("firefox-permission-preopen-popup-context"):
             session.open_popup()
         self.assertEqual(session.permission_snapshot.call_count, 6)
@@ -2068,7 +2069,7 @@ class FirefoxPopupControls(unittest.TestCase):
                 session = self.extension_menu_session(baseline, baseline, menu, menu, popup)
                 if problem == "focus":
                     focused = (int(MAIN, 16), int(MAIN, 16))
-                    session.x_focus.side_effect = [focused, focused, (17, 17)]
+                    session.x_focus.side_effect = [focused, focused, focused, (17, 17)]
                 with self.permission_clock(), self.assertRaises(CheckFailure):
                     session.open_popup()
                 self.assertEqual(session.click.call_count, 2)
@@ -2508,6 +2509,18 @@ class FirefoxPopupControls(unittest.TestCase):
                        "firefox-permission-preopen-menu-popup-title",
                        "firefox-permission-preopen-first-empty-text-count private text"):
             self.assertIsNone(checked(dict(receipt, reason=reason, observations=list(check.FIREFOX_VISIT[:baseline]))))
+        for phase, step in (("preopen-menu", "firefox-fixture-opened"),
+                            ("return-menu", "firefox-native-grant-observed")):
+            end = check.FIREFOX_VISIT.index(step) + 1
+            for detail in ("title-missing", "title-conflict", "title-duplicate", "title-unsupported",
+                           "title-hidden", "title-misplaced"):
+                reason = f"firefox-permission-{phase}-{detail}"
+                with self.subTest(reason=reason):
+                    current = dict(receipt, reason=reason, observations=list(check.FIREFOX_VISIT[:end]))
+                    self.assertEqual(checked(current), current)
+                    self.assertFalse(check.accepted(current))
+                    self.assertIsNone(checked(dict(current, reason=reason + " private value")))
+                    self.assertIsNone(checked(dict(current, observations=list(check.FIREFOX_VISIT[:end - 1]))))
         for reason in ("firefox-fixture-native-caption", "firefox-fixture-native-context", "firefox-fixture-native-permission"):
             current = dict(receipt, reason=reason, observations=list(check.FIREFOX_VISIT[:baseline - 1]))
             self.assertEqual(checked(current), current)
@@ -3048,6 +3061,22 @@ class FirefoxPopupControls(unittest.TestCase):
             self.assertEqual(session.grant(STAMP), session.read.return_value)
         session.open_popup.assert_not_called()
         session.read.assert_called_once_with(granted=True)
+
+    def test_lost_tree_or_reappearing_question_after_primary_return_click_is_terminal(self):
+        for changed, detail in (([], "acquisition"), (prompt(), "notification-changed")):
+            with self.subTest(detail=detail):
+                absent = self.absent_popup()
+                session = self.grant_sequence(*([absent] * 7), changed, self.unread_allowed())
+
+                def reopen(*, permission_deadline):
+                    session.return_menu_choice = object()
+                    return True
+
+                session.open_popup.side_effect = reopen
+                with self.permission_clock(), self.failure("firefox-permission-return-menu-" + detail):
+                    session.grant(STAMP)
+                session.open_popup.assert_called_once()
+                self.assert_no_post_grant_action(session)
 
     def test_reopening_stops_if_the_popup_or_native_prompt_reappears_before_click(self):
         root = row(firefox.POPUP, "document web", rect=VIEW)

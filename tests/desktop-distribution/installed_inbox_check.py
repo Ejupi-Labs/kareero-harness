@@ -158,9 +158,13 @@ FIREFOX_PREOPEN_CHANGES = (
     "registration-changed", "object-changed", "traversal-changed",
     "presence-changed", "presentation-changed",
 )
-FIREFOX_MENU_DETAILS = ("heading", "choice", "owner", "disabled", "geometry", "ancestry", "status", "reacquired")
+FIREFOX_MENU_DETAILS = (
+    "heading", "title-missing", "title-conflict", "title-duplicate", "title-unsupported",
+    "title-hidden", "title-misplaced", "choice", "owner", "disabled", "geometry", "ancestry",
+    "status", "reacquired",
+)
 FIREFOX_RETURN_MENU = frozenset("firefox-permission-return-menu-" + detail for detail in (
-    *FIREFOX_MENU_DETAILS, "acquisition", "context", "action", "popup", "traversal-changed",
+    *FIREFOX_MENU_DETAILS, "acquisition", "context", "action", "popup", "traversal-changed", "notification-changed",
 ))
 FIREFOX_PREOPEN = frozenset(
     {"firefox-permission-preopen-baseline", "firefox-permission-preopen-action"}
