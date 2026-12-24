@@ -21,6 +21,10 @@ function companyLabel(company: Omit<CompanySummary, 'company'>) {
   return `${escapeHtml(company.officialDomain)}${company.qualifier ? ` · ${escapeHtml(company.qualifier)}` : ''}`;
 }
 
+function companyIdentity(company: Omit<CompanySummary, 'company'>) {
+  return [company.name, company.officialDomain, company.qualifier].filter(Boolean).join(' · ');
+}
+
 function sameLabel(a: Omit<CompanySummary, 'company'>, b: Omit<CompanySummary, 'company'>) {
   return a.name === b.name && a.officialDomain === b.officialDomain && a.qualifier === b.qualifier;
 }
@@ -190,6 +194,7 @@ export function mountFollowedCompanies(
         </div>
         <div data-company-review></div>
         <p data-company-note role="status" aria-live="polite" aria-atomic="true"></p>
+        <p class="company-row-identity" data-company-confirmation hidden></p>
         <div class="actions">
           ${companyButton('Follow company', 'submit', true, 'hidden')}
           ${companyButton('Check this follow', 'check', true, 'hidden')}
@@ -200,6 +205,7 @@ export function mountFollowedCompanies(
     const url = find<HTMLInputElement>('url');
     const reason = find<HTMLTextAreaElement>('reason-field');
     const reviewPanel = find('review');
+    const confirmation = find('confirmation');
     const note = find('note');
     let revision = 0;
     let reviewed: CompanyReview | null = null;
@@ -211,6 +217,13 @@ export function mountFollowedCompanies(
     function announce(text: string) { note.textContent = text; }
 
     function update() {
+      const identity = reviewed ? companyIdentity(reviewed.source) : '';
+      confirmation.hidden = !identity;
+      confirmation.textContent = identity;
+      for (const button of [submit, check, showSaved]) {
+        if (identity) button.setAttribute('aria-label', `${button.textContent} · ${identity}`);
+        else button.removeAttribute('aria-label');
+      }
       url.readOnly = frozen;
       reason.readOnly = frozen;
       disable(lookup, frozen || busy === 'lookup');
@@ -336,7 +349,7 @@ export function mountFollowedCompanies(
   function openCompany(company: CompanySummary, outcome?: string) {
     const { active, signal } = begin(`
       <section class="company-pane" aria-labelledby="company-detail-heading">
-        <h2 id="company-detail-heading" tabindex="-1">${escapeHtml(company.name)}</h2>
+        <h2 id="company-detail-heading" tabindex="-1" aria-label="${escapeHtml(companyIdentity(company))}">${escapeHtml(company.name)}</h2>
         <p class="company-row-identity">${companyLabel(company)}</p>
         ${outcome ? `<p class="success">${escapeHtml(outcome)}</p>` : ''}
         <p data-company-note role="status" aria-live="polite" aria-atomic="true">Reading saved company evidence…</p>
@@ -364,7 +377,8 @@ export function mountFollowedCompanies(
           ${companyButton('Load earlier observations', 'history', false, value.more ? '' : 'hidden')}
           <p data-company-history-note role="status" aria-live="polite"></p>
         </details>` : ''}
-        <div class="actions">${companyButton('Check saved follow', 'check-saved')}</div>
+        <div class="actions">${companyButton('Check saved follow', 'check-saved', false,
+          `aria-label="Check saved follow · ${escapeHtml(companyIdentity(company))}"`)}</div>
         <p data-company-check-note role="status" aria-live="polite" aria-atomic="true"></p>`;
       listen('check-saved', signal, trigger => {
         disable(trigger, true);
