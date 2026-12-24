@@ -2,6 +2,9 @@
 use super::*;
 use private_sqlite::PreparedRows;
 
+mod review_coverage;
+pub(crate) use review_coverage::{ReviewCoverage, recheck_opening, review_coverage};
+
 pub(crate) trait HeldAccount {
     /// Confirm the physical owner and live enrollment, selection, goal and entry
     /// held by the caller. The caller also grants the actual prepared pair to
@@ -298,17 +301,36 @@ pub(super) fn with_history<T>(
     if !passive(rows)? {
         return Err(DecisionUnavailable);
     }
-    let verified = verified_for(source, employer)?;
     let account = held_account(owner)?;
+    let result = project_prepared_history(Some(rows), account, source, employer, false, project)?;
+    revalidate(owner, account, None)?;
+    Ok(result)
+}
+
+fn project_prepared_history<T>(
+    rows: Option<&PreparedRows<'_>>,
+    account: Account,
+    source: SourceId,
+    employer: &EmployerResolution,
+    allow_fresh: bool,
+    project: impl FnOnce(&CurrentEvidence<'_>) -> T,
+) -> NativeResult<T> {
+    let verified = verified_for(source, employer)?;
     let custody = account.custody();
-    let result = project_history(
+    let ledger = rows.map(|rows| load(rows, custody)).transpose()?.flatten();
+    let ledger = match ledger {
+        Some(ledger) => ledger,
+        None if allow_fresh && account.availability == StoreAvailability::Fresh => {
+            Ledger::default()
+        }
+        None => return Err(DecisionUnavailable),
+    };
+    Ok(project_history(
         custody,
-        load(rows, custody)?,
+        Some(ledger),
         source,
         employer,
         verified,
         project,
-    )?;
-    revalidate(owner, account, None)?;
-    Ok(result)
+    )?)
 }

@@ -400,3 +400,5 @@ fn prepared_history_rejects_receipt_and_schema_corruption_without_repair() {
         assert_eq!(owner.material(), contents);
     }
 }
+
+mod review_coverage;
