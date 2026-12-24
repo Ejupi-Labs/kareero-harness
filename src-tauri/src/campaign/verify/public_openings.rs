@@ -1,8 +1,8 @@
 //! Passive workspace-owned search and exact preview of verified public openings.
 use super::public_opening_request::{Continuation, Preview, Search};
 use super::{
-    Error, Evidence, PRODUCER_KEY, ProducerRoute, Receipt, Result, State, database_error, digest,
-    greenhouse_approval_matches, greenhouse_target_matches, stored, stored_producer,
+    Error, Evidence, MAX_PRODUCER_BYTES, PRODUCER_KEY, ProducerRoute, Receipt, Result,
+    database_error, digest, employer_opening, greenhouse_approval_matches, stored, stored_producer,
 };
 #[cfg(test)]
 use crate::{
@@ -44,7 +44,6 @@ const MAX_SCAN_BYTES: i64 = 24 * 1024 * 1024;
 const MAX_ATTEMPTS: i64 = 256;
 const MAX_PUBLICATION_SLOTS: usize = 512;
 const MAX_PLAN_BYTES: i64 = 16 * 1024;
-const MAX_PRODUCER_BYTES: i64 = 16 * 1024;
 const MAX_PUBLIC_AGE_SECONDS: i64 = 86_400;
 const ORDER_SCOPE: &str = "greenhouse-public-opening/title-employer-identity-v1";
 
@@ -155,6 +154,11 @@ struct Positive {
     origin: Origin,
     current_campaign: bool,
     observation: OfficialObservation,
+    #[allow(
+        dead_code,
+        reason = "The later protected employer join consumes this native fact"
+    )]
+    employer_page: Option<employer_opening::CheckedReversePage>,
 }
 
 #[derive(Default)]
@@ -223,13 +227,13 @@ fn identity_of(value: &Value) -> Option<OpeningIdentity> {
     provider_connections::greenhouse::publication_identity(value.as_str()?)
 }
 
-fn observation_matches(
+fn verified_receipt(
     evidence: &Evidence,
     candidate: &Value,
     campaign: Uuid,
     operation: Uuid,
     producer: &super::PublicationProducer,
-) -> Result<Option<OfficialObservation>> {
+) -> Result<Option<Receipt>> {
     let receipt: Receipt =
         serde_json::from_value(candidate.clone()).map_err(|_| Error::StoreUnavailable)?;
     if evidence.prior_response_rejection().is_some()
@@ -239,30 +243,11 @@ fn observation_matches(
             .any(|lead| lead.source_url == receipt.source_url)
         || !producer.matches_receipt(campaign, operation, &receipt, ProducerRoute::Greenhouse)?
         || !greenhouse_approval_matches(&receipt.source_url, &receipt.approval)?
+        || receipt.complete_greenhouse_observation().is_none()
     {
         return Ok(None);
     }
-    let receipt = &receipt;
-    let Receipt {
-        state: State::Verified,
-        posting: Some(posting),
-        observation: Some(observation),
-        official_api: None,
-        generic_posting: None,
-        generic_channels: None,
-        ..
-    } = receipt
-    else {
-        return Ok(None);
-    };
-    if !greenhouse_target_matches(posting, &receipt.source_url)
-        || !posting.agrees_with(observation, receipt, "greenhouse")
-        || !observation.text_complete
-        || observation.transport.is_some()
-    {
-        return Ok(None);
-    }
-    Ok(Some(observation.clone()))
+    Ok(Some(receipt))
 }
 
 struct ReadBudget {
@@ -394,8 +379,9 @@ fn campaign_revisions(
 }
 
 struct ProducerRow {
-    raw: Value,
+    raw: String,
     digest: String,
+    source_identity: Option<OpeningIdentity>,
 }
 
 fn publication_groups(tx: &Connection) -> Result<BTreeMap<OpeningIdentity, Publications>> {
@@ -434,11 +420,13 @@ fn publication_groups(tx: &Connection) -> Result<BTreeMap<OpeningIdentity, Publi
         let (digest, raw): (String, String) = load
             .query_row([id], |row| Ok((row.get(0)?, row.get(1)?)))
             .map_err(database_error)?;
+        let value: Value = stored(&raw)?;
         producers.insert(
             (operation, position),
             ProducerRow {
-                raw: stored(&raw)?,
+                raw,
                 digest,
+                source_identity: identity_of(&value["sourceUrl"]),
             },
         );
     }
@@ -538,7 +526,7 @@ fn add_publication(
     let receipt_mirror = identity_of(&candidate["observation"]["sourceUrl"]);
     let retained_source = producer_row
         .as_ref()
-        .and_then(|row| identity_of(&row.raw["sourceUrl"]));
+        .and_then(|row| row.source_identity.clone());
     let Some(identity) = retained_source
         .as_ref()
         .or(receipt_source.as_ref())
@@ -582,13 +570,32 @@ fn add_publication(
         group.incomplete = true;
         return Ok(());
     }
-    let Ok(Some(observation)) = observation_matches(
+    let Ok(Some(receipt)) = verified_receipt(
         evidence,
         candidate,
         attempt.campaign,
         attempt.operation,
         &producer,
     ) else {
+        group.incomplete = true;
+        return Ok(());
+    };
+    let current_campaign = attempt.revision == current_revision;
+    let employer_page = if current_campaign {
+        employer_opening::checked(
+            employer_opening::ProducerSlot {
+                campaign: attempt.campaign,
+                operation: attempt.operation,
+                revision: attempt.revision,
+                position,
+            },
+            &producer,
+            &receipt,
+        )
+    } else {
+        None
+    };
+    let Some(observation) = receipt.observation else {
         group.incomplete = true;
         return Ok(());
     };
@@ -608,8 +615,9 @@ fn add_publication(
             position,
             producer_digest: producer_row.digest.clone(),
         },
-        current_campaign: attempt.revision == current_revision,
+        current_campaign,
         observation,
+        employer_page,
     });
     Ok(())
 }
@@ -715,6 +723,7 @@ fn project_snapshot(
             origin,
             current_campaign,
             observation,
+            ..
         } in group.verified.iter()
         {
             let reference = opening_reference(bound_root, &destination.id, origin, observation)?;

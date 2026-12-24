@@ -75,6 +75,11 @@ pub struct ReportedPage {
 }
 
 impl ReportedPage {
+    /// Return the literal reverse page after rejoining the exact parsed posting.
+    pub fn company_url_for(&self, posting: &PostingObservation) -> Option<&str> {
+        self.matches(posting).then_some(self.reverse_url.as_str())
+    }
+
     fn from_response(bytes: &[u8], posting: &PostingObservation) -> Option<Self> {
         let report = crate::company_source::unique_json(bytes)?;
         let reverse_url = report.get("absolute_url")?.as_str()?;
@@ -183,7 +188,7 @@ fn target(request: &VerifyRequest) -> std::result::Result<Target, VerifyOutcome>
 }
 
 /// Qualify an exact board job URL spelling. The caller still supplies its own host authorization.
-pub(crate) fn canonical_job(input: &str) -> bool {
+pub fn canonical_job(input: &str) -> bool {
     if input.len() > MAX_SOURCE_URL {
         return false;
     }
@@ -195,6 +200,11 @@ pub(crate) fn canonical_job(input: &str) -> bool {
             .collect(),
     };
     target(&request).is_ok_and(|target| target.source == input)
+}
+
+/// Check the exact company page spelling used in the reciprocal proof.
+pub fn canonical_company_page(input: &str) -> bool {
+    crate::official_employer::canonical_page(input)
 }
 
 /// Parse the two board URL forms under the normal Greenhouse reader grammar.
@@ -411,11 +421,11 @@ pub(crate) fn observed_page(
 }
 
 #[cfg(feature = "campaign-network-fixture")]
-pub(crate) async fn verify_over_loopback(request: &VerifyRequest, port: u16) -> VerifyOutcome {
-    let expected = match target(request) {
-        Ok(expected) => expected,
-        Err(outcome) => return outcome,
-    };
+async fn read_over_loopback(
+    request: &VerifyRequest,
+    port: u16,
+) -> std::result::Result<(Target, Vec<u8>), VerifyOutcome> {
+    let expected = target(request)?;
     let client = crate::gmail::client().expect("local fixture client");
     let bytes = official_get::get_with(client, &expected.api_url, |client, mut wire| async move {
         assert_eq!(wire.url().host_str(), Some(API_HOST));
@@ -425,9 +435,25 @@ pub(crate) async fn verify_over_loopback(request: &VerifyRequest, port: u16) -> 
         client.execute(wire).await
     })
     .await;
-    match bytes {
-        Ok(bytes) => parse(&bytes, &expected),
-        Err(_) => VerifyOutcome::Unavailable,
+    Ok((expected, bytes.map_err(|_| VerifyOutcome::Unavailable)?))
+}
+
+#[cfg(feature = "campaign-network-fixture")]
+pub(crate) async fn verify_over_loopback(request: &VerifyRequest, port: u16) -> VerifyOutcome {
+    match read_over_loopback(request, port).await {
+        Ok((expected, bytes)) => parse(&bytes, &expected),
+        Err(outcome) => outcome,
+    }
+}
+
+#[cfg(feature = "campaign-network-fixture")]
+pub(crate) async fn verify_page_over_loopback(
+    request: &VerifyRequest,
+    port: u16,
+) -> (VerifyOutcome, Option<ReportedPage>) {
+    match read_over_loopback(request, port).await {
+        Ok((expected, bytes)) => parse_with_page(&bytes, &expected, &request.source_url),
+        Err(outcome) => (outcome, None),
     }
 }
 

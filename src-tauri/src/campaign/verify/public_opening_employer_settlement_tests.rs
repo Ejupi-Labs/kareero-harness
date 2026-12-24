@@ -6,7 +6,6 @@ use crate::campaign::{
 use provider_connections::campaign_fixture::Receiver;
 use serde_json::{Value, json};
 use std::{
-    future::ready,
     io::{BufRead, BufReader, Write},
     net::TcpListener,
     path::Path,
@@ -26,7 +25,9 @@ fn board(root: &Path) -> (Receiver, thread::JoinHandle<()>) {
     let receiver = Receiver::configure(&root.join("synthetic-provider.sqlite3"), port).unwrap();
     let received = thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
-        stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
         let mut reader = BufReader::new(&stream);
         let mut line = String::new();
         reader.read_line(&mut line).unwrap();
@@ -38,6 +39,7 @@ fn board(root: &Path) -> (Receiver, thread::JoinHandle<()>) {
                 break;
             }
         }
+        drop(reader);
         let body = json!({
             "id": 42, "title": "Hardware engineer", "company_name": "Alder Works",
             "content": "<h2>Requirements</h2><p>Design mechanical parts.</p>", "absolute_url": PAGE,
@@ -74,8 +76,16 @@ fn checked_page(root: &Path) -> (Option<String>, State) {
     let groups = publication_groups(&tx).unwrap();
     let positive = groups.values().flat_map(|group| &group.verified).next();
     (
-        positive.and_then(|row| row.employer_page.as_ref().map(|page| page.company_url().to_owned())),
-        if positive.is_some() { State::Verified } else { State::Pending },
+        positive.and_then(|row| {
+            row.employer_page
+                .as_ref()
+                .map(|page| page.company_url().to_owned())
+        }),
+        if positive.is_some() {
+            State::Verified
+        } else {
+            State::Pending
+        },
     )
 }
 
@@ -91,15 +101,24 @@ fn original_greenhouse_producer_retains_the_exact_reverse_page_through_cold_read
         let operation = selected.operation_id;
         let (receiver, received) = board(profile);
         let admitted = std::cell::RefCell::new(None);
-        let reply = verify::execute(profile, selected, || AT, |request| async {
-            *admitted.borrow_mut() = Some(original(profile, operation));
-            let RouteRequest::Greenhouse(request) = request else {
-                panic!("unexpected adapter");
-            };
-            let (outcome, page) = receiver.verify_posting_with_page(request).await;
-            assert!(page.is_some());
-            RouteOutcome::GreenhouseWithPage(outcome, page)
-        })
+        let reply = verify::execute(
+            profile,
+            selected,
+            || AT,
+            |request| {
+                let admitted = &admitted;
+                let receiver = &receiver;
+                async move {
+                    *admitted.borrow_mut() = Some(original(profile, operation));
+                    let RouteRequest::Greenhouse(request) = request else {
+                        panic!("unexpected adapter");
+                    };
+                    let (outcome, page) = receiver.verify_posting_with_page(request).await;
+                    assert!(page.is_some());
+                    RouteOutcome::GreenhouseWithPage(outcome, page)
+                }
+            },
+        )
         .await
         .unwrap();
         received.join().unwrap();
@@ -107,21 +126,39 @@ fn original_greenhouse_producer_retains_the_exact_reverse_page_through_cold_read
         let (before_id, before_digest, before_raw) = admitted.into_inner().unwrap();
         assert_eq!((rowid, &digest), (before_id, &before_digest));
         let mut settled: Value = stored(&raw).unwrap();
-        let retained = settled.as_object_mut().unwrap().remove("employerOpening").unwrap();
+        let retained = settled
+            .as_object_mut()
+            .unwrap()
+            .remove("employerOpening")
+            .unwrap();
         assert_eq!(settled, stored::<Value>(&before_raw).unwrap());
         assert_eq!(retained["companyUrl"], PAGE);
 
         assert_eq!(checked_page(profile).0.as_deref(), Some(PAGE));
-        let reusable = stored(&json!({
-            "version":1,"campaignId":campaign,"operationId":operation,
-            "sourceUrl":provider_connections::campaign_fixture::SOURCE,
-            "allowedHosts":["boards.greenhouse.io","boards-api.greenhouse.io"],
-        }).to_string()).unwrap();
-        let replay = verify::execute(profile, reusable, || AT, |_| -> std::future::Ready<RouteOutcome> {
-            panic!("the original settlement replays without another source read")
-        }).await.unwrap();
+        let reusable = stored(
+            &json!({
+                "version":1,"campaignId":campaign,"operationId":operation,
+                "sourceUrl":provider_connections::campaign_fixture::SOURCE,
+                "allowedHosts":["boards.greenhouse.io","boards-api.greenhouse.io"],
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let replay = verify::execute(
+            profile,
+            reusable,
+            || AT,
+            |_| -> std::future::Ready<RouteOutcome> {
+                panic!("the original settlement replays without another source read")
+            },
+        )
+        .await
+        .unwrap();
         assert_eq!(replay, reply);
-        assert_eq!(original(profile, operation), (rowid, digest.clone(), raw.clone()));
+        assert_eq!(
+            original(profile, operation),
+            (rowid, digest.clone(), raw.clone())
+        );
         assert!(reply.get("employerOpening").is_none());
         let before_cold = std::fs::read(profile.join(FILE)).unwrap();
         let selector = format!(
@@ -134,25 +171,73 @@ fn original_greenhouse_producer_retains_the_exact_reverse_page_through_cold_read
             .output()
             .unwrap();
         assert!(child.status.success());
-        assert!(std::str::from_utf8(&child.stdout).unwrap().lines().any(|line| line == "RETAINED_EMPLOYER_PAGE_CHECK"));
+        assert!(
+            std::str::from_utf8(&child.stdout)
+                .unwrap()
+                .lines()
+                .any(|line| line == "RETAINED_EMPLOYER_PAGE_CHECK")
+        );
         assert_eq!(std::fs::read(profile.join(FILE)).unwrap(), before_cold);
 
         let mut db = open(profile, false).unwrap().unwrap();
         let tx = db.transaction().unwrap();
         let key = producer_key(operation, 0);
-        for bad in [json!({"version": 1, "companyUrl": PAGE}), json!([PAGE]), Value::Null] {
+        let mut crossed = retained.clone();
+        crossed["companyUrl"] = json!("https://careers.example.org/jobs/somewhere-else");
+        for bad in [
+            json!({"version": 1, "companyUrl": PAGE}),
+            json!([PAGE]),
+            Value::Null,
+            crossed,
+        ] {
             let mut altered = settled.clone();
             altered["employerOpening"] = bad;
-            tx.execute("UPDATE requests SET receipt=?2 WHERE id=?1", (&key, altered.to_string())).unwrap();
-            assert!(verify::prove_historical_producer(&tx, &key, &digest, &altered.to_string()).unwrap());
+            tx.execute(
+                "UPDATE requests SET receipt=?2 WHERE id=?1",
+                (&key, altered.to_string()),
+            )
+            .unwrap();
+            assert!(
+                verify::prove_historical_producer(&tx, &key, &digest, &altered.to_string())
+                    .unwrap()
+            );
             let groups = publication_groups(&tx).unwrap();
-            assert!(groups.values().flat_map(|group| &group.verified).all(|row| row.employer_page.is_none()));
+            let mut rows = groups.values().flat_map(|group| &group.verified);
+            assert!(rows.next().unwrap().employer_page.is_none());
+            assert!(rows.next().is_none());
         }
-        tx.execute("UPDATE requests SET receipt=?2 WHERE id=?1", (&key, &before_raw)).unwrap();
+        tx.execute(
+            "UPDATE requests SET receipt=?2 WHERE id=?1",
+            (&key, &before_raw),
+        )
+        .unwrap();
         assert!(verify::prove_historical_producer(&tx, &key, &digest, &before_raw).unwrap());
-        assert!(publication_groups(&tx).unwrap().values().any(|group| !group.verified.is_empty()));
-        tx.execute("UPDATE requests SET id=?2,receipt=?3 WHERE id=?1", (&key, producer_key(operation, 1), &raw)).unwrap();
-        assert!(publication_groups(&tx).unwrap().values().all(|group| group.verified.is_empty()));
+        assert!(
+            publication_groups(&tx)
+                .unwrap()
+                .values()
+                .any(|group| !group.verified.is_empty())
+        );
+        tx.execute(
+            "UPDATE requests SET receipt=?2 WHERE id=?1",
+            (&key, format!("{raw}{}", " ".repeat(16 * 1024))),
+        )
+        .unwrap();
+        assert!(matches!(
+            publication_groups(&tx),
+            Err(Error::StoreUnavailable)
+        ));
+        tx.execute(
+            "UPDATE requests SET id=?2,receipt=?3 WHERE id=?1",
+            (&key, producer_key(operation, 1), &raw),
+        )
+        .unwrap();
+        assert!(
+            publication_groups(&tx)
+                .unwrap()
+                .values()
+                .all(|group| group.verified.is_empty())
+        );
     });
 }
 
@@ -166,30 +251,69 @@ fn a_fresh_campaign_reader_rejoins_the_retained_employer_page() {
 
 #[test]
 fn a_changed_admitted_row_prevents_the_entire_greenhouse_settlement() {
+    failed_settlement(false);
+}
+
+#[test]
+fn a_failed_attempt_write_rolls_back_the_already_written_reverse_page() {
+    failed_settlement(true);
+}
+
+fn failed_settlement(fail_late: bool) {
     let root = tempfile::tempdir().unwrap();
     let profile = root.path();
     let goal = tests::goal(profile, "Synthetic employer proof");
     let input = tests::unverified_public_attempt(profile, goal, "synthetic", 42, AT);
     let operation = input.operation_id;
     let (receiver, received) = board(profile);
-    let outcome = tauri::async_runtime::block_on(verify::execute(profile, input, || AT, |request| async {
-        let RouteRequest::Greenhouse(request) = request else {
-            panic!("unexpected adapter");
-        };
-        let (outcome, page) = receiver.verify_posting_with_page(request).await;
-        assert!(page.is_some());
-        open(profile, false).unwrap().unwrap().execute(
-            "UPDATE requests SET receipt=receipt || ' ' WHERE id=?1",
-            [producer_key(operation, 0)],
-        ).unwrap();
-        RouteOutcome::GreenhouseWithPage(outcome, page)
-    }));
+    let outcome = tauri::async_runtime::block_on(verify::execute(
+        profile,
+        input,
+        || AT,
+        |request| async move {
+            let RouteRequest::Greenhouse(request) = request else {
+                panic!("unexpected adapter");
+            };
+            let (outcome, page) = receiver.verify_posting_with_page(request).await;
+            assert!(page.is_some());
+            let db = open(profile, false).unwrap().unwrap();
+            if fail_late {
+                db.execute_batch(
+                    "CREATE TRIGGER reject_test_settlement BEFORE UPDATE OF evidence ON attempts
+                 BEGIN SELECT RAISE(ABORT, 'synthetic attempt settlement failure'); END",
+                )
+                .unwrap();
+            } else {
+                db.execute(
+                    "UPDATE requests SET receipt=receipt || ' ' WHERE id=?1",
+                    [producer_key(operation, 0)],
+                )
+                .unwrap();
+            }
+            RouteOutcome::GreenhouseWithPage(outcome, page)
+        },
+    ));
     received.join().unwrap();
     assert_eq!(outcome, Err(Error::StoreUnavailable));
+    if fail_late {
+        rusqlite::Connection::open(profile.join(FILE))
+            .unwrap()
+            .execute_batch("DROP TRIGGER reject_test_settlement")
+            .unwrap();
+    }
     assert!(matches!(checked_page(profile), (None, State::Pending)));
-    let raw_attempt: String = open(profile, false).unwrap().unwrap().query_row(
-        "SELECT evidence FROM attempts WHERE id=?1", [operation.to_string()], |row| row.get(0)
-    ).unwrap();
-    assert_eq!(stored::<Value>(&raw_attempt).unwrap()["postings"][0]["state"], "pending");
+    let raw_attempt: String = open(profile, false)
+        .unwrap()
+        .unwrap()
+        .query_row(
+            "SELECT evidence FROM attempts WHERE id=?1",
+            [operation.to_string()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        stored::<Value>(&raw_attempt).unwrap()["postings"][0]["state"],
+        "pending"
+    );
     assert!(!original(profile, operation).2.contains("employerOpening"));
 }
