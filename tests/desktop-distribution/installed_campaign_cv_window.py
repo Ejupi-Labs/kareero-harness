@@ -23,7 +23,8 @@ PACKET_INTRO = 'Choose saved documents for this opportunity. Preparing a packet 
 PREPARE_MATERIAL = 'Prepare a document from confirmed facts'
 DRAFT_ENTRY_REASONS = frozenset('campaign-draft-' + stage for stage in (
     'packet-control', 'packet-focus', 'material-arrival', 'form', 'review-action',
-    'review-evidence', 'takeover', 'editor-arrival',
+    'review-evidence', 'takeover', 'takeover-control', 'takeover-held', 'takeover-review',
+    'takeover-position', 'takeover-focus', 'editor-arrival',
 ))
 ID = r'[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}'
 MATCHES = 'Text matches · 3 paragraphs. Page layout and CV approval require separate checks.'
@@ -243,6 +244,13 @@ def detail_pairs(tree, heading, pairs, reason):
     return output
 
 
+def control_binding(tree, control):
+    index = index_nodes(tree)
+    path = (control['id'], *ancestors(index, control))
+    return tuple((key, index[key]['pid'], index[key]['native_role'],
+                  index[key]['actual_parent'], index[key]['position']) for key in path)
+
+
 class Journey:
     def __init__(self, app, mark):
         self.app, self.mark = app, mark
@@ -317,28 +325,23 @@ class Journey:
         raise campaign_failure(reason)
 
     def activate(self, name, reason='campaign-control', *, selector=None, reverse=False, witness=None, verified=False,
-                 retain=False, focus_reason=None):
+                 retain=False, focus_reason=None, preserve=()):
         selector = selector or (lambda tree: named_buttons(tree, name))
         if retain:
             find = selector
 
-            def binding(tree, control):
-                index = index_nodes(tree)
-                path = (control['id'], *ancestors(index, control))
-                return tuple((key, index[key]['pid'], index[key]['native_role'],
-                              index[key]['actual_parent'], index[key]['position']) for key in path)
-
-            expected_binding = self.wait(lambda tree, view: binding(tree, unique(find(tree), reason)), reason)
+            expected_binding = self.wait(lambda tree, view: control_binding(tree, unique(find(tree), reason)),
+                                         reason, preserve=preserve)
             reason = focus_reason or reason
 
             def selector(tree):
-                with draft_refusal(reason):
+                with draft_refusal(reason, preserve=preserve):
                     control = unique(find(tree), reason)
-                    require(binding(tree, control) == expected_binding, reason)
+                    require(control_binding(tree, control) == expected_binding, reason)
                     return [control]
 
             verified = True
-        with draft_refusal(reason) if retain else nullcontext():
+        with draft_refusal(reason, preserve=preserve) if retain else nullcontext():
             expected = self.focus(selector, reason, reverse, verified=True) if verified else self.focus(selector, reason, reverse)
             tree, view = self.snapshot()
             chosen = unique(selector(tree), reason)
@@ -417,8 +420,8 @@ class Journey:
 
         self.wait(checked, 'campaign-input')
 
-    def scan(self, groups, reason):
-        initial = self.wait(lambda tree, view: groups(tree), reason)
+    def scan(self, groups, reason, *, settle_last=False, preserve=()):
+        initial = self.wait(lambda tree, view: groups(tree), reason, preserve=preserve)
         expected = tuple(tuple((row['id'], row['role'], values(row)) for row in group) for group in initial)
         seen = set()
         deadline = time.monotonic() + 35
@@ -428,9 +431,12 @@ class Journey:
             actual = groups(tree)
             require(tuple(tuple((row['id'], row['role'], values(row)) for row in group) for group in actual) == expected, reason)
             seen.update(i for i, group in enumerate(actual) if all(in_view(row, view) for row in group))
-            if len(seen) == len(initial):
+            complete = len(seen) == len(initial)
+            if complete and (not settle_last or all(in_view(row, view) for row in actual[-1])):
                 return
-            direction, count = ('4', '36') if index == 0 else ('5', '2')
+            last = actual[-1][-1] if settle_last else None
+            above = complete and last is not None and last['rect'] and last['rect'][1] < view[1]
+            direction, count = ('4', '36') if index == 0 else ('4' if above else '5', '2')
             left, top, _, height = view
             self.owned_keyboard()
             with draft_refusal(reason) if reason in DRAFT_ENTRY_REASONS else nullcontext():
@@ -878,11 +884,12 @@ def activate_publication(journey, action, context, *, shortlist=False):
 
 
 @contextmanager
-def draft_refusal(reason):
+def draft_refusal(reason, *, preserve=()):
     try:
         yield
     except WindowFailure as error:
-        if error.reason in {'campaign-control', 'campaign-input', 'campaign-focus'} | DRAFT_ENTRY_REASONS:
+        if (error.reason not in preserve
+                and error.reason in {'campaign-control', 'campaign-input', 'campaign-focus'} | DRAFT_ENTRY_REASONS):
             raise campaign_failure(reason) from None
         raise
 
@@ -927,6 +934,25 @@ def material_review_groups(tree, inputs):
     return [[heading], *[[leaf] for leaf in leaves]]
 
 
+def review_takeover_groups(tree, inputs):
+    groups = material_review_groups(tree, inputs)
+    reason = 'campaign-draft-takeover-review'
+    _, rows = scoped_after(tree, 'Review draft text', reason)
+    review_id, _ = pattern_leaf(tree, re.compile('Review ID: ' + ID), reason, within=rows)
+    require(tree.index(groups[-1][0]) < tree.index(review_id), reason)
+    control_reason = 'campaign-draft-takeover-control'
+    held_reason = 'campaign-draft-takeover-held'
+    with draft_refusal(control_reason, preserve=(held_reason,)):
+        choices = named_buttons(tree, 'Take over editing')
+        if not choices:
+            require(not any(row in rows for row in named_buttons(tree, 'Check saved CV draft status')), held_reason)
+        action = unique(choices, control_reason)
+        require(action['native_role'] in BUTTON_ROLES, control_reason)
+    require(action in rows and tree.index(review_id) < tree.index(action), reason)
+    require((AVAILABLE - {'SHOWING'}) <= action['states'], held_reason)
+    return [*groups, [review_id], [action]]
+
+
 def review_material(journey, inputs):
     def material_form(tree):
         reason = 'campaign-draft-material-arrival'
@@ -968,20 +994,26 @@ def review_material(journey, inputs):
             return [action]
 
     journey.activate('Review draft text', reason, selector=selected_form, retain=True)
-    journey.scan(lambda tree: material_review_groups(tree, inputs), 'campaign-draft-review-evidence')
+    reviewed_binding = None
+    refusals = ('campaign-draft-review-evidence', 'campaign-draft-takeover-control',
+                'campaign-draft-takeover-held', 'campaign-draft-takeover-review')
 
-    def reviewed_takeover(tree):
-        reason = 'campaign-draft-takeover'
-        with draft_refusal(reason):
-            groups = material_review_groups(tree, inputs)
-            action = unique(named_buttons(tree, 'Take over editing'), reason)
-            heading = groups[0][0]
-            require(heading['parent'] in ancestors(index_nodes(tree), action)
-                    and tree.index(groups[-1][0]) < tree.index(action)
-                    and action['native_role'] in BUTTON_ROLES and (AVAILABLE - {'SHOWING'}) <= action['states'], reason)
-            return [action]
+    def reviewed_groups(tree):
+        nonlocal reviewed_binding
+        groups = review_takeover_groups(tree, inputs)
+        review_id, action = groups[-2][0], groups[-1][0]
+        binding = values(review_id), control_binding(tree, review_id), control_binding(tree, action)
+        if reviewed_binding is None:
+            reviewed_binding = binding
+        require(binding == reviewed_binding, 'campaign-draft-takeover-review')
+        return groups
 
-    journey.activate('Take over editing', 'campaign-draft-takeover', selector=reviewed_takeover, retain=True)
+    # On a compact display the action can be below the final reviewed fact.
+    # Position it before focus, then leave the view alone after pressing Return.
+    journey.scan(reviewed_groups, 'campaign-draft-takeover-position', settle_last=True, preserve=refusals)
+    journey.activate('Take over editing', 'campaign-draft-takeover-control',
+                     selector=lambda tree: reviewed_groups(tree)[-1],
+                     retain=True, focus_reason='campaign-draft-takeover-focus', preserve=refusals)
     journey.read('Campaign CV draft', roles={'heading'}, reason='campaign-draft-editor-arrival')
     journey.mark('campaign-draft-created')
 
