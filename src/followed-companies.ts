@@ -1,5 +1,7 @@
 import { escapeHtml } from './workspace-controls';
 import { captureDocumentScroll } from './document-recovery-feedback';
+import { verifiedOpeningActivationKey } from './verified-openings';
+import { focusWorkspaceControl } from './workspace-focus';
 import {
   companyText, officialPageUrl, type CompanyDetails, type CompanyFollowResult,
   type CompanyReview, type CompanyShelf, type CompanySource, type CompanySourceCheck, type CompanySummary, type FollowedCompaniesNative,
@@ -128,7 +130,7 @@ export function mountFollowedCompanies(
     else button.removeAttribute('aria-disabled');
   }
 
-  function focusLease(trigger: HTMLElement, paneSignal: AbortSignal) {
+  function focusLease(trigger: HTMLElement, paneSignal: AbortSignal, ignoreBlockedRepeat = false) {
     const temporary = new AbortController();
     const { signal } = temporary;
     const left = view.scrollX, top = view.scrollY;
@@ -145,9 +147,13 @@ export function mountFollowedCompanies(
       .every((value, index) => value === startingSelection[index]);
     let owns = doc.activeElement === trigger && doc.hasFocus() && selection?.isCollapsed !== false;
     const retire = () => { owns = false; };
-    for (const event of ['focusin', 'keydown', 'pointerdown', 'visibilitychange']) {
+    for (const event of ['focusin', 'pointerdown', 'visibilitychange']) {
       doc.addEventListener(event, retire, { signal });
     }
+    doc.addEventListener('keydown', event => {
+      if (!(ignoreBlockedRepeat && event.defaultPrevented && event.repeat && verifiedOpeningActivationKey(event))) retire();
+    }, { signal });
+    if (ignoreBlockedRepeat) doc.addEventListener('input', retire, { signal });
     doc.addEventListener('selectionchange', () => {
       if (!sameSelection()) retire();
     }, { signal });
@@ -235,6 +241,7 @@ export function mountFollowedCompanies(
         <div class="actions">
           ${companyButton('Follow company', 'submit', true, 'hidden')}
           ${companyButton('Check this follow', 'check', true, 'hidden')}
+          ${companyButton('Retry follow', 'retry', true, 'hidden')}
           ${companyButton('View saved company', 'view', true, 'hidden')}
           ${companyButton('Go back to the list', 'back')}
         </div>
@@ -246,9 +253,12 @@ export function mountFollowedCompanies(
     const note = find('note');
     let revision = 0;
     let reviewed: CompanyReview | null = null;
-    let busy: 'lookup' | 'submit' | 'check' | null = null;
-    let frozen = false;
+    type FollowAction = 'submit' | 'check' | 'retry';
+    let busy: 'lookup' | FollowAction | null = null;
+    let frozenReason: string | null = null;
     let held = false;
+    let retryChoice: string | null = null;
+    const seenRetryChoices = new Set<string>();
     let committed: Exclude<CompanyFollowResult, { status: 'unconfirmed' }> | null = null;
 
     function announce(text: string) { note.textContent = text; }
@@ -257,10 +267,11 @@ export function mountFollowedCompanies(
       const identity = reviewed ? companyIdentity(reviewed.source) : '';
       confirmation.hidden = !identity;
       if (confirmation.textContent !== identity) confirmation.textContent = identity;
-      for (const button of [submit, check, showSaved]) {
+      for (const button of [submit, check, retry, showSaved]) {
         if (identity) button.setAttribute('aria-label', `${button.textContent} · ${identity}`);
         else button.removeAttribute('aria-label');
       }
+      const frozen = frozenReason !== null;
       url.readOnly = frozen;
       reason.readOnly = frozen;
       disable(lookup, frozen || busy === 'lookup');
@@ -268,6 +279,10 @@ export function mountFollowedCompanies(
       disable(submit, frozen || !reviewed);
       check.hidden = !held && doc.activeElement !== check;
       disable(check, busy !== null || !held);
+      check.classList.toggle('button-primary', retryChoice === null);
+      check.classList.toggle('button-secondary', retryChoice !== null);
+      retry.hidden = retryChoice === null && doc.activeElement !== retry;
+      disable(retry, busy !== null || retryChoice === null);
       showSaved.hidden = committed === null;
       disable(back, frozen && committed === null);
     }
@@ -275,11 +290,12 @@ export function mountFollowedCompanies(
     function discardReview() {
       if (reviewed) void native.retire(reviewed.review);
       reviewed = null;
+      retryChoice = null;
       reviewPanel.replaceChildren();
     }
 
     async function lookupSource() {
-      if (!active() || frozen || busy) return;
+      if (!active() || frozenReason !== null || busy) return;
       if (!officialPageUrl(url.value)) {
         url.setAttribute('aria-invalid', 'true');
         announce('Enter a full HTTPS address for the official company page.');
@@ -317,31 +333,54 @@ export function mountFollowedCompanies(
       update();
     }
 
-    async function save(trigger: HTMLButtonElement, checking: boolean) {
-      if (!active() || !reviewed || busy || committed || (checking ? !held : frozen)) return;
-      if (!checking && !companyText(reason.value, 4096)) {
-        reason.setAttribute('aria-invalid', 'true');
-        announce('Enter a reason of up to 4,096 bytes.');
-        reason.focus();
+    async function save(trigger: HTMLButtonElement, action: FollowAction) {
+      if (!active() || !reviewed || busy || committed) return;
+      const choice = retryChoice;
+      if (action === 'submit') {
+        if (frozenReason !== null) return;
+        if (!companyText(reason.value, 4096)) {
+          reason.setAttribute('aria-invalid', 'true');
+          announce('Enter a reason of up to 4,096 bytes.');
+          reason.focus();
+          return;
+        }
+        frozenReason = reason.value;
+      } else if (!held || frozenReason === null || (action === 'retry' && choice === null)) {
         return;
       }
       const token = reviewed;
-      const focus = focusLease(trigger, signal);
-      frozen = true;
-      busy = checking ? 'check' : 'submit';
-      announce(checking ? 'Checking the original follow…' : 'Saving this follow…');
+      const originalReason = frozenReason;
+      const focus = focusLease(trigger, signal, true);
+      // A newer Check invalidates the displayed choice before it is sent.
+      // Retry also consumes the local copy before awaiting native custody.
+      retryChoice = null;
+      busy = action;
+      announce(action === 'check' ? 'Checking the original follow…' : 'Saving this follow…');
       update();
-      const result = await (checking ? native.checkReview(token.review) : native.submit(token.review, reason.value));
+      const result = await (action === 'check' ? native.checkReview(token.review)
+        : action === 'retry' && choice !== null ? native.retry(token.review, originalReason, choice)
+          : native.submit(token.review, originalReason));
       const canMove = focus.owns();
       focus.release();
       if (!active() || reviewed !== token) return;
       busy = null;
-      if (result.status === 'unconfirmed' || !sameLabel(result.company, token.source)) {
+      if (result.status === 'not_saved') {
+        held = true;
+        if (result.retry !== null && !seenRetryChoices.has(result.retry)) {
+          seenRetryChoices.add(result.retry);
+          retryChoice = result.retry;
+        }
+        announce(retryChoice
+          ? 'This attempt didn’t save the company. Retry with the same page and reason.'
+          : 'This attempt didn’t save the company. Return to the goal and reopen Followed companies to see what’s saved.');
+        update();
+        if (canMove && retryChoice) focusWorkspaceControl(retry, confirmation);
+      } else if (result.status === 'unconfirmed' || !sameLabel(result.company, token.source)) {
         held = true;
         announce('The follow is unconfirmed. Use Check this follow to look for the original result.');
         update();
         if (canMove) {
-          check.focus({ preventScroll: true });
+          focusWorkspaceControl(check, confirmation);
           update();
         }
       } else {
@@ -355,8 +394,9 @@ export function mountFollowedCompanies(
     }
 
     const lookup = listen('lookup', signal, lookupSource);
-    const submit = listen('submit', signal, trigger => { void save(trigger, false); });
-    const check = listen('check', signal, trigger => { void save(trigger, true); });
+    const submit = listen('submit', signal, trigger => { void save(trigger, 'submit'); });
+    const check = listen('check', signal, trigger => { void save(trigger, 'check'); });
+    const retry = listen('retry', signal, trigger => { void save(trigger, 'retry'); });
     const showSaved = listen('view', signal, () => {
       if (committed) openCompany(committed.company, messageFor(committed));
     });
@@ -370,7 +410,7 @@ export function mountFollowedCompanies(
       if (lookup.getAttribute('aria-disabled') !== 'true') void lookupSource();
     }, { signal });
     url.addEventListener('input', () => {
-      if (!frozen) {
+      if (frozenReason === null) {
         revision++;
         busy = null;
         url.removeAttribute('aria-invalid');
@@ -380,6 +420,37 @@ export function mountFollowedCompanies(
       }
     }, { signal });
     reason.addEventListener('input', () => reason.removeAttribute('aria-invalid'), { signal });
+    signal.addEventListener('abort', () => {
+      retryChoice = null;
+      if (reviewed && !committed) void native.retire(reviewed.review);
+    }, { once: true });
+
+    let activation: { key: string; control: EventTarget } | undefined;
+    const blockedKeys = new Set<string>();
+    const followControls = new Set<EventTarget>([submit, check, retry]);
+    doc.addEventListener('keydown', event => {
+      const key = verifiedOpeningActivationKey(event);
+      if (!key || !event.target || !followControls.has(event.target)) return;
+      if (event.repeat || activation || blockedKeys.has(key)) {
+        if (activation?.key !== key) blockedKeys.add(key);
+        event.preventDefault();
+      } else if (!event.defaultPrevented) {
+        activation = { key, control: event.target };
+      }
+    }, { signal, capture: true });
+    doc.addEventListener('keyup', event => {
+      const key = verifiedOpeningActivationKey(event);
+      if (!key) return;
+      if (blockedKeys.delete(key)) event.preventDefault();
+      if (activation?.key === key) {
+        // A release from Check must not activate Retry after focus was moved.
+        if (event.target !== activation.control) event.preventDefault();
+        activation = undefined;
+      }
+    }, { signal, capture: true });
+    const releaseKeys = () => { activation = undefined; blockedKeys.clear(); };
+    view.addEventListener('blur', releaseKeys, { signal });
+    doc.addEventListener('visibilitychange', () => { if (doc.hidden) releaseKeys(); }, { signal });
     update();
     url.focus();
   }
