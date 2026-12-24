@@ -99,17 +99,25 @@ impl IdentityProof {
 
 fn exclusion_cue(proof: &str) -> Result<String> {
     let proof = IdentityProof::parse(proof)?;
-    let authority = url::Url::parse(&proof.source_authority).map_err(|_| PrivateStoreUnavailable)?;
-    if authority.scheme() != "https" || authority.host_str() != Some(proof.official_domain.as_str())
-        || !authority.username().is_empty() || authority.password().is_some()
+    let authority =
+        url::Url::parse(&proof.source_authority).map_err(|_| PrivateStoreUnavailable)?;
+    if authority.scheme() != "https"
+        || authority.host_str() != Some(proof.official_domain.as_str())
+        || !authority.username().is_empty()
+        || authority.password().is_some()
     {
         return Err(PrivateStoreUnavailable);
     }
-    let cue = if let Some(registration) = proof.organization_identifier.as_deref().filter(|value| {
-        label_text(value, 256) && !value.contains("://")
-    }) {
+    let cue = if let Some(registration) = proof
+        .organization_identifier
+        .as_deref()
+        .filter(|value| label_text(value, 256) && !value.contains("://"))
+    {
         match proof.jurisdiction.as_deref() {
-            Some(jurisdiction) => format!("{} · {jurisdiction} · {registration}", proof.official_domain),
+            Some(jurisdiction) => format!(
+                "{} · {jurisdiction} · {registration}",
+                proof.official_domain
+            ),
             None => format!("{} · {registration}", proof.official_domain),
         }
     } else {
@@ -121,7 +129,9 @@ fn exclusion_cue(proof: &str) -> Result<String> {
         }
         format!("{}{}", proof.official_domain, authority.path())
     };
-    label_text(&cue, 256).then_some(cue).ok_or(PrivateStoreUnavailable)
+    label_text(&cue, 256)
+        .then_some(cue)
+        .ok_or(PrivateStoreUnavailable)
 }
 
 pub(super) fn unique_exclusion_cue(
@@ -650,7 +660,11 @@ mod employer_cue_tests {
     use super::*;
     use provider_connections::company_source::{CompanyIdentityProof, CompanyObservation};
 
-    fn observed(identifier: Option<&str>, authority: &str, qualifier: Option<&str>) -> ReviewedObservation {
+    fn observed(
+        identifier: Option<&str>,
+        authority: &str,
+        qualifier: Option<&str>,
+    ) -> ReviewedObservation {
         ReviewedObservation::from_source(CompanyObservation {
             source_url: "https://alder.example/teams/rail/office".into(),
             final_url: "https://alder.example/teams/rail/office".into(),
@@ -695,9 +709,20 @@ mod employer_cue_tests {
             let page = observed(identifier, "https://alder.example/", identifier);
             assert!(exclusion_cue(&page.source_proof).is_err());
         }
-        let page = observed(None, "https://alder.example/teams/rail", Some("/teams/rail"));
-        assert_eq!(exclusion_cue(&page.source_proof).unwrap(), "alder.example/teams/rail");
-        let page = observed(None, "https://alder.example/teams/rail", Some("/teams/maritime"));
+        let page = observed(
+            None,
+            "https://alder.example/teams/rail",
+            Some("/teams/rail"),
+        );
+        assert_eq!(
+            exclusion_cue(&page.source_proof).unwrap(),
+            "alder.example/teams/rail"
+        );
+        let page = observed(
+            None,
+            "https://alder.example/teams/rail",
+            Some("/teams/maritime"),
+        );
         assert!(exclusion_cue(&page.source_proof).is_err());
         let registration = "é".repeat(120);
         let page = observed(Some(&registration), "https://alder.example/", None);

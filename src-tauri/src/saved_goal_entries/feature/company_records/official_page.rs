@@ -168,7 +168,9 @@ impl SavedEmployerReview {
         entry: Uuid,
         goal: Uuid,
     ) -> Result<(), Unavailable> {
-        if &self.caller != caller || self.key.entry != entry || self.evidence.goal != goal
+        if &self.caller != caller
+            || self.key.entry != entry
+            || self.evidence.goal != goal
             || !self.witness.current()
             || visit.records.shown_employer(self.key)?.expected != self.shown
         {
@@ -182,7 +184,10 @@ impl CompanyRecords {
     fn shown_employer(&self, key: EvidenceKey) -> Result<&SourceDetail, Unavailable> {
         let detail = self.source.ready(key)?;
         let row = self.handles.get(&key.company).ok_or(Unavailable)?;
-        if row.child != key.entry || &row.saved != detail.expected.saved() || !detail.witness.current() {
+        if row.child != key.entry
+            || &row.saved != detail.expected.saved()
+            || !detail.witness.current()
+        {
             return Err(Unavailable);
         }
         Ok(detail)
@@ -199,7 +204,11 @@ impl Entries {
         evidence: Uuid,
     ) -> Result<SavedEmployerReview, Unavailable> {
         let caller = Caller::from_window(window)?;
-        let key = EvidenceKey { entry, company, evidence };
+        let key = EvidenceKey {
+            entry,
+            company,
+            evidence,
+        };
         let shown = self.with_company_records(&caller, entry, |records| {
             Ok(records.shown_employer(key)?.expected.clone())
         })?;
@@ -213,7 +222,10 @@ impl Entries {
                     return Err(Unavailable);
                 };
                 let (current, evidence) = *actual;
-                if current != shown || visit.records.shown_employer(key)?.expected != shown || !witness.current() {
+                if current != shown
+                    || visit.records.shown_employer(key)?.expected != shown
+                    || !witness.current()
+                {
                     return Err(Unavailable);
                 }
                 Ok(SavedEmployerReview {
@@ -243,7 +255,8 @@ impl CompanyVisit {
         ready: &crate::applicant_enrollment_bootstrap::linux::company_lifecycle::ReadyShelf,
     ) -> Result<(), Unavailable> {
         review.require_live(self, caller, entry, goal)?;
-        let (current, evidence) = follow::read_verified_employer(rows, ready, goal, review.shown.saved())?;
+        let (current, evidence) =
+            follow::read_verified_employer(rows, ready, goal, review.shown.saved())?;
         if current != review.shown || evidence != review.evidence {
             return Err(Unavailable);
         }

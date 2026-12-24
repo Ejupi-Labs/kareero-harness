@@ -300,9 +300,9 @@ impl CompanyRead<'_> {
             Self::Detail(saved) => Ok(CompanyAnswer::Detail(Box::new(follow::read_company(
                 rows, ready, goal, saved,
             )?))),
-            Self::Employer(saved) => Ok(CompanyAnswer::Employer(Box::new(follow::read_verified_employer(
-                rows, ready, goal, saved,
-            )?))),
+            Self::Employer(saved) => Ok(CompanyAnswer::Employer(Box::new(
+                follow::read_verified_employer(rows, ready, goal, saved)?,
+            ))),
             Self::History(saved, after) => Ok(CompanyAnswer::History(
                 follow::read_company_history(rows, ready, goal, saved, Some(after))?,
             )),

@@ -91,7 +91,10 @@ pub(crate) fn read_verified_employer(
 ) -> Result<(SourceEvidence, VerifiedEmployerEvidence)> {
     let current = read_source_evidence(rows, ready, goal, saved)?;
     let original = saved.original_receipt().receipt();
-    if !exclusion_status(current.status(), current.current.id() == original.observation) {
+    if !exclusion_status(
+        current.status(),
+        current.current.id() == original.observation,
+    ) {
         return Err(PrivateStoreUnavailable);
     }
     let observation = current.current();
@@ -102,16 +105,23 @@ pub(crate) fn read_verified_employer(
         goal,
         observed_at: observation.observed_at,
         name: saved.label().name.clone(),
-        cue: super::projection::unique_exclusion_cue(rows, original.company, observation, saved.label())?,
+        cue: super::projection::unique_exclusion_cue(
+            rows,
+            original.company,
+            observation,
+            saved.label(),
+        )?,
     };
     Ok((current, evidence))
 }
 
 fn exclusion_status(status: CompanyCheckStatus, original: bool) -> bool {
-    matches!((status, original),
+    matches!(
+        (status, original),
         (CompanyCheckStatus::Confirmed, true)
-        | (CompanyCheckStatus::Changed, false)
-        | (CompanyCheckStatus::Unchanged, _))
+            | (CompanyCheckStatus::Changed, false)
+            | (CompanyCheckStatus::Unchanged, _)
+    )
 }
 
 #[cfg(test)]
@@ -119,10 +129,16 @@ fn exclusion_status(status: CompanyCheckStatus, original: bool) -> bool {
 fn exclusion_refuses_crossed_or_disputed_observation_status() {
     use CompanyCheckStatus::*;
     for (status, original, allowed) in [
-        (Confirmed, true, true), (Confirmed, false, false), (Changed, true, false),
-        (Changed, false, true), (Unchanged, false, true), (Unchanged, true, true),
-        (Unavailable, true, false), (Unavailable, false, false),
-        (WrongPublisher, true, false), (WrongPublisher, false, false),
+        (Confirmed, true, true),
+        (Confirmed, false, false),
+        (Changed, true, false),
+        (Changed, false, true),
+        (Unchanged, false, true),
+        (Unchanged, true, true),
+        (Unavailable, true, false),
+        (Unavailable, false, false),
+        (WrongPublisher, true, false),
+        (WrongPublisher, false, false),
     ] {
         assert_eq!(exclusion_status(status, original), allowed);
     }
