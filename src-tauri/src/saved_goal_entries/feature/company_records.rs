@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 
 mod commands;
 mod official_page;
+mod open_application;
 pub(crate) use commands::*;
 #[cfg(test)]
 use commands::{Confirm, Lookup, ReviewHandle, decode};
@@ -19,6 +20,7 @@ use commands::{EvidenceKey, HistoryPage, Selected};
 pub(crate) use official_page::SavedEmployerReview;
 use official_page::{DetailWitness, SourceDetail, SourceSelection};
 pub(crate) use official_page::{SourceDecision, WebsiteDecision};
+pub(crate) use open_application::*;
 #[cfg(test)]
 mod employer_tests;
 #[cfg(test)]
@@ -334,6 +336,7 @@ impl Entries {
                     key,
                     Box::new(SourceDetail {
                         expected: detail.expected,
+                        draft: open_application::Session::default(),
                         witness,
                     }),
                     || CompanyEvidence {
