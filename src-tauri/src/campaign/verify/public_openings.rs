@@ -30,6 +30,11 @@ use uuid::Uuid;
 pub(crate) mod assessment;
 #[path = "public_opening_case_fold.rs"]
 mod case_fold;
+#[path = "public_opening_employer.rs"]
+mod employer_search;
+use employer_search::{Admission, Discovery};
+#[cfg(test)]
+use employer_search::{EmployerDecisions, EmployerMatch};
 #[cfg(test)]
 #[path = "public_opening_employer_settlement_tests.rs"]
 mod employer_settlement_tests;
@@ -94,6 +99,7 @@ pub(crate) enum SourceHold {
     Expired,
     RefreshInconclusive,
     ProvenanceUnavailable,
+    EmployerUnconfirmed,
 }
 
 #[derive(Serialize)]
@@ -157,10 +163,6 @@ struct Positive {
     origin: Origin,
     current_campaign: bool,
     observation: OfficialObservation,
-    #[allow(
-        dead_code,
-        reason = "The later protected employer join consumes this native fact"
-    )]
     employer_page: Option<employer_opening::CheckedReversePage>,
 }
 
@@ -179,6 +181,7 @@ struct Listing {
 }
 
 struct Snapshot {
+    discovery_binding: Option<String>,
     root: Witness,
     destination: Goal,
     listings: Vec<Listing>,
@@ -675,6 +678,17 @@ fn snapshot(
     now: i64,
     permitted_label: Option<&Goal>,
 ) -> Result<Option<Snapshot>> {
+    snapshot_for_search(root, goal_id, now, permitted_label, None)
+}
+
+#[cfg(test)]
+fn snapshot_for_search(
+    root: &Path,
+    goal_id: Uuid,
+    now: i64,
+    permitted_label: Option<&Goal>,
+    discovery: Option<Discovery<'_>>,
+) -> Result<Option<Snapshot>> {
     super::super::ids(1, &[goal_id])?;
     let goals = GoalStore::new(root);
     let leaf = super::super::FILE;
@@ -699,7 +713,7 @@ fn snapshot(
     goals.with_draft_goal(
         &goal_id.to_string(),
         |destination| {
-            let result = project_snapshot(&tx, bound_root, destination, now, permitted_label)?;
+            let result = project_snapshot(&tx, bound_root, destination, now, permitted_label, discovery)?;
             check_read_snapshot(&witness, root, leaf).map_err(|_| Error::StoreUnavailable)?;
             Ok(Some(result))
         },
@@ -713,11 +727,20 @@ fn project_snapshot(
     destination: Goal,
     now: i64,
     permitted_label: Option<&Goal>,
+    discovery: Option<Discovery<'_>>,
 ) -> Result<Snapshot> {
+    let groups = publication_groups(db)?;
+    let protection = discovery.map(|held| held.qualify(&destination, &groups, now)).transpose()?;
     let mut listings = Vec::new();
     let mut held = BTreeMap::new();
     let mut unattributed = BTreeSet::new();
-    for group in publication_groups(db)?.into_values() {
+    for (identity, group) in groups {
+        let admission = protection.as_ref().map(|protected| {
+            protected.outcomes.get(&identity).copied().ok_or(Error::ReviewUnavailable)
+        }).transpose()?;
+        if matches!(admission, Some(Admission::Matched(employer)) if employer.excluded) {
+            continue;
+        }
         let current = latest_eligible(&group, now);
         if group.verified.is_empty() {
             unattributed.insert(SourceHold::ProvenanceUnavailable);
@@ -729,7 +752,11 @@ fn project_snapshot(
             ..
         } in group.verified.iter()
         {
-            let reference = opening_reference(bound_root, &destination.id, origin, observation)?;
+            let original = opening_reference(bound_root, &destination.id, origin, observation)?;
+            let reference = match &protection {
+                Some(held) => proof_key(&("protected-preview-v1", original, &held.binding))?,
+                None => original,
+            };
             let reason = match current {
                 Ok(representative)
                     if observation.observed_at < representative.observation.observed_at =>
@@ -737,6 +764,7 @@ fn project_snapshot(
                     Some(SourceHold::NewerVerified)
                 }
                 Ok(_) if !current_campaign => Some(SourceHold::RefreshInconclusive),
+                Ok(_) if matches!(admission, Some(Admission::Unconfirmed)) => Some(SourceHold::EmployerUnconfirmed),
                 Ok(_) => None,
                 Err(reason) => Some(reason),
             };
@@ -786,6 +814,7 @@ fn project_snapshot(
         )
     });
     Ok(Snapshot {
+        discovery_binding: protection.map(|held| held.binding),
         root: bound_root,
         destination,
         listings,
@@ -902,6 +931,10 @@ fn page_from_snapshot(
             .map(|row| (&row.opening, &row.proof))
             .collect::<Vec<_>>(),
     )?;
+    let generation = match &snapshot.discovery_binding {
+        Some(binding) => digest(&("protected-cursor-v1", generation, binding))?,
+        None => generation,
+    };
     let seal = |offset| {
         proof_key(&(
             ORDER_SCOPE,

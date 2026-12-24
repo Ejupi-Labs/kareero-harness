@@ -28,10 +28,6 @@ pub(super) struct CheckedReversePage(String);
 
 #[cfg(any(test, target_os = "linux"))]
 impl CheckedReversePage {
-    #[allow(
-        dead_code,
-        reason = "The later protected employer join consumes this native fact"
-    )]
     pub(super) fn company_url(&self) -> &str {
         &self.0
     }
