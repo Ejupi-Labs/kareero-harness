@@ -45,7 +45,7 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-async function openSavedGoal(call: Invoke, officialCompanyChecks = false, officialCompanyWebsites = false) {
+async function openSavedGoal(call: Invoke, officialCompanyChecks?: boolean, officialCompanyWebsites?: boolean) {
   const adapter: GoalAdapter = {
     today: vi.fn().mockResolvedValue({ ok: true, value: goal }),
     get: vi.fn().mockResolvedValue({ ok: true, value: goal }),
@@ -1588,7 +1588,46 @@ async function openCompanyDetail(call: Invoke, company = railCompany, checks = t
   root.querySelector<HTMLButtonElement>(selector)!.click();
 }
 
-it('keeps ordinary saved company details local before the source check is granted', async () => {
+it.each([
+  { desktop: true, check: 1, open: 1, checks: true, websites: true },
+  { desktop: true, check: 1, open: undefined, checks: true, websites: false },
+  { desktop: true, check: undefined, open: 1, checks: false, websites: true },
+  { desktop: true, check: undefined, open: undefined, checks: false, websites: false },
+  { desktop: true, check: '1', open: true, checks: false, websites: false },
+  { desktop: false, check: 1, open: 1, checks: false, websites: false },
+])('keeps official actions independent on desktop $desktop with Check $check and Open $open', async host => {
+  vi.stubGlobal('isTauri', host.desktop);
+  vi.stubGlobal('__KAREERO_COMPANY_SOURCE_CHECK__', host.check);
+  vi.stubGlobal('__KAREERO_COMPANY_WEBSITE__', host.open);
+  const call = vi.fn<Invoke>(async command => {
+    switch (command) {
+      case 'read_followed_companies_shelf': return { status: 'available', companies: [railCompany] };
+      case 'read_followed_company': return beforeOfficialCheck;
+      case 'retire_company_evidence': return null;
+      default: return nativeCompanyRoute(command);
+    }
+  });
+  await openSavedGoal(call);
+  action('open-followed-companies').click();
+  const selector = `[data-company-row="${railCompany.company}"]`;
+  await vi.waitFor(() => expect(root.querySelector(selector)).toBeTruthy());
+  root.querySelector<HTMLButtonElement>(selector)!.click();
+  await vi.waitFor(() => expect(root.querySelector('[data-company-reason]')?.textContent).toBe(beforeOfficialCheck.reason));
+  expect(!companyButton('Check official source').closest('[hidden]')).toBe(host.checks);
+  expect(Boolean(root.querySelector('[data-company-action="open-source"]'))).toBe(host.websites);
+  expect(call).not.toHaveBeenCalledWith('retire_company_evidence', expect.anything());
+  companyButton('Go back to the list').click();
+  if (host.checks || host.websites) {
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith('retire_company_evidence',
+      sourceInput(railCompany, beforeOfficialCheck.evidence)));
+  }
+  expect(call.mock.calls.filter(([name]) => name === 'retire_company_evidence')).toHaveLength(
+    host.checks || host.websites ? 1 : 0);
+  expect(call.mock.calls.filter(([name]) =>
+    name === 'check_company_official_source' || name === 'open_company_source_website')).toEqual([]);
+});
+
+it('keeps saved company details local when the source actions are disabled', async () => {
   const call = vi.fn<Invoke>(async command => {
     switch (command) {
       case 'read_followed_companies_shelf': return { status: 'available', companies: [railCompany] };
