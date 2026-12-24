@@ -303,12 +303,17 @@ fn conflicting_registrations(retained: &str, observed: &str) -> bool {
     // A structured Organization's fallback @id is a same-site URL. A
     // different page identifier or an ID in a different registry cannot
     // establish a different registered organization.
-    !earlier.starts_with("https://")
-        && !current.starts_with("https://")
-        && retained.jurisdiction == observed.jurisdiction
-        && earlier.split_once(": ").map(|(registry, _)| registry)
-            == current.split_once(": ").map(|(registry, _)| registry)
-        && earlier != current
+    fn registered(value: &str) -> Option<(&str, &str)> {
+        let (registry, identifier) = value.split_once(": ")?;
+        (!value.starts_with("https://")
+            && !registry.trim().is_empty()
+            && !identifier.trim().is_empty())
+            .then_some((registry, identifier))
+    }
+    let (Some((before, left)), Some((after, right))) = (registered(earlier), registered(current)) else {
+        return false;
+    };
+    retained.jurisdiction == observed.jurisdiction && before == after && left != right
 }
 
 #[test]

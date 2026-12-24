@@ -140,6 +140,11 @@ pub(crate) fn apply_source_check(
     let old = expected.current();
     let mut desired = expected.clone();
     desired.status = match response {
+        // A network failure or missing attribution cannot clear a known
+        // publisher conflict. Only a verified page can restore the website.
+        SourceCheckResponse::Unavailable if expected.status == CompanyCheckStatus::WrongPublisher => {
+            CompanyCheckStatus::WrongPublisher
+        }
         SourceCheckResponse::Unavailable => CompanyCheckStatus::Unavailable,
         SourceCheckResponse::WrongPublisher => CompanyCheckStatus::WrongPublisher,
         SourceCheckResponse::Page(page) => {
