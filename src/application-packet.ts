@@ -77,12 +77,16 @@ export function mountApplicationPacket(
   let attachmentReview: CapturedAttachments | null = null;
   const reviewedAttachments = new Map<string, CapturedAttachments>();
   let continuationSequence = 0;
+  let attachmentEffect = false;
+  let refreshAttachmentActions: (() => void) | undefined;
+  let closeAttachmentActions: (() => void) | undefined;
   let returning = captured && resume ? structuredClone(resume) : undefined;
   let returnedVersion: Saved | undefined;
 
   function leaveListing() {
     if (manual) retire();
     else continuationSequence++;
+    closeAttachmentActions?.();
     back();
   }
 
@@ -1271,14 +1275,154 @@ export function mountApplicationPacket(
       panel.append(section);
     }
     const actions = el('div');
-    actions.className = 'actions';
-    if (continueToGmail) {
-      const next = button('Continue to Gmail in Agent', () => {
-        const sequence = ++continuationSequence;
-        const stillHere = () => alive && host.isConnected && host.contains(next) && continuationSequence === sequence &&
-          attachmentReview === review && !!saved && !pending && sameCapturedVersion(saved, value) && currentCapturedVersion(context, saved);
-        if (stillHere()) continueToGmail(structuredClone(review), stillHere);
-      }, true);
+    actions.className = 'actions packet-word-copy-actions';
+    const explanation = el('p', 'Saving creates a new local copy in Kareero’s application data. Nothing is sent.');
+    explanation.id = 'packet-word-copy-explanation-' + ++nextPacketLabel;
+    const outcome = el('p');
+    outcome.setAttribute('role', 'status');
+    outcome.setAttribute('aria-atomic', 'true');
+    const location = el('div');
+    location.className = 'packet-attachment-location';
+    location.hidden = true;
+    const folderLabel = el('h3', 'Folder path for this visit');
+    folderLabel.id = 'packet-word-copy-folder-' + nextPacketLabel;
+    const folderText = el('textarea');
+    folderText.dir = 'auto';
+    folderText.rows = 2;
+    folderText.readOnly = true;
+    folderText.spellcheck = false;
+    folderText.setAttribute('aria-labelledby', folderLabel.id);
+    location.append(folderLabel, folderText, el('p',
+      'Copy this path or select it by hand, then paste it into your file manager’s location field.'));
+    let folder: string | null = null;
+    let state: 'ready' | 'reading' | 'writing' | 'saved' | 'held' = 'ready';
+    let clearStatus: (() => void) | undefined;
+    let closeOperation: (() => void) | undefined;
+    let closed = false;
+    const mounted = () => !closed && alive && host.isConnected && host.contains(actions) &&
+      !doc.hidden && !actions.closest('[hidden], [inert], [aria-hidden="true"]') &&
+      attachmentReview === review && !!saved && !pending &&
+      sameCapturedVersion(saved, value) && currentCapturedVersion(context, saved);
+    const report = (message: string) => {
+      clearStatus?.();
+      clearStatus = updatePacketStatus(outcome, message);
+    };
+    const sync = () => {
+      saveCopy.setAttribute('aria-disabled', String(state !== 'ready' || attachmentEffect));
+      copy.setAttribute('aria-disabled', String(!folder || attachmentEffect));
+      next?.setAttribute('aria-disabled', String(attachmentEffect || state === 'reading'));
+    };
+
+    // It is possible to detach and reattach this same DOM before a reply.
+    // Remember the departure even when the nodes are connected again.
+    function protectVisit() {
+      let departed = false;
+      const hidden = () => { if (doc.hidden) departed = true; };
+      const inspect = (records: MutationRecord[]) => {
+        for (const record of records) {
+          if (record.type === 'attributes' && (record.target as Element).contains(actions) ||
+              Array.from(record.removedNodes).some(node => node.contains(actions))) departed = true;
+        }
+      };
+      const observer = new MutationObserver(inspect);
+      observer.observe(doc.documentElement, {
+        subtree: true, childList: true, attributes: true, attributeFilter: ['hidden', 'inert', 'aria-hidden'],
+      });
+      doc.addEventListener('visibilitychange', hidden);
+      const release = () => {
+        observer.disconnect();
+        doc.removeEventListener('visibilitychange', hidden);
+        if (closeOperation === release) closeOperation = undefined;
+      };
+      closeOperation = release;
+      return {
+        owns() { inspect(observer.takeRecords()); return !departed && mounted(); },
+        release,
+      };
+    }
+
+    async function saveFiles() {
+      if (!mounted() || state !== 'ready' || attachmentEffect) return;
+      const sequence = ++continuationSequence;
+      const original = structuredClone(review);
+      const owner = protectVisit();
+      state = 'reading';
+      sync();
+      report('Checking the two reviewed Word files…');
+      let invoked = false;
+      try {
+        const fresh = await api.attachments(original.packet);
+        if (!owner.owns() || continuationSequence !== sequence) return;
+        if (!sameCapturedAttachments(original, fresh) || attachmentEffect) {
+          state = 'held';
+          report('The reviewed Word files changed or could not be verified. Go back to the saved version and review them again.');
+          return;
+        }
+        invoked = attachmentEffect = true;
+        state = 'writing';
+        sync();
+        report('Saving the two Word files on this device…');
+        const result = await api.exportAttachments(original);
+        if (!owner.owns() || continuationSequence !== sequence) return;
+        folder = result;
+        state = 'saved';
+        folderText.defaultValue = folder;
+        location.hidden = false;
+        saveCopy.textContent = 'Word files saved';
+        report('Saved CV.docx and Cover letter.docx in a new local folder.');
+      } catch {
+        if (!owner.owns() || continuationSequence !== sequence) return;
+        state = 'held';
+        report(invoked
+          ? 'Kareero could not confirm the export. The files may already exist. Check the saved version again before exporting another copy.'
+          : 'The reviewed Word files changed or could not be verified. Go back to the saved version and review them again.');
+      } finally {
+        owner.release();
+        if (state === 'reading' || state === 'writing') {
+          state = 'held';
+          if (!closed && alive && attachmentReview === review && host.contains(actions)) report(invoked
+            ? 'The files may already exist. Check the saved version again before exporting another copy.'
+            : 'The review changed before saving. Go back to the saved version and review the files again.');
+        }
+        if (invoked) attachmentEffect = false;
+        refreshAttachmentActions?.();
+      }
+    }
+
+    async function copyFolder() {
+      if (!mounted() || !folder || attachmentEffect) return;
+      const owner = protectVisit();
+      const path = folder;
+      const sequence = ++continuationSequence;
+      attachmentEffect = true;
+      sync();
+      try {
+        const clipboard = doc.defaultView?.navigator.clipboard;
+        if (!clipboard?.writeText) throw new Error();
+        await clipboard.writeText(path);
+        if (owner.owns() && sequence === continuationSequence) report('Folder path copied.');
+      } catch {
+        if (owner.owns() && sequence === continuationSequence)
+          report('Kareero could not copy the path. Select and copy the path by hand.');
+      } finally {
+        owner.release();
+        attachmentEffect = false;
+        refreshAttachmentActions?.();
+      }
+    }
+
+    const saveCopy = button('Save both Word files', () => void saveFiles());
+    saveCopy.setAttribute('aria-describedby', explanation.id);
+    const copy = button('Copy folder path', () => void copyFolder());
+    location.append(copy);
+    actions.append(saveCopy);
+    const next = continueToGmail && button('Continue to Gmail in Agent', () => {
+      if (attachmentEffect || state === 'reading') return;
+      const sequence = ++continuationSequence;
+      const stillHere = () => mounted() && !attachmentEffect && continuationSequence === sequence;
+      if (stillHere()) continueToGmail(structuredClone(review), stillHere);
+    }, true);
+    if (next) {
       next.dataset.packetFocus = 'continue-to-gmail';
       actions.append(next);
     }
@@ -1289,11 +1433,29 @@ export function mountApplicationPacket(
       draw();
       panelFocus('review-attachments', returnedVersion === value);
     }));
-    panel.append(actions);
+    for (const group of [actions, location]) {
+      group.addEventListener('keydown', event => {
+        if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault();
+      });
+      group.addEventListener('click', event => {
+        if (event.detail > 1 && (event.target === saveCopy || event.target === copy)) event.stopPropagation();
+      }, true);
+    }
+    closeAttachmentActions = () => {
+      closed = true;
+      closeOperation?.();
+      clearStatus?.();
+      refreshAttachmentActions = undefined;
+      closeAttachmentActions = undefined;
+    };
+    refreshAttachmentActions = sync;
+    sync();
+    panel.append(explanation, actions, outcome, location);
   }
   function draw(focus = false) {
     if (!here()) return;
     cancelFeedback?.();
+    closeAttachmentActions?.();
     confirmation = null;
     const panel = el('section');
     panel.className = captured ? 'packet-editor captured-packet' : 'packet-editor';
@@ -1436,6 +1598,7 @@ export function mountApplicationPacket(
     checkedAbsent = false;
     continuationSequence++;
     cancelFeedback?.();
+    closeAttachmentActions?.();
     visit?.stop();
     host.removeAttribute('aria-busy');
     closeFact?.();

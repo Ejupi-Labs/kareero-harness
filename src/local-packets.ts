@@ -11,7 +11,7 @@ import {
 } from './local-assessments';
 import { parseFact, type Fact } from './local-profile-facts';
 import { isGoalId } from './local-goals';
-import { sameCapturedVersion, validCapturedAttachmentReply, validateCapturedContext, validateCapturedPacketRecord } from './captured-packet';
+import { confirmedAttachmentFolder, sameCapturedVersion, validCapturedAttachmentReply, validateCapturedContext, validateCapturedPacketRecord } from './captured-packet';
 
 export interface FactWording {
   id: string;
@@ -173,6 +173,23 @@ export async function readCapturedAttachments(value: Saved, call: Caller = invok
   return structuredClone({ packet: response.packet, attachments: response.attachments });
 }
 
+export async function exportCapturedAttachments(review: CapturedAttachments, call: Caller = invoke): Promise<string> {
+  if (!validCapturedAttachmentReply(review) || !obj(review.packet) || !obj(review.packet.operation) ||
+      !validSaved(review.packet, review.packet.operation, review.packet.operation.operationId)) throw mismatch();
+  validateCapturedPacketRecord(review.packet);
+  const expected = structuredClone(review);
+  const { operation, version } = expected.packet;
+  // Do not share the comparison with the bridge across the async boundary.
+  const input = structuredClone({ operation, version, attachments: expected.attachments });
+  try {
+    const response = await call('export_captured_packet_attachments', { input });
+    return confirmedAttachmentFolder(response, expected);
+  } catch {
+    // A reply may be lost after publication. Never retry a write here.
+    throw mismatch();
+  }
+}
+
 export function sameCapturedAttachments(left: CapturedAttachments, right: CapturedAttachments): boolean {
   return sameCapturedVersion(left.packet, right.packet) && left.attachments.length === right.attachments.length &&
     left.attachments.every((file, index) => {
@@ -188,6 +205,7 @@ export function packetAdapter(call: Caller = invoke, expected?: ManualEvidenceEx
   return {
     ...(expected ? { enteredJob: expected } : {}),
     attachments(value: Saved): Promise<CapturedAttachments> { return readCapturedAttachments(value, call); },
+    exportAttachments(review: CapturedAttachments): Promise<string> { return exportCapturedAttachments(review, call); },
     async context(s: AssessmentScope): Promise<PacketContext> {
       const v = await request('get_packet_context', s);
       if (

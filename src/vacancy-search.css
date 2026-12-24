@@ -109,3 +109,7 @@
 @media (max-width: 44rem) {
   .goal-panta .vacancy-filters { grid-template-columns: minmax(0, 1fr); gap: 0; }
 }
+
+.packet-attachment-location { min-inline-size: 0; margin-block: 0.75rem; overflow-wrap: anywhere; }
+.packet-attachment-location textarea { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.packet-word-copy-actions button[aria-disabled='true'] { cursor: default; }

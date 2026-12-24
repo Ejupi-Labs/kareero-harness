@@ -10,6 +10,10 @@ import { browserVacancy, facts, goal, listing, namesake, scope, secondGoalVersio
 type Caller = (command: string, args: Record<string, unknown>) => Promise<unknown>;
 type AttachmentReader = (value: Saved, call?: Caller) => Promise<AttachmentReview>;
 const command = 'get_captured_packet_attachments';
+const exportCommand = 'export_captured_packet_attachments';
+const saveBoth = 'Save both Word files';
+const copyPath = 'Copy folder path';
+const folder = '/home/synthetic/application-exports/packet-Ab12Cd34/Version 2';
 const reviewLabel = 'Review Word attachments';
 const continueLabel = 'Continue to Gmail in Agent';
 const backLabel = /^Back to (?:the )?saved (?:version|packet)$/;
@@ -124,6 +128,7 @@ function fixture(origin: 'goal' | 'agent', withContinuation = true) {
     packet: { vacancyId: scope.vacancyId, operationId: version1.operation.operationId, version: version1.version,
       facts: version1.reviewed.facts.map(({ id, revision }) => ({ id, revision })) } };
   let context = () => structuredClone(initialContext);
+  let exported: () => unknown = () => ({ ...request.input, attachments: structuredClone(valid.attachments), folder });
   let response: () => unknown = () => structuredClone(valid);
   let versionRead = (packet: Saved): unknown => structuredClone(packet);
   const calls = vi.fn<Caller>(async (name, args) => {
@@ -133,6 +138,7 @@ function fixture(origin: 'goal' | 'agent', withContinuation = true) {
       expect(args).toEqual({ input: { ...scope, operationId: packet!.operation.operationId } });
       return versionRead(packet!);
     }
+    if (name === exportCommand) return exported();
     if (name === command) { expect(args).toEqual(request); return response(); }
     if (name === 'export_application_packet') return { cv: 'local/Frozen CV.docx', letter: 'local/Frozen cover letter.docx' };
     throw new Error('Unexpected request: ' + name);
@@ -164,6 +170,7 @@ function fixture(origin: 'goal' | 'agent', withContinuation = true) {
   const inputs = (name: string) => calls.mock.calls.filter(([command]) => command === name).map(([, args]) => args);
   return { host, calls, continuation, use, back, mount, dispose, button, press, openVersion, available, inputs,
     context: (value: PacketContext) => { context = () => structuredClone(value); }, response: (value: () => unknown) => { response = value; },
+    exported: (value: () => unknown) => { exported = value; },
     versionRead: (value: typeof versionRead) => { versionRead = value; } };
 }
 
@@ -497,5 +504,100 @@ describe('returning to the exact saved Browser documents after the local compari
     expect(f.host.textContent).not.toContain(motivation);
     expect(f.available(continueLabel)).toBe(false);
     noHandoff(f);
+  });
+});
+
+describe('Save the two reviewed Word files locally', () => {
+  async function opened() {
+    const f = fixture('goal');
+    f.mount(); await settle(); await f.openVersion(2); await f.press(reviewLabel);
+    return f;
+  }
+
+  it('rechecks once, exports once and preserves the review and later focus without copying automatically', async () => {
+    const f = await opened();
+    const clipboard = vi.fn().mockResolvedValue(undefined);
+    const previous = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    Object.defineProperty(navigator, 'clipboard', {configurable: true, value: {writeText: clipboard}});
+    try {
+      const digest = f.host.querySelector<HTMLDetailsElement>('.packet-attachment details')!;
+      digest.open = true;
+      let done!: (value: unknown) => void;
+      f.exported(() => new Promise(resolve => { done = resolve; }));
+      const save = f.button(saveBoth)!;
+      save.focus(); save.click(); save.click();
+      await settle();
+      expect(f.inputs(command)).toEqual([request, request]);
+      expect(f.inputs(exportCommand)).toEqual([{ input: { ...request.input, attachments: valid.attachments } }]);
+      const later = digest.querySelector('summary')!;
+      later.focus();
+      done({ ...request.input, attachments: valid.attachments, folder }); await settle();
+      expect(document.activeElement).toBe(later);
+      expect(f.host.querySelector('.packet-attachment details')).toBe(digest);
+      expect(digest.open).toBe(true);
+      expect(f.host.textContent).toContain(folder);
+      const pathField = f.host.querySelector<HTMLTextAreaElement>('.packet-attachment-location textarea');
+      expect(pathField?.readOnly).toBe(true);
+      expect(pathField?.value).toBe(folder);
+      expect(document.getElementById(pathField!.getAttribute('aria-labelledby')!)?.textContent).toContain('Folder path');
+      expect(f.host.textContent).toMatch(/paste.*file manager/i);
+      expect(clipboard).not.toHaveBeenCalled();
+      expect(f.available(saveBoth)).toBe(false);
+      await f.press(copyPath);
+      expect(clipboard).toHaveBeenCalledExactlyOnceWith(folder);
+      clipboard.mockRejectedValueOnce(new Error('private clipboard diagnostic'));
+      await f.press(copyPath);
+      expect(f.host.textContent).toContain(folder);
+      expect(f.host.textContent).toMatch(/copy the path by hand/i);
+      expect(f.host.textContent).not.toContain('private clipboard diagnostic');
+      await f.press(backLabel);
+      expect(document.activeElement).toBe(f.button(reviewLabel));
+      expect(f.host.textContent).not.toContain(folder);
+    } finally {
+      if (previous) Object.defineProperty(navigator, 'clipboard', previous);
+      else Reflect.deleteProperty(navigator, 'clipboard');
+    }
+  });
+
+  it.each(['back', 'detached and returned', 'replaced attachment'] as const)(
+    'withholds the write when the exact comparison is lost through %s during revalidation', async loss => {
+      const f = await opened();
+      let done!: (value: unknown) => void;
+      f.response(() => new Promise(resolve => { done = resolve; }));
+      await f.press(saveBoth);
+      if (loss === 'back') await f.press(backLabel);
+      if (loss === 'detached and returned') { f.host.remove(); document.body.append(f.host); }
+      const result = structuredClone(valid);
+      if (loss === 'replaced attachment') result.attachments[1].sha256 = 'f'.repeat(64);
+      done(result); await settle();
+      expect(f.inputs(exportCommand)).toEqual([]);
+      if (loss === 'replaced attachment') expect(f.host.textContent).toMatch(/files changed or could not be verified/i);
+    },
+  );
+
+  it('never restores a completed write into a deliberately reopened review', async () => {
+    const f = await opened();
+    let done!: (value: unknown) => void;
+    f.exported(() => new Promise(resolve => { done = resolve; }));
+    await f.press(saveBoth);
+    await f.press(backLabel);
+    await f.press(reviewLabel);
+    expect(f.available(saveBoth)).toBe(false);
+    done({ ...request.input, attachments: valid.attachments, folder }); await settle();
+    expect(f.host.textContent).not.toContain(folder);
+    expect(f.available(saveBoth)).toBe(true);
+    expect(f.inputs(exportCommand)).toHaveLength(1);
+  });
+
+  it('does not retry or display a folder after an unconfirmed export', async () => {
+    const f = await opened();
+    f.exported(() => { throw new Error('private native diagnostic'); });
+    const save = f.button(saveBoth)!;
+    await f.press(saveBoth);
+    save.click(); await settle();
+    expect(f.inputs(exportCommand)).toHaveLength(1);
+    expect(f.host.textContent).toMatch(/files may already exist/i);
+    expect(f.host.textContent).not.toContain('private native diagnostic');
+    expect(f.button(copyPath)?.closest('[hidden]')).not.toBeNull();
   });
 });
