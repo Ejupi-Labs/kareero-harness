@@ -2887,7 +2887,7 @@ class LiveInspect(unittest.TestCase):
                     fixture.journey.mark.assert_not_called()
 
     def test_compare_input_rechecks_the_original_receipt_and_complete_result(self):
-        for fault in ('replacement', 'copied compare'):
+        for fault, reason in (('replacement', 'campaign-comparison'), ('copied compare', 'campaign-control')):
             with self.subTest(fault=fault):
                 fixture = self.saved()
 
@@ -2912,7 +2912,7 @@ class LiveInspect(unittest.TestCase):
 
                 fixture.journey.key.side_effect = key
                 fixture.journey.activate.side_effect = activate
-                with self.clock(), self.assertRaisesRegex(cv.WindowFailure, '^campaign-comparison$'):
+                with self.clock(), self.assertRaisesRegex(cv.WindowFailure, '^' + reason + '$'):
                     self.run_live(fixture)
                 fixture.journey.key.assert_called_once_with('Return')
                 fixture.journey.mark.assert_called_once_with('live-file-confirmed')
