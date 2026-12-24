@@ -101,7 +101,7 @@ describe('saved CV passage review', () => {
 
   it('allows a reversible missing answer and describes how to correct the saved source', () => {
     const view = mount();
-    view.panel.querySelector('details[data-passage-missing]')!.open = true;
+    view.panel.querySelector<HTMLDetailsElement>('details[data-passage-missing]')!.open = true;
     const missing = view.check('I can’t find my contact details');
     missing.focus();
     missing.click();
