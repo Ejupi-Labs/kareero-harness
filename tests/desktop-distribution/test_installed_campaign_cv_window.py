@@ -1194,6 +1194,35 @@ class KeyboardEvidence(unittest.TestCase):
                 cv.ready_packet_entry(controls)
             self.assertEqual(failure.exception.reason, 'campaign-draft-packet-control')
 
+    def test_packet_focus_refuses_replaced_control_or_document_before_return(self):
+        rows = [row('document', None, 'document web'),
+                row('packet', 'document', 'section'),
+                row('heading', 'packet', 'heading', 'Prepare documents'),
+                row('intro', 'packet', 'paragraph', text=cv.PACKET_INTRO, position=1),
+                row('prepare', 'packet', 'push button', cv.PREPARE_MATERIAL,
+                    states=cv.AVAILABLE | {'FOCUSED'}, position=2)]
+        base = [dict(item, pid=42) for item in rows]
+        view = (0, 0, 960, 700)
+        for changes in ({'prepare': {'id': 'new'}},
+                        {'document': {'id': 'other'}, 'packet': {'parent': 'other', 'actual_parent': 'other'}},
+                        {'prepare': {'states': {'VISIBLE', 'SHOWING', 'FOCUSED'}}}, {}):
+            with self.subTest(changes=changes):
+                changed = [dict(item, **changes.get(item['id'], {})) for item in base]
+                journey = cv.Journey(Mock(), Mock())
+                journey.snapshot = Mock(side_effect=[(base, view), (base, view), (changed, view)])
+                journey.key = Mock()
+                activation = lambda: journey.activate(
+                    cv.PREPARE_MATERIAL, 'campaign-draft-packet-control', selector=cv.ready_packet_entry,
+                    retain=True, focus_reason='campaign-draft-packet-focus')
+                if changes:
+                    with self.assertRaises(cv.WindowFailure) as failure:
+                        activation()
+                    self.assertEqual(failure.exception.reason, 'campaign-draft-packet-focus')
+                    journey.key.assert_not_called()
+                else:
+                    activation()
+                    journey.key.assert_called_once_with('Return')
+
     def test_review_verifies_the_opportunity_and_each_fact_in_order_in_one_section(self):
         facts = tuple({'contribution': words, 'source': source, 'revision': f'revision-{n}'}
                       for n, (words, source) in enumerate(cv.FACTS))
@@ -1224,11 +1253,13 @@ class KeyboardEvidence(unittest.TestCase):
         inputs = SimpleNamespace(facts=tuple({'contribution': words, 'source': source, 'revision': 'synthetic'}
                                             for words, source in cv.FACTS))
         cv.review_material(actor, inputs)
-        language = ('text', ('Document language (language code, for example en or fr-CH)', 'en'), {})
+        language = ('text', ('Document language (language code, for example en or fr-CH)', 'en'),
+                    {'heading': 'Choose what to include'})
         self.assertIn(language, actor.calls)
         self.assertLess(actor.calls.index(language), next(index for index, call in enumerate(actor.calls)
                                                            if call[0] == 'activate' and call[1][0] == 'Review draft text'))
-        self.assertTrue(any(call[0] == 'wait' for call in actor.calls))
+        review = next(call for call in actor.calls if call[0] == 'activate' and call[1][0] == 'Review draft text')
+        self.assertTrue(review[2]['retain'])
 
     def test_first_confirmed_profile_entries_produce_the_expected_material_order(self):
         class JourneyRecorder:

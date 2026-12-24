@@ -135,7 +135,9 @@ def result(pins, progress, *, passed, outer=False):
             fields['observations'] = ['passive-installation', 'extraction-removed', *fields['observations'],
                                       'installation-preserved', 'service-processes-retired']
     else:
-        fields['reason'] = progress.reason if progress.reason in REASONS else 'receipt'
+        draft_entry = (progress.reason in actor.DRAFT_ENTRY_REASONS
+                       and progress.phases[-1:] == ['campaign-publication-selected'])
+        fields['reason'] = progress.reason if progress.reason in REASONS or draft_entry else 'receipt'
     return fields
 
 
@@ -146,8 +148,9 @@ def validate_result(value, pins, code, *, outer=False):
         progress.phases = list(PHASES)
         check(value == result(pins, progress, passed=True, outer=outer), 'Incomplete campaign result.')
     else:
-        check(code == 1 and value.get('reason') in REASONS and type(value.get('observations')) is list,
-              'Wrong campaign failure.')
+        reason = value.get('reason')
+        check(code == 1 and isinstance(reason, str) and reason in REASONS | actor.DRAFT_ENTRY_REASONS
+              and type(value.get('observations')) is list, 'Wrong campaign failure.')
         progress.reason = value['reason']
         for phase in value['observations']:
             progress.mark(phase)

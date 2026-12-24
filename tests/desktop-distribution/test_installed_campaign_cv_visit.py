@@ -69,6 +69,26 @@ class VisitControls(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 visit.validate_result(dict(receipt, reason=reason + ' private value'), pins, 1)
 
+    def test_draft_entry_refusals_are_confined_to_the_selected_publication(self):
+        pins = SimpleNamespace(fields=lambda: {'syntheticPin': 'a' * 64})
+        review = visit.PHASES.index('campaign-publication-selected') + 1
+        for reason in visit.actor.DRAFT_ENTRY_REASONS:
+            with self.subTest(reason=reason):
+                progress = visit.Progress()
+                progress.phases = list(visit.PHASES[:review])
+                progress.reason = reason
+                receipt = visit.result(pins, progress, passed=False)
+                self.assertEqual(receipt['reason'], reason)
+                self.assertEqual(visit.validate_result(receipt, pins, 1).reason, reason)
+                for end in (review - 1, review + 1):
+                    wrong_stage = dict(receipt, observations=list(visit.PHASES[:end]))
+                    with self.assertRaises(RuntimeError):
+                        visit.validate_result(wrong_stage, pins, 1)
+        progress.phases = list(visit.PHASES[:review + 1])
+        progress.reason = 'campaign-draft'
+        receipt = visit.result(pins, progress, passed=False)
+        self.assertEqual(visit.validate_result(receipt, pins, 1).reason, 'campaign-draft')
+
     def test_installed_receipt_requires_the_real_comparison_and_its_close_in_order(self):
         at = visit.PHASES.index('cold-original-text-compared') + 1
         self.assertEqual(visit.PHASES[at:at+3], ('cold-draft-comparison-confirmed',

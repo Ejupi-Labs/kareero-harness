@@ -1,6 +1,7 @@
 """Bound the installed Campaign CV journey to the actual desktop and keyboard."""
 
 from collections import namedtuple
+from contextlib import contextmanager, nullcontext
 import re
 import time
 
@@ -18,6 +19,12 @@ STRUCTURAL = {'application', 'frame', 'window', 'scroll pane', 'document web', '
 FILENAME = 'CV variant.docx'
 LANGUAGE = 'Document language (language code, for example en or fr-CH)'
 MATERIAL_FORM = 'Choose what to include'
+PACKET_INTRO = 'Choose saved documents for this opportunity. Preparing a packet does not share files or submit an application.'
+PREPARE_MATERIAL = 'Prepare a document from confirmed facts'
+DRAFT_ENTRY_REASONS = frozenset('campaign-draft-' + stage for stage in (
+    'packet-control', 'packet-focus', 'material-arrival', 'form', 'review-action',
+    'review-evidence', 'takeover', 'editor-arrival',
+))
 ID = r'[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}'
 MATCHES = 'Text matches · 3 paragraphs. Page layout and CV approval require separate checks.'
 CAPTION_ROLES = {'paragraph', 'section-text', 'static', 'text'}
@@ -238,6 +245,12 @@ class Journey:
         self.ancestry = current
         return projected, view
 
+    def retain_document(self):
+        tree, _ = self.snapshot()
+        path = campaign_document_path(tree)
+        require(path is not None, 'campaign-tree')
+        self.starting_document_path = path
+
     def wait(self, test, reason, limit=15, *, preserve=()):
         deadline = time.monotonic() + limit
         refusal = reason
@@ -284,23 +297,49 @@ class Journey:
             time.sleep(.06)
         raise WindowFailure(reason)
 
-    def activate(self, name, reason='campaign-control', *, selector=None, reverse=False, witness=None, verified=False):
+    def activate(self, name, reason='campaign-control', *, selector=None, reverse=False, witness=None, verified=False,
+                 retain=False, focus_reason=None):
         selector = selector or (lambda tree: named_buttons(tree, name))
-        expected = self.focus(selector, reason, reverse, verified=True) if verified else self.focus(selector, reason, reverse)
-        tree, view = self.snapshot()
-        chosen = unique(selector(tree), reason)
-        focused = focus_leaf(tree)
-        require(focused is not None and chosen['id'] == expected['id'] == focused['id'] and in_view(chosen, view)
-                and AVAILABLE <= chosen['states'], reason)
-        if witness is not None:
-            require(witness(tree, chosen, view), reason)
-        self.key('Return')
+        if retain:
+            find = selector
+
+            def binding(tree, control):
+                index = index_nodes(tree)
+                path = (control['id'], *ancestors(index, control))
+                return tuple((key, index[key]['pid'], index[key]['native_role'],
+                              index[key]['actual_parent'], index[key]['position']) for key in path)
+
+            expected_binding = self.wait(lambda tree, view: binding(tree, unique(find(tree), reason)), reason)
+            reason = focus_reason or reason
+
+            def selector(tree):
+                with draft_refusal(reason):
+                    control = unique(find(tree), reason)
+                    require(binding(tree, control) == expected_binding, reason)
+                    return [control]
+
+            verified = True
+        with draft_refusal(reason) if retain else nullcontext():
+            expected = self.focus(selector, reason, reverse, verified=True) if verified else self.focus(selector, reason, reverse)
+            tree, view = self.snapshot()
+            chosen = unique(selector(tree), reason)
+            focused = focus_leaf(tree)
+            require(focused is not None and chosen['id'] == expected['id'] == focused['id'] and in_view(chosen, view)
+                    and AVAILABLE <= chosen['states'], reason)
+            if witness is not None:
+                require(witness(tree, chosen, view), reason)
+            self.key('Return')
         if name == 'Create a goal' and self.starting_document_path is not None:
             self.starting_document_path = None
             self.app.campaign_document_ancestry = None
 
-    def text(self, label, value, roles=ENTRIES):
-        selector = lambda tree: named_input(tree, label, roles)
+    def text(self, label, value, roles=ENTRIES, *, heading=None):
+        def selector(tree):
+            choices = named_input(tree, label, roles)
+            if heading is not None and choices:
+                form_context(tree, choices[0], heading)
+            return choices
+
         chosen = self.focus(selector, 'campaign-input')
         require('EDITABLE' in chosen['states'], 'campaign-input')
         self.key('ctrl+a')
@@ -817,9 +856,32 @@ def activate_publication(journey, action, context, *, shortlist=False):
     journey.activate(action, activation, selector=pinned, verified=True, witness=witness)
 
 
+@contextmanager
+def draft_refusal(reason):
+    try:
+        yield
+    except WindowFailure as error:
+        if error.reason in {'campaign-control', 'campaign-input', 'campaign-focus'} | DRAFT_ENTRY_REASONS:
+            raise WindowFailure(reason) from None
+        raise
+
+
+def ready_packet_entry(tree):
+    reason = 'campaign-draft-packet-control'
+    with draft_refusal(reason):
+        heading, rows = scoped_after(tree, 'Prepare documents', reason)
+        intro = leaf_projection(tree, PACKET_INTRO, reason, within=rows)
+        action = unique(named_buttons(tree, PREPARE_MATERIAL), reason)
+        require(action in rows and tree.index(heading) < tree.index(intro) < tree.index(action)
+                and action['native_role'] in BUTTON_ROLES and (AVAILABLE - {'SHOWING'}) <= action['states'],
+                reason)
+        return [action]
+
+
 def choose_publication(journey, scope):
     shortlist_context = f'{GOAL} · Employer unknown · {SOURCE_URL}'
     require(scope['publication']['sourceUrl'] == SOURCE_URL and scope['publication']['title'] == ROLE, 'campaign-shortlist-identity')
+    journey.retain_document()
     journey.read('Campaign shortlist', roles={'heading'}, reason='campaign-shortlist-ready')
     activate_publication(journey, 'Prepare application', shortlist_context, shortlist=True)
     journey.read('Campaign document packet', roles={'heading'}, reason='campaign-picker-ready')
@@ -827,45 +889,79 @@ def choose_publication(journey, scope):
     activate_publication(journey, 'Review documents for this vacancy', f'{ROLE} · greenhouse / synthetic / 42')
     journey.read('Prepare documents', roles={'heading'}, reason='campaign-picker-activation')
     journey.mark('campaign-publication-selected')
-    journey.activate('Prepare a document from confirmed facts', 'campaign-draft')
+    journey.activate(PREPARE_MATERIAL, 'campaign-draft-packet-control', selector=ready_packet_entry,
+                     retain=True, focus_reason='campaign-draft-packet-focus')
+
+
+def material_review_groups(tree, inputs):
+    reason = 'campaign-draft-review-evidence'
+    heading, rows = scoped_after(tree, 'Review draft text', reason)
+    expected = [f'{ROLE} · greenhouse / synthetic / 42',
+                'Document language: en. Selected text is not translated.', ROLE, 'Verified opportunity']
+    for fact in inputs.facts:
+        expected.extend([fact['contribution'], f"Confirmed fact · {fact['source']} · Revision {fact['revision']}"])
+    leaves = [leaf_projection(tree, item, reason, within=rows) for item in expected]
+    positions = [tree.index(leaf) for leaf in leaves]
+    require(positions == sorted(set(positions)), reason)
+    return [[heading], *[[leaf] for leaf in leaves]]
 
 
 def review_material(journey, inputs):
-    reason = 'campaign-draft'
-    journey.read('Prepare a document', roles={'heading'}, reason=reason)
-    journey.text(LANGUAGE, 'en')
-    journey.select_last('Document type', 'CV variant', heading=MATERIAL_FORM)
-    for fact in inputs.facts:
-        journey.check_fact(f"{fact['contribution']} · Source: {fact['source']}")
+    def material_form(tree):
+        reason = 'campaign-draft-material-arrival'
+        title = leaf_projection(tree, 'Prepare a document', reason, {'heading'})
+        form = leaf_projection(tree, MATERIAL_FORM, reason, {'heading'})
+        index = index_nodes(tree)
+        require(title['parent'] in ancestors(index, form) and tree.index(title) < tree.index(form), reason)
+        with draft_refusal(reason):
+            require(not named_buttons(tree, PREPARE_MATERIAL), reason)
+        return [[title], [form]]
+
+    journey.scan(material_form, 'campaign-draft-material-arrival')
+    with draft_refusal('campaign-draft-form'):
+        journey.text(LANGUAGE, 'en', heading=MATERIAL_FORM)
+        journey.select_last('Document type', 'CV variant', heading=MATERIAL_FORM)
+        for fact in inputs.facts:
+            journey.check_fact(f"{fact['contribution']} · Source: {fact['source']}")
+
+    reason = 'campaign-draft-review-action'
 
     def selected_form(tree):
-        language = unique(named_input(tree, LANGUAGE, ENTRIES), reason)
-        kind = unique(named_input(tree, 'Document type', SELECTS), reason)
-        for control in (language, kind):
-            form_context(tree, control, MATERIAL_FORM)
-        require(language['text'] == 'en' and observed_option(tree, kind, 'CV variant'), reason)
-        required = []
-        for fact in inputs.facts:
-            checkbox = unique(named_input(tree, f"{fact['contribution']} · Source: {fact['source']}", CHECKBOXES), reason)
-            form_context(tree, checkbox, MATERIAL_FORM)
-            require('CHECKED' in checkbox['states'], reason)
-            required.append(checkbox)
-        require([tree.index(row) for row in required] == sorted(tree.index(row) for row in required), reason)
-        return named_buttons(tree, 'Review draft text')
+        with draft_refusal(reason):
+            language = unique(named_input(tree, LANGUAGE, ENTRIES), reason)
+            kind = unique(named_input(tree, 'Document type', SELECTS), reason)
+            for control in (language, kind):
+                form_context(tree, control, MATERIAL_FORM)
+            require(language['text'] == 'en' and observed_option(tree, kind, 'CV variant'), reason)
+            required = []
+            for fact in inputs.facts:
+                checkbox = unique(named_input(tree, f"{fact['contribution']} · Source: {fact['source']}", CHECKBOXES), reason)
+                form_context(tree, checkbox, MATERIAL_FORM)
+                require('CHECKED' in checkbox['states'], reason)
+                required.append(checkbox)
+            action = unique(named_buttons(tree, 'Review draft text'), reason)
+            form_context(tree, action, MATERIAL_FORM)
+            positions = [tree.index(row) for row in (language, kind, *required, action)]
+            require(positions == sorted(set(positions)) and action['native_role'] in BUTTON_ROLES
+                    and (AVAILABLE - {'SHOWING'}) <= action['states'], reason)
+            return [action]
 
-    journey.wait(lambda tree, view: bool(selected_form(tree)), reason)
-    journey.activate('Review draft text', reason, selector=selected_form)
+    journey.activate('Review draft text', reason, selector=selected_form, retain=True)
+    journey.scan(lambda tree: material_review_groups(tree, inputs), 'campaign-draft-review-evidence')
 
-    def groups(tree):
-        heading, rows = scoped_after(tree, 'Review draft text', reason)
-        expected = [f'{ROLE} · greenhouse / synthetic / 42', 'Document language: en. Selected text is not translated.', 'Verified opportunity']
-        for fact in inputs.facts:
-            expected.extend([fact['contribution'], f"Confirmed fact · {fact['source']} · Revision {fact['revision']}"])
-        return [[heading], *[[leaf_projection(tree, item, reason, within=rows)] for item in expected]]
+    def reviewed_takeover(tree):
+        reason = 'campaign-draft-takeover'
+        with draft_refusal(reason):
+            groups = material_review_groups(tree, inputs)
+            action = unique(named_buttons(tree, 'Take over editing'), reason)
+            heading = groups[0][0]
+            require(heading['parent'] in ancestors(index_nodes(tree), action)
+                    and tree.index(groups[-1][0]) < tree.index(action)
+                    and action['native_role'] in BUTTON_ROLES and (AVAILABLE - {'SHOWING'}) <= action['states'], reason)
+            return [action]
 
-    journey.scan(groups, reason)
-    journey.activate('Take over editing', reason)
-    journey.read('Campaign CV draft', roles={'heading'}, reason=reason)
+    journey.activate('Take over editing', 'campaign-draft-takeover', selector=reviewed_takeover, retain=True)
+    journey.read('Campaign CV draft', roles={'heading'}, reason='campaign-draft-editor-arrival')
     journey.mark('campaign-draft-created')
 
 
