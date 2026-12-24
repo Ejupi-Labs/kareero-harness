@@ -158,8 +158,8 @@ class AssessmentChecks(unittest.TestCase):
         self.assertEqual(len(COMMANDS), 13)
         self.assertEqual(len(SETUP), 4)
         self.assertEqual(len(COEXISTENCE), 2)
-        self.assertEqual(len(CASES), 63)
-        self.assertEqual(len(set(CASES.values())), 63)
+        self.assertEqual(len(CASES), 69)
+        self.assertEqual(len(set(CASES.values())), 69)
         self.assertEqual(set(CHECKS), set(CASES))
         for case in (*SETUP, *COEXISTENCE, *COMMANDS, "writing-return"):
             lines = [] if case == "writing-return" else ["WRITING_CURRENT_PERSON_FIXTURE_ENTERED"]
@@ -488,7 +488,8 @@ class AssessmentChecks(unittest.TestCase):
                 "KAREERO_COMPANY_SHELF_CHECK source named=1 withdrawn=1",
         }
         self.assertEqual(set(CASES) - set(CHECKS), set())
-        self.assertEqual({name for name, value in CASES.items() if value.startswith(owner)}, set(expected))
+        self.assertEqual({name for name, value in CASES.items() if value.startswith(owner)},
+                         set(expected) | set(driver.OPENING_CASES))
         for case, marker in expected.items():
             with self.subTest(case=case):
                 process_case = case in (
@@ -681,12 +682,11 @@ class AssessmentChecks(unittest.TestCase):
         selector = ("saved_goal_entries::feature::company_follow::tests::"
                     "the_approved_page_stays_with_its_own_job_without_exposing_a_second_source")
         self.assertEqual(CASES[focused], selector)
-        outcome = (f"running 1 test\ntest {selector} ... ok\n\nsuccesses:\n\nsuccesses:\n"
-                   f"    {selector}\n\n"
-                   "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 805 filtered out; "
-                   "finished in 0.01s\n")
+        self.assertEqual(CHECKS[focused], "KAREERO_COMPANY_WRITE_CHECK verified-opening=1 private=1")
+        outcome = self.result(focused)
         check_output(focused, outcome)
-        for bad in (outcome.replace("... ok", "... FAILED"), outcome + f"\ntest {selector} ... ok\n",
+        for bad in (outcome.replace(CHECKS[focused], ""), outcome.replace("... ok", "... FAILED"),
+                    outcome + f"\ntest {selector} ... ok\n",
                     outcome + f"\n---- {selector} stdout ----\n",
                     outcome.replace("running 1 test", "running 2 tests"),
                     outcome + CHECKS[driver.OPENING_CASES[0]]):
