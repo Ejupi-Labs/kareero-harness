@@ -32,7 +32,8 @@ ORIGINAL_SAVE_REASONS = frozenset('campaign-draft-original-' + stage for stage i
     'review-control', 'review-focus', 'review-arrival', 'save-control', 'save-focus',
     'file-heading', 'file-name', 'file-version', 'file-length', 'file-inspect', 'file-evidence',
     *(f'{phase}-arrival-{detail}' for phase in ('review', 'save') for detail in (
-        'registration', 'signal', 'owner', 'document', 'conflict', 'timeout', 'teardown', 'refused',
+        'binding', 'registration', 'section', 'presentation', 'signal', 'owner', 'document',
+        'conflict', 'timeout', 'teardown', 'refused',
         'no-signal-timeout', 'progress-timeout', 'presentation-timeout', 'read-timeout', 'position-timeout')),
 ))
 POST_DRAFT_REASONS = POST_DRAFT_TREE_REASONS | ORIGINAL_SAVE_REASONS
@@ -267,6 +268,7 @@ MAX_ARRIVAL_EVENTS = 192
 MAX_PRESENTED_NODES = 224
 PRESENTED_BRANCHES = WORKSPACE_ROLES | {'list', 'list item', 'landmark', 'region', 'article', 'form'}
 PRESENTED_TEXT = VALUES | {'section', 'status', 'status bar'}
+PRESENTED_ROLES = PRESENTED_TEXT | PRESENTED_BRANCHES | set(BUTTON_ROLES)
 ARRIVAL_PROGRESS = {'review': 'Reviewing the retained CV file…', 'save': 'Saving the CV file…'}
 ARRIVAL_REFUSALS = {
     'review': {
@@ -283,6 +285,42 @@ VERSION_PRESENTATION = re.compile('Saved file version (' + ID + ')')
 SAVED_GROUP_PRESENTATION = re.compile(
     re.escape(FILENAME) + r'\s+Saved file version (' + ID + r')\s+Revision 1 · [1-9][0-9]{0,8} bytes')
 INSPECT_PRESENTATION = re.compile(r'Inspect exported CV · ' + re.escape(FILENAME) + r' · Version (' + ID + ')')
+
+
+def original_file_scope(tree, reason):
+    def heading(title):
+        return unique([row for row in tree if row['native_role'] == 'heading' and values(row) == {title}
+                       and 'VISIBLE' in row['states'] and 'EDITABLE' not in row['states']], reason)
+
+    editor, file = [heading(title) for title in ('Campaign CV draft', 'CV file')]
+    index = index_nodes(tree)
+    owner = index.get(file['parent'])
+    require(owner is not None and editor['parent'] is not None
+            and editor['parent'] in (owner['id'], owner['parent'])
+            and tree.index(editor) < tree.index(file), reason)
+    rows = []
+    for row in tree[tree.index(file) + 1:]:
+        lineage = ancestors(index, row)
+        if owner['id'] not in lineage:
+            break
+        if file['id'] in lineage:
+            continue
+        if row['native_role'] == 'heading':
+            break
+        rows.append(row)
+    return editor, file, rows
+
+
+def match_file_presentation(stage, role, name, text, ready):
+    if stage == 'review':
+        return ('save-button', None) if role in BUTTON_ROLES and name == REVIEWED_SAVE and ready else None
+    for kind, roles, pattern, value in (
+            ('file-group', {'group', 'grouping', 'panel', 'section'}, SAVED_GROUP_PRESENTATION, name),
+            ('file-version', VALUES | {'section'}, VERSION_PRESENTATION, name or text),
+            ('inspect-button', BUTTON_ROLES, INSPECT_PRESENTATION, name)):
+        if role in roles and value and (match := pattern.fullmatch(value)):
+            return kind, match[1]
+    return None
 
 
 def arrival_reason(stage, detail):
@@ -309,18 +347,27 @@ class DraftArrival:
         self.owner = journey.app.process.pid
         self.old = {row['id'] for row in tree}
         index = index_nodes(tree)
-        editor_title, file_title = [self.projected_heading(tree, title)
-                                    for title in ('Campaign CV draft', 'CV file')]
+        editor_title, file_title, rows = original_file_scope(tree, arrival_reason(stage, 'binding'))
         editor, file = [index[heading['parent']] for heading in (editor_title, file_title)]
-        self.need(editor['native_role'] in PRESENTED_BRANCHES and file['native_role'] in PRESENTED_BRANCHES
-                  and file['parent'] == editor['id'] and file['position'] == editor['child_count'] - 1, 'document')
+        self.need(chosen in rows and editor['native_role'] in PRESENTED_BRANCHES | DOCUMENT_ROLES
+                  and (editor == file or file['native_role'] in PRESENTED_BRANCHES), 'binding')
         self.editor_path = self.projected_path(index, self.document, editor)
-        self.need(bool(self.editor_path), 'document')
-        self.file_slot = self.projected_path(index, editor['id'], file)[0]
+        self.file_slot = None if editor == file else self.projected_path(index, editor['id'], file)[0]
         self.editor_title = self.projected_path(index, editor['id'], editor_title)[0]
         self.file_title = self.projected_path(index, file['id'], file_title)[0]
         self.action_path = self.projected_path(index, file['id'], chosen)
-        self.need(bool(self.action_path), 'document')
+        self.prior = {}
+        for row in rows:
+            state = row['states']
+            role = row['native_role']
+            if role in PRESENTED_ROLES:
+                path = self.projected_path(index, file['id'], row)
+                match = None
+                if {'VISIBLE', 'SHOWING'} <= state:
+                    match = match_file_presentation(stage, role, row['name'],
+                                                    row['text'] if row['child_count'] == 0 else None,
+                                                    AVAILABLE <= state)
+                self.prior[row['id']] = (self.relative_path(path, self.file_title[0]), match)
         self.queue = deque()
         self.registered = []
         self.listener = None
@@ -334,11 +381,10 @@ class DraftArrival:
     def budget(self, detail):
         self.need(time.monotonic() < self.deadline, detail)
 
-    def projected_heading(self, tree, title):
-        rows = [row for row in tree if row['native_role'] == 'heading' and values(row) == {title}
-                and 'VISIBLE' in row['states'] and 'EDITABLE' not in row['states']]
-        self.need(len(rows) == 1 and rows[0]['parent'] is not None, 'document')
-        return rows[0]
+    @staticmethod
+    def relative_path(path, title_position):
+        return tuple((position - title_position if not offset else position, role, node)
+                     for offset, (position, _, role, node) in enumerate(path))
 
     def projected_path(self, index, root, leaf):
         path = []
@@ -346,7 +392,7 @@ class DraftArrival:
         while row['id'] != root:
             parent = index.get(row['parent'])
             self.need(len(path) < 55 and parent is not None and row['actual_parent'] == parent['id']
-                      and row['pid'] == self.pid and 0 <= row['position'] < parent['child_count'], 'document')
+                      and row['pid'] == self.pid and 0 <= row['position'] < parent['child_count'], 'binding')
             path.append((row['position'], parent['child_count'], row['native_role'], row['id']))
             row = parent
         return tuple(reversed(path))
@@ -356,40 +402,66 @@ class DraftArrival:
         self.need(type(count) is int and 0 <= count <= MAX_NODES, 'signal')
         return count
 
-    def native_child(self, parent, position, count):
+    def native_child(self, parent, position, count, detail='document'):
         self.budget(self.presentation_timeout)
-        self.need(0 <= position < count, 'document')
+        self.need(0 <= position < count, detail)
         node = parent.getChildAtIndex(position)
-        self.need(isinstance(node, self.atspi.Accessible), 'document')
+        self.need(isinstance(node, self.atspi.Accessible), detail)
         node.clear_cache()
         self.need(node.get_parent() == parent and node.get_index_in_parent() == position
-                  and self.native_count(parent) == count, 'document')
+                  and self.native_count(parent) == count, detail)
         self.worker_owns(node)
         return node
 
     def at_slot(self, parent, slot, before, *, final=False, replace=False):
+        detail = 'binding' if before else 'section'
         position, expected_count, role, original = slot
         count = self.native_count(parent)
-        self.need(not before or count == expected_count, 'document')
-        node = self.native_child(parent, count - 1 if final else position, count)
-        self.need(node.getRoleName() == role and (node == original or replace and not before), 'document')
+        self.need(not before or count == expected_count, detail)
+        node = self.native_child(parent, count - 1 if final else position, count, detail)
+        self.need(node.getRoleName() == role and (node == original or replace and not before), detail)
         return node
+
+    def heading_matches(self, node, title):
+        return (self.has_states(self.presented_state(node), ('VISIBLE',))
+                and (node.name or self.presented_text(node)) == title)
 
     def at_heading(self, parent, slot, title, before):
         node = self.at_slot(parent, slot, before, replace=True)
-        self.need(self.has_states(self.presented_state(node), ('VISIBLE',))
-                  and (node.name or self.presented_text(node)) == title, 'document')
+        self.need(self.heading_matches(node, title), 'binding' if before else 'section')
+        return node
 
     def current_file(self, *, before=False):
         editor = self.document
         for offset, slot in enumerate(self.editor_path, start=1):
             editor = self.at_slot(editor, slot, before, replace=offset == len(self.editor_path))
         self.at_heading(editor, self.editor_title, 'Campaign CV draft', before)
-        # An announcement can appear or disappear before the CV file section.
-        # Its position is exactly the last current native child of this editor.
-        file = self.at_slot(editor, self.file_slot, before, final=True, replace=True)
-        self.at_heading(file, self.file_title, 'CV file', before)
-        return editor, file
+        file = editor
+        if self.file_slot is not None:
+            position, count, _, _ = self.file_slot
+            # Announcements may change sibling positions before an originally
+            # final file section. The section must still occupy that last slot.
+            file = self.at_slot(editor, self.file_slot, before, final=position == count - 1, replace=True)
+        if self.file_slot is not None or before:
+            title = self.at_heading(file, self.file_title, 'CV file', before)
+        else:
+            # With no exposed file wrapper, only headings following the bound
+            # editor heading in this same owner can delimit the file region.
+            count = self.native_count(file)
+            start = self.editor_title[0] + 1
+            self.need(count - start <= MAX_PRESENTED_NODES, 'section')
+            found = []
+            for position in range(start, count):
+                child = self.native_child(file, position, count, 'section')
+                role = child.getRoleName()
+                self.need(role not in DOCUMENT_ROLES, 'section')
+                if role == 'heading':
+                    self.need(not self.heading_matches(child, 'Campaign CV draft'), 'section')
+                    if self.heading_matches(child, 'CV file'):
+                        found.append(child)
+            self.need(len(found) == 1, 'section')
+            title = found[0]
+        return editor, file, title
 
     def current_registration(self):
         self.document.clear_cache()
@@ -397,7 +469,7 @@ class DraftArrival:
         self.need(self.document.get_process_id() == self.pid and belongs(self.pid, self.owner)
                   and self.application.get_process_id() == self.application_pid
                   and belongs(self.application_pid, self.owner), 'owner')
-        self.need(self.document.getApplication() == self.application, 'registration')
+        self.need(self.registered_application(self.document) == self.application, 'registration')
         # Include the existing WebKit bridge's projected forward edge and its
         # distinct returned parent in the unchanged path to the window.
         for node, pid, role, forward, parent, position in reversed(self.document_path):
@@ -437,7 +509,7 @@ class DraftArrival:
     def start(self):
         try:
             self.atspi, self.context, self.at, self.value_type = native_arrival_api()
-            self.application = self.document.getApplication()
+            self.application = self.registered_application(self.document)
             self.need(self.application is not None and self.application.getRoleName() == 'application', 'registration')
             self.application_pid = self.application.get_process_id()
             self.current_registration()
@@ -455,13 +527,21 @@ class DraftArrival:
         except Exception:
             raise campaign_failure(arrival_reason(self.stage, 'registration')) from None
         node = self.chosen['id']
-        reason = 'campaign-draft-original-' + self.stage + '-focus'
         try:
             self.current_registration()
-            _, file = self.current_file(before=True)
+            _, file, title = self.current_file(before=True)
             action = file
             for slot in self.action_path:
                 action = self.at_slot(action, slot, True)
+            self.earlier = self.inspect_file(file, title, before=True)
+            expected = self.relative_path(self.action_path, self.file_title[0])
+            self.need(node in self.earlier and self.earlier[node][0] == expected, 'binding')
+        except WindowFailure:
+            raise
+        except Exception:
+            raise campaign_failure(arrival_reason(self.stage, 'binding')) from None
+        reason = 'campaign-draft-original-' + self.stage + '-focus'
+        try:
             node.clear_cache()
             self.worker_owns(node)
             state = node.getState()
@@ -488,9 +568,15 @@ class DraftArrival:
             node = node.get_parent()
         self.need(False, 'document')
 
+    def registered_application(self, node):
+        try:
+            return node.getApplication()
+        except Exception:
+            raise campaign_failure(arrival_reason(self.stage, 'registration')) from None
+
     def worker_owns(self, node):
         self.need(node.get_process_id() == self.pid, 'owner')
-        self.need(node.getApplication() == self.application, 'registration')
+        self.need(self.registered_application(node) == self.application, 'registration')
 
     def presented_state(self, node):
         state = node.getState()
@@ -511,32 +597,24 @@ class DraftArrival:
         self.need(isinstance(value, str) and len(value) <= 4096, 'signal')
         return value
 
-    def presentation(self, node, role, state):
+    def presentation(self, node, role, state, *, before):
+        if not self.has_states(state, ('VISIBLE', 'SHOWING')):
+            return None
         name = node.name or ''
         self.need(isinstance(name, str) and len(name) <= 4096, 'signal')
         text = None
         if role in PRESENTED_TEXT:
-            text = name or (self.presented_text(node) if node.childCount == 0 else None)
-            self.need(text not in ARRIVAL_REFUSALS[self.stage], 'refused')
-            if text == ARRIVAL_PROGRESS[self.stage] and self.presentation_timeout == 'no-signal-timeout':
-                self.presentation_timeout = 'progress-timeout'
-        if self.stage == 'review':
-            if role in BUTTON_ROLES and name.startswith('Save this document'):
-                if name == REVIEWED_SAVE and self.has_states(state, AVAILABLE):
-                    return 'save-button', None
-                self.presentation_timeout = 'presentation-timeout'
-            return None
-        for kind, roles, pattern in (
-                ('file-group', {'group', 'grouping', 'panel', 'section'}, SAVED_GROUP_PRESENTATION),
-                ('file-version', VALUES | {'section'}, VERSION_PRESENTATION),
-                ('inspect-button', BUTTON_ROLES, INSPECT_PRESENTATION)):
-            if role in roles and (match := pattern.fullmatch(name)):
-                return kind, match[1]
-        if not name and role in VALUES | {'section'} and text and (match := VERSION_PRESENTATION.fullmatch(text)):
-            return 'file-version', match[1]
-        if name.startswith((FILENAME + ' ', 'Saved file version ', 'Inspect exported CV · ')):
+            text = name or (self.presented_text(node) if self.native_count(node) == 0 else None)
+            if not before:
+                self.need(text not in ARRIVAL_REFUSALS[self.stage], 'refused')
+                if text == ARRIVAL_PROGRESS[self.stage] and self.presentation_timeout == 'no-signal-timeout':
+                    self.presentation_timeout = 'progress-timeout'
+        match = match_file_presentation(self.stage, role, name, text, self.has_states(state, AVAILABLE))
+        prefixes = (('Save this document',) if self.stage == 'review'
+                    else (FILENAME + ' ', 'Saved file version ', 'Inspect exported CV · '))
+        if not before and match is None and name.startswith(prefixes):
             self.presentation_timeout = 'presentation-timeout'
-        return None
+        return match
 
     def event_target(self, source, child, kind):
         self.need(isinstance(source, self.atspi.Accessible), 'signal')
@@ -563,43 +641,51 @@ class DraftArrival:
             text = target.name or (self.presented_text(target) if self.native_count(target) == 0 else None)
             self.need(text not in ARRIVAL_REFUSALS[self.stage], 'refused')
 
-    def inspect_file(self, file):
-        pending = [(file, ())]
-        visited = set()
-        matches = {}
-        while pending:
-            self.budget(self.presentation_timeout)
-            node, path = pending.pop()
-            self.need(node not in visited and len(visited) < MAX_PRESENTED_NODES and len(path) <= 14, 'signal')
+    def file_children(self, parent, start, visited, detail, path=()):
+        count = self.native_count(parent)
+        for position in range(start, count):
+            node = self.native_child(parent, position, count, detail)
+            self.need(node not in visited and len(visited) < MAX_PRESENTED_NODES and len(path) < 14, 'signal')
             visited.add(node)
             role = node.getRoleName()
-            self.need(role not in DOCUMENT_ROLES, 'document')
-            state = self.presented_state(node)
-            if not self.has_states(state, ('VISIBLE',)):
-                continue
-            if node not in self.old and self.has_states(state, ('SHOWING',)):
-                match = self.presentation(node, role, state)
-                if match:
-                    label, version = match
-                    self.need(label not in matches, 'conflict')
-                    matches[label] = (version, path)
-            if role in PRESENTED_BRANCHES:
-                count = self.native_count(node)
-                self.need(count <= MAX_PRESENTED_NODES - len(visited) - len(pending), 'signal')
-                for index in reversed(range(count)):
-                    child = self.native_child(node, index, count)
-                    pending.append((child, (*path, (index, count, child.getRoleName(), child))))
-        self.need(len({version for version, _ in matches.values()}) <= 1, 'conflict')
-        return matches
+            self.need(role not in DOCUMENT_ROLES, detail)
+            slot = (position, count, role, node)
+            yield node, role, (*path, slot)
+            yield from self.file_children(node, 0, visited, detail, (*path, slot))
 
-    def recheck_presentation(self, file, matches):
-        for label, (version, path) in matches.items():
-            node = file
-            for slot in path:
-                node = self.at_slot(node, slot, True)
+    def inspect_file(self, file, title, *, before=False):
+        detail = 'binding' if before else 'section'
+        title_position = title.get_index_in_parent()
+        self.need(self.native_child(file, title_position, self.native_count(file), detail) == title
+                  and title.getRoleName() == 'heading' and self.heading_matches(title, 'CV file'), detail)
+        matches = {}
+        baseline = {}
+        for node, role, path in self.file_children(file, title_position + 1, {file, title}, detail):
+            if role == 'heading':
+                self.need(not self.heading_matches(node, 'CV file'), detail)
+                break
             state = self.presented_state(node)
-            self.need(self.has_states(state, ('VISIBLE', 'SHOWING'))
-                      and self.presentation(node, node.getRoleName(), state) == (label, version), 'document')
+            if role not in PRESENTED_ROLES:
+                continue
+            match = self.presentation(node, role, state, before=before)
+            relative = self.relative_path(path, title_position)
+            if before:
+                baseline[node] = (relative, match)
+            elif match:
+                label, version = match
+                self.need(label not in matches, 'conflict')
+                fresh = node not in self.old
+                if not fresh and node in self.prior and node in self.earlier:
+                    # An existing native object can change in place. Both
+                    # pre-input reads must place it here without this result.
+                    earlier_path, earlier_match = self.earlier[node]
+                    prior_path, prior_match = self.prior[node]
+                    fresh = relative == earlier_path == prior_path and match not in (earlier_match, prior_match)
+                matches[label] = (version, path, fresh)
+        if before:
+            return baseline
+        self.need(len({version for version, _, _ in matches.values()}) <= 1, 'conflict')
+        return matches
 
     def wait(self):
         processed = 0
@@ -615,16 +701,16 @@ class DraftArrival:
                     notified.append(self.event_target(source, child, kind))
                 self.need(not self.overflow, 'signal')
                 self.current_registration()
-                editor, file = self.current_file()
+                editor, file, title = self.current_file()
                 for target in notified:
                     self.reject_reported_failure(editor, target)
-                matches = self.inspect_file(file)
-                if matches:
+                matches = self.inspect_file(file, title)
+                if any(fresh for _, _, fresh in matches.values()):
                     self.journey.app.active()
                     self.current_registration()
-                    self.need(self.current_file() == (editor, file), 'document')
+                    self.need(self.current_file() == (editor, file, title), 'section')
                     self.budget('read-timeout')
-                    self.recheck_presentation(file, matches)
+                    self.need(self.inspect_file(file, title) == matches, 'presentation')
                     self.budget('read-timeout')
                     return
                 time.sleep(min(.04, max(0, self.deadline - time.monotonic())))
@@ -1502,7 +1588,7 @@ def draft_groups(tree, inputs, ordinal, reverse=False, *, original=False):
 
 
 def saved_file(tree):
-    heading, rows = scoped_after(tree, 'CV file', 'campaign-draft-original-file-heading')
+    _, heading, rows = original_file_scope(tree, 'campaign-draft-original-file-heading')
     filename = leaf_projection(tree, FILENAME, 'campaign-draft-original-file-name', within=rows)
     version_row, version = pattern_leaf(tree, re.compile('Saved file version ' + ID),
                                         'campaign-draft-original-file-version', within=rows)
@@ -1512,7 +1598,10 @@ def saved_file(tree):
     byte_length = int(length.split(' · ')[1].removesuffix(' bytes'))
     require(tree.index(filename) < tree.index(version_row) < tree.index(length_row)
             and 0 < byte_length <= 512 * 1024, 'campaign-draft-original-file-evidence')
-    inspect = unique(named_buttons(tree, action_label('Inspect exported CV', version)), 'campaign-draft-original-file-inspect')
+    reason = 'campaign-draft-original-file-inspect'
+    with draft_refusal(reason):
+        inspect = unique(named_buttons(tree, action_label('Inspect exported CV', version)), reason)
+        require(inspect in rows and tree.index(length_row) < tree.index(inspect), reason)
     return version, byte_length, [[heading], [filename], [version_row], [length_row], [inspect]]
 
 
@@ -1527,7 +1616,7 @@ def save_original(journey, inputs):
 
     def reviewed_groups(tree):
         draft_groups(tree, inputs, 1, original=True)
-        _, rows = scoped_after(tree, 'CV file', review_reason)
+        _, _, rows = original_file_scope(tree, review_reason)
         text = leaf_projection(tree, REVIEWED_FILE, review_reason, within=rows)
         button = unique(named_buttons(tree, REVIEWED_SAVE), 'campaign-draft-original-save-control')
         require(button in rows and tree.index(text) < tree.index(button), review_reason)
