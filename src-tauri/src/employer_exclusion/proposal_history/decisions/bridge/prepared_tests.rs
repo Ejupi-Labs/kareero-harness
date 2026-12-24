@@ -295,7 +295,10 @@ fn prepared_admission_separates_replay_stale_authority_and_original_retention() 
     );
     let replayed = observed.into_inner().unwrap();
     assert_eq!(replayed.head, committed.head);
-    assert_eq!(replayed.receipt.committed_at, committed.receipt.committed_at);
+    assert_eq!(
+        replayed.receipt.committed_at,
+        committed.receipt.committed_at
+    );
     let persisted = owner
         .read(|rows| adapter::check_original(rows, &owner, replay.as_bytes()))
         .unwrap()
