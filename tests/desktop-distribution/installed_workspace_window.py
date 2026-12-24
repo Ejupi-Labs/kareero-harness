@@ -26,8 +26,14 @@ DESCRIPTIONS = (
     'You can choose whether to set up CV inspection records later. Page inspection is unavailable.',
     'Continue to Today skips this step. If Today creates a workspace first, you can’t add these original records to it later.',
 )
-CAMPAIGN_SHORTLIST_CHECKS = ('row-owner', 'document-crossing', 'content-ancestry',
-                             'row-title', 'ranked-list', 'region', 'selected-goal')
+CAMPAIGN_SHORTLIST_CHECKS = ('row-owner', 'content-ancestry', 'row-title', 'ranked-list', 'region', 'selected-goal')
+CAMPAIGN_DOCUMENT_CHECKS = (
+    'document-count', 'document-native-role', 'document-visibility', 'document-lineage',
+    'embedding-shape', 'embedding-visibility', 'embedding-process', 'embedding-frame-parent',
+    'embedding-document-parent', 'embedding-document-position', 'embedding-return-parent',
+    'embedding-host-content', 'embedding-forward-content', 'embedding-pane-content',
+    'embedding-children', 'embedding-focus', 'embedding-interaction',
+)
 REASONS = frozenset({'account-paths', 'session-start', 'window-start', 'window-identity', 'dialog-window',
     'dialog-question', 'dialog-label', 'dialog-path', 'dialog-choices', 'dialog-focus', 'dialog-clipped',
     'dialog-changed', 'choice-focus', 'choice-input', 'pre-activation', 'supervisor', 'today-window',
@@ -36,10 +42,12 @@ REASONS = frozenset({'account-paths', 'session-start', 'window-start', 'window-i
     'campaign-window', 'campaign-readiness', 'campaign-tree', 'campaign-keyboard',
     'campaign-focus', 'campaign-control', 'campaign-input', 'campaign-publication',
     'campaign-shortlist-ready', 'campaign-shortlist-identity', 'campaign-shortlist-activation',
+    'campaign-shortlist-document-crossing',
     'campaign-picker-ready', 'campaign-picker-identity', 'campaign-picker-activation',
     'campaign-draft', 'campaign-file', 'campaign-comparison', 'campaign-setup', 'campaign-history'}
     | {f'campaign-{view}-{detail}' for view in ('shortlist', 'picker')
-       for detail in ('choice', 'description', 'relation', 'caption-projection', 'enclosing-view')}
+       for detail in ('choice', 'description', 'relation', 'caption-projection', 'enclosing-view')
+       + CAMPAIGN_DOCUMENT_CHECKS}
     | {f'campaign-shortlist-{detail}' for detail in CAMPAIGN_SHORTLIST_CHECKS})
 STATES = ('FOCUSED', 'FOCUSABLE', 'VISIBLE', 'SHOWING', 'ENABLED', 'SENSITIVE', 'EDITABLE')
 BUTTON_ROLES = ('push button', 'button')

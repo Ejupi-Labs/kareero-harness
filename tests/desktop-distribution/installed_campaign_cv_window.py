@@ -6,7 +6,7 @@ import time
 
 from installed_workspace_window import (WindowFailure, require, command, in_view, campaign_window_rows,
                                         campaign_ancestry, campaign_document_path, BUTTON_ROLES,
-                                        CAMPAIGN_SHORTLIST_CHECKS)
+                                        CAMPAIGN_DOCUMENT_CHECKS, CAMPAIGN_SHORTLIST_CHECKS)
 from installed_campaign_cv_records import GOAL, ROLE, FACTS, SOURCE_URL
 
 VALUES = {'text', 'static', 'label', 'paragraph', 'section-text', 'heading', 'description term', 'term', 'definition'}
@@ -506,7 +506,6 @@ def shortlist_publication_context(tree, index, owner, choice, proof):
     goal_reason = publication_reason(True, 'selected-goal')
     title_reason = publication_reason(True, 'row-title')
     content_reason = publication_reason(True, 'content-ancestry')
-    document_reason = publication_reason(True, 'document-crossing')
 
     ranked = index.get(owner['parent'])
     require(ranked is not None and ranked['role'] == ranked['native_role'] == 'list'
@@ -544,14 +543,15 @@ def shortlist_publication_context(tree, index, owner, choice, proof):
     goal = owned_heading(tree, index, workspace, sections[0], GOAL, goal_reason)
 
     documents = [candidate for candidate in tree if candidate['role'] in DOCUMENT_ROLES]
-    require(len(documents) == 1 and documents[0]['role'] == documents[0]['native_role']
-            and {'VISIBLE', 'SHOWING'} <= documents[0]['states'], document_reason)
+    require(len(documents) == 1, publication_reason(True, 'document-count'))
     document = documents[0]
+    require(document['role'] == document['native_role'], publication_reason(True, 'document-native-role'))
+    require({'VISIBLE', 'SHOWING'} <= document['states'], publication_reason(True, 'document-visibility'))
     evidence = [owner, choice, proof.caption, proof.related, proof.leaf, ranked, region, workspace,
                 *title, *heading, *goal]
     for node in evidence:
         lineage = [node['id'], *ancestors(index, node)]
-        require(document['id'] in lineage[1:], document_reason)
+        require(document['id'] in lineage[1:], publication_reason(True, 'document-lineage'))
         content = [index[key] for key in lineage[:lineage.index(document['id'])]]
         require(all(visible_readonly(row) and row['actual_parent'] == row['parent']
                     and row.get('pid') == document.get('pid') for row in content), content_reason)
@@ -577,38 +577,46 @@ def publication_context(tree, owner, choice, proof, *, shortlist=False):
     return evidence, common
 
 
-def visible_caption_path(tree, index, caption, reason):
+def visible_caption_path(tree, index, caption, *, shortlist):
+    def checked(condition, detail):
+        require(condition, publication_reason(shortlist, detail))
+
     path = [index[key] for key in ancestors(index, caption)]
-    require(all('EDITABLE' not in row['states'] for row in path), reason)
+    checked(all('EDITABLE' not in row['states'] for row in path), 'embedding-visibility')
     if all(row['role'] in STRUCTURAL or 'VISIBLE' in row['states'] for row in path):
-        require(all('VISIBLE' in row['states'] for row in path
-                    if row['role'] in ('document web', 'document frame')), reason)
+        checked(all('VISIBLE' in row['states'] for row in path if row['role'] in DOCUMENT_ROLES),
+                'document-visibility')
         return
 
     # Only the two native containers of the already verified WebKitBridge
     # crossing can be invisible outside a visible page. The full path, also
     # including the pane's returned native parent, stays in the input binding.
-    require(len(path) >= 6, reason)
+    checked(len(path) >= 6, 'embedding-shape')
     document, pane, forward, host, frame, application = path[-6:]
     roles = ('document web', 'scroll pane', 'filler', 'filler', 'frame', 'application')
-    require(all(row['role'] == row['native_role'] == role
-                for row, role in zip(path[-6:], roles)), reason)
-    require(all('VISIBLE' in row['states'] for row in path[:-5])
-            and 'SHOWING' in document['states'] and {'VISIBLE', 'SHOWING'} <= frame['states'], reason)
+    checked(all(row['role'] == row['native_role'] == role
+                for row, role in zip(path[-6:], roles)), 'embedding-shape')
+    checked({'VISIBLE', 'SHOWING'} <= document['states'], 'document-visibility')
+    checked(all('VISIBLE' in row['states'] for row in path[:-6])
+            and {'VISIBLE', 'SHOWING'} <= frame['states'], 'embedding-visibility')
     owner, content = application.get('pid'), document.get('pid')
-    require(owner and content and owner != content and frame.get('pid') == host.get('pid') == owner
-            and pane.get('pid') == forward.get('pid') == content, reason)
-    require(tree[:2] == [application, frame] and frame['actual_parent'] == application['id']
-            and document['actual_parent'] == pane['id'] and pane['position'] == 0
-            and pane['actual_parent'] is not None and pane['actual_parent'] not in index, reason)
-    for row in (host, forward, pane):
-        require(not values(row) and not row.get('description') and not row.get('label_ids')
-                and not row.get('description_ids') and 'DEFUNCT' not in row['states'], reason)
+    checked(owner and content and owner != content and frame.get('pid') == host.get('pid') == owner
+            and pane.get('pid') == forward.get('pid') == content, 'embedding-process')
+    checked(tree[:2] == [application, frame] and frame['actual_parent'] == application['id'],
+            'embedding-frame-parent')
+    checked(document['actual_parent'] == pane['id'], 'embedding-document-parent')
+    checked(document['position'] == 0, 'embedding-document-position')
+    checked(pane['actual_parent'] is not None and pane['actual_parent'] not in index, 'embedding-return-parent')
+    for row, detail in ((host, 'embedding-host-content'), (forward, 'embedding-forward-content'),
+                        (pane, 'embedding-pane-content')):
+        checked(not values(row) and not row.get('description') and not row.get('label_ids')
+                and not row.get('description_ids') and 'DEFUNCT' not in row['states'], detail)
     for container, child in ((host, forward), (forward, pane)):
-        require(container['parent'] == container['actual_parent'] and container.get('child_count') == 1
-                and child['position'] == 0 and not container['states'] & {'FOCUSED', 'FOCUSABLE', 'ACTIVE'}
-                and [row['id'] for row in tree if row['parent'] == container['id']] == [child['id']], reason)
-    require(not forward['states'] & {'SENSITIVE', 'ENABLED'}, reason)
+        checked(container['parent'] == container['actual_parent'] and container.get('child_count') == 1
+                and child['position'] == 0
+                and [row['id'] for row in tree if row['parent'] == container['id']] == [child['id']], 'embedding-children')
+        checked(not container['states'] & {'FOCUSED', 'FOCUSABLE', 'ACTIVE'}, 'embedding-focus')
+    checked(not forward['states'] & {'SENSITIVE', 'ENABLED'}, 'embedding-interaction')
 
 
 def caption_projection(tree, index, owner, choice, related, context, *, shortlist):
@@ -645,16 +653,15 @@ def caption_projection(tree, index, owner, choice, related, context, *, shortlis
                 and (not shortlist or (visible_readonly(row) and nearest_item(tree, row, view_reason)['id'] == owner['id']))), reason)
     if shortlist:
         content_reason = publication_reason(True, 'content-ancestry')
-        document_reason = publication_reason(True, 'document-crossing')
         path = [index[key] for key in ancestors(index, current)]
         documents = [position for position, row in enumerate(path) if row['role'] in DOCUMENT_ROLES]
-        require(len(documents) == 1, document_reason)
+        require(len(documents) == 1, publication_reason(True, 'document-count'))
         position = documents[0]
         require(all(visible_readonly(row) for row in path[:position]), content_reason)
-        require({'VISIBLE', 'SHOWING'} <= path[position]['states'], document_reason)
-        visible_caption_path(tree, index, current, document_reason)
-    else:
-        visible_caption_path(tree, index, current, view_reason)
+        require(path[position]['role'] == path[position]['native_role'],
+                publication_reason(True, 'document-native-role'))
+        require({'VISIBLE', 'SHOWING'} <= path[position]['states'], publication_reason(True, 'document-visibility'))
+    visible_caption_path(tree, index, current, shortlist=shortlist)
     return CaptionProof(caption, related, current)
 
 
@@ -715,7 +722,7 @@ def publication_control(tree, action, context, *, shortlist=False):
 def activate_publication(journey, action, context, *, shortlist=False):
     choice_reason = publication_reason(shortlist, 'choice')
     activation = publication_reason(shortlist, 'activation')
-    details = CAPTION_REFUSALS + (CAMPAIGN_SHORTLIST_CHECKS if shortlist else ())
+    details = CAPTION_REFUSALS + CAMPAIGN_DOCUMENT_CHECKS + (CAMPAIGN_SHORTLIST_CHECKS if shortlist else ())
     refusals = tuple(publication_reason(shortlist, detail) for detail in details)
 
     def binding(tree, choice):

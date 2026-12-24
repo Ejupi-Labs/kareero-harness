@@ -239,7 +239,7 @@ class KeyboardEvidence(unittest.TestCase):
         for key, changed, detail in (
                 ('document', {'states': {'SHOWING'}}, 'document-visibility'),
                 ('section', {'states': set()}, 'embedding-visibility'),
-                ('document', {'states': {'VISIBLE'}}, 'embedding-visibility'),
+                ('document', {'states': {'VISIBLE'}}, 'document-visibility'),
                 ('document', {'pid': 85}, 'embedding-process'),
                 ('document', {'position': 1}, 'embedding-document-position'),
                 ('document', {'actual_parent': 'forward'}, 'embedding-document-parent'),
@@ -264,11 +264,7 @@ class KeyboardEvidence(unittest.TestCase):
                 ('caption', {'states': {'SHOWING'}}, 'caption-projection')):
             for shortlist in (True, False):
                 prefix = 'campaign-shortlist-' if shortlist else 'campaign-picker-'
-                if shortlist and key == 'section':
-                    detail = 'content-ancestry'
-                if shortlist and key == 'document' and changed in ({'states': {'VISIBLE'}}, {'states': {'SHOWING'}}):
-                    detail = 'document-visibility'
-                reason = prefix + detail
+                reason = prefix + ('content-ancestry' if shortlist and key == 'section' else detail)
                 with self.subTest(key=key, changed=changed, shortlist=shortlist):
                     rows = self.embedded_posting(shortlist)
                     cv.index_nodes(rows)[key].update(changed)
