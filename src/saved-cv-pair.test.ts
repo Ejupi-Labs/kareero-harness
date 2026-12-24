@@ -38,6 +38,23 @@ describe('the passive pair of exact saved CV versions', () => {
     expect(f.receipts.last(f.plain.operation.operationId)).toBeUndefined();
   });
 
+  it.each(['changed review', 'different operation', 'same version'] as const)(
+    'remembers the original Graphical identity after observing a %s', async mode => {
+      const f = fixture();
+      f.pairs.observeGraphical(f.graphical);
+      const competing = structuredClone(f.graphical);
+      if (mode === 'changed review') competing.composition.binding.draftId = fixtureId(983);
+      if (mode === 'different operation') competing.operation.operationId = fixtureId(983);
+      if (mode === 'same version') {
+        const sibling = structuredClone(f.plain);
+        sibling.document!.fileVersionId = competing.document.fileVersionId;
+        f.pairs.observe(sibling);
+      } else f.pairs.observeGraphical(competing);
+      f.pairs.observeGraphical(f.graphical);
+      expect(await f.read()).toEqual({ state: 'held' });
+      expect(f.call).not.toHaveBeenCalled();
+    });
+
   it('distinguishes a proved unsaved original from an empty, unreadable or pending lookup', async () => {
     for (const [project, expected] of [
       [(row: MaterialReview) => [{ ...row, state: 'reviewed', document: null }], 'missing'],
