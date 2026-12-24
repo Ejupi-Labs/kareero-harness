@@ -271,6 +271,9 @@ class AccessibleHandle:
     def queryText(self):
         raise NotImplementedError
 
+    def getRelationSet(self):
+        return ()
+
 
 class EmbeddedTodayTraversal(unittest.TestCase):
     def setUp(self):
@@ -289,16 +292,26 @@ class EmbeddedTodayTraversal(unittest.TestCase):
         self.pane.add('push button', name='Today', flags=BUTTON)
         self.pane.add('push button', name='Create a goal', flags=BUTTON)
         self.pane.add('section', name='No saved goals yet.', flags=VISIBLE)
-        flags = set(desktop.STATES) | {'DEFUNCT', 'ACTIVE'}
+        flags = set(desktop.STATES) | {'DEFUNCT', 'ACTIVE', 'CHECKED', 'SELECTED'}
         self.at = SimpleNamespace(Registry=SimpleNamespace(getDesktop=lambda index: self.desktop), DESKTOP_COORDS=0,
+                                  RELATION_LABELLED_BY=1, RELATION_DESCRIBED_BY=2,
                                   **{'STATE_' + flag: flag for flag in flags})
 
-    def rows(self, today=True):
+    def rows(self, today=True, interactive=False):
         repository = SimpleNamespace(GLib=SimpleNamespace(Error=RuntimeError))
         with patch.dict(sys.modules, {'pyatspi': self.at, 'gi': SimpleNamespace(repository=repository),
                                      'gi.repository': repository}), \
              patch.object(desktop, 'belongs', side_effect=lambda pid, owner: pid in (owner, owner + 1)):
-            return desktop.accessible_rows(OWNER, today=today)
+            return desktop.accessible_rows(OWNER, today=today, interactive=interactive)
+
+    def test_interactive_capture_keeps_the_owned_layout_active_state(self):
+        layout = AccessibleHandle('filler', OWNER, self.frame, flags={'ACTIVE', *VISIBLE})
+        layout.children = [self.host]
+        self.host.parent = layout
+        self.frame.children = [layout]
+        rows = self.rows(interactive=True)
+        layout_row = next(row for row in rows if row['id'] is layout)
+        self.assertIn('ACTIVE', layout_row['states'])
 
     def test_only_the_today_forward_tree_accepts_the_specific_embedded_handle(self):
         rows = self.rows()

@@ -55,7 +55,10 @@ class VisitControls(unittest.TestCase):
                                         'embedding-shape', 'embedding-visibility', 'embedding-process', 'embedding-frame-parent',
                                         'embedding-document-parent', 'embedding-pane-position', 'embedding-return-parent',
                                         'embedding-host-content', 'embedding-forward-content', 'embedding-pane-content',
-                                        'embedding-children', 'embedding-focus', 'embedding-interaction'))):
+                                        'embedding-children', 'embedding-focus', 'embedding-interaction',
+                                        'embedding-layout-count', 'embedding-layout-role', 'embedding-layout-process',
+                                        'embedding-layout-parent', 'embedding-layout-visibility', 'embedding-layout-content',
+                                        'embedding-layout-children', 'embedding-layout-focus'))):
             progress = visit.Progress()
             progress.mark('birth-verified')
             progress.reason = reason

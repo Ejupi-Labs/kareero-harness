@@ -104,6 +104,15 @@ class KeyboardEvidence(unittest.TestCase):
             item['pid'] = 42 if item['id'] in ('application', 'frame', 'host') else 84
         return workspace.campaign_window_rows(rows, 42)
 
+    def tauri_posting(self, shortlist=True, *, window_role='frame'):
+        rows = self.embedded_posting(shortlist)
+        index = cv.index_nodes(rows)
+        index['frame'].update(role=window_role, native_role=window_role)
+        index['host'].update(parent='gtk-layout', actual_parent='gtk-layout')
+        rows.insert(2, dict(row('gtk-layout', 'frame', 'filler', states={'ENABLED', 'SENSITIVE'}),
+                            pid=42, child_count=1))
+        return workspace.campaign_window_rows(rows, 42)
+
     def text_projection(self, shortlist, projection):
         rows = self.embedded_posting(shortlist)
         index = cv.index_nodes(rows)
@@ -234,6 +243,83 @@ class KeyboardEvidence(unittest.TestCase):
                 control = rows[-1]
                 self.assertEqual(cv.publication_control(rows, control['name'], control['description'],
                                                         shortlist=shortlist), [control])
+
+    def test_exact_posting_inside_the_owned_tauri_gtk_box(self):
+        for shortlist in (True, False):
+            for window_role in ('frame', 'window'):
+                with self.subTest(shortlist=shortlist, window_role=window_role):
+                    rows = self.tauri_posting(shortlist, window_role=window_role)
+                    choice = rows[-1]
+                    self.assertEqual(cv.publication_control(rows, choice['name'], choice['description'],
+                                                            shortlist=shortlist), [choice])
+
+    def test_tauri_gtk_box_requires_one_original_neutral_child_in_the_frame_process(self):
+        for detail, changes in (
+                ('role', {'role': 'panel', 'native_role': 'panel'}),
+                ('role', {'native_role': 'panel'}),
+                ('process', {'pid': 84}),
+                ('parent', {'actual_parent': 'application'}),
+                ('visibility', {'states': {'VISIBLE'}}),
+                ('visibility', {'states': set()}),
+                ('content', {'name': 'Different panel'}),
+                ('content', {'text': 'Different panel'}),
+                ('content', {'description': 'Different panel'}),
+                ('content', {'label_ids': ('heading',)}),
+                ('content', {'description_ids': ('caption',)}),
+                ('focus', {'states': {'VISIBLE', 'SHOWING', 'ACTIVE'}}),
+                ('focus', {'states': {'VISIBLE', 'SHOWING', 'FOCUSABLE'}}),
+                ('focus', {'states': {'VISIBLE', 'SHOWING', 'FOCUSED'}}),
+                ('focus', {'states': {'VISIBLE', 'SHOWING', 'DEFUNCT'}}),
+                ('focus', {'states': {'VISIBLE', 'SHOWING', 'EDITABLE'}}),
+                ('children', {'child_count': 2})):
+            for shortlist in (True, False):
+                with self.subTest(detail=detail, changes=changes, shortlist=shortlist):
+                    rows = self.tauri_posting(shortlist)
+                    cv.index_nodes(rows)['gtk-layout'].update(changes)
+                    choice = rows[-1]
+                    reason = ('campaign-shortlist-' if shortlist else 'campaign-picker-') + 'embedding-layout-' + detail
+                    with self.assertRaisesRegex(cv.WindowFailure, '^' + reason + '$'):
+                        cv.publication_control(rows, choice['name'], choice['description'], shortlist=shortlist)
+
+        for problem, detail in (('second owned layer', 'count'), ('second child', 'children'),
+                                ('nonleading host', 'children'), ('host returned elsewhere', 'children')):
+            with self.subTest(problem=problem):
+                rows = self.tauri_posting()
+                index = cv.index_nodes(rows)
+                if problem == 'second owned layer':
+                    rows.insert(3, dict(row('second-layout', 'gtk-layout', 'filler'), pid=42, child_count=1))
+                    index['host'].update(parent='second-layout', actual_parent='second-layout')
+                elif problem == 'second child':
+                    rows.insert(-1, dict(row('second-child', 'gtk-layout', 'filler', position=1), pid=42))
+                elif problem == 'nonleading host':
+                    index['host']['position'] = 1
+                else:
+                    index['host']['actual_parent'] = 'frame'
+                choice = rows[-1]
+                with self.assertRaisesRegex(cv.WindowFailure, '^campaign-shortlist-embedding-layout-' + detail + '$'):
+                    cv.publication_control(rows, choice['name'], choice['description'], shortlist=True)
+
+    def test_tauri_gtk_box_identity_stays_pinned_after_focusing_the_action(self):
+        for shortlist in (True, False):
+            with self.subTest(shortlist=shortlist):
+                original = self.tauri_posting(shortlist)
+                changed = self.tauri_posting(shortlist)
+                focused = self.tauri_posting(shortlist)
+                focused[-1]['states'].add('FOCUSED')
+                changed[-1]['states'].add('FOCUSED')
+                index = cv.index_nodes(changed)
+                index['gtk-layout']['id'] = 'replacement-layout'
+                index['host'].update(parent='replacement-layout', actual_parent='replacement-layout')
+                action, context = original[-1]['name'], original[-1]['description']
+                view = (0, 0, 100, 100)
+                journey = cv.Journey(Mock(), Mock())
+                journey.snapshot = Mock(side_effect=[(node, view) for node in
+                    ([original, original, focused, changed] if shortlist else [original, focused, changed])])
+                journey.key = Mock()
+                reason = 'campaign-shortlist-activation' if shortlist else 'campaign-picker-activation'
+                with patch.object(cv.time, 'sleep'), self.assertRaisesRegex(cv.WindowFailure, '^' + reason + '$'):
+                    cv.activate_publication(journey, action, context, shortlist=shortlist)
+                journey.key.assert_not_called()
 
     def test_a_real_document_cannot_lend_its_identity_across_a_broken_path(self):
         for key, changed, detail in (
