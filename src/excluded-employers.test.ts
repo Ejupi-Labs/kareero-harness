@@ -284,6 +284,105 @@ it('presents an unavailable shelf as unavailable and suppresses a late displaced
   expect(root.textContent).not.toContain('No saved exclusions');
 });
 
+it('keeps unresolved originals and earlier pages checkable after return without claiming an empty policy', async () => {
+  const port = shelfPort();
+  const after = selector<'shelf-page'>('earlier-originals');
+  const longGoal = { ...owner, goal: '鉄'.repeat(90) };
+  port.readShelf
+    .mockResolvedValueOnce({
+      status: 'unresolved', owner: longGoal, next: after, originals: [
+        { kind: 'exclusion', employer, scope: 'this-goal', selector: exclusion.original },
+      ],
+    })
+    .mockResolvedValueOnce({
+      status: 'unresolved', owner: longGoal, next: null, originals: [
+        { kind: 'reinstatement', employer: namesake, scope: 'this-goal', selector: reinstatement.original },
+      ],
+    })
+    .mockResolvedValueOnce({ status: 'unresolved', owner: longGoal, originals: [], next: null });
+  port.checkOriginal.mockResolvedValueOnce({ status: 'not-confirmed' }).mockResolvedValueOnce({
+    status: 'reinstated', decision: { ...closedGoal, employer: namesake }, applicableCoverage: [],
+  });
+  dispose = mountExcludedEmployers(root, port, () => current).dispose;
+  button('Excluded employers').click();
+  await vi.waitFor(() => expect(button('Check this exclusion')).toBeTruthy());
+  expect(button('Check this exclusion').getAttribute('aria-label')).toContain(longGoal.goal);
+  expect(root.textContent).toContain('Active exclusions could not be confirmed.');
+  button('Check this exclusion').click();
+  await vi.waitFor(() => expect(root.textContent).toContain('Not confirmed. Check the original decision'));
+  button('Load earlier originals').click();
+  await vi.waitFor(() => expect(button('Check this reinstatement')).toBeTruthy());
+  button('Check this reinstatement').click();
+  await vi.waitFor(() => expect(root.textContent).toContain('Reinstatement saved.'));
+  expect(port.checkOriginal.mock.calls.map(([original]) => original)).toEqual([exclusion.original, reinstatement.original]);
+  expect(port.readShelf.mock.calls.map(([cursor]) => cursor)).toEqual([null, after]);
+  expect(root.textContent).toContain('Active exclusions could not be confirmed.');
+  expect(root.textContent).not.toContain('Applicable exclusions at readback');
+  expect(root.querySelector('[data-exclusion-action="reinstate"]')).toBeNull();
+  expect(port.reviewReinstatement).not.toHaveBeenCalled();
+  expect(port.confirmReinstatement).not.toHaveBeenCalled();
+
+  const back = button('Back to Opportunities');
+  back.click();
+  const opener = button('Excluded employers');
+  expect(document.activeElement).toBe(opener);
+  opener.click();
+  await vi.waitFor(() => expect(port.readShelf).toHaveBeenCalledTimes(3));
+  await vi.waitFor(() => expect(root.textContent).toContain('Active exclusions could not be confirmed.'));
+  expect(root.textContent).not.toContain('No saved exclusions');
+  expect(root.querySelector('[data-exclusion-action="original"]')).toBeNull();
+});
+
+it('withdraws old decisions, originals and a review when paging becomes unresolved', async () => {
+  const port = shelfPort();
+  const settledCursor = selector<'shelf-page'>('settled-later-page');
+  const unresolvedCursor = selector<'shelf-page'>('unresolved-later-page');
+  const later = deferred<Awaited<ReturnType<ExcludedEmployersPort['readShelf']>>>();
+  const oldCheck = deferred<ExclusionOutcome>();
+  const settled = {
+    status: 'available', owner, next: settledCursor,
+    decisions: [{ ...activeGoal, selector: goalRow, applicableCoverage: ['this-goal'] }],
+    originals: [{ kind: 'exclusion', employer, scope: 'this-goal', selector: exclusion.original }],
+  } as const;
+  port.readShelf.mockResolvedValueOnce(settled).mockReturnValueOnce(later.promise)
+    .mockResolvedValueOnce({ ...settled, next: null });
+  port.checkOriginal.mockReturnValueOnce(oldCheck.promise);
+  dispose = mountExcludedEmployers(root, port, () => current).dispose;
+  button('Excluded employers').click();
+  await vi.waitFor(() => expect(button('Review reinstatement')).toBeTruthy());
+  const oldOriginal = button('Check this exclusion');
+  oldOriginal.click();
+  button('Load earlier decisions').click();
+  button('Review reinstatement').click();
+  await vi.waitFor(() => expect(button('Confirm reinstatement')).toBeTruthy());
+  const oldConfirm = button('Confirm reinstatement');
+  oldConfirm.focus();
+  later.resolve({
+    status: 'unresolved', owner, next: unresolvedCursor, originals: [
+      { kind: 'reinstatement', employer: namesake, scope: 'this-goal', selector: reinstatement.original },
+    ],
+  });
+  await vi.waitFor(() => expect(button('Check this reinstatement')).toBeTruthy());
+  expect(port.reviewReinstatement.mock.calls[0]?.[1].aborted).toBe(true);
+  expect(port.checkOriginal.mock.calls[0]?.[1].aborted).toBe(true);
+  expect(document.activeElement).toBe(root.querySelector('h2'));
+  expect(root.querySelector('[data-exclusion-action="reinstate"]')).toBeNull();
+  expect(root.querySelector('[data-exclusion-action="confirm"]')).toBeNull();
+  oldConfirm.click();
+  oldOriginal.click();
+  oldCheck.resolve({ status: 'excluded', decision: activeGoal, applicableCoverage: ['this-goal'] });
+  expect(port.confirmReinstatement).not.toHaveBeenCalled();
+  expect(port.checkOriginal).toHaveBeenCalledOnce();
+
+  button('Load earlier originals').click();
+  await vi.waitFor(() => expect(port.readShelf).toHaveBeenCalledTimes(3));
+  await vi.waitFor(() => expect(root.textContent).toContain('Reopen Excluded employers'));
+  expect(root.textContent).toContain('Active exclusions could not be confirmed.');
+  expect(root.textContent).not.toContain(employer.officialCue);
+  expect(root.textContent).not.toContain('Exclusion saved.');
+  expect(root.querySelector('[data-exclusion-action="reinstate"]')).toBeNull();
+});
+
 it.each(['confirmed', 'changed'] as const)('uses the controlled Direct entry and observes %s saved evidence', async checkStatus => {
   const id = (number: number) => `123e4567-e89b-42d3-a456-${String(number).padStart(12, '0')}`;
   const goal: Goal = { id: id(1), title: owner.goal, aim: null, createdAt: '2026-12-19T13:01:00.000Z' };
