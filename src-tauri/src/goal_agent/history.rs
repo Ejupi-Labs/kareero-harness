@@ -519,9 +519,29 @@ impl SubmissionIdentity {
         goal: &str,
         attempt: &str,
     ) -> Result<bool> {
+        self.matches_mail(db, goal, attempt, false)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn matches_settled_mail(
+        &self,
+        db: &Connection,
+        goal: &str,
+        attempt: &str,
+    ) -> Result<bool> {
+        Ok(self.url.is_some() && self.matches_mail(db, goal, attempt, true)?)
+    }
+
+    fn matches_mail(
+        &self,
+        db: &Connection,
+        goal: &str,
+        attempt: &str,
+        settled: bool,
+    ) -> Result<bool> {
         Ok(db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM submission_sources WHERE attempt=?1 AND goal=?2 AND channel='mail' AND settled=0 AND posting_key=?3 AND url_key IS ?4)",
-            params![attempt, goal, self.posting, self.url],
+            "SELECT EXISTS(SELECT 1 FROM submission_sources WHERE attempt=?1 AND goal=?2 AND channel='mail' AND settled=?5 AND posting_key=?3 AND url_key IS ?4)",
+            params![attempt, goal, self.posting, self.url, settled],
             |row| row.get(0),
         )?)
     }

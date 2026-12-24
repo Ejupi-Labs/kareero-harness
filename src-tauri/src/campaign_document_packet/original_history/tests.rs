@@ -281,6 +281,7 @@ impl OriginalAttemptHistorySource for ControlledHistory<'_> {
                         }])
                     }
                     OriginalCampaignMail::ProvedEmpty => OriginalAttemptRows::ProvedEmpty,
+                    OriginalCampaignMail::Accepted { .. } => return Err(prior_unavailable()),
                 };
                 let selected = SelectedOriginalAttempts::from_original(held, posting, rows)
                     .map_err(|_| prior_unavailable())?;
@@ -829,6 +830,7 @@ mod saved_vacancy {
                             }])
                         }
                         OriginalCampaignMail::ProvedEmpty => OriginalAttemptRows::ProvedEmpty,
+                        OriginalCampaignMail::Accepted { .. } => return Err(Unavailable),
                     };
                     let rows = SelectedOriginalAttempts::from_original(held, posting, rows)?;
                     let check = || {

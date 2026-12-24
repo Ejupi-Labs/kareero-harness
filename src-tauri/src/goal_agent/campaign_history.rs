@@ -3,7 +3,10 @@ use super::{
     delivery::{delivery_key, review_digest},
     history::{SubmissionIdentity, posting_key},
     store::Store,
-    types::{Application, DeliveryStatus, MailPacketBinding, Result, unavailable, uuid},
+    types::{
+        Application, DeliveryReceipt, DeliveryStatus, MailPacketBinding, Result, text, unavailable,
+        uuid,
+    },
 };
 use crate::{
     campaign_document_packet::{Operation, Receipt},
@@ -14,6 +17,7 @@ use crate::{
 };
 use rusqlite::{Connection, params};
 use std::{collections::HashSet, path::Path};
+use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 use uuid::Uuid;
 
 pub(crate) struct OriginalCampaignMailScope<'a> {
@@ -26,6 +30,7 @@ pub(crate) struct OriginalCampaignMailScope<'a> {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum OriginalCampaignMail {
     Uncertain { reference: String, preview: String },
+    Accepted { reference: String, preview: String },
     ProvedEmpty,
 }
 
@@ -102,7 +107,7 @@ pub(crate) fn with_original_campaign_mail<T>(
                     packet_current()
                 };
                 joined()?;
-                let attempt = uncertain_original(db, app, &scope, packet)?;
+                let attempt = original_attempt(db, app, &scope, packet)?;
                 joined()?;
                 let value = publish(attempt, &joined)?;
                 joined()?;
@@ -161,7 +166,7 @@ fn owns_possible_attempt(
     Ok(exact)
 }
 
-fn uncertain_original(
+fn original_attempt(
     db: &Connection,
     app: &Application,
     scope: &OriginalCampaignMailScope<'_>,
@@ -174,9 +179,7 @@ fn uncertain_original(
     let official = source.official_source.as_ref().ok_or_else(unavailable)?;
     let version = scope.version;
     let identity = &version.identity;
-    if app.status != DeliveryStatus::Uncertain
-        || app.receipt.is_some()
-        || app.expiry_before_handoff.is_some()
+    if app.expiry_before_handoff.is_some()
         || app.review_digest != review_digest(review)?
         || review.vacancy_title != version.title
         || review.packet_version != 1
@@ -203,19 +206,50 @@ fn uncertain_original(
         params![delivery_key(review)?, attempt, scope.selection.goal_id],
         |row| row.get(0),
     )?;
-    if !claimed
-        || !SubmissionIdentity::for_original_source(source)?.matches_pending_mail(
-            db,
-            &scope.selection.goal_id,
-            attempt,
-        )?
+    if !claimed {
+        return Err(unavailable());
+    }
+    let reservation = SubmissionIdentity::for_original_source(source)?;
+    let goal = &scope.selection.goal_id;
+    match (app.status, &app.receipt) {
+        (DeliveryStatus::Uncertain, None)
+            if reservation.matches_pending_mail(db, goal, attempt)? =>
+        {
+            Ok(OriginalCampaignMail::Uncertain {
+                reference: attempt.into(),
+                preview: review.vacancy_title.clone(),
+            })
+        }
+        (DeliveryStatus::Sent, Some(receipt))
+            if reservation.matches_settled_mail(db, goal, attempt)? =>
+        {
+            uuid(app.mandate_id.as_deref().ok_or_else(unavailable)?)?;
+            verify_accepted_receipt(receipt, attempt)?;
+            Ok(OriginalCampaignMail::Accepted {
+                reference: attempt.into(),
+                preview: review.vacancy_title.clone(),
+            })
+        }
+        _ => Err(unavailable()),
+    }
+}
+
+fn verify_accepted_receipt(receipt: &DeliveryReceipt, attempt: &str) -> Result<()> {
+    // The mail owner records its UTC clock with this formatter when it settles.
+    let native_time = OffsetDateTime::parse(&receipt.settled_at, &Rfc3339).is_ok_and(|settled| {
+        settled.offset() == UtcOffset::UTC
+            && settled
+                .format(&Rfc3339)
+                .is_ok_and(|value| value == receipt.settled_at)
+    });
+    if receipt.attempt_id != attempt
+        || text(&receipt.provider_ref, 256, false, false).as_deref()
+            != Ok(receipt.provider_ref.as_str())
+        || !native_time
     {
         return Err(unavailable());
     }
-    Ok(OriginalCampaignMail::Uncertain {
-        reference: attempt.into(),
-        preview: review.vacancy_title.clone(),
-    })
+    Ok(())
 }
 
 fn campaign_packet(app: &Application) -> Result<&super::types::CampaignMailPacket> {
