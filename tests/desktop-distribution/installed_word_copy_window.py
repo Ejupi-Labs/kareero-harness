@@ -12,9 +12,12 @@ from installed_workspace_window import WindowFailure, command, in_view
 PRE_PACKET_REASONS = frozenset(f'word-copy-{stage}-{detail}'
     for stage in ('draft-back', 'preparation-back', 'review-documents', 'save-packet')
     for detail in ('unreached', 'unavailable', 'lost'))
+LIBRARY_REASONS = frozenset('word-copy-library-' + phase for phase in (
+    'heading', 'file', 'checkbox', 'selection', 'role', 'cv',
+))
 REASONS = frozenset('word-copy-' + phase for phase in (
     'original', 'library', 'review', 'save', 'packet', 'reader', 'panel', 'result', 'restart',
-)) | PRE_PACKET_REASONS
+)) | PRE_PACKET_REASONS | LIBRARY_REASONS
 ID = re.compile(cv.ID)
 DIGEST = re.compile(r'[0-9a-f]{64}')
 VISIBLE = {'VISIBLE'}
@@ -184,85 +187,118 @@ def guarded_button(tree, heading, label, phase, *, optional=False):
 
 
 def library_choice(tree, document):
-    phase = 'library'
-    _, scope = section(tree, 'Saved documents', phase)
+    heading, scope = section(tree, 'Saved documents', 'library-heading')
     caption = f'{document.filename} · DOCX Version {document.version}'
-    file = leaf(tree, caption, phase, scope)
+    file = leaf(tree, caption, 'library-file', scope)
     index = cv.index_nodes(tree)
     caption_ids = {row['id'] for row in scope if cv.values(row) == {caption} and
                    (row == file or row['id'] in cv.ancestors(index, file))}
     checkboxes = [row for row in scope if row['native_role'] in cv.CHECKBOXES and VISIBLE <= row['states']]
-    choice = unique((row for row in checkboxes if caption_ids.intersection(row['label_ids'])), phase)
-    require(len(choice['label_ids']) == 1 and
-            not any('CHECKED' in row['states'] for row in checkboxes if row != choice), phase)
+    choice = unique((row for row in checkboxes if caption_ids.intersection(row['label_ids'])), 'library-checkbox')
+    require(choice['name'] == caption and len(choice['label_ids']) == 1, 'library-checkbox')
+    require(not any('CHECKED' in row['states'] for row in checkboxes if row != choice), 'library-selection')
     roles = [row for row in tree if row['native_role'] in cv.SELECTS and VISIBLE <= row['states']
              and (row in scope or caption_ids.intersection(row['label_ids']) or
                   row['name'] == f'Use as {caption}')]
     if not roles:
         return choice, None
-    role = unique(roles, phase)
+    role = unique(roles, 'library-role')
     labels = set(role['label_ids'])
-    require(role in scope and len(role['label_ids']) == len(labels) == 2
-            and len(labels & caption_ids) == 1, phase)
+    require(role in scope and role['name'] == f'Use as {caption}'
+            and len(role['label_ids']) == len(labels) == 2 and len(labels & caption_ids) == 1, 'library-role')
     label = index.get(next(iter(labels - caption_ids)))
-    require(label in scope and cv.values(label) == {'Use as'}, phase)
+    require(label in scope and cv.values(label) == {'Use as'} and VISIBLE <= label['states'], 'library-role')
+    common = set(cv.ancestors(index, choice)) & set(cv.ancestors(index, role)) & set(cv.ancestors(index, label))
+    require(any(heading['parent'] in cv.ancestors(index, index[node]) for node in common), 'library-role')
     return choice, role
 
 
+def focus_library(journey, selector, phase):
+    try:
+        journey.focus(selector, 'campaign-control', verified=True)
+    except WindowFailure as error:
+        if error.reason != 'campaign-control':
+            raise
+        raise CopyFailure(phase) from None
+
+
 def pick_document(journey, document):
-    phase = 'library'
+    def library_arrived(tree):
+        return section(tree, 'Saved documents', 'library-heading') if has(tree, 'Saved documents', {'heading'}) else None
 
-    def choices(tree):
-        caption = f'{document.filename} · DOCX Version {document.version}'
-        if not has(tree, 'Saved documents', {'heading'}) or not has(tree, caption):
-            return None
-        return library_choice(tree, document)
+    tree, _, _ = wait(journey, library_arrived, 'library-heading')
+    initial, _ = library_choice(tree, document)
+    require('CHECKED' not in initial['states'], 'library-selection')
 
-    _, _, (initial, _) = wait(journey, choices, phase)
-    require('CHECKED' not in initial['states'], phase)
-    choice = lambda tree: library_choice(tree, document)[0]
-    journey.focus(lambda tree: [choice(tree)], 'campaign-input', verified=True)
+    def unchecked(tree):
+        current, role = library_choice(tree, document)
+        require(current['id'] == initial['id'] and role is None and
+                'CHECKED' not in current['states'], 'library-selection')
+        return [current]
+
+    focus_library(journey, unchecked, 'library-checkbox')
     tree, view = journey.snapshot()
-    current = choice(tree)
+    current = unchecked(tree)[0]
     focus = cv.focus_leaf(tree)
-    require(focus is not None and current['id'] == initial['id'] == focus['id'] and
-            'CHECKED' not in current['states'] and cv.AVAILABLE <= current['states'] and in_view(current, view), phase)
+    require(focus is not None and current['id'] == focus['id'] and
+            cv.AVAILABLE <= current['states'] and in_view(current, view), 'library-selection')
     journey.key('space')
 
     def after_choice(tree):
         checkbox, role = library_choice(tree, document)
-        return role if 'CHECKED' in checkbox['states'] and role and READY <= role['states'] else None
+        if 'CHECKED' not in checkbox['states']:
+            return None
+        return checkbox, role
 
-    _, _, role = wait(journey, after_choice, phase)
+    tree, _, (checkbox, role) = wait(journey, after_choice, 'library-selection')
+    focus = cv.focus_leaf(tree)
+    require(focus is not None and focus['id'] == checkbox['id'], 'library-selection')
+    require(role is not None and READY <= role['states'], 'library-role')
+    checkbox_context = cv.form_context(tree, checkbox, 'Saved documents')
+    role_context = cv.form_context(tree, role, 'Saved documents')
+
     def pinned_role(tree):
         current = after_choice(tree)
-        require(current is not None and current['id'] == role['id'], phase)
-        return [current]
+        require(current is not None and current[0]['id'] == checkbox['id'] and current[1] is not None and
+                current[1]['id'] == role['id'] and cv.form_context(tree, current[1], 'Saved documents') == role_context,
+                'library-role')
+        return [current[1]]
 
-    journey.focus(pinned_role, 'campaign-input', verified=True)
+    focus_library(journey, pinned_role, 'library-role')
     tree, view = journey.snapshot()
     current = pinned_role(tree)[0]
     focus = cv.focus_leaf(tree)
-    require(focus is not None and current['id'] == focus['id'] and
-            in_view(current, view) and not cv.selected_values(tree, current) - {'Choose a role'}
-            and current['text'] in ('', 'Choose a role'), phase)
+    placeholder = {'Choose a role'}
+    values = cv.selected_values(tree, current)
+    require(focus is not None and current['id'] == focus['id'] and cv.AVAILABLE <= current['states']
+            and in_view(current, view) and values in (set(), placeholder)
+            and current['text'] in ('', 'Choose a role')
+            and (current['text'] == 'Choose a role' or values == placeholder), 'library-role')
     journey.owned_keyboard()
     # The collapsed native select starts at its placeholder. CV is next.
     command('xdotool', 'key', '--clearmodifiers', 'Down', reason='campaign-input')
 
-    def selected(tree):
-        current = after_choice(tree)
-        if current is None:
-            return None
+    def selected(tree, check_focus=False):
+        bound = after_choice(tree)
+        require(bound is not None and bound[1] is not None, 'library-cv')
+        current = bound[1]
+        # The packet may redraw on role change. Prove the same library,
+        # exact checked version and associated role in the new native tree.
+        require(cv.form_context(tree, bound[0], 'Saved documents') == checkbox_context and
+                cv.form_context(tree, current, 'Saved documents') == role_context, 'library-cv')
+        if check_focus:
+            focus = cv.focus_leaf(tree)
+            require(focus is not None and focus['id'] == current['id'], 'library-cv')
         values = cv.selected_values(tree, current)
-        require(values in (set(), {'CV'}, {'Choose a role'}), phase)
-        require(current['text'] in ('', 'Choose a role', 'CV'), phase)
-        return current if (current['text'] == 'CV' or values == {'CV'}) and values != {'Choose a role'} else None
+        require(values in (set(), {'CV'}, placeholder) and current['text'] in ('', 'Choose a role', 'CV')
+                and (not current['text'] or not values or values == {current['text']}), 'library-cv')
+        return current if current['text'] == 'CV' or values == {'CV'} else None
 
-    wait(journey, selected, phase)
+    _, view, current = wait(journey, lambda tree: selected(tree, True), 'library-cv')
+    require(cv.AVAILABLE <= current['states'] and in_view(current, view), 'library-cv')
 
     def review(tree):
-        require(selected(tree) is not None, phase)
+        require(selected(tree) is not None, 'library-cv')
         return guarded_button(tree, 'Saved documents', 'Review selected documents', 'review-documents', optional=True)
 
     activate_pre_packet(journey, 'review-documents', review)

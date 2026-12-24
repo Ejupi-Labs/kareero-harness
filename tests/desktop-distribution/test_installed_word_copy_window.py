@@ -225,14 +225,24 @@ class PacketWindow(unittest.TestCase):
                 next(item for item in tree if item['id'] == focus)['states'].add('FOCUSED')
             return tree
 
-        for fault in ('none', 'missing-placeholder', 'changed-role', 'focus-left', 'conflicting-cv'):
+        for fault in ('none', 'redrawn', 'missing-placeholder', 'changed-role', 'focus-left', 'conflicting-cv'):
             with self.subTest(fault=fault):
                 initial = stage(None)
                 targeted = stage('choice')
                 checked = stage('choice', True, 'Choose a role')
                 before = stage('role', True, '' if fault == 'missing-placeholder' else 'Choose a role')
-                after = stage('choice' if fault == 'focus-left' else 'new-role' if fault == 'changed-role' else 'role',
-                              True, 'CV', role_id='new-role' if fault == 'changed-role' else 'role')
+                role_id = 'new-role' if fault in ('redrawn', 'changed-role') else 'role'
+                after = stage('choice' if fault == 'focus-left' else role_id, True, 'CV', role_id=role_id)
+                if fault == 'redrawn':
+                    # The product deliberately replaces the panel. Every relationship is re-proved.
+                    for item in after:
+                        item['id'] = 'redrawn-' + item['id']
+                        for key in ('parent', 'actual_parent'):
+                            if item[key] is not None:
+                                item[key] = 'redrawn-' + item[key]
+                        item['label_ids'] = tuple('redrawn-' + value for value in item['label_ids'])
+                if fault == 'changed-role':
+                    after[-1]['position'] = 1
                 if fault == 'conflicting-cv':
                     after[-1]['selection'] = {'Other document'}
                 journey = Mock()
@@ -240,7 +250,7 @@ class PacketWindow(unittest.TestCase):
                                                 for tree in (initial, targeted, checked, before, after)]
                 with (patch.object(actor, 'command') as command,
                       patch.object(actor, 'activate_pre_packet') as review):
-                    if fault == 'none':
+                    if fault in ('none', 'redrawn'):
                         actor.pick_document(journey, FILE)
                         review.assert_called_once()
                     else:
