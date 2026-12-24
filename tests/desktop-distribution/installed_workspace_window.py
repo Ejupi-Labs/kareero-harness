@@ -40,6 +40,12 @@ CAMPAIGN_DOCUMENT_CHECKS = (
     'embedding-layout-parent', 'embedding-layout-visibility', 'embedding-layout-content',
     'embedding-layout-children', 'embedding-layout-focus',
 )
+POST_DRAFT_TREE_REASONS = frozenset('campaign-draft-tree-' + item for item in (
+    'acquisition', 'roots', 'traversal', 'forward-parent', 'embedding', 'attributes',
+    'relations', 'selection', 'child-count', 'recheck-structure', 'recheck-focus',
+    'recheck-state', 'recheck-content', 'recheck-relations', 'recheck-selection', 'root-change',
+    'embedding-recheck', 'projection', 'ancestry', 'document',
+))
 REASONS = frozenset({'account-paths', 'session-start', 'window-start', 'window-identity', 'dialog-window',
     'dialog-question', 'dialog-label', 'dialog-path', 'dialog-choices', 'dialog-focus', 'dialog-clipped',
     'dialog-changed', 'choice-focus', 'choice-input', 'pre-activation', 'supervisor', 'today-window',
@@ -66,7 +72,7 @@ MAX_TEXT = 14000
 
 class WindowFailure(Exception):
     def __init__(self, reason):
-        self.reason = reason if reason in REASONS else 'window-identity'
+        self.reason = reason if reason in REASONS | POST_DRAFT_TREE_REASONS else 'window-identity'
         super().__init__(self.reason)
 
 
@@ -405,11 +411,15 @@ def reading_role(role, child_count):
     return 'section-text' if role == 'section' and child_count == 0 else role
 
 
-def accessible_rows(owner, *, today=False, interactive=False):
+def accessible_rows(owner, *, today=False, interactive=False, interactive_diagnostics=False):
     import pyatspi as at
     from gi.repository import GLib
     errors = (GLib.Error, RuntimeError, AttributeError, NotImplementedError, ValueError, OSError, IndexError)
     reason = 'today-tree' if today else 'accessibility-unavailable'
+    default_reason = reason
+
+    def diagnostic(stage):
+        return 'campaign-draft-tree-' + stage if interactive_diagnostics else default_reason
     records, seen = [], set()
 
     def read_text(node):
@@ -472,17 +482,22 @@ def accessible_rows(owner, *, today=False, interactive=False):
                 for root in (desktop.getChildAtIndex(index),) if belongs(root.get_process_id(), owner)]
 
     def walk(node, parent, position, depth):
+        nonlocal reason
+        reason = diagnostic('traversal')
         require(node is not None and node not in seen and len(records) < MAX_NODES and depth <= 55, reason)
         pid = node.get_process_id()
         require(belongs(pid, owner), 'window-identity')
         seen.add(node)
         node.clear_cache()
+        reason = diagnostic('forward-parent')
         actual_parent = node.get_parent()
         if parent is None:
             require(actual_parent == desktop, reason)
         elif actual_parent != parent:
             require(bridge is not None, reason)
+            reason = diagnostic('embedding')
             bridge.observe(node, parent, actual_parent, position)
+        reason = diagnostic('attributes')
         child_count = node.childCount
         require(0 <= child_count <= MAX_NODES, reason)
         role = node.getRoleName()
@@ -497,40 +512,53 @@ def accessible_rows(owner, *, today=False, interactive=False):
                    role=reading_role(role, child_count), native_role=role, child_count=child_count,
                    name=name, text=text, description=description, states=states(node), rect=bounds)
         if interactive:
+            reason = diagnostic('relations')
             row['label_ids'] = related(node, at.RELATION_LABELLED_BY)
             row['description_ids'] = related(node, at.RELATION_DESCRIBED_BY)
             if role == 'combo box':
+                reason = diagnostic('selection')
                 row['selection'] = selected_names(node)
         records.append(row)
         for index in range(child_count):
+            reason = diagnostic('traversal')
             walk(node.getChildAtIndex(index), node, index, depth + 1)
+        reason = diagnostic('child-count')
         require(node.childCount == child_count, reason)
 
     try:
+        reason = diagnostic('roots')
         desktop = at.Registry.getDesktop(0)
         bridge = WebKitBridge(owner, at) if today else None
         initial_roots = roots()
         for position, root in initial_roots:
             walk(root, None, position, 0)
         for row in records:
+            reason = diagnostic('recheck-structure')
             node = row['id']
             node.clear_cache()
             actual_parent = node.get_parent()
             forward_parent = desktop if row['parent'] is None else row['parent']
             require(node.get_process_id() == row['pid'] and node.getRoleName() == row['native_role']
                     and node.childCount == row['child_count'] and actual_parent == row['actual_parent']
-                    and forward_parent.getChildAtIndex(row['position']) == node
-                    and states(node) & FOCUS == row['states'] & FOCUS, reason)
+                    and forward_parent.getChildAtIndex(row['position']) == node, reason)
+            reason = diagnostic('recheck-focus')
+            require(states(node) & FOCUS == row['states'] & FOCUS, reason)
             if interactive:
-                require('DEFUNCT' not in row['states'] and states(node) == row['states']
-                        and (node.name or '') == row['name'] and read_text(node) == row['text']
-                        and (node.description or '') == row['description']
-                        and related(node, at.RELATION_LABELLED_BY) == row['label_ids']
+                reason = diagnostic('recheck-state')
+                require('DEFUNCT' not in row['states'] and states(node) == row['states'], reason)
+                reason = diagnostic('recheck-content')
+                require((node.name or '') == row['name'] and read_text(node) == row['text']
+                        and (node.description or '') == row['description'], reason)
+                reason = diagnostic('recheck-relations')
+                require(related(node, at.RELATION_LABELLED_BY) == row['label_ids']
                         and related(node, at.RELATION_DESCRIBED_BY) == row['description_ids'], reason)
                 if 'selection' in row:
+                    reason = diagnostic('recheck-selection')
                     require(selected_names(node) == row['selection'], reason)
+        reason = diagnostic('root-change')
         require(roots() == initial_roots, reason)
         if bridge is not None:
+            reason = diagnostic('embedding-recheck')
             bridge.verify(seen)
         return records
     except errors:
@@ -616,10 +644,13 @@ class Window:
         require(result[2] > 0 and result[3] > 0, 'window-identity')
         return result
 
-    def snapshot(self, *, today=False, interactive=False):
+    def snapshot(self, *, today=False, interactive=False, interactive_diagnostics=False):
         self.active()
-        rows = (accessible_rows(self.process.pid, today=today, interactive=True) if interactive
-                else accessible_rows(self.process.pid, today=today))
+        if interactive_diagnostics:
+            rows = accessible_rows(self.process.pid, today=today, interactive=interactive, interactive_diagnostics=True)
+        else:
+            rows = (accessible_rows(self.process.pid, today=today, interactive=True) if interactive
+                    else accessible_rows(self.process.pid, today=today))
         viewport = self.viewport()
         self.active()
         return rows, viewport

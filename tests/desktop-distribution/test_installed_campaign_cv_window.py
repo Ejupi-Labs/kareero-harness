@@ -1370,9 +1370,6 @@ class KeyboardEvidence(unittest.TestCase):
         self.assertEqual(actor.words, [words for words, _ in reversed(cv.FACTS)])
 
 
-if __name__ == '__main__':
-    unittest.main()
-
 
 class PostDraftTreeDiagnostics(unittest.TestCase):
     def test_acquisition_failure_has_a_closed_reason_and_never_acts(self):
@@ -1402,3 +1399,7 @@ class PostDraftTreeDiagnostics(unittest.TestCase):
         journey.starting_document_path = ('foreign-document',)
         with self.assertRaisesRegex(cv.WindowFailure, '^campaign-draft-tree-document$'):
             journey.snapshot()
+
+
+if __name__ == '__main__':
+    unittest.main()

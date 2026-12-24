@@ -7,7 +7,7 @@ import time
 
 from installed_workspace_window import (WindowFailure, command, in_view, campaign_window_rows,
                                         campaign_ancestry, campaign_document_path, BUTTON_ROLES,
-                                        CAMPAIGN_DOCUMENT_CHECKS, CAMPAIGN_SHORTLIST_CHECKS)
+                                        CAMPAIGN_DOCUMENT_CHECKS, CAMPAIGN_SHORTLIST_CHECKS, POST_DRAFT_TREE_REASONS)
 from installed_campaign_cv_records import GOAL, ROLE, FACTS, SOURCE_URL
 
 VALUES = {'text', 'static', 'label', 'paragraph', 'section-text', 'heading', 'description term', 'term', 'definition'}
@@ -26,6 +26,12 @@ DRAFT_ENTRY_REASONS = frozenset('campaign-draft-' + stage for stage in (
     'review-evidence', 'takeover', 'takeover-control', 'takeover-held', 'takeover-review',
     'takeover-position', 'takeover-focus', 'editor-arrival',
 ))
+ORIGINAL_SAVE_REASONS = frozenset('campaign-draft-original-' + stage for stage in (
+    'heading', 'opportunity', 'revision', 'facts', 'order', 'position',
+    'review-control', 'review-focus', 'review-arrival', 'save-control', 'save-focus',
+    'file-heading', 'file-name', 'file-version', 'file-length', 'file-inspect', 'file-evidence',
+))
+POST_DRAFT_REASONS = POST_DRAFT_TREE_REASONS | ORIGINAL_SAVE_REASONS
 ID = r'[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}'
 MATCHES = 'Text matches · 3 paragraphs. Page layout and CV approval require separate checks.'
 CAPTION_ROLES = {'paragraph', 'section-text', 'static', 'text'}
@@ -47,14 +53,13 @@ def index_nodes(tree):
 
 class DraftEntryFailure(WindowFailure):
     def __init__(self, reason):
-        self.reason = reason if reason in DRAFT_ENTRY_REASONS else 'window-identity'
+        self.reason = reason if reason in DRAFT_ENTRY_REASONS | ORIGINAL_SAVE_REASONS else 'window-identity'
         Exception.__init__(self, self.reason)
 
 
 def campaign_failure(reason):
-    # These reasons are accepted only in the Campaign CV receipt at the
-    # selected-publication checkpoint, never by the generic desktop receipt.
-    if reason in DRAFT_ENTRY_REASONS:
+    # These reasons belong to specific Campaign CV receipt checkpoints.
+    if reason in DRAFT_ENTRY_REASONS | ORIGINAL_SAVE_REASONS:
         return DraftEntryFailure(reason)
     return WindowFailure(reason)
 
@@ -256,19 +261,37 @@ class Journey:
         self.app, self.mark = app, mark
         self.ancestry = getattr(app, 'campaign_ancestry', None)
         self.starting_document_path = getattr(app, 'campaign_document_ancestry', None)
+        self.after_draft = False
 
     def snapshot(self):
+        def reason(stage):
+            return 'campaign-draft-tree-' + stage if self.after_draft else 'campaign-tree'
+
         try:
-            rows, view = self.app.snapshot(today=True, interactive=True)
+            if self.after_draft:
+                rows, view = self.app.snapshot(today=True, interactive=True, interactive_diagnostics=True)
+            else:
+                rows, view = self.app.snapshot(today=True, interactive=True)
         except WindowFailure as error:
-            if error.reason == 'window-identity':
+            if error.reason == 'window-identity' or (self.after_draft and error.reason in POST_DRAFT_TREE_REASONS):
                 raise
-            raise WindowFailure('campaign-tree') from None
-        projected = campaign_window_rows(rows, self.app.process.pid)
+            raise WindowFailure(reason('acquisition')) from None
+        try:
+            projected = campaign_window_rows(rows, self.app.process.pid)
+        except WindowFailure as error:
+            if not self.after_draft or error.reason != 'campaign-tree':
+                raise
+            raise WindowFailure(reason('projection')) from None
         current = campaign_ancestry(projected)
-        require(self.ancestry is None or current == self.ancestry, 'campaign-tree')
+        require(self.ancestry is None or current == self.ancestry, reason('ancestry'))
         if self.starting_document_path is not None:
-            require(campaign_document_path(projected) == self.starting_document_path, 'campaign-tree')
+            try:
+                path = campaign_document_path(projected)
+            except WindowFailure as error:
+                if not self.after_draft or error.reason != 'campaign-tree':
+                    raise
+                raise WindowFailure(reason('document')) from None
+            require(path == self.starting_document_path, reason('document'))
         self.ancestry = current
         return projected, view
 
@@ -288,8 +311,9 @@ class Journey:
                 if result:
                     return result
             except WindowFailure as error:
-                if error.reason in ('window-identity', 'campaign-window', 'campaign-readiness', 'campaign-tree',
-                                    'campaign-keyboard', 'campaign-focus'):
+                if error.reason in POST_DRAFT_TREE_REASONS or error.reason in (
+                        'window-identity', 'campaign-window', 'campaign-readiness', 'campaign-tree',
+                        'campaign-keyboard', 'campaign-focus'):
                     raise
                 if error.reason in preserve:
                     refusal = error.reason
@@ -439,9 +463,10 @@ class Journey:
             direction, count = ('4', '36') if index == 0 else ('4' if above else '5', '2')
             left, top, _, height = view
             self.owned_keyboard()
-            with draft_refusal(reason) if reason in DRAFT_ENTRY_REASONS else nullcontext():
+            staged_reason = reason in DRAFT_ENTRY_REASONS | ORIGINAL_SAVE_REASONS
+            with draft_refusal(reason) if staged_reason else nullcontext():
                 command('xdotool', 'mousemove', str(left + 8), str(top + height // 2), 'click', '--repeat', count,
-                        direction, reason='campaign-input' if reason in DRAFT_ENTRY_REASONS else reason)
+                        direction, reason='campaign-input' if staged_reason else reason)
             time.sleep(.15)
         raise campaign_failure(reason)
 
@@ -1029,11 +1054,14 @@ def pattern_leaf(tree, pattern, reason, *, within=None):
     return matches[-1], next(iter(values(matches[-1])))
 
 
-def draft_groups(tree, inputs, ordinal, reverse=False):
-    reason = 'campaign-draft'
-    title = leaf_projection(tree, 'Campaign CV draft', reason, {'heading'})
-    opportunity = leaf_projection(tree, f'Goal {GOAL} · Opportunity greenhouse / synthetic / 42', reason)
-    revision, _ = pattern_leaf(tree, re.compile(fr'Revision {ordinal} · Local editor · Saved .+'), reason)
+def draft_groups(tree, inputs, ordinal, reverse=False, *, original=False):
+    def failure(stage):
+        return 'campaign-draft-original-' + stage if original else 'campaign-draft'
+
+    title = leaf_projection(tree, 'Campaign CV draft', failure('heading'), {'heading'})
+    opportunity = leaf_projection(tree, f'Goal {GOAL} · Opportunity greenhouse / synthetic / 42', failure('opportunity'))
+    revision, _ = pattern_leaf(tree, re.compile(fr'Revision {ordinal} · Local editor · Saved .+'), failure('revision'))
+    reason = failure('facts')
     facts_heading = leaf_projection(tree, 'Fact sections', reason, {'heading'})
     index = index_nodes(tree)
     candidates = [row for row in tree[tree.index(facts_heading) + 1:] if row['role'] == 'list']
@@ -1047,36 +1075,48 @@ def draft_groups(tree, inputs, ordinal, reverse=False):
         text = leaf_projection(tree, fact['contribution'], reason, VALUES - {'heading'}, within=rows)
         caption = leaf_projection(tree, f"Confirmed source · {fact['source']} · Revision {fact['revision']}", reason, within=rows)
         output.append([text, caption])
+    if original:
+        positions = [tree.index(row) for group in output for row in group]
+        require(positions == sorted(set(positions)), failure('order'))
     return output
 
 
 def saved_file(tree):
-    reason = 'campaign-file'
-    heading, rows = scoped_after(tree, 'CV file', reason)
-    filename = leaf_projection(tree, FILENAME, reason, within=rows)
-    version_row, version = pattern_leaf(tree, re.compile('Saved file version ' + ID), reason, within=rows)
-    length_row, length = pattern_leaf(tree, re.compile(r'Revision 1 · [1-9][0-9]{0,8} bytes'), reason, within=rows)
+    heading, rows = scoped_after(tree, 'CV file', 'campaign-draft-original-file-heading')
+    filename = leaf_projection(tree, FILENAME, 'campaign-draft-original-file-name', within=rows)
+    version_row, version = pattern_leaf(tree, re.compile('Saved file version ' + ID),
+                                        'campaign-draft-original-file-version', within=rows)
+    length_row, length = pattern_leaf(tree, re.compile(r'Revision 1 · [1-9][0-9]{0,8} bytes'),
+                                      'campaign-draft-original-file-length', within=rows)
     version = version.removeprefix('Saved file version ')
     byte_length = int(length.split(' · ')[1].removesuffix(' bytes'))
-    require(tree.index(filename) < tree.index(version_row) < tree.index(length_row) and 0 < byte_length <= 512 * 1024, reason)
-    inspect = unique(named_buttons(tree, action_label('Inspect exported CV', version)), reason)
+    require(tree.index(filename) < tree.index(version_row) < tree.index(length_row)
+            and 0 < byte_length <= 512 * 1024, 'campaign-draft-original-file-evidence')
+    inspect = unique(named_buttons(tree, action_label('Inspect exported CV', version)), 'campaign-draft-original-file-inspect')
     return version, byte_length, [[heading], [filename], [version_row], [length_row], [inspect]]
 
 
 def save_original(journey, inputs):
-    reason = 'campaign-file'
-    journey.scan(lambda tree: draft_groups(tree, inputs, 1), 'campaign-draft')
-    journey.activate('Review CV file', reason)
+    journey.after_draft = True
+    journey.scan(lambda tree: draft_groups(tree, inputs, 1, original=True), 'campaign-draft-original-position',
+                 preserve=ORIGINAL_SAVE_REASONS)
+    journey.activate('Review CV file', 'campaign-draft-original-review-control', retain=True,
+                     focus_reason='campaign-draft-original-review-focus')
     reviewed = 'Reviewed revision 1. File not yet saved.'
-    journey.read(reviewed, reason=reason)
-    journey.activate('Save this document ' + reviewed, reason)
-    version, byte_length, _ = journey.wait(lambda tree, view: saved_file(tree), reason)
+    journey.read(reviewed, reason='campaign-draft-original-review-arrival')
+    journey.activate('Save this document ' + reviewed, 'campaign-draft-original-save-control', retain=True,
+                     focus_reason='campaign-draft-original-save-focus')
+    reason = 'campaign-draft-original-file-evidence'
+    version, byte_length, _ = journey.wait(lambda tree, view: saved_file(tree), reason, preserve=ORIGINAL_SAVE_REASONS)
+
     def groups(tree):
         actual_version, actual_length, result = saved_file(tree)
         require((actual_version, actual_length) == (version, byte_length), reason)
         return result
-    journey.scan(groups, reason)
+
+    journey.scan(groups, reason, preserve=ORIGINAL_SAVE_REASONS)
     journey.mark('campaign-file-saved')
+    journey.after_draft = False
     return version, byte_length
 
 

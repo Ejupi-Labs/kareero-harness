@@ -116,9 +116,6 @@ class VisitControls(unittest.TestCase):
                     observed.mark(phase)
 
 
-if __name__ == '__main__':
-    unittest.main()
-
 
 class PostDraftReceiptDiagnostics(unittest.TestCase):
     def test_post_draft_tree_and_editor_diagnostics_are_confined_to_original_save(self):
@@ -138,3 +135,7 @@ class PostDraftReceiptDiagnostics(unittest.TestCase):
                     else:
                         with self.assertRaises(RuntimeError):
                             visit.validate_result(dict(receipt, reason=reason), pins, 1)
+
+
+if __name__ == '__main__':
+    unittest.main()

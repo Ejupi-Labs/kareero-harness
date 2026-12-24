@@ -137,7 +137,9 @@ def result(pins, progress, *, passed, outer=False):
     else:
         draft_entry = (progress.reason in actor.DRAFT_ENTRY_REASONS
                        and progress.phases[-1:] == ['campaign-publication-selected'])
-        fields['reason'] = progress.reason if progress.reason in REASONS or draft_entry else 'receipt'
+        original_save = (progress.reason in actor.POST_DRAFT_REASONS
+                         and progress.phases[-1:] == ['campaign-draft-created'])
+        fields['reason'] = progress.reason if progress.reason in REASONS or draft_entry or original_save else 'receipt'
     return fields
 
 
@@ -149,7 +151,7 @@ def validate_result(value, pins, code, *, outer=False):
         check(value == result(pins, progress, passed=True, outer=outer), 'Incomplete campaign result.')
     else:
         reason = value.get('reason')
-        check(code == 1 and isinstance(reason, str) and reason in REASONS | actor.DRAFT_ENTRY_REASONS
+        check(code == 1 and isinstance(reason, str) and reason in REASONS | actor.DRAFT_ENTRY_REASONS | actor.POST_DRAFT_REASONS
               and type(value.get('observations')) is list, 'Wrong campaign failure.')
         progress.reason = value['reason']
         for phase in value['observations']:
