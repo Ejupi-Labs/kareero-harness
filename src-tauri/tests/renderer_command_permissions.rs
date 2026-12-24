@@ -66,10 +66,7 @@ fn command_inventory(mut body: &str) -> Option<CommandInventory<'_>> {
     body = body.trim();
     while !body.is_empty() {
         let condition = body.strip_prefix(CV);
-        let linux_only = condition
-            .is_none()
-            .then(|| body.strip_prefix(LINUX))
-            .flatten();
+        let linux_only = body.strip_prefix(LINUX);
         let entry = condition.or(linux_only).unwrap_or(body);
         let (path, rest) = entry.split_once(',').unwrap_or((entry, ""));
         let path = path.trim();
@@ -264,7 +261,10 @@ fn word_copy_marker_is_linux_main_window_initialization() {
         marker,
     ];
     assert_eq!(
-        lines.windows(3).filter(|lines| *lines == expected).count(),
+        lines
+            .windows(3)
+            .filter(|lines| *lines == expected.as_slice())
+            .count(),
         1
     );
     assert_eq!(HOST.matches("__KAREERO_CAMPAIGN_WORD_COPY__").count(), 1);
