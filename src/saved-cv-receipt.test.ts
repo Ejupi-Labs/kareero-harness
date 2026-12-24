@@ -1831,6 +1831,101 @@ function fileExample(source: typeof contexts[number], kind: typeof exportKinds[n
   return { view, root, row, receipt: receiptFor(view, row), reply: result(row, view) };
 }
 
+it.each(contexts.flatMap(source => (['waiting', 'selected text', 'lost reply'] as const).map(journey => ({ source, journey }))))(
+  'keeps the original $source CV editor and file headings connected through Save with $journey', async ({ source, journey }) => {
+    const { view, root, receipt, reply } = fileExample(source, 'order');
+    const save = delayed(), check = delayed();
+    const app = await openSectionRestoreRoute(source === 'Campaign' ? 'Direct' : 'Agent', root,
+      () => structuredClone(view), async name => {
+        if (name === 'list_profile_facts') return { facts: root.draft.facts };
+        if (name === 'present_campaign_cv_draft_export') return { binding: view.binding, revision: view.head.operation, review: view.review };
+        if (name === 'save_campaign_cv_draft_export') return save.response;
+        if (name === 'check_campaign_cv_draft_export') return check.response;
+        if (name === command) return reply;
+        throw Error(name);
+      });
+    mounted.push(app);
+    const { host, call } = app;
+    activateCv(host, 'present-file'); await flush();
+    const editor = host.querySelector('.campaign-cv-draft')!;
+    const draftHeading = editor.querySelector('h1')!;
+    const files = editor.querySelector('.campaign-cv-file')!;
+    const fileHeading = files.querySelector('h2')!;
+    const paragraph = editor.querySelector<HTMLElement>('[data-cv-paragraph]')!;
+    const words = paragraph.firstChild!;
+    const originalText = words.textContent;
+    const move = [...editor.querySelectorAll<HTMLButtonElement>('[data-cv-focus^="down-"]')]
+      .find(control => !control.hasAttribute('aria-disabled'))!;
+    const submit = button(host, 'Save this document')!;
+    const input = { input: { ...view.binding, revision: view.head.operation } };
+    const calls = (name: string) => call.mock.calls.filter(([command]) => command === name);
+    const stillInPlace = () => {
+      expect(editor).toBe(host.querySelector('.campaign-cv-draft'));
+      expect(draftHeading).toBe(editor.querySelector('h1'));
+      expect(draftHeading.textContent).toBe('Campaign CV draft');
+      expect(files).toBe(editor.querySelector('.campaign-cv-file'));
+      expect(fileHeading).toBe(files.querySelector('h2'));
+      expect(fileHeading.textContent).toBe('CV file');
+      expect(paragraph.firstChild).toBe(words);
+      expect(words.textContent).toBe(originalText);
+    };
+    await click(submit);
+    stillInPlace();
+    const waiting = button(host, 'Check this file save')!;
+    expect(document.activeElement).toBe(waiting);
+    expect(waiting.getAttribute('aria-disabled')).toBe('true');
+    expect(move.getAttribute('aria-disabled')).toBe('true');
+    expect(files.textContent).toContain('Saving the CV file…');
+    expect(button(host, inspect)).toBeUndefined();
+    submit.click(); waiting.click(); move.click();
+    expect(calls('save_campaign_cv_draft_export')).toEqual([['save_campaign_cv_draft_export', input]]);
+    expect(calls('check_campaign_cv_draft_export')).toEqual([]);
+    const selection = document.getSelection()!;
+    const scroll = document.documentElement;
+    if (journey === 'selected text') {
+      button(host, 'Check saved CV wording')!.focus();
+      selection.setBaseAndExtent(words, 5, words, 1);
+      scroll.scrollTop = 73; document.dispatchEvent(new Event('scroll'));
+    }
+    save.deliver(journey === 'lost reply' ? null : receipt); await flush();
+    stillInPlace();
+    if (journey === 'lost reply') {
+      expect(document.activeElement).toBe(waiting);
+      expect(waiting.hasAttribute('aria-disabled')).toBe(false);
+      expect(move.getAttribute('aria-disabled')).toBe('true');
+      expect(button(host, 'Save this document')).toBeUndefined();
+      expect(button(host, inspect)).toBeUndefined();
+      await click(waiting);
+      stillInPlace();
+      check.deliver(receipt); await flush();
+      expect(calls('check_campaign_cv_draft_export')).toEqual([['check_campaign_cv_draft_export', input]]);
+    }
+    stillInPlace();
+    const info = files.querySelector<HTMLElement>('[data-cv-focus="file-saved"]')!;
+    expect(info.textContent).toContain(receipt.document.filename);
+    expect(info.textContent).toContain(receipt.document.fileVersionId);
+    expect(info.textContent).toContain(`Revision ${view.head.ordinal} · ${receipt.document.byteLength} bytes`);
+    expect(move.hasAttribute('aria-disabled')).toBe(false);
+    if (journey === 'selected text') {
+      expect(document.activeElement).toBe(button(host, 'Check saved CV wording'));
+      expect(selection.anchorNode).toBe(words);
+      expect(selection.focusNode).toBe(words);
+      expect([selection.anchorOffset, selection.focusOffset]).toEqual([5, 1]);
+      expect(scroll.scrollTop).toBe(73);
+      selection.removeAllRanges();
+    } else expect(document.activeElement).toBe(info);
+    const inspection = button(host, inspect)!;
+    await click(inspection);
+    expect(calls(command)).toEqual([[command, { input: { kind: 'draft_receipt', goalId, receipt } }]]);
+    expect(host.textContent).toContain('File confirmed');
+    expect(inspection.textContent).toBe('Back');
+    await click(inspection);
+    expect(inspection.textContent).toBe(inspect);
+    expect(info.textContent).toContain(receipt.document.fileVersionId);
+    stillInPlace();
+    expect(calls('save_campaign_cv_draft_export')).toHaveLength(1);
+  });
+
 it.each(contexts.flatMap(source => (['save', 'check'] as const).flatMap(outcome =>
   exportKinds.flatMap(kind => [false, true].map(incomplete => ({ source, outcome, kind, incomplete }))))))(
   'lands at the $source $kind exported file after $outcome with incomplete evidence $incomplete', async test => {
