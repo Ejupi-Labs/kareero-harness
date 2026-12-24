@@ -769,13 +769,24 @@ mod controlled_page_evidence {
         },
         ordered_content::{ApprovedSpan, Role, RoleAuthority, RoleEvidence, RoleMapping},
         saved_cv_inspection::controlled_render::{Artifacts, Rendering},
-        state::InspectionStore,
+        state::{ArtifactAccess, InspectionStore},
     };
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
     use std::sync::{Arc, atomic::AtomicBool};
 
+    const DISPLAY_EXPORT: &str = "KAREERO_RECORD_CONTROLLED_CV_DISPLAY";
+
     pub(super) async fn specimen(root: &Path, long: bool) -> ExportReceipt {
+        specimen_for_source(root, long, false).await
+    }
+
+    async fn specimen_for_source(root: &Path, long: bool, panta: bool) -> ExportReceipt {
         let goal = goal(root);
-        let adoption = draft_order_fixture::current_campaign(root, goal, "42").await;
+        let adoption = if panta {
+            draft_order_fixture::retained_panta(root, goal).await
+        } else {
+            draft_order_fixture::current_campaign(root, goal, "42").await
+        };
         let mut facts = vec![
             fact(root, "Ivana Testović"),
             fact(root, "ivana.testovic@example.invalid"),
@@ -824,6 +835,178 @@ mod controlled_page_evidence {
                 },
             ],
         }
+    }
+
+    fn current_from_history(root: &Path, receipt: &ExportReceipt) -> Option<DraftView> {
+        read_draft(
+            root,
+            ReadInput {
+                context: receipt.binding.scope.context.clone(),
+                draft_id: Some(receipt.binding.draft_id),
+                review: Some(receipt.revision.clone()),
+            },
+        )
+        .ok()
+        .flatten()
+    }
+
+    fn advance_editable_draft(root: &Path, receipt: &ExportReceipt) {
+        let original = current_from_history(root, receipt).unwrap();
+        assert_eq!(original.binding, receipt.binding);
+        assert_eq!(original.head.operation, receipt.revision);
+        let order = original.head.order.iter().rev().cloned().collect();
+        let admitted = stage(root, super::request(&original, order)).unwrap();
+        let committed = settle(root, &admitted).unwrap();
+        let later = current_from_history(root, receipt).unwrap();
+        assert!(
+            matches!(committed.outcome, SaveOutcome::Committed { revision } if revision == later.head)
+        );
+        assert_eq!(later.binding, receipt.binding);
+        assert_eq!(later.head.parent.as_ref(), Some(&receipt.revision));
+        assert_ne!(later.head.operation, receipt.revision);
+        assert!(later.review.document.is_none());
+    }
+
+    fn current_source_matches(root: &Path, current: &DraftView) -> bool {
+        let context = &current.binding.scope.context;
+        let Some(scope) = Scope::from_ids(
+            context.campaign_id,
+            context.panta_context_id,
+            &context.selection,
+        ) else {
+            return false;
+        };
+        crate::campaign_document_packet::with_draft_source(
+            root,
+            scope,
+            context.assessment_id,
+            &context.selection,
+            &current.binding.scope.publication,
+            |eligibility, _, _, _| {
+                Ok(serde_json::to_value(eligibility)
+                    .is_ok_and(|value| value == current.review.draft.eligibility))
+            },
+        )
+        .unwrap_or(false)
+    }
+
+    // Export only what a fresh, read-only History lookup and the native
+    // artifact reader can still establish together. The original pages and
+    // the newer, unsaved draft are separate native observations.
+    fn display_projection(
+        root: &Path,
+        receipt: &ExportReceipt,
+        store: &InspectionStore,
+        artifacts: &Artifacts<'_>,
+    ) -> Option<Value> {
+        let [_, _, reference] = references(receipt);
+        let history = saved_binding::Lookup::parse("main", &reference)
+            .ok()?
+            .inspection_observation(root)
+            .ok()?;
+        let original = history.inspection_input();
+        let binding = original.original.binding();
+        if crate::contract::sha256(original.bytes) != binding.content_digest {
+            return None;
+        }
+        let verification = AdmissionCheck::SavedBinding {
+            binding: binding.clone(),
+        };
+        let readback = store.check(original.original, &verification, artifacts);
+        let AdmissionReadback::Confirmed { attempt } = &readback else {
+            return None;
+        };
+        let pages = attempt.pages.as_ref()?;
+        let evidence = attempt.text_evidence.as_ref()?;
+        if &attempt.request.binding != binding
+            || attempt.stage != Stage::PagesReady
+            || attempt.status != (AttemptStatus::Finished {})
+            || !attempt.configuration_current
+            || !attempt.evidence_current
+            || !attempt.text_evidence_current
+            || !attempt.checks.is_empty()
+            || !attempt.findings.is_empty()
+            || attempt.decision.is_some()
+            || attempt.pending_decision.is_some()
+            || attempt.decision_recovery.is_some()
+            || !pages.valid()
+            || !pages.text_matches
+            || !pages.coverage_complete
+            || !evidence.matches
+            || !evidence.valid_for(&attempt.attempt_id, &binding.content_digest)
+            || pages.key.attempt_id != attempt.attempt_id
+            || pages.key.output_digest != evidence.output_digest
+            || pages.key.comparison_digest != evidence.comparison_digest
+            || pages.render.configuration_digest != attempt.requested_configuration
+            || evidence.artifact_manifest_digest.is_none()
+            || evidence.artifact_manifest_digest != pages.render.artifact_manifest_digest
+            || !artifacts.confirms(binding, pages)
+            || !artifacts.confirms_text(binding, evidence)
+        {
+            return None;
+        }
+        let goal = Uuid::parse_str(&binding.opportunity.goal_id).ok()?;
+        let earlier =
+            crate::campaign_materials::recorded_review(root, goal, receipt.revision.operation_id)
+                .ok()??;
+        let current = current_from_history(root, receipt)?;
+        if earlier.operation != receipt.revision
+            || !matches!(earlier.state, crate::campaign_materials::State::Saved)
+            || earlier.document.as_ref() != Some(&receipt.document)
+            || current.binding != receipt.binding
+            || current.head.parent.as_ref() != Some(&receipt.revision)
+            || current.head.operation == receipt.revision
+            || current.review.operation != current.head.operation
+            || current.review.document.is_some()
+            || current.review.draft.paragraphs == earlier.draft.paragraphs
+            || !current_source_matches(root, &current)
+        {
+            return None;
+        }
+        let mut texts = Vec::new();
+        let mut display_pages = Vec::new();
+        for item in &pages.pages {
+            let (image, text) = artifacts.page(binding, pages, item.key.ordinal)?;
+            // Artifacts::page revalidates the sealed, previously decoded PNG.
+            // Check its actual header against the retained raster dimensions.
+            if !image.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR")
+                || u32::from_be_bytes(image.get(16..20)?.try_into().ok()?) != item.width
+                || u32::from_be_bytes(image.get(20..24)?.try_into().ok()?) != item.height
+                || crate::contract::sha256(&image) != item.key.image_digest
+                || crate::contract::sha256(text.as_bytes()) != item.key.text_digest
+            {
+                return None;
+            }
+            texts.push(text.clone());
+            display_pages.push(json!({
+                "evidence": pages.key, "key": item.key, "width": item.width, "height": item.height,
+                "imageData": format!("data:image/png;base64,{}", STANDARD.encode(image)),
+                "text": text,
+            }));
+        }
+        if crate::contract::sha256(&serde_json::to_vec(&texts).ok()?)
+            != evidence.ordered_text_digest
+        {
+            return None;
+        }
+        let fresh = history.recheck_inspection_source().ok()?;
+        if fresh.version.binding() != binding
+            || store.check(&fresh.version, &verification, artifacts) != readback
+            || !current_source_matches(root, &current)
+            || json!(current_from_history(root, receipt)?) != json!(current)
+        {
+            return None;
+        }
+        Some(json!({
+            "schema": "controlled-saved-cv-display-v1",
+            "historyReference": reference,
+            "verification": verification,
+            "readback": readback,
+            "text": {"evidence": evidence, "orderedText": texts.join("\n")},
+            "pages": display_pages,
+            "earlierReview": earlier,
+            "currentDraft": current,
+        }))
     }
 
     fn snapshot_for_visual_review(
@@ -915,6 +1098,11 @@ mod controlled_page_evidence {
     #[ignore = "requires pinned offline Linux ARM64 Writer, Poppler and font mounts"]
     fn saved_cv_writer_and_poppler_publish_exact_pages_and_recover_them_from_history() {
         const CHILD: &str = "KAREERO_CONTROLLED_SAVED_CV_COLD_ROOT";
+        let export_display = std::env::var_os(DISPLAY_EXPORT).is_some();
+        if export_display {
+            assert!(std::env::var_os("KAREERO_RECORD_CONTROLLED_CV_CORRECTION").is_some());
+            assert!(Path::new("/build/inspection-correction-evidence").is_dir());
+        }
         if let Some(directory) = std::env::var_os(CHILD) {
             let directory = Path::new(&directory);
             let root = &directory.join("synthetic-profile");
@@ -964,6 +1152,12 @@ mod controlled_page_evidence {
                     page.key.text_digest
                 );
             }
+            if export_display {
+                let display = display_projection(root, &receipt, &store, &artifacts)
+                    .expect("cold History must establish the exact saved display and later draft");
+                assert!(!directory.join("display-source.json").exists());
+                save_fixture(directory, "display-source.json", &display);
+            }
             assert_eq!(files(root), before);
             println!(
                 "Cold History recovered and rehashed all {} page images and texts.",
@@ -976,7 +1170,11 @@ mod controlled_page_evidence {
                 let directory = tempfile::tempdir().unwrap();
                 let root = &directory.path().join("synthetic-profile");
                 let profile = InspectionProfile::provision_new(root).unwrap();
-                let receipt = specimen(root, long).await;
+                let receipt = if export_display {
+                    specimen_for_source(root, long, long).await
+                } else {
+                    specimen(root, long).await
+                };
                 let [immediate, _, history] = references(&receipt);
                 let before = files(root);
                 let observation = lookup(root, &immediate);
@@ -1115,6 +1313,11 @@ mod controlled_page_evidence {
                     crate::contract::PositionWrite::Saved { .. }
                 ));
                 save_fixture(directory.path(), "expected-page-position.json", &position);
+                if export_display {
+                    // This is a separate ordinary draft edit, after the original
+                    // native page set was entirely read and its position settled.
+                    advance_editable_draft(root, &receipt);
+                }
                 let test = concat!(
                     module_path!(),
                     "::saved_cv_writer_and_poppler_publish_exact_pages_and_recover_them_from_history"
@@ -1154,6 +1357,100 @@ mod controlled_page_evidence {
                     &role_evidence,
                     &output,
                 );
+                if export_display {
+                    let case = if long { "flowing-cv" } else { "short-cv" };
+                    let destination = Path::new("/build/inspection-correction-evidence").join(case);
+                    let before_projection = files(root);
+                    let child_display: Value =
+                        load_fixture(directory.path(), "display-source.json");
+                    assert_eq!(
+                        display_projection(root, &receipt, &cold, &artifacts).as_ref(),
+                        Some(&child_display)
+                    );
+                    assert_eq!(files(root), before_projection);
+                    let display = child_display;
+                    assert_eq!(display["schema"], "controlled-saved-cv-display-v1");
+                    assert_eq!(display["historyReference"], references(&receipt)[2]);
+                    assert_eq!(
+                        display["verification"],
+                        json!(AdmissionCheck::SavedBinding {
+                            binding: file.original.binding().clone(),
+                        })
+                    );
+                    assert_eq!(
+                        display["readback"],
+                        json!({"outcome":"confirmed", "attempt":attempt})
+                    );
+                    assert_eq!(display["text"]["evidence"], json!(attempt.text_evidence));
+                    let exported_pages = display["pages"].as_array().unwrap();
+                    assert_eq!(exported_pages.len(), pages.pages.len());
+                    let mut raw_texts = Vec::new();
+                    for (exported, expected) in exported_pages.iter().zip(&pages.pages) {
+                        assert_eq!(exported["evidence"], json!(pages.key));
+                        assert_eq!(exported["key"], json!(expected.key));
+                        assert_eq!(exported["width"], expected.width);
+                        assert_eq!(exported["height"], expected.height);
+                        let image = STANDARD
+                            .decode(
+                                exported["imageData"]
+                                    .as_str()
+                                    .unwrap()
+                                    .strip_prefix("data:image/png;base64,")
+                                    .unwrap(),
+                            )
+                            .unwrap();
+                        let text = exported["text"].as_str().unwrap();
+                        assert_eq!(
+                            artifacts.page(file.original.binding(), &pages, expected.key.ordinal),
+                            Some((image, text.to_owned()))
+                        );
+                        raw_texts.push(text);
+                    }
+                    let text_digest =
+                        crate::contract::sha256(&serde_json::to_vec(&raw_texts).unwrap());
+                    assert_eq!(
+                        text_digest,
+                        attempt.text_evidence.as_ref().unwrap().ordered_text_digest
+                    );
+                    assert_eq!(display["text"]["orderedText"], raw_texts.join("\n"));
+                    assert_eq!(
+                        display["earlierReview"]["operation"],
+                        json!(receipt.revision)
+                    );
+                    assert_eq!(
+                        display["earlierReview"]["document"],
+                        json!(receipt.document)
+                    );
+                    assert_eq!(display["currentDraft"]["binding"], json!(receipt.binding));
+                    assert_eq!(
+                        display["currentDraft"]["head"]["parent"],
+                        json!(receipt.revision)
+                    );
+                    assert_ne!(
+                        display["currentDraft"]["head"]["operation"],
+                        json!(receipt.revision)
+                    );
+                    assert_ne!(
+                        display["currentDraft"]["review"]["draft"]["paragraphs"],
+                        display["earlierReview"]["draft"]["paragraphs"]
+                    );
+                    assert!(display["currentDraft"]["review"]["document"].is_null());
+                    assert_eq!(
+                        display["verification"]["binding"]["opportunity"]["context"]["kind"],
+                        if long { "panta" } else { "campaign" }
+                    );
+                    let mut crossed: ExportReceipt =
+                        serde_json::from_value(json!(receipt)).unwrap();
+                    crossed.document.file_version_id = Uuid::new_v4().to_string();
+                    assert!(display_projection(root, &crossed, &cold, &artifacts).is_none());
+                    assert_eq!(files(root), before_projection);
+                    assert!(!destination.join("display-source.json").exists());
+                    fs::copy(
+                        directory.path().join("display-source.json"),
+                        destination.join("display-source.json"),
+                    )
+                    .unwrap();
+                }
                 let leaf = root.join(format!(
                     "saved-cv-render-{}/decode/text-1.txt",
                     attempt.attempt_id
@@ -1165,6 +1462,9 @@ mod controlled_page_evidence {
                 };
                 assert!(!attempt.evidence_current && !attempt.text_evidence_current);
                 assert!(attempt.decision.is_none());
+                if export_display {
+                    assert!(display_projection(root, &receipt, &cold, &artifacts).is_none());
+                }
             }
         });
     }
