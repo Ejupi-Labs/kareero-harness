@@ -34,6 +34,7 @@ import { mountVerifiedOpenings, verifiedOpeningActivationKey, type VerifiedOpeni
 import { companyEntryUnavailable, companyOpeningStatus, companyRecordsUnavailable, mountFollowedCompaniesArrival, retainFollowedCompaniesOpener, type FollowedCompaniesOpener } from './followed-companies-arrival';
 import { createFollowedCompaniesNative } from './native-followed-companies';
 import { mountFollowedCompanies } from './followed-companies';
+import { mountExcludedEmployers, type ExcludedEmployersPort, type SavedEmployerExclusionPort } from './excluded-employers';
 import { mountCampaignShortlist, type ReadCampaignShortlist } from './campaign-shortlist';
 import { createApplicationFollowup } from './application-followup';
 import { createApplicationFollowupAdapter, type ApplicationFollowupAdapter } from './local-application-followup';
@@ -97,6 +98,10 @@ type Options = {
   retainedInvoke?: Invoke;
   officialCompanyChecks?: boolean;
   officialCompanyWebsites?: boolean;
+  employerExclusion?: {
+    forGoal(entry: RetainedSearchEntry): ExcludedEmployersPort | undefined;
+    forSavedCompany(entry: SavedGoalFeatureEntry<'followed_companies'>): SavedEmployerExclusionPort | undefined;
+  };
   profileAdapter?: ProfileAdapter;
   writingPreferences?: WritingPreferenceAdapter;
   writingPreferenceInvoke?: Invoke;
@@ -183,6 +188,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   let companyArrival: ReturnType<typeof mountFollowedCompaniesArrival> | undefined;
   let companyArrivalPage: FollowedCompaniesRoute | undefined;
   let companyWorkspace: ReturnType<typeof mountFollowedCompanies> | undefined;
+  let exclusionsWorkspace: ReturnType<typeof mountExcludedEmployers> | undefined;
+  let exclusionsGoal: Detail | undefined;
   let inboxOpeningPress: ListingEnterPress | undefined;
   let stopCaretCorrection: (() => void) | undefined;
   let todayPosition = 0;
@@ -362,6 +369,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
           <div class="manual-shelf"></div>
           <div class="panta-shelf"></div>
         </div>
+        ${options.employerExclusion ? '<div data-excluded-employers></div>' : ''}
       </section>
       <div class="goal-next">
         <div class="goal-task" data-focus-context>
@@ -385,6 +393,15 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     </section>`;
   }
 
+  function mountGoalExclusions(view: Detail) {
+    if (!options.employerExclusion || !view.entry || exclusionsGoal === view) return;
+    const host = content.querySelector<HTMLElement>('[data-excluded-employers]');
+    const port = host && options.employerExclusion.forGoal(view.entry);
+    if (!host || !port) return;
+    exclusionsGoal = view;
+    exclusionsWorkspace = mountExcludedEmployers(host, port, () => !disposed && route === view);
+  }
+
   function updateNavigation() {
     shell.dataset.route = route.kind;
     for (const [control, activePage] of [[todayNav, route.kind === 'today'], [settingsNav, isSettingsRoute(route)]] as const) {
@@ -404,6 +421,11 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     companyArrivalPage = undefined;
     companyWorkspace?.dispose();
     companyWorkspace = undefined;
+    if (route !== exclusionsGoal) {
+      exclusionsWorkspace?.dispose();
+      exclusionsWorkspace = undefined;
+      exclusionsGoal = undefined;
+    }
     if (writingProfileReturn) {
       if (route.kind === 'profile') return;
       closeWritingProfile();
@@ -428,6 +450,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     }
     const searchGoal = route.kind === 'detail' && route.state === 'ready' ? route.goal ?? null : null;
     if (searchGoal && searchGoal.id === mountedSearchGoal) {
+      if (route.kind === 'detail') mountGoalExclusions(route);
       restoreFocus(focus);
       return;
     }
@@ -689,6 +712,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       const place = (selector: string) => content.querySelector<HTMLElement>(selector)!;
       const shortlist = place('.goal-shortlist');
       const origin = route;
+      if (origin.kind === 'detail') mountGoalExclusions(origin);
       campaignShortlist = mountCampaignShortlist(shortlist, searchGoal.id, options.readCampaignShortlist,
         (panel, row, back) => {
           if (origin.kind !== 'detail') throw new Error('Goal detail unavailable');
@@ -890,7 +914,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
           : 'You can follow a company for this goal.');
         const workspace = content.querySelector<HTMLElement>('[data-followed-companies-workspace]');
         if (workspace && currentCompanyVisit()) {
-          companyWorkspace = mountFollowedCompanies(workspace, result, native, page.goal.title, currentCompanyVisit);
+          companyWorkspace = mountFollowedCompanies(workspace, result, native, page.goal.title, currentCompanyVisit,
+            options.employerExclusion?.forSavedCompany(child));
         }
       }, () => showStatus(heldStatus));
     });
@@ -1584,6 +1609,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     mountedFollowedCompanies?.close();
     companyArrival?.dispose();
     companyWorkspace?.dispose();
+    exclusionsWorkspace?.dispose();
     epoch++;
     todaySequence++;
     vacancies?.dispose();

@@ -2,6 +2,7 @@ import { escapeHtml } from './workspace-controls';
 import { captureDocumentScroll } from './document-recovery-feedback';
 import { verifiedOpeningActivationKey } from './verified-openings';
 import { focusWorkspaceControl } from './workspace-focus';
+import { mountSavedEmployerExclusion, type SavedEmployerExclusionPort } from './excluded-employers';
 import {
   companyText, officialPageUrl, type CompanyDetails, type CompanyFollowResult,
   type CompanyReview, type CompanyShelf, type CompanySource, type CompanySourceCheck,
@@ -116,6 +117,7 @@ export function mountFollowedCompanies(
   native: FollowedCompaniesNative,
   goalTitle: string,
   current: () => boolean,
+  exclusionPort?: SavedEmployerExclusionPort,
 ) {
   const doc = host.ownerDocument;
   const view = doc.defaultView!;
@@ -493,6 +495,7 @@ export function mountFollowedCompanies(
         <p data-company-note role="status" aria-live="polite" aria-atomic="true">Reading saved company evidence…</p>
         <div class="actions">${companyButton('Go back to the list', 'back')}</div>
         <div data-company-detail></div>
+        ${exclusionPort ? '<div data-company-exclusion-review></div>' : ''}
         <p class="company-source-notice" data-company-source-note role="status" aria-live="polite" aria-atomic="true"></p>
       </section>`);
     listen('back', signal, () => returnToList(company));
@@ -506,8 +509,15 @@ export function mountFollowedCompanies(
     if (native.officialCompanyChecks || native.officialCompanyWebsites) protectActivationKeys(sourceActions, signal, true);
     let rendered: AbortController | undefined;
     let activeEvidence: string | null = null;
+    let exclusion: ReturnType<typeof mountSavedEmployerExclusion> | undefined;
+
+    function retireExclusion() {
+      exclusion?.dispose();
+      exclusion = undefined;
+    }
 
     function retireEvidence() {
+      retireExclusion();
       if (activeEvidence === null) return;
       const evidence = activeEvidence;
       activeEvidence = null;
@@ -571,7 +581,16 @@ export function mountFollowedCompanies(
             ${companyButton('View saved result', 'read-saved', false, 'hidden')}
           </div>
           <p data-company-kept-source class="hint" hidden></p>
-        </div>`;
+        </div>
+        ${exclusionPort ? '<div data-company-exclusion-action></div>' : ''}`;
+
+      if (exclusionPort && (value.checkStatus === 'confirmed' || value.checkStatus === 'unchanged')) {
+        exclusion = mountSavedEmployerExclusion({
+          opener: find('exclusion-action'), panel: find('exclusion-review'), source: detail,
+          evidence: value.evidence, port: exclusionPort, current: admits,
+        });
+        detailSignal.addEventListener('abort', retireExclusion, { once: true });
+      }
 
       let resolution: CompanySourceCheck | undefined;
       let refreshing = false;
@@ -673,6 +692,7 @@ export function mountFollowedCompanies(
 
       const checkOfficial = listen('check-official', detailSignal, trigger => {
         if (!native.officialCompanyChecks || !admits()) return;
+        retireExclusion();
         disable(trigger, true);
         if (website) disable(website, true);
         const focus = focusLease(trigger, detailSignal, true);
