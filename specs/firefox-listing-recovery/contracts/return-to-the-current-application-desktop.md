@@ -4,7 +4,7 @@ A person keeps a reviewed Firefox listing in a chosen goal and later opens their
 
 ## Integration
 
-Use the reviewed attachment desktop as the product parent of the Firefox visit. Keep product sources and package contents identical to that parent. Keep the existing Firefox topic, its paired extension commit, isolated account, first dispatch restriction and independent Linux ARM64 work. Resolve the common test driver, service and Ubuntu workflow together. Do not copy a partial packet fix or drop an existing receipt type.
+Use the reviewed attachment desktop as the product parent of the Firefox visit. Keep product sources, package inputs and the member set identical to that parent. Bind all package provenance and verification receipts to the actual new revision and tree. Keep the existing Firefox topic, its paired extension commit, isolated account, first dispatch restriction and independent Linux ARM64 work. Resolve the common test driver, service and Ubuntu workflow together. Do not copy a partial packet fix or drop an existing receipt type.
 
 - Run independent standard and Firefox package jobs on the approved upstream dispatch. Each builds and verifies the current candidate separately. Keep every other event restricted as before. Preserve the existing failure isolation and outer deadlines.
 - In the standard visit verify the original assessment, the entered listing with a first fact, and the captured application with the same selected Word pair through three windows. A cleanly retired failed first fact visit can coexist with the independent Browser visit but must still fail the job. Unknown cleanup or missing evidence blocks the next launch.
