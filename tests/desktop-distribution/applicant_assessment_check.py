@@ -312,6 +312,9 @@ def failed_case_capture(case, output):
             and [line.strip() for line in lines[finish + 1:result] if line.strip()] == [selector]
             and not any(lines[result + 1:]))
     require(not any(signal in line for line in lines for signal in CHECK_SIGNALS))
+    if case == SELECTED_EMPLOYER:
+        reserved = ("EMPLOYER_RESTART_ORIGINALS", "EMPLOYER_RESTART_READ_COMPLETE", "successes:")
+        require(not any(marker in line for line in lines for marker in reserved))
     return lines, start, finish
 
 
