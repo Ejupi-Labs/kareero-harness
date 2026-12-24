@@ -67,3 +67,9 @@
 - [ ] Add failing mounted controls using the actual selected Campaign and retained Panta paths in `src/campaign-packet-row.test.ts` or its focused companions. Check individual caption semantics, exact action description and name, separate adoption confirmation, current and retired ownership, delayed responses, focus and Back.
 - [ ] Implement the separate caption and current action ownership in `src/campaign-packet-picker.ts`, using existing focus-context and styling conventions. Keep the native decision, actual packet and separate return paths unchanged.
 - [ ] Qualify the actual picker in compact and regular desktop comparisons and the [installed original-CV qualification](../inspect-saved-campaign-cv/contracts/read-the-original-word-in-the-installed-workspace.md#prove-the-selected-publication-before-opening-the-packet). Obtain independent functional and interaction evidence on the assembled candidate.
+
+## Take a copy of the exact Word files to an employer website
+
+- [x] Specify [saving a Word copy](contracts/save-a-word-copy-for-the-employer-website.md) from the reviewed Campaign packet with a separate user-selected letter, private folder choice and read-only Check.
+- [ ] Verify the actual CV and letter after changing the working draft and restarting. Check complete original bytes, intentionally omitted sections, cancellation, outstanding choices, existing folders, interruption and recovery on the supported Linux desktop.
+- [ ] Confirm Direct and Agent with keyboard and pointer in compact and enlarged layouts. Confirm the application never sends files, updates delivery status or treats a matching local copy as evidence of contact.
