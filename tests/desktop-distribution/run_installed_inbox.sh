@@ -4,6 +4,10 @@ set -euo pipefail
 umask 077
 
 if [[ $# != 4 && ( $# != 5 || ( ${5:-} != documents && ${5:-} != attachments && ${5:-} != first-fact-attachments && ${5:-} != first-fact-attachment-handback ) ) ]]; then exit 2; fi
+# Only the full visit also enters the original fact and returns to the selected pair.
+visit_limit=480s
+if [[ ${5:-} == first-fact-attachment-handback ]]; then visit_limit=720s; fi
+readonly visit_limit
 extra_sources=()
 archive=$(realpath "$1")
 package_receipt=$(realpath "$2")
@@ -106,7 +110,7 @@ run_route() (
     sudo -n chmod 0750 "$stage"
     service=yes
     sudo -n systemd-run --quiet --wait --pipe --collect --unit="$unit" --uid="$account" --gid="$account" \
-        --working-directory="$stage/home" --property=RuntimeMaxSec=480s --property=TimeoutStopSec=15s \
+        --working-directory="$stage/home" --property=RuntimeMaxSec="$visit_limit" --property=TimeoutStopSec=15s \
         --property=KillMode=control-group --property=MemoryMax=4G --property=TasksMax=256 \
         --property=UMask=0077 --property=PrivateNetwork=yes --property=PrivateTmp=yes --property=NoNewPrivileges=yes \
         --property=ProtectSystem=strict --property=ProtectHome=yes --property=ReadWritePaths="$stage/home" \

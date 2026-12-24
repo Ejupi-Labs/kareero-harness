@@ -2,6 +2,8 @@
 
 import copy
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 from types import SimpleNamespace
@@ -10,6 +12,30 @@ import installed_inbox_check as check
 
 
 class InstalledInboxReceiptTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux service budget')
+    def test_only_the_full_attachment_handback_gets_the_longer_installed_visit(self):
+        # Exercise the actual argument check before any archive or account access.
+        source = Path(__file__).with_name('run_installed_inbox.sh').read_text(encoding='utf-8')
+        selection, start, _ = source.partition('archive=$(realpath "$1")')
+        self.assertTrue(start)
+        self.assertIn('--property=RuntimeMaxSec="$visit_limit"', source)
+        self.assertEqual(source.count('RuntimeMaxSec='), 1)
+        self.assertIn('--property=TimeoutStopSec=15s', source)
+        for extra, seconds in [
+            ([], '480s'), (['documents'], '480s'), (['attachments'], '480s'),
+            (['first-fact-attachments'], '480s'), (['first-fact-attachment-handback'], '720s'),
+            (['first-fact-attachment-handback-extra'], ''), (['first-fact-attachment-handback', 'documents'], ''),
+        ]:
+            with self.subTest(arguments=extra):
+                run = subprocess.run(
+                    ['bash', '--noprofile', '--norc', '-c', selection + 'echo "$visit_limit"',
+                     'visit', 'archive', 'package', 'revision', 'tree', *extra],
+                    env={'PATH': '/usr/bin:/bin'}, capture_output=True, text=True, timeout=5,
+                )
+                self.assertEqual(run.returncode, 0 if seconds else 2)
+                self.assertEqual(run.stdout.strip(), seconds)
+                self.assertFalse(run.stderr)
+
     def setUp(self):
         self.pins = {name: 'a' * width for name, width in check.PIN_LENGTHS.items()}
         self.passed = check.new_receipt(self.pins)
