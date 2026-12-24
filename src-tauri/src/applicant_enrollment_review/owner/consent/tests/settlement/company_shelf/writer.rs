@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     applicant_enrollment_bootstrap::linux::{
-        anchor::write_company_follow,
+        anchor::{with_original_company_writer, write_company_follow},
         company_consent::{
             ConfirmedFollow, FollowInput, OwnerBinding, ReviewedChannel, ReviewedObservation,
         },
@@ -563,6 +563,173 @@ fn submit_follow(
         |rows, ready, fresh| follow::save(rows, ready, follow, fresh),
         |rows, ready| follow::confirm(rows, ready, follow),
     )
+}
+
+#[test]
+fn competing_follow_reviews_preserve_one_original_and_its_private_reason() {
+    let Some((location, config)) = isolated_application_paths() else {
+        return;
+    };
+    let location = location.as_path();
+    let config = config.as_path();
+    let receipt = confirm_with_original_writing(location, config);
+    let initial = start_frame(config, location);
+    let before = original_bytes(config);
+    let goal = goal(location);
+    let winner = input(&initial, goal).freeze().unwrap();
+    let mut competing = input(&initial, goal);
+    competing.reason = "Una ragione diversa.".into();
+    competing.observation.excerpt = "New edited official page text.".into();
+    competing.observation.observed_at = DATE + 60;
+    competing.observation.source_body_digest = [0x62; 32];
+    let competing = competing.freeze().unwrap();
+    assert_ne!(winner.request(), competing.request());
+    let current = |selection: &ApplicantSelection, id| {
+        selection.applicant_id == receipt.applicant_id
+            && selection.enrollment_generation == receipt.enrollment_generation
+            && selection.selection_generation == receipt.selection_generation
+            && id == goal
+    };
+
+    let saved = std::thread::scope(|scope| {
+        use std::{sync::mpsc::sync_channel, time::Duration};
+
+        let timeout = Duration::from_secs(10);
+        let (start, wait) = sync_channel(1);
+        let (result, observed) = sync_channel(1);
+        let competing = &competing;
+        let current = &current;
+        scope.spawn(move || {
+            if wait.recv_timeout(timeout).is_err() {
+                return;
+            }
+            let effect = Cell::new(false);
+            let confirmation = Cell::new(false);
+            let attempt = write_company_follow(
+                config,
+                location,
+                competing,
+                current,
+                |rows, ready, fresh| {
+                    effect.set(true);
+                    follow::save(rows, ready, competing, fresh)
+                },
+                |rows, ready| {
+                    confirmation.set(true);
+                    follow::confirm(rows, ready, competing)
+                },
+            );
+            let _ = result.send((attempt.is_err(), effect.get(), confirmation.get()));
+        });
+
+        // The account writer has exclusive custody before either request can
+        // initialize the shelf. Account admission uses a nonblocking lock.
+        with_original_company_writer(config, location, |writer| {
+            start.send(()).unwrap();
+            assert_eq!(
+                observed.recv_timeout(timeout).unwrap(),
+                (true, false, false)
+            );
+            assert_eq!(original_bytes(config), before);
+            writer.write_company_follow(
+                &winner,
+                current,
+                |rows, ready, fresh| {
+                    assert!(fresh);
+                    follow::save(rows, ready, &winner, fresh)
+                },
+                |rows, ready, fresh| {
+                    assert!(fresh);
+                    follow::confirm_first(rows, ready, &winner)
+                },
+            )
+        })
+    })
+    .unwrap();
+    assert_eq!(saved.request, winner.request());
+    assert_eq!(saved.goal, goal);
+    assert_eq!(saved.outcome, FollowOutcome::Saved);
+    let ready = original_bytes(config);
+    let pair = pair_location(config, location, &initial, &frames(&ready.1, &before.1));
+    let verify_original = |outcomes| {
+        let connection = rusqlite::Connection::open_with_flags(
+            pair.join("followed-companies.sqlite3"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        let material: (String, String, i64, Vec<u8>) = connection
+            .query_row(
+                "SELECT f.reason, o.excerpt, o.observed_at, o.source_body_digest
+                 FROM followed_company_follows f JOIN followed_company_observations o
+                   ON (o.id,o.association,o.company)=(f.reviewed_observation,f.id,f.company)
+                 WHERE (f.id,f.goal,f.company,f.current_observation)=(?1,?2,?3,?4)",
+                rusqlite::params![
+                    saved.association.as_bytes().as_slice(),
+                    goal.as_bytes().as_slice(),
+                    saved.company.as_bytes().as_slice(),
+                    saved.observation.as_bytes().as_slice()
+                ],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            material,
+            (REASON.into(), EXCERPT.into(), DATE, BODY.to_vec())
+        );
+        let counts: (u32, u32, u32, u32) = connection
+            .query_row(
+                "SELECT (SELECT count(*) FROM followed_company_identities),
+                        (SELECT count(*) FROM followed_company_follows),
+                        (SELECT count(*) FROM followed_company_observations),
+                        (SELECT count(*) FROM followed_company_follow_outcomes)",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(counts, (1, 1, 1, outcomes));
+        connection.close().unwrap();
+    };
+    verify_original(1);
+    let acknowledged = submit_follow(config, location, &competing).unwrap();
+    assert!(
+        acknowledged
+            == FollowReceipt {
+                request: competing.request(),
+                outcome: FollowOutcome::AlreadyFollowed,
+                ..saved
+            }
+    );
+    for (follow, expected) in [(&winner, saved), (&competing, acknowledged)] {
+        let replay = write_company_follow(
+            config,
+            location,
+            follow,
+            &current,
+            |_, _, _| panic!("an exact committed request reached another mutation"),
+            |rows, ready| follow::confirm(rows, ready, follow),
+        );
+        assert!(replay.unwrap() == expected);
+    }
+    let mut conflicting = input(&initial, goal);
+    conflicting.request = winner.request();
+    conflicting.reason = "A changed private reason.".into();
+    let conflicting = conflicting.freeze().unwrap();
+    assert!(
+        write_company_follow(
+            config,
+            location,
+            &conflicting,
+            &current,
+            |_, _, _| panic!("a conflicting request reached another mutation"),
+            |rows, ready| follow::confirm(rows, ready, &conflicting),
+        )
+        .is_err()
+    );
+    verify_original(2);
+    assert_eq!(original_bytes(config), ready);
+    println!(
+        "\nKAREERO_COMPANY_WRITE_CHECK competing_follow_reviews_preserve_one_original_and_its_private_reason"
+    );
 }
 
 #[test]
