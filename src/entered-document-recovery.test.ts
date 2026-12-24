@@ -51,6 +51,7 @@ const mounted = new Set<() => void>();
 afterEach(() => {
   for (const dispose of mounted) dispose();
   mounted.clear();
+  vi.restoreAllMocks();
   native.mockReset();
   localStorage.clear();
   document.body.replaceChildren();
@@ -61,6 +62,8 @@ function fixture(acknowledgement?: Promise<void>, opening?: Promise<void>, befor
   let committed: Saved | null = null;
   let review: Reviewed | undefined;
   let unavailable = false;
+  let checkReply: ((saved: Saved | null) => unknown) | undefined;
+  let exportUnavailable = false;
   let nextRequest = 20;
   let confirmedFact: Fact | null = fromEmptyProfile ? null : fact;
   const agentMutations: unknown[] = [];
@@ -149,7 +152,7 @@ function fixture(acknowledgement?: Promise<void>, opening?: Promise<void>, befor
         return structuredClone(committed);
       case 'check_application_packet_save':
         expect(input).toEqual(operation);
-        return committed && structuredClone(committed);
+        return checkReply ? checkReply(committed && structuredClone(committed)) : committed && structuredClone(committed);
       case 'close_unfinished_packet_save':
         expect(input).toEqual(operation);
         return committed ? { status: 'saved', version: structuredClone(committed) } : { status: 'closed', operation };
@@ -159,6 +162,7 @@ function fixture(acknowledgement?: Promise<void>, opening?: Promise<void>, befor
       case 'export_application_packet':
         expect(input).toEqual({ ...scopeFor(original), operationId: operation.operationId });
         expect(committed).not.toBeNull();
+        if (exportUnavailable) throw new Error('Export unavailable');
         return paths;
       default:
         // Unrelated application shelves can fail their passive reads in this
@@ -188,7 +192,9 @@ function fixture(acknowledgement?: Promise<void>, opening?: Promise<void>, befor
   }
   return { mount, sessions, agentMutations, unexpectedEffects, get saved() { return committed; },
     get confirmedFact() { return confirmedFact && structuredClone(confirmedFact); },
-    loseCurrentFacts() { unavailable = true; } };
+    loseCurrentFacts() { unavailable = true; },
+    setCheckReply(reply?: (saved: Saved | null) => unknown) { checkReply = reply; },
+    setExportUnavailable(value: boolean) { exportUnavailable = value; } };
 }
 
 type View = ReturnType<ReturnType<typeof fixture>['mount']>;
@@ -742,3 +748,261 @@ it.each(surface)('opens the exact late winner during Close from %s without rerea
   assertLocalOnly(packet(current));
   await back();
 });
+
+const exportRequest = ['export_application_packet', { input: {
+  ...scopeFor(original), operationId: operation.operationId,
+} }];
+
+function interceptRecoveryRemoval(removeMatch: (storage: Storage, key: string) => void) {
+  const remove = Storage.prototype.removeItem;
+  return vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(function (this: Storage, key) {
+    if (key === storageKey(original)) removeMatch(this, key);
+    else remove.call(this, key);
+  });
+}
+
+function recoveryMarker() {
+  return JSON.parse(localStorage.getItem(storageKey(original)) ?? 'null');
+}
+
+function packetStatus(view: View) {
+  return packet(view).querySelector('[role=status]')?.textContent ?? '';
+}
+
+function assertNoSaveDecisions(view: View) {
+  const controls = [...packet(view).querySelectorAll('button')].map(control => control.textContent);
+  for (const label of ['Retry the same save', 'Close unfinished save', 'Save reviewed version', 'Revise this version',
+    'Review CV and cover letter', 'Review against latest version']) expect(controls).not.toContain(label);
+  assertLocalOnly(packet(view));
+}
+
+function assertConfirmedCopy(view: View, saved: Saved) {
+  expect(packet(view).textContent).toContain('Version 1');
+  expect(packet(view).textContent).toContain(savedAt);
+  assertEnteredDocuments(view, saved.reviewed);
+  expect(packetStatus(view)).toMatch(/saved|confirmed/i);
+  expect(packetStatus(view)).toMatch(/clear|clean|remov/i);
+  expect(button(packet(view), 'Check this save')).toBeTruthy();
+  expect(button(packet(view), 'Export Word documents')).toBeTruthy();
+  assertNoSaveDecisions(view);
+}
+
+function assertSingleSave(f: ReturnType<typeof fixture>) {
+  expect(calls('save_application_packet')).toEqual([['save_application_packet', { input: operation }]]);
+  expect(calls('preview_application_packet')).toHaveLength(1);
+  expect(f.unexpectedEffects).toEqual([]);
+  expect(f.agentMutations).toEqual(f.agentMutations.map(() => ({ kind: 'search_saved_vacancies', terms: title })));
+}
+
+for (const entry of surface) {
+  it.each(['no-op', 'throw'] as const)('shows the confirmed ' + entry + ' Save when recovery removal is a %s', async mode => {
+    const f = fixture(Promise.resolve());
+    const view = f.mount();
+    const back = await enter(view, entry, original);
+    await reviewEnteredPair(view);
+    const remove = interceptRecoveryRemoval(() => {
+      if (mode === 'throw') throw new Error('Recovery removal unavailable');
+    });
+    await activate(button(packet(view), 'Save reviewed version'));
+
+    expect(recoveryMarker()).toEqual(operation);
+    assertConfirmedCopy(view, f.saved!);
+    expect(document.activeElement).toBe(packet(view).querySelector('h2'));
+    expect(calls('export_application_packet')).toHaveLength(0);
+    expect(calls('check_application_packet_save')).toHaveLength(0);
+    await activate(button(packet(view), 'Export Word documents'));
+    expect(calls('export_application_packet')).toEqual([exportRequest]);
+    expect(packetStatus(view)).toContain(paths.cv);
+    expect(packetStatus(view)).toContain(paths.letter);
+    assertConfirmedCopy(view, f.saved!);
+    expect(recoveryMarker()).toEqual(operation);
+    expect(remove.mock.calls.filter(([key]) => key === storageKey(original))).toHaveLength(1);
+    expect(calls('close_unfinished_packet_save')).toHaveLength(0);
+    assertSingleSave(f);
+    await back();
+  });
+
+  it.each(['no-op', 'throw'] as const)('keeps the original ' + entry + ' pair on cold Check when recovery removal is a %s', async mode => {
+    const f = fixture();
+    const first = f.mount();
+    await enter(first, entry === 'Agent' ? 'Direct' : 'Agent', original);
+    await reviewEnteredPair(first);
+    await activate(button(packet(first), 'Save reviewed version'));
+    first.retire();
+    f.loseCurrentFacts();
+
+    const view = f.mount();
+    const back = await enter(view, entry, original);
+    const remove = interceptRecoveryRemoval(() => {
+      if (mode === 'throw') throw new Error('Recovery removal unavailable');
+    });
+    const set = vi.spyOn(Storage.prototype, 'setItem');
+    expect(calls('check_application_packet_save')).toHaveLength(0);
+    await activate(button(packet(view), 'Check this save'));
+    expect(calls('check_application_packet_save')).toEqual([['check_application_packet_save', { input: operation }]]);
+    expect(calls('get_packet_context')).toHaveLength(1);
+    expect(set).not.toHaveBeenCalled();
+    expect(recoveryMarker()).toEqual(operation);
+    assertConfirmedCopy(view, f.saved!);
+    expect(calls('export_application_packet')).toHaveLength(0);
+
+    const incompatibleReply = (saved: Saved | null) => ({ ...saved!, operation: { ...operation, digest: 'd'.repeat(64) } });
+    const contradictoryCopy = (saved: Saved | null) => ({
+      ...saved!,
+      reviewed: { ...saved!.reviewed, documents: { ...saved!.reviewed.documents, cv: [{ style: 'body', text: 'Different content' }] } },
+    });
+    for (const reply of [() => null, incompatibleReply, contradictoryCopy, () => { throw new Error('Check unavailable'); }]) {
+      f.setCheckReply(reply);
+      await activate(button(packet(view), 'Check this save'));
+      assertConfirmedCopy(view, f.saved!);
+      expect(recoveryMarker()).toEqual(operation);
+      expect(remove.mock.calls.filter(([key]) => key === storageKey(original))).toHaveLength(1);
+    }
+    expect(calls('check_application_packet_save')).toEqual(Array.from({ length: 5 }, () =>
+      ['check_application_packet_save', { input: operation }]));
+
+    f.setExportUnavailable(true);
+    await activate(button(packet(view), 'Export Word documents'));
+    expect(packetStatus(view)).toMatch(/could not .+ export/i);
+    assertConfirmedCopy(view, f.saved!);
+    expect(calls('export_application_packet')).toEqual([exportRequest]);
+    expect(recoveryMarker()).toEqual(operation);
+    expect(set).not.toHaveBeenCalled();
+
+    remove.mockRestore();
+    f.setCheckReply();
+    await activate(button(packet(view), 'Check this save'));
+    expect(calls('check_application_packet_save').at(-1)).toEqual(['check_application_packet_save', { input: operation }]);
+    expect(calls('check_application_packet_save')).toHaveLength(6);
+    expect(recoveryMarker()).toBeNull();
+    expect(button(packet(view), 'Revise this version')).toBeTruthy();
+    expect(packetStatus(view)).not.toMatch(/clear|clean|remov/i);
+    assertEnteredDocuments(view, f.saved!.reviewed);
+    expect(set).not.toHaveBeenCalled();
+    expect(calls('close_unfinished_packet_save')).toHaveLength(0);
+    assertSingleSave(f);
+    await back();
+  });
+
+  it('keeps the confirmed ' + entry + ' Close winner available when recovery removal fails', async () => {
+    let commit!: () => void;
+    const f = fixture(undefined, undefined, new Promise<void>(resolve => { commit = resolve; }));
+    const first = f.mount();
+    await enter(first, entry === 'Agent' ? 'Direct' : 'Agent', original);
+    await reviewEnteredPair(first);
+    await activate(button(packet(first), 'Save reviewed version'));
+    first.retire();
+
+    const view = f.mount();
+    const back = await enter(view, entry, original);
+    await activate(button(packet(view), 'Check this save'));
+    const close = button(packet(view), 'Close unfinished save');
+    commit(); await flush();
+    interceptRecoveryRemoval(() => { throw new Error('Recovery removal unavailable'); });
+    await activate(close);
+
+    expect(calls('close_unfinished_packet_save')).toEqual([['close_unfinished_packet_save', { input: operation }]]);
+    expect(recoveryMarker()).toEqual(operation);
+    expect(calls('get_packet_context')).toHaveLength(1);
+    assertConfirmedCopy(view, f.saved!);
+    expect(calls('export_application_packet')).toHaveLength(0);
+    await activate(button(packet(view), 'Export Word documents'));
+    expect(calls('export_application_packet')).toEqual([exportRequest]);
+    assertConfirmedCopy(view, f.saved!);
+    assertSingleSave(f);
+    await back();
+  });
+
+  const replacement = { ...operation, operationId: id(90) };
+  const corrupt = { ...operation, extra: true };
+  it.each(['changed', 'lost', 'invalid', 'unreadable'] as const)(
+    'withholds a confirmed ' + entry + ' copy when cleanup leaves its slot %s', async slot => {
+      const f = fixture();
+      const first = f.mount();
+      await enter(first, entry === 'Agent' ? 'Direct' : 'Agent', original);
+      await reviewEnteredPair(first);
+      await activate(button(packet(first), 'Save reviewed version'));
+      first.retire();
+
+      const view = f.mount();
+      const back = await enter(view, entry, original);
+      const get = Storage.prototype.getItem;
+      const remove = Storage.prototype.removeItem;
+      const set = Storage.prototype.setItem;
+      const cleanup = interceptRecoveryRemoval((storage, key) => {
+        if (slot === 'lost') remove.call(storage, key);
+        else if (slot === 'changed') set.call(storage, key, JSON.stringify(replacement));
+        else if (slot === 'invalid') set.call(storage, key, JSON.stringify(corrupt));
+        else vi.spyOn(Storage.prototype, 'getItem').mockImplementation(function (this: Storage, readKey) {
+          if (readKey === key) throw new Error('Recovery read unavailable');
+          return get.call(this, readKey);
+        });
+        throw new Error('Recovery removal unavailable');
+      });
+      const writes = vi.spyOn(Storage.prototype, 'setItem');
+      await activate(button(packet(view), 'Check this save'));
+
+      expect(packet(view).textContent).not.toContain(cvText);
+      expect(packet(view).textContent).not.toContain(letterText);
+      expect(packet(view).textContent).not.toContain('Export Word documents');
+      expect(button(packet(view), 'Read save status again')).toBeTruthy();
+      assertNoSaveDecisions(view);
+      expect(calls('export_application_packet')).toHaveLength(0);
+      expect(cleanup.mock.calls.filter(([key]) => key === storageKey(original))).toHaveLength(1);
+      expect(writes).not.toHaveBeenCalled();
+      expect(JSON.parse(get.call(localStorage, storageKey(original)) ?? 'null')).toEqual(
+        slot === 'changed' ? replacement : slot === 'invalid' ? corrupt : slot === 'lost' ? null : operation);
+      assertSingleSave(f);
+      await back();
+    });
+
+  it('refuses to export the confirmed ' + entry + ' copy after another operation takes its slot', async () => {
+    const f = fixture(Promise.resolve());
+    const view = f.mount();
+    const back = await enter(view, entry, original);
+    await reviewEnteredPair(view);
+    const remove = interceptRecoveryRemoval(() => {});
+    await activate(button(packet(view), 'Save reviewed version'));
+    assertConfirmedCopy(view, f.saved!);
+
+    const exportButton = button(packet(view), 'Export Word documents');
+    localStorage.setItem(storageKey(original), JSON.stringify(replacement));
+    await activate(exportButton);
+    expect(calls('export_application_packet')).toHaveLength(0);
+    expect(remove.mock.calls.filter(([key]) => key === storageKey(original))).toHaveLength(1);
+    expect(recoveryMarker()).toEqual(replacement);
+    expect(packet(view).textContent).not.toContain('Export Word documents');
+    expect(button(packet(view), 'Read save status again')).toBeTruthy();
+    assertNoSaveDecisions(view);
+    assertSingleSave(f);
+    await back();
+  });
+
+  it('ignores a confirmed ' + entry + ' Check that arrives after keyboard return', async () => {
+    const f = fixture();
+    const first = f.mount();
+    await enter(first, entry === 'Agent' ? 'Direct' : 'Agent', original);
+    await reviewEnteredPair(first);
+    await activate(button(packet(first), 'Save reviewed version'));
+    first.retire();
+
+    const view = f.mount();
+    const back = await enter(view, entry, original);
+    let resolveCheck!: (saved: Saved) => void;
+    f.setCheckReply(() => new Promise<Saved>(resolve => { resolveCheck = resolve; }));
+    const remove = interceptRecoveryRemoval(() => {});
+    await activate(button(packet(view), 'Check this save'));
+    expect(calls('check_application_packet_save')).toEqual([['check_application_packet_save', { input: operation }]]);
+    await back();
+    const focus = document.activeElement;
+    const text = view.host.textContent;
+    resolveCheck(f.saved!); await flush();
+
+    expect(view.host.textContent).toBe(text);
+    expect(document.activeElement).toBe(focus);
+    expect(remove).not.toHaveBeenCalled();
+    expect(recoveryMarker()).toEqual(operation);
+    expect(calls('export_application_packet')).toHaveLength(0);
+    assertSingleSave(f);
+  });
+}
