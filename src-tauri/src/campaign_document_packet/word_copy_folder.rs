@@ -1,5 +1,5 @@
 //! The filesystem boundary for a deliberate copy of already verified Word originals.
-use crate::applicant_enrollment_bootstrap::linux::anchor::workspace_birth::MaterialsDirectoryCreation;
+use crate::applicant_enrollment_bootstrap::linux::anchor::MaterialsDirectoryCreation;
 use std::{
     collections::BTreeSet,
     ffi::{CStr, CString},

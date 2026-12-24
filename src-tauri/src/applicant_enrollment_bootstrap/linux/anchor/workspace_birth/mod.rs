@@ -1139,18 +1139,7 @@ pub(crate) struct MaterialsOwner<'a> {
     refused: Cell<bool>,
 }
 
-/// Join an exclusively created control directory to the exact observed native
-/// mkdir event, using the same absence-to-open guard as workspace birth.
-pub(crate) struct MaterialsDirectoryCreation(ExpectedDirectoryCreation);
-impl MaterialsDirectoryCreation {
-    pub(crate) fn observe(parent: &File, name: &CStr) -> Result<Self, Unconfirmed> {
-        Ok(Self(ExpectedDirectoryCreation::observe(parent, name)?))
-    }
-
-    pub(crate) fn confirm(&mut self) -> Result<(), Unconfirmed> {
-        self.0.confirm()
-    }
-}
+pub(crate) use super::MaterialsDirectoryCreation;
 
 impl MaterialsOwner<'_> {
     pub(crate) fn workspace(&self) -> &Path {
