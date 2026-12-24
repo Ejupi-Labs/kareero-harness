@@ -295,6 +295,25 @@ pub(crate) async fn check_company_official_source<R: tauri::Runtime>(
 }
 
 #[tauri::command]
+pub(crate) async fn open_company_source_website<R: tauri::Runtime>(
+    window: WebviewWindow<R>,
+    state: State<'_, Arc<Entries>>,
+    request: Request<'_>,
+) -> Result<WebsiteDecision, Failure> {
+    let key = decode::<EvidenceKey>(window.label(), request.body())?;
+    let entries = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        match entries.open_official_page_with(&window, key, webbrowser::open) {
+            Ok(reply) => Ok(reply),
+            Err(_) if failure(&window, &entries, key.entry) == StaleParent => Err(StaleParent),
+            Err(_) => Ok(WebsiteDecision::UNCONFIRMED),
+        }
+    })
+    .await
+    .unwrap_or(Ok(WebsiteDecision::UNCONFIRMED))
+}
+
+#[tauri::command]
 pub(crate) async fn retire_company_evidence<R: tauri::Runtime>(
     window: WebviewWindow<R>,
     state: State<'_, Arc<Entries>>,

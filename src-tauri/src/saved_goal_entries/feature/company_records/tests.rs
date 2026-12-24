@@ -244,9 +244,11 @@ impl Entries {
         profile: &std::path::Path,
         issuer: &dyn ApplicantAuthority,
         goal: Uuid,
-        url: &str,
+        addresses: (&str, &str),
         reason: &str,
+        assert_saved_unchanged: impl FnOnce(),
     ) {
+        let (url, final_url) = addresses;
         use provider_connections::company_source::ReadError;
         use std::{cell::Cell, future::ready};
         use tauri::{
@@ -308,6 +310,7 @@ impl Entries {
             assert_eq!(detail.evidence, key.evidence);
             assert_eq!(detail.reason, reason);
             assert_eq!(detail.current.source_url, url);
+            assert_eq!(detail.current.final_url, final_url);
             assert!(detail.current.channel.is_some());
             (key, detail.check_status)
         };
@@ -340,7 +343,7 @@ impl Entries {
             sink(address)
         }).unwrap();
         assert_eq!(status, WebsiteDecision::HANDED_OFF);
-        assert_eq!(*handed_off.borrow(), [url]);
+        assert_eq!(handed_off.borrow().as_slice(), [url]);
         assert_eq!(
             entries.open_official_page_with(&main, live_open, |_| Err(std::io::Error::other("test browser failure"))).unwrap(),
             WebsiteDecision::BROWSER_ERROR
@@ -357,9 +360,22 @@ impl Entries {
             entries.finish_website_open(&main, open_before_withdrawal, sink).unwrap(),
             WebsiteDecision::STALE
         );
-        assert_eq!(*handed_off.borrow(), [url]);
+        assert_eq!(handed_off.borrow().as_slice(), [url]);
         assert_eq!(calls.get(), 0);
+        assert_saved_unchanged();
         println!("\nKAREERO_COMPANY_SHELF_CHECK website exact=1 crossed=0 withdrawn=0");
+        let (departing, _) = read();
+        assert_eq!(
+            entries.open_official_page_with(&main, departing, |address| {
+                sink(address)?;
+                entries.retire_official_page(&caller, departing).unwrap();
+                Ok(())
+            }).unwrap(),
+            WebsiteDecision::STALE
+        );
+        assert_eq!(handed_off.borrow().as_slice(), [url, url]);
+        assert_eq!(calls.get(), 0);
+
         let (stale, _) = read();
         let (retired, _) = read();
         assert!(entries.begin_official_check(&main, stale).is_err());
@@ -390,6 +406,8 @@ impl Entries {
         // Losing a reply authorizes only the independent local detail.
         let (last, status) = read();
         assert_eq!(status, "unavailable");
+        assert_eq!(open(last), WebsiteDecision::HANDED_OFF);
+        assert_eq!(handed_off.borrow().as_slice(), [url, url, url]);
         assert_eq!(calls.get(), 2);
         entries
             .change_feature(

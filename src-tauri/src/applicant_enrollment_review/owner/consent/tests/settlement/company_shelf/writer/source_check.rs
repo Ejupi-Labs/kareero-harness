@@ -27,11 +27,18 @@ struct OriginalSourceFixture {
 
 impl OriginalSourceFixture {
     fn install() -> Option<Self> {
+        Self::install_page(URL, URL)
+    }
+
+    fn install_page(url: &str, final_url: &str) -> Option<Self> {
         let (location, config) = isolated_application_paths()?;
         confirm_with_original_writing(&location, &config);
         let initial = start_frame(&config, &location);
         let prefix = original_bytes(&config).1;
-        let original = input(&initial, goal(&location)).freeze().unwrap();
+        let mut reviewed = input(&initial, goal(&location));
+        reviewed.observation.source_url = url.into();
+        reviewed.observation.final_url = final_url.into();
+        let original = reviewed.freeze().unwrap();
         let receipt = submit_follow(&config, &location, &original).unwrap();
         assert_eq!(receipt.outcome, FollowOutcome::Saved);
         let pair = pair_location(
@@ -347,7 +354,9 @@ mod processes;
 
 #[test]
 fn only_the_current_detail_can_update_the_original_official_page() {
-    let Some(fixture) = OriginalSourceFixture::install() else {
+    let address = "https://alder.example/works?lang=it&page=2#careers";
+    let final_address = "https://alder.example/published-works";
+    let Some(fixture) = OriginalSourceFixture::install_page(address, final_address) else {
         return;
     };
     let issuer = FirstApplicantAuthority::new(fixture.config.clone());
@@ -356,8 +365,9 @@ fn only_the_current_detail_can_update_the_original_official_page() {
         &fixture.location,
         &issuer,
         fixture.original.goal(),
-        URL,
+        (address, final_address),
         REASON,
+        || assert_eq!(fixture.store(), saved),
     );
     let (_, detail) = fixture.read(&fixture.original, fixture.receipt);
     assert_ne!(saved, fixture.store());

@@ -545,3 +545,21 @@ fn constructs_only_the_public_get_with_no_private_headers() {
         request.headers().keys().map(|name| name.as_str()).collect();
     assert_eq!(actual, ["accept", "accept-encoding"].into_iter().collect());
 }
+
+#[test]
+fn saved_browser_address_must_satisfy_company_page_policy() {
+    assert!(is_public_company_page(
+        "https://alder.example/works?lang=it&page=2#careers"
+    ));
+    for address in [
+        "http://alder.example/works",
+        "https://alder.example/works?token=private",
+        "https://alder.example/works?page=1&page=2",
+        "https://alder.example/works#unapproved",
+        "https://user@alder.example/works",
+        "https://127.0.0.1/works",
+        "https://alder.example:8080/works",
+    ] {
+        assert!(!is_public_company_page(address), "{address}");
+    }
+}
