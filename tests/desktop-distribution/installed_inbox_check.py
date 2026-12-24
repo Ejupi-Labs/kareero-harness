@@ -150,6 +150,10 @@ def paired_diagnostic_reason(reason):
         return False
     if topology == "changed":
         return attributes != "complete-marked" and marked == unmarked == "withheld"
+    if attributes == "unreadable" and marked != "withheld":
+        return False
+    if candidate == "ineligible" and "eligible" in (marked, unmarked):
+        return False
     if attributes == "complete-marked" and markers == "inside" and candidate == "eligible":
         return False
     return (topology == "retained" and unmarked in FIREFOX_QUESTION_PRESENTATION
