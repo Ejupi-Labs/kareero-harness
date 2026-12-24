@@ -4,8 +4,16 @@
 use super::super::registry::OriginalRegistryPair;
 use super::*;
 use crate::applicant_enrollment_review::ApplicantReviewPresentation;
+use crate::saved_goal_entries::{
+    ApplicantContinuity, ApplicantSelection, HeldApplicantSelection, Unavailable,
+};
 use private_sqlite::{PreparedPairCustody, PreparedPairResult, PreparedPairUse};
 use std::os::unix::fs::OpenOptionsExt;
+
+const REGISTRY_SIDECARS: &[&CStr] = &[
+    c"applicant-registry.sqlite3-wal",
+    c"applicant-registry.sqlite3-shm",
+];
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(crate) enum AllocationPoint {
@@ -450,7 +458,8 @@ pub(super) fn enroll_named_fresh_pair(
                     &presentation.workspace_code,
                 ))?
             };
-            let publication = held.preparation_digest().and_then(|preparation_digest| {
+            let preparation_digest = held.preparation_digest().ok();
+            let publication = preparation_digest.and_then(|preparation_digest| {
                 settlement::publish(
                     outer,
                     settlement::OriginalEnrollment {
@@ -463,10 +472,12 @@ pub(super) fn enroll_named_fresh_pair(
                     || created.original_is_current(&held, pair.workspace),
                     |cut| (observe.borrow_mut())(cut),
                 )
+                .ok()
             });
             enrolled = Some(SettledNamedEnrollment {
                 receipt,
-                publication: publication.ok(),
+                preparation_digest,
+                publication,
             });
             Ok(())
         },
@@ -480,8 +491,16 @@ pub(super) fn read_named_receipt(
     writing_root: &File,
     presentation: &ApplicantReviewPresentation,
     settled: &SettledNamedEnrollment,
-) -> Result<(EnrollmentReceipt, bool), Unconfirmed> {
+) -> Result<PendingNamedReceipt, Unconfirmed> {
+    let control_names = AbsentReadNames::observe(outer.path.last(), &[PENDING])?;
     let original = PreparedRegistryRead::admit(outer)?;
+    if let Some(expected) = settled.preparation_digest {
+        if preparation_digest(&original.control_log)? != expected {
+            return Err(Unconfirmed);
+        }
+    } else if settled.publication.is_some() {
+        return Err(Unconfirmed);
+    }
     let reviewed = &outer.original.reviewed;
     let operation = super::super::registry::OwnedOperation {
         operation: Uuid::from_bytes(reviewed.operation),
@@ -502,19 +521,26 @@ pub(super) fn read_named_receipt(
     if receipt != settled.receipt {
         return Err(Unconfirmed);
     }
-    let restart_verified = settled
+    let publication = settled
         .publication
         .as_ref()
-        .is_some_and(|publication| publication.matches(outer.path.last()));
-    original
-        .current()
-        .then_some((receipt, restart_verified))
-        .ok_or(Unconfirmed)
+        .and_then(|publication| publication.matching_continuity(outer.path.last()));
+    if !original.current() || !control_names.current() {
+        return Err(Unconfirmed);
+    }
+    Ok(PendingNamedReceipt {
+        receipt,
+        registry: original.continuity.clone(),
+        control_names,
+        registry_names: original.registry_names.clone(),
+        publication,
+    })
 }
 
 pub(super) fn read_returning<T>(
     outer: &HeldControl<'_>,
     settlement: &settlement::HeldSettlement,
+    control_names: &AbsentReadNames,
     project: impl FnOnce(ReturningSnapshot) -> T,
 ) -> Result<T, Unconfirmed> {
     let read = PreparedRegistryRead::admit(outer)?;
@@ -524,15 +550,19 @@ pub(super) fn read_returning<T>(
     }
     let pair = read.pair()?;
     let result = pair
-        .read_returning_enrollment(&read, &outer.original.reviewed, evidence, |file| {
-            read.continuity.observe(file, false)
-        })
+        .read_returning_enrollment(
+            &read,
+            &outer.original.reviewed,
+            evidence,
+            |file| read.continuity.observe(file, false),
+            false,
+        )
         .map_err(|_| Unconfirmed)?;
     let current = || {
         let original_root =
             pair.open_writing_root(evidence.writing_child, &evidence.writing_original);
         let active_root = pair.open_writing_root(result.active_child, &result.active_root);
-        original_root.is_ok() && active_root.is_ok() && read.current()
+        original_root.is_ok() && active_root.is_ok() && read.current() && control_names.current()
     };
     if !current() {
         return Err(Unconfirmed);
@@ -544,6 +574,341 @@ pub(super) fn read_returning<T>(
         settlement.identity().clone(),
     ));
     current().then_some(projected).ok_or(Unconfirmed)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum DirectoryAccess {
+    None,
+    PersonalDecision,
+    PersonalReport,
+}
+
+struct VerifiedFirstActive<'a> {
+    profile: &'a File,
+    workspace: &'a File,
+    workspace_location: PathBuf,
+    workspace_original: &'a ObjectWitness,
+    root: &'a File,
+    root_original: &'a ObjectWitness,
+    root_name: String,
+    receipt: EnrollmentReceipt,
+    applicant_label: String,
+    current: &'a dyn Fn() -> bool,
+    continuity: Arc<dyn ApplicantContinuity>,
+}
+
+/// Keep the prepared-pair fence, writing directory, settlement and original
+/// account/profile route alive during complete synchronous use. The registry
+/// snapshot is closed before lending any access to the first active applicant.
+fn with_verified_first_active<T>(
+    outer: &HeldControl<'_>,
+    settlement: &settlement::HeldSettlement,
+    ancestry: &OriginalContinuity,
+    control_names: &AbsentReadNames,
+    visit: impl FnOnce(VerifiedFirstActive<'_>) -> Result<T, Unconfirmed>,
+) -> Result<T, Unconfirmed> {
+    let read = PreparedRegistryRead::admit(outer)?;
+    let evidence = settlement.evidence();
+    if preparation_digest(&read.control_log)? != evidence.preparation_digest {
+        return Err(Unconfirmed);
+    }
+    let pair = read.pair()?;
+    let result = pair
+        .read_returning_enrollment(
+            &read,
+            &outer.original.reviewed,
+            evidence,
+            |file| read.continuity.observe(file, false),
+            true,
+        )
+        .map_err(|_| Unconfirmed)?;
+    let root = pair.open_writing_root(evidence.writing_child, &evidence.writing_original)?;
+    read.continuity.observe(&root, false)?;
+    let profile = outer.data_parent.as_ref().ok_or(Unconfirmed)?;
+    struct PendingPhysicalRead {
+        originals: [OriginalContinuity; 4],
+        required_absence: [AbsentReadNames; 2],
+    }
+    impl ApplicantContinuity for PendingPhysicalRead {
+        fn current(&self) -> bool {
+            self.originals.iter().all(OriginalContinuity::current)
+                && self.required_absence.iter().all(AbsentReadNames::current)
+        }
+    }
+    // These observations contain no account, registry or SQLite lock. They
+    // only remember loss of physical proof across computation and release.
+    let continuity = Arc::new(PendingPhysicalRead {
+        originals: [
+            ancestry.clone(),
+            settlement.continuity(),
+            profile.continuity.clone(),
+            read.continuity.clone(),
+        ],
+        required_absence: [control_names.clone(), read.registry_names.clone()],
+    });
+    let current = || {
+        read.current()
+            && preparation_digest(&read.control_log).ok() == Some(evidence.preparation_digest)
+            && ObjectWitness::original(&root, true).ok().as_ref()
+                == Some(&evidence.writing_original)
+            && pair
+                .open_writing_root(evidence.writing_child, &evidence.writing_original)
+                .is_ok()
+            && read.current()
+            && control_names.current()
+    };
+    let workspace_location = profile
+        .location
+        .join(read.allocated.name.to_str().map_err(|_| Unconfirmed)?);
+    let held = VerifiedFirstActive {
+        profile: profile.original_directory(),
+        workspace: &read.allocated.child,
+        workspace_location,
+        workspace_original: &read.allocated.origin.workspace,
+        root: &root,
+        root_original: &evidence.writing_original,
+        root_name: super::super::registry::writing_child_name(evidence.writing_child)?
+            .into_string()
+            .map_err(|_| Unconfirmed)?,
+        receipt: result.active,
+        applicant_label: result.presentation.display_name,
+        current: &current,
+        continuity,
+    };
+    if !current() {
+        return Err(Unconfirmed);
+    }
+    let outcome = visit(held);
+    if !current() {
+        return Err(Unconfirmed);
+    }
+    outcome
+}
+
+pub(super) fn with_first_active(
+    outer: &HeldControl<'_>,
+    settlement: &settlement::HeldSettlement,
+    ancestry: &OriginalContinuity,
+    control_names: &AbsentReadNames,
+    access: DirectoryAccess,
+    visit: &mut dyn FnMut(&dyn HeldApplicantSelection) -> Result<(), Unavailable>,
+) -> Result<(), Unconfirmed> {
+    struct FirstSelection<'a> {
+        first: VerifiedFirstActive<'a>,
+        assessment_root: Option<&'a File>,
+        report_context: Option<WritingContext<'a>>,
+    }
+    impl HeldApplicantSelection for FirstSelection<'_> {
+        fn original_profile(&self) -> &File {
+            self.first.profile
+        }
+        fn pending_continuity(&self) -> Option<Arc<dyn ApplicantContinuity>> {
+            Some(self.first.continuity.clone())
+        }
+        fn selection(&self) -> Result<ApplicantSelection, Unavailable> {
+            let receipt = &self.first.receipt;
+            (self.first.current)()
+                .then_some(ApplicantSelection {
+                    applicant_id: receipt.applicant_id,
+                    enrollment_generation: receipt.enrollment_generation,
+                    selection_generation: receipt.selection_generation,
+                })
+                .ok_or(Unavailable)
+        }
+        fn assessment_writing_root(&self) -> Option<&File> {
+            self.assessment_root
+        }
+        fn with_report_owner(
+            &self,
+            access: WritingAccess,
+            visit: &mut dyn FnMut(&HeldWritingOwner<'_>) -> Result<(), Unavailable>,
+        ) -> Result<(), Unavailable> {
+            let context = self.report_context.ok_or(Unavailable)?;
+            lend_writing_owner(&self.first, context, access, |owner| {
+                visit(owner).map_err(|_| Unconfirmed)
+            })
+            .map_err(|_| Unavailable)
+        }
+    }
+    with_verified_first_active(outer, settlement, ancestry, control_names, |first| {
+        let held = FirstSelection {
+            assessment_root: (access == DirectoryAccess::PersonalDecision).then_some(first.root),
+            report_context: (access == DirectoryAccess::PersonalReport)
+                .then(|| WritingContext::new(outer, settlement)),
+            first,
+        };
+        visit(&held).map_err(|_| Unconfirmed)
+    })
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum WritingAccess {
+    Read,
+    Write,
+}
+
+/// Deny-only witness retained between protected computation and release. Its
+/// independent observations carry no directory lock, account fence or reusable grant.
+pub(crate) struct PendingWritingOwner {
+    receipt: EnrollmentReceipt,
+    root_original: ObjectWitness,
+    settlement: ObjectWitness,
+    continuity: Arc<dyn ApplicantContinuity>,
+}
+
+impl PendingWritingOwner {
+    // This can only retire a remembered witness. A negative result still
+    // requires every fresh owner and custody check before any access.
+    pub(crate) fn continuity_lost(&self) -> bool {
+        !self.continuity.current()
+    }
+
+    pub(crate) fn matches(&self, held: &HeldWritingOwner<'_>) -> bool {
+        self.continuity.current()
+            && &self.receipt == held.receipt
+            && &self.root_original == held.original
+            && &self.settlement == held.settlement
+            && held.current()
+            && self.continuity.current()
+    }
+}
+
+/// The exact personal writing directory is lent only with a fresh current
+/// original and the requested directory lock. No goal or saved-goal authority
+/// is needed. A store operation can rejoin this custody at each effect cut.
+pub(crate) struct HeldWritingOwner<'a> {
+    pub(super) profile: &'a File,
+    pub(crate) directory: &'a File,
+    pub(crate) receipt: &'a EnrollmentReceipt,
+    pub(super) applicant_label: &'a str,
+    pub(crate) original: &'a ObjectWitness,
+    pub(super) access: WritingAccess,
+    pub(super) principal: u32,
+    pub(super) workspace: &'a File,
+    pub(super) workspace_location: PathBuf,
+    pub(super) writing_name: String,
+    pub(super) workspace_original: &'a ObjectWitness,
+    pub(super) control_parent: &'a File,
+    pub(super) control_original: &'a ObjectWitness,
+    pub(super) settlement: &'a ObjectWitness,
+    current: &'a dyn Fn() -> bool,
+    continuity: Arc<dyn ApplicantContinuity>,
+}
+
+impl HeldWritingOwner<'_> {
+    /// Bind one active document view to the already held profile, never to
+    /// the naming path alone. This is not a reusable grant.
+    pub(crate) fn profile_identity(&self) -> Option<(u64, u64)> {
+        use std::os::unix::fs::MetadataExt;
+        if !self.current() {
+            return None;
+        }
+        let metadata = self.profile.metadata().ok()?;
+        self.current().then_some((metadata.dev(), metadata.ino()))
+    }
+
+    pub(crate) fn current(&self) -> bool {
+        (self.current)()
+            && ObjectWitness::original(self.directory, true).ok().as_ref() == Some(self.original)
+            && ObjectWitness::original(self.workspace, true).ok().as_ref()
+                == Some(self.workspace_original)
+            && ObjectWitness::original(self.control_parent, true)
+                .ok()
+                .as_ref()
+                == Some(self.control_original)
+            && self.principal == unsafe { libc::geteuid() }
+            && (self.current)()
+    }
+
+    pub(crate) fn pending_owner(&self) -> PendingWritingOwner {
+        PendingWritingOwner {
+            receipt: self.receipt.clone(),
+            root_original: self.original.clone(),
+            settlement: self.settlement.clone(),
+            continuity: self.continuity.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct WritingContext<'a> {
+    principal: u32,
+    control_parent: &'a File,
+    control_original: &'a ObjectWitness,
+    settlement: &'a ObjectWitness,
+}
+
+impl<'a> WritingContext<'a> {
+    fn new(outer: &'a HeldControl<'_>, settlement: &'a settlement::HeldSettlement) -> Self {
+        Self {
+            principal: outer.original.origin.principal,
+            control_parent: outer.path.last(),
+            control_original: &outer.original.origin.control_parent,
+            settlement: settlement.identity(),
+        }
+    }
+}
+
+/// The registry and selected applicant are already held. Lend the separate
+/// nonblocking writing lock without reentering the enrollment/goal route.
+fn lend_writing_owner<T>(
+    first: &VerifiedFirstActive<'_>,
+    context: WritingContext<'_>,
+    access: WritingAccess,
+    visit: impl FnOnce(&HeldWritingOwner<'_>) -> Result<T, Unconfirmed>,
+) -> Result<T, Unconfirmed> {
+    let directory = open_child(first.root, c".", DIRECTORY)?;
+    let mode = match access {
+        WritingAccess::Read => libc::LOCK_SH,
+        WritingAccess::Write => libc::LOCK_EX,
+    };
+    if unsafe { libc::flock(directory.as_raw_fd(), mode | libc::LOCK_NB) } != 0 {
+        return Err(Unconfirmed);
+    }
+    let held = HeldWritingOwner {
+        profile: first.profile,
+        directory: &directory,
+        receipt: &first.receipt,
+        applicant_label: &first.applicant_label,
+        original: first.root_original,
+        access,
+        principal: context.principal,
+        workspace: first.workspace,
+        workspace_location: first.workspace_location.clone(),
+        writing_name: first.root_name.clone(),
+        workspace_original: first.workspace_original,
+        control_parent: context.control_parent,
+        control_original: context.control_original,
+        settlement: context.settlement,
+        current: first.current,
+        continuity: first.continuity.clone(),
+    };
+    if !held.current() {
+        return Err(Unconfirmed);
+    }
+    let outcome = visit(&held);
+    if !held.current() {
+        return Err(Unconfirmed);
+    }
+    outcome
+}
+
+pub(super) fn with_protected_writing<T>(
+    outer: &HeldControl<'_>,
+    settlement: &settlement::HeldSettlement,
+    ancestry: &OriginalContinuity,
+    control_names: &AbsentReadNames,
+    access: WritingAccess,
+    visit: impl FnOnce(&HeldWritingOwner<'_>) -> Result<T, Unconfirmed>,
+) -> Result<T, Unconfirmed> {
+    with_verified_first_active(outer, settlement, ancestry, control_names, |first| {
+        lend_writing_owner(
+            &first,
+            WritingContext::new(outer, settlement),
+            access,
+            visit,
+        )
+    })
 }
 
 fn preparation_digest(log: &File) -> Result<[u8; 32], Unconfirmed> {
@@ -709,6 +1074,7 @@ struct PreparedRegistryRead<'a> {
     records: Vec<Record>,
     consent: Box<dyn PassiveRegistryConsent + 'a>,
     continuity: OriginalContinuity,
+    registry_names: AbsentReadNames,
 }
 
 impl<'a> PreparedRegistryRead<'a> {
@@ -767,6 +1133,7 @@ impl<'a> PreparedRegistryRead<'a> {
         let name = reserved_name(&outer.original)?;
         let child = held_child(outer.review.workspace(), &name)?.ok_or(Unconfirmed)?;
         continuity.observe(&child, false)?;
+        let registry_names = AbsentReadNames::observe(&child, REGISTRY_SIDECARS)?;
         let main = open_child(&child, REGISTRY, libc::O_PATH)?;
         let journal = open_child(&child, JOURNAL, libc::O_RDONLY)?;
         continuity.observe(&main, true)?;
@@ -789,6 +1156,7 @@ impl<'a> PreparedRegistryRead<'a> {
             records,
             consent,
             continuity,
+            registry_names,
         };
         if !held.current() {
             return Err(Unconfirmed);
@@ -825,18 +1193,11 @@ impl<'a> PreparedRegistryRead<'a> {
             && self.continuity.current()
             && self.allocated.still_current()
             && control_matches().unwrap_or(false)
-            && [
-                c"applicant-registry.sqlite3-wal",
-                c"applicant-registry.sqlite3-shm",
-            ]
-            .into_iter()
-            .all(|sidecar| {
-                observed_leaf(&self.allocated.child, sidecar).is_ok_and(|found| found.is_none())
-            })
             && matches!(
                 compare_originals(&self.allocated.objects(), &self.records[3..]),
                 Ok(PreparationStatus::OriginalPairCreated)
             )
+            && self.registry_names.current()
             && self.continuity.current()
     }
 }

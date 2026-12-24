@@ -231,6 +231,40 @@ function updateRegion(parent: HTMLElement, selector: string, markup: string) {
   regionMarkup.set(region, markup);
 }
 
+/** WebKit focuses a button before deciding where a stationary press ends.
+ * A focus reveal must not move that button out from under the pointer. */
+export function watchSavedGoalPress(root: HTMLElement, onFocusedPress: () => void) {
+  const doc = root.ownerDocument;
+  const view = doc.defaultView!;
+  const lifetime = new AbortController();
+  const options = { capture: true, signal: lifetime.signal };
+  let press: { button: HTMLButtonElement; id: number } | undefined;
+
+  function clear() { press = undefined; }
+  function release(event: PointerEvent) {
+    if (press?.id === event.pointerId) clear();
+  }
+  view.addEventListener('pointerdown', event => {
+    if (event.button !== 0 || !event.isPrimary) return;
+    clear();
+    const button = event.target instanceof Element ? event.target.closest('button') : null;
+    if (!button || !root.contains(button) || !button.closest('.today-summary') ||
+      !['open-recent', 'open-confirmed', 'open-earlier-goal'].includes(button.dataset.action ?? '')) return;
+    press = { button, id: event.pointerId };
+    if (doc.activeElement === button) onFocusedPress();
+  }, options);
+  view.addEventListener('pointerup', release, options);
+  view.addEventListener('pointercancel', release, options);
+  view.addEventListener('blur', clear, { signal: lifetime.signal });
+  view.addEventListener('keydown', clear, options);
+  doc.addEventListener('visibilitychange', () => { if (doc.hidden) clear(); }, options);
+
+  return {
+    active: (target: EventTarget | null) => press?.button === target,
+    dispose() { clear(); lifetime.abort(); },
+  };
+}
+
 export function renderToday(content: HTMLElement, state: TodayState) {
   if (!content.querySelector('.today-summary')) {
     content.innerHTML = `<div class="today-summary">

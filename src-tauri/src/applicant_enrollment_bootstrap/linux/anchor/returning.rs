@@ -32,6 +32,7 @@ struct ReturnCustody<'a> {
     settlement: &'a HeldSettlement,
     parent: File,
     ancestry: OriginalContinuity,
+    control_names: &'a AbsentReadNames,
 }
 
 impl PassiveRegistryConsent for &ReturnCustody<'_> {
@@ -39,6 +40,7 @@ impl PassiveRegistryConsent for &ReturnCustody<'_> {
         self.workspace.original_route_is_current()
             && self.ancestry.current()
             && self.settlement.current(&self.parent)
+            && self.control_names.current()
     }
 }
 
@@ -82,6 +84,27 @@ pub(crate) fn read_returning<T>(
     workspace: &Path,
     project: impl FnOnce(ReturningSnapshot) -> T,
 ) -> Result<T, Unconfirmed> {
+    with_returning_control(
+        config,
+        workspace,
+        |original, settlement, _, control_names| {
+            allocation::read_returning(original, settlement, control_names, project)
+        },
+    )
+}
+
+/// Shared existing-only account custody. The visitor runs before either the
+/// account fence or the verified physical route can be released.
+fn with_returning_control<T>(
+    config: &Path,
+    workspace: &Path,
+    visit: impl FnOnce(
+        &HeldControl<'_>,
+        &HeldSettlement,
+        &OriginalContinuity,
+        &AbsentReadNames,
+    ) -> Result<T, Unconfirmed>,
+) -> Result<T, Unconfirmed> {
     let data_parent = ReviewWorkspace::open(workspace)?;
     let (mut path, components) = account_config_path(config)?;
     for name in components {
@@ -105,6 +128,7 @@ pub(crate) fn read_returning<T>(
     }
     let receipt_file = open_child(path.last(), ORIGINAL, libc::O_RDONLY | libc::O_NONBLOCK)?;
     ancestry.observe(&receipt_file, true)?;
+    let control_names = AbsentReadNames::observe(path.last(), &[PENDING, settlement::STAGED])?;
     let (control, origin, digest) = read_published_control(&path, &receipt_file)?;
     let settlement = HeldSettlement::open(path.last(), &digest)?;
     let evidence = settlement.evidence();
@@ -120,7 +144,8 @@ pub(crate) fn read_returning<T>(
         origin: &origin,
         settlement: &settlement,
         parent: path.last().try_clone()?,
-        ancestry,
+        ancestry: ancestry.clone(),
+        control_names: &control_names,
     };
     check_scope(
         &scope,
@@ -137,5 +162,129 @@ pub(crate) fn read_returning<T>(
         review: Box::new(scope),
         context: origin.recovery_context,
     };
-    allocation::read_returning(&original, &settlement, project)
+    visit(&original, &settlement, &ancestry, &control_names)
+}
+
+/// Goal-independent use under the original existing-only account custody.
+/// The separate writing-directory lock lives only for this native callback.
+pub(crate) fn with_protected_writing<T>(
+    config: &Path,
+    workspace: &Path,
+    access: allocation::WritingAccess,
+    visit: impl FnOnce(&allocation::HeldWritingOwner<'_>) -> Result<T, Unconfirmed>,
+) -> Result<T, Unconfirmed> {
+    with_returning_control(
+        config,
+        workspace,
+        |original, settlement, ancestry, control_names| {
+            allocation::with_protected_writing(
+                original,
+                settlement,
+                ancestry,
+                control_names,
+                access,
+                visit,
+            )
+        },
+    )
+}
+
+/// The stock main-window issuer admits named opening purposes for the first
+/// settled applicant. It accepts no identity or durable grant from the renderer.
+pub(crate) struct FirstApplicantAuthority {
+    config: PathBuf,
+}
+
+impl FirstApplicantAuthority {
+    pub(crate) fn new(config: PathBuf) -> Self {
+        Self { config }
+    }
+}
+
+impl crate::saved_goal_entries::ApplicantAuthority for FirstApplicantAuthority {
+    fn permits(&self, purpose: crate::saved_goal_entries::ApplicantPurpose) -> bool {
+        use crate::saved_goal_entries::{ApplicantPurpose, SavedGoalFeature};
+        matches!(
+            purpose,
+            ApplicantPurpose::Capture
+                | ApplicantPurpose::Feature(SavedGoalFeature::VerifiedOpenings)
+                | ApplicantPurpose::OpeningFacts
+                | ApplicantPurpose::OpeningReview
+                | ApplicantPurpose::OpeningCommit
+                | ApplicantPurpose::OpeningHistory
+                | ApplicantPurpose::PriorApplicationHistory
+        )
+    }
+
+    fn retire_on_loss(&self) -> bool {
+        true
+    }
+
+    fn with_hold(
+        &self,
+        profile: &Path,
+        goal: Uuid,
+        visit: &mut dyn FnMut(
+            &dyn crate::saved_goal_entries::HeldApplicantSelection,
+        ) -> Result<(), crate::saved_goal_entries::Unavailable>,
+    ) -> Result<(), crate::saved_goal_entries::Unavailable> {
+        use crate::saved_goal_entries::Unavailable;
+        if goal.is_nil() {
+            return Err(Unavailable);
+        }
+        with_returning_control(
+            &self.config,
+            profile,
+            |original, settlement, ancestry, control_names| {
+                allocation::with_first_active(
+                    original,
+                    settlement,
+                    ancestry,
+                    control_names,
+                    allocation::DirectoryAccess::None,
+                    visit,
+                )
+            },
+        )
+        .map_err(|_| Unavailable)
+    }
+
+    fn with_purpose_hold(
+        &self,
+        purpose: crate::saved_goal_entries::ApplicantPurpose,
+        profile: &Path,
+        goal: Uuid,
+        visit: &mut dyn FnMut(
+            &dyn crate::saved_goal_entries::HeldApplicantSelection,
+        ) -> Result<(), crate::saved_goal_entries::Unavailable>,
+    ) -> Result<(), crate::saved_goal_entries::Unavailable> {
+        use crate::saved_goal_entries::{ApplicantPurpose, Unavailable};
+        if !self.permits(purpose) || goal.is_nil() {
+            return Err(Unavailable);
+        }
+        let access = match purpose {
+            ApplicantPurpose::OpeningHistory | ApplicantPurpose::OpeningCommit => {
+                allocation::DirectoryAccess::PersonalDecision
+            }
+            ApplicantPurpose::PriorApplicationHistory => {
+                allocation::DirectoryAccess::PersonalReport
+            }
+            _ => return self.with_hold(profile, goal, visit),
+        };
+        with_returning_control(
+            &self.config,
+            profile,
+            |original, settlement, ancestry, control_names| {
+                allocation::with_first_active(
+                    original,
+                    settlement,
+                    ancestry,
+                    control_names,
+                    access,
+                    visit,
+                )
+            },
+        )
+        .map_err(|_| Unavailable)
+    }
 }

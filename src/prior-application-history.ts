@@ -1,9 +1,12 @@
 import { previousReportSaves, registeredPreviousReportSaves, type PreviousReportSaves, type OriginalReportReceipt } from './previous-report-saves';
 import { invoke } from '@tauri-apps/api/core';
+import { personalApplicationReports, type PersonalReports } from './personal-application-reports';
+import { mountPersonalReportHistory } from './personal-report-history-view';
+import { personalReportChanges } from './personal-report-changes';
 import { isGoalId, waitForNativeResponse, type Invoke } from './local-goals';
 import type { SavedGoalFeatureEntry } from './retained-search-entry';
 
-import { calendarDate, channelLabels, checkedHistoryPage, samePosting, validReport,
+import { calendarDate, channelLabels, checkedCampaignEmail, checkedHistoryPage, samePosting, validReport,
   type ApplicantReport, type Channel, type HistoryPage, type PostingReference, type ReportRequest } from './prior-application-history-page';
 
 export type { ApplicantReport, PostingReference } from './prior-application-history-page';
@@ -52,9 +55,12 @@ export function appendPriorApplicationSummaries(row: HTMLElement, reports: Appli
 
 export function mountPriorApplicationHistory(
   host: HTMLElement, posting: PostingReference, entry: SavedGoalFeatureEntry<'prior_application_history'> | undefined,
-  back: () => void, reports?: PriorApplicationReports, call: Invoke = invoke, originalSaves?: PreviousReportSaves,
+  back: (restorePosting?: boolean) => void, reports?: PriorApplicationReports, call: Invoke = invoke, originalSaves?: PreviousReportSaves,
+  campaignEmailHistory = false,
 ) {
   const doc = host.ownerDocument;
+  const personal = personalApplicationReports(call, posting);
+  function reportWriter() { return reports; }
   let live = true;
   const lifetime = new AbortController();
   // Inserting even plain text inside a selected range changes the applicant's selected words.
@@ -120,13 +126,13 @@ export function mountPriorApplicationHistory(
   const noReports = element('p', 'No reported applications for this posting.');
   const status = element('p', 'Opening application history…');
   status.setAttribute('role', 'status');
-  const leave = button('Back to Campaign shortlist', back);
+  const leave = button('Back to Campaign shortlist', () => back());
   section.append(title, context, content, status, leave);
   host.replaceChildren(section);
   title.focus();
 
   function openForm(focusFields: boolean) {
-    if (!live || !entry || !reports || record.disabled) return;
+    if (!live || !entry || !reportWriter() || record.disabled) return;
     noReports.remove();
     record.hidden = true;
     record.disabled = true;
@@ -209,7 +215,8 @@ export function mountPriorApplicationHistory(
     });
 
     async function submit(request: ReportRequest, action: HTMLButtonElement) {
-      if (!live || !entry || !reports || busy || committed) return;
+      const writer = reportWriter();
+      if (!live || !entry || !writer || busy || committed) return;
       busy = true;
       let settled = false;
       presentOutsideSelection([status], () => {
@@ -236,7 +243,7 @@ export function mountPriorApplicationHistory(
           original = request;
         }
         reply = await waitForNativeResponse(entry.useCurrent(child => action === save
-          ? reports.save(child, request) : reports.check(child, request)), 10_000);
+          ? writer.save(child, request) : writer.check(child, request)), 10_000);
       } catch { /* The original local operation may have committed. */ }
       finally { watch.abort(); settled = true; }
       if (!live) return;
@@ -326,12 +333,15 @@ export function mountPriorApplicationHistory(
     });
   });
   const newActionArea = element('div');
-  const previous = previousReportSaves(doc, posting, entry, originalSaves ?? registeredPreviousReportSaves(call, posting), lifetime.signal, presentOutsideSelection, title, newActionArea, offered => {
+  const registered = registeredPreviousReportSaves(call, posting);
+  const previous = previousReportSaves(doc, posting, entry, originalSaves ?? registered,
+    lifetime.signal, presentOutsideSelection, title, newActionArea, offered => {
+    const writer = reportWriter();
     newActionArea.replaceChildren();
-    if (offered && typeof reports?.save === 'function' && typeof reports.check === 'function') {
+    if (offered && typeof writer?.save === 'function' && typeof writer.check === 'function') {
       record.disabled = false;
       newActionArea.append(element('p', 'Record a separate applicant report for this posting.'), record);
-    } else if (!reports?.save || !reports.check) {
+    } else if (!writer?.save || !writer.check) {
       newActionArea.append(element('p', 'Recording a prior application is unavailable.'));
     }
   });
@@ -356,9 +366,34 @@ export function mountPriorApplicationHistory(
   doc.addEventListener('focusin', e => { if (e.target !== more) ownsMoreFocus = false; }, { signal: lifetime.signal });
   doc.defaultView?.addEventListener('blur', () => { ownsMoreFocus = false; }, { signal: lifetime.signal });
 
-  function showPage(page: HistoryPage, after: string | null) {
+  function withdrawPersonalHistory() {
+    if (!live) return;
+    const header = title.parentElement;
+    const restoreBack = section.contains(doc.activeElement) && !header?.contains(doc.activeElement) && doc.hasFocus();
+    live = false;
+    lifetime.abort();
+    entry?.close();
+    status.textContent = 'Application history unavailable';
+    leave.onclick = () => back();
+    for (const child of [...section.children]) if (child !== header) child.remove();
+    section.append(status);
+    if (restoreBack) leave.focus({ preventScroll: true });
+  }
+
+  function showPage(page: HistoryPage | PersonalReports, after: string | null) {
     loading = false;
-    cursor = page.continuation ?? null;
+    if ('originals' in page) {
+      if (entry) {
+        leave.onclick = () => back(true);
+        mountPersonalReportHistory(section, title, leave, posting, entry, personal, personalReportChanges(call, posting),
+          page, lifetime.signal, currentPosting, campaignEmailHistory ? {
+            read: async child => checkedCampaignEmail(await call('read_prior_campaign_email', { input: { entry: child } }), posting),
+            withdraw: withdrawPersonalHistory,
+          } : undefined);
+      }
+      return;
+    }
+    cursor = 'continuation' in page ? page.continuation ?? null : null;
     if (cursor) seenCursors.add(cursor);
     const additions = page.reports.map(report => {
       const row = reportSummary(doc, report, 'h2');
@@ -370,7 +405,6 @@ export function mountPriorApplicationHistory(
     if (page.reports.length) lastReportId = page.reports[page.reports.length - 1].reportId;
     else if (!after) reportRows.append(noReports);
 
-    // Every successful page returns the complete, current attempt facet.
     attemptRows.replaceChildren(...page.attempts.map(attempt => {
       const group = element('section');
       group.append(element('h2', 'Kareero application'), element('p', attempt.reference), element('p', attempt.preview),
@@ -400,13 +434,22 @@ export function mountPriorApplicationHistory(
   async function readPage(after: string | null) {
     try {
       if (!entry || !await currentPosting() || !live) throw new Error('Unavailable');
-      const raw = await waitForNativeResponse(entry.useCurrent(child => reports
-        ? reports.read(child, after)
-        : call('read_prior_application_history', { input: { entry: child, after } })), 10_000);
-      if (!live) return;
-      const page = checkedHistoryPage(raw, posting, lastReportId, seenCursors, !reports);
+      let page: HistoryPage | PersonalReports | null;
+      try {
+        const raw = await waitForNativeResponse(entry.useCurrent(child => reports
+          ? reports.read(child, after)
+          : call('read_prior_application_history', { input: { entry: child, after } })), 10_000);
+        if (!live) return;
+        page = checkedHistoryPage(raw, posting, lastReportId, seenCursors, !reports);
+      } catch {
+        // The separate, local authority can still establish personal reports
+        // when there is no complete attempt reader. Never splice in a page.
+        if (after || reports || originalSaves || !live || !await currentPosting() || !live) throw new Error('Unavailable');
+        page = await waitForNativeResponse(entry.useCurrent(child => personal.read(child)), 10_000);
+        if (!live) return;
+      }
       if (!page) throw new Error('Unavailable');
-      const affected = after ? [reportRows, attemptRows, more, moreStatus] : [content, status];
+      const affected = after ? [reportRows, attemptRows, more, moreStatus] : 'originals' in page ? [section] : [content, status];
       presentOutsideSelection(affected, deferred => {
         // The applicant may change while reading selected text. Re-open both
         // original sources for this exact child/page before showing their rows.

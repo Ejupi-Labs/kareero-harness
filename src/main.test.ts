@@ -8,6 +8,8 @@ import { createGoalAdapter, isGoalId } from './local-goals';
 import type { Goal, GoalAdapter, ReadResult, SaveResult } from './local-goals';
 import { createSearchAdapter, type SearchIntent } from './local-search';
 import type { ConfirmationResult, Fact, ReadResult as ProfileReadResult } from './local-profile-facts';
+import type { DirectionOutcome, WritingPreferenceAdapter } from './writing-preference-view-contract';
+import { activateWritingControl, availableVisit, holdWritingOpen, initialDirection, visibleButton, writingPreferenceFixture } from './writing-preference-parent.test-fixture';
 
 const id = '123e4567-e89b-42d3-a456-426614174000';
 const goal: Goal = { id, title: 'Research work', aim: 'First\nSecond', createdAt: '2026-11-29T13:40:00.123456Z' };
@@ -70,6 +72,175 @@ describe('Desktop header identity', () => {
     const navigation = header.querySelector('nav[aria-label="Workspace"]')!;
     expect(Array.from(navigation.querySelectorAll('button'), button => button.textContent)).toEqual(['Today', 'Settings']);
     expect(navigation.querySelector('[aria-current="page"]')).toBe(byAction('today'));
+  });
+});
+
+describe('writing preferences from personal Settings', () => {
+  function start(adapter?: WritingPreferenceAdapter) {
+    const m = mocks();
+    const profile = { list: vi.fn(async () => ({ ok: true as const, value: [] as Fact[] })), get: vi.fn(), confirm: vi.fn(), check: vi.fn() };
+    // The explicit, typed capability is passed through a variable so this
+    // regression can compile before the production parent accepts it.
+    const options = { adapter: m.adapter, entrance: false, makeId: () => id, profileAdapter: profile, writingPreferences: adapter };
+    dispose = mountApp(root, options).dispose;
+    return { m, profile };
+  }
+
+  it('keeps ordinary Settings available without a writing capability', async () => {
+    start(); await flush();
+    const opener = activateWritingControl(root, 'Settings'); await flush();
+    expect(visibleButton(root, 'Writing preferences')).toBeUndefined();
+    expect(visibleButton(root, 'Career documents')).toBeDefined();
+    activateWritingControl(root, 'Back'); await flush();
+    expect(document.activeElement).toBe(opener);
+    expect(root.querySelector('[data-action="create"]')).toBeTruthy();
+  });
+
+  it('opens the actual Settings child by keyboard, reads its source and restores Settings and its own return', async () => {
+    const api = writingPreferenceFixture(); start(api.adapter); await flush();
+    const nav = activateWritingControl(root, 'Settings'); await flush();
+    activateWritingControl(root, 'Writing preferences'); await flush();
+    const page = root.querySelector('section.writing-preferences')!;
+    expect(page.querySelector('h1')?.textContent).toBe('Writing preferences');
+    expect(page.textContent).toContain(initialDirection.text);
+    expect(page.textContent).toContain('Example applicant');
+    activateWritingControl(page as HTMLElement, 'View source'); await flush();
+    expect(api.source).toHaveBeenCalledExactlyOnceWith('visit-1', initialDirection.id);
+    expect(page.textContent).toContain(initialDirection.text);
+    activateWritingControl(page as HTMLElement, 'Back to writing preferences');
+    expect(document.activeElement?.textContent).toBe('View source');
+    activateWritingControl(page as HTMLElement, 'Back to Settings'); await flush();
+    expect(root.querySelector('section.writing-preferences')).toBeNull();
+    expect(document.activeElement).toBe(visibleButton(root, 'Writing preferences'));
+    expect(api.retire).toHaveBeenCalledExactlyOnceWith('visit-1');
+    expect(api.open).toHaveBeenCalledTimes(1); expect(api.commit).not.toHaveBeenCalled(); expect(api.check).not.toHaveBeenCalled();
+    activateWritingControl(root, 'Back'); await flush();
+    expect(document.activeElement).toBe(nav);
+  });
+
+  it('preserves external focus and reading position on a local Settings return', async () => {
+    const api = writingPreferenceFixture(); start(api.adapter); await flush();
+    activateWritingControl(root, 'Settings'); activateWritingControl(root, 'Writing preferences'); await flush();
+    const back = visibleButton(root, 'Back to Settings')!;
+    const outside = document.body.appendChild(document.createElement('button'));
+    const page = document.scrollingElement ?? document.documentElement;
+    const position = [page.scrollTop, page.scrollLeft] as const;
+    try {
+      outside.focus(); page.scrollTop = 241; page.scrollLeft = 13;
+      back.click(); await flush();
+      expect(root.querySelector('main h1')?.textContent).toBe('Settings');
+      expect(visibleButton(root, 'Writing preferences')).toBeDefined();
+      expect(document.activeElement).toBe(outside);
+      expect([page.scrollTop, page.scrollLeft]).toEqual([241, 13]);
+      expect(api.retire).toHaveBeenCalledExactlyOnceWith('visit-1');
+    } finally { outside.remove(); [page.scrollTop, page.scrollLeft] = position; }
+  });
+
+  it('cancels an unanswered Settings open synchronously on local Back', async () => {
+    const api = writingPreferenceFixture(), held = holdWritingOpen('before admission');
+    api.open.mockImplementationOnce(held.open); start(api.adapter); await flush();
+    activateWritingControl(root, 'Settings'); activateWritingControl(root, 'Writing preferences');
+    const liveBeforeBack = held.signal()?.aborted;
+    activateWritingControl(root, 'Back to Settings');
+    expect(held.trace).toEqual(['open', 'retired']);
+    expect(liveBeforeBack).toBe(false); expect(held.signal()?.aborted).toBe(true);
+    expect(root.querySelector('section.writing-preferences')).toBeNull();
+    expect(document.activeElement).toBe(visibleButton(root, 'Writing preferences'));
+    expect(api.retire).not.toHaveBeenCalled(); expect(api.commit).not.toHaveBeenCalled(); expect(api.check).not.toHaveBeenCalled();
+    // The adapter deliberately never delivers this opening reply.
+  });
+
+  it.each(['before admission', 'after admission'] as const)('cancels a Settings open %s before its protected result can be delivered', async phase => {
+    const api = writingPreferenceFixture(), held = holdWritingOpen(phase);
+    api.open.mockImplementationOnce(held.open); start(api.adapter); await flush();
+    activateWritingControl(root, 'Settings'); activateWritingControl(root, 'Writing preferences'); await flush();
+    const liveBeforeDeparture = held.signal()?.aborted;
+    activateWritingControl(root, 'Today');
+    const retiredBeforeReply = held.signal()?.aborted;
+    await flush();
+    const before = root.querySelector('main')?.textContent, focus = document.activeElement;
+    held.release(); await flush();
+    expect(root.querySelector('main')?.textContent).toBe(before); expect(document.activeElement).toBe(focus);
+    expect(root.textContent).not.toContain(initialDirection.text);
+    expect(held.trace).toEqual(phase === 'before admission' ? ['open', 'retired', 'skipped admission', 'withheld']
+      : ['open', 'admitted', 'retired', 'cleanup', 'withheld']);
+    expect(liveBeforeDeparture).toBe(false); expect(retiredBeforeReply).toBe(true);
+    expect(api.open).toHaveBeenCalledTimes(1); expect(api.retire).not.toHaveBeenCalled();
+    expect(api.commit).not.toHaveBeenCalled(); expect(api.check).not.toHaveBeenCalled();
+  });
+
+  it('retires a late Settings open without exposing the first applicant on a fresh same-name visit', async () => {
+    const api = writingPreferenceFixture(); start(api.adapter); await flush();
+    const old = deferred<Awaited<ReturnType<WritingPreferenceAdapter['open']>>>();
+    const newer = { ...initialDirection, id: 'other-revision', text: 'Use plain wording.' };
+    api.open.mockReturnValueOnce(old.promise).mockResolvedValueOnce(availableVisit('new-visit', newer));
+    activateWritingControl(root, 'Settings'); activateWritingControl(root, 'Writing preferences');
+    const oldSignal = api.open.mock.calls[0][0], liveBeforeBack = oldSignal?.aborted;
+    activateWritingControl(root, 'Back to Settings'); await flush();
+    const retiredBeforeReply = oldSignal?.aborted;
+    activateWritingControl(root, 'Writing preferences'); await flush();
+    const newSignal = api.open.mock.calls[1][0];
+    const focus = document.activeElement, before = root.querySelector('section.writing-preferences')?.textContent;
+    expect(before).toContain(newer.text);
+    old.resolve(availableVisit('old-visit')); await flush();
+    expect(root.querySelector('section.writing-preferences')?.textContent).toBe(before);
+    expect(root.textContent).not.toContain(initialDirection.text);
+    expect(document.activeElement).toBe(focus);
+    expect(api.retire).toHaveBeenCalledExactlyOnceWith('old-visit');
+    const newLiveAfterOld = newSignal?.aborted;
+    dispose!(); dispose = undefined;
+    expect(api.retire.mock.calls).toEqual([['old-visit'], ['new-visit']]);
+    expect(oldSignal).toBeInstanceOf(AbortSignal); expect(newSignal).toBeInstanceOf(AbortSignal);
+    expect(newSignal).not.toBe(oldSignal);
+    expect([liveBeforeBack, retiredBeforeReply, newLiveAfterOld, newSignal?.aborted]).toEqual([false, true, false, true]);
+  });
+
+  it.each(['source', 'commit'] as const)('leaves Settings during a pending %s without accepting its late delivery', async effect => {
+    const api = writingPreferenceFixture(); start(api.adapter); await flush();
+    activateWritingControl(root, 'Settings'); activateWritingControl(root, 'Writing preferences'); await flush();
+    let finish!: () => void;
+    if (effect === 'source') {
+      const late = deferred<Awaited<ReturnType<WritingPreferenceAdapter['source']>>>();
+      api.source.mockReturnValueOnce(late.promise);
+      activateWritingControl(root, 'View source');
+      finish = () => late.resolve({ kind: 'available', visit: 'visit-1', revision: initialDirection });
+    } else {
+      const late = deferred<DirectionOutcome>(); api.commit.mockReturnValueOnce(late.promise);
+      activateWritingControl(root, 'Edit direction');
+      const textarea = root.querySelector<HTMLTextAreaElement>('.writing-preferences textarea')!;
+      textarea.value = 'Use a different opening.'; textarea.dispatchEvent(new Event('input', { bubbles: true }));
+      activateWritingControl(root, 'Review direction'); activateWritingControl(root, 'Save direction');
+      const change = api.commit.mock.calls[0][1];
+      const revision = { ...initialDirection, id: 'late-revision', text: change.text };
+      finish = () => late.resolve({ kind: 'settled', visit: 'visit-1', receipt: { change, revision }, snapshot: { current: revision, previous: [initialDirection], pending: null } });
+    }
+    const signal = api.open.mock.calls[0][0];
+    activateWritingControl(root, 'Today'); await flush();
+    const focus = document.activeElement, before = root.querySelector('main')?.textContent;
+    finish(); await flush();
+    expect(root.querySelector('main')?.textContent).toBe(before);
+    expect(document.activeElement).toBe(focus);
+    expect(root.textContent).not.toContain(initialDirection.text);
+    expect(api.retire).toHaveBeenCalledExactlyOnceWith('visit-1');
+    expect(api[effect]).toHaveBeenCalledTimes(1); expect(api.check).not.toHaveBeenCalled();
+    expect(signal?.aborted).toBe(true);
+  });
+
+  it.each(['unavailable', 'failed'] as const)('uses the ordinary Career profile route for a %s writing open', async outcome => {
+    const api = writingPreferenceFixture();
+    if (outcome === 'unavailable') api.open.mockResolvedValueOnce({ kind: 'unavailable' });
+    else api.open.mockRejectedValueOnce(new Error('Opening interrupted'));
+    const { profile } = start(api.adapter); await flush();
+    activateWritingControl(root, 'Settings'); activateWritingControl(root, 'Writing preferences'); await flush();
+    expect(root.querySelector('section.writing-preferences')?.textContent).toMatch(/unavailable/i);
+    activateWritingControl(root, 'Open Career profile'); await flush();
+    expect(root.querySelector('main h1')?.textContent).toBe('Career profile');
+    expect(profile.list).toHaveBeenCalledTimes(1); expect(profile.confirm).not.toHaveBeenCalled(); expect(api.commit).not.toHaveBeenCalled();
+    activateWritingControl(root, 'Back to Today'); await flush();
+    expect(document.activeElement).toBe(byAction('open-profile'));
+    expect(root.querySelector('section.writing-preferences')).toBeNull();
+    expect(api.open.mock.calls[0][0]?.aborted).toBe(true);
+    expect(api.retire).not.toHaveBeenCalled(); expect(api.check).not.toHaveBeenCalled(); expect(api.open).toHaveBeenCalledTimes(1);
   });
 });
 

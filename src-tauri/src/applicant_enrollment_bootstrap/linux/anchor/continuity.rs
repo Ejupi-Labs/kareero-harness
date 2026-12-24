@@ -3,7 +3,7 @@
 //! continuity with the live kernel queue makes this proposal unusable.
 use super::*;
 use std::cell::RefCell;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 pub(super) struct EventQueue(File);
 
@@ -59,12 +59,13 @@ impl EventQueue {
     }
 }
 
-pub(super) struct OriginalContinuity(Mutex<Option<EventQueue>>);
+#[derive(Clone)]
+pub(crate) struct OriginalContinuity(Arc<Mutex<Option<EventQueue>>>);
 impl OriginalContinuity {
-    pub(super) fn new() -> Result<Self, Unconfirmed> {
-        Ok(Self(Mutex::new(Some(EventQueue::open()?))))
+    pub(crate) fn new() -> Result<Self, Unconfirmed> {
+        Ok(Self(Arc::new(Mutex::new(Some(EventQueue::open()?)))))
     }
-    pub(super) fn observe(&self, original: &File, immutable: bool) -> Result<(), Unconfirmed> {
+    pub(crate) fn observe(&self, original: &File, immutable: bool) -> Result<(), Unconfirmed> {
         let events = if immutable {
             libc::IN_MODIFY | libc::IN_CLOSE_WRITE
         } else {
@@ -72,6 +73,12 @@ impl OriginalContinuity {
         };
         self.observe_changes(original, events)
     }
+    /// Watch an existing database whose ordinary readers may open writable
+    /// descriptors for journal recovery. A close alone does not change contents.
+    pub(crate) fn observe_database(&self, main: &File) -> Result<(), Unconfirmed> {
+        self.observe_changes(main, libc::IN_MODIFY)
+    }
+
     pub(super) fn observe_changes(&self, original: &File, events: u32) -> Result<(), Unconfirmed> {
         let mut state = self.0.lock().map_err(|_| Unconfirmed)?;
         let queue = state.as_ref().ok_or(Unconfirmed)?;
@@ -93,7 +100,7 @@ impl OriginalContinuity {
             Err(Unconfirmed)
         }
     }
-    pub(super) fn current(&self) -> bool {
+    pub(crate) fn current(&self) -> bool {
         let Ok(mut state) = self.0.lock() else {
             return false;
         };
@@ -116,6 +123,73 @@ impl OriginalContinuity {
             return false;
         }
         true
+    }
+}
+
+/// Preserve the absence of exact names during a passive read and its reply.
+/// The independently opened parent descriptor carries no account or registry lock.
+#[derive(Clone)]
+pub(super) struct AbsentReadNames(Arc<Mutex<AbsentReadNamesState>>);
+
+struct AbsentReadNamesState {
+    parent: File,
+    names: &'static [&'static CStr],
+    events: Option<EventQueue>,
+}
+
+impl AbsentReadNames {
+    pub(super) fn observe(
+        parent: &File,
+        names: &'static [&'static CStr],
+    ) -> Result<Self, Unconfirmed> {
+        let parent = File::open(descriptor_path(parent))?;
+        let events = EventQueue::open()?;
+        events.watch(
+            &parent,
+            libc::IN_CREATE
+                | libc::IN_DELETE
+                | libc::IN_MOVED_FROM
+                | libc::IN_MOVED_TO
+                | libc::IN_MOVE_SELF
+                | libc::IN_DELETE_SELF
+                | libc::IN_ATTRIB,
+        )?;
+        let observed = Self(Arc::new(Mutex::new(AbsentReadNamesState {
+            parent,
+            names,
+            events: Some(events),
+        })));
+        observed.current().then_some(observed).ok_or(Unconfirmed)
+    }
+
+    pub(super) fn current(&self) -> bool {
+        self.0.lock().is_ok_and(|mut state| state.current())
+    }
+}
+
+impl AbsentReadNamesState {
+    fn current(&mut self) -> bool {
+        let Some(events) = self.events.as_mut() else {
+            return false;
+        };
+        let names = self.names;
+        let unchanged = |queue: &mut EventQueue| {
+            queue.drain(|_, name| {
+                if name.is_empty() || names.iter().any(|required| required.to_bytes() == name) {
+                    return Err(Unconfirmed);
+                }
+                Ok(())
+            })
+        };
+        let current = unchanged(events).is_ok()
+            && names
+                .iter()
+                .all(|name| observed_leaf(&self.parent, name).is_ok_and(|found| found.is_none()))
+            && unchanged(events).is_ok();
+        if !current {
+            self.events = None;
+        }
+        current
     }
 }
 
@@ -185,16 +259,91 @@ impl PreparedRegistryContent {
     }
 }
 
-// mkdirat does not return the new directory's descriptor. Require the exact
-// creation and no intervening name transition while joining that descriptor.
+/// Deny-only continuity for exact child names, including a briefly created
+/// and removed namespace or unsupported SQLite sidecar while a reply waits.
+#[derive(Clone)]
+pub(in super::super) struct NamespaceContinuity {
+    names: Vec<CString>,
+    all_names: bool,
+    queue: Arc<Mutex<Option<EventQueue>>>,
+}
+
+impl NamespaceContinuity {
+    pub(in super::super) fn observe(parent: &File, names: &[&CStr]) -> Result<Self, Unconfirmed> {
+        Self::observe_names(parent, names, false)
+    }
+
+    pub(super) fn observe_all(parent: &File) -> Result<Self, Unconfirmed> {
+        Self::observe_names(parent, &[], true)
+    }
+
+    fn observe_names(parent: &File, names: &[&CStr], all_names: bool) -> Result<Self, Unconfirmed> {
+        let queue = EventQueue::open()?;
+        queue.watch(
+            parent,
+            libc::IN_CREATE
+                | libc::IN_DELETE
+                | libc::IN_MOVED_FROM
+                | libc::IN_MOVED_TO
+                | libc::IN_MOVE_SELF
+                | libc::IN_DELETE_SELF,
+        )?;
+        Ok(Self {
+            names: names.iter().map(|name| (*name).to_owned()).collect(),
+            all_names,
+            queue: Arc::new(Mutex::new(Some(queue))),
+        })
+    }
+
+    pub(in super::super) fn current(&self) -> bool {
+        let Ok(mut state) = self.queue.lock() else {
+            return false;
+        };
+        let Some(queue) = state.as_mut() else {
+            return false;
+        };
+        if queue
+            .drain(|_, name| {
+                if name.is_empty()
+                    || self.all_names
+                    || self
+                        .names
+                        .iter()
+                        .any(|expected| expected.to_bytes() == name)
+                {
+                    Err(Unconfirmed)
+                } else {
+                    Ok(())
+                }
+            })
+            .is_err()
+        {
+            *state = None;
+            return false;
+        }
+        true
+    }
+}
+
+// Bind a new object to its exact creation and require no intervening name
+// transition while joining its descriptor.
 pub(in super::super) struct ExpectedDirectoryCreation {
     queue: EventQueue,
     name: CString,
+    expected: u32,
     created: bool,
     disputed: bool,
 }
 impl ExpectedDirectoryCreation {
     pub(in super::super) fn observe(parent: &File, name: &CStr) -> Result<Self, Unconfirmed> {
+        Self::observe_creation(parent, name, libc::IN_CREATE | libc::IN_ISDIR)
+    }
+
+    pub(super) fn observe_file(parent: &File, name: &CStr) -> Result<Self, Unconfirmed> {
+        Self::observe_creation(parent, name, libc::IN_CREATE)
+    }
+
+    fn observe_creation(parent: &File, name: &CStr, expected: u32) -> Result<Self, Unconfirmed> {
         let queue = EventQueue::open()?;
         queue.watch(
             parent,
@@ -203,6 +352,7 @@ impl ExpectedDirectoryCreation {
         Ok(Self {
             queue,
             name: name.to_owned(),
+            expected,
             created: false,
             disputed: false,
         })
@@ -214,7 +364,7 @@ impl ExpectedDirectoryCreation {
         let mut created = self.created;
         let observed = self.queue.drain(|mask, name| {
             if self.name.to_bytes() == name {
-                if created || mask != (libc::IN_CREATE | libc::IN_ISDIR) {
+                if created || mask != self.expected {
                     return Err(Unconfirmed);
                 }
                 created = true;

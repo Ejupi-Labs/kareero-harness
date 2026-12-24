@@ -8,6 +8,17 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
+mod accepted_campaign_mail;
+mod report_revisions_visit;
+pub(crate) use accepted_campaign_mail::{
+    AcceptedCampaignMailEvidence, read_accepted_campaign_mail, write_accepted_campaign_mail,
+};
+pub(crate) use report_revisions_visit::{
+    change_ordinary_reports, read_the_recovered_personal_report_after_restart,
+    resolve_the_interrupted_personal_report_after_restart, retain_the_interrupted_personal_report,
+    retry_the_verified_personal_report_after_restart, verify_ordinary_report_changes,
+};
+
 struct ControlledApplicant {
     original: File,
     selection: ApplicantSelection,
@@ -15,8 +26,16 @@ struct ControlledApplicant {
 }
 
 impl ApplicantAuthority for ControlledApplicant {
-    fn hold(&self, _: &Path, _: Uuid) -> Result<Box<dyn HeldApplicantSelection + '_>, Unavailable> {
-        Ok(Box::new(ControlledSelection(self)))
+    fn permits(&self, _: ApplicantPurpose) -> bool {
+        true
+    }
+    fn with_hold(
+        &self,
+        _: &Path,
+        _: Uuid,
+        visit: &mut dyn FnMut(&dyn HeldApplicantSelection) -> Result<(), Unavailable>,
+    ) -> Result<(), Unavailable> {
+        visit(&ControlledSelection(self))
     }
 }
 struct ControlledSelection<'a>(&'a ControlledApplicant);
@@ -127,6 +146,104 @@ impl Workspace {
                 posting.reference(held.goal),
             ))
         })
+    }
+}
+
+#[test]
+fn the_personal_return_rejects_lost_ownership_and_transfers_without_an_unavailable_private_read() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let profile = temp.path().join("profile");
+    fs::create_dir(&profile).unwrap();
+    fs::set_permissions(&profile, fs::Permissions::from_mode(0o700)).unwrap();
+    let (goal, rows) = crate::campaign::save_personal_report_occurrences(&profile);
+    let applicant = Workspace {
+        caller: Caller {
+            window: "main".into(),
+            profile: profile.clone(),
+        },
+        applicant: ControlledApplicant {
+            original: File::open(&profile).unwrap(),
+            selection: ApplicantSelection {
+                applicant_id: Uuid::new_v4(),
+                enrollment_generation: Uuid::new_v4(),
+                selection_generation: Uuid::new_v4(),
+            },
+            active: AtomicBool::new(true),
+        },
+        goal,
+        rows: rows.to_vec(),
+    };
+    let entries = Entries::default();
+    let open = || {
+        let direct = applicant.parent(&entries, applicant.goal, Some(&applicant.applicant));
+        applicant
+            .enter(&entries, direct, applicant.rows[0])
+            .unwrap()
+    };
+    let original = open();
+    applicant.applicant.active.store(false, Ordering::Release);
+    assert!(
+        entries
+            .return_personal_application_history(&applicant.caller, original, &applicant.applicant)
+            .is_err()
+    );
+    applicant.applicant.active.store(true, Ordering::Release);
+
+    let child = open();
+    let files = contents(&profile);
+    let wrong_window = Caller {
+        window: "other".into(),
+        profile: profile.clone(),
+    };
+    assert!(
+        entries
+            .return_personal_application_history(&wrong_window, child, &applicant.applicant)
+            .is_err()
+    );
+    let returned = entries
+        .return_personal_application_history(&applicant.caller, child, &applicant.applicant)
+        .unwrap();
+    assert_ne!(returned.entry, child);
+    assert_eq!(
+        serde_json::to_value(&returned).unwrap(),
+        serde_json::json!({"entry": returned.entry, "summary": null})
+    );
+    assert!(
+        entries
+            .return_personal_application_history(&applicant.caller, child, &applicant.applicant)
+            .is_err()
+    );
+    assert!(
+        entries
+            .return_personal_application_history(
+                &applicant.caller,
+                returned.entry,
+                &applicant.applicant
+            )
+            .is_err()
+    );
+    assert_eq!(contents(&profile), files);
+    assert!(
+        applicant
+            .enter(&entries, returned.entry, applicant.rows[1])
+            .is_ok()
+    );
+}
+
+#[test]
+fn personal_history_return_input_contains_only_the_existing_child_handle() {
+    let entry = Uuid::new_v4();
+    let input: EntryInput = serde_json::from_value(serde_json::json!({"entry": entry})).unwrap();
+    assert_eq!(handle(input).unwrap(), entry);
+    for value in [
+        serde_json::json!({"entry": entry, "row": {"campaignId": entry, "assessmentId": entry}}),
+        serde_json::json!({"entry": entry, "summary": null}),
+        serde_json::json!({"entry": entry, "applicant": entry}),
+        serde_json::json!({}),
+    ] {
+        assert!(serde_json::from_value::<EntryInput>(value).is_err());
     }
 }
 
@@ -495,4 +612,602 @@ pub(crate) fn with_fixture_navigation_during_save<T>(
         assert!(workspace.read(&entries, child).is_err());
         result
     })
+}
+
+/// The actual native applicant and original Direct History child supply every
+/// report operation. External discovery and posting content are supplied offline;
+/// the actual settled applicant profile retains all native Campaign records.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct OrdinaryReportEvidence {
+    goal: Uuid,
+    campaign: Uuid,
+    assessment: Uuid,
+    namesake_assessment: Uuid,
+    campaign_attempt: Uuid,
+    requests: Vec<Value>,
+    receipts: Vec<Value>,
+    unrelated: BTreeMap<String, String>,
+}
+
+fn report_entry(
+    profile: &Path,
+    config: &Path,
+    goal: Uuid,
+    row: ShortlistRow,
+    role: &str,
+) -> (
+    Entries,
+    Caller,
+    crate::applicant_enrollment_bootstrap::linux::anchor::FirstApplicantAuthority,
+    Uuid,
+) {
+    open_report_entry(profile, config, goal, row, |phase| {
+        println!("\nKAREERO_REPORT_PROGRESS {role} {phase}");
+    })
+}
+
+fn open_report_entry(
+    profile: &Path,
+    config: &Path,
+    goal: Uuid,
+    row: ShortlistRow,
+    mut progress: impl FnMut(&str),
+) -> (
+    Entries,
+    Caller,
+    crate::applicant_enrollment_bootstrap::linux::anchor::FirstApplicantAuthority,
+    Uuid,
+) {
+    use crate::applicant_enrollment_bootstrap::linux::anchor::FirstApplicantAuthority;
+    let authority = FirstApplicantAuthority::new(config.to_path_buf());
+    let entries = Entries::default();
+    let caller = Caller {
+        window: "main".into(),
+        profile: profile.to_path_buf(),
+    };
+    let direct = entries.begin_open().unwrap();
+    entries
+        .accept_goal_with_applicant(&caller, direct, goal, Some(&authority))
+        .unwrap();
+    let captured = entries.get(&caller, direct).unwrap().applicant.unwrap();
+    authority
+        .with_purpose_hold(
+            ApplicantPurpose::PriorApplicationHistory,
+            profile,
+            goal,
+            &mut |held| {
+                assert_eq!(held.selection()?, captured);
+                Ok(())
+            },
+        )
+        .unwrap();
+    progress("applicant");
+    let child = entries
+        .open_application_history(&caller, direct, row, &authority)
+        .unwrap();
+    entries
+        .with_application_history(&caller, child, &authority, |held, posting| {
+            assert_eq!(held.applicant, captured);
+            assert_eq!(posting.assessment_id, row.assessment_id);
+            assert_eq!(posting.binding.campaign_id, row.campaign_id);
+            held.check_current()
+        })
+        .unwrap();
+    progress("history");
+    (entries, caller, authority, child)
+}
+
+fn unrelated_report_state(profile: &Path, config: &Path) -> BTreeMap<String, String> {
+    use sha2::{Digest, Sha256};
+    fn walk(root: &Path, current: &Path, scope: &str, hashes: &mut BTreeMap<String, String>) {
+        for entry in fs::read_dir(current).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            let kind = entry.file_type().unwrap();
+            if kind.is_dir() {
+                walk(root, &path, scope, hashes);
+                continue;
+            }
+            assert!(kind.is_file(), "unexpected original fixture object");
+            if matches!(
+                entry.file_name().to_str().unwrap(),
+                "prior-application-reports.owner"
+                    | "prior-application-reports.spent"
+                    | "prior-application-reports.sqlite3"
+                    | "prior-application-reports.sqlite3-journal"
+            ) {
+                continue;
+            }
+            let label = format!(
+                "{scope}/{}",
+                path.strip_prefix(root).unwrap().to_str().unwrap()
+            );
+            let digest = format!("{:x}", Sha256::digest(fs::read(&path).unwrap()));
+            assert!(hashes.insert(label, digest).is_none());
+        }
+    }
+    let mut result = BTreeMap::new();
+    walk(profile, profile, "profile", &mut result);
+    walk(config, config, "config", &mut result);
+    result
+}
+
+fn assert_campaign_email(
+    entries: &Entries,
+    caller: &Caller,
+    authority: &dyn ApplicantAuthority,
+    child: Uuid,
+    posting: &Value,
+    attempt: Option<Uuid>,
+) {
+    let body = entries
+        .read_original_campaign_email(caller, child, authority)
+        .unwrap();
+    let actual: Value = serde_json::from_str(&body).unwrap();
+    let expected = match attempt {
+        Some(reference) => {
+            assert_eq!(posting["title"], "Synthetic bakery posting");
+            serde_json::json!({
+                "status": "uncertain", "posting": posting, "reference": reference,
+                "preview": "Synthetic bakery posting", "receipt": null,
+            })
+        }
+        None => serde_json::json!({ "status": "proved_empty", "posting": posting }),
+    };
+    assert!(
+        actual == expected,
+        "Campaign email returned a different posting or attempt"
+    );
+}
+
+pub(crate) fn write_ordinary_reports(profile: &Path, config: &Path) -> OrdinaryReportEvidence {
+    use crate::prior_application_history::ReportRequest;
+    let (goal, [row, namesake_row], campaign_attempt) =
+        crate::campaign::save_report_email_occurrences(profile);
+    assert_eq!(namesake_row.campaign_id, row.campaign_id);
+    assert_ne!(namesake_row.assessment_id, row.assessment_id);
+    println!("\nKAREERO_REPORT_PROGRESS writer campaign");
+    let (entries, caller, authority, child) = report_entry(profile, config, goal, row, "writer");
+    let before = unrelated_report_state(profile, config);
+    let read = |child| -> Value {
+        serde_json::from_str(
+            &entries
+                .with_original_history_authority(&caller, child, &authority, read_personal_report)
+                .unwrap(),
+        )
+        .unwrap()
+    };
+    let offer = |child| -> Value {
+        serde_json::from_str(
+            &entries
+                .with_original_history_authority(&caller, child, &authority, offer_personal_report)
+                .unwrap(),
+        )
+        .unwrap()
+    };
+    let effect = |child, request: &Value, save: bool| -> Result<Value, Unavailable> {
+        let request: ReportRequest = serde_json::from_value(request.clone()).unwrap();
+        let body = entries.with_original_history_authority(
+            &caller,
+            child,
+            &authority,
+            |held, posting, original, selected| {
+                if save {
+                    save_personal_report(held, posting, original, selected, &request)
+                } else {
+                    check_personal_report(held, posting, selected, &request)
+                }
+            },
+        )?;
+        Ok(serde_json::from_str(&body).unwrap())
+    };
+    let empty = read(child);
+    assert_eq!(empty["kind"], "available");
+    assert_eq!(empty["newReport"], "offered");
+    assert_eq!(empty["reports"], serde_json::json!([]));
+    assert_eq!(empty["originals"], serde_json::json!([]));
+    assert_campaign_email(
+        &entries,
+        &caller,
+        &authority,
+        child,
+        &empty["posting"],
+        Some(campaign_attempt),
+    );
+    println!("\nKAREERO_REPORT_PROGRESS writer empty");
+    let first = offer(child);
+    assert!(first["posting"] == empty["posting"]);
+    println!("\nKAREERO_REPORT_PROGRESS writer offer");
+    let first_request = serde_json::json!({"requestId": first["requestId"], "reportedChannel":"unknown", "applicationDate":null});
+    let mut invalid = first_request.clone();
+    invalid["applicationDate"] = Value::from("2025-02-29");
+    assert!(effect(child, &invalid, true).is_err());
+    assert_eq!(read(child)["reports"], serde_json::json!([]));
+    println!("\nKAREERO_REPORT_PROGRESS writer invalid_date");
+    // Discard the first Save response and recover only by the passive original Check.
+    let _ = effect(child, &first_request, true).unwrap();
+    println!("\nKAREERO_REPORT_PROGRESS writer first_save");
+    let first_receipt = effect(child, &first_request, false).unwrap();
+    assert_eq!(first_receipt["kind"], "committed_original");
+    assert!(first_receipt["requestId"] == first_request["requestId"]);
+    assert!(first_receipt["posting"] == first["posting"]);
+    assert_eq!(first_receipt["report"]["reportedChannel"], "unknown");
+    assert_eq!(first_receipt["report"]["applicationDate"], Value::Null);
+    assert_campaign_email(
+        &entries,
+        &caller,
+        &authority,
+        child,
+        &first_receipt["posting"],
+        Some(campaign_attempt),
+    );
+    println!("\nKAREERO_REPORT_PROGRESS writer first_check");
+    assert!(effect(child, &first_request, true).unwrap() == first_receipt);
+    println!("\nKAREERO_REPORT_PROGRESS writer replay");
+    let mut changed = first_request.clone();
+    changed["reportedChannel"] = Value::from("email");
+    assert!(effect(child, &changed, true).is_err());
+    println!("\nKAREERO_REPORT_PROGRESS writer conflict");
+    let second = offer(child);
+    assert!(second["posting"] == first["posting"] && second["requestId"] != first["requestId"]);
+    println!("\nKAREERO_REPORT_PROGRESS writer second_offer");
+    let second_request = serde_json::json!({"requestId":second["requestId"],"reportedChannel":"email","applicationDate":"2024-02-29"});
+    let second_receipt = effect(child, &second_request, true).unwrap();
+    assert_eq!(second_receipt["kind"], "committed_original");
+    assert!(second_receipt["report"]["reportId"] != first_receipt["report"]["reportId"]);
+    assert_eq!(second_receipt["report"]["applicationDate"], "2024-02-29");
+    println!("\nKAREERO_REPORT_PROGRESS writer second_save");
+    let reports = read(child);
+    assert!(
+        reports["originals"][0]["receipt"] == first_receipt
+            && reports["originals"][1]["receipt"] == second_receipt
+    );
+    assert_eq!(reports["reports"].as_array().unwrap().len(), 2);
+    assert_eq!(reports["originals"].as_array().unwrap().len(), 2);
+    println!("\nKAREERO_REPORT_PROGRESS writer retained_pair");
+    assert_campaign_email(
+        &entries,
+        &caller,
+        &authority,
+        child,
+        &reports["posting"],
+        Some(campaign_attempt),
+    );
+    println!("\nKAREERO_REPORT_PROGRESS writer original_email");
+    // A real namesake is a distinct selected official occurrence.
+    let direct = entries
+        .return_to_saved_goal(&caller, child, &authority)
+        .unwrap();
+    let namesake = entries
+        .open_application_history(&caller, direct, namesake_row, &authority)
+        .unwrap();
+    let other = read(namesake);
+    assert_empty_namesake(&first["posting"], &other);
+    assert!(
+        entries
+            .read_original_campaign_email(&caller, child, &authority)
+            .is_err()
+    );
+    assert_campaign_email(
+        &entries,
+        &caller,
+        &authority,
+        namesake,
+        &other["posting"],
+        None,
+    );
+    println!("\nKAREERO_REPORT_PROGRESS writer sibling_email");
+    for original in [&first_request, &second_request] {
+        assert_eq!(
+            effect(namesake, original, false).unwrap()["kind"],
+            "unavailable"
+        );
+    }
+    println!("\nKAREERO_REPORT_PROGRESS writer namesake");
+    assert!(
+        before == unrelated_report_state(profile, config),
+        "unrelated native records changed"
+    );
+    println!("\nKAREERO_REPORT_PROGRESS writer unrelated");
+    OrdinaryReportEvidence {
+        goal,
+        campaign: row.campaign_id,
+        assessment: row.assessment_id,
+        namesake_assessment: namesake_row.assessment_id,
+        campaign_attempt,
+        requests: vec![first_request, second_request],
+        receipts: vec![first_receipt, second_receipt],
+        unrelated: before,
+    }
+}
+
+fn assert_empty_namesake(original_posting: &Value, other: &Value) {
+    assert_eq!(other["kind"], "available");
+    assert_eq!(other["posting"]["goalTitle"], original_posting["goalTitle"]);
+    assert_eq!(other["posting"]["title"], original_posting["title"]);
+    assert_eq!(
+        other["posting"]["organization"],
+        original_posting["organization"]
+    );
+    assert_ne!(other["posting"]["sourceUrl"], original_posting["sourceUrl"]);
+    assert_eq!(other["reports"], serde_json::json!([]));
+    assert_eq!(other["originals"], serde_json::json!([]));
+}
+
+pub(crate) fn read_ordinary_reports(
+    profile: &Path,
+    config: &Path,
+    evidence: &OrdinaryReportEvidence,
+) {
+    use crate::prior_application_history::ReportRequest;
+    let row = ShortlistRow {
+        campaign_id: evidence.campaign,
+        assessment_id: evidence.assessment,
+    };
+    let (entries, caller, authority, child) =
+        report_entry(profile, config, evidence.goal, row, "reader");
+    let projection: Value = serde_json::from_str(
+        &entries
+            .with_original_history_authority(&caller, child, &authority, read_personal_report)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(projection["kind"], "available");
+    assert_eq!(projection["reports"].as_array().unwrap().len(), 2);
+    assert_eq!(projection["originals"].as_array().unwrap().len(), 2);
+    assert_eq!(evidence.requests.len(), 2);
+    assert_eq!(evidence.receipts.len(), 2);
+    println!("\nKAREERO_REPORT_PROGRESS reader retained_pair");
+    let check = |selected_child, request: &Value| -> Value {
+        let request: ReportRequest = serde_json::from_value(request.clone()).unwrap();
+        serde_json::from_str(
+            &entries
+                .with_original_history_authority(
+                    &caller,
+                    selected_child,
+                    &authority,
+                    |held, posting, _, selected| {
+                        check_personal_report(held, posting, selected, &request)
+                    },
+                )
+                .unwrap(),
+        )
+        .unwrap()
+    };
+    for (index, request) in evidence.requests.iter().enumerate() {
+        let reply = check(child, request);
+        assert_eq!(reply["kind"], "committed_original");
+        assert!(reply["requestId"] == request["requestId"]);
+        assert_eq!(reply["posting"], projection["posting"]);
+        assert!(
+            reply == evidence.receipts[index] && projection["originals"][index]["receipt"] == reply
+        );
+        if index == 0 {
+            println!("\nKAREERO_REPORT_PROGRESS reader first_check");
+        } else {
+            println!("\nKAREERO_REPORT_PROGRESS reader second_check");
+        }
+    }
+    // A competing packet owner must not block reading the personal receipts.
+    crate::campaign_document_packet::while_enrolled_packet_is_busy(profile, || {
+        assert!(
+            entries
+                .read_original_campaign_email(&caller, child, &authority)
+                .is_err()
+        );
+        assert!(check(child, &evidence.requests[0]) == evidence.receipts[0]);
+    });
+    assert_campaign_email(
+        &entries,
+        &caller,
+        &authority,
+        child,
+        &projection["posting"],
+        Some(evidence.campaign_attempt),
+    );
+    println!("\nKAREERO_REPORT_PROGRESS reader original_email");
+    // Select the sibling from the same real goal in this fresh process and
+    // establish its own available empty history and refusal of crossed originals.
+    let direct = entries
+        .return_to_saved_goal(&caller, child, &authority)
+        .unwrap();
+    assert_ne!(row.assessment_id, evidence.namesake_assessment);
+    let namesake = entries
+        .open_application_history(
+            &caller,
+            direct,
+            ShortlistRow {
+                campaign_id: evidence.campaign,
+                assessment_id: evidence.namesake_assessment,
+            },
+            &authority,
+        )
+        .unwrap();
+    let other: Value = serde_json::from_str(
+        &entries
+            .with_original_history_authority(&caller, namesake, &authority, read_personal_report)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_empty_namesake(&projection["posting"], &other);
+    assert!(
+        entries
+            .read_original_campaign_email(&caller, child, &authority)
+            .is_err()
+    );
+    // No original packet is required for a proved absence on the sibling.
+    crate::campaign_document_packet::while_enrolled_packet_is_busy(profile, || {
+        assert_campaign_email(
+            &entries,
+            &caller,
+            &authority,
+            namesake,
+            &other["posting"],
+            None,
+        );
+    });
+    println!("\nKAREERO_REPORT_PROGRESS reader sibling_email");
+    for request in &evidence.requests {
+        assert_eq!(check(namesake, request)["kind"], "unavailable");
+    }
+    println!("\nKAREERO_REPORT_PROGRESS reader namesake");
+    assert!(
+        evidence.unrelated == unrelated_report_state(profile, config),
+        "other native records changed during the cold read"
+    );
+    println!("\nKAREERO_REPORT_PROGRESS reader unrelated");
+}
+
+#[test]
+fn report_changes_accept_only_a_current_child_and_the_original_record() {
+    use serde_json::{from_value, json};
+    let entry = Uuid::new_v4();
+    let identity = json!({"reportId": Uuid::new_v4(), "originalRequestId": Uuid::new_v4()});
+    let read = json!({"entry": entry, "identity": identity, "afterRevision": null});
+    let offer =
+        json!({"entry":entry, "identity":identity, "expectedRevision":1, "action":"correct"});
+    assert!(from_value::<ReadChangesInput>(read.clone()).is_ok());
+    assert!(from_value::<ChangeOfferInput>(offer.clone()).is_ok());
+    for name in ["entry", "identity", "afterRevision"] {
+        let mut missing = read.clone();
+        missing.as_object_mut().unwrap().remove(name);
+        assert!(from_value::<ReadChangesInput>(missing).is_err());
+    }
+    for bad in [
+        json!(0),
+        json!(-1),
+        json!(1.5),
+        json!(9_007_199_254_740_992_i64),
+    ] {
+        let mut invalid = read.clone();
+        invalid["afterRevision"] = bad.clone();
+        assert!(from_value::<ReadChangesInput>(invalid).is_err());
+        let mut invalid = offer.clone();
+        invalid["expectedRevision"] = bad;
+        assert!(from_value::<ChangeOfferInput>(invalid).is_err());
+    }
+    for name in ["reportId", "originalRequestId"] {
+        let mut invalid = read.clone();
+        invalid["identity"][name] = json!(Uuid::nil());
+        assert!(from_value::<ReadChangesInput>(invalid).is_err());
+    }
+    for name in ["path", "applicant", "posting", "timestamp", "permission"] {
+        let mut invalid = offer.clone();
+        invalid[name] = json!(true);
+        assert!(from_value::<ChangeOfferInput>(invalid).is_err());
+    }
+    let mut invalid = offer.clone();
+    invalid["identity"]["goal"] = json!(Uuid::new_v4());
+    assert!(from_value::<ChangeOfferInput>(invalid).is_err());
+    let mut invalid = offer;
+    invalid["action"] = json!("send");
+    assert!(from_value::<ChangeOfferInput>(invalid).is_err());
+}
+
+#[test]
+fn correction_needs_a_calendar_choice_and_withdrawal_cannot_change_reported_fields() {
+    use serde_json::{from_value, json};
+    let entry = Uuid::new_v4();
+    let request = json!({
+        "action":"correct", "requestId":Uuid::new_v4(), "reportId":Uuid::new_v4(),
+        "originalRequestId":Uuid::new_v4(), "expectedRevision":1,
+        "reportedChannel":"email", "applicationDate":null
+    });
+    let accepted = |request: &Value| {
+        from_value::<ChangeRequestInput>(json!({"entry": entry, "request": request})).is_ok()
+    };
+    assert!(accepted(&request));
+    let mut known = request.clone();
+    known["applicationDate"] = json!("2024-02-29");
+    assert!(accepted(&known));
+    for (name, value) in [
+        ("expectedRevision", json!(0)),
+        ("expectedRevision", json!(9_007_199_254_740_992_i64)),
+        ("applicationDate", json!("2023-02-29")),
+        ("reportedChannel", json!("cancel")),
+        ("requestId", request["originalRequestId"].clone()),
+        ("reportId", json!(Uuid::nil())),
+        ("confirmedBy", json!("renderer")),
+    ] {
+        let mut invalid = request.clone();
+        invalid[name] = value;
+        assert!(!accepted(&invalid));
+    }
+    let mut withdraw = request.clone();
+    withdraw.as_object_mut().unwrap().remove("applicationDate");
+    assert!(!accepted(&withdraw));
+    withdraw["action"] = json!("withdraw");
+    assert!(!accepted(&withdraw));
+    withdraw.as_object_mut().unwrap().remove("reportedChannel");
+    assert!(accepted(&withdraw));
+    withdraw["applicationDate"] = Value::Null;
+    assert!(!accepted(&withdraw));
+    for invalid in [
+        json!({"entry":Uuid::nil(), "request":request}),
+        json!({"entry":entry, "request":request,"posting":{}}),
+    ] {
+        assert!(from_value::<ChangeRequestInput>(invalid).is_err());
+    }
+}
+
+mod campaign_email;
+
+// A missing date would otherwise deserialize as None and silently stand in
+// for explicit "unknown". Recovery uses only the exact frozen wire request.
+#[test]
+fn report_recovery_requires_all_original_fields_and_separate_consent() {
+    use serde_json::json;
+    let known = json!({"entry":Uuid::new_v4(),"saveNumber":3,
+        "request":{"requestId":Uuid::new_v4(),"reportedChannel":"email","applicationDate":null}});
+    let prepare =
+        |input: &Value| serde_json::from_value::<PrepareReportRetryInput>(input.clone()).is_ok();
+    let retry = |input: &Value| serde_json::from_value::<RetryReportInput>(input.clone()).is_ok();
+    assert!(prepare(&known) && !retry(&known));
+    let mut accepted = known.clone();
+    accepted["consentId"] = json!(Uuid::new_v4());
+    assert!(retry(&accepted) && !prepare(&accepted));
+    for field in ["entry", "saveNumber", "request"] {
+        let mut missing = known.clone();
+        missing.as_object_mut().unwrap().remove(field);
+        assert!(!prepare(&missing));
+        missing["consentId"] = accepted["consentId"].clone();
+        assert!(!retry(&missing));
+    }
+    for field in ["requestId", "reportedChannel", "applicationDate"] {
+        let mut missing = known.clone();
+        missing["request"].as_object_mut().unwrap().remove(field);
+        assert!(!prepare(&missing));
+        missing["consentId"] = accepted["consentId"].clone();
+        assert!(!retry(&missing));
+    }
+    for (field, value) in [
+        ("entry", json!(Uuid::nil())),
+        ("saveNumber", json!(0)),
+        ("saveNumber", json!(9_007_199_254_740_992_i64)),
+        ("applicant", json!(Uuid::new_v4())),
+        ("posting", json!({})),
+        ("saveNumber", json!(1.5)),
+    ] {
+        let mut malformed = known.clone();
+        malformed[field] = value;
+        assert!(!prepare(&malformed));
+        malformed["consentId"] = accepted["consentId"].clone();
+        assert!(!retry(&malformed));
+    }
+    for (field, value) in [
+        ("requestId", json!(Uuid::nil())),
+        ("reportedChannel", json!("automatic")),
+        ("newFields", json!({})),
+        ("applicationDate", json!(false)),
+    ] {
+        let mut malformed = known.clone();
+        malformed["request"][field] = value;
+        assert!(!prepare(&malformed));
+        malformed["consentId"] = accepted["consentId"].clone();
+        assert!(!retry(&malformed));
+    }
+    for consent in [Value::Null, json!(Uuid::nil()), json!("wrong")] {
+        accepted["consentId"] = consent;
+        assert!(!retry(&accepted));
+    }
 }

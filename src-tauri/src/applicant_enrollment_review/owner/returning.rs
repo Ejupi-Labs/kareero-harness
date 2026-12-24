@@ -122,7 +122,14 @@ impl ApplicantSetupReviews {
         }) {
             return NamedEnrollmentResult::Held;
         }
+        #[cfg(test)]
+        read_observer::observe(read_observer::Point::BeforeOpen);
+        // This call cannot be skipped after OpenCall; the cut above is before admission.
+        #[cfg(test)]
+        read_observer::observe(read_observer::Point::OpenCall);
         let result = read_returning(config, workspace, |snapshot| {
+            #[cfg(test)]
+            read_observer::observe(read_observer::Point::BeforeProjection);
             self.0
                 .lock()
                 .ok()
@@ -159,5 +166,42 @@ impl ApplicantSetupReviews {
             .map_or(NamedEnrollmentResult::Held, |token| {
                 self.returning_admitted(config, workspace, token)
             })
+    }
+}
+
+// Observations for the isolated native return tests only. Neither boundary
+// changes the ordinary return owner or admits a writing preference action.
+#[cfg(test)]
+pub(super) mod read_observer {
+    use std::cell::RefCell;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum Point {
+        BeforeOpen,
+        OpenCall,
+        BeforeProjection,
+    }
+
+    type Observer = Box<dyn FnMut(Point)>;
+    thread_local! {
+        static OBSERVER: RefCell<Option<Observer>> = const { RefCell::new(None) };
+    }
+
+    pub(crate) fn install(observer: impl FnMut(Point) + 'static) {
+        OBSERVER.with(|slot| assert!(slot.replace(Some(Box::new(observer))).is_none()));
+    }
+
+    pub(crate) fn clear() {
+        OBSERVER.with(|slot| {
+            let _ = slot.replace(None);
+        });
+    }
+
+    pub(in super::super) fn observe(point: Point) {
+        OBSERVER.with(|slot| {
+            if let Some(observer) = slot.borrow_mut().as_mut() {
+                observer(point);
+            }
+        });
     }
 }

@@ -4,6 +4,7 @@ import { createNativeCampaignReviewedMaterial, createNativeCvDraftService } from
 import type { MaterialRequest } from './campaign-reviewed-material';
 import { draftFixture, fixtureId } from './campaign-cv-draft.test-fixture';
 import { occurrence, wordingKey, type WordingRequest, type WordingReview } from './campaign-cv-wording';
+import { createWritingPreferenceAdapter } from './native-writing-preference-command';
 
 const id = (n: number) => `00000000-0000-4000-8000-${n.toString().padStart(12, '0')}`;
 const context = { campaignId: id(1), assessmentId: id(2), selection: { goalId: id(3), vacancyId: id(4), postingIndex: null, revision: 'a'.repeat(64) } };
@@ -45,6 +46,45 @@ describe('native reviewed campaign material adapter', () => {
       ['campaign_cv_wording', { input: { action: 'stage', request: { request, reviewDigest: review.reviewDigest, accuracyConfirmed: true } } }],
       ['campaign_cv_wording', { input: { action: 'commit', request: key } }],
     ]);
+  });
+
+  it('keeps a Panta letter source-only in the default native factory even with the writing adapter', async () => {
+    const root = document.body.appendChild(document.createElement('main'));
+    const pantaContext = { ...context, campaignId: undefined, pantaContextId: id(15) };
+    const writing = vi.fn(async () => { throw new Error('Unexpected protected writing command'); });
+    const call = vi.fn<(name: string, args?: Record<string, unknown>) => Promise<unknown>>(async (name, args) => {
+      if (name === 'list_profile_facts') return { facts: [fact] };
+      if (name === 'list_career_documents') return { documents: [], nextBefore: null };
+      if (name === 'list_campaign_materials') return { reviews: [], nextBefore: null };
+      if (name === 'read_campaign_cv_draft') return null;
+      if (name === 'review_campaign_material') {
+        const input = args!.input as MaterialRequest;
+        return { operation, contentDigest: doc.contentDigest, state: 'reviewed', document: null,
+          draft: { request: input, facts: [fact], paragraphs: [{ text: 'Synthetic opportunity', provenance: { kind: 'opportunity' } },
+            { text: fact.contribution, provenance: { kind: 'fact', id: fact.id, revision: fact.revision } }],
+            eligibility: { goalId: context.selection.goalId, assessmentId: context.assessmentId, vacancySourceIdentity: identity,
+              observationRevision: { identity, ...version }, selectedFacts: [] }, source: { goalId: context.selection.goalId,
+              vacancyId: context.selection.vacancyId, listingTitle: 'Synthetic opportunity', officialSource: { ...identity, ...version } } } };
+      }
+      throw new Error('Unexpected command ' + name);
+    });
+    const view = createNativeCampaignReviewedMaterial({ context: pantaContext, onBack: vi.fn(), call,
+      writingPreferences: createWritingPreferenceAdapter(writing, () => id(16)), makeId: () => operation.operationId });
+    try {
+      view.mount(root); await flush();
+      const lang = root.querySelector<HTMLInputElement>('[data-material-focus="language"]')!;
+      lang.value = 'fr-CH'; lang.dispatchEvent(new Event('input'));
+      root.querySelector<HTMLInputElement>(`[data-material-focus="fact-${fact.id}"]`)!.click(); await flush();
+      expect(root.querySelector('[data-material-focus="check-local-letter"]')).toBeNull();
+      expect(root.querySelector('[data-material-focus="prepare-local-letter"]')).toBeNull();
+      root.querySelector<HTMLButtonElement>('[data-material-focus="review"]')!.click(); await flush();
+      const reviews = call.mock.calls.filter(([name]) => name === 'review_campaign_material');
+      expect(reviews).toEqual([['review_campaign_material', { input: { ...pantaContext, operationId: operation.operationId,
+        kind: 'letter', language: 'fr-CH', facts: [{ id: fact.id, revision: fact.revision, wording: fact.contribution }], narrative: null } }]]);
+      expect(root.querySelector('[data-material-focus="review-heading"]')?.textContent).toBe('Review draft text');
+      expect(root.querySelector('.local-letter-passage')).toBeNull();
+      expect(writing).not.toHaveBeenCalled();
+    } finally { view.dispose(); }
   });
 
   it.each(['confirmed Save', 'explicit Check after uncertain Save'] as const)('uses the intentional generic Materials path for %s', async path => {

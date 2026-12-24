@@ -51,6 +51,54 @@ beforeEach(()=>{root=document.createElement('main');document.body.append(root);i
 afterEach(()=>{instance?.dispose();document.getSelection()?.removeAllRanges();document.documentElement.scrollTop=0;document.body.replaceChildren();vi.useRealTimers();});
 
 describe('career profile',()=>{
+  it.each([true, false, undefined])('discloses local writing storage before enrollment and reports its own result %s', async writingPrepared => {
+    const confirm = vi.fn(async () => ({
+      status: 'confirmed' as const, reviewId: ids[2], presentation: proposedApplicant, restartVerified: true, writingPrepared,
+    }));
+    setup(async () => proposedApplicant, {
+      preparesWriting: true, firstUse: async () => ({ status: 'ready' }), confirm, check: vi.fn(),
+    });
+    await flush();
+    action('applicant-setup').click(); await flush();
+    nameApplicant(); action('review-separate-applicant').focus(); action('review-separate-applicant').click(); await flush();
+    expect(document.activeElement?.getAttribute('data-focus')).toBe('applicant-proposal-heading');
+    const disclosure = root.querySelector('#applicant-writing-disclosure');
+    expect(disclosure?.textContent).toContain('empty space for writing preferences on this device');
+    expect(disclosure?.textContent).toContain('No direction will be saved.');
+    for (const element of [document.activeElement, action('confirm-applicant')]) {
+      expect(element?.getAttribute('aria-describedby')).toBe('applicant-proposal-name applicant-proposal-workspace applicant-writing-disclosure');
+    }
+    expect(confirm).not.toHaveBeenCalled();
+    action('confirm-applicant').focus();
+    action('confirm-applicant').click(); await flush();
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(ids[2]);
+    const status = root.querySelector('[data-focus="applicant-enrollment-status"]');
+    expect(document.activeElement).toBe(status);
+    expect(status?.textContent).toBe('Applicant confirmed for this workspace.' + (
+      writingPrepared === true ? ' You can now set writing preferences in Settings.'
+        : writingPrepared === false ? ' Writing preferences are unavailable. You can continue without them.' : ''
+    ));
+    expect(status?.getAttribute('aria-describedby')).toBe('applicant-proposal-name applicant-proposal-workspace');
+    expect(root.querySelector('#applicant-writing-disclosure')).toBeNull();
+    expect(root.querySelector('[data-profile-action="confirm-applicant"]')).toBeNull();
+  });
+
+  it('keeps a passive writing storage check about enrollment only', async () => {
+    const confirm = vi.fn();
+    setup(vi.fn(), {
+      preparesWriting: true, firstUse: async () => ({ status: 'original', reviewId: ids[2] }), confirm,
+      check: async () => ({
+        status: 'confirmed', reviewId: ids[2], presentation: proposedApplicant, restartVerified: true, writingPrepared: true,
+      }),
+    });
+    await flush();
+    action('applicant-setup').click(); await flush();
+    action('check-applicant').click(); await flush();
+    expect(root.querySelector('[data-focus="applicant-enrollment-status"]')?.textContent).toBe('Applicant confirmed for this workspace.');
+    expect(root.querySelector('#applicant-writing-disclosure')).toBeNull();
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
   it.each(['acknowledged', 'missed'])('rechecks the exact scope after an %s confirmation', async (delivery) => {
     const confirmed = { status: 'confirmed' as const, reviewId: ids[2], presentation: proposedApplicant };
     const original = deferred<typeof confirmed>();

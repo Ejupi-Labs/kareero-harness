@@ -419,6 +419,7 @@ impl OriginalRegistryPair<'_> {
         reviewed: &ReviewedPreparation,
         evidence: &OriginalEnrollment,
         watch: impl Fn(&File) -> Result<(), Unconfirmed>,
+        first_only: bool,
     ) -> Result<ReturningEnrollment, PrivateStoreUnavailable> {
         let scope = self.identity().map_err(|_| PrivateStoreUnavailable)?;
         let child = self
@@ -475,6 +476,26 @@ impl OriginalRegistryPair<'_> {
                     })
                     .ok_or(PrivateStoreUnavailable)?;
             let (active, active_child, active_root) = selection::read_active(rows)?;
+            if first_only {
+                let single: bool = rows.query_row(
+                    "SELECT (SELECT count(*) FROM applicant_namespace_intents) = 1
+                         AND (SELECT count(*) FROM applicant_bindings) = 1
+                         AND (SELECT count(*) FROM applicant_receipts) = 1
+                         AND (SELECT count(*) FROM applicant_selection) = 1",
+                    [],
+                    |row| row.get(0),
+                )?;
+                if !single
+                    || active != evidence.receipt
+                    || active_child != evidence.writing_child
+                    || active_root != evidence.writing_original
+                    || active.applicant_id.is_nil()
+                    || active.enrollment_generation.is_nil()
+                    || active.selection_generation.is_nil()
+                {
+                    return Err(PrivateStoreUnavailable);
+                }
+            }
             let active_directory = self
                 .open_writing_root(active_child, &active_root)
                 .map_err(|_| PrivateStoreUnavailable)?;
@@ -584,7 +605,7 @@ impl<C: PreparedPairCustody> PreparedPairCustody for WritingRootCustody<'_, C> {
 #[cfg(test)]
 mod tests;
 
-fn writing_child_name(child: Uuid) -> Result<CString, Unconfirmed> {
+pub(super) fn writing_child_name(child: Uuid) -> Result<CString, Unconfirmed> {
     if child.is_nil() {
         return Err(Unconfirmed);
     }

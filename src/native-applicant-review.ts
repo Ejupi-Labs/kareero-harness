@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { isGoalId, newGoalId } from './local-goals';
 
+type EnrollmentPurpose = 'profile' | 'profile_and_writing';
 type Call = (command: string, args: Record<string, unknown>) => Promise<unknown>;
 const record = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const isWorkspaceCode = (value: unknown): value is string =>
@@ -24,7 +25,8 @@ function readPresentation(value: unknown): ApplicantReviewPresentation | null {
 
 /** A browser identifier only correlates withdrawal with the person's click.
  * The native owner resolves the workspace and issues the proposal generation. */
-export function createApplicantReview(call: Call = invoke, correlation = newGoalId) {
+export function createApplicantReview(call: Call = invoke, correlation = newGoalId, purpose: EnrollmentPurpose = 'profile') {
+  const action = purpose === 'profile_and_writing' ? 'review_named_new_for_writing' : 'review_named_new';
   let withdrawal: Promise<unknown> | undefined;
   return async function reviewSeparateApplicant(displayName: string, signal: AbortSignal): Promise<ApplicantReviewPresentation | null> {
     const request = async (input: Record<string, unknown>) => call('review_local_applicant', { input });
@@ -40,7 +42,7 @@ export function createApplicantReview(call: Call = invoke, correlation = newGoal
       };
       signal.addEventListener('abort', withdraw, { once: true });
       try {
-        const result = await request({ action: 'review_named_new', request: reference, displayName });
+        const result = await request({ action, request: reference, displayName });
         if (signal.aborted) return null;
         const presentation = record(result) && result.status === 'named_proposal'
           ? readPresentation(result.presentation) : null;
@@ -55,12 +57,14 @@ export function createApplicantReview(call: Call = invoke, correlation = newGoal
 export type NamedEnrollmentResult =
   | { status: 'ready' | 'held' | 'unknown' }
   | { status: 'original' | 'pending'; reviewId: string }
-  | { status: 'confirmed'; reviewId: string; presentation: ApplicantReviewPresentation; restartVerified?: boolean };
+  | { status: 'confirmed'; reviewId: string; presentation: ApplicantReviewPresentation; restartVerified?: boolean; writingPrepared?: boolean };
 
-export function createApplicantEnrollment(call: Call = invoke) {
+export function createApplicantEnrollment(call: Call = invoke, purpose: EnrollmentPurpose = 'profile') {
+  const disclosure: { preparesWriting?: true } = purpose === 'profile_and_writing' ? { preparesWriting: true } : {};
   const request = async (command: string, input: Record<string, unknown>, expected?: string): Promise<NamedEnrollmentResult> => {
     try {
-      const result = await call(command, { input: { version: 1, ...input } });
+      const prepareWriting = disclosure.preparesWriting && command === 'confirm_local_applicant';
+      const result = await call(command, { input: { version: prepareWriting ? 2 : 1, ...input } });
       if (!record(result)) return { status: 'held' };
       if (expected === undefined) {
         if (result.status === 'ready') return { status: 'ready' };
@@ -74,7 +78,12 @@ export function createApplicantEnrollment(call: Call = invoke) {
             && isGoalId(result.receipt.enrollmentGeneration) && isGoalId(result.receipt.selectionGeneration)) {
           const presentation = readPresentation(result.presentation);
           if (presentation?.reviewId === expected) {
-            return { status: 'confirmed', reviewId: expected, presentation, restartVerified: result.restartVerified === true };
+            const restartVerified = result.restartVerified === true;
+            return {
+              status: 'confirmed', reviewId: expected, presentation, restartVerified,
+              ...(prepareWriting && restartVerified && typeof result.writingPrepared === 'boolean'
+                ? { writingPrepared: result.writingPrepared } : {}),
+            };
           }
         }
       }
@@ -83,6 +92,7 @@ export function createApplicantEnrollment(call: Call = invoke) {
   };
 
   return {
+    ...disclosure,
     firstUse: () => request('check_local_applicant', { target: { action: 'first_use' } }),
     confirm: (reviewId: string) => request('confirm_local_applicant', { reviewId }, reviewId),
     check: (reviewId: string) => request('check_local_applicant', { target: { action: 'original', reviewId } }, reviewId),

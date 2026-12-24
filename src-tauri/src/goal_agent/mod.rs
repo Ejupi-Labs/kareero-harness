@@ -1,4 +1,4 @@
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(target_os = "linux")]
 pub(crate) mod campaign_history;
 pub(crate) mod companion_application;
 pub mod companion_delivery;

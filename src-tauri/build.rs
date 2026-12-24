@@ -1,5 +1,23 @@
 mod local_letter_counter_build;
 
+fn link_windows_integration_test_resource() {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows")
+        || std::env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc")
+    {
+        return;
+    }
+
+    // The pinned Tauri resource build already supplies the desktop manifest.
+    let output = std::env::var_os("OUT_DIR").expect("Cargo is missing OUT_DIR");
+    let resource = std::path::PathBuf::from(output).join("resource.lib");
+    assert!(
+        resource.is_file(),
+        "Tauri did not produce the MSVC desktop resource required by integration tests: {}",
+        resource.display()
+    );
+    println!("cargo:rustc-link-arg-tests={}", resource.display());
+}
+
 fn main() {
     local_letter_counter_build::configure();
     println!("cargo::rerun-if-env-changed=KAREERO_LINUX_PACKAGE_REVISION");
@@ -7,6 +25,7 @@ fn main() {
         tauri_build::Attributes::new().app_manifest(tauri_build::AppManifest::new()),
     )
     .expect("failed to configure the Tauri build");
+    link_windows_integration_test_resource();
 
     // Both programs belong to the same installation. Resolve the identifier
     // using the desktop target's configuration and the same CLI merge patch.

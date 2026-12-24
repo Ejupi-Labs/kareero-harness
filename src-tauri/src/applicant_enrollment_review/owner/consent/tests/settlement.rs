@@ -538,6 +538,19 @@ fn ordinary_return_rejects_each_contradictory_namespace_binding_under_b() {
         db.execute_batch("COMMIT;").unwrap();
     });
 
+    use crate::{
+        applicant_enrollment_bootstrap::linux::anchor::FirstApplicantAuthority,
+        saved_goal_entries::ApplicantAuthority,
+    };
+    let public = FirstApplicantAuthority::new(config.clone());
+    let proof_held = || {
+        public
+            .with_hold(&location, Uuid::new_v4(), &mut |_| {
+                panic!("a later applicant reached first reader")
+            })
+            .is_err()
+    };
+    assert!(proof_held());
     let (_, historical_a, a_code) = fresh_choice(&a_page, &config, &location);
     let b_page = ApplicantSetupReviews::default();
     let (_, b_visit, _) = fresh_choice(&b_page, &config, &location);
@@ -677,6 +690,7 @@ fn ordinary_return_rejects_each_contradictory_namespace_binding_under_b() {
         fs::read(registry.join("applicant-registry.sqlite3")).unwrap(),
         fs::read(registry.join("applicant-registry.sqlite3-journal")).unwrap(),
     ];
+    assert!(proof_held());
     let (_, newer_a, _) = fresh_choice(&a_page, &config, &location);
     assert_history(&a_page, &config, &location, newer_a, &a_code);
     let after = [
@@ -856,3 +870,349 @@ fn interruption_during_completion_leaves_an_unproved_publication() {
 fn interruption_after_verified_completion_preserves_the_exact_published_evidence() {
     compare_interruption("complete", 86, Some(PUBLISHED), true);
 }
+
+/// Confirm once through the real review owner. Neither warm nor newly created
+/// public-reader issuers need a prior historical Check.
+#[test]
+fn first_selected_public_reader_holds_originals_and_both_parent_routes() {
+    use crate::{
+        applicant_enrollment_bootstrap::linux::anchor::FirstApplicantAuthority,
+        saved_goal_entries::{
+            ApplicantAuthority, ApplicantPurpose, ApplicantSelection, SavedGoalFeature,
+            assert_first_public_routes,
+        },
+    };
+    let Some((location, config)) = isolated_application_paths() else {
+        return;
+    };
+    let issuer = FirstApplicantAuthority::new(config.clone());
+    assert!(issuer.permits(ApplicantPurpose::Capture));
+    assert!(issuer.permits(ApplicantPurpose::Feature(
+        SavedGoalFeature::VerifiedOpenings
+    )));
+    assert!(!issuer.permits(ApplicantPurpose::AssessmentHistory));
+    assert!(issuer.permits(ApplicantPurpose::PriorApplicationHistory));
+    assert!(!issuer.permits(ApplicantPurpose::Feature(
+        SavedGoalFeature::FollowedCompanies
+    )));
+    let personal_purposes = [
+        ApplicantPurpose::OpeningFacts,
+        ApplicantPurpose::OpeningReview,
+        ApplicantPurpose::OpeningCommit,
+        ApplicantPurpose::OpeningHistory,
+        ApplicantPurpose::PriorApplicationHistory,
+    ];
+    let goal = Uuid::new_v4();
+    for purpose in personal_purposes {
+        assert!(issuer.permits(purpose));
+        assert!(
+            issuer
+                .with_purpose_hold(purpose, &location, goal, &mut |_| {
+                    panic!("unenrolled personal purpose reached callback")
+                })
+                .is_err()
+        );
+    }
+    assert!(
+        issuer
+            .with_hold(&location, goal, &mut |_| panic!(
+                "unenrolled reader reached callback"
+            ))
+            .is_err()
+    );
+    assert!(!config.exists());
+    let reviews = ApplicantSetupReviews::default();
+    let (_, original) = begin_named_window(&reviews, &location, &config);
+    for purpose in personal_purposes {
+        assert!(
+            issuer
+                .with_purpose_hold(purpose, &location, goal, &mut |_| {
+                    panic!("unconfirmed personal purpose reached callback")
+                })
+                .is_err()
+        );
+    }
+    assert!(
+        issuer
+            .with_hold(&location, goal, &mut |_| panic!(
+                "unconfirmed review reached callback"
+            ))
+            .is_err()
+    );
+    let NamedEnrollmentResult::Confirmed {
+        receipt,
+        restart_verified: true,
+        ..
+    } = reviews.confirm_named(&config, &location, original.review_id)
+    else {
+        panic!("expected independently settled enrollment");
+    };
+    let expected = ApplicantSelection {
+        applicant_id: receipt.applicant_id,
+        enrollment_generation: receipt.enrollment_generation,
+        selection_generation: receipt.selection_generation,
+    };
+    let registry = reserved_child(&config, &location);
+    let settlement_path = config.join("applicant-enrollment").join(PUBLISHED);
+    let body = completed_body(&settlement_path).unwrap();
+    let writing_child =
+        Uuid::parse_str(body["enrollment"]["writing_child"].as_str().unwrap()).unwrap();
+    let writing = registry.join(format!("applicant-writing-{}", writing_child.simple()));
+    let snapshot = || {
+        (
+            original_bytes(&config),
+            fs::read(&settlement_path).unwrap(),
+            fs::read(registry.join("applicant-registry.sqlite3")).unwrap(),
+            fs::read(registry.join("applicant-registry.sqlite3-journal")).unwrap(),
+            fs::read_dir(&writing).unwrap().count(),
+        )
+    };
+    let before = snapshot();
+    for native in [&issuer, &FirstApplicantAuthority::new(config.clone())] {
+        native
+            .with_hold(&location, goal, &mut |held| {
+                assert_eq!(held.selection()?, expected);
+                assert!(held.assessment_writing_root().is_none());
+                assert_eq!(
+                    ObjectWitness::original(held.original_profile(), true).unwrap(),
+                    ObjectWitness::original(&File::open(&location).unwrap(), true).unwrap()
+                );
+                for fenced in [
+                    &config,
+                    &config
+                        .join("applicant-enrollment")
+                        .join("applicant-preparation.log"),
+                ] {
+                    let other = File::open(fenced).unwrap();
+                    assert_eq!(
+                        unsafe { libc::flock(other.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+                        -1
+                    );
+                    assert_eq!(
+                        std::io::Error::last_os_error().kind(),
+                        std::io::ErrorKind::WouldBlock
+                    );
+                }
+                held.selection().map(|_| ())
+            })
+            .unwrap();
+    }
+    let writing_identity = ObjectWitness::original(&File::open(&writing).unwrap(), true).unwrap();
+    for (purpose, directory) in [
+        (ApplicantPurpose::Capture, false),
+        (
+            ApplicantPurpose::Feature(SavedGoalFeature::VerifiedOpenings),
+            false,
+        ),
+        (ApplicantPurpose::OpeningFacts, false),
+        (ApplicantPurpose::OpeningReview, false),
+        (ApplicantPurpose::OpeningCommit, true),
+        (ApplicantPurpose::OpeningHistory, true),
+        (ApplicantPurpose::PriorApplicationHistory, false),
+    ] {
+        issuer
+            .with_purpose_hold(purpose, &location, goal, &mut |held| {
+                assert_eq!(held.selection()?, expected);
+                let loan = held.assessment_writing_root();
+                assert_eq!(loan.is_some(), directory);
+                if let Some(loan) = loan {
+                    assert_eq!(
+                        ObjectWitness::original(loan, true).unwrap(),
+                        writing_identity
+                    );
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+    for purpose in [
+        ApplicantPurpose::AssessmentHistory,
+        ApplicantPurpose::Feature(SavedGoalFeature::FollowedCompanies),
+    ] {
+        assert!(
+            issuer
+                .with_purpose_hold(purpose, &location, goal, &mut |_| {
+                    panic!("unrelated purpose reached the enrolled directory")
+                })
+                .is_err()
+        );
+    }
+    let account = File::open(&config).unwrap();
+    assert_eq!(
+        unsafe { libc::flock(account.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+        0
+    );
+    assert!(
+        issuer
+            .with_hold(&location, goal, &mut |_| panic!(
+                "blocked selection reached callback"
+            ))
+            .is_err()
+    );
+    drop(account);
+    for original in [
+        writing.clone(),
+        registry.join("applicant-registry.sqlite3"),
+        registry.join("applicant-registry.sqlite3-journal"),
+    ] {
+        let moved = registry.join("temporarily-displaced");
+        assert!(
+            issuer
+                .with_hold(&location, goal, &mut |held| {
+                    assert_eq!(held.selection()?, expected);
+                    fs::rename(&original, &moved).unwrap();
+                    fs::rename(&moved, &original).unwrap();
+                    assert!(held.selection().is_err());
+                    Ok(())
+                })
+                .is_err()
+        );
+        issuer
+            .with_hold(&location, goal, &mut |held| {
+                assert_eq!(held.selection()?, expected);
+                Ok(())
+            })
+            .unwrap();
+    }
+    assert_eq!(snapshot(), before);
+
+    // Both directory-borrowing actions retain the original absence observers
+    // after their synchronous selection fence has been dropped.
+    let control = config.join("applicant-enrollment");
+    for purpose in [
+        ApplicantPurpose::OpeningCommit,
+        ApplicantPurpose::OpeningHistory,
+    ] {
+        for (leaf, conflict) in [
+            (control.join("original.pending"), true),
+            (control.join(STAGED), true),
+            (registry.join("applicant-registry.sqlite3-wal"), true),
+            (registry.join("applicant-registry.sqlite3-shm"), true),
+            (control.join("synthetic-unrelated-sibling"), false),
+            (registry.join("synthetic-unrelated-sibling"), false),
+        ] {
+            let mut pending = None;
+            issuer
+                .with_purpose_hold(purpose, &location, goal, &mut |held| {
+                    assert_eq!(held.selection()?, expected);
+                    assert!(held.assessment_writing_root().is_some());
+                    pending = held.pending_continuity();
+                    Ok(())
+                })
+                .unwrap();
+            let pending = pending.unwrap();
+            assert!(pending.current());
+            {
+                let account = File::open(&config).unwrap();
+                let preparation = File::open(control.join("applicant-preparation.log")).unwrap();
+                for file in [&account, &preparation] {
+                    assert_eq!(
+                        unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+                        0
+                    );
+                }
+                drop(
+                    File::options()
+                        .write(true)
+                        .create_new(true)
+                        .open(&leaf)
+                        .unwrap(),
+                );
+                fs::remove_file(&leaf).unwrap();
+            }
+            assert_eq!(pending.current(), !conflict);
+            issuer
+                .with_purpose_hold(purpose, &location, goal, &mut |held| {
+                    assert_eq!(held.selection()?, expected);
+                    assert!(held.assessment_writing_root().is_some());
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(snapshot(), before);
+        }
+    }
+    assert_first_public_routes(
+        &location,
+        &issuer,
+        expected,
+        &registry.join("applicant-registry.sqlite3"),
+        &config,
+    );
+    assert_eq!(snapshot(), before);
+}
+
+#[test]
+fn a_warm_only_enrollment_cannot_lend_first_selected_public_custody() {
+    use crate::{
+        applicant_enrollment_bootstrap::linux::anchor::FirstApplicantAuthority,
+        saved_goal_entries::{ApplicantAuthority, ApplicantPurpose},
+    };
+    let Some((location, config)) = isolated_application_paths() else {
+        return;
+    };
+    interrupt("closed", 82);
+    let issuer = FirstApplicantAuthority::new(config);
+    assert!(
+        issuer
+            .with_hold(&location, Uuid::new_v4(), &mut |_| panic!(
+                "unsettled predecessor reached public reader"
+            ))
+            .is_err()
+    );
+    for purpose in [
+        ApplicantPurpose::OpeningFacts,
+        ApplicantPurpose::OpeningReview,
+        ApplicantPurpose::OpeningCommit,
+        ApplicantPurpose::OpeningHistory,
+    ] {
+        assert!(
+            issuer
+                .with_purpose_hold(purpose, &location, Uuid::new_v4(), &mut |_| {
+                    panic!("unsettled predecessor reached a personal action")
+                })
+                .is_err()
+        );
+    }
+}
+
+#[test]
+fn a_completed_predecessor_lends_the_first_selection_on_a_new_process_without_check() {
+    use crate::{
+        applicant_enrollment_bootstrap::linux::anchor::FirstApplicantAuthority,
+        saved_goal_entries::{ApplicantAuthority, ApplicantSelection, assert_first_public_routes},
+    };
+    let Some((location, config)) = isolated_application_paths() else {
+        return;
+    };
+    interrupt("complete", 86);
+    let body = completed_body(&config.join("applicant-enrollment").join(PUBLISHED)).unwrap();
+    let receipt: crate::applicant_enrollment_commands::EnrollmentReceipt =
+        serde_json::from_value(body["enrollment"]["receipt"].clone()).unwrap();
+    let expected = ApplicantSelection {
+        applicant_id: receipt.applicant_id,
+        enrollment_generation: receipt.enrollment_generation,
+        selection_generation: receipt.selection_generation,
+    };
+    let registry = reserved_child(&config, &location);
+    let issuer = FirstApplicantAuthority::new(config.clone());
+    issuer
+        .with_hold(&location, Uuid::new_v4(), &mut |held| {
+            assert_eq!(held.selection()?, expected);
+            Ok(())
+        })
+        .unwrap();
+    assert_first_public_routes(
+        &location,
+        &issuer,
+        expected,
+        &registry.join("applicant-registry.sqlite3-journal"),
+        &config,
+    );
+}
+
+mod original_preparation;
+mod personal_opening;
+mod personal_opening_restart;
+mod personal_reports;
+mod writing_current_person;
+pub(crate) use writing_current_person::local_letter_test_owner;

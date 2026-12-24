@@ -9,8 +9,14 @@ use crate::{
 };
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use application_history::tests::{
+    AcceptedCampaignMailEvidence, OrdinaryReportEvidence, change_ordinary_reports,
+    read_accepted_campaign_mail, read_ordinary_reports,
+    read_the_recovered_personal_report_after_restart,
+    resolve_the_interrupted_personal_report_after_restart, retain_the_interrupted_personal_report,
+    retry_the_verified_personal_report_after_restart, verify_ordinary_report_changes,
     with_fixture_history_child, with_fixture_navigation_during_save, with_fixture_reopened_history,
-    with_fixture_report_form, with_fixture_selected_posting,
+    with_fixture_report_form, with_fixture_selected_posting, write_accepted_campaign_mail,
+    write_ordinary_reports,
 };
 pub(crate) use application_history::*;
 use goal::OriginalGoal;
@@ -117,12 +123,22 @@ pub(crate) struct EntryInput {
     entry: String,
 }
 
+impl Entry {
+    fn retire_personal_review(&self) {
+        if matches!(&self.route, Route::Feature(child) if child.is_verified_opening()) {
+            crate::campaign::retire_personal_opening_reviews(self.handle);
+        }
+    }
+}
+
 impl Entries {
     pub(crate) fn begin_open(&self) -> Result<Uuid, Unavailable> {
         let handle = Uuid::new_v4();
         let mut current = self.0.lock().map_err(|_| Unavailable)?;
         current.opening = Some(handle);
-        current.entry = None;
+        if let Some(entry) = current.entry.take() {
+            entry.retire_personal_review();
+        }
         Ok(handle)
     }
 
@@ -143,35 +159,59 @@ impl Entries {
         requested: Uuid,
         issuer: Option<&dyn ApplicantAuthority>,
     ) -> Result<OpenedGoal, Unavailable> {
-        let goal = Arc::new(OriginalGoal::open(&caller.profile, requested)?);
-        let held = issuer.and_then(|owner| owner.hold(&caller.profile, requested).ok());
-        let applicant = held
-            .as_deref()
-            .and_then(|owner| checked_selection(owner, &goal).ok());
-        let opening = || self.0.lock().is_ok_and(|s| s.opening == Some(handle));
-        let result = goal.read(opening, Ok)?;
-        let mut current = self.0.lock().map_err(|_| Unavailable)?;
-        if current.opening != Some(handle) {
-            return Err(Unavailable);
+        let open = |held: Option<&dyn HeldApplicantSelection>| {
+            // Hold navigation before obtaining and reading the original goal.
+            let mut current = self.0.lock().map_err(|_| Unavailable)?;
+            if current.opening != Some(handle) {
+                return Err(Unavailable);
+            }
+            let goal = Arc::new(OriginalGoal::open(&caller.profile, requested)?);
+            let applicant = held.and_then(|owner| checked_selection(owner, &goal).ok());
+            let result = goal.read(|| true, Ok)?;
+            current.opening = None;
+            current.entry = Some(Entry {
+                handle,
+                window_instance: current.window_instance,
+                caller: caller.clone(),
+                goal: Arc::clone(&goal),
+                opened: result.clone(),
+                applicant: applicant.filter(|selection| {
+                    held.and_then(|owner| checked_selection(owner, &goal).ok()) == Some(*selection)
+                }),
+                route: Route::Direct,
+            });
+            Ok(OpenedGoal {
+                goal: result,
+                entry: Some(handle.to_string()),
+            })
+        };
+        if let Some(issuer) = issuer {
+            if let Ok(result) = with_held_selection(
+                issuer,
+                ApplicantPurpose::Capture,
+                &caller.profile,
+                requested,
+                |held| open(Some(held)),
+            ) {
+                return Ok(result);
+            }
+            // If the final physical release check failed after capturing an entry,
+            // retain ordinary navigation but revoke the optional applicant proof.
+            let mut current = self.0.lock().map_err(|_| Unavailable)?;
+            if let Some(entry) = current
+                .entry
+                .as_mut()
+                .filter(|entry| entry.handle == handle)
+            {
+                entry.retire_personal_review();
+                entry.applicant = None;
+                return Ok(OpenedGoal {
+                    goal: entry.opened.clone(),
+                    entry: Some(handle.to_string()),
+                });
+            }
         }
-        current.opening = None;
-        current.entry = Some(Entry {
-            handle,
-            window_instance: current.window_instance,
-            caller: caller.clone(),
-            goal: Arc::clone(&goal),
-            opened: result.clone(),
-            applicant: applicant.filter(|selection| {
-                held.as_deref()
-                    .and_then(|owner| checked_selection(owner, &goal).ok())
-                    == Some(*selection)
-            }),
-            route: Route::Direct,
-        });
-        Ok(OpenedGoal {
-            goal: result,
-            entry: Some(handle.to_string()),
-        })
+        open(None)
     }
 
     pub(crate) fn get(&self, caller: &Caller, handle: Uuid) -> Result<Entry, Unavailable> {
@@ -226,6 +266,7 @@ impl Entries {
             .as_mut()
             .filter(|e| e.handle == handle && e.caller == *caller)
             .ok_or(Unavailable)?;
+        entry.retire_personal_review();
         entry.handle = next_handle;
         entry.route = next;
         Ok(entry.handle.to_string())
@@ -233,12 +274,11 @@ impl Entries {
 
     pub(crate) fn leave(&self, caller: &Caller, handle: Uuid) -> Result<(), Unavailable> {
         let mut state = self.0.lock().map_err(|_| Unavailable)?;
-        if state
+        if let Some(entry) = state
             .entry
-            .as_ref()
-            .is_some_and(|e| e.caller == *caller && e.handle == handle)
+            .take_if(|e| e.caller == *caller && e.handle == handle)
         {
-            state.entry = None;
+            entry.retire_personal_review();
         }
         Ok(())
     }
@@ -247,6 +287,9 @@ impl Entries {
         if window == "main"
             && let Ok(mut state) = self.0.lock()
         {
+            if let Some(entry) = state.entry.take() {
+                entry.retire_personal_review();
+            }
             *state = Current::default();
         }
     }
@@ -280,7 +323,7 @@ pub(crate) async fn open_saved_goal_entry(
     let unavailable = || GoalError::code(ErrorCode::StoreUnavailable);
     let caller = Caller::from_window(&window).map_err(|_| unavailable())?;
     let entries = Arc::clone(&state);
-    let issuer = applicant_issuer(&window);
+    let issuer = applicant_issuer(&window, ApplicantPurpose::Capture);
     let opening = entries.begin_open().map_err(|_| unavailable())?;
     tauri::async_runtime::spawn_blocking(move || {
         crate::goals::validate_id(&input.id)?;

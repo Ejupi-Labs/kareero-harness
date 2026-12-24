@@ -55,6 +55,22 @@ it('decodes only a catalogue identity and never promotes it in a complete review
   expect(await service.read(draftContext, before.binding.draftId)).toEqual({ ok: false, reason: 'original_source_unavailable' });
 });
 
+it('keeps a redacted local letter beside other reviews without accepting private fields', async () => {
+  const healthy = review(980), older = review(978), identity = { operation: review(979).operation, contentDigest: healthy.contentDigest };
+  const marker = { state: 'local_letter_unavailable', goalId, ...identity };
+  const call = vi.fn<Call>(async () => page([healthy, marker, older]));
+  expect(await readMaterialHistoryPage(call, goalId, null)).toEqual({ outcome: 'available', value: {
+    items: [{ review: healthy }, { unavailable: { ...identity, kind: 'local_letter' } }, { review: older }], nextBefore: null,
+  } });
+  const root = host(), history = mountGoalMaterialHistory(root, goalId, () => {}, call);
+  await flush();
+  expect(rows(root)).toHaveLength(3);
+  expect(rows(root)[1].textContent).toContain('Local cover letter unavailable');
+  history.dispose();
+  expect(await readMaterialHistoryPage(async () => page([{ ...marker, title: 'Private title' }]), goalId, null))
+    .toEqual({ outcome: 'unavailable' });
+});
+
 it('recovers exact pending and saved historical projections only with intact file evidence and effective words', async () => {
   const { root, full } = catalogue();
   const pending = { ...full, membershipRoot: root, state: 'save_pending' as const };

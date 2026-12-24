@@ -25,6 +25,8 @@
 .campaign-shortlist .vacancy-item > .supporting + .button { margin-block-start: .75rem; }
 .campaign-shortlist .shortlist-citation p { margin-block: .4rem; }
 .campaign-shortlist [role=status]:empty { margin: 0; }
+.personal-history-summary { margin-block: .75rem; line-height: 1.45; }
+.personal-history-summary p { margin-block: .2rem; }
 @media (max-width: 30rem) {
   .vacancy-facts { grid-template-columns: 1fr; gap: .125rem; }
   .vacancy-facts dd { margin-bottom: .5rem; }
@@ -108,4 +110,130 @@
 .panta-review > p { max-width: 70ch; }
 @media (max-width: 44rem) {
   .goal-panta .vacancy-filters { grid-template-columns: minmax(0, 1fr); gap: 0; }
+}
+
+/* Keep the selected vacancy, one pending action and its originals on one reading path. */
+.personal-application-history {
+  max-inline-size: 50rem;
+  margin-block: 0;
+  padding-block-start: 0;
+  border-block-start: 0;
+}
+.personal-history-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .75rem 1rem;
+}
+.personal-history-posting { margin-block: 1.25rem 1rem; }
+.personal-application-history .vacancy-facts { margin-block: .5rem; }
+.personal-application-history .button { max-inline-size: 100%; }
+.personal-application-history [hidden] { display: none; }
+.personal-history-action .personal-history-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  align-items: end;
+  gap: .85rem 1.25rem;
+  padding-block-start: 1rem;
+  border-block-start: 1px solid var(--border);
+}
+.personal-history-form :is(h2, .actions, .personal-history-outstanding) { grid-column: 1 / -1; margin: 0; }
+.personal-history-form label { min-inline-size: 0; }
+.personal-history-form :is(input, select) {
+  display: block;
+  margin-block-start: .35rem;
+  min-block-size: 3rem;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  font-weight: 400;
+  border-color: var(--muted);
+}
+.personal-history-outstanding, .personal-history-result:has(h2:not([hidden])) {
+  margin-block-start: 1rem;
+  padding-inline-start: .9rem;
+  border-inline-start: .2rem solid var(--action);
+}
+.personal-history-result:has(h2:not([hidden])) { border-inline-start-color: var(--success); }
+.personal-history-result h2 { color: var(--success); }
+.personal-history-status:not(:empty), .personal-history-recovery-actions { margin-block-start: .65rem; }
+.personal-history-recovery-actions .button { min-block-size: 2.75rem; overflow-wrap: anywhere; }
+.personal-history-list { margin-block-start: 1.75rem; }
+.personal-history-list > h2 { margin-block-end: .2rem; }
+.personal-history-counts, .personal-history-attempts { color: var(--muted); }
+.personal-history-limit { margin-block-start: .5rem; }
+.personal-history-entry, .personal-history-attempts, .personal-history-email {
+  margin-block-start: 1rem;
+  border-block-start: 1px solid var(--border);
+  padding-block-start: 1rem;
+}
+.personal-history-email { min-inline-size: 0; }
+.personal-history-email .vacancy-facts dd { min-inline-size: 0; overflow-wrap: anywhere; user-select: text; }
+.personal-history-other-channels { margin-block-start: .65rem; color: var(--muted); }
+.personal-history-original summary {
+  inline-size: fit-content;
+  padding-block: .45rem;
+  font-weight: 600;
+  color: var(--action);
+  cursor: pointer;
+}
+.personal-history-original[open] .vacancy-facts {
+  padding-inline-start: 1rem;
+  border-inline-start: .15rem solid var(--border);
+}
+/* Changes belong to the same saved report and use one compact, attributable form. */
+#personal-history-record-help { margin-block: 0 .5rem; color: var(--muted); }
+.personal-history-change-actions { margin-block-start: .65rem; }
+.personal-history-change-actions .button { min-block-size: 2.75rem; }
+.personal-history-change-form, .personal-history-changes, .personal-history-change-result {
+  margin-block-start: .9rem;
+  padding: .8rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: .4rem;
+  min-inline-size: 0;
+}
+.personal-history-change-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  align-items: end;
+  gap: .75rem 1rem;
+}
+.personal-history-change-form :is(h4, .actions, .personal-history-change-notice, .personal-history-change-context, .personal-history-change-confirmation) {
+  grid-column: 1 / -1;
+  margin: 0;
+}
+.personal-history-change-form label { min-inline-size: 0; }
+.personal-history-change-form :is(input, select) {
+  display: block;
+  margin-block-start: .35rem;
+  min-block-size: 3rem;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  font-weight: 400;
+  border-color: var(--muted);
+}
+.personal-history-change-context { color: var(--muted); overflow-wrap: anywhere; }
+.personal-history-change-notice:empty { display: none; }
+.personal-history-change-result { border-inline-start: .2rem solid var(--success); }
+.personal-history-change-result h4 { color: var(--success); }
+.personal-history-revision + .personal-history-revision {
+  margin-block-start: .85rem;
+  padding-block-start: .65rem;
+  border-block-start: 1px solid var(--border);
+}
+:is(.personal-history-change-form, .personal-history-change-actions, .personal-history-recovery-actions) .button[aria-disabled="true"] {
+  background: var(--soft);
+  color: var(--muted);
+  border-color: var(--border);
+  cursor: not-allowed;
+}
+@media (forced-colors: active) {
+  :is(.personal-history-change-form, .personal-history-change-actions, .personal-history-recovery-actions) .button[aria-disabled="true"] { color: GrayText; border-color: GrayText; }
+}
+.personal-application-history :is(h1, h2, h4, .personal-history-entry):focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: .2rem;
+}
+@media (forced-colors: active) {
+  .personal-history-original summary { color: LinkText; text-decoration: underline; }
 }
