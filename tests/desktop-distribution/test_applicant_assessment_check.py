@@ -431,7 +431,7 @@ class AssessmentChecks(unittest.TestCase):
                         check_output(case, bad)
 
     def test_only_the_complete_company_visit_and_restart_editor_have_extended_deadlines(self):
-        with patch.object(driver.subprocess, "run") as run:
+        with patch.object(driver.subprocess, "run") as run, patch.object(driver, "employer_visit") as employer:
             for case, selector in CASES.items():
                 with self.subTest(case=case):
                     flags = ["--ignored"] if case in driver.REPORT_RETURN else []
@@ -443,7 +443,13 @@ class AssessmentChecks(unittest.TestCase):
                             (visit[:-1], 120), (visit[:-1] + ["--test-threads=2"], 120),
                             (visit[:1] + visit[2:], 120), (visit[:1] + visit[1:][::-1], 120)):
                         run.reset_mock()
+                        employer.reset_mock()
                         driver.invoke("test-binary", "case", {}, arguments)
+                        if case == driver.SELECTED_EMPLOYER and arguments == visit:
+                            run.assert_not_called()
+                            employer.assert_called_once_with(["test-binary", *visit], "case", {}, 120)
+                            continue
+                        employer.assert_not_called()
                         run.assert_called_once()
                         self.assertEqual(run.call_args.kwargs["timeout"], limit)
                         self.assertTrue(run.call_args.kwargs["check"])
@@ -454,6 +460,33 @@ class AssessmentChecks(unittest.TestCase):
                     CASES["company-existing"], "--exact", "--show-output", "--test-threads=1",
                 ])
             run.assert_called_once()
+
+    def test_original_employer_visit_retires_nested_reader_before_returning_a_timeout(self):
+        visit = [CASES[driver.SELECTED_EMPLOYER], "--exact", "--show-output", "--test-threads=1"]
+        with patch.object(driver.subprocess, "Popen") as launch, \
+                patch.object(driver.os, "killpg", create=True) as group:
+            child = launch.return_value.__enter__.return_value
+            child.pid = 901
+            child.returncode = None
+            child.communicate.side_effect = subprocess.TimeoutExpired("private", 120, output=b"partial")
+            group.side_effect = [None, ProcessLookupError()]
+            with self.assertRaises(subprocess.TimeoutExpired):
+                driver.invoke("test-binary", "case", {}, visit)
+            self.assertTrue(launch.call_args.kwargs["start_new_session"])
+            self.assertEqual([call.args for call in group.call_args_list], [(901, 9), (901, 0)])
+            child.wait.assert_called_once_with(timeout=5)
+            child.communicate.assert_called_once_with(timeout=120)
+
+    def test_original_employer_visit_withholds_a_pass_if_retirement_cannot_be_proved(self):
+        visit = [CASES[driver.SELECTED_EMPLOYER], "--exact", "--show-output", "--test-threads=1"]
+        with patch.object(driver.subprocess, "Popen") as launch, \
+                patch.object(driver.os, "killpg", create=True, side_effect=PermissionError()):
+            child = launch.return_value.__enter__.return_value
+            child.pid = 902
+            child.returncode = 0
+            child.communicate.return_value = (b"partial observation", None)
+            with self.assertRaises(driver.UnretiredVisit):
+                driver.invoke("test-binary", "case", {}, visit)
 
     def test_fresh_home_has_time_for_all_visits_and_remains_bounded_and_isolated(self):
         root = Path(__file__).resolve().parent.parent.parent
