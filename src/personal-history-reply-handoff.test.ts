@@ -21,6 +21,9 @@ const row = { ...draftContext, title: posting.title, rank: 1, disposition: 'elig
   organization: posting.organization, sourceUrl: posting.sourceUrl, location: null, holds: [], findings: [], unresolvedCitations: [] };
 const otherRow = { ...row, assessmentId: id(318), sourceUrl: namesake.sourceUrl };
 const note = 'I was invited for an interview on the early shift.';
+const personalRequest = { requestId: id(319), reportedChannel: 'unknown', applicationDate: null };
+type PersonalState = 'new' | 'unconfirmed' | 'proved_absent';
+
 
 function accepted(changes: { application?: number; attempt?: string; posting?: PostingReference; assessment?: string } = {}): AgentApplication {
   const operation = { packetVersionId: id(317), reviewDigest: 'a'.repeat(64) };
@@ -49,6 +52,7 @@ function fixture() {
   let handle = id(400), generation = 400;
   let active: PostingReference = posting;
   let currentPosting = () => active;
+  let personalState: PersonalState = 'new';
   const retained = vi.fn(async (): Promise<unknown> => structuredClone(snapshot));
   const readOrdinary = vi.fn(async () => structuredClone(snapshot));
   const readReplies = vi.fn(async () => ({
@@ -89,9 +93,22 @@ function fixture() {
     }
     if (command === 'read_prior_application_posting') return currentPosting();
     if (command === 'read_personal_application_reports') return {
-      kind: 'available', posting: active, reports: [], originals: [], newReport: 'offered',
+      kind: 'available', posting: active, reports: [],
+      ...(personalState === 'new' ? { originals: [], newReport: 'offered' } : {
+        originals: [{ ...personalRequest, state: personalState, receipt: null, saveNumber: 1 }],
+      }),
     };
-    if (command === 'offer_prior_application_report') return { posting: active, requestId: id(319) };
+    if (command === 'offer_prior_application_report') return { posting: active, requestId: personalRequest.requestId };
+    if (command === 'save_prior_application_report') {
+      expect(args?.input).toEqual({ entry: handle, request: personalRequest });
+      personalState = 'unconfirmed';
+      return { kind: 'unconfirmed' };
+    }
+    if (command === 'prepare_prior_application_report_retry') {
+      expect(args?.input).toEqual({ entry: handle, request: personalRequest, saveNumber: 1 });
+      personalState = 'proved_absent';
+      return { kind: 'retry_offered', posting: active, request: personalRequest, saveNumber: 1, consentId: id(321) };
+    }
     if (command === 'read_prior_campaign_email') return { status: 'accepted', posting: active, preview: posting.title,
       reference: active === posting ? attempt : peer.attemptId };
     if (command === 'read_prior_campaign_replies') return readReplies();
@@ -117,20 +134,27 @@ function fixture() {
     button.click();
     return button;
   }
+  async function openPosting() {
+    const history = () => host.querySelector<HTMLButtonElement>(`[aria-label^="Application history"][aria-label$="${posting.sourceUrl}"]`);
+    await vi.waitFor(() => expect(history()).toBeTruthy());
+    const previousReads = readReplies.mock.calls.length;
+    history()!.click();
+    await vi.waitFor(() => expect(control('Show employer replies')).toBeTruthy());
+    expect(readReplies).toHaveBeenCalledTimes(previousReads);
+    await click('Show employer replies');
+  }
   async function open() {
     await vi.waitFor(() => expect(host.querySelector('[data-action="open-recent"]')).toBeTruthy());
     host.querySelector<HTMLButtonElement>('[data-action="open-recent"]')!.click();
-    const history = () => host.querySelector<HTMLButtonElement>(`[aria-label^="Application history"][aria-label$="${posting.sourceUrl}"]`);
-    await vi.waitFor(() => expect(history()).toBeTruthy());
-    history()!.click();
-    await vi.waitFor(() => expect(control('Show employer replies')).toBeTruthy());
-    expect(readReplies).not.toHaveBeenCalled();
-    await click('Show employer replies');
+    await openPosting();
   }
   expect(isAgentSnapshot(snapshot, goal.id)).toBe(true);
-  return { host, control, click, open, call, retained, readReplies, readOrdinary, submit, loadChoices, peer, originalApplication,
+  return { host, control, click, open, openPosting, call, retained, readReplies, readOrdinary, submit, loadChoices, peer, originalApplication,
     session: () => snapshot, setSession: (value: AgentSnapshot) => { expect(isAgentSnapshot(value, value.goalId)).toBe(true); snapshot = value; },
     postingRead: (read: typeof currentPosting) => { currentPosting = read; },
+    setPersonalState: (state: PersonalState) => { personalState = state; },
+    personalWrites: () => call.mock.calls.filter(([name]) =>
+      /^(save|retry)_prior_application_report$/u.test(name)).map(([name]) => name),
   };
 }
 
@@ -288,6 +312,60 @@ describe('recording from the original application in Direct', () => {
     expect(f.submit).not.toHaveBeenCalled();
     await f.click('Record an employer reply');
     expect(f.host.querySelector<HTMLFormElement>('.agent-employer-replies form')?.hidden).toBe(false);
+  });
+
+  it.each(['proved_absent', 'unconfirmed'] as const)(
+    'distinguishes a cold original that is %s without writing any report', async state => {
+      const f = fixture();
+      f.setPersonalState(state);
+      await f.open();
+      await f.click('Record reply in Agent');
+      if (state === 'unconfirmed') {
+        await text(f.host, 'Check or resolve the pending personal report');
+        expect(f.retained).not.toHaveBeenCalled();
+        expect(f.control('Check this report')).toBeTruthy();
+      } else {
+        await vi.waitFor(() => expect(f.control('Record an employer reply')).toBeTruthy());
+        await f.click('Back to application history');
+        await text(f.host, 'The first save did not complete.');
+      }
+      expect(f.personalWrites()).toEqual([]);
+      expect(f.submit).not.toHaveBeenCalled();
+    });
+
+  it('leaves a proved-absent cold original unsaved after declining the offered Retry', async () => {
+    const f = fixture();
+    f.setPersonalState('unconfirmed');
+    await f.open();
+    await f.click('Resolve this save');
+    await vi.waitFor(() => expect(f.control('Retry this report')).toBeTruthy());
+    await f.click('Record reply in Agent');
+    await vi.waitFor(() => expect(f.control('Record an employer reply')).toBeTruthy());
+    await f.click('Back to application history');
+    await text(f.host, 'The first save did not complete.');
+    expect(f.control('Retry this report')).toBeUndefined();
+    expect(f.personalWrites()).toEqual([]);
+    expect(f.submit).not.toHaveBeenCalled();
+  });
+
+  it('shows how to leave a proved-absent displayed form unsaved before visiting Agent', async () => {
+    const f = fixture();
+    await f.open();
+    await f.click('Record a prior application');
+    await vi.waitFor(() => expect(f.control('Save application report')?.getAttribute('aria-disabled')).toBeNull());
+    await f.click('Save application report');
+    await vi.waitFor(() => expect(f.control('Resolve this save')).toBeTruthy());
+    await f.click('Resolve this save');
+    await vi.waitFor(() => expect(f.control('Retry this report')).toBeTruthy());
+    await f.click('Record reply in Agent');
+    await text(f.host, 'Return to the shortlist and reopen this posting to leave this report unsaved.');
+    expect(f.retained).not.toHaveBeenCalled();
+    await f.click('Back to Campaign shortlist');
+    await f.openPosting();
+    await f.click('Record reply in Agent');
+    await vi.waitFor(() => expect(f.control('Record an employer reply')).toBeTruthy());
+    expect(f.personalWrites()).toEqual(['save_prior_application_report']);
+    expect(f.submit).not.toHaveBeenCalled();
   });
 
   it('enforces the complete goal-wide capacity when only the namesake has reports', async () => {
