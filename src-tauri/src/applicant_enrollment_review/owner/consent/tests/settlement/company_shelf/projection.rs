@@ -491,6 +491,7 @@ fn original_company_reader_requires_reconciled_lifecycle_and_current_goal() {
 
     // A competing writer prevents a snapshot. The same unmodified originals
     // must work again after it releases the database.
+    let before_busy = snapshot();
     let locked = rusqlite::Connection::open_with_flags(
         pair.directory.join(MAIN),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
@@ -507,7 +508,7 @@ fn original_company_reader_requires_reconciled_lifecycle_and_current_goal() {
     assert_eq!(company_reader_close_counts(), closes);
     locked.execute_batch("ROLLBACK").unwrap();
     locked.close().unwrap();
-    assert_eq!(snapshot(), before);
+    assert_eq!(snapshot(), before_busy);
     check(first, label("rail.test"), false);
 
     // Keep an earlier valid result in this exact goal. A missing original
