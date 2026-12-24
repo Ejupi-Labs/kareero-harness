@@ -458,3 +458,6 @@ fn only_the_selected_company_can_be_excluded_and_restored_under_the_original_goa
     println!("KAREERO_EMPLOYER_STORE_CHECK selected=1 withdrawn=1 restored=1 remaining=1");
     println!("KAREERO_EMPLOYER_STORE_CHECK cold=1 originals=3 active=1 closed=1");
 }
+
+#[cfg(feature = "verified-employer-openings")]
+mod openings;

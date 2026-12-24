@@ -1,15 +1,17 @@
-//! The bounded current-goal projection from one independently held version-one
+//! The bounded current-goal projection from one independently held
 //! company pair. Private reasons, proofs, observations and receipts are used only
 //! to verify the result and never cross the renderer boundary.
 use super::{
     super::{
-        company_consent::{ReviewedChannel, ReviewedObservation},
+        company_consent::{ReviewedChannel, ReviewedObservation, ReviewedOpening},
         company_lifecycle::{Hex, ReadyShelf},
     },
-    schema,
+    schema::{self, StoreVersion},
+    stores_openings,
 };
 use crate::saved_goal_entries::CompanyLabel;
 use private_sqlite::{PreparedRows, PrivateStoreUnavailable};
+use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -216,6 +218,14 @@ pub(super) fn reviewed_company_label(value: &ReviewedObservation) -> Result<Comp
     {
         return Err(PrivateStoreUnavailable);
     }
+    if value.opening().is_some()
+        && (value.source_url != value.final_url
+            || value.source_url == proof.source_authority
+            || value.publisher != proof.name
+            || proof.organization_identifier.is_none())
+    {
+        return Err(PrivateStoreUnavailable);
+    }
     Ok(CompanyLabel {
         name: proof.name,
         official_domain: proof.official_domain,
@@ -326,6 +336,7 @@ struct Observation {
     channel_instructions: Option<String>,
     channel_excerpt: Option<String>,
     evidence_digest: Vec<u8>,
+    opening: Option<ReviewedOpening>,
 }
 
 impl Observation {
@@ -343,7 +354,7 @@ impl Observation {
         if count != 1 {
             return Err(PrivateStoreUnavailable);
         }
-        Ok(rows.query_row(
+        let mut observed = rows.query_row(
             "SELECT id,association,company,source_url,final_url,publisher,observed_at,publisher_date,excerpt,
                     source_body_digest,source_proof,channel_destination,channel_scope,channel_instructions,
                     channel_excerpt,evidence_digest
@@ -368,8 +379,30 @@ impl Observation {
                 body_digest: row.get(9)?, source_proof: row.get(10)?, channel_destination: row.get(11)?,
                 channel_scope: row.get(12)?, channel_instructions: row.get(13)?, channel_excerpt: row.get(14)?,
                 evidence_digest: row.get(15)?,
+                opening: None,
             }),
-        )?)
+        )?;
+        if stores_openings(rows)? {
+            let companion: Option<(i64, String, String)> = rows
+                .query_row(
+                    "SELECT version,board_url,title FROM followed_company_openings
+                     WHERE observation=?1 AND association=?2 AND company=?3",
+                    rusqlite::params![id.as_slice(), association.as_slice(), company.as_slice()],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .optional()?;
+            if let Some((version, board_url, title)) = companion {
+                if version != 1 {
+                    return Err(PrivateStoreUnavailable);
+                }
+                observed.opening = Some(ReviewedOpening::read_fields(
+                    &observed.final_url,
+                    board_url,
+                    title,
+                )?);
+            }
+        }
+        Ok(observed)
     }
 
     fn verify(
@@ -431,7 +464,11 @@ impl Observation {
             source_body_digest: body_digest,
             source_proof: self.source_proof,
             channel,
+            opening: self.opening,
         };
+        if observed.opening().is_some() {
+            check_reviewed_observation(&observed)?;
+        }
         if evidence_digest(&observed, expected, association, company)? != expected_digest {
             return Err(PrivateStoreUnavailable);
         }
@@ -483,7 +520,17 @@ pub(super) fn evidence_digest(
     let mut actual = Sha256::new();
     actual.update(b"kareero-company-observation-v1\0");
     actual.update(canonical);
-    Ok(actual.finalize().into())
+    let legacy: [u8; 32] = actual.finalize().into();
+    let Some(opening) = observed.opening() else {
+        return Ok(legacy);
+    };
+    let mut positive = Sha256::new();
+    positive.update(b"kareero-company-observation-opening-v2\0");
+    positive.update(
+        serde_json::to_vec(&(Hex(legacy), 1u8, opening.board_url(), opening.title()))
+            .map_err(|_| PrivateStoreUnavailable)?,
+    );
+    Ok(positive.finalize().into())
 }
 
 fn require_outcomes(
@@ -540,19 +587,35 @@ fn require_outcomes(
 }
 
 pub(super) fn qualify_store(rows: &PreparedRows<'_>, ready: &ReadyShelf) -> Result<()> {
-    schema::require(rows)?;
+    let version = schema::require(rows)?;
     let owner_count: u32 =
         rows.query_row("SELECT count(*) FROM followed_company_store", [], |row| {
             row.get(0)
         })?;
     let owner: bool = rows.query_row(
         "SELECT EXISTS(SELECT 1 FROM followed_company_store WHERE slot=1 AND signature='kareero-followed-companies'
-            AND version=1 AND scope=?1 AND applicant=?2 AND enrollment=?3)",
-        rusqlite::params![ready.scope.as_slice(), ready.applicant.as_bytes().as_slice(), ready.enrollment.as_bytes().as_slice()],
+            AND version=?1 AND scope=?2 AND applicant=?3 AND enrollment=?4)",
+        rusqlite::params![version as i64, ready.scope.as_slice(), ready.applicant.as_bytes().as_slice(), ready.enrollment.as_bytes().as_slice()],
         |row| row.get(0),
     )?;
     if owner_count != 1 || !owner {
         return Err(PrivateStoreUnavailable);
+    }
+    if version == StoreVersion::Openings {
+        let invalid: bool = rows.query_row(
+            "SELECT EXISTS(SELECT 1 FROM followed_company_openings AS o
+                LEFT JOIN followed_company_observations AS evidence
+                  ON (evidence.id,evidence.association,evidence.company)
+                   = (o.observation,o.association,o.company)
+               WHERE evidence.id IS NULL OR o.version!=1
+                  OR length(CAST(o.board_url AS BLOB)) NOT BETWEEN 1 AND 2048
+                  OR length(CAST(o.title AS BLOB)) NOT BETWEEN 1 AND 256)",
+            [],
+            |row| row.get(0),
+        )?;
+        if invalid {
+            return Err(PrivateStoreUnavailable);
+        }
     }
     for (table, limit) in STORE_LIMITS {
         if row_count(rows, table)? > limit {

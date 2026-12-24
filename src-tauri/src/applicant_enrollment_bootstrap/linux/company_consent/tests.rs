@@ -33,6 +33,7 @@ fn example() -> FollowInput {
             excerpt: PASSAGE.into(),
             source_body_digest: [15; 32],
             source_proof: SOURCE.into(),
+            opening: None,
             channel: Some(ReviewedChannel {
                 destination: "lavoro@arco.example".into(),
                 scope: "Candidature spontanee".into(),

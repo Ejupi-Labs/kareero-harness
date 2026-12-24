@@ -49,6 +49,7 @@ fn input(initial: &Frame, goal: Uuid) -> FollowInput {
             excerpt: EXCERPT.into(),
             source_body_digest: BODY,
             source_proof: PROOF.into(),
+            opening: None,
             channel: Some(ReviewedChannel {
                 destination: "jobs@alder.example".into(),
                 scope: "Unsolicited applications".into(),
