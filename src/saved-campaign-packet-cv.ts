@@ -1,6 +1,7 @@
 import { captureDocumentScroll } from './document-recovery-feedback';
+import { presentDraftComparison } from './saved-cv-draft-comparison';
 import { revealSavedCvControl } from './saved-cv-receipt-view';
-import type { ConfirmedPacketCv, PacketCvComparison, PacketCvFailure, SavedPacketCvReference, SavedPacketCvService } from './native-saved-campaign-packet-cv';
+import type { ConfirmedPacketCv, PacketCvComparison, PacketCvFailure, PacketDraftComparison, SavedPacketCvReference, SavedPacketCvService } from './native-saved-campaign-packet-cv';
 
 const cannotRead: Record<PacketCvFailure['reason'], string> = {
   reference_unavailable: 'The original packet member could not be matched.',
@@ -86,14 +87,21 @@ export function mountSavedPacketCvReader(options: ReaderOptions) {
   const doc = slot.ownerDocument, owner = new AbortController();
   const panel = doc.createElement('section'), heading = doc.createElement('h3'), identity = doc.createElement('p');
   const status = doc.createElement('p'), originalDetails = doc.createElement('div'), text = doc.createElement('div');
+  const references = doc.createElement('details'), label = doc.createElement('summary'), packet = doc.createElement('p');
+  const actions = doc.createElement('div'), progress = doc.createElement('p'), comparison = doc.createElement('div');
   const member = reference.packet.binding.members[reference.memberIndex];
   panel.className = 'saved-packet-cv-reader'; panel.dataset.savedPacketCvReader = '';
   heading.textContent = 'Original saved CV'; heading.tabIndex = -1;
-  identity.textContent = `Packet version ${reference.packet.operation.packetVersionId} · CV · ${member.filename} · Version ${member.fileVersionId} · SHA-256 ${member.contentDigest}`;
+  identity.textContent = `${member.filename} · Version ${member.fileVersionId}`;
+  label.textContent = 'File and review details';
+  packet.textContent = `Packet version ${reference.packet.operation.packetVersionId} · Word SHA-256 ${member.contentDigest}`;
+  references.append(label, packet, originalDetails);
+  actions.className = 'packet-cv-actions';
+  progress.setAttribute('role', 'status');
   identity.dir = 'auto'; status.className = 'feedback'; status.tabIndex = -1;
   originalDetails.className = 'saved-cv-supporting-details'; originalDetails.hidden = true;
   let original: ConfirmedPacketCv | undefined, pending: Pending | undefined;
-  let retry: HTMLButtonElement | undefined, compare: HTMLButtonElement | undefined;
+  let retry: HTMLButtonElement | undefined, compare: HTMLButtonElement | undefined, draftAction: HTMLButtonElement | undefined;
   const current = () => !owner.signal.aborted && panel.isConnected && opener.isConnected && options.current();
   function button(label: string, key: string, action: () => void) {
     const node = doc.createElement('button'); node.type = 'button'; node.className = 'button button-secondary';
@@ -102,7 +110,7 @@ export function mountSavedPacketCvReader(options: ReaderOptions) {
     return node;
   }
   const back = button('Back to packet', 'back', options.onBack);
-  panel.append(heading, identity, back, status, originalDetails, text); slot.append(panel);
+  panel.append(heading, identity, references, back, status, actions, progress, comparison, text); slot.append(panel);
   opener.setAttribute('aria-expanded', 'true');
 
   function retire(leaving = false) {
@@ -113,7 +121,12 @@ export function mountSavedPacketCvReader(options: ReaderOptions) {
     // End the wait at the interaction itself. Never focus or announce over
     // the reader, or replace a status they are currently selecting.
     const selection = doc.getSelection();
-    if (selection && !selection.isCollapsed && selection.containsNode(status, true)) return;
+    const feedback = action === draftAction ? progress : status;
+    if (selection && !selection.isCollapsed && selection.containsNode(feedback, true)) return;
+    if (action === draftAction) {
+      progress.textContent = 'To check again, choose Compare with current draft.';
+      return;
+    }
     status.textContent = action === compare ? 'To compare, choose Compare saved text.' :
       action === opener ? 'To retry, choose Read saved CV.' : 'Choose Read saved CV again.';
   }
@@ -169,7 +182,8 @@ export function mountSavedPacketCvReader(options: ReaderOptions) {
     action.focus({ preventScroll: true });
     const owns = options.checkpoint();
     if (!owns) return;
-    status.textContent = message;
+    if (action === draftAction) progress.textContent = message;
+    else status.textContent = message;
     const request: Pending = { action, owns };
     pending = request;
     request.timer = setTimeout(() => { if (finish(request)) expire(); }, options.deadlineMs ?? 10_000);
@@ -180,7 +194,17 @@ export function mountSavedPacketCvReader(options: ReaderOptions) {
     clearTimeout(request.timer); pending = undefined;
     return current() && request.owns();
   }
+  function closeComparison(returnFocus = false) {
+    comparison.replaceChildren();
+    progress.textContent = '';
+    draftAction?.setAttribute('aria-expanded', 'false');
+    if (returnFocus && draftAction && current()) {
+      draftAction.focus({ preventScroll: true });
+      revealSavedCvControl(draftAction);
+    }
+  }
   function clearOriginal(keepRetry?: HTMLButtonElement) {
+    closeComparison(); draftAction?.remove(); draftAction = undefined;
     original = undefined; originalDetails.hidden = true; originalDetails.replaceChildren();
     compare?.remove(); compare = undefined;
     if (retry !== keepRetry) { retry?.remove(); retry = undefined; }
@@ -190,7 +214,7 @@ export function mountSavedPacketCvReader(options: ReaderOptions) {
     clearOriginal(retry);
     if (!retry) {
       const action = button('Read saved CV again', 'read', () => startRead(action));
-      retry = action; text.before(action);
+      retry = action; actions.append(action);
     }
     publish(`${comparison ? 'Could not compare saved text. ' : ''}${cannotRead[reason]} Choose Read saved CV again or Back to packet.`);
   }
@@ -200,8 +224,13 @@ export function mountSavedPacketCvReader(options: ReaderOptions) {
     const details = doc.createElement('p'); details.textContent = `Confirmed Word file · ${saved.byteLength} bytes · Original review ${operation.operationId} · Review SHA-256 ${operation.reviewDigest} · Packet review SHA-256 ${reference.packet.operation.reviewDigest}`;
     details.dir = 'auto'; originalDetails.replaceChildren(details); originalDetails.hidden = false;
     const action = button('Compare saved text', 'compare', () => startCompare(action));
-    compare = action; text.before(action);
-    publish('Original saved CV confirmed. Choose Compare saved text to read its retained Word paragraphs.');
+    compare = action; actions.append(action);
+    if (service.compareDraft) {
+      const changes = button('Compare with current draft', 'draft', () => startDraftComparison(changes));
+      changes.setAttribute('aria-expanded', 'false');
+      draftAction = changes; actions.append(changes);
+    }
+    publish('Original saved CV confirmed. Compare saved text checks the Word paragraphs against your original review.');
     retry?.remove(); retry = undefined;
   }
   function startRead(action = opener) {
@@ -218,6 +247,7 @@ export function mountSavedPacketCvReader(options: ReaderOptions) {
   function startCompare(action: HTMLButtonElement) {
     if (!current() || pending || !original || compare !== action) return;
     const confirmed = original;
+    closeComparison();
     text.replaceChildren();
     const request = begin(action, 'Comparing the saved text…', () => unavailable('workspace_unavailable', true));
     if (!request) return;
@@ -232,6 +262,44 @@ export function mountSavedPacketCvReader(options: ReaderOptions) {
         publish(`Text matches · ${result.paragraphs.length} ${result.paragraphs.length === 1 ? 'paragraph' : 'paragraphs'}. ${textScope}`);
       }
     }).catch(() => { if (finish(request)) unavailable('workspace_unavailable', true); });
+  }
+  function showDraftComparison(confirmed: ConfirmedPacketCv, result: PacketDraftComparison) {
+    const view = doc.createElement('section'), summary = doc.createElement('p');
+    view.dataset.draftComparison = ''; summary.tabIndex = -1;
+    const close = button('Close comparison', 'close-draft', () => closeComparison(true));
+    view.append(summary, close);
+    if (result.state === 'ready') {
+      const { document: file, draft } = confirmed.review;
+      presentDraftComparison(view, summary, `${file.filename} · Version ${file.fileVersionId}`, result, draft.request.language);
+    } else {
+      const reason = result.state === 'no_draft' ? 'No saved draft is linked to this CV.'
+        : result.state === 'file_unconfirmed' ? 'Could not verify the original Word file again.'
+        : result.state === 'unsupported' ? 'This Word format cannot be compared with the draft.'
+        : 'Could not verify the current draft. Close the comparison and try again.';
+      summary.textContent = reason;
+      if (text.childElementCount) {
+        const note = doc.createElement('p'); note.className = 'supporting';
+        note.textContent = 'The Word text below is from your earlier check.';
+        view.append(note);
+      }
+    }
+    progress.textContent = '';
+    comparison.replaceChildren(view); draftAction?.setAttribute('aria-expanded', 'true');
+    summary.focus({ preventScroll: true });
+    revealSavedCvControl(summary, close);
+  }
+  function startDraftComparison(action: HTMLButtonElement) {
+    if (!current() || pending || !original || action !== draftAction || !service.compareDraft) return;
+    const confirmed = original;
+    closeComparison();
+    const unavailable = () => showDraftComparison(confirmed, { state: 'draft_unavailable' });
+    const request = begin(action, 'Checking the latest saved draft…', unavailable);
+    if (!request) return;
+    const active = () => pending === request && current() && original === confirmed && request.owns();
+    void service.compareDraft(confirmed, active).then(result => {
+      if (!finish(request)) return;
+      showDraftComparison(confirmed, result);
+    }).catch(() => { if (finish(request)) unavailable(); });
   }
   return {
     opener, reference, panel, startRead, repeatsRead,
