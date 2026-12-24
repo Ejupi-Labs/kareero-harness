@@ -127,6 +127,37 @@ FIREFOX_OFFER_DISPUTES = frozenset("firefox-permission-offer-" + detail for deta
 FIREFOX_PAIRED_OFFER_DISPUTES = frozenset("firefox-permission-offer-paired-" + detail for detail in (
     "inventory", "count", "baseline", "topology", "question", "departure",
 ))
+FIREFOX_PAIRED_DIAGNOSTIC = "firefox-permission-offer-paired-diagnostic"
+FIREFOX_QUESTION_ATTRIBUTES = frozenset({
+    "unreadable", "malformed", "duplicate", "complete-unmarked", "complete-marked",
+})
+FIREFOX_QUESTION_PRESENTATION = frozenset({
+    "eligible", "root", "fragments", "ownership", "subtree", "permissions", "duplicates",
+    "wording-conflict", "inactive", "wording-missing", "wording-hidden", "choice-missing",
+    "choice-hidden", "clipped", "disabled", "container", "overlap",
+})
+
+
+def paired_diagnostic_reason(reason):
+    if not isinstance(reason, str) or len(reason) > 160:
+        return False
+    parts = reason.split(":")
+    if len(parts) != 7:
+        return False
+    prefix, attributes, topology, markers, candidate, marked, unmarked = parts
+    if (prefix != FIREFOX_PAIRED_DIAGNOSTIC or attributes not in FIREFOX_QUESTION_ATTRIBUTES
+            or markers not in ("inside", "outside") or candidate not in ("eligible", "ineligible")):
+        return False
+    if topology == "changed":
+        return attributes != "complete-marked" and marked == unmarked == "withheld"
+    if attributes == "complete-marked" and markers == "inside" and candidate == "eligible":
+        return False
+    return (topology == "retained" and unmarked in FIREFOX_QUESTION_PRESENTATION
+            and (marked in FIREFOX_QUESTION_PRESENTATION or marked == "withheld")
+            and (attributes != "complete-marked" or marked != "withheld")
+            and (attributes != "complete-unmarked" or marked == "withheld"))
+
+
 FIREFOX_PENDING_OFFER = frozenset({
     *FIREFOX_OFFER_DISPUTES,
     *FIREFOX_EMPTY_NATIVE_REASONS, *FIREFOX_EMPTY_PRESENTATION_REASONS,
@@ -545,7 +576,10 @@ def checked_result(data, pins, status, *, documents=False, attachments=False, fi
         return None
     if data['outcome'] == 'PASS':
         return data if steps == list(required) and data['reason'] == 'complete' else None
-    if (data['outcome'] == 'FAIL' and isinstance(data['reason'], str) and data['reason'] in failures
+    paired_diagnostic = (firefox_assets is not None and steps[-1:] == ['firefox-listing-reviewed']
+                         and paired_diagnostic_reason(data['reason']))
+    if (data['outcome'] == 'FAIL' and isinstance(data['reason'], str)
+            and (data['reason'] in failures or paired_diagnostic)
             and len(steps) < len(required)
             and (data['reason'] not in FIRST_FACT_READER_FAILURES or steps[-1:] == ['fact-draft-entered'])
             and (data['reason'] not in CLOSE_FAILURES or steps[-1:] in (
@@ -792,7 +826,11 @@ def main():
     try:
         prove_route(args, pins, receipt)
     except CheckFailure as failed:
-        receipt['reason'] = failed.reason if isinstance(failed.reason, str) and failed.reason in failures else 'unexpected-failure'
+        reason = failed.reason
+        paired_diagnostic = (options['firefox_assets'] is not None
+                             and receipt['observations'][-1:] == ['firefox-listing-reviewed']
+                             and paired_diagnostic_reason(reason))
+        receipt['reason'] = reason if isinstance(reason, str) and (reason in failures or paired_diagnostic) else 'unexpected-failure'
     except Exception:
         receipt['reason'] = 'unexpected-failure'
     try:

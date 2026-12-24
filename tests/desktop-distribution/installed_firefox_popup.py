@@ -16,8 +16,9 @@ from installed_desktop_window import (
     group_gone, in_view, input_command, normalize, owned_descendants, process_start, relations,
 )
 from installed_inbox_check import (CheckFailure, FIREFOX_EMPTY_NATIVE_REASONS, FIREFOX_OFFER_DISPUTES,
-                                   FIREFOX_PAIRED_OFFER_DISPUTES, FIREFOX_PENDING_OFFER,
-                                   FIREFOX_PREOPEN, FIREFOX_PREOPEN_NATIVE_DETAILS, FIREFOX_RETURN_MENU, FIREFOX_STEPS, require)
+                                   FIREFOX_PAIRED_DIAGNOSTIC, FIREFOX_PAIRED_OFFER_DISPUTES, FIREFOX_PENDING_OFFER,
+                                   FIREFOX_PREOPEN, FIREFOX_PREOPEN_NATIVE_DETAILS, FIREFOX_RETURN_MENU, FIREFOX_STEPS,
+                                   paired_diagnostic_reason, require)
 
 
 URL = "http://127.0.0.1:18669/jobs/kareero-fixture-synthetic-research-associate-1"
@@ -1091,6 +1092,8 @@ def has_permission_mark(row, mark):
 
 def native_permission_marks(node, *, evidence=None):
     """Keep only closed structural markers from the stock Firefox prompt."""
+    if evidence is not None:
+        evidence["permission_attributes"] = "unreadable"
     try:
         raw = node.getAttributes()
     except ACCESS_ERRORS:
@@ -1102,10 +1105,19 @@ def native_permission_marks(node, *, evidence=None):
         entries = list(raw.items())
         complete = all(isinstance(key, str) and isinstance(value, str) for key, value in entries)
     else:
+        if evidence is not None:
+            evidence["permission_attributes"] = "malformed"
         return frozenset()
     if evidence is not None:
         keys = [name for name, _ in entries if name in ("id", "tag", "class")]
-        evidence["permission_marks_complete"] = complete and len(set(keys)) == len(keys)
+        duplicate = len(set(keys)) != len(keys)
+        evidence["permission_marks_complete"] = complete and not duplicate
+        if not complete:
+            evidence["permission_attributes"] = "malformed"
+        elif duplicate:
+            evidence["permission_attributes"] = "duplicate"
+        else:
+            evidence["permission_attributes"] = "complete-unmarked"
 
     def exact(key):
         values = [value for name, value in entries if name == key and isinstance(value, str)]
@@ -1134,6 +1146,8 @@ def native_permission_marks(node, *, evidence=None):
             marks.add("deny")
     if tag == "button" and node_id == "main-button":
         marks.add("inner-button")
+    if evidence is not None and evidence["permission_marks_complete"] and "notification" in marks:
+        evidence["permission_attributes"] = "complete-marked"
     return frozenset(marks)
 
 
@@ -1307,40 +1321,63 @@ def permission_offer(rows, viewport, pid, prior=None, *, detailed=False, baselin
     chrome = native(rows)
     if disputed_permission_window(chrome, context):
         return refusal("window")
-    frame = next(row for row in chrome if native_identity(row) == context[2])
     notifications = [row for row in chrome if row["role"] == "notification"]
     pair = None
     paired_return = prior is not None and prior.pair is not None
     if baseline is not None and (len(notifications) > 1 or paired_return):
         try:
             pair, paired_question = paired_permission_surface(rows, context, pid, notifications,
-                                                              baseline, prior)
+                                                              baseline, prior, viewport if detailed else None)
         except CheckFailure as failed:
             return failed.reason, None
         if paired_question is None:
             return "paired-departed", pair
     elif paired_return:
         return "firefox-permission-offer-paired-baseline", None
-    # A native fragment outside the question cannot supply authority or prove absence.
-    relevant, visible_fragments = native_permission_fragments(chrome)
-    active_states = {"SHOWING", "ACTIVE", "FOCUSED"}
-    active_rows = [row for row in chrome if active_states & row["states"]]
-    candidates = [root for root in notifications
-                  if (prior is not None and root.get("native_path") == prior.notification[1])
-                  or active_states & root["states"]
-                  or any(picker_descendant(row, root) for row in (*relevant, *active_rows))]
+    candidates = permission_candidates(chrome, notifications, prior)
     if pair is not None:
         candidates = [root for root in candidates if native_identity(root) != pair.empty.identity]
         if len(candidates) != 1 or candidates[0] is not paired_question:
+            if detailed and prior is None:
+                reason = refused_pair_diagnostic(rows, context, pid, viewport, paired_question,
+                                                 pair.tree, topology=True, outside=False)
+                return reason, None
             return refusal("paired-question")
     if len(candidates) > 1:
         return refusal("notifications")
     if not candidates:
-        return refusal("fragments") if relevant or visible_fragments else ("absent", None)
+        return refusal("fragments") if any(native_permission_fragments(chrome)) else ("absent", None)
     root = candidates[0]
     stock = has_permission_mark(root, "notification")
     if baseline is not None and pair is None and native_identity(root)[1:] != baseline[0].identity[1:]:
         return refusal("paired-baseline")
+    return permission_presentation(rows, viewport, pid, prior, root, context, pair,
+                                   stock=stock, detailed=detailed)
+
+
+PERMISSION_ACTIVE_STATES = {"SHOWING", "ACTIVE", "FOCUSED"}
+
+
+def permission_candidates(chrome, notifications, prior):
+    relevant, _ = native_permission_fragments(chrome)
+    active_rows = [row for row in chrome if PERMISSION_ACTIVE_STATES & row["states"]]
+    return [root for root in notifications
+            if (prior is not None and root.get("native_path") == prior.notification[1])
+            or PERMISSION_ACTIVE_STATES & root["states"]
+            or any(picker_descendant(row, root) for row in (*relevant, *active_rows))]
+
+
+def permission_presentation(rows, viewport, pid, prior, root, context, pair, *,
+                            stock, detailed=False, diagnostic_tree=None):
+    """Use the same presentation comparisons for authorization and passive diagnosis."""
+    def refusal(detail):
+        return ("firefox-permission-offer-" + detail if detailed else PERMISSION_OFFER_AMBIGUOUS), None
+
+    chrome = native(rows)
+    frame = next(row for row in chrome if native_identity(row) == context[2])
+    # A native fragment outside the question cannot supply authority or prove absence.
+    relevant, visible_fragments = native_permission_fragments(chrome)
+    paired_return = prior is not None and prior.pair is not None
     if (root["name"] and (not stock or root["name"] not in (ADDON, PERMISSION_CAPTION))
             or not picker_descendant(root, frame)):
         return refusal("root")
@@ -1360,9 +1397,9 @@ def permission_offer(rows, viewport, pid, prior=None, *, detailed=False, baselin
         return refusal("permissions")
     if prior is not None and native_identity(root) != prior.notification:
         return PERMISSION_OFFER_CHANGED, None
-    if stock:
+    if stock or diagnostic_tree is not None:
         try:
-            tree = native_menu_tree(rows, context, pid, "subtree")
+            tree = diagnostic_tree or native_menu_tree(rows, context, pid, "subtree")
         except CheckFailure:
             return refusal("subtree")
         root_path = root["path"]
@@ -1376,7 +1413,8 @@ def permission_offer(rows, viewport, pid, prior=None, *, detailed=False, baselin
             return PERMISSION_PROMPT_UNSETTLED, None
         return "firefox-permission-offer-" + condition, None
 
-    if not (active_states & root["states"]) and not any(active_states & row["states"] for row in scope):
+    if not (PERMISSION_ACTIVE_STATES & root["states"]) and not any(
+            PERMISSION_ACTIVE_STATES & row["states"] for row in scope):
         if paired_return:
             return PERMISSION_PROMPT_UNSETTLED, None
         if prior is not None and all(native_identity(row) in {item[0] for item in prior.evidence}
@@ -1425,6 +1463,8 @@ def permission_offer(rows, viewport, pid, prior=None, *, detailed=False, baselin
     if any(not typed_bounds(row["rect"], positive=True) or
            any(permission_rectangles_overlap(row, target) for target in (*deny, *allow)) for row in extras):
         return refusal("overlap")
+    if diagnostic_tree is not None:
+        return "eligible", None
     # Bind the whole native notification for both presentations. Even a
     # harmless non-overlapping link must survive the independent reread.
     retained = sorted(scope, key=lambda row: row["path"])
@@ -1622,7 +1662,7 @@ def same_transition(before, after, branches):
             and topology_without(before, branches) == topology_without(after, branches))
 
 
-def paired_permission_surface(rows, context, pid, notifications, baseline, prior):
+def paired_permission_surface(rows, context, pid, notifications, baseline, prior, diagnostic_viewport):
     """Prove both native roots without pruning rows from the permission classifier."""
     original, trees = baseline
     prefix = "firefox-permission-offer-paired-"
@@ -1664,16 +1704,47 @@ def paired_permission_surface(rows, context, pid, notifications, baseline, prior
                      or any(tree == before for before in trees)), prefix + "topology")
     else:
         require(not descends(question, empty) and not descends(empty, question), prefix + "topology")
-        require(question.get("permission_marks_complete") is True
-                and has_permission_mark(question, "notification"), prefix + "question")
+        marked = (question.get("permission_marks_complete") is True
+                  and has_permission_mark(question, "notification"))
         if prior is not None and prior.pair is not None:
             require(native_identity(question) == prior.notification, prefix + "question")
         branch = entries[question["path"]]
-        require(all(branch[:2] != identity[:2] for before in trees for _, identity, _ in before.nodes)
-                and any(same_transition(before, tree, {branch}) for before in trees), prefix + "topology")
-        require(not any(row is not question and not picker_descendant(row, question)
-                        and row.get("permission_marks") for row in native(rows)), prefix + "question")
+        topology = (all(branch[:2] != identity[:2] for before in trees for _, identity, _ in before.nodes)
+                    and any(same_transition(before, tree, {branch}) for before in trees))
+        outside = any(row is not question and not picker_descendant(row, question)
+                      and row.get("permission_marks") for row in native(rows))
+        if not marked or (topology and outside):
+            reason = prefix + "question"
+            if diagnostic_viewport is not None and prior is None:
+                reason = refused_pair_diagnostic(rows, context, pid, diagnostic_viewport, question,
+                                                 tree, topology=topology, outside=outside)
+            raise CheckFailure(reason)
+        require(topology, prefix + "topology")
     return PermissionPair(proof, tree), question
+
+
+def refused_pair_diagnostic(rows, context, pid, viewport, question, tree, *, topology, outside):
+    """Describe a refusal from the captured tree without returning a choice."""
+    fallback = "firefox-permission-offer-paired-question"
+    try:
+        attributes = question.get("permission_attributes")
+        candidate = bool(permission_candidates(native(rows), [question], None))
+        marked = unmarked = "withheld"
+        if topology:
+            def presentation(stock):
+                verdict, _ = permission_presentation(rows, viewport, pid, None, question, context, None,
+                                                     stock=stock, detailed=True, diagnostic_tree=tree)
+                return verdict.removeprefix("firefox-permission-offer-")
+
+            if has_permission_mark(question, "notification"):
+                marked = presentation(True)
+            unmarked = presentation(False)
+        reason = ":".join((FIREFOX_PAIRED_DIAGNOSTIC, attributes,
+                           "retained" if topology else "changed", "outside" if outside else "inside",
+                           "eligible" if candidate else "ineligible", marked, unmarked))
+        return reason if paired_diagnostic_reason(reason) else fallback
+    except Exception:
+        return fallback
 
 
 def presented_branch(before, after, paths, pid, reason, *, roles=MENU_BRANCH_ROLES):
@@ -3016,7 +3087,8 @@ class FirefoxSession:
                 reason = "firefox-permission-offer-unconfirmed"
                 consecutive = True
             else:
-                require(state not in FIREFOX_OFFER_DISPUTES and state not in FIREFOX_PAIRED_OFFER_DISPUTES and
+                require(state not in FIREFOX_OFFER_DISPUTES and state not in FIREFOX_PAIRED_OFFER_DISPUTES
+                        and not paired_diagnostic_reason(state) and
                         state not in (PERMISSION_OFFER_AMBIGUOUS, PERMISSION_OFFER_CHANGED), state)
                 consecutive = False
                 reason = state if state != "absent" else "firefox-permission-prompt"

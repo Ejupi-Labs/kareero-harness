@@ -2655,6 +2655,19 @@ class FirefoxPopupControls(unittest.TestCase):
                 for end in (index - 1, index + 1):
                     self.assertIsNone(checked(dict(current, observations=list(check.FIREFOX_VISIT[:end]))))
 
+        reason = ("firefox-permission-offer-paired-diagnostic:"
+                  "duplicate:retained:inside:eligible:eligible:root")
+        paired = dict(receipt, reason=reason)
+        self.assertEqual(checked(paired), paired)
+        self.assertFalse(check.accepted(paired))
+        for end in (index - 1, index + 1):
+            self.assertIsNone(checked(dict(paired, observations=list(check.FIREFOX_VISIT[:end]))))
+        for invalid in (reason + ":extra", reason.replace("duplicate", "private"),
+                        reason.replace("duplicate", "complete-marked"),
+                        reason.replace("retained", "changed")):
+            self.assertIsNone(checked(dict(paired, reason=invalid)))
+        self.assertIsNone(check.checked_result(dict(check.new_receipt(pins), reason=reason), pins, 0))
+
         baseline = check.FIREFOX_VISIT.index("firefox-fixture-opened") + 1
         self.assertIsNone(checked(dict(receipt, reason="firefox-permission-preopen-first-object-changed",
                                        observations=list(check.FIREFOX_VISIT[:baseline]))))
@@ -2943,6 +2956,63 @@ class FirefoxPopupControls(unittest.TestCase):
         with patch.object(firefox, "PermissionOffer") as offer:
             self.assertEqual(session.observe_permission(rows), (expected, None))
         offer.assert_not_called()
+
+    def test_paired_diagnostic_reports_competing_input_and_falls_back_if_it_cannot_explain(self):
+        session, _, rows = self.paired_stock_permission()
+        question = rows[2]
+        question.update(permission_attributes="malformed", permission_marks_complete=False)
+        extra = dict(row("Allow", "button", ancestors=(*question["ancestors"], ("notification", question["name"]))),
+                     path=(*question["path"], 7), native_path="/foreign-control", owner=PID)
+        rows.append(extra)
+        self.extension_structure(rows)
+        expected = ("firefox-permission-offer-paired-diagnostic:"
+                    "malformed:retained:inside:eligible:duplicates:root")
+        with patch.object(firefox, "PermissionOffer") as offer:
+            self.assertEqual(session.observe_permission(rows), (expected, None))
+        offer.assert_not_called()
+        with patch.object(firefox, "permission_presentation", side_effect=RuntimeError("private")):
+            self.assertEqual(session.observe_permission(rows), ("firefox-permission-offer-paired-question", None))
+
+    def test_paired_diagnostic_refuses_missing_inventory_and_distinguishes_inactive_and_wrong_owner(self):
+        for changed, expected in (
+                ({"states": set()}, "ineligible:withheld:inactive"),
+                ({"owner": PID + 1}, "eligible:withheld:ownership"),
+        ):
+            with self.subTest(field=tuple(changed)):
+                session, baseline, _ = self.paired_stock_permission()
+                rows = [dict(item) for item in baseline]
+                question = dict(rows[2], path=(0, 0, 2), native_path="/new-question",
+                                permission_attributes="complete-unmarked")
+                question.update(changed)
+                rows.append(question)
+                self.extension_structure(rows)
+                prefix = "firefox-permission-offer-paired-diagnostic:complete-unmarked:retained:inside:"
+                self.assertEqual(session.observe_permission(rows), (prefix + expected, None))
+                rows[1].pop("native_tree")
+                self.assertEqual(session.observe_permission(rows),
+                                 ("firefox-permission-offer-paired-inventory", None))
+
+    def test_paired_diagnostic_attribute_read_retains_only_the_closed_classification(self):
+        notification = native_node("notification", "", {"SHOWING", "VISIBLE"})
+        for attributes, expected in (
+                (["id:addon-webext-permissions-notification"], "complete-marked"),
+                (["value:private value"], "complete-unmarked"),
+                (["malformed"], "malformed"),
+                (["id:first", "id:second"], "duplicate"),
+                (RuntimeError("private value"), "unreadable"),
+        ):
+            with self.subTest(expected=expected):
+                if isinstance(attributes, Exception):
+                    notification.getAttributes.side_effect = attributes
+                else:
+                    notification.getAttributes.return_value = attributes
+                    notification.getAttributes.side_effect = None
+                evidence = {}
+                notification.getAttributes.reset_mock()
+                firefox.native_permission_marks(notification, evidence=evidence)
+                self.assertEqual(evidence["permission_attributes"], expected)
+                notification.getAttributes.assert_called_once_with()
+                self.assertNotIn("private value", repr(evidence))
 
     def test_native_permission_attributes_keep_only_the_exact_stock_markers(self):
         visible = {"VISIBLE", "SHOWING", "ENABLED", "SENSITIVE"}
