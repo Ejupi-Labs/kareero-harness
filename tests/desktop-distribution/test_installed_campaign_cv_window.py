@@ -2121,6 +2121,13 @@ class OriginalDraftArrival(unittest.TestCase):
             with self.subTest(origin=origin):
                 fixture = self.save_fixture()
                 failed = []
+                confirmation_reads = []
+                inspect_file = cv.DraftArrival.inspect_file
+
+                def inspect(arrival, file, title, *, before=False, confirming=False):
+                    if confirming:
+                        confirmation_reads.append(file)
+                    return inspect_file(arrival, file, title, before=before, confirming=confirming)
 
                 def save(_):
                     section = self.show_saved_section(fixture)
@@ -2135,20 +2142,17 @@ class OriginalDraftArrival(unittest.TestCase):
                     else:
                         node, index = section, 1
                     read = node.getChildAtIndex
-                    visits = []
 
                     def broken(position):
-                        if position == index:
-                            visits.append(position)
-                            if (origin != 'recheck' or len(visits) == 2) and not failed:
-                                failed.append(position)
-                                raise RuntimeError('the original structure is unreadable')
+                        if position == index and (origin != 'recheck' or confirmation_reads) and not failed:
+                            failed.append(position)
+                            raise RuntimeError('the original structure is unreadable')
                         return read(position)
 
                     node.getChildAtIndex = broken
 
                 fixture.journey.key.side_effect = save
-                with (self.clock(), self.assertRaisesRegex(
+                with (patch.object(cv.DraftArrival, 'inspect_file', inspect), self.clock(), self.assertRaisesRegex(
                         cv.WindowFailure, f'^campaign-draft-original-save-arrival-{detail}$')):
                     self.activate(fixture, 'save')
                 self.assertEqual(len(failed), 1)
