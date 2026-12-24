@@ -603,6 +603,10 @@ describe('Save the two reviewed Word files locally', () => {
       await f.press(copyPath);
       expect(f.host.textContent).toContain(folder);
       expect(f.host.textContent).toMatch(/copy the path by hand/i);
+      expect(f.host.textContent).toContain('Saved CV.docx and Cover letter.docx in a new local folder.');
+      expect(f.host.querySelector('.packet-attachment-location textarea')).toBe(pathField);
+      expect(pathField!.value).toBe(folder);
+      expect(f.inputs(exportCommand)).toHaveLength(1);
       expect(f.host.textContent).not.toContain('private clipboard diagnostic');
       await f.press(backLabel);
       expect(document.activeElement).toBe(f.button(reviewLabel));
@@ -676,6 +680,7 @@ describe('Save the two reviewed Word files locally', () => {
     expect(f.inputs(exportCommand)).toHaveLength(1);
     expect(f.host.textContent).toMatch(/files may already exist/i);
     expect(f.host.textContent).not.toContain('private native diagnostic');
-    expect(f.button(copyPath)?.closest('[hidden]')).not.toBeNull();
+    expect(f.button(copyPath)).toBeUndefined();
+    expect(f.host.querySelector('.packet-attachment-location')).toBeNull();
   });
 });
