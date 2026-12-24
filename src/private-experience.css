@@ -53,3 +53,14 @@
 .private-experience .private-experience-status:empty {
   margin: 0;
 }
+
+.private-experience-actions button[aria-disabled='true'] {
+  color: var(--muted);
+  cursor: wait;
+}
+
+@media (forced-colors: active) {
+  .private-experience-actions button[aria-disabled='true'] {
+    color: GrayText;
+  }
+}
