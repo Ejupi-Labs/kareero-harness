@@ -492,7 +492,7 @@ function priorHistoryFixture(goalId = bakeryId) {
     control('Record a prior application').click();
     await vi.waitFor(() => expect(control('Save application report').hasAttribute('aria-disabled')).toBe(false));
   }
-  async function mountDefaultTransport(campaignEmailHistory = false) {
+  async function mountDefaultTransport(campaignEmailHistory?: boolean) {
     mockIPC((command, args) => call(command, args as Record<string, unknown>));
     const app = mountApp(host, { entrance: false, campaignEmailHistory });
     await vi.waitFor(() => expect(host.querySelector('[data-action="open-recent"]')).toBeTruthy());
@@ -1297,7 +1297,37 @@ it('Campaign email in personal History shows the original uncertainty beside the
   app.dispose();
 });
 
-it('Campaign email in personal History is off by default and leaves full History independent', async () => {
+it.each([
+  { desktop: true, marker: 1, active: true },
+  { desktop: false, marker: 1, active: false },
+  { desktop: true, marker: '1', active: false },
+  { desktop: true, marker: undefined, active: false },
+])('Campaign email in personal History on the ordinary host requires desktop $desktop and version $marker', async host => {
+  vi.stubGlobal('isTauri', host.desktop);
+  vi.stubGlobal('__KAREERO_CAMPAIGN_EMAIL_HISTORY__', host.marker);
+  const f = personalHistory();
+  f.email.mockImplementation(async index => uncertainEmail(f.reference(index)));
+  let app: Awaited<ReturnType<typeof f.mountDefaultTransport>> | undefined;
+  try {
+    app = await f.mountDefaultTransport();
+    await f.open(0);
+    if (host.active) {
+      await vi.waitFor(() => expect(campaignEmailPanel(f.host)?.textContent).toContain(campaignEmailReference));
+      expect(f.email).toHaveBeenCalledTimes(1);
+      expect(f.email).toHaveBeenCalledWith(0);
+    } else {
+      expect(campaignEmailPanel(f.host)).toBeNull();
+      expect(f.email).not.toHaveBeenCalled();
+    }
+    expect(f.control('Record a prior application')).toBeTruthy();
+    expect(f.call.mock.calls.filter(([name]) => typeof name === 'string' && /send|deliver|approve/.test(name))).toEqual([]);
+  } finally {
+    app?.dispose();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('Campaign email in personal History stays off without host support and leaves full History independent', async () => {
   const f = personalHistory();
   f.email.mockImplementation(async index => uncertainEmail(f.reference(index)));
   const app = await f.mountDefaultTransport();

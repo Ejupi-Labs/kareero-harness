@@ -16,6 +16,9 @@ const HOST: &str = include_str!("../src/lib.rs");
 const WRITING_COMMAND: &str = "manage_writing_preference";
 const WRITING_PERMISSION: &str = "allow-manage-writing-preference";
 const WRITING_CAPABILITY: &str = "personal-writing-linux";
+const EMAIL_COMMAND: &str = "read_prior_campaign_email";
+const EMAIL_PERMISSION: &str = "allow-read-prior-campaign-email";
+const EMAIL_CAPABILITY: &str = "prior-campaign-email-linux";
 
 fn compiled_acl() -> (Value, Value) {
     let capabilities =
@@ -77,8 +80,9 @@ fn registered_main_commands_have_bundled_permissions() {
         .collect();
     let mut registered = registered_main_commands();
     assert!(!registered.is_empty());
-    // The writing command has its own Linux-only registration and ACL checks below.
+    // These commands have separate Linux-only registration and access checks.
     registered.remove(WRITING_COMMAND);
+    registered.remove(EMAIL_COMMAND);
     let missing: Vec<_> = registered.difference(&granted).collect();
     assert!(
         missing.is_empty(),
@@ -109,13 +113,13 @@ fn personal_writing_registration_is_only_for_linux() {
 
 fn assert_writing_capabilities_selected(entries: &Value) {
     let entries = entries.as_array().unwrap();
-    assert_eq!(entries.len(), 2);
+    assert_eq!(entries.len(), 3);
     assert_eq!(
         entries
             .iter()
             .map(|entry| entry.as_str().unwrap())
             .collect::<BTreeSet<_>>(),
-        BTreeSet::from(["main-window", WRITING_CAPABILITY])
+        BTreeSet::from(["main-window", WRITING_CAPABILITY, EMAIL_CAPABILITY])
     );
 }
 
@@ -174,10 +178,11 @@ fn personal_writing_permission_only_grants_the_local_linux_main_window() {
         for candidate in [selected, capabilities.clone()] {
             let resolved = Resolved::resolve(&manifests, candidate, target).unwrap();
             assert!(resolved.has_app_acl);
-            assert!(!resolved.denied_commands.contains_key(WRITING_COMMAND));
-            let grants = resolved.allowed_commands.get(WRITING_COMMAND);
+            for command in [WRITING_COMMAND, EMAIL_COMMAND] {
+            assert!(!resolved.denied_commands.contains_key(command));
+            let grants = resolved.allowed_commands.get(command);
             if target == Target::Linux {
-                let grants = grants.expect("Missing Linux writing grant");
+                let grants = grants.expect("Missing Linux grant");
                 assert_eq!(grants.len(), 1);
                 assert_eq!(grants[0].context, ExecutionContext::Local);
                 assert_eq!(
@@ -191,7 +196,8 @@ fn personal_writing_permission_only_grants_the_local_linux_main_window() {
                 assert!(grants[0].webviews.is_empty());
                 assert!(grants[0].scope_id.is_none());
             } else {
-                assert!(grants.is_none(), "Unexpected writing grant on {target}");
+                assert!(grants.is_none(), "Unexpected grant on {target}");
+            }
             }
         }
     }
@@ -515,12 +521,35 @@ fn the_bundled_window_receives_only_the_person_route_and_passive_retained_search
 }
 
 #[test]
-fn staged_campaign_email_read_has_no_registration_or_effective_access() {
-    let command = "read_prior_campaign_email";
-    assert!(!registered_main_commands().contains(command));
+fn campaign_email_has_one_local_linux_main_read_and_no_other_grant() {
+    let (capabilities, manifests) = compiled_acl();
+    let cap = &capabilities[EMAIL_CAPABILITY];
+    assert_eq!(cap["identifier"], EMAIL_CAPABILITY);
+    assert_eq!(cap["platforms"], serde_json::json!(["linux"]));
+    assert_eq!(cap["windows"], serde_json::json!(["main"]));
+    assert_eq!(cap["local"], true);
+    assert!(cap.get("remote").is_none() && cap.get("webviews").is_none());
+    assert_eq!(cap["permissions"], serde_json::json!([EMAIL_PERMISSION]));
+    assert_eq!(allow(&manifests, EMAIL_PERMISSION).collect::<Vec<_>>(), [EMAIL_COMMAND]);
+    assert!(!permission_ids(&capabilities).contains(EMAIL_PERMISSION));
+    let grants = manifests["__app-acl__"]["permissions"].as_object().unwrap().keys()
+        .filter(|id| allow(&manifests, id).any(|command| command == EMAIL_COMMAND))
+        .map(String::as_str).collect::<Vec<_>>();
+    assert_eq!(grants, [EMAIL_PERMISSION]);
+    let handler = format!("#[cfg(target_os = \"linux\")]\nsaved_goal_entries::{EMAIL_COMMAND}");
+    assert_eq!(
+        main_handler_entries().filter(|item| item.rsplit("::").next() == Some(EMAIL_COMMAND))
+        .map(|item| item.lines().map(str::trim).collect::<Vec<_>>().join("\n")).collect::<Vec<_>>(),
+        [handler]
+    );
+    let command = EMAIL_COMMAND;
     let mut context: tauri::Context<tauri::test::MockRuntime> = tauri::generate_context!();
     let authority = context.runtime_authority_mut();
-    for (window, webview) in [("main", "main"), ("other", "other"), ("other", "main")] {
+    assert_eq!(
+        authority.resolve_access(command, "main", "main", &Origin::Local).is_some(),
+        cfg!(target_os = "linux")
+    );
+    for (window, webview) in [("other", "other"), ("other", "main")] {
         assert!(
             authority
                 .resolve_access(command, window, webview, &Origin::Local)
