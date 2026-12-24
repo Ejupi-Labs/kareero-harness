@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 import applicant_assessment_check as driver
@@ -280,10 +280,11 @@ class AssessmentChecks(unittest.TestCase):
         for role, source in (("writer", "employer-choice"), ("reader", "employer-restart"),
                              ("writer", "source-check")):
             marker = f"EMPLOYER_CHILD_FAILURE {role} {source} 217"
-            failure = self.failed_report(case, [marker, panic])
+            failure = self.failed_report(case, [marker, "", panic, "an exact employer restart child failed"])
             evidence = ((role, "failed"), (source, 217))
             self.assertEqual(driver.company_failure_evidence(case, failure), evidence)
-            for bad in (failure.replace(marker, marker + "\n" + marker),
+            for bad in (failure.replace("an exact employer restart child failed", "unrelated"),
+                        failure.replace(marker, marker + "\n" + marker),
                         failure.replace(marker, marker + " /private"),
                         failure.replace(marker, marker.replace(role, "other")),
                         failure.replace(marker, marker.replace(source, "private")),
@@ -307,6 +308,7 @@ class AssessmentChecks(unittest.TestCase):
         report = self.failed_report(case, [
             "EMPLOYER_CHILD_FAILURE reader employer-choice 347",
             f"thread '{CASES[case]}' panicked at {path}:82:23:",
+            "an exact employer restart child failed",
             "private original decision and owner",
         ])
         with tempfile.TemporaryDirectory() as name:
