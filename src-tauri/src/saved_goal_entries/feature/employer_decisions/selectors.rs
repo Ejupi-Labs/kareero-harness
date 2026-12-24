@@ -19,7 +19,7 @@ use std::{
 use uuid::Uuid;
 
 mod wire;
-pub(super) use wire::{Employer, OwnerLabel, Scope, project_outcome};
+pub(super) use wire::{Employer, Outcome, OwnerLabel, Scope, project_outcome};
 use wire::{ReadyExclusion, ReadyReinstatement, ShelfPage};
 
 #[cfg(test)]
@@ -72,7 +72,10 @@ struct Review<K, T> {
 
 enum ReviewOriginal {
     Available,
-    Claimed,
+    Claimed {
+        exclusion: Option<ExclusionReviewKey>,
+        bytes: Arc<[u8]>,
+    },
     Retained(Vec<u8>),
 }
 
@@ -88,13 +91,18 @@ pub(super) struct Confirmation {
     original: OriginalKey,
     account: Account,
     expires: Instant,
-    bytes: Vec<u8>,
+    bytes: Arc<[u8]>,
+    exclusion: Option<ExclusionReviewKey>,
     pub employer: EmployerLabel,
 }
 
 impl Confirmation {
     pub(super) fn current(&self, bytes: &[u8], now: Instant) -> bool {
-        now < self.expires && self.bytes.as_slice() == bytes
+        now < self.expires && self.bytes.as_ref() == bytes
+    }
+
+    pub(super) fn exclusion_review(&self) -> Option<ExclusionReviewKey> {
+        self.exclusion
     }
 }
 
@@ -210,6 +218,7 @@ impl Views {
         employer: EmployerLabel,
         bytes: &[u8],
         now: Instant,
+        exclusion: Option<ExclusionReviewKey>,
     ) -> Result<Confirmation> {
         self.current(account)?;
         let slot = self
@@ -223,12 +232,17 @@ impl Views {
         {
             return Err(Unavailable);
         }
-        slot.value = ReviewOriginal::Claimed;
+        let bytes = Arc::from(bytes);
+        slot.value = ReviewOriginal::Claimed {
+            exclusion,
+            bytes: Arc::clone(&bytes),
+        };
         Ok(Confirmation {
             original: key,
             account,
             expires: slot.expires,
-            bytes: bytes.to_vec(),
+            bytes,
+            exclusion,
             employer,
         })
     }
@@ -254,13 +268,46 @@ impl Views {
             return false;
         };
         match &slot.value {
-            ReviewOriginal::Available => false,
             ReviewOriginal::Retained(original) => original.as_slice() == bytes,
-            ReviewOriginal::Claimed => {
+            ReviewOriginal::Claimed { bytes: claimed, .. }
+                if Arc::ptr_eq(claimed, &confirmation.bytes) =>
+            {
                 slot.value = ReviewOriginal::Retained(bytes.to_vec());
                 true
             }
+            _ => false,
         }
+    }
+
+    /// Retire the exact exclusion claim only before its retention callback
+    /// accepted the original. Other reviews and all retained Checks stay live.
+    pub(super) fn refuse_unretained_exclusion(
+        &mut self,
+        account: Account,
+        review: ExclusionReviewKey,
+        confirmation: &Confirmation,
+        bytes: &[u8],
+        now: Instant,
+    ) -> bool {
+        if self.current(account).is_err()
+            || !same_owner(confirmation.account, account)
+            || confirmation.exclusion_review() != Some(review)
+            || !confirmation.current(bytes, now)
+        {
+            return false;
+        }
+        let Some(position) = self.review_originals.iter().position(|slot| {
+            slot.accepts(confirmation.original, now)
+                && slot.expires == confirmation.expires
+                && matches!(
+                    &slot.value,
+                    ReviewOriginal::Claimed { exclusion: Some(key), bytes }
+                        if *key == review && Arc::ptr_eq(bytes, &confirmation.bytes)
+                )
+        }) else {
+            return false;
+        };
+        self.review_originals.remove(position).is_some()
     }
 
     pub(super) fn original(
@@ -400,6 +447,7 @@ impl Views {
             held.employer.clone(),
             request.as_bytes(),
             now,
+            Some(key),
         )?;
         let ReviewedEmployer { review, coverage } =
             self.exclusion.take().ok_or(Unavailable)?.lease.value;
@@ -523,6 +571,7 @@ impl Views {
             held.employer.clone(),
             request.as_bytes(),
             now,
+            None,
         )?;
         let row = self.reinstatement.take().ok_or(Unavailable)?.lease.value;
         Ok(ReinstatementClaim { confirmation, row })

@@ -86,15 +86,15 @@ fn original_check_retains_only_the_one_claimed_request_for_the_live_owner() {
     assert!(views.original(account, key, now).is_err());
     assert!(
         views
-            .claim_confirmation(other, key, label(), first.as_bytes(), now)
+            .claim_confirmation(other, key, label(), first.as_bytes(), now, None)
             .is_err()
     );
     let claim = views
-        .claim_confirmation(account, key, label(), first.as_bytes(), now)
+        .claim_confirmation(account, key, label(), first.as_bytes(), now, None)
         .unwrap();
     assert!(
         views
-            .claim_confirmation(account, key, label(), second.as_bytes(), now)
+            .claim_confirmation(account, key, label(), second.as_bytes(), now, None)
             .is_err()
     );
     assert!(views.original(account, key, now).is_err());
@@ -126,18 +126,18 @@ fn retirement_discards_only_its_original_and_never_resurrects_a_confirmation() {
     let retired = views.reserve_original(account, now).unwrap();
     let keep = views.reserve_original(account, now).unwrap();
     let claim = views
-        .claim_confirmation(account, retired, label(), frozen.as_bytes(), now)
+        .claim_confirmation(account, retired, label(), frozen.as_bytes(), now, None)
         .unwrap();
     assert!(views.retire_original(account, retired, now).is_ok());
     assert!(!views.retain_original(account, &claim, frozen.as_bytes(), now));
     assert!(
         views
-            .claim_confirmation(account, retired, label(), frozen.as_bytes(), now)
+            .claim_confirmation(account, retired, label(), frozen.as_bytes(), now, None)
             .is_err()
     );
     assert!(
         views
-            .claim_confirmation(account, keep, label(), frozen.as_bytes(), now)
+            .claim_confirmation(account, keep, label(), frozen.as_bytes(), now, None)
             .is_ok()
     );
     assert!(
@@ -193,14 +193,14 @@ fn owner_matching_refuses_every_changed_authority_generation_and_store_regressio
     ] {
         assert!(
             views
-                .claim_confirmation(changed, key, label(), frozen.as_bytes(), now)
+                .claim_confirmation(changed, key, label(), frozen.as_bytes(), now, None)
                 .is_err()
         );
         assert!(views.reserve_original(changed, now).is_err());
     }
     assert!(
         views
-            .claim_confirmation(held, key, label(), frozen.as_bytes(), now)
+            .claim_confirmation(held, key, label(), frozen.as_bytes(), now, None)
             .is_ok()
     );
 }
@@ -304,7 +304,7 @@ fn shelf_originals_expire_and_evict_independently_of_the_confirmation_check() {
     let mut views = Views::default();
     let key = views.reserve_original(account, now).unwrap();
     let claim = views
-        .claim_confirmation(account, key, label(), frozen.as_bytes(), now)
+        .claim_confirmation(account, key, label(), frozen.as_bytes(), now, None)
         .unwrap();
     assert!(views.retain_original(account, &claim, frozen.as_bytes(), now));
     let mut first = None;
