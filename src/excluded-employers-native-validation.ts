@@ -3,6 +3,7 @@ import type {
   ExclusionScope, ExclusionSelector, OriginalExclusionOperation, SavedEmployerExclusionPort, VerifiedEmployer,
 } from './excluded-employers-port';
 import { validateGoalField } from './local-goals';
+import type { NoteResult } from './private-experience';
 
 export type SavedEmployerIdentity = Awaited<ReturnType<SavedEmployerExclusionPort['identifySavedEmployer']>>;
 export type SavedEmployerReview = Awaited<ReturnType<SavedEmployerExclusionPort['reviewSavedEmployer']>>;
@@ -24,13 +25,13 @@ export function isScope(value: unknown): value is ExclusionScope {
   return value === 'this-goal' || value === 'all-goals';
 }
 
-function object(value: unknown): value is Record<string, unknown> {
+export function object(value: unknown): value is Record<string, unknown> {
   if (!value || typeof value !== 'object') return false;
   const prototype = Object.getPrototypeOf(value);
   return prototype === Object.prototype || prototype === null;
 }
 
-function exact(value: Record<string, unknown>, keys: readonly string[]): boolean {
+export function exact(value: Record<string, unknown>, keys: readonly string[]): boolean {
   return Reflect.ownKeys(value).length === keys.length
     && keys.every(key => {
       const descriptor = Object.getOwnPropertyDescriptor(value, key);
@@ -90,10 +91,16 @@ function decision(value: unknown): value is ExclusionDecision {
 }
 
 function row(value: unknown): value is ExclusionRow {
-  if (!object(value) || !facts(value) || !scopes(value.applicableCoverage)) return false;
-  return value.state === 'active' && exact(value, [...factsKeys, 'applicableCoverage', 'selector'])
+  if (!object(value)) return false;
+  const keys = [...factsKeys, 'applicableCoverage'];
+  if (Object.hasOwn(value, 'note')) keys.push('note');
+  const active = exact(value, [...keys, 'selector']) && value.state === 'active';
+  const closed = exact(value, [...keys, 'closedAt']) && value.state === 'closed';
+  if ((!active && !closed) || !facts(value) || !scopes(value.applicableCoverage)
+    || keys.includes('note') && !isSelector(value.note)) return false;
+  return active
     && isSelector(value.selector) && isScope(value.scope) && value.applicableCoverage.includes(value.scope)
-    || value.state === 'closed' && exact(value, [...factsKeys, 'applicableCoverage', 'closedAt']) && isDate(value.closedAt);
+    || closed && isDate(value.closedAt);
 }
 
 function original(value: unknown): value is OriginalExclusionOperation {
@@ -133,6 +140,18 @@ function list<T>(value: unknown, entry: (value: unknown) => value is T): value i
   return Array.isArray(value) && value.length <= pageSize && [...value].every(entry);
 }
 
+export function shelfSelectors(value: Exclude<EmployerShelf, { status: 'unavailable' }>): string[] {
+  const selectors: string[] = value.originals.map(item => item.selector);
+  if (value.status === 'available') {
+    for (const item of value.decisions) {
+      if (item.state === 'active') selectors.push(item.selector);
+      if (item.note !== undefined) selectors.push(item.note);
+    }
+  }
+  if (value.next !== null) selectors.push(value.next);
+  return selectors;
+}
+
 export function isShelf(value: unknown): value is EmployerShelf {
   if (!object(value)) return false;
   if (unavailable(value)) return true;
@@ -141,13 +160,24 @@ export function isShelf(value: unknown): value is EmployerShelf {
   if (!exact(value, value.status === 'available' ? [...keys, 'decisions'] : keys)
     || !owner(value.owner) || !list(value.originals, original)
     || !(value.next === null || isSelector(value.next))) return false;
-  const selectors: string[] = value.originals.map(item => item.selector);
-  if (value.status === 'available') {
-    if (!list(value.decisions, row)) return false;
-    for (const item of value.decisions) if (item.state === 'active') selectors.push(item.selector);
-  }
-  if (value.next !== null) selectors.push(value.next);
+  if (value.status === 'available' && !list(value.decisions, row)) return false;
+  const selectors = shelfSelectors(value as Exclude<EmployerShelf, { status: 'unavailable' }>);
   return new Set(selectors).size === selectors.length;
+}
+
+export function isPrivateNoteText(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 4096 && !!value.trim()
+    && !/[\x00-\x08\x0b-\x1f\x7f-\x9f\p{Cs}]/u.test(value) && utf8.encode(value).length <= 4096;
+}
+
+export function isPrivateNoteResult(value: unknown): value is NoteResult {
+  if (!object(value)) return false;
+  if (exact(value, ['status', 'editor', 'text'])) {
+    return value.status === 'ready' && isSelector(value.editor)
+      && (value.text === null || isPrivateNoteText(value.text));
+  }
+  return exact(value, ['status']) && (value.status === 'unavailable' || value.status === 'invalid'
+    || value.status === 'conflict' || value.status === 'not-confirmed');
 }
 
 export function isOutcome(value: unknown): value is ExclusionOutcome {

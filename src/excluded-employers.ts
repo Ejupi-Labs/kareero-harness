@@ -4,6 +4,7 @@ import { escapeHtml } from './workspace-controls';
 import { waitForNativeResponse } from './local-goals';
 import { focusWorkspaceControl } from './workspace-focus';
 import { verifiedOpeningActivationKey } from './verified-openings';
+import { mountPrivateExperience } from './private-experience';
 import type {
   ExcludedEmployersPort, ExclusionDecision, ExclusionOutcome, ExclusionOwner, ExclusionRow, ExclusionScope,
   ExclusionSelector, OriginalExclusionOperation, SavedEmployerExclusionPort, VerifiedEmployer,
@@ -379,8 +380,17 @@ export function mountExcludedEmployers(host: HTMLElement, port: ExcludedEmployer
   const trigger = action(host, 'open');
   const panel = host.querySelector<HTMLElement>('[data-exclusion-shelf]')!;
   let shelf: ReturnType<typeof viewIn> | undefined;
+  const privateNotes = new Set<ReturnType<typeof mountPrivateExperience>>();
+
+  function mayLeave() {
+    for (const note of privateNotes) {
+      if (!note.mayLeave()) return false;
+    }
+    return true;
+  }
 
   function closeShelf() {
+    if (!mayLeave()) return;
     shelf?.close();
     shelf = undefined;
     panel.replaceChildren();
@@ -449,7 +459,7 @@ export function mountExcludedEmployers(host: HTMLElement, port: ExcludedEmployer
     }
 
     async function openReinstatement(row: Extract<ExclusionRow, { state: 'active' }>, rowAction: HTMLButtonElement, originalOwner: ExclusionOwner) {
-      if (!recordsView.active() || mode !== 'available' || content.hidden) return;
+      if (!recordsView.active() || mode !== 'available' || content.hidden || !mayLeave()) return;
       const review = viewIn(reviewPanel, recordsView.active, recordsView.signal);
       let attempted = false;
       content.hidden = true;
@@ -521,6 +531,19 @@ export function mountExcludedEmployers(host: HTMLElement, port: ExcludedEmployer
           `Review reinstatement · ${employerName(row.employer)} · ${scopeName(row.scope, shelfOwner)}`);
         bind(rowAction, recordsView.signal, () => { void openReinstatement(row, rowAction, shelfOwner); });
       }
+      if (row.note !== undefined && port.privateExperience) {
+        const source = recordsView;
+        const note = mountPrivateExperience({
+          root: list.lastElementChild as HTMLElement,
+          target: { kind: 'history', note: row.note },
+          employer: employerName(row.employer), port: port.privateExperience, current: source.active,
+        });
+        privateNotes.add(note);
+        source.signal.addEventListener('abort', () => {
+          privateNotes.delete(note);
+          note.dispose();
+        }, { once: true });
+      }
     }
 
     function addOriginal(original: OriginalExclusionOperation, shelfOwner: ExclusionOwner) {
@@ -585,6 +608,13 @@ export function mountExcludedEmployers(host: HTMLElement, port: ExcludedEmployer
           return;
         }
         if (page.status === 'unresolved' && mode !== 'unresolved') {
+          if (mode === 'available' && !mayLeave()) {
+            next = null;
+            mode = 'unresolved';
+            policyStatus.textContent = 'Active exclusions could not be confirmed.';
+            publish('<p>Return to Opportunities and reopen Excluded employers to read a fresh view.</p>');
+            return;
+          }
           if (mode === 'available') discardRecords();
           policyStatus.textContent = 'Active exclusions could not be confirmed.';
           more.textContent = 'Load earlier originals';
@@ -628,7 +658,7 @@ export function mountExcludedEmployers(host: HTMLElement, port: ExcludedEmployer
   }
 
   bind(trigger, lifetime.signal, openShelf);
-  return { dispose() {
+  return { mayLeave, dispose() {
     lifetime.abort();
     host.replaceChildren();
   } };

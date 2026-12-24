@@ -3,6 +3,7 @@ import { captureDocumentScroll } from './document-recovery-feedback';
 import { verifiedOpeningActivationKey } from './verified-openings';
 import { focusWorkspaceControl } from './workspace-focus';
 import { mountSavedEmployerExclusion, type SavedEmployerExclusionPort } from './excluded-employers';
+import { mountPrivateExperience } from './private-experience';
 import {
   companyText, officialPageUrl, type CompanyDetails, type CompanyFollowResult,
   type CompanyReview, type CompanyShelf, type CompanySource, type CompanySourceCheck,
@@ -124,6 +125,11 @@ export function mountFollowedCompanies(
   let companies = initial.status === 'available' ? initial.companies : [];
   let pane: AbortController | undefined;
   let disposed = false;
+  let privateNote: ReturnType<typeof mountPrivateExperience> | undefined;
+
+  function mayLeave() {
+    return privateNote?.mayLeave() ?? true;
+  }
 
   function begin(markup: string) {
     pane?.abort();
@@ -498,7 +504,7 @@ export function mountFollowedCompanies(
         ${exclusionPort ? '<div data-company-exclusion-review></div>' : ''}
         <p class="company-source-notice" data-company-source-note role="status" aria-live="polite" aria-atomic="true"></p>
       </section>`);
-    listen('back', signal, () => returnToList(company));
+    listen('back', signal, () => { if (mayLeave()) returnToList(company); });
     host.querySelector<HTMLElement>('#company-detail-heading')!.focus();
     const note = find('note');
     const detail = find('detail');
@@ -518,6 +524,8 @@ export function mountFollowedCompanies(
 
     function retireEvidence() {
       retireExclusion();
+      privateNote?.dispose();
+      privateNote = undefined;
       if (activeEvidence === null) return;
       const evidence = activeEvidence;
       activeEvidence = null;
@@ -590,6 +598,20 @@ export function mountFollowedCompanies(
           evidence: value.evidence, port: exclusionPort, current: admits,
         });
         detailSignal.addEventListener('abort', retireExclusion, { once: true });
+        if (exclusionPort.privateExperience) {
+          const noteRoot = doc.createElement('div');
+          noteRoot.className = 'company-private-note';
+          find('reason').closest('.company-reason')!.after(noteRoot);
+          const openedNote = mountPrivateExperience({
+            root: noteRoot, target: { kind: 'company', evidence: value.evidence },
+            employer: identity, port: exclusionPort.privateExperience, current: admits,
+          });
+          privateNote = openedNote;
+          detailSignal.addEventListener('abort', () => {
+            openedNote.dispose();
+            if (privateNote === openedNote) privateNote = undefined;
+          }, { once: true });
+        }
       }
 
       let resolution: CompanySourceCheck | undefined;
@@ -635,6 +657,7 @@ export function mountFollowedCompanies(
 
       async function reread(focus: ReturnType<typeof focusLease>, button: HTMLButtonElement,
         attempted: CompanySourceCheck | 'website', deliberate = false) {
+        if (!mayLeave()) { focus.release(); return; }
         refreshing = true;
         disable(button, true);
         retainHistory();
@@ -691,8 +714,10 @@ export function mountFollowedCompanies(
       }
 
       const checkOfficial = listen('check-official', detailSignal, trigger => {
-        if (!native.officialCompanyChecks || !admits()) return;
+        if (!native.officialCompanyChecks || !admits() || !mayLeave()) return;
         retireExclusion();
+        privateNote?.dispose();
+        privateNote = undefined;
         disable(trigger, true);
         if (website) disable(website, true);
         const focus = focusLease(trigger, detailSignal, true);
@@ -795,5 +820,5 @@ export function mountFollowedCompanies(
   }
 
   returnToList();
-  return { dispose() { disposed = true; pane?.abort(); host.replaceChildren(); } };
+  return { mayLeave, dispose() { disposed = true; pane?.abort(); host.replaceChildren(); } };
 }

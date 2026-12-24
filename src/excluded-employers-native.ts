@@ -4,9 +4,10 @@ import type {
 import type { Invoke } from './local-goals';
 import type { RetainedSearchEntry, SavedGoalFeatureEntry } from './retained-search-entry';
 import {
-  isIdentity, isOutcome, isReinstatementReview, isSavedReview, isScope, isSelector, isShelf,
+  isIdentity, isOutcome, isReinstatementReview, isSavedReview, isScope, isSelector, isShelf, shelfSelectors,
   type ReinstatementReview, type SavedEmployerReview,
 } from './excluded-employers-native-validation';
+import { createPrivateExperiencePort } from './private-experience-native';
 
 const command = 'visit_employer_decisions';
 const unavailable = { status: 'unavailable' } as const;
@@ -49,6 +50,42 @@ function untilDeparture<T>(pending: Promise<T | null>, view: AbortSignal): Promi
 function createPort(invoke: Invoke, useEntry: UseEntry) {
   const active = new Map<string, TrackedReview>();
   const issued = new Set<string>();
+  const historyNotes = new Map<string, { entry: string; view: AbortSignal }>();
+  const shelfViews = new WeakMap<AbortSignal, { notes: Set<string>; other: Set<string> }>();
+
+  function rememberShelf(page: Exclude<Awaited<ReturnType<ExcludedEmployersPort['readShelf']>>, typeof unavailable>,
+    entry: string, view: AbortSignal, reset: boolean) {
+    if (view.aborted) return false;
+    const existing = shelfViews.get(view);
+    const scope = existing ?? { notes: new Set<string>(), other: new Set<string>() };
+    const notes = new Set(page.status === 'available'
+      ? page.decisions.flatMap(row => row.note === undefined ? [] : [row.note]) : []);
+    const other = shelfSelectors(page).filter(selector => !notes.has(selector));
+    if ([...notes].some(selector =>
+      historyNotes.has(selector) || !reset && scope.other.has(selector))
+      || other.some(selector => historyNotes.has(selector))) return false;
+    if (!existing) {
+      shelfViews.set(view, scope);
+      view.addEventListener('abort', () => {
+        for (const selector of scope.notes) historyNotes.delete(selector);
+      }, { once: true });
+    }
+    if (reset) {
+      for (const selector of scope.notes) historyNotes.delete(selector);
+      scope.notes.clear();
+      scope.other.clear();
+    }
+    if (page.status === 'unresolved') {
+      for (const selector of scope.notes) historyNotes.delete(selector);
+      scope.notes.clear();
+    }
+    for (const selector of other) scope.other.add(selector);
+    for (const selector of notes) {
+      scope.notes.add(selector);
+      historyNotes.set(selector, { entry, view });
+    }
+    return true;
+  }
 
   function send<T>(
     request: Request,
@@ -143,6 +180,7 @@ function createPort(invoke: Invoke, useEntry: UseEntry) {
   }
 
   const savedEmployer: SavedEmployerExclusionPort = {
+    privateExperience: createPrivateExperiencePort(invoke, useEntry, 'company'),
     async identifySavedEmployer(evidence, view) {
       if (!isSelector(evidence)) return unavailable;
       return await send({ action: 'identify', evidence }, view, value => isIdentity(value) ? value : null) ?? unavailable;
@@ -159,10 +197,15 @@ function createPort(invoke: Invoke, useEntry: UseEntry) {
   };
 
   const excludedEmployers: ExcludedEmployersPort = {
+    privateExperience: createPrivateExperiencePort(invoke, useEntry, 'history', (selector, entry) => {
+      const owner = historyNotes.get(selector);
+      return owner !== undefined && owner.entry === entry && !owner.view.aborted;
+    }),
     async readShelf(after, view) {
       if (after !== null && !isSelector(after)) return unavailable;
-      return await send({ action: 'shelf', after }, view, value =>
-        isShelf(value) && (value.status === 'unavailable' || value.next === null || value.next !== after)
+      return await send({ action: 'shelf', after }, view, (value, entry) =>
+        isShelf(value) && (value.status === 'unavailable'
+          || (value.next === null || value.next !== after) && rememberShelf(value, entry, view, after === null))
           ? value : null) ?? unavailable;
     },
     reviewReinstatement(decision, view) {

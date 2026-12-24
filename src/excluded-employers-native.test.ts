@@ -368,3 +368,57 @@ it.each<{ coverage: ExclusionScope[]; displayed: string[] }>([
   ]);
   expect(document.activeElement).toBe(root.querySelector('[data-exclusion-action="exclude"]'));
 });
+
+it('uses a separate native command and preserves passive Check after a timed-out note Save', async () => {
+  vi.useFakeTimers();
+  try {
+    const editor = handle(30);
+    const fresh = handle(31);
+    const call = vi.fn<Invoke>().mockResolvedValueOnce({ status: 'ready', editor, text: null })
+      .mockImplementationOnce(() => new Promise(() => {}))
+      .mockResolvedValueOnce({ status: 'ready', editor: fresh, text: 'Synthetic private note' });
+    const port = createEmployerExclusionOption(call).forSavedCompany(child()).privateExperience!;
+    const view = new AbortController().signal;
+    expect(await port.open({ kind: 'company', evidence }, view)).toEqual({ status: 'ready', editor, text: null });
+    expect(await port.remove(editor, new AbortController().signal)).toEqual({ status: 'unavailable' });
+    const pending = port.save(editor, 'Synthetic private note', view);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await expect(pending).resolves.toEqual({ status: 'not-confirmed' });
+    expect(await port.save(editor, 'Synthetic private note', view)).toEqual({ status: 'unavailable' });
+    expect(await port.check(editor, view)).toEqual({ status: 'ready', editor: fresh, text: 'Synthetic private note' });
+    expect(call.mock.calls).toEqual([
+      ['visit_private_experience', input(companyEntry, 'open-company', { evidence })],
+      ['visit_private_experience', input(companyEntry, 'save', { editor, location: 'company', text: 'Synthetic private note' })],
+      ['visit_private_experience', input(companyEntry, 'check', { editor, location: 'company' })],
+    ]);
+  } finally { vi.useRealTimers(); }
+});
+
+it('validates history note selectors across the shelf and withholds malformed private replies', async () => {
+  const selector = handle(40);
+  const closedNote = handle(41);
+  const withNotes = { ...shelf, decisions: [
+    { ...shelf.decisions[0], note: selector },
+    { ...closed, applicableCoverage: [], note: closedNote },
+  ] };
+  const editor = handle(42);
+  const call = vi.fn<Invoke>().mockResolvedValueOnce({
+    ...withNotes, decisions: [{ ...shelf.decisions[0], note: exclusion.original }],
+  }).mockResolvedValueOnce(withNotes)
+    .mockResolvedValueOnce({ status: 'ready', editor, text: 'Synthetic private note', extra: 'unexpected' })
+    .mockResolvedValueOnce({ status: 'ready', editor, text: null });
+  const port = createEmployerExclusionOption(call).forGoal(goal());
+  const view = new AbortController().signal;
+  expect(await port.readShelf(null, view)).toEqual({ status: 'unavailable' });
+  expect(await port.privateExperience!.open({ kind: 'history', note: selector }, view))
+    .toEqual({ status: 'unavailable' });
+  expect(await port.readShelf(null, view)).toEqual(withNotes);
+  expect(await port.privateExperience!.open({ kind: 'history', note: selector }, view))
+    .toEqual({ status: 'unavailable' });
+  expect(await port.privateExperience!.open({ kind: 'history', note: closedNote }, view))
+    .toEqual({ status: 'ready', editor, text: null });
+  expect(call.mock.calls.slice(2)).toEqual([
+    ['visit_private_experience', input(goalEntry, 'open-history', { note: selector })],
+    ['visit_private_experience', input(goalEntry, 'open-history', { note: closedNote })],
+  ]);
+});

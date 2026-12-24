@@ -1,3 +1,5 @@
+import type { PrivateExperiencePort } from './private-experience';
+
 declare const selectorKind: unique symbol;
 
 /** Selectors are issued by the controlled native owner for a live view. */
@@ -27,7 +29,7 @@ export type ClosedExclusion = DecisionFacts & { state: 'closed'; closedAt: strin
 export type ExclusionDecision = ActiveExclusion | ClosedExclusion;
 
 type Coverage = { applicableCoverage: readonly ExclusionScope[] };
-export type ExclusionRow = Coverage & (
+export type ExclusionRow = Coverage & { note?: string } & (
   | ActiveExclusion & { selector: ExclusionSelector<'decision-row'> }
   | ClosedExclusion
 );
@@ -77,6 +79,7 @@ interface OriginalDecisionReader {
  * Check is passive and its selector is available before a reply can be lost.
  */
 export interface SavedEmployerExclusionPort extends OriginalDecisionReader {
+  privateExperience?: PrivateExperiencePort;
   identifySavedEmployer(evidence: string, view: AbortSignal): Promise<
     { status: 'verified'; employer: VerifiedEmployer } | HeldReview
   >;
@@ -85,6 +88,7 @@ export interface SavedEmployerExclusionPort extends OriginalDecisionReader {
 }
 
 export interface ExcludedEmployersPort extends OriginalDecisionReader {
+  privateExperience?: PrivateExperiencePort;
   readShelf(after: ExclusionSelector<'shelf-page'> | null, view: AbortSignal): Promise<ShelfPage | HeldReview>;
   reviewReinstatement(decision: ExclusionSelector<'decision-row'>, view: AbortSignal): Promise<ReinstatementReview | HeldReview>;
   confirmReinstatement(review: ExclusionSelector<'reinstatement-review'>, view: AbortSignal): Promise<ExclusionOutcome>;
