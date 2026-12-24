@@ -2,7 +2,7 @@ import { distinctGeneratedVersion, validDocument } from './campaign-material-doc
 import { exactOperation, validDraftContext, validOperation, type DraftView, type ExportReceipt } from './campaign-cv-draft';
 import type { MaterialReview, MaterialOperation, Paragraph } from './campaign-reviewed-material';
 import type { SavedDocument } from './career-documents';
-import { isGoalId, type Invoke } from './local-goals';
+import { isGoalId } from './local-goals';
 import type { SavedBinding, SavedOpportunity } from './saved-cv-inspection-contract';
 import { trimUnicodeWhitespace } from './unicode-whitespace';
 
@@ -231,10 +231,12 @@ function comparisonResult(response: unknown, binding: SavedBinding, retained: Re
 
 // One owner per mounted material workspace or goal History. Retain the review
 // occurrences for attribution checks; the native read owns saved document bytes.
+type ReceiptCall = (command: string, args: Record<string, unknown>) => Promise<unknown>;
+
 export class SavedCvReceipts {
   private readonly records = new Map<string, RecordOfSave>();
 
-  constructor(private readonly goalId: string, private readonly invoke: Invoke, private readonly deadlineMs = 10_000) {}
+  constructor(private readonly goalId: string, private readonly invoke: ReceiptCall, private readonly deadlineMs = 10_000) {}
 
   last(id: string) { return this.records.get(id)?.document; }
   held(id: string) { return !!this.records.get(id)?.held; }
