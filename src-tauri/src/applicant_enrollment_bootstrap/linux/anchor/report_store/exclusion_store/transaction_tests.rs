@@ -35,38 +35,54 @@ fn deliberate_employer_transaction_reopens_the_original_and_closes_only_its_deci
     let first = entry(goal);
     let company = Uuid::new_v4();
     let association = Uuid::new_v4();
-    let opening = with_protected_writing(
-        &fixture.config,
-        &fixture.root,
-        WritingAccess::Read,
-        |owner| {
-            assert!(
-                read_page(owner, first, &|| true, ShelfPosition::first())?
-                    .decisions
-                    .ok_or(Unconfirmed)?
-                    .rows
-                    .is_empty()
-            );
-            with_account(owner, first, &|| true, |authority| {
-                prepared::freeze_exclusion(
-                    authority,
-                    |account| {
-                        Some(VerifiedEmployerEvidence {
-                            account: *account,
-                            company,
-                            association,
-                            observation: Uuid::new_v4(),
-                            observed_at: OffsetDateTime::UNIX_EPOCH,
-                            cue: "Synthetic Rail Cooperative, Utrecht".into(),
-                        })
-                    },
-                    DecisionScopeChoice::ThisGoal,
-                )
-                .map_err(|_| Unconfirmed)
-            })
-        },
-    )
-    .unwrap();
+    // Three independently opened reviews observe a genuinely unused account.
+    // The second one will meet the first winner. The third will encounter
+    // both the winner and its later reinstatement.
+    let prepare = |selected: Entry, observed_at: OffsetDateTime, cue: &str| {
+        let observation = Uuid::new_v4();
+        with_protected_writing(
+            &fixture.config,
+            &fixture.root,
+            WritingAccess::Read,
+            |owner| {
+                assert!(
+                    read_page(owner, selected, &|| true, ShelfPosition::first())?
+                        .decisions
+                        .ok_or(Unconfirmed)?
+                        .rows
+                        .is_empty()
+                );
+                let evidence = |account: &crate::employer_exclusion::native_decisions::Account| {
+                    Some(VerifiedEmployerEvidence {
+                        account: *account,
+                        company,
+                        association,
+                        observation,
+                        observed_at,
+                        cue: cue.into(),
+                    })
+                };
+                let policy = opening_coverage(owner, selected, &|| true, evidence)?;
+                assert!(policy.allows(DecisionScopeChoice::ThisGoal));
+                assert!(policy.allows(DecisionScopeChoice::AllGoals));
+                let frozen = with_account(owner, selected, &|| true, |authority| {
+                    prepared::freeze_exclusion(authority, evidence, DecisionScopeChoice::ThisGoal)
+                        .map_err(|_| Unconfirmed)
+                })?;
+                Ok((frozen, policy))
+            },
+        )
+        .unwrap()
+    };
+    let (opening, first_policy) = prepare(
+        first,
+        OffsetDateTime::UNIX_EPOCH,
+        "Synthetic Rail Cooperative, Utrecht",
+    );
+    let later_entry = entry(goal);
+    let (later, later_policy) = prepare(later_entry, time(), "Synthetic Rail Network, Utrecht");
+    let stale_entry = entry(goal);
+    let (stale, stale_policy) = prepare(stale_entry, time(), "Synthetic Rail Cooperative, Utrecht");
     let requests = fixture
         .config
         .join("applicant-enrollment/employer-exclusions.requests");
@@ -80,6 +96,7 @@ fn deliberate_employer_transaction_reopens_the_original_and_closes_only_its_deci
     };
     let deliberate = || DeliberateDecision {
         request: &opening,
+        policy: ReviewedAction::Exclusion(&first_policy),
         employer: employer(),
         review: &review,
         retain: &retain,
@@ -127,32 +144,6 @@ fn deliberate_employer_transaction_reopens_the_original_and_closes_only_its_deci
     assert_eq!(recorded, employer());
     assert_eq!(retained.borrow().as_slice(), original);
 
-    let later_entry = entry(goal);
-    let later = with_protected_writing(
-        &fixture.config,
-        &fixture.root,
-        WritingAccess::Read,
-        |owner| {
-            with_account(owner, later_entry, &|| true, |authority| {
-                prepared::freeze_exclusion(
-                    authority,
-                    |account| {
-                        Some(VerifiedEmployerEvidence {
-                            account: *account,
-                            company,
-                            association,
-                            observation: Uuid::new_v4(),
-                            observed_at: time(),
-                            cue: "Synthetic Rail Network, Utrecht".into(),
-                        })
-                    },
-                    DecisionScopeChoice::ThisGoal,
-                )
-                .map_err(|_| Unconfirmed)
-            })
-        },
-    )
-    .unwrap();
     let renamed = EmployerLabel {
         company_name: "Synthetic Rail Network".into(),
         ..employer()
@@ -168,6 +159,7 @@ fn deliberate_employer_transaction_reopens_the_original_and_closes_only_its_deci
                 &|| true,
                 DeliberateDecision {
                     request: &later,
+                    policy: ReviewedAction::Exclusion(&later_policy),
                     employer: renamed.clone(),
                     review: &|bytes| bytes == later.as_bytes(),
                     retain: &|_| true,
@@ -246,6 +238,7 @@ fn deliberate_employer_transaction_reopens_the_original_and_closes_only_its_deci
                 &|| true,
                 DeliberateDecision {
                     request: &closure,
+                    policy: ReviewedAction::Reinstatement,
                     employer: employer(),
                     review: &|bytes| bytes == closure.as_bytes(),
                     retain: &|_| true,
@@ -296,6 +289,31 @@ fn deliberate_employer_transaction_reopens_the_original_and_closes_only_its_deci
         },
     )
     .unwrap();
+    // The same scope looks clear again. It was not continuously clear.
+    let after_reinstatement = std::fs::read(&requests).unwrap();
+    let result = with_protected_writing(
+        &fixture.config,
+        &fixture.root,
+        WritingAccess::Write,
+        |owner| {
+            submit(
+                owner,
+                stale_entry,
+                &|| true,
+                DeliberateDecision {
+                    request: &stale,
+                    policy: ReviewedAction::Exclusion(&stale_policy),
+                    employer: employer(),
+                    review: &|bytes| bytes == stale.as_bytes(),
+                    retain: &|_| panic!("stale confirmation attempted to retain another request"),
+                },
+                || panic!("stale confirmation reached the decision writer"),
+            )
+        },
+    );
+    assert!(result.is_err());
+    assert_eq!(std::fs::read(&requests).unwrap(), after_reinstatement);
+
     // Simulate exit after retaining a later request, before changing the
     // established pair. Only a passive check of the prior results is safe.
     let interrupted = entry(goal);

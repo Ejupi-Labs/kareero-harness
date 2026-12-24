@@ -194,6 +194,7 @@ impl Entries {
         };
         let old = review(first.evidence);
         assert_eq!(old["status"], "ready");
+        assert_eq!(old["applicableCoverage"], json!([]));
         assert_eq!(old["employer"]["officialDomain"], "alder.example");
         assert_eq!(old["owner"], initial["owner"]);
         let namesake = choose(namesake_subject.handle);
@@ -204,6 +205,7 @@ impl Entries {
         let identified = visit(json!({"entry":entry,"action":"identify","evidence":key.evidence}));
         assert_eq!(identified["status"], "verified");
         assert_eq!(identified["employer"], old["employer"]);
+        assert!(identified.get("applicableCoverage").is_none());
         let abandoned = review(key.evidence);
         assert_eq!(abandoned["status"], "ready");
         visit(json!({"action":"leave-exclusion","entry":entry,"review":abandoned["review"]}));
@@ -225,11 +227,26 @@ impl Entries {
             visit(json!({"entry":entry,"action":"check","original":original}))
         };
         assert_eq!(check(entry, &one["original"]), result);
+        let duplicate = review(key.evidence);
+        assert_eq!(duplicate["applicableCoverage"], json!(["this-goal"]));
+        // A forged selection of the disabled scope cannot even append an
+        // already-excluded receipt. The original list below must still have two entries.
+        assert!(confirm(&duplicate["review"], "this-goal").is_null());
         let all = review(key.evidence);
         assert_eq!(all["status"], "ready");
+        assert_eq!(all["applicableCoverage"], json!(["this-goal"]));
         let wide = confirm(&all["review"], "all-goals");
         assert_eq!(wide["status"], "excluded");
         assert_eq!(wide["decision"]["scope"], "all-goals");
+        let both = review(key.evidence);
+        assert_eq!(
+            both["applicableCoverage"],
+            json!(["this-goal", "all-goals"])
+        );
+        assert!(confirm(&both["review"], "all-goals").is_null());
+        let other = choose(namesake_subject.handle);
+        assert_eq!(review(other.evidence)["applicableCoverage"], json!([]));
+        let key = choose(employer.handle);
         let pending = entries.begin_official_check(&main, key).unwrap();
         entries
             .finish_official_check(&main, pending, SourceCheckResponse::WrongPublisher)
