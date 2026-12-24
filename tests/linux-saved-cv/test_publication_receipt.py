@@ -22,10 +22,11 @@ INSTRUMENTATION = "f" * 64
 STEPS = tuple((phase, ordinal) for phase, count in (
     ("parent", 8), ("ordinary", 59), ("native-choice", 3), ("published-save", 4),
     ("inspection", 4), ("first-reservation", 4), ("later-word-save", 8),
-    ("reorder", 12), ("final-verification", 1),
+    ("reorder", 12), ("interrupted-reservation", 8), ("final-verification", 1),
 ) for ordinal in range(1, count + 1))
 TRANSITION = STEPS.index(("later-word-save", 1))
 REORDER = STEPS.index(("reorder", 1))
+INTERRUPTED = STEPS.index(("interrupted-reservation", 1))
 
 
 def wire(steps=STEPS, digest=PRIMARY):
@@ -90,13 +91,21 @@ class PublicationReceiptTests(unittest.TestCase):
                          "laterSaveUnpublishedRows": 4, "laterSaveOriginalLockChecks": 8}
         additional = {key: value * 2 for key, value in self.later.items()
                       if key.startswith(("publishedSave", "inspection"))}
-        self.complete = {**self.later, **additional, "schema": "linux-saved-cv-v8",
+        self.reordered = {**self.later, **additional, "schema": "linux-saved-cv-v8",
                          "earlierWriterSha256": EARLIER, "currentWriterSha256": CURRENT,
                          "reorderCases": 12, "reorderWriterActors": 12, "reorderInspectionActors": 32,
                          "reorderEarlierWriters": 6, "reorderCurrentWriters": 6, "reorderStages": 12,
                          "reorderCommittedEdits": 12, "reorderBaselines": 4, "reorderWriterFirstRefusals": 4,
                          "reorderGuardFirstSchemaBlocks": 4, "reorderAfterRelease": 4, "reorderEmptyReads": 16,
                          "reorderReservedReads": 8, "reorderUnpublishedRows": 4, "reorderLockChecks": 28}
+        base_groups = {key: value * 8 for key, value in self.reservation.items()
+                       if key.startswith(("publishedSave", "inspection"))}
+        self.complete = {**self.reordered, **base_groups, "schema": "linux-saved-cv-v9",
+                         "interruptedReservationCases": 8, "interruptedReservationActors": 24,
+                         "interruptedReservationColdReads": 16, "interruptedReservationBeforeCommit": 2,
+                         "interruptedReservationAfterCommit": 2, "interruptedReservationBeforeReply": 2,
+                         "interruptedReservationForceLoss": 2, "interruptedReservationUnconfirmed": 4,
+                         "interruptedReservationReserved": 12}
         self.receipt = dict(self.complete, candidate="a" * 40, tree="b" * 40, workflow="Checks",
                             earlierWriterCommit="a94770b7ea8e0e1994f4d01eca7ed70844a256c6",
                             earlierWriterTree="a3259ae9e5f50d68934a3ebd3f39544027ae86fc",
@@ -118,7 +127,7 @@ class PublicationReceiptTests(unittest.TestCase):
 
     def test_timeout_and_earlier_refusal_survive_independent_cleanup_failure_without_credit(self):
         for cleanup in ("confirmed", "unconfirmed"):
-            for step in (STEPS[2], STEPS[TRANSITION], STEPS[REORDER], STEPS[-1]):
+            for step in (STEPS[2], STEPS[TRANSITION], STEPS[REORDER], STEPS[INTERRUPTED], STEPS[-1]):
                 with self.subTest(cleanup=cleanup, step=step):
                     prefix = wire(STEPS[:STEPS.index(step) + 1])
                     status, result = self.publish_supervised(self.complete, prefix, phase="LIMIT", status=124, cleanup=cleanup)
@@ -169,6 +178,27 @@ class PublicationReceiptTests(unittest.TestCase):
             status, result = self.publish_supervised(self.complete, wire(older))
         self.assertEqual((status, result["outcome"], result["refusal"]), (1, "INCOMPLETE", "REPORT"))
         self.assertTrue(all(result[key] == 0 for key in receipt.CURRENT_COUNTS))
+
+    def test_no_interrupted_visit_can_inherit_the_reorder_result(self):
+        import visit_progress
+        older = STEPS[:INTERRUPTED] + STEPS[-1:]
+        with patch.object(receipt, "VISIT_STEPS", older), patch.object(visit_progress, "STEPS", older):
+            status, result = self.publish_supervised(self.complete, wire(older))
+        self.assertEqual((status, result["outcome"], result["refusal"]), (1, "INCOMPLETE", "REPORT"))
+        self.assertTrue(all(result[key] == 0 for key in receipt.CURRENT_COUNTS))
+        failed = dict(self.complete, outcome="INCOMPLETE", case="INTERRUPTED_RESERVATION", refusal="RESERVATION_RECORDS")
+        status, result = self.publish_supervised(failed, wire(STEPS[:INTERRUPTED + 7]), status=1)
+        self.assertEqual((status, result["refusal"], result["progress"]),
+                         (1, "RESERVATION_RECORDS", {"phase": "interrupted-reservation", "ordinal": 7}))
+        self.assertTrue(all(result[key] == 0 for key in receipt.CURRENT_COUNTS))
+        status, result = self.publish(self.reordered)
+        self.assertEqual((status, result["outcome"]), (1, "INCOMPLETE"))
+        self.assertEqual(receipt.observed(self.path, PRIMARY), self.reordered)
+        for changed in ({"case": "INTERRUPTED_RESERVATION"}, {"reorderCommittedEdits": 11},
+                        {"interruptedReservationCases": 8}, {"earlierWriterSha256": CURRENT}):
+            self.path.write_text(json.dumps({**self.reordered, **changed}))
+            with self.assertRaises(ValueError):
+                receipt.observed(self.path, PRIMARY)
 
     def test_missing_writer_attestation_can_report_only_a_zero_evidence_setup_refusal(self):
         empty = dict(self.complete, outcome="INCOMPLETE", case="SETUP", refusal="IMAGE",
@@ -265,7 +295,7 @@ class PublicationReceiptTests(unittest.TestCase):
 
     def test_raw_current_receipt_fits_the_existing_bound_and_refuses_extra_or_duplicate_data(self):
         raw = json.dumps(self.complete, sort_keys=True, separators=(",", ":")).encode("ascii") + b"\n"
-        self.assertEqual(len(raw), 2833)
+        self.assertEqual(len(raw), 3162)
         padded = raw + b" " * (4096 - len(raw))
         self.assertEqual(self.publish(padded), (0, self.receipt))
         self.assertEqual(self.publish(padded + b" ")[1]["refusal"], "REPORT")

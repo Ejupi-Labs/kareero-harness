@@ -1274,6 +1274,92 @@ class KeyboardEvidence(unittest.TestCase):
                 row('takeover', 'area', 'push button', 'Take over editing', states=cv.AVAILABLE, position=len(expected) + 1)]
         return inputs, [dict(item, pid=42) for item in rows]
 
+    def preparing_choices(self, loading=False):
+        inputs, _ = self.takeover_review_rows()
+        tree = [row('document', None, 'document web'), row('area', 'document', 'section'),
+                row('title', 'area', 'heading', 'Prepare a document'),
+                row('form', 'area', 'section', position=1),
+                row('form-heading', 'form', 'heading', cv.MATERIAL_FORM)]
+        if loading:
+            tree.append(row('progress', 'form', 'paragraph', text='Loading confirmed facts and saved sources…'))
+        def choice(key, name, role):
+            label = row('label-' + key, 'form', 'label', name, position=len(tree))
+            states = set() if loading else cv.AVAILABLE.copy()
+            if role == 'entry' and not loading:
+                states.add('EDITABLE')
+            control = row(key, 'form', role, name, states=states, position=len(tree) + 1)
+            control['label_ids'] = (label['id'],)
+            tree.extend((label, control))
+            return control
+        choice('language', cv.LANGUAGE, 'entry')
+        choice('type', 'Document type', 'combo box')['selection'] = {'Cover letter'}
+        if not loading:
+            for index, fact in enumerate(inputs.facts):
+                choice('fact' + str(index), f"{fact['contribution']} · Source: {fact['source']}", 'check box')
+        tree.append(row('review', 'form', 'push button', 'Review draft text',
+                        states={'FOCUSABLE'}, position=len(tree)))
+        return inputs, tree
+
+    def test_enter_material_only_after_enabled_choice_and_two_exact_original_facts(self):
+        inputs, loading = self.preparing_choices(loading=True)
+        _, ready = self.preparing_choices()
+        view = (0, 0, 960, 700)
+        actor = cv.Journey(Mock(), Mock())
+        actor.snapshot = Mock(side_effect=[(loading, view), (ready, view)])
+        actor.key = Mock()
+        with patch.object(cv.time, 'sleep'), patch.object(cv, 'command') as command:
+            first = actor.material_entry(inputs)
+            self.assertEqual(first, (ready, view))
+            actor.scan(lambda rows: cv.material_form(rows, inputs), 'campaign-draft-material-arrival', first=first)
+        self.assertEqual(actor.snapshot.call_count, 2)
+        actor.key.assert_not_called()
+        command.assert_not_called()
+
+    def test_material_input_does_not_wait_through_contradiction_or_replay_a_failed_tree(self):
+        inputs, ready = self.preparing_choices()
+        _, loading = self.preparing_choices(loading=True)
+        view = (0, 0, 960, 700)
+        def change(key, **updates):
+            return [dict(item, **updates) if item['id'] == key else item for item in ready]
+        for rows in (ready[:-3] + ready[-1:], ready + [dict(ready[-2], id='another')],
+                     change('fact0', parent='area'), change('fact0', states={'VISIBLE'}),
+                     change('fact0', states=cv.AVAILABLE | {'CHECKED'}),
+                     change('type', selection={'CV variant'}), change('language', text='wrong'),
+                     change('language', states={'VISIBLE', 'EDITABLE'}), change('review', states=cv.AVAILABLE),
+                     [*ready[:-5], *ready[-3:-1], *ready[-5:-3], ready[-1]],
+                     [*ready, loading[5]], [dict(r, parent='area') if r['id'] == 'progress' else r for r in loading]):
+            actor = cv.Journey(Mock(), Mock())
+            actor.snapshot = Mock(side_effect=[(rows, view), (ready, view)])
+            with self.subTest(length=len(rows)), self.assertRaises(cv.WindowFailure) as failure:
+                actor.material_entry(inputs)
+            self.assertEqual(failure.exception.reason, 'campaign-draft-material-arrival')
+            self.assertEqual(actor.snapshot.call_count, 1)
+        actor = cv.Journey(Mock(), Mock())
+        actor.snapshot = Mock(side_effect=[cv.WindowFailure('campaign-tree'), (ready, view)])
+        with self.assertRaises(cv.WindowFailure) as failure:
+            cv.review_material(actor, inputs)
+        self.assertEqual(failure.exception.reason, 'campaign-draft-form-tree')
+        self.assertEqual(actor.snapshot.call_count, 1)
+
+    def test_form_wait_has_one_deadline_and_preserves_a_disputed_identity(self):
+        inputs, loading = self.preparing_choices(loading=True)
+        view = (0, 0, 960, 700)
+        actor = cv.Journey(Mock(), Mock())
+        actor.snapshot = Mock(return_value=(loading, view))
+        with patch.object(cv.time, 'monotonic', side_effect=[0, 1, 16]), patch.object(cv.time, 'sleep'), \
+             self.assertRaises(cv.WindowFailure) as refused:
+            actor.material_entry(inputs)
+        self.assertEqual(refused.exception.reason, 'campaign-draft-material-arrival')
+        self.assertEqual(actor.snapshot.call_count, 1)
+        for stage in ('packet', 'form', 'review', 'takeover'):
+            with self.subTest(stage=stage), self.assertRaises(cv.WindowFailure) as tree:
+                with cv.draft_tree(stage):
+                    raise cv.WindowFailure('campaign-tree')
+            self.assertEqual(tree.exception.reason, 'campaign-draft-' + stage + '-tree')
+            with self.assertRaisesRegex(cv.WindowFailure, '^window-identity$'):
+                with cv.draft_tree(stage):
+                    raise cv.WindowFailure('window-identity')
+
     def test_compact_review_reveals_takeover_below_the_last_fact_without_activating(self):
         inputs, visible = self.takeover_review_rows()
         target = visible[-1]

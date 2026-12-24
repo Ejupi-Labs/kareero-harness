@@ -10,7 +10,7 @@ LATER_SECONDS = 14 * 60
 REORDER_SECONDS = 20 * 60
 STEPS = tuple((phase, ordinal) for phase, count in (
     ("parent", 8), ("ordinary", 59), ("native-choice", 3), ("published-save", 4),
-    ("inspection", 4), ("first-reservation", 4), ("later-word-save", 8), ("reorder", 12), ("final-verification", 1),
+    ("inspection", 4), ("first-reservation", 4), ("later-word-save", 8), ("reorder", 12), ("interrupted-reservation", 8), ("final-verification", 1),
 ) for ordinal in range(1, count + 1))
 DIGEST = re.compile(r"[0-9a-f]{64}")
 

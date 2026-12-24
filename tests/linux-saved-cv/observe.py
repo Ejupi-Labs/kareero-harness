@@ -995,6 +995,9 @@ PUBLICATION_COUNTS = (
     "reorderStages", "reorderCommittedEdits", "reorderBaselines", "reorderWriterFirstRefusals",
     "reorderGuardFirstSchemaBlocks", "reorderAfterRelease", "reorderEmptyReads", "reorderReservedReads",
     "reorderUnpublishedRows", "reorderLockChecks",
+    "interruptedReservationCases", "interruptedReservationActors", "interruptedReservationColdReads",
+    "interruptedReservationBeforeCommit", "interruptedReservationAfterCommit", "interruptedReservationBeforeReply",
+    "interruptedReservationForceLoss", "interruptedReservationUnconfirmed", "interruptedReservationReserved",
 )
 
 
@@ -1052,7 +1055,7 @@ def run(args, report, progress):
     report["case"] = "ORDINARY_PUBLICATION"
     import ordinary_publication
     specimens = ordinary_publication.run(args, identity, namespaces, report, progress)
-    verify_retained(args.home, args.uid, retained, specimens, specimen_count=86)
+    verify_retained(args.home, args.uid, retained, specimens, specimen_count=94)
     require(installed_image(args.executable, args.digest) == identity, "IMAGE")
     require(reorder_images.checked_images(args.digest, identity) == writer_images == args.reorder_images, "IMAGE")
 
@@ -1070,7 +1073,7 @@ def main():
     parser.add_argument("--gid", type=int, required=True)
     parser.add_argument("--digest", required=True)
     args = parser.parse_args()
-    report = {**dict.fromkeys(PUBLICATION_COUNTS, 0), "schema": "linux-saved-cv-v8", "outcome": "INCOMPLETE", "case": "SETUP", "refusal": "INCOMPLETE",
+    report = {**dict.fromkeys(PUBLICATION_COUNTS, 0), "schema": "linux-saved-cv-v9", "outcome": "INCOMPLETE", "case": "SETUP", "refusal": "INCOMPLETE",
               "executableSha256": "", "earlierWriterSha256": "", "currentWriterSha256": "", "parents": 0, "actors": 0, "successfulWorkspaces": 0,
               "controlledClaims": 0, "ordinaryClaims": 0, "interruptionWorkspaces": 0, "coldReads": 0}
     progress = None

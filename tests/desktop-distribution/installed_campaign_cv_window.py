@@ -24,6 +24,7 @@ PACKET_INTRO = 'Choose saved documents for this opportunity. Preparing a packet 
 PREPARE_MATERIAL = 'Prepare a document from confirmed facts'
 DRAFT_ENTRY_REASONS = frozenset('campaign-draft-' + stage for stage in (
     'packet-control', 'packet-focus', 'material-arrival', 'form', 'review-action',
+    'packet-tree', 'form-tree', 'review-tree', 'takeover-tree',
     'review-evidence', 'takeover', 'takeover-control', 'takeover-held', 'takeover-review',
     'takeover-position', 'takeover-focus', 'editor-arrival',
 ))
@@ -1351,6 +1352,20 @@ class Journey:
 
         self.wait(selected, 'campaign-input')
 
+    def material_entry(self, inputs):
+        # The loading screen has both headings. Only its explicit waiting
+        # state can defer the first input in this same selected document.
+        deadline = time.monotonic() + 15
+        reason = 'campaign-draft-material-arrival'
+        while time.monotonic() < deadline:
+            tree, view = self.snapshot()
+            ready = material_form(tree, inputs, allow_loading=True)
+            require(time.monotonic() < deadline, reason)
+            if ready:
+                return tree, view
+            time.sleep(.12)
+        raise campaign_failure(reason)
+
     def check_fact(self, name):
         selector = lambda tree: named_input(tree, name, CHECKBOXES)
         _, row, context = self.form_control(selector, MATERIAL_FORM)
@@ -1870,8 +1885,9 @@ def choose_publication(journey, scope):
     activate_publication(journey, 'Review documents for this vacancy', f'{ROLE} · greenhouse / synthetic / 42')
     journey.read('Prepare documents', roles={'heading'}, reason='campaign-picker-activation')
     journey.mark('campaign-publication-selected')
-    journey.activate(PREPARE_MATERIAL, 'campaign-draft-packet-control', selector=ready_packet_entry,
-                     retain=True, focus_reason='campaign-draft-packet-focus')
+    with draft_tree('packet'):
+        journey.activate(PREPARE_MATERIAL, 'campaign-draft-packet-control', selector=ready_packet_entry,
+                         retain=True, focus_reason='campaign-draft-packet-focus')
 
 
 def material_review_groups(tree, inputs):
@@ -1906,23 +1922,65 @@ def review_takeover_groups(tree, inputs):
     return [*groups, [review_id], [action]]
 
 
-def review_material(journey, inputs):
-    def material_form(tree):
-        reason = 'campaign-draft-material-arrival'
+@contextmanager
+def draft_tree(stage):
+    """Report the last task boundary without disclosing any form contents."""
+    try:
+        yield
+    except WindowFailure as error:
+        if error.reason == 'campaign-tree':
+            raise campaign_failure('campaign-draft-' + stage + '-tree') from None
+        raise
+
+
+def material_form(tree, inputs, *, allow_loading=False):
+    reason = 'campaign-draft-material-arrival'
+    with draft_refusal(reason):
         title = leaf_projection(tree, 'Prepare a document', reason, {'heading'})
         form = leaf_projection(tree, MATERIAL_FORM, reason, {'heading'})
         index = index_nodes(tree)
         require(title['parent'] in ancestors(index, form) and tree.index(title) < tree.index(form), reason)
-        with draft_refusal(reason):
-            require(not named_buttons(tree, PREPARE_MATERIAL), reason)
-        return [[title], [form]]
+        require(not named_buttons(tree, PREPARE_MATERIAL), reason)
+        action = unique(named_buttons(tree, 'Review draft text'), reason)
+        form_context(tree, action, MATERIAL_FORM)
+        require(action['native_role'] in BUTTON_ROLES and not {'ENABLED', 'SENSITIVE'} <= action['states'], reason)
+        fields = children(tree, index[form['parent']])
+        boxes = [row for row in fields if row['role'] in CHECKBOXES and 'VISIBLE' in row['states']]
+        waiting = 'Loading confirmed facts and saved sources…'
+        if any(waiting in values(row) for row in tree):
+            progress = leaf_projection(tree, waiting, reason)
+            require(allow_loading and progress in fields and not boxes
+                    and tree.index(form) < tree.index(progress) < tree.index(action), reason)
+            for label, roles in ((LANGUAGE, ENTRIES), ('Document type', SELECTS)):
+                control = unique([row for row in fields if row['role'] in roles and row['name'] == label
+                                  and 'VISIBLE' in row['states']], reason)
+                require(not {'ENABLED', 'SENSITIVE'} & control['states'], reason)
+            return None
 
-    journey.scan(material_form, 'campaign-draft-material-arrival')
-    with draft_refusal('campaign-draft-form'):
-        journey.text(LANGUAGE, 'en', heading=MATERIAL_FORM)
-        journey.select_last('Document type', 'CV variant', heading=MATERIAL_FORM)
-        for fact in inputs.facts:
-            journey.check_fact(f"{fact['contribution']} · Source: {fact['source']}")
+        language = unique(named_input(tree, LANGUAGE, ENTRIES), reason)
+        kind = unique(named_input(tree, 'Document type', SELECTS), reason)
+        require(language['text'] == '' and observed_option(tree, kind, 'Cover letter'), reason)
+        require(len(boxes) == len(inputs.facts) == 2, reason)
+        for fact, box in zip(inputs.facts, boxes):
+            name = f"{fact['contribution']} · Source: {fact['source']}"
+            require(unique(named_input(tree, name, CHECKBOXES), reason) == box and 'CHECKED' not in box['states'], reason)
+        for control in (language, kind, *boxes):
+            form_context(tree, control, MATERIAL_FORM)
+            require((AVAILABLE - {'SHOWING'}) <= control['states'] and 'DEFUNCT' not in control['states'], reason)
+        order = [tree.index(row) for row in (form, language, kind, *boxes, action)]
+        require(order == sorted(set(order)), reason)
+    return [[title], [form]]
+
+
+def review_material(journey, inputs):
+    with draft_tree('form'):
+        first = journey.material_entry(inputs)
+        journey.scan(lambda tree: material_form(tree, inputs), 'campaign-draft-material-arrival', first=first)
+        with draft_refusal('campaign-draft-form'):
+            journey.text(LANGUAGE, 'en', heading=MATERIAL_FORM)
+            journey.select_last('Document type', 'CV variant', heading=MATERIAL_FORM)
+            for fact in inputs.facts:
+                journey.check_fact(f"{fact['contribution']} · Source: {fact['source']}")
 
     reason = 'campaign-draft-review-action'
 
@@ -1946,7 +2004,8 @@ def review_material(journey, inputs):
                     and (AVAILABLE - {'SHOWING'}) <= action['states'], reason)
             return [action]
 
-    journey.activate('Review draft text', reason, selector=selected_form, retain=True)
+    with draft_tree('review'):
+        journey.activate('Review draft text', reason, selector=selected_form, retain=True)
     reviewed_binding = None
     refusals = ('campaign-draft-review-evidence', 'campaign-draft-takeover-control',
                 'campaign-draft-takeover-held', 'campaign-draft-takeover-review')
@@ -1963,11 +2022,13 @@ def review_material(journey, inputs):
 
     # On a compact display the action can be below the final reviewed fact.
     # Position it before focus, then leave the view alone after pressing Return.
-    journey.scan(reviewed_groups, 'campaign-draft-takeover-position', settle_last=True, preserve=refusals)
-    journey.activate('Take over editing', 'campaign-draft-takeover-control',
-                     selector=lambda tree: reviewed_groups(tree)[-1],
-                     retain=True, focus_reason='campaign-draft-takeover-focus', preserve=refusals)
-    journey.read('Campaign CV draft', roles={'heading'}, reason='campaign-draft-editor-arrival')
+    with draft_tree('review'):
+        journey.scan(reviewed_groups, 'campaign-draft-takeover-position', settle_last=True, preserve=refusals)
+    with draft_tree('takeover'):
+        journey.activate('Take over editing', 'campaign-draft-takeover-control',
+                         selector=lambda tree: reviewed_groups(tree)[-1],
+                         retain=True, focus_reason='campaign-draft-takeover-focus', preserve=refusals)
+        journey.read('Campaign CV draft', roles={'heading'}, reason='campaign-draft-editor-arrival')
     journey.mark('campaign-draft-created')
 
 

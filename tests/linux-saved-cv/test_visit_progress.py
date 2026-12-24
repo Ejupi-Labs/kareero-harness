@@ -13,7 +13,7 @@ from unittest.mock import patch
 DIGEST = "e" * 64
 STEPS = tuple((phase, ordinal) for phase, count in (
     ("parent", 8), ("ordinary", 59), ("native-choice", 3), ("published-save", 4),
-    ("inspection", 4), ("first-reservation", 4), ("later-word-save", 8), ("reorder", 12), ("final-verification", 1),
+    ("inspection", 4), ("first-reservation", 4), ("later-word-save", 8), ("reorder", 12), ("interrupted-reservation", 8), ("final-verification", 1),
 ) for ordinal in range(1, count + 1))
 TRANSITION = STEPS.index(("later-word-save", 1))
 REORDER_TRANSITION = STEPS.index(("reorder", 1))
@@ -138,7 +138,7 @@ class ProgressReceiptTests(unittest.TestCase):
         import visit_progress as progress
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "progress"
-            for length in (1, 8, 24, TRANSITION, TRANSITION + 1, REORDER_TRANSITION, REORDER_TRANSITION + 1, len(STEPS)):
+            for length in (1, 8, 24, TRANSITION, TRANSITION + 1, REORDER_TRANSITION, REORDER_TRANSITION + 1, len(STEPS) - 8, len(STEPS) - 1, len(STEPS)):
                 path.write_bytes(wire(STEPS[:length]))
                 self.assertEqual(progress.last_progress(path, DIGEST), STEPS[length - 1])
             for invalid in (

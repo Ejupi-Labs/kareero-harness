@@ -2,7 +2,7 @@
 use super::ordinary::require_disposable_publication_account;
 use crate::{
     campaign_materials_commands::inspection::{Offers, inspect_request},
-    saved_cv_inspection::contract::sha256,
+    saved_cv_inspection::contract::{ReservationResult, sha256},
     saved_goal_entries::{Caller, Entries},
 };
 use serde_json::{Value, json};
@@ -50,6 +50,53 @@ fn request(
     let value = serde_json::to_value(reply).unwrap();
     assert_eq!(value["state"], expected);
     value
+}
+
+fn observe_recovery<T>(
+    mode: &str,
+    ordinary: impl FnOnce(&str) -> Value,
+    diagnostic: impl FnOnce() -> T,
+) -> (Value, T) {
+    let expected = match mode {
+        "cold" => "reserved",
+        "empty" => "uninspected",
+        "lock-without-proof" | "unresolved" => "unconfirmed",
+        _ => panic!("unsupported inspection recovery case"),
+    };
+    let observed = ordinary(expected);
+    let reason = observed["reason"].as_str();
+    assert!(
+        observed["state"] == expected
+            && observed.as_object().is_some_and(|fields| fields.len() == 2)
+            && match mode {
+                "unresolved" => matches!(
+                    reason,
+                    Some(
+                        "inspection_unavailable"
+                            | "workspace_unavailable"
+                            | "original_save_unavailable"
+                    )
+                ),
+                "lock-without-proof" => reason == Some("inspection_unavailable"),
+                _ => observed["binding"].is_object(),
+            },
+        "ordinary Check did not prove the expected recovery state"
+    );
+    (observed, diagnostic())
+}
+
+fn after_confirmation(
+    mode: &str,
+    result: ReservationResult,
+    withheld: impl FnOnce(),
+    normal: impl FnOnce(),
+) {
+    assert_eq!(result, ReservationResult::Confirmed);
+    match mode {
+        "reserve-withheld" => withheld(),
+        "reserve" => normal(),
+        _ => panic!("unsupported first reservation producer"),
+    }
 }
 
 #[test]
@@ -152,8 +199,7 @@ fn first_reservation_actor() {
     use crate::{
         campaign_materials::draft_order::saved_binding::Lookup,
         saved_cv_inspection::contract::{
-            AdmissionIntent, AdmissionRequest, AdmissionReservation, ReservationPhase,
-            ReservationResult, SavedBinding,
+            AdmissionIntent, AdmissionRequest, AdmissionReservation, ReservationPhase, SavedBinding,
         },
     };
     use std::cell::RefCell;
@@ -202,75 +248,112 @@ fn first_reservation_actor() {
         println!("RESERVATION PAYLOAD {point} {digest}");
         std::io::stdout().flush().unwrap();
     };
-    if mode == "cold" {
-        // Start from the ordinary History entry, before opening any test-only
-        // custody reader. The command receives no inspection operation or hint.
-        let entries = Arc::new(Entries::default());
-        let offers = Arc::new(Offers::default());
-        let caller = Caller {
-            window: "main".into(),
-            profile: root.clone(),
-        };
-        entries
-            .accept_goal(
-                &caller,
-                entries.begin_open().unwrap(),
-                Uuid::parse_str(goal).unwrap(),
-            )
-            .unwrap();
-        let historical = |index: usize, expected: &str| {
-            let input = json!({
-                "kind": "history", "goalId": goal, "operation": receipts[index]["revision"],
-                "document": receipts[index]["document"],
-            });
-            request(&root, &entries, &offers, false, input, expected)
-        };
-        let observed = historical(0, "reserved");
-        // Neither the equal-byte descendant nor the different file owns it.
-        for index in [2, 1] {
-            let refused = historical(index, "unconfirmed");
-            assert!(refused.get("binding").is_none());
+    if matches!(
+        mode.as_str(),
+        "cold" | "empty" | "lock-without-proof" | "unresolved"
+    ) {
+        let (observed, custody) = observe_recovery(
+            &mode,
+            |expected| {
+                // Start with ordinary History. The operation supplied here is
+                // the saved Word revision, never an inspection operation ID.
+                let entries = Arc::new(Entries::default());
+                let offers = Arc::new(Offers::default());
+                let caller = Caller {
+                    window: "main".into(),
+                    profile: root.clone(),
+                };
+                entries
+                    .accept_goal(
+                        &caller,
+                        entries.begin_open().unwrap(),
+                        Uuid::parse_str(goal).unwrap(),
+                    )
+                    .unwrap();
+                let historical = |index: usize, expected: &str| {
+                    request(
+                        &root,
+                        &entries,
+                        &offers,
+                        false,
+                        json!({
+                            "kind": "history", "goalId": goal, "operation": receipts[index]["revision"],
+                            "document": receipts[index]["document"],
+                        }),
+                        expected,
+                    )
+                };
+                let observed = historical(0, expected);
+                if expected != "unconfirmed" {
+                    assert!(
+                        observed["binding"] == receipts[0]["binding"],
+                        "Check changed the original saved binding"
+                    );
+                }
+                if mode == "cold" {
+                    // Neither the equal-byte descendant nor the different file owns it.
+                    for index in [2, 1] {
+                        let refused = historical(index, "unconfirmed");
+                        assert!(refused.get("binding").is_none());
+                    }
+                }
+                observed
+            },
+            || read(&selected),
+        );
+        match mode.as_str() {
+            "cold" => {
+                let custody = custody.expect("cold original custody");
+                let entry = custody.operation.expect("the committed operation");
+                assert_eq!(custody.latest_for_binding, Some(entry.clone()));
+                assert_eq!(entry.phase, ReservationPhase::Unpublished);
+                assert!(
+                    observed
+                        == json!({"state": "reserved", "binding": &entry.reservation.request.binding})
+                );
+                assert_eq!(entry.reservation.request.operation_id, operation);
+                assert_eq!(entry.reservation.attempt_id, "original-first-attempt");
+                assert_eq!(entry.reservation.requested_configuration, configuration);
+                assert!(entry.reservation.first_snapshot);
+                assert_eq!(
+                    read(&reference(0, false)).unwrap().operation,
+                    Some(entry.clone())
+                );
+                let competitor = read(&peer).expect("competing saved version is still readable");
+                assert_eq!(competitor.operation, Some(entry.clone()));
+                assert_eq!(competitor.latest_for_binding, None);
+                assert_eq!(competitor.store, custody.store);
+                trace("reservation-cold", &entry.reservation);
+                pause(
+                    "reservation-cold",
+                    Some(&serde_json::to_value(&entry.reservation.request.binding).unwrap()),
+                );
+            }
+            "empty" | "lock-without-proof" => {
+                let custody = custody.expect("readable unused private ledger");
+                assert!(
+                    custody.operation.is_none()
+                        && custody.latest_for_binding.is_none()
+                        && custody.store.is_none()
+                );
+                // A diagnostic empty ledger cannot upgrade a public hold on
+                // an existing lock that has no attributable reservation.
+                let point = if mode == "empty" {
+                    "reservation-empty"
+                } else {
+                    "reservation-lock-without-proof"
+                };
+                pause(point, None);
+            }
+            "unresolved" => {
+                assert!(
+                    custody.is_none(),
+                    "damaged or interrupted custody is unresolved"
+                );
+                pause("reservation-unresolved", None);
+            }
+            _ => unreachable!("recovery case was already selected"),
         }
-        let custody = read(&selected).expect("cold original custody");
-        let entry = custody.operation.expect("the committed operation");
-        assert_eq!(custody.latest_for_binding, Some(entry.clone()));
-        assert_eq!(entry.phase, ReservationPhase::Unpublished);
-        assert_eq!(
-            observed,
-            json!({"state": "reserved", "binding": &entry.reservation.request.binding})
-        );
-        assert_eq!(entry.reservation.request.operation_id, operation);
-        assert_eq!(entry.reservation.attempt_id, "original-first-attempt");
-        assert_eq!(entry.reservation.requested_configuration, configuration);
-        assert!(entry.reservation.first_snapshot);
-        assert_eq!(
-            read(&reference(0, false)).unwrap().operation,
-            Some(entry.clone())
-        );
-        let competitor = read(&peer).expect("competing saved version is still readable");
-        assert_eq!(competitor.operation, Some(entry.clone()));
-        assert_eq!(competitor.latest_for_binding, None);
-        assert_eq!(competitor.store, custody.store);
-        trace("reservation-cold", &entry.reservation);
-        pause(
-            "reservation-cold",
-            Some(&serde_json::to_value(&entry.reservation.request.binding).unwrap()),
-        );
-    } else if mode == "empty" {
-        let custody = read(&selected).expect("intact unused custody");
-        assert!(
-            custody.operation.is_none()
-                && custody.latest_for_binding.is_none()
-                && custody.store.is_none()
-        );
-        pause("reservation-empty", None);
-    } else if mode == "unresolved" {
-        assert_eq!(
-            read(&selected),
-            None,
-            "damaged or interrupted custody is unresolved"
-        );
-        pause("reservation-unresolved", None);
     } else if mode == "refuse" || mode == "race-lose" {
         let lookup = if mode == "race-lose" {
             &peer
@@ -322,7 +405,7 @@ fn first_reservation_actor() {
         assert_eq!(result, ReservationResult::Uncertain);
         pause("reservation-uncertain", None);
     } else {
-        assert_eq!(mode, "reserve");
+        assert!(matches!(mode.as_str(), "reserve" | "reserve-withheld"));
         let binding = check(&root, &selected, &|| true).ok().unwrap().binding;
         let peer_binding = check(&root, &peer, &|| true).ok().unwrap().binding;
         assert_eq!(binding.content_digest, peer_binding.content_digest);
@@ -350,51 +433,67 @@ fn first_reservation_actor() {
                 && empty.store.is_none()
         );
         let submitted = RefCell::new(None);
-        assert_eq!(
-            qualify_first_reservation(
-                &root,
-                &reference(0, false),
-                |proved, lock| {
-                    assert_eq!(proved, &binding);
-                    let reservation = proposal(proved, lock);
-                    *submitted.borrow_mut() = Some(reservation.clone());
-                    reservation
-                },
-                &|point| {
-                    trace(point, submitted.borrow().as_ref().unwrap());
-                    pause(point, Some(&serde_json::to_value(&binding).unwrap()));
-                }
-            ),
-            ReservationResult::Confirmed
+        let result = qualify_first_reservation(
+            &root,
+            &reference(0, false),
+            |proved, lock| {
+                assert_eq!(proved, &binding);
+                let reservation = proposal(proved, lock);
+                *submitted.borrow_mut() = Some(reservation.clone());
+                reservation
+            },
+            &|point| {
+                trace(point, submitted.borrow().as_ref().unwrap());
+                pause(point, Some(&serde_json::to_value(&binding).unwrap()));
+            },
         );
-        let custody = read(&selected).expect("committed custody");
-        let entry = custody.operation.expect("exact submitted operation");
-        assert_eq!(entry.reservation, submitted.into_inner().unwrap());
-        assert_eq!(entry.phase, ReservationPhase::Unpublished);
-        assert_eq!(custody.latest_for_binding, Some(entry));
-        assert_eq!(
-            qualify_first_reservation(
-                &root,
-                &peer,
-                |proved, lock| {
-                    let mut reservation = proposal(proved, lock);
-                    reservation.request.operation_id = "competing-first-reservation".into();
-                    reservation.attempt_id = "competing-first-attempt".into();
-                    reservation
-                },
-                &|_| panic!("first custody already consumed")
-            ),
-            ReservationResult::Refused
-        );
-        assert_eq!(
-            read_first_reservation(&root, &peer, "competing-first-reservation")
-                .unwrap()
-                .operation,
-            None
-        );
-        pause(
-            "reservation-confirmed",
-            Some(&serde_json::to_value(&binding).unwrap()),
+        after_confirmation(
+            &mode,
+            result,
+            || {
+                // The actual qualification returned and released its owners.
+                // A separate process must recover the withheld result.
+                trace(
+                    "reservation-before-reply",
+                    submitted.borrow().as_ref().unwrap(),
+                );
+                pause(
+                    "reservation-before-reply",
+                    Some(&serde_json::to_value(&binding).unwrap()),
+                );
+                panic!("the withheld producer must be interrupted without a reply");
+            },
+            || {
+                let custody = read(&selected).expect("committed custody");
+                let entry = custody.operation.expect("exact submitted operation");
+                assert_eq!(&entry.reservation, submitted.borrow().as_ref().unwrap());
+                assert_eq!(entry.phase, ReservationPhase::Unpublished);
+                assert_eq!(custody.latest_for_binding, Some(entry));
+                assert_eq!(
+                    qualify_first_reservation(
+                        &root,
+                        &peer,
+                        |proved, lock| {
+                            let mut reservation = proposal(proved, lock);
+                            reservation.request.operation_id = "competing-first-reservation".into();
+                            reservation.attempt_id = "competing-first-attempt".into();
+                            reservation
+                        },
+                        &|_| panic!("first custody already consumed")
+                    ),
+                    ReservationResult::Refused
+                );
+                assert_eq!(
+                    read_first_reservation(&root, &peer, "competing-first-reservation")
+                        .unwrap()
+                        .operation,
+                    None
+                );
+                pause(
+                    "reservation-confirmed",
+                    Some(&serde_json::to_value(&binding).unwrap()),
+                );
+            },
         );
     }
     let child = root.join("saved-cv-inspection");
@@ -403,3 +502,6 @@ fn first_reservation_actor() {
     }
     println!("FIRST RESERVATION COMPLETE");
 }
+
+#[path = "ordinary_inspection_actor_tests.rs"]
+mod tests;

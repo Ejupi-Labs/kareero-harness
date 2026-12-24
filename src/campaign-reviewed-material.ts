@@ -721,10 +721,9 @@ export function createCampaignReviewedMaterial(options: Options) {
     type.value = kind;
     type.onchange = () => {
       if (!ownsPreparationControl(type) || type.disabled) return;
-      viewIntent++;
-      kind = type.value === 'cv' ? 'cv' : 'letter';
-      review = null;
-      render('kind');
+      if ((type.value !== 'cv' && type.value !== 'letter') || kind === type.value) return;
+      kind = type.value;
+      editPreparation();
     };
     form.append(typeLabel, type);
     if (!loading && !preparationNotice && !facts.length) { const p = doc.createElement('p'); p.textContent = 'No confirmed facts are available. Confirm a fact or choose a saved narrative.'; form.append(p); }
@@ -743,11 +742,10 @@ export function createCampaignReviewedMaterial(options: Options) {
       wrapper.append(box, label);
       box.onchange = () => {
         if (!ownsPreparationControl(box) || box.disabled) return;
-        viewIntent++;
+        if (box.checked === selected.has(fact.id)) return;
         if (box.checked) selected.set(fact.id, { revision: fact.revision, wording: fact.contribution });
         else selected.delete(fact.id);
-        review = null;
-        render(`fact-${fact.id}`);
+        editPreparation();
       };
       form.append(wrapper);
     }
@@ -818,15 +816,12 @@ export function createCampaignReviewedMaterial(options: Options) {
       composingLanguage = true;
       reviewDraft.setAttribute('aria-disabled', 'true');
     });
-    function changeLanguage(event: Event) {
-      if (!ownsPreparationControl(lang) || lang.disabled) return;
-      if (event.type === 'compositionend') composingLanguage = false;
-      // Preserve the live input, composition and selection. Rebuilding the
-      // whole form here makes a reader announce the field on every key.
+    function editPreparation() {
+      // Keep controls and their labels connected. Only the obsolete review
+      // and its own save feedback belong to the earlier choices.
       viewIntent++;
-      language = lang.value.trim();
       root.querySelector('[data-material-source-announcement]')?.remove();
-      if (review) {
+      if (review && !pending) {
         retainedSaveDisplay?.abort();
         review = null;
         preview?.remove();
@@ -835,9 +830,15 @@ export function createCampaignReviewedMaterial(options: Options) {
           message = '';
         }
       }
-      if (composingLanguage || event instanceof InputEvent && event.isComposing || !ready()) {
-        reviewDraft.setAttribute('aria-disabled', 'true');
-      } else reviewDraft.removeAttribute('aria-disabled');
+      if (composingLanguage || !ready()) reviewDraft.setAttribute('aria-disabled', 'true');
+      else reviewDraft.removeAttribute('aria-disabled');
+    }
+    function changeLanguage(event: Event) {
+      if (!ownsPreparationControl(lang) || lang.disabled) return;
+      if (event.type === 'compositionend') composingLanguage = false;
+      else if (event instanceof InputEvent && event.isComposing) composingLanguage = true;
+      language = lang.value.trim();
+      editPreparation();
     }
     lang.addEventListener('input', changeLanguage);
     lang.addEventListener('compositionend', changeLanguage);
