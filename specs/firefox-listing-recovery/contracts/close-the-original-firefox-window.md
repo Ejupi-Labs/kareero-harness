@@ -43,3 +43,35 @@ gone. Forced cleanup cannot supply success. Retain the final unpair and record
 checks. Exercise direct and both prompted exits, competing or replaced owners,
 wrong text, controls and focus, repeated input, teardown races, nonzero and
 stuck processes, and residual children before a new installed qualification.
+
+## Recognize the original application during shutdown
+
+The [following installed visit](https://github.com/Ejupi-Labs/kareero-harness/actions/runs/51583327282/job/159430528143)
+reached the final unchanged-records check and then stopped at
+`firefox-close-browser`. This is a shared refusal. It does not show
+which predicate failed or whether an exit request ran.
+
+Retain the same native application name observed independently in the
+two original pre-open acquisitions. Reject a missing, empty, unbounded
+or inconsistent name. Match it exactly during shutdown, alongside the
+existing executable, process generation, foreground X client, focusing,
+native registration, application and frame object identities, original
+Firefox caption, client containment, complete native tree and uniquely
+selected fixture tab. Do not trust a page title, translated guess or
+application display name as proof of browser identity. Retain the same
+native tab inventory. A substituted or additional tab cannot qualify.
+
+Use only a closed set of content-free refusals. Distinguish a failure
+before the browser quit request from one after that request. Identify
+the failing boundary for reactivation, generation, window or focus,
+native tree acquisition, application registration, frame or caption,
+application name, viewport, native topology and tab selection. Preserve
+the existing panel, prompt, input, deadline and retirement rules.
+Report these results only at the existing terminal checkpoint. Never
+publish names, paths, input, process details or other captured data.
+
+Cover both sides of the quit request, valid stable names, substitutes,
+incomplete acquisition, extra tabs and stale or late results. Prove the
+exact failure site cannot trigger another key. Preserve the existing
+safe direct exit on tree teardown, zero status and complete retirement.
+No further permission choice, delivery or browser preference change.
