@@ -2,6 +2,9 @@
 //! The caller lends a current account and goal for a single synchronous use.
 use super::*;
 
+mod requests;
+pub(crate) use requests::{OriginalRequest, Recovery, RequestPage, Requests};
+
 pub(crate) fn issue_unused(
     config: &Path,
     profile: &Path,
@@ -24,19 +27,28 @@ impl Pair<'_> {
 pub(crate) struct Custody<'a> {
     inner: &'a ReportCustody<'a>,
     identity: ExclusionIdentity,
+    first: bool,
 }
 
 impl<'a> Custody<'a> {
-    fn new(inner: &'a ReportCustody<'a>) -> Result<Self, Unconfirmed> {
+    fn new(inner: &'a ReportCustody<'a>, first: bool) -> Result<Self, Unconfirmed> {
         let identity = inner.record.identity.exclusions.ok_or(Unconfirmed)?;
         if !inner.current() {
             return Err(Unconfirmed);
         }
-        Ok(Self { inner, identity })
+        Ok(Self { inner, identity, first })
     }
 
     pub(crate) fn identity(&self) -> ExclusionIdentity {
         self.identity
+    }
+
+    pub(crate) fn current(&self) -> bool {
+        self.inner.current()
+    }
+
+    pub(crate) fn open_requests(&self) -> Result<Requests<'_>, Unconfirmed> {
+        Requests::open(self.inner, self.identity, self.first)
     }
 }
 
@@ -55,7 +67,7 @@ pub(crate) fn with_existing<T>(
     visit: impl FnOnce(Option<Pair<'_>>, &Custody<'_>) -> Result<T, Unconfirmed>,
 ) -> Result<T, Unconfirmed> {
     with_store(owner, &EXCLUSIONS, live, |pair, guard| {
-        visit(pair.map(Pair), &Custody::new(guard)?)
+        visit(pair.map(Pair), &Custody::new(guard, false)?)
     })
 }
 
@@ -65,7 +77,7 @@ pub(crate) fn prepare_first_then<T>(
     visit: impl FnOnce(Pair<'_>, &Custody<'_>) -> Result<T, Unconfirmed>,
 ) -> Result<T, Unconfirmed> {
     prepare_store(owner, &EXCLUSIONS, live, |pair, guard| {
-        visit(Pair(pair), &Custody::new(guard)?)
+        visit(Pair(pair), &Custody::new(guard, true)?)
     })
 }
 

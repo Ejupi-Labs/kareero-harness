@@ -138,7 +138,8 @@ fn original_account_reopens_the_pending_request_and_anchors_its_exact_successor(
             let account = account(owner, custody, goal, StoreAvailability::Established);
             let mut retained = custody.open_requests()?;
             let authority = Authority { account, review: None, original: None };
-            let history = read_prepared_pair(pair.ok_or(Unconfirmed)?.read(), custody, |rows| {
+            let pair = pair.ok_or(Unconfirmed)?;
+            let history = read_prepared_pair(pair.read(), custody, |rows| {
                 prepared::history(rows, &authority).map_err(|_| private_sqlite::PrivateStoreUnavailable)
             })
             .map_err(|_| Unconfirmed)?;
@@ -146,6 +147,27 @@ fn original_account_reopens_the_pending_request_and_anchors_its_exact_successor(
             assert_eq!(retained.qualify(&history)?, Recovery::Settled);
             assert!(retained.pending().is_none());
             assert_eq!(retained.find(account, &original)?.unwrap().bytes(), original);
+
+            let rejected = frozen(account);
+            retained.stage(account, &rejected, "Synthetic Rail Cooperative", "rail.example")?;
+            let disposition = write_prepared_pair(pair.write()?, custody, |_| {
+                Err::<(), _>(private_sqlite::PrivateStoreUnavailable)
+            });
+            assert_eq!(disposition, PreparedPairResult::RolledBack);
+            let unchanged = read_prepared_pair(pair.read(), custody, |rows| {
+                prepared::history(rows, &authority).map_err(|_| private_sqlite::PrivateStoreUnavailable)
+            })
+            .map_err(|_| Unconfirmed)?;
+            assert_eq!(retained.qualify(&unchanged)?, Recovery::Pending);
+            retained.discard_rolled_back(&unchanged, &disposition)?;
+            assert!(retained.pending().is_none());
+            assert!(retained.find(account, rejected.as_bytes())?.unwrap().rolled_back());
+            assert_eq!(retained.settled_head(), history.head);
+            assert!(retained.stage(account, &rejected, "Synthetic Rail Cooperative", "rail.example").is_err());
+            let next = frozen(account);
+            retained.stage(account, &next, "Synthetic Rail Cooperative", "rail.example")?;
+            assert_eq!(retained.pending().unwrap().bytes(), next.as_bytes());
+            assert!(retained.find(account, rejected.as_bytes())?.is_none());
             Ok(())
         })
     })

@@ -417,6 +417,8 @@ fn queued(
 }
 
 mod decisions;
+#[cfg(target_os = "linux")]
+pub(crate) use decisions::bridge as native_decisions;
 
 #[cfg(test)]
 mod tests;
