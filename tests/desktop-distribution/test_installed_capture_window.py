@@ -62,7 +62,7 @@ class CapturedWindowControls(unittest.TestCase):
             stages = Mock()
             for name in ("read_linked_application", "save_direct_assessment", "agent_open", "select_for_agent", "prepare_packet"):
                 stages.attach_mock(getattr(capture, name), name)
-            self.assertEqual(capture.prepare(driver, receiver, mark, first_fact=True, saved_search=True),
+            self.assertEqual(capture.prepare(driver, receiver, mark, saved_search=True),
                              (FIRST, SECOND, TIME, REVIEW_TIME))
             self.assertEqual(capture.deliver_and_link.call_args_list, [
                 call(driver, receiver, FIRST, choose_earlier=True),
@@ -97,6 +97,16 @@ class CapturedWindowControls(unittest.TestCase):
             self.assertIsNone(returned.fullmatch(
                 f"Prepare or reopen CV and letter for {FIRST.title}, from your browser, "
                 f"Lever public posting · {FIRST.posting_id} · Apr 20, 2026, 8:30 AM UTC · Reference {FIRST.receipt_id}"))
+
+    def test_linked_editor_requires_the_exact_goal_and_excludes_the_other_receipt_before_navigation(self):
+        rows = [record("Application packet", role="heading"),
+                record("Laboratory research · Browser", role="paragraph"),
+                record("Add a career fact"), record("Back to listing")]
+        self.assertTrue(capture.linked_editor_ready(rows, FIRST))
+        for changed in ([rows[0], record("Other Laboratory research · Browser", role="paragraph"), *rows[2:]],
+                        [*rows, record(FIRST.receipt_id, role="paragraph")],
+                        [*rows, record("Application packet", role="heading")], rows[:-1]):
+            self.assertFalse(capture.linked_editor_ready(changed, FIRST))
 
     def test_failed_linked_handoff_does_not_find_a_fallback_path_or_mark_a_return(self):
         for boundary, completed in (("focus", []), ("original", [call("linked-prepare-focused")]),
