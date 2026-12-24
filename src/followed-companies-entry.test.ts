@@ -1789,6 +1789,79 @@ it('withdraws an unadmitted website action when the reader immediately returns t
   expect(call.mock.calls.filter(([name]) => name === 'open_company_source_website')).toEqual([]);
 });
 
+it('retires a late private detail with website opening enabled on its own', async () => {
+  const reading = deferred<unknown>();
+  const call = vi.fn<Invoke>(async command => {
+    switch (command) {
+      case 'read_followed_companies_shelf': return { status: 'available', companies: [railCompany] };
+      case 'read_followed_company': return reading.promise;
+      case 'retire_company_evidence': return null;
+      default: return nativeCompanyRoute(command);
+    }
+  });
+  await openCompanyDetail(call, railCompany, false, true);
+  await vi.waitFor(() => expect(call).toHaveBeenCalledWith('read_followed_company', { input: { entry: id(3), company: railCompany.company } }));
+  companyButton('Go back to the list').click();
+  reading.resolve(beforeOfficialCheck);
+  await vi.waitFor(() => expect(call).toHaveBeenCalledWith('retire_company_evidence',
+    sourceInput(railCompany, beforeOfficialCheck.evidence)));
+  expect(root.querySelector('[data-company-current-source]')).toBeNull();
+  expect(call.mock.calls.filter(([name]) => name === 'open_company_source_website')).toEqual([]);
+});
+
+it('ignores an admitted handoff that settles after the reader leaves the original company', async () => {
+  const opening = deferred<unknown>();
+  const hotelSource = { ...source, ...hotelCompany, sourceUrl: 'https://hotel.example/work', finalUrl: 'https://hotel.example/jobs' };
+  const { company: _company, ...observation } = hotelSource;
+  const hotelDetail = { ...beforeOfficialCheck, company: hotelCompany, evidence: id(27), original: observation, current: observation };
+  const call = vi.fn<Invoke>(async (command, args) => {
+    switch (command) {
+      case 'read_followed_companies_shelf': return { status: 'available', companies: [railCompany, hotelCompany] };
+      case 'read_followed_company': return (args?.input as { company: string }).company === hotelCompany.company
+        ? hotelDetail : beforeOfficialCheck;
+      case 'open_company_source_website': return opening.promise;
+      case 'retire_company_evidence': return null;
+      default: return nativeCompanyRoute(command);
+    }
+  });
+  await openCompanyDetail(call, railCompany, false, true);
+  await vi.waitFor(() => expect(root.querySelector('[data-company-action="open-source"]')).toBeTruthy());
+  companyButton('Open source website').click();
+  await vi.waitFor(() => expect(call).toHaveBeenCalledWith('open_company_source_website',
+    sourceInput(railCompany, beforeOfficialCheck.evidence)));
+  companyButton('Go back to the list').click();
+  root.querySelector<HTMLButtonElement>(`[data-company-row="${hotelCompany.company}"]`)!.click();
+  await vi.waitFor(() => expectCompanyIdentity(companyButton('Open source website'), hotelCompany, 'Open source website'));
+  const hotelOpen = companyButton('Open source website');
+  hotelOpen.focus();
+  opening.resolve({ status: 'stale' });
+  await new Promise<void>(resolve => setTimeout(resolve, 0));
+  expect(root.querySelector('[data-company-website-note]')?.textContent).toBe('');
+  expect(document.activeElement).toBe(hotelOpen);
+  expect(hotelOpen.getAttribute('aria-disabled')).toBeNull();
+  expect(call.mock.calls.filter(([name]) => name === 'open_company_source_website')).toHaveLength(1);
+});
+
+it('uses the existing Direct owner-loss handling for an official website handoff', async () => {
+  const call = vi.fn<Invoke>(async command => {
+    switch (command) {
+      case 'read_followed_companies_shelf': return { status: 'available', companies: [railCompany] };
+      case 'read_followed_company': return beforeOfficialCheck;
+      case 'open_company_source_website': throw 'stale_parent';
+      case 'retire_company_evidence': return null;
+      default: return nativeCompanyRoute(command);
+    }
+  });
+  await openCompanyDetail(call, railCompany, false, true);
+  await vi.waitFor(() => expect(root.querySelector('[data-company-action="open-source"]')).toBeTruthy());
+  const open = companyButton('Open source website');
+  open.focus();
+  open.click();
+  await vi.waitFor(() => expect(status()).toBe('Followed companies are unavailable for this goal.'));
+  expect(root.querySelector('[data-company-current-source]')).toBeNull();
+  expect(document.activeElement).toBe(action('back-from-followed-companies'));
+});
+
 it('checks only the saved official page and shows a withdrawn invitation in dated history', async () => {
   const settlement = deferred<unknown>();
   let reads = 0;
