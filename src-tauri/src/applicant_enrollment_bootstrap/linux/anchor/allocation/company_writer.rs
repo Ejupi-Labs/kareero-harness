@@ -157,7 +157,10 @@ pub(crate) fn write_company_follow<T>(
                     }
                 }
                 effect(rows, &ready, fresh)?;
-                require_outcome(rows, follow, fresh)
+                qualify_company_store(rows, &ready)?;
+                require_outcome(rows, follow, fresh)?;
+                confirm(rows, &ready)?;
+                Ok(())
             });
             if !matches!(saved, PreparedPairResult::CommittedCandidate(())) {
                 return Err(Unconfirmed);
