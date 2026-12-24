@@ -325,13 +325,14 @@ fn require_outcomes(
              outcome.goal!=?2 OR outcome.company!=?3
              OR length(outcome.request)!=16 OR outcome.request=?4
              OR length(outcome.intent_digest)!=32 OR evidence.id IS NULL
-             OR length(outcome.original_observation)!=16 OR outcome.original_observation=?4
+             OR outcome.original_observation!=?5
              OR outcome.outcome NOT IN ('saved','already_followed')))",
         rusqlite::params![
             association.as_slice(),
             goal.as_bytes().as_slice(),
             company.as_slice(),
-            [0u8; 16].as_slice()
+            [0u8; 16].as_slice(),
+            reviewed.as_slice()
         ],
         |row| row.get(0),
     )?;
