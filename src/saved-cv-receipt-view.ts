@@ -3,6 +3,7 @@ import { isCvDecisionRepeat } from './campaign-cv-decision-key';
 import { captureDocumentScroll } from './document-recovery-feedback';
 import { waitForNativeResponse } from './local-goals';
 import { observeReviewText } from './review-text-interaction';
+import { mountSavedCvPassageReview } from './saved-cv-passage-review';
 import { mountSavedCvPages, type SavedPageSource } from './saved-cv-inspection-view';
 import type { InspectionUnavailable, InspectionRecordRead, InspectionPreparation, InspectionSetupResult,
   SavedCvReceipts, TextComparison } from './saved-cv-receipt';
@@ -601,7 +602,49 @@ export function savedCvReceiptControl(doc: Document, selection: Selection, curre
     control.textContent = value;
     control.setAttribute('aria-label', `${value} · ${file}`);
   }
+  let closePassages: (() => void) | undefined;
+  function offerPassageReview(content: HTMLElement, result: Extract<TextComparison, { state: 'matches' }>,
+    active: () => boolean) {
+    if (!result.paragraphs.some(row => row.style === 'body')) {
+      const guidance = doc.createElement('p');
+      guidance.textContent = 'Only the title is available. Check the source material, add your details and save another version.';
+      content.prepend(guidance);
+      return;
+    }
+    const opener = doc.createElement('button');
+    opener.type = 'button';
+    opener.className = 'button button-secondary';
+    label(opener, 'Check name and contact details');
+    const valid = () => active() && selection.canCompare() && !readingChanges && !openingDraft &&
+      panel.contains(content) && content.contains(opener);
+    opener.onclick = event => {
+      if (event.defaultPrevented || opener.hidden || !valid()) return;
+      const review = mountSavedCvPassageReview(doc, {
+        filename, version: fileVersionId, language: selection.language, paragraphs: result.paragraphs,
+        current: valid,
+        onClose() {
+          if (!valid()) return;
+          closePassages?.();
+          opener.focus({ preventScroll: true });
+          revealSavedCvControl(opener);
+        },
+      });
+      if (!review) return;
+      closePassages = () => {
+        review.dispose();
+        review.panel.remove();
+        opener.hidden = false;
+        closePassages = undefined;
+      };
+      opener.hidden = true;
+      opener.after(review.panel);
+      review.heading.focus({ preventScroll: true });
+      revealSavedCvControl(review.heading);
+    };
+    content.prepend(opener);
+  }
   function closeComparison() {
+    closePassages?.();
     comparison?.abort(); comparison = undefined;
     textOutcome.remove(); textStatus.textContent = ''; textOutcome.style.minHeight = '';
     words?.remove(); words = undefined;
@@ -741,6 +784,7 @@ export function savedCvReceiptControl(doc: Document, selection: Selection, curre
     }
     if (event.detail > 0 && doc.activeElement !== changes) changes.focus({ preventScroll: true });
     const request = new AbortController();
+    closePassages?.();
     readingChanges = request;
     lockChanges(true);
     label(changes, 'Cancel comparison');
@@ -805,6 +849,7 @@ export function savedCvReceiptControl(doc: Document, selection: Selection, curre
     }
     if (changeResult.isConnected) closeChanges();
     if (event.detail > 0 && doc.activeElement !== draft) draft.focus({ preventScroll: true });
+    closePassages?.();
     const request = new AbortController(); openingDraft = request;
     draft.setAttribute('aria-disabled', 'true');
     draftFeedback.textContent = 'Checking the original Word version and current CV draft…';
@@ -952,6 +997,7 @@ export function savedCvReceiptControl(doc: Document, selection: Selection, curre
     textStatus.textContent = comparisonMessage(result);
     if (result.state === 'matches') {
       words = savedText(doc, selection.language, result);
+      offerPassageReview(words, result, active);
       textOutcome.after(words);
     }
     if (!handoff) { restoreReader(); return; }
