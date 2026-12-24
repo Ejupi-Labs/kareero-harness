@@ -131,6 +131,54 @@ fn refuses_hidden_unrelated_conflicting_or_unbound_organization_evidence() {
 }
 
 #[test]
+fn refuses_a_same_identifier_publisher_with_contrary_identity_fields() {
+    for (field, expected, contrary) in [
+        (
+            "identifier",
+            organization()["identifier"].clone(),
+            json!("Unrelated registry 18"),
+        ),
+        (
+            "jurisdiction",
+            json!("Synthetic jurisdiction A"),
+            json!("Synthetic jurisdiction B"),
+        ),
+    ] {
+        let mut original = organization();
+        original[field] = expected;
+        let mut publisher = json!({"@id":"https://alder.example/teams/rail#organization"});
+        publisher[field] = contrary;
+        let document = json!({"@context":"https://schema.org","@graph":[original,{
+            "@type":"WebPage","url":FINAL,"publisher":publisher
+        }]});
+        let body = html(&document, "<h1>Alder Works</h1>", "");
+        assert!(
+            matches!(parse(&body), Err(ReadError::Unattributable)),
+            "{field}"
+        );
+    }
+}
+
+#[test]
+fn attributes_the_channel_to_the_company_section_instead_of_a_namesake_or_neighbor() {
+    let instructions = "<p>Send your unsolicited application to jobs@alder.example.</p>";
+    let department = page(&format!(
+        "<section><h2>Careers</h2>{instructions}</section>"
+    ));
+    assert!(parse(&department).unwrap().channel.is_some());
+    let other = page(&format!(
+        "<section><h2>Other Works</h2>{instructions}</section>"
+    ));
+    assert!(parse(&other).unwrap().channel.is_none());
+    let sibling = html(
+        &organization(),
+        "<section><h1>Alder Works</h1></section>",
+        &format!("<section>{instructions}</section>"),
+    );
+    assert!(parse(&sibling).unwrap().channel.is_none());
+}
+
+#[test]
 fn retains_the_exact_affirmative_unsolicited_passage_and_destination() {
     for (markup, destination, scope, excerpt) in [
         (
@@ -169,6 +217,11 @@ fn leaves_the_channel_unknown_for_generic_uncertain_detached_or_competing_direct
         "<p>Send your application for this vacancy to jobs@alder.example.</p>",
         "<p>Do not send unsolicited applications to jobs@alder.example.</p>",
         "<p>Please don't send your unsolicited application to jobs@alder.example.</p>",
+        "<p>We have stopped accepting unsolicited applications at jobs@alder.example.</p>",
+        "<p>We welcome unsolicited applications, see our <a href='/privacy'>privacy policy</a>.</p>",
+        "<p>We welcome unsolicited applications. <a href='/privacy'>Read our privacy policy</a>.</p>",
+        "<p>Send your unsolicited application and read our <a href='/privacy'>privacy policy</a>.</p>",
+        "<p>We welcome speculative applications and disputes may be sent to jobs@alder.example.</p>",
         "<p>Send your questions about unsolicited applications to jobs@alder.example.</p>",
         "<p>We accept unsolicited applications. General contact: jobs@alder.example.</p>",
         "<p>Send your unsolicited application to jobs@alder.example if invited.</p>",
@@ -243,6 +296,11 @@ async fn refuses_forbidden_targets_and_peers_without_following_or_retrying() {
         "https://@alder.example/jobs",
         "https:///alder.example/jobs",
         "https://alder.example/jobs?access_token=synthetic-secret",
+        "https://alder.example/jobs?apiKey=synthetic-secret",
+        "https://alder.example/jobs?signature=synthetic-secret",
+        "https://alder.example/jobs?language=token%3Dsynthetic-secret",
+        "https://alder.example/jobs#access_token=synthetic-secret",
+        "https://alder.example/jobs#vSoF4O8b3epT0psRIy9R7dNq",
         "https://alder.example:8443/jobs",
     ] {
         let result = read_with(
@@ -272,6 +330,8 @@ async fn refuses_forbidden_targets_and_peers_without_following_or_retrying() {
     for (location, actual_peer) in [
         ("https://other.example/path", peer()),
         ("//127.0.0.1/path", peer()),
+        ("/teams/rail/careers?signature=synthetic-secret", peer()),
+        ("/teams/rail/careers#access_token=synthetic-secret", peer()),
         ("/teams/rail/careers", "8.8.4.4:443".parse().unwrap()),
     ] {
         let mut requests = 0;
