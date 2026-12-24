@@ -187,12 +187,25 @@ fn preserves_the_ordinary_company_without_exact_opening_evidence() {
         .as_array_mut()
         .unwrap()
         .push(opening_graph()["@graph"][1].clone());
+    let mut conflicting_reference = opening_graph();
+    conflicting_reference["@graph"][1]["@id"] = json!(format!("{OPENING_PAGE}#jobs"));
+    conflicting_reference["@graph"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"@id":"#jobs", "title":"Different position"}));
+    let mut aliased_company = opening_graph();
+    aliased_company["@graph"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"@id":"/teams/rail#organization", "name":"Different publisher"}));
     for graph in [
         absent,
         no_id,
         nested,
         duplicate_organization,
         duplicate_posting,
+        conflicting_reference,
+        aliased_company,
     ] {
         let (company, proof) =
             observed_opening(opening_html(&graph).as_bytes(), OPENING_PAGE, 1).unwrap();
