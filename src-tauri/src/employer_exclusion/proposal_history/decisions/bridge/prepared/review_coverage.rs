@@ -149,9 +149,9 @@ pub(crate) fn review_coverage(
             let custody = account.custody();
             with_history(rows, owner, source, &verified, |evidence| {
                 if evidence.requested != &custody.entry
-                    || !evidence
+                    || evidence
                         .policy
-                        .is_some_and(|policy| policy.lineage == custody.lineage)
+                        .is_none_or(|policy| policy.lineage != custody.lineage)
                 {
                     return Err(DecisionUnavailable);
                 }
