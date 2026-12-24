@@ -317,7 +317,8 @@ FIREFOX_PREOPEN = frozenset(
     | {f"firefox-permission-preopen-{phase}-{detail}"
        for phase in FIREFOX_PREOPEN_PHASES[1:] for detail in FIREFOX_PREOPEN_CHANGES}
     | {"firefox-permission-preopen-menu-" + detail for detail in FIREFOX_MENU_DETAILS}
-    | {"firefox-permission-preopen-popup-status"}
+    | {"firefox-permission-preopen-popup-" + detail
+       for detail in ("status", "setup", "registration", "callback", "pump", "timeout", "cleanup")}
     | {f"firefox-permission-preopen-{phase}-application-name" for phase in ("first", "second")}
     | {"firefox-permission-preopen-popup-" + detail for detail in FIREFOX_POPUP_GEOMETRY_DETAILS}
 )

@@ -2389,6 +2389,50 @@ class FirefoxPopupControls(unittest.TestCase):
                 self.assertEqual(session.permission_snapshot.call_count, 6)
                 self.assert_popup_listener_retired(session)
 
+    def test_empty_blocking_wakeup_waits_for_the_owned_document_within_the_original_budget(self):
+        for result in ("document", "empty", "callback", "dispatch", "unknown"):
+            with self.subTest(result=result):
+                baseline = self.extension_menu_surface("before")
+                menu = self.extension_menu_surface("menu")
+                popup = self.extension_menu_surface("popup")
+                session = self.extension_menu_session(baseline, baseline, menu, menu, popup, present=False)
+                events = session.popup_events
+                matching = events.event(session.preopen_notification[0][0])
+                invalid = events.event(session.preopen_notification[0][0])
+                invalid.source.get_name.side_effect = LookupError("private native detail")
+                blocking = []
+
+                def iteration(block):
+                    if not block:
+                        return False
+                    blocking.append(block)
+                    self.assertEqual(session.permission_snapshot.call_count, 5)
+                    self.assertIsNotNone(events.wake)
+                    if len(blocking) == 1 or result == "empty":
+                        return False
+                    if result == "dispatch":
+                        raise RuntimeError("private dispatch detail")
+                    if result == "unknown":
+                        return None
+                    events.emit(invalid if result == "callback" else matching)
+                    return result != "callback"
+
+                events.iteration = Mock(side_effect=iteration)
+                with self.permission_clock():
+                    if result == "document":
+                        self.assertTrue(session.open_popup())
+                        self.assertEqual(session.preopen_popup[2][1:], ("/extension-popup", PID))
+                        self.assertEqual(session.permission_snapshot.call_count, 6)
+                        self.assertEqual(events.iteration.call_args_list, [call(False), call(True), call(True), call(False)])
+                    else:
+                        detail = {"empty": "timeout", "callback": "callback", "dispatch": "pump", "unknown": "pump"}[result]
+                        with self.failure("firefox-permission-preopen-popup-" + detail):
+                            session.open_popup()
+                        self.assertIsNone(session.preopen_popup)
+                        self.assertEqual(session.permission_snapshot.call_count, 5)
+                self.assertEqual(len(blocking), firefox.POPUP_EVENT_LIMIT if result == "empty" else 2)
+                self.assert_popup_listener_retired(session)
+
     def test_scoped_listener_qualifies_the_exact_document_after_unrelated_event_deliveries(self):
         baseline = self.extension_menu_surface("before")
         menu = self.extension_menu_surface("menu")
@@ -2503,8 +2547,8 @@ class FirefoxPopupControls(unittest.TestCase):
                 with self.permission_clock(), self.assertRaises(CheckFailure) as refused:
                     session.open_popup()
                 self.assertIn(refused.exception.reason, FIREFOX_FAILURES)
-                if problem == "unrelated":
-                    self.assertEqual(refused.exception.reason, "firefox-permission-preopen-popup-popup")
+                if problem in ("unrelated", "expired"):
+                    self.assertEqual(refused.exception.reason, "firefox-permission-preopen-popup-timeout")
                 self.assertIsNone(session.preopen_popup)
                 self.assertEqual(session.permission_snapshot.call_count, 6 if problem == "address" else 5)
                 self.assert_popup_listener_retired(session)
@@ -2536,14 +2580,25 @@ class FirefoxPopupControls(unittest.TestCase):
         self.assert_popup_listener_retired(session)
 
     def test_listener_failure_or_stale_busy_queue_refuses_before_permission_and_send(self):
-        for problem in ("register", "drain", "unregister"):
+        for problem in ("setup", "register", "drain", "timer", "unregister"):
             with self.subTest(problem=problem):
                 baseline = self.extension_menu_surface("before")
                 menu = self.extension_menu_surface("menu")
                 popup = self.extension_menu_surface("popup")
                 session = self.extension_menu_session(baseline, baseline, menu, menu, popup)
                 events = session.popup_events
-                if problem == "register":
+                if problem == "setup":
+                    events.create.side_effect = OSError("private setup detail")
+                elif problem == "timer":
+                    with patch.object(firefox, "popup_event_loop", return_value=(
+                        events, Mock(side_effect=RuntimeError("private timer detail")), events.create,
+                        PopupEventAccessible, PopupEventValue,
+                    )), self.permission_clock(), self.failure("firefox-permission-preopen-popup-setup"):
+                        session.open_popup()
+                    self.assertIsNone(session.preopen_popup)
+                    self.assert_popup_listener_retired(session)
+                    continue
+                elif problem == "register":
                     events.fail_registration = firefox.POPUP_DOCUMENT_EVENTS[1]
                 elif problem == "drain":
                     events.busy = True
@@ -2551,9 +2606,15 @@ class FirefoxPopupControls(unittest.TestCase):
                     events.fail_teardown = firefox.POPUP_DOCUMENT_EVENTS[0]
                 with self.permission_clock(), self.assertRaises(CheckFailure) as refused:
                     session.open_popup()
-                self.assertIn(refused.exception.reason, FIREFOX_FAILURES)
+                detail = {"setup": "setup", "register": "registration", "drain": "pump", "unregister": "cleanup"}[problem]
+                self.assertEqual(refused.exception.reason, "firefox-permission-preopen-popup-" + detail)
                 self.assertIsNone(session.preopen_popup)
-                self.assert_popup_listener_retired(session, clicks=2 if problem == "unregister" else 1)
+                if problem == "setup":
+                    events.listener.register_with_app.assert_not_called()
+                    events.listener.deregister.assert_not_called()
+                    self.assertEqual(session._send_click.call_count, 1)
+                else:
+                    self.assert_popup_listener_retired(session, clicks=2 if problem == "unregister" else 1)
 
     def test_menu_sibling_insertion_and_popup_replacement_allow_one_exact_action_each(self):
         baseline = self.extension_menu_surface("before")
@@ -3217,6 +3278,17 @@ class FirefoxPopupControls(unittest.TestCase):
                        "firefox-permission-preopen-menu-popup-title",
                        "firefox-permission-preopen-first-empty-text-count private text"):
             self.assertIsNone(checked(dict(receipt, reason=reason, observations=list(check.FIREFOX_VISIT[:baseline]))))
+        for detail in ("setup", "registration", "callback", "pump", "timeout", "cleanup"):
+            reason = "firefox-permission-preopen-popup-" + detail
+            current = dict(receipt, reason=reason, observations=list(check.FIREFOX_VISIT[:baseline]))
+            with self.subTest(reason=reason):
+                self.assertEqual(checked(current), current)
+                self.assertFalse(check.accepted(current))
+                self.assertIsNone(checked(dict(current, reason=reason + " private detail")))
+                for end in (baseline - 1, baseline + 1):
+                    self.assertIsNone(checked(dict(current, observations=list(check.FIREFOX_VISIT[:end]))))
+                for phase in ("first", "second", "toolbar", "menu"):
+                    self.assertIsNone(checked(dict(current, reason=reason.replace("-popup-", f"-{phase}-"))))
         geometry = ("frame", "frame-owner", "registration", *(
             f"{traversal}-{detail}" for traversal in ("first", "second")
             for detail in ("siblings", "identity", "registration", "ancestor", "presentation",

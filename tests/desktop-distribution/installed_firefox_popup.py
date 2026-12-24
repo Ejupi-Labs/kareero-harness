@@ -2809,7 +2809,6 @@ POPUP_DOCUMENT_EVENTS = (
     "document:load-complete",
 )
 POPUP_EVENT_LIMIT = 128
-POPUP_EVENT_ERRORS = (*ACCESS_ERRORS, AttributeError, ImportError, TypeError)
 
 
 def popup_event_loop():
@@ -2832,7 +2831,7 @@ class PopupPresentation:
 
     @contextmanager
     def listen(self):
-        reason = preopen_reason("popup", "acquisition")
+        reason = preopen_reason("popup", "setup")
         listener = None
         attempted = []
         completed = False
@@ -2842,11 +2841,15 @@ class PopupPresentation:
                  self.accessible_type, self.value_type) = popup_event_loop()
                 listener = create_listener(self.observe, None)
                 require(listener is not None, reason)
+            except Exception:
+                raise CheckFailure(reason) from None
+            reason = preopen_reason("popup", "registration")
+            try:
                 # The pyatspi compatibility wrapper discards the admission result.
                 for kind in POPUP_DOCUMENT_EVENTS:
                     attempted.append(kind)
                     require(listener.register_with_app(kind, None, self.registration), reason)
-            except POPUP_EVENT_ERRORS:
+            except Exception:
                 raise CheckFailure(reason) from None
             yield
             completed = True
@@ -2859,15 +2862,15 @@ class PopupPresentation:
                 try:
                     if not listener.deregister(kind):
                         retired = False
-                except POPUP_EVENT_ERRORS:
+                except Exception:
                     retired = False
             if completed:
-                require(retired, reason)
+                require(retired, preopen_reason("popup", "cleanup"))
 
     def observe(self, event, _):
         self.deliveries += 1
-        if self.deliveries > POPUP_EVENT_LIMIT:
-            self.failure = "acquisition"
+        if self.deliveries > POPUP_EVENT_LIMIT and self.failure is None:
+            self.failure = "callback"
         if not self.armed or self.failure is not None:
             return
         try:
@@ -2883,7 +2886,7 @@ class PopupPresentation:
                 node = node.get_value()
             if not isinstance(node, self.accessible_type):
                 if not added:
-                    self.failure = "acquisition"
+                    self.failure = "callback"
                 return
             # The application subscription also sees other chrome and documents.
             # Qualify the exact candidate before comparing either endpoint's owner.
@@ -2903,55 +2906,71 @@ class PopupPresentation:
                 self.failure = "popup"
             else:
                 self.document = address, owner
-        except POPUP_EVENT_ERRORS:
-            self.failure = "acquisition"
+        except Exception:
+            self.failure = "callback"
 
     def dispatch(self, block):
+        reason = preopen_reason("popup", "pump")
         try:
-            return self.context.iteration(block)
-        except POPUP_EVENT_ERRORS:
-            raise CheckFailure(preopen_reason("popup", "acquisition")) from None
+            dispatched = self.context.iteration(block)
+        except Exception:
+            raise CheckFailure(reason) from None
+        require(type(dispatched) is bool, reason)
+        return dispatched
 
     def check(self, deadline):
         require(self.failure is None, preopen_reason("popup", self.failure or "acquisition"))
-        require(time.monotonic() < deadline, preopen_reason("popup", "popup"))
+        require(time.monotonic() < deadline, preopen_reason("popup", "timeout"))
 
     def drain_before_click(self, deadline):
         for _ in range(POPUP_EVENT_LIMIT):
             self.check(deadline)
-            if not self.dispatch(False):
+            dispatched = self.dispatch(False)
+            self.check(deadline)
+            if not dispatched:
                 self.deliveries = 0
                 return
-        raise CheckFailure(preopen_reason("popup", "acquisition"))
+        raise CheckFailure(preopen_reason("popup", "pump"))
 
     def wait(self, deadline):
         self.check(deadline)
-        reason = preopen_reason("popup", "acquisition")
+        setup = preopen_reason("popup", "setup")
+        timeout = preopen_reason("popup", "timeout")
         timer = None
-        completed = False
+        expired = completed = False
+
+        def expire(*_):
+            nonlocal expired
+            expired = True
+            return False
+
         try:
             try:
                 milliseconds = int(max(0, deadline - time.monotonic()) * 1000) + 1
                 timer = self.timeout(milliseconds)
-                timer.set_callback(lambda *_: False)
-                require(timer.attach(self.context), reason)
-            except POPUP_EVENT_ERRORS:
-                raise CheckFailure(reason) from None
+                timer.set_callback(expire)
+                require(timer.attach(self.context), setup)
+            except Exception:
+                raise CheckFailure(setup) from None
             for _ in range(POPUP_EVENT_LIMIT):
                 self.check(deadline)
-                if not self.dispatch(self.document is None):
-                    require(self.document is not None, reason)
-                    self.check(deadline)
+                blocking = self.document is None
+                dispatched = self.dispatch(blocking)
+                self.check(deadline)
+                require(not expired, timeout)
+                # An empty blocking wake proves nothing. Only a separate
+                # nonblocking idle turn after acquisition proves queue drainage.
+                if not blocking and not dispatched:
                     completed = True
                     return
-            raise CheckFailure(reason)
+            raise CheckFailure(timeout if self.document is None else preopen_reason("popup", "pump"))
         finally:
             if timer is not None:
                 try:
                     timer.destroy()
-                except POPUP_EVENT_ERRORS:
+                except Exception:
                     if completed:
-                        raise CheckFailure(reason) from None
+                        raise CheckFailure(preopen_reason("popup", "cleanup")) from None
 
 
 def retained_notification(surface, tree, branches):
@@ -4020,7 +4039,7 @@ class FirefoxSession:
             proved = self.prove_opened_popup(rows, choice)
             presentation.check(popup_deadline)
             require(proved is not None and proved[2][1:] == presentation.document, preopen_reason("popup", "popup"))
-        require(time.monotonic() < popup_deadline, preopen_reason("popup", "popup"))
+        require(time.monotonic() < popup_deadline, preopen_reason("popup", "timeout"))
         self.preopen_popup = proved
         return True
 
