@@ -502,7 +502,7 @@ class DraftArrival:
         self.need(self.heading_matches(node, title, detail), detail)
         return node
 
-    def current_file(self, *, before=False, confirming=False):
+    def current_editor(self, before=False, confirming=False):
         editor = self.document
         replace = self.stage != 'inspect'
         editor_detail = self.structure_detail(before, 'editor', confirming)
@@ -510,21 +510,29 @@ class DraftArrival:
             for offset, slot in enumerate(self.editor_path, start=1):
                 editor = self.at_slot(editor, slot, before, editor_detail,
                                       replace=replace and offset == len(self.editor_path))
+        return editor
+
+    def current_file_owner(self, editor, before=False, confirming=False):
+        if self.file_slot is None:
+            return editor
+        replace = self.stage != 'inspect'
+        detail = self.structure_detail(before, 'file-section', confirming)
+        with self.structure_read(detail):
+            position, count, _, _ = self.file_slot
+            # Announcements can change sibling positions before the final file section.
+            file = self.at_slot(editor, self.file_slot, before, detail,
+                                final=replace and position == count - 1, replace=replace)
+            self.need(controls_in_file_branch(file.getRoleName(), file.name or '') is True, detail)
+        return file
+
+    def current_file(self, *, before=False, confirming=False):
+        editor = self.current_editor(before, confirming)
         heading_detail = self.structure_detail(before, 'heading', confirming)
         with self.structure_read(heading_detail):
             self.at_heading(editor, self.editor_title, 'Campaign CV draft', before, heading_detail)
-        file = editor
-        section_detail = self.structure_detail(before, 'file-section', confirming)
-        if self.file_slot is not None:
-            with self.structure_read(section_detail):
-                position, count, _, _ = self.file_slot
-                # Announcements may change sibling positions before an originally
-                # final file section. The section must still occupy that last slot.
-                file = self.at_slot(editor, self.file_slot, before, section_detail,
-                                    final=replace and position == count - 1, replace=replace)
-                self.need(controls_in_file_branch(file.getRoleName(), file.name or '') is True, section_detail)
+        file = self.current_file_owner(editor, before, confirming)
         with self.structure_read(heading_detail):
-            if self.file_slot is not None or before or not replace:
+            if self.file_slot is not None or before or self.stage == 'inspect':
                 title = self.at_heading(file, self.file_title, 'CV file', before, heading_detail)
             else:
                 # With no exposed file wrapper, only headings following the bound
@@ -737,10 +745,11 @@ class DraftArrival:
         # The file heading can be an editor sibling of the anonymous feedback
         # wrapper. Follow the notification's own path and locate only its
         # preceding heading, without inspecting any sibling's descendants.
-        if any(node.getRoleName() not in WORKSPACE_ROLES or node.name for node in wrappers):
+        branches = [controls_in_file_branch(node.getRoleName(), node.name or '') for node in wrappers]
+        if None in branches or target.getRoleName() in BUTTON_ROLES and not all(branches):
             return False
         start = self.editor_title[0] + 1
-        position = wrappers[0].get_index_in_parent()
+        position = (wrappers[0] if wrappers else target).get_index_in_parent()
         count = self.native_count(editor)
         self.need(0 <= position < count and position - start <= MAX_PRESENTED_NODES, 'document')
         for sibling in range(position - 1, start - 1, -1):
@@ -761,11 +770,14 @@ class DraftArrival:
             parent = node
         return True
 
-    def reject_save_notification(self, target):
-        # A retained status can change in place. Check its current exact
-        # refusal while the notification and original editor are still live.
-        if target is None or target.getRoleName() not in PRESENTED_TEXT:
-            return
+    def save_notification(self, target):
+        # A retained status can change in place. Read it while the notification
+        # and its path through the original editor are still live.
+        if target is None:
+            return False
+        role = target.getRoleName()
+        if role not in PRESENTED_TEXT and not match_file_presentation('save', role, target.name or '', None, False):
+            return False
         path = []
         node = target.get_parent()
         while node != self.document:
@@ -775,28 +787,84 @@ class DraftArrival:
         path.reverse()
         depth = len(self.editor_path)
         if len(path) < depth:
-            return
+            return False
         for offset, (node, slot) in enumerate(zip(path, self.editor_path)):
-            position, _, role, original = slot
-            if (node.get_index_in_parent() != position or node.getRoleName() != role
+            position, _, expected_role, original = slot
+            if (node.get_index_in_parent() != position or node.getRoleName() != expected_role
                     or offset + 1 != depth and node != original):
-                return
+                return False
             self.worker_owns(node)
-        if len(path) > depth:
-            owner = path[depth - 1] if depth else self.document
+        editor = path[depth - 1] if depth else self.document
+        parents = path[depth:]
+        if self.file_slot is None:
+            in_file = self.flat_file_notification(editor, parents, target)
+        else:
+            in_file = False
+            if parents:
+                position, count, section_role, _ = self.file_slot
+                section = parents[0]
+                expected = self.native_count(editor) - 1 if position == count - 1 else position
+                in_file = section.get_index_in_parent() == expected and section.getRoleName() == section_role
+                if in_file:
+                    parent = editor
+                    for child in (*parents, target):
+                        position = child.get_index_in_parent()
+                        self.need(self.native_child(parent, position, self.native_count(parent)) == child, 'document')
+                        parent = child
+        if not in_file and parents:
+            return False
+        state = self.presented_state(target)
+        if not in_file:
+            if role in PRESENTED_TEXT and self.has_states(state, ('VISIBLE', 'SHOWING')):
+                text = target.name or (self.presented_text(target) if self.native_count(target) == 0 else None)
+                self.need(text not in ARRIVAL_REFUSALS['save'], 'refused')
+            return False
+        branches = [controls_in_file_branch(node.getRoleName(), node.name or '') for node in parents]
+        if None in branches or role in BUTTON_ROLES and not all(branches):
+            return False
+        match = self.presentation(target, role, state, before=False)
+        return match is not None and all(
+            previous.get(target, (None, None))[1] != match for previous in (self.prior, self.earlier))
+
+    def save_still_pending(self):
+        # Inspect only the bound file region's present controls and status.
+        # The editor heading and complete structural read are still required.
+        file = self.current_file_owner(self.current_editor())
+        position = self.file_title[0]
+        with self.structure_read('heading'):
             if self.file_slot is None:
-                if not self.flat_file_notification(owner, path[depth:], target):
-                    return
-            else:
-                position, count, role, _ = self.file_slot
-                section = path[depth]
-                expected = self.native_count(owner) - 1 if position == count - 1 else position
-                if section.get_index_in_parent() != expected or section.getRoleName() != role:
-                    return
-                self.worker_owns(section)
-        if self.has_states(self.presented_state(target), ('VISIBLE', 'SHOWING')):
-            text = target.name or (self.presented_text(target) if self.native_count(target) == 0 else None)
-            self.need(text not in ARRIVAL_REFUSALS['save'], 'refused')
+                count = self.native_count(file, 'heading')
+                first = self.editor_title[0] + 1
+                self.need(count - first <= MAX_PRESENTED_NODES, 'heading')
+                for position in range(first, count):
+                    node = self.native_child(file, position, count, 'heading')
+                    role = node.getRoleName()
+                    self.need(role not in DOCUMENT_ROLES, 'heading')
+                    if role == 'heading' and node.name == 'CV file':
+                        break
+                else:
+                    return False
+        with self.structure_read('children'):
+            pending = False
+            for node, role, _, controls in self.file_children(file, position + 1, {file}, 'children'):
+                if role == 'heading':
+                    self.need(node.name != 'CV file', 'children')
+                    break
+                if role not in PRESENTED_ROLES or not controls and role in BUTTON_ROLES:
+                    continue
+                state = self.presented_state(node, 'children')
+                if not self.has_states(state, ('VISIBLE', 'SHOWING')):
+                    continue
+                if self.presentation(node, role, state, before=False):
+                    return False
+                if role in BUTTON_ROLES:
+                    pending |= node.name == 'Check this file save'
+                elif role in PRESENTED_TEXT:
+                    text = node.name or (self.presented_text(node) if self.native_count(node) == 0 else None)
+                    pending |= text == ARRIVAL_PROGRESS['save']
+            if pending and self.presentation_timeout == 'no-signal-timeout':
+                self.presentation_timeout = 'progress-timeout'
+            return pending
 
     def file_children(self, parent, start, visited, detail, path=(), controls=True):
         count = self.native_count(parent, detail)
@@ -861,6 +929,7 @@ class DraftArrival:
                 self.dispatch(self.presentation_timeout)
                 self.need(not self.overflow, 'signal')
                 notified = []
+                saved_notification = False
                 if save:
                     self.journey.app.active()
                     self.current_registration()
@@ -870,13 +939,16 @@ class DraftArrival:
                     kind, source, child = self.queue.popleft()
                     target = self.event_target(source, child, kind)
                     if save:
-                        self.reject_save_notification(target)
+                        saved_notification |= self.save_notification(target)
                     notified.append(target)
                 self.need(not self.overflow, 'signal')
-                if schedule is not None:
+                if schedule is not None and not saved_notification:
                     delay = schedule.delay(time.monotonic(), any(target is not None for target in notified))
                     if delay > 0:
                         time.sleep(min(.04, delay, max(0, self.deadline - time.monotonic())))
+                        continue
+                    if self.save_still_pending():
+                        time.sleep(min(.04, max(0, self.deadline - time.monotonic())))
                         continue
                 if self.stage == 'inspect':
                     self.journey.app.active()
