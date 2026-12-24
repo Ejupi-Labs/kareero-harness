@@ -1163,7 +1163,7 @@ fn a_missing_personal_issuer_retires_only_its_current_verified_opening_child() {
 }
 
 mod company_shelf;
-pub(crate) use company_shelf::assert_company_shelf_wire;
+pub(crate) use company_shelf::{assert_company_shelf_fresh_child, assert_company_shelf_wire};
 mod personal_opening;
 pub(crate) use personal_opening::{
     PersonalOpeningEvidence, assert_personal_opening_cycle,

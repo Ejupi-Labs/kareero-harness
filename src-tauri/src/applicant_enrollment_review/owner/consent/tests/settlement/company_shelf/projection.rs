@@ -6,9 +6,9 @@ use crate::{
     },
     goal_store::GoalStore,
     goals::CreateGoalInput,
-    saved_goal_entries::assert_company_shelf_wire,
+    saved_goal_entries::{assert_company_shelf_fresh_child, assert_company_shelf_wire},
 };
-use serde_json::json;
+use serde_json::{Value, json};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 
 const MAIN: &str = "followed-companies.sqlite3";
@@ -24,7 +24,7 @@ fn bytes(encoded: &str) -> Vec<u8> {
 
 fn fixture_chain(
     mut frame: Frame,
-    ready: Option<&CompanyPairFixture>,
+    ready: Option<(&CompanyPairFixture, &FixtureFollow)>,
 ) -> (Vec<u8>, Vec<[u8; 32]>, Vec<Frame>) {
     let events = [
         "migration_started",
@@ -48,18 +48,32 @@ fn fixture_chain(
         frame.event = event;
         if offset == 2 {
             frame.provisioning_operation = Some(provisioning.clone());
-            frame.provisioning_intent = Some(hex(&[73; 32]));
+            let (_, follow) = ready.unwrap();
+            let intent = follow.intent(&frame, follow.request, ORIGINAL_REASON);
+            frame.provisioning_intent = Some(hex(&fixture_digest(
+                b"kareero-company-provisioning-v1",
+                (
+                    fixture_owner(&frame),
+                    &frame.namespace,
+                    &frame.migration_operation,
+                    &frame.migration_intent,
+                    &provisioning,
+                    follow.goal.simple().to_string(),
+                    follow.request.simple().to_string(),
+                    hex(&intent),
+                ),
+            )));
         }
         if offset == 3 {
-            frame.directory = Some(ready.unwrap().directory_original.clone());
+            frame.directory = Some(ready.unwrap().0.directory_original.clone());
         }
         if offset == 4 {
-            frame.main = Some(ready.unwrap().main_original.clone());
+            frame.main = Some(ready.unwrap().0.main_original.clone());
         }
         if offset == 5 {
-            frame.journal = Some(ready.unwrap().journal_original.clone());
+            frame.journal = Some(ready.unwrap().0.journal_original.clone());
             frame.store_schema = Some(1);
-            frame.store_scope = Some(hex(&ready.unwrap().scope));
+            frame.store_scope = Some(hex(&ready.unwrap().0.scope));
         }
         let framed = frame_bytes(&frame);
         let mut digest = Sha256::new();
@@ -255,87 +269,192 @@ struct Proof<'a> {
     corroboration: &'a str,
 }
 
-fn fixture_follow(
-    rows: &rusqlite::Transaction<'_>,
-    goal: Uuid,
-    name: &str,
-    domain: &str,
-) -> rusqlite::Result<(Uuid, [u8; 32])> {
-    fixture_follow_qualified(rows, goal, name, domain, None)
+const ORIGINAL_REASON: &str = "Synthetic private reason · préparer la prochaine candidature";
+const ORIGINAL_EXCERPT: &str = "Synthetic official company statement";
+const LATER_EXCERPT: &str = "Synthetic independent later company statement";
+const ORIGINAL_SEEN: i64 = 1_700_000_000;
+
+fn fixture_owner(frame: &Frame) -> [&str; 8] {
+    [
+        &frame.applicant,
+        &frame.enrollment,
+        &frame.selection,
+        &frame.enrollment_operation,
+        &frame.original_control_digest,
+        &frame.settlement_digest,
+        &frame.registry_scope,
+        &frame.writing_child,
+    ]
 }
 
-fn fixture_follow_qualified(
-    rows: &rusqlite::Transaction<'_>,
-    goal: Uuid,
-    name: &str,
-    domain: &str,
-    qualifier: Option<&str>,
-) -> rusqlite::Result<(Uuid, [u8; 32])> {
-    let company = Uuid::new_v4();
-    let association = Uuid::new_v4();
-    let observation = Uuid::new_v4();
-    let request = Uuid::new_v4();
-    let proof = serde_json::to_string(&Proof {
-        version: 1,
-        name,
-        official_domain: domain,
-        qualifier,
-        publisher: name,
-        source_authority: "synthetic-official-source",
-        jurisdiction: None,
-        organization_identifier: None,
-        corroboration: "Controlled attributable company fixture",
-    })
-    .unwrap();
-    let source_url = format!("https://{domain}/company");
-    let excerpt = "Synthetic official company statement";
-    let body_digest = [19; 32];
-    let evidence = serde_json::to_vec(&(
-        observation.simple().to_string(),
-        association.simple().to_string(),
-        company.simple().to_string(),
-        &source_url,
-        &source_url,
-        name,
-        1_700_000_000i64,
-        None::<String>,
-        excerpt,
-        hex(&body_digest),
-        &proof,
-        None::<String>,
-        None::<String>,
-        None::<String>,
-        None::<String>,
-    ))
-    .unwrap();
+// Produce the documented bytes independently from the production reader and
+// binder. The raw synthetic body is the exact supplied page excerpt.
+fn fixture_digest(tag: &[u8], fields: impl Serialize) -> [u8; 32] {
     let mut digest = Sha256::new();
-    digest.update(b"kareero-company-observation-v1\0");
-    digest.update(evidence);
-    let digest: [u8; 32] = digest.finalize().into();
-    rows.execute(
-        "INSERT INTO followed_company_identities VALUES (?1,?2,?3,?4,?5)",
-        rusqlite::params![
-            company.as_bytes().as_slice(),
+    digest.update(tag);
+    digest.update([0]);
+    digest.update(serde_json::to_vec(&fields).unwrap());
+    digest.finalize().into()
+}
+
+fn fixture_observation(
+    url: &str,
+    publisher: &str,
+    observed: i64,
+    excerpt: &str,
+    proof: &str,
+) -> [Value; 12] {
+    [
+        json!(url),
+        json!(url),
+        json!(publisher),
+        json!(observed),
+        Value::Null,
+        json!(excerpt),
+        json!(hex(&Sha256::digest(excerpt.as_bytes()))),
+        json!(proof),
+        Value::Null,
+        Value::Null,
+        Value::Null,
+        Value::Null,
+    ]
+}
+
+fn fixture_evidence(
+    observation: Uuid,
+    association: &str,
+    company: &str,
+    input: [Value; 12],
+) -> [u8; 32] {
+    let ids = [
+        json!(observation.simple().to_string()),
+        json!(association),
+        json!(company),
+    ];
+    fixture_digest(
+        b"kareero-company-observation-v1",
+        ids.into_iter().chain(input).collect::<Vec<_>>(),
+    )
+}
+
+struct FixtureFollow {
+    goal: Uuid,
+    company: Uuid,
+    association: Uuid,
+    observation: Uuid,
+    request: Uuid,
+    name: &'static str,
+    domain: &'static str,
+    source_url: String,
+    proof: String,
+}
+
+impl FixtureFollow {
+    fn new(goal: Uuid, name: &'static str, domain: &'static str) -> Self {
+        let source_url = format!("https://{domain}/company");
+        let proof = serde_json::to_string(&Proof {
+            version: 1,
+            name,
+            official_domain: domain,
+            qualifier: None,
+            publisher: name,
+            source_authority: &source_url,
+            jurisdiction: None,
+            organization_identifier: None,
+            corroboration: "Controlled attributable company fixture",
+        })
+        .unwrap();
+        Self {
+            goal,
+            company: Uuid::new_v4(),
+            association: Uuid::new_v4(),
+            observation: Uuid::new_v4(),
+            request: Uuid::new_v4(),
             name,
             domain,
-            qualifier,
-            proof
-        ],
-    )?;
-    rows.execute("INSERT INTO followed_company_follows VALUES (?1,?2,?3,'Synthetic private reason',?4,?4,'confirmed')", rusqlite::params![association.as_bytes().as_slice(), goal.as_bytes().as_slice(), company.as_bytes().as_slice(), observation.as_bytes().as_slice()])?;
-    rows.execute("INSERT INTO followed_company_observations VALUES (?1,?2,?3,?4,?4,?5,1700000000,NULL,?6,?7,?8,NULL,NULL,NULL,NULL,?9)", rusqlite::params![observation.as_bytes().as_slice(), association.as_bytes().as_slice(), company.as_bytes().as_slice(), source_url, name, excerpt, body_digest.as_slice(), proof, digest.as_slice()])?;
-    rows.execute(
-        "INSERT INTO followed_company_follow_outcomes VALUES (?1,?2,?3,?4,?5,?6,'saved')",
-        rusqlite::params![
-            request.as_bytes().as_slice(),
-            goal.as_bytes().as_slice(),
-            company.as_bytes().as_slice(),
-            association.as_bytes().as_slice(),
-            observation.as_bytes().as_slice(),
-            [77u8; 32].as_slice()
-        ],
-    )?;
-    Ok((observation, digest))
+            source_url,
+            proof,
+        }
+    }
+
+    fn original(&self) -> [Value; 12] {
+        fixture_observation(
+            &self.source_url,
+            self.name,
+            ORIGINAL_SEEN,
+            ORIGINAL_EXCERPT,
+            &self.proof,
+        )
+    }
+
+    fn intent(&self, frame: &Frame, request: Uuid, reason: &str) -> [u8; 32] {
+        fixture_digest(
+            b"kareero-company-follow-v1",
+            (
+                fixture_owner(frame),
+                self.goal.simple().to_string(),
+                request.simple().to_string(),
+                reason,
+                self.original(),
+            ),
+        )
+    }
+
+    fn insert(&self, rows: &rusqlite::Transaction<'_>, frame: &Frame) -> rusqlite::Result<()> {
+        let evidence = fixture_evidence(
+            self.observation,
+            &self.association.simple().to_string(),
+            &self.company.simple().to_string(),
+            self.original(),
+        );
+        let body_digest = Sha256::digest(ORIGINAL_EXCERPT.as_bytes());
+        let intent = self.intent(frame, self.request, ORIGINAL_REASON);
+        rows.execute(
+            "INSERT INTO followed_company_identities VALUES (?1,?2,?3,NULL,?4)",
+            rusqlite::params![
+                self.company.as_bytes().as_slice(),
+                self.name,
+                self.domain,
+                self.proof
+            ],
+        )?;
+        rows.execute(
+            "INSERT INTO followed_company_follows VALUES (?1,?2,?3,?4,?5,?5,'confirmed')",
+            rusqlite::params![
+                self.association.as_bytes().as_slice(),
+                self.goal.as_bytes().as_slice(),
+                self.company.as_bytes().as_slice(),
+                ORIGINAL_REASON,
+                self.observation.as_bytes().as_slice()
+            ],
+        )?;
+        rows.execute(
+            "INSERT INTO followed_company_observations VALUES (?1,?2,?3,?4,?4,?5,?6,NULL,?7,?8,?9,NULL,NULL,NULL,NULL,?10)",
+            rusqlite::params![self.observation.as_bytes().as_slice(), self.association.as_bytes().as_slice(), self.company.as_bytes().as_slice(), self.source_url, self.name, ORIGINAL_SEEN, ORIGINAL_EXCERPT, &body_digest[..], self.proof, evidence.as_slice()],
+        )?;
+        rows.execute(
+            "INSERT INTO followed_company_follow_outcomes VALUES (?1,?2,?3,?4,?5,?6,'saved')",
+            rusqlite::params![
+                self.request.as_bytes().as_slice(),
+                self.goal.as_bytes().as_slice(),
+                self.company.as_bytes().as_slice(),
+                self.association.as_bytes().as_slice(),
+                self.observation.as_bytes().as_slice(),
+                intent.as_slice()
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn identities(&self) -> [Uuid; 5] {
+        [
+            self.goal,
+            self.company,
+            self.association,
+            self.observation,
+            self.request,
+        ]
+    }
 }
 
 fn fixture_distinct_current(
@@ -346,37 +465,18 @@ fn fixture_distinct_current(
         rows.query_row("SELECT association,company,source_url,publisher,source_proof FROM followed_company_observations WHERE id=?1",
             [reviewed.as_bytes().as_slice()], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)))?;
     let current = Uuid::new_v4();
-    let excerpt = "Synthetic independent later company statement";
-    let body = [39; 32];
-    let digest_for = |raw: &str| {
-        let canonical = serde_json::to_vec(&(
-            current.simple().to_string(),
-            hex(&association),
-            hex(&company),
-            &url,
-            &url,
-            &publisher,
-            1_700_000_001i64,
-            None::<String>,
-            excerpt,
-            hex(&body),
-            raw,
-            None::<String>,
-            None::<String>,
-            None::<String>,
-            None::<String>,
-        ))
-        .unwrap();
-        let mut digest = Sha256::new();
-        digest.update(b"kareero-company-observation-v1\0");
-        digest.update(canonical);
-        <[u8; 32]>::from(digest.finalize())
-    };
-    let valid = digest_for(&proof);
-    rows.execute("INSERT INTO followed_company_observations VALUES (?1,?2,?3,?4,?4,?5,1700000001,NULL,?6,?7,?8,NULL,NULL,NULL,NULL,?9)",
-        rusqlite::params![current.as_bytes().as_slice(), association, company, url, publisher, excerpt, body.as_slice(), proof, valid.as_slice()])?;
+    let observed = ORIGINAL_SEEN + 1;
+    let body = Sha256::digest(LATER_EXCERPT.as_bytes());
+    let valid = fixture_evidence(
+        current,
+        &hex(&association),
+        &hex(&company),
+        fixture_observation(&url, &publisher, observed, LATER_EXCERPT, &proof),
+    );
+    rows.execute("INSERT INTO followed_company_observations VALUES (?1,?2,?3,?4,?4,?5,?6,NULL,?7,?8,?9,NULL,NULL,NULL,NULL,?10)",
+        rusqlite::params![current.as_bytes().as_slice(), association, company, url, publisher, observed, LATER_EXCERPT, &body[..], proof, valid.as_slice()])?;
     rows.execute(
-        "UPDATE followed_company_follows SET current_observation=?1 WHERE reviewed_observation=?2",
+        "UPDATE followed_company_follows SET current_observation=?1,check_status='changed' WHERE reviewed_observation=?2",
         rusqlite::params![
             current.as_bytes().as_slice(),
             reviewed.as_bytes().as_slice()
@@ -408,15 +508,27 @@ fn original_company_reader_requires_reconciled_lifecycle_and_current_goal() {
         .join("applicant-enrollment")
         .join("applicant-preparation.log");
     let registry = reserved_child(&config, &location);
-    let initial = start_frame(&config, &location);
+    let mut initial = start_frame(&config, &location);
+    let first_follow = FixtureFollow::new(first, "Alder Works", "rail.test");
+    let other_goal_follow = FixtureFollow::new(second, "Alder Works", "hospitality.test");
+    initial.migration_intent = hex(&fixture_digest(
+        b"kareero-company-migration-v1",
+        (
+            fixture_owner(&initial),
+            &initial.namespace,
+            &initial.migration_operation,
+            first.simple().to_string(),
+            first_follow.request.simple().to_string(),
+            hex(&first_follow.intent(&initial, first_follow.request, ORIGINAL_REASON)),
+        ),
+    ));
     let writing = registry.join(format!("applicant-writing-{}", initial.writing_child));
     let check = |goal, outcome, eligible| {
         assert_company_shelf_wire(&location, &native, goal, outcome, eligible)
     };
     let unavailable = json!({"status":"unavailable"});
     let empty_wire = json!({"status":"empty"});
-    // Positive original eligibility stays internal until source and writer review.
-    check(first, unavailable.clone(), true);
+    check(first, json!({"status":"first_review"}), true);
     let stray = writing.join(format!("followed-companies-{}", Uuid::new_v4().simple()));
     fs::DirBuilder::new().mode(0o700).create(&stray).unwrap();
     check(first, unavailable.clone(), false);
@@ -435,7 +547,7 @@ fn original_company_reader_requires_reconciled_lifecycle_and_current_goal() {
     let pair = CompanyPairFixture::create(writing, &initial);
     check(first, unavailable.clone(), false);
     pair.initialize(&initial);
-    let (extension, heads, frames) = fixture_chain(initial.clone(), Some(&pair));
+    let (extension, heads, frames) = fixture_chain(initial.clone(), Some((&pair, &first_follow)));
     fixture_registry_row(&registry, &frames[6], heads[5], "ready");
     let incomplete: Vec<u8> = frames[..6].iter().flat_map(frame_bytes).collect();
     write_extension(&control, &prefix, &incomplete);
@@ -444,8 +556,8 @@ fn original_company_reader_requires_reconciled_lifecycle_and_current_goal() {
     check(first, empty_wire.clone(), false);
 
     pair.write(|rows| {
-        fixture_follow(rows, first, "Alder Works", "rail.test")?;
-        fixture_follow(rows, second, "Alder Works", "hospitality.test")?;
+        first_follow.insert(rows, &initial)?;
+        other_goal_follow.insert(rows, &initial)?;
         Ok(())
     });
     let snapshot = || {
@@ -527,13 +639,15 @@ fn original_company_reader_requires_reconciled_lifecycle_and_current_goal() {
 
     // Keep an earlier valid result in this exact goal. A missing original
     // receipt in the second record must withhold both after a guarded close.
-    let mut added = None;
+    let added = FixtureFollow::new(first, "Pine Rail", "pine.test");
+    let reviewed = added.observation;
+    let mut later = None;
     pair.write(|rows| {
-        let (original, _) = fixture_follow(rows, first, "Pine Rail", "pine.test")?;
-        added = Some((original, fixture_distinct_current(rows, original)?));
+        added.insert(rows, &initial)?;
+        later = Some(fixture_distinct_current(rows, reviewed)?);
         Ok(())
     });
-    let (reviewed, later) = added.unwrap();
+    let later = later.unwrap();
     let both = json!({"status":"available","companies":[
         {"name":"Alder Works","officialDomain":"rail.test","qualifier":null},
         {"name":"Pine Rail","officialDomain":"pine.test","qualifier":null}
@@ -555,6 +669,75 @@ fn original_company_reader_requires_reconciled_lifecycle_and_current_goal() {
         assert_eq!(snapshot(), contents);
     };
     measure(both.clone(), 2);
+    let mut retained_ids = [
+        &initial.applicant,
+        &initial.enrollment,
+        &initial.selection,
+        &initial.enrollment_operation,
+        &initial.writing_child,
+        &initial.namespace,
+        &initial.migration_operation,
+        frames[6].provisioning_operation.as_ref().unwrap(),
+    ]
+    .map(|value| Uuid::parse_str(value).unwrap())
+    .to_vec();
+    retained_ids.extend(first_follow.identities());
+    retained_ids.extend(other_goal_follow.identities());
+    retained_ids.extend(added.identities());
+    retained_ids.push(later);
+    let source = |at, excerpt| {
+        json!({
+            "name": "Pine Rail",
+            "officialDomain": "pine.test",
+            "qualifier": null,
+            "publisher": "Pine Rail",
+            "sourceUrl": "https://pine.test/company",
+            "finalUrl": "https://pine.test/company",
+            "observedAt": at,
+            "publisherDate": null,
+            "excerpt": excerpt,
+            "channel": null
+        })
+    };
+    let original = source(ORIGINAL_SEEN, ORIGINAL_EXCERPT);
+    let current = source(ORIGINAL_SEEN + 1, LATER_EXCERPT);
+    let detail = json!({
+        "company": {"name": "Pine Rail", "officialDomain": "pine.test", "qualifier": null},
+        "reason": ORIGINAL_REASON,
+        "original": original,
+        "current": current,
+        "checkStatus": "changed",
+        "history": [current, original],
+        "more": null
+    });
+    let before_fresh = snapshot();
+    assert_company_shelf_fresh_child(
+        &location,
+        &native,
+        first,
+        both.clone(),
+        &retained_ids,
+        &detail,
+    );
+    assert_eq!(snapshot(), before_fresh);
+
+    // Every positive row depends on its original confirmed input, even
+    // when the same company, request and later observation remain present.
+    let set_intent =
+        |intent: [u8; 32]| {
+            pair.write(|rows| {
+                assert_eq!(rows.execute(
+                "UPDATE followed_company_follow_outcomes SET intent_digest=?1 WHERE request=?2",
+                rusqlite::params![intent.as_slice(), added.request.as_bytes().as_slice()],
+            )?, 1);
+                Ok(())
+            });
+        };
+    set_intent(added.intent(&initial, added.request, "Synthetic different reason"));
+    measure(unavailable.clone(), 1);
+    set_intent(added.intent(&initial, added.request, ORIGINAL_REASON));
+    measure(both.clone(), 2);
+
     let mut saved = None;
     pair.write(|rows| {
         saved = Some(rows.query_row(
@@ -595,9 +778,10 @@ fn original_company_reader_requires_reconciled_lifecycle_and_current_goal() {
     // A later Check can supply the current evidence, but an already-followed
     // reply always belongs to the reviewed observation of the winning save.
     let duplicate = Uuid::new_v4();
+    let duplicate_intent = added.intent(&initial, duplicate, "Synthetic later deliberate follow");
     pair.write(|rows| {
         rows.execute("INSERT INTO followed_company_follow_outcomes VALUES (?1,?2,?3,?4,?5,?6,'already_followed')",
-            rusqlite::params![duplicate.as_bytes().as_slice(),first.as_bytes().as_slice(),company,association,reviewed.as_bytes().as_slice(),[81u8;32].as_slice()])?;
+            rusqlite::params![duplicate.as_bytes().as_slice(),first.as_bytes().as_slice(),company,association,reviewed.as_bytes().as_slice(),duplicate_intent.as_slice()])?;
         Ok(())
     });
     measure(both.clone(), 2);
