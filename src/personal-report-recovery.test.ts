@@ -280,7 +280,11 @@ describe('finishing an interrupted personal report in History', () => {
     const exactDate = [...f.host.querySelectorAll('.personal-history-outstanding dd')]
       .find(node => node.textContent === request.applicationDate)!;
     const selection = document.getSelection()!;
-    const range = document.createRange(); range.selectNodeContents(exactDate); selection.addRange(range);
+    const range = document.createRange();
+    range.selectNodeContents(exactDate);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    expect(selection.getRangeAt(0)).toBe(range);
     const start = selection.anchorOffset;
     const end = selection.focusOffset;
     expect(selection.toString()).toBe(request.applicationDate);
@@ -288,6 +292,7 @@ describe('finishing an interrupted personal report in History', () => {
     await vi.waitFor(() => expect(answer).toBeTypeOf('function'));
     expect(exactDate.isConnected).toBe(true);
     expect(selection.rangeCount).toBe(1);
+    expect(selection.getRangeAt(0)).toBe(range);
     expect(selection.anchorNode).toBe(exactDate);
     expect(selection.focusNode).toBe(exactDate);
     expect(selection.anchorOffset).toBe(start);
