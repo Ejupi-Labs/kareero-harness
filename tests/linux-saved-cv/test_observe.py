@@ -42,7 +42,7 @@ class ObservationRefusals(unittest.TestCase):
                     else:
                         obs.run(arguments, report, Mock())
                 self.assertEqual(check.call_args_list, [call(arguments.digest, identity)] * 2)
-                retained.assert_called_once_with(home, arguments.uid, {}, {'specimen'}, specimen_count=86)
+                retained.assert_called_once_with(home, arguments.uid, {}, {'specimen'}, specimen_count=94)
                 self.assertEqual(arguments.reorder_images, images)
                 self.assertEqual((report['earlierWriterSha256'], report['currentWriterSha256']), ('b' * 64, 'c' * 64))
 

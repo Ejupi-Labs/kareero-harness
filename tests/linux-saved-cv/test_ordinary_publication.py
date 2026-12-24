@@ -69,6 +69,63 @@ class ReorderRunControls(unittest.TestCase):
             run.reorder(previous)
 
 
+    def test_interrupted_reservations_need_two_ordinary_routes_and_four_fresh_cuts_each(self):
+        import interrupted_reservation
+        import reorder_during_inspection
+
+        run = object.__new__(publication.Run)
+        run.report = {**reorder_during_inspection.COUNTS, **dict.fromkeys(interrupted_reservation.COUNTS, 0)}
+        run.progress = Mock()
+        saved = [object() for _ in range(24)]
+        original = [(object(), object()) for _ in range(8)]
+        run.published_save = Mock(side_effect=original)
+        run.inspection = Mock()
+
+        def complete(*args):
+            self.assertEqual(run.report["case"], "INTERRUPTED_RESERVATION")
+            run.report["interruptedReservationCases"] += 1
+
+        with (patch.object(observe, "distinct_journeys") as distinct,
+              patch.object(interrupted_reservation, "qualify", side_effect=complete) as qualify):
+            run.interrupted_reservations(saved)
+            self.assertEqual(distinct.call_count, sum(range(24, 32)))
+        matrix = [(route, cut) for route in ("campaign", "panta")
+                  for cut in ("before-commit", "after-commit", "before-reply", "force-loss")]
+        self.assertEqual(qualify.call_args_list, [call(run, case, route, cut, journey)
+                         for (route, cut), (case, journey) in zip(matrix, original, strict=True)])
+        self.assertEqual(run.inspection.call_args_list, [call(case, route, journey)
+                         for (route, _), (case, journey) in zip(matrix, original, strict=True)])
+        self.assertEqual(run.progress.mark.call_args_list,
+                         [call("interrupted-reservation", ordinal) for ordinal in range(1, 9)])
+        self.assertEqual(saved[24:], [journey for _, journey in original])
+        with self.assertRaises(observe.Refusal):
+            run.interrupted_reservations(saved)
+
+    def test_interruption_cannot_start_on_an_incomplete_prior_group_or_a_changed_matrix(self):
+        import interrupted_reservation
+        import reorder_during_inspection
+
+        for rejected in ("partial", "missing", "extra", "duplicate", "stale"):
+            run = object.__new__(publication.Run)
+            run.progress = Mock()
+            run.report = {**reorder_during_inspection.COUNTS, **dict.fromkeys(interrupted_reservation.COUNTS, 0)}
+            boundaries = interrupted_reservation.BOUNDARIES
+            if rejected == "partial":
+                run.report["reorderCommittedEdits"] -= 1
+            if rejected == "stale":
+                run.report["interruptedReservationActors"] = 1
+            if rejected == "missing":
+                boundaries = boundaries[:-1]
+            if rejected == "extra":
+                boundaries = (*boundaries, "other")
+            if rejected == "duplicate":
+                boundaries = (*boundaries[:-1], boundaries[0])
+            with (self.subTest(rejected=rejected),
+                  patch.object(interrupted_reservation, "BOUNDARIES", boundaries), self.assertRaises(observe.Refusal)):
+                run.interrupted_reservations([object() for _ in range(24)])
+            run.progress.mark.assert_not_called()
+
+
 class ActivityRefusals(unittest.TestCase):
     def test_ready_pause_and_retirement_require_exact_sequence(self):
         state = publication.Activity(["before-preparation", "after-preparation"])
