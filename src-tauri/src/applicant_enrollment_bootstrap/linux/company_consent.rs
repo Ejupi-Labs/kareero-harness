@@ -1,7 +1,10 @@
 //! Native-only consent for the exact company page the applicant reviewed.
 //! No caller can deserialize a confirmed decision or change its private reason.
 use super::{Unconfirmed, company_lifecycle::Hex, company_shelf};
+use private_sqlite::{PreparedRows, PrivateStoreUnavailable};
+use provider_connections::company_source::{CompanyJob, CompanyObservation};
 use serde::Serialize;
+use std::borrow::Cow;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -48,6 +51,33 @@ pub(crate) struct ReviewedChannel {
 }
 
 #[derive(Clone, Eq, PartialEq)]
+pub(crate) struct ReviewedOpening {
+    board_url: String,
+    title: String,
+}
+
+impl ReviewedOpening {
+    pub(crate) fn board_url(&self) -> &str {
+        &self.board_url
+    }
+
+    pub(crate) fn title(&self) -> &str {
+        &self.title
+    }
+
+    pub(super) fn read_fields(
+        page: &str,
+        board_url: String,
+        title: String,
+    ) -> Result<Self, PrivateStoreUnavailable> {
+        if !CompanyJob::canonical_fields(page, &board_url, &title) {
+            return Err(PrivateStoreUnavailable);
+        }
+        Ok(Self { board_url, title })
+    }
+}
+
+#[derive(Clone, Eq, PartialEq)]
 pub(crate) struct ReviewedObservation {
     pub(crate) source_url: String,
     pub(crate) final_url: String,
@@ -58,12 +88,29 @@ pub(crate) struct ReviewedObservation {
     pub(crate) source_body_digest: [u8; 32],
     pub(crate) source_proof: String,
     pub(crate) channel: Option<ReviewedChannel>,
+    pub(crate) opening: Option<ReviewedOpening>,
 }
 
 impl ReviewedObservation {
     pub(crate) fn from_source(
-        value: provider_connections::company_source::CompanyObservation,
+        value: CompanyObservation,
     ) -> Result<Self, Unconfirmed> {
+        Self::from_source_with_opening(value, None)
+    }
+
+    pub(crate) fn from_source_with_opening(
+        value: CompanyObservation,
+        job: Option<CompanyJob>,
+    ) -> Result<Self, Unconfirmed> {
+        let opening = if let Some(job) = job {
+            let (board_url, title) = job.fields_for(&value).ok_or(Unconfirmed)?;
+            cfg!(feature = "verified-employer-openings").then(|| ReviewedOpening {
+                board_url: board_url.to_owned(),
+                title: title.to_owned(),
+            })
+        } else {
+            None
+        };
         // Keep the typed proof's canonical field order. Passing through a
         // generic JSON object would change the exact approved input.
         let reviewed = Self {
@@ -81,9 +128,27 @@ impl ReviewedObservation {
                 instructions: v.instructions,
                 excerpt: v.excerpt,
             }),
+            opening,
         };
         company_shelf::check_reviewed_observation(&reviewed)?;
         Ok(reviewed)
+    }
+
+    pub(crate) fn opening(&self) -> Option<&ReviewedOpening> {
+        self.opening.as_ref()
+    }
+
+    pub(super) fn for_store<'a>(
+        &'a self,
+        rows: &PreparedRows<'_>,
+    ) -> Result<Cow<'a, Self>, PrivateStoreUnavailable> {
+        if self.opening.is_some() && !company_shelf::stores_openings(rows)? {
+            let mut legacy = self.clone();
+            legacy.opening = None;
+            Ok(Cow::Owned(legacy))
+        } else {
+            Ok(Cow::Borrowed(self))
+        }
     }
 
     fn canonical(&self) -> impl Serialize {
@@ -116,6 +181,7 @@ pub(crate) struct FollowInput {
 pub(crate) struct ConfirmedFollow {
     submitted: FollowInput,
     digest: [u8; 32],
+    legacy_digest: [u8; 32],
 }
 
 fn binding(tag: &[u8], fields: impl Serialize) -> Result<[u8; 32], Unconfirmed> {
@@ -147,7 +213,7 @@ impl FollowInput {
             return Err(Unconfirmed);
         }
         company_shelf::check_reviewed_observation(&self.observation)?;
-        let digest = binding(
+        let legacy_digest = binding(
             b"kareero-company-follow-v1",
             (
                 owner.canonical(),
@@ -157,9 +223,17 @@ impl FollowInput {
                 self.observation.canonical(),
             ),
         )?;
+        let digest = match self.observation.opening() {
+            Some(opening) => binding(
+                b"kareero-company-follow-opening-v2",
+                (Hex(legacy_digest), 1u8, opening.board_url(), opening.title()),
+            )?,
+            None => legacy_digest,
+        };
         Ok(ConfirmedFollow {
             submitted: self,
             digest,
+            legacy_digest,
         })
     }
 }
@@ -186,6 +260,17 @@ impl ConfirmedFollow {
 
     pub(crate) fn intent_digest(&self) -> [u8; 32] {
         self.digest
+    }
+
+    pub(super) fn intent_for_store(
+        &self,
+        rows: &PreparedRows<'_>,
+    ) -> Result<[u8; 32], PrivateStoreUnavailable> {
+        if self.observation().opening().is_some() && !company_shelf::stores_openings(rows)? {
+            Ok(self.legacy_digest)
+        } else {
+            Ok(self.digest)
+        }
     }
 
     pub(crate) fn migration_digest(

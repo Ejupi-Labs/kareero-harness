@@ -146,13 +146,17 @@ fn require_owner(ready: &ReadyShelf, follow: &ConfirmedFollow) -> Result<()> {
     Ok(())
 }
 
-fn matches_first_binding(ready: &ReadyShelf, follow: &ConfirmedFollow) -> Result<bool> {
+fn matches_first_binding(
+    rows: &PreparedRows<'_>,
+    ready: &ReadyShelf,
+    follow: &ConfirmedFollow,
+) -> Result<bool> {
     require_owner(ready, follow)?;
     recorded_original(
         ready,
         follow.goal(),
         follow.request(),
-        follow.intent_digest(),
+        follow.intent_for_store(rows)?,
     )
 }
 
@@ -209,8 +213,12 @@ pub(super) fn verify_duplicate_decisions(
     }
 }
 
-fn require_first_binding(ready: &ReadyShelf, follow: &ConfirmedFollow) -> Result<()> {
-    matches_first_binding(ready, follow)?
+fn require_first_binding(
+    rows: &PreparedRows<'_>,
+    ready: &ReadyShelf,
+    follow: &ConfirmedFollow,
+) -> Result<()> {
+    matches_first_binding(rows, ready, follow)?
         .then_some(())
         .ok_or(PrivateStoreUnavailable)
 }
@@ -222,7 +230,7 @@ pub(crate) fn confirm_first(
     ready: &ReadyShelf,
     follow: &ConfirmedFollow,
 ) -> Result<FollowReceipt> {
-    require_first_binding(ready, follow)?;
+    require_first_binding(rows, ready, follow)?;
     let receipt = confirm(rows, ready, follow)?;
     if receipt.outcome != FollowOutcome::Saved {
         return Err(PrivateStoreUnavailable);
@@ -254,7 +262,7 @@ fn check_attempt(
     let receipt = recorded.receipt;
     if receipt.request != follow.request()
         || receipt.goal != follow.goal()
-        || recorded.intent != follow.intent_digest()
+        || recorded.intent != follow.intent_for_store(rows)?
     {
         return Err(PrivateStoreUnavailable);
     }
@@ -442,7 +450,7 @@ fn verify_winner(
     if stored.intent_digest() != winner.intent {
         return Err(PrivateStoreUnavailable);
     }
-    let first = matches_first_binding(ready, &stored)?;
+    let first = matches_first_binding(rows, ready, &stored)?;
     Ok((winner, first))
 }
 
@@ -512,7 +520,7 @@ pub(in super::super) fn retry_available(
     require_owner(ready, follow)?;
     let labels = projection::read(rows, ready, follow.goal())?;
     if RecordedOutcome::by_request(rows, follow.request(), None)?.is_some()
-        || matches_first_binding(ready, follow)?
+        || matches_first_binding(rows, ready, follow)?
     {
         return Err(PrivateStoreUnavailable);
     }
@@ -551,18 +559,18 @@ pub(crate) fn save(
 ) -> Result<()> {
     require_owner(ready, follow)?;
     if fresh {
-        require_first_binding(ready, follow)?;
+        require_first_binding(rows, ready, follow)?;
     }
     let labels = projection::read(rows, ready, follow.goal())?;
     if let Some(recorded) = RecordedOutcome::by_request(rows, follow.request(), None)? {
         return check_attempt(rows, ready, follow, recorded).map(|_| ());
     }
-    if !fresh && matches_first_binding(ready, follow)? {
+    if !fresh && matches_first_binding(rows, ready, follow)? {
         // Never reconstruct a missing first outcome in a settled namespace.
         return Err(PrivateStoreUnavailable);
     }
-    let observation = follow.observation();
-    let label = projection::reviewed_company_label(observation)?;
+    let observation = follow.observation().for_store(rows)?;
+    let label = projection::reviewed_company_label(&observation)?;
     let (established, winning_association) = association_for(rows, follow, &label)?;
     let receipt = if let Some((company, association)) = winning_association {
         let (winner, _) = verify_winner(rows, ready, follow.goal(), company, association)?;
@@ -587,13 +595,13 @@ pub(crate) fn save(
             observation: Uuid::new_v4(),
             outcome: FollowOutcome::Saved,
         };
-        insert_association(rows, receipt, follow.reason(), observation)?;
+        insert_association(rows, receipt, follow.reason(), &observation)?;
         receipt
     };
     if fresh && receipt.outcome != FollowOutcome::Saved {
         return Err(PrivateStoreUnavailable);
     }
-    insert_outcome(rows, receipt, follow.intent_digest())?;
+    insert_outcome(rows, receipt, follow.intent_for_store(rows)?)?;
     // Requalify the complete authorized projection before committing. This
     // also enforces global scope limits after the candidate rows exist.
     projection::read(rows, ready, follow.goal())?;
@@ -671,7 +679,21 @@ fn insert_observation(
             channel.map(|value| &value.destination), channel.map(|value| &value.scope),
             channel.map(|value| &value.instructions), channel.map(|value| &value.excerpt), evidence.as_slice(),
         ],
-    )?)
+    )?)?;
+    if let Some(opening) = observed.opening() {
+        changed_once(rows.execute(
+            "INSERT INTO followed_company_openings(observation,association,company,version,board_url,title)
+             VALUES (?1,?2,?3,1,?4,?5)",
+            params![
+                observation.as_bytes().as_slice(),
+                association.as_bytes().as_slice(),
+                company.as_bytes().as_slice(),
+                opening.board_url(),
+                opening.title(),
+            ],
+        )?)?;
+    }
+    Ok(())
 }
 
 fn insert_outcome(rows: &PreparedRows<'_>, receipt: FollowReceipt, intent: [u8; 32]) -> Result<()> {

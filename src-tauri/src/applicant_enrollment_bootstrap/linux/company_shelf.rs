@@ -136,6 +136,12 @@ pub(super) fn initialize_company_store(
     qualify_company_store(rows, ready)
 }
 
+pub(super) fn stores_openings(
+    rows: &private_sqlite::PreparedRows<'_>,
+) -> Result<bool, private_sqlite::PrivateStoreUnavailable> {
+    Ok(schema::StoreVersion::read(rows)? == schema::StoreVersion::Openings)
+}
+
 pub(super) fn qualify_company_store(
     rows: &private_sqlite::PreparedRows<'_>,
     ready: &ReadyShelf,

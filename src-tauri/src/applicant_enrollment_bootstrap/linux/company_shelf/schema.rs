@@ -1,4 +1,4 @@
-//! The exact version-one schema for both the exclusive first transaction
+//! The exact supported schemas for both the exclusive first transaction
 //! and subsequent verification. Opening an existing shelf never creates it.
 use private_sqlite::{PreparedRows, PrivateStoreUnavailable};
 
@@ -70,8 +70,18 @@ const FOLLOWED_COMPANY_FOLLOW_OUTCOMES: &str = "CREATE TABLE followed_company_fo
     FOREIGN KEY (original_observation, association, company) REFERENCES followed_company_observations (id, association, company)
 ) STRICT";
 
-const TABLES: [(&str, &str); 5] = [
-    ("followed_company_store", FOLLOWED_COMPANY_STORE),
+const OPENING_TABLE: &str = "followed_company_openings";
+const FOLLOWED_COMPANY_OPENINGS: &str = "CREATE TABLE followed_company_openings (
+    observation BLOB PRIMARY KEY CHECK (length(observation) = 16),
+    association BLOB NOT NULL CHECK (length(association) = 16),
+    company BLOB NOT NULL CHECK (length(company) = 16),
+    version INTEGER NOT NULL CHECK (version = 1),
+    board_url TEXT NOT NULL CHECK (length(CAST(board_url AS BLOB)) BETWEEN 1 AND 2048),
+    title TEXT NOT NULL CHECK (length(CAST(title AS BLOB)) BETWEEN 1 AND 256),
+    FOREIGN KEY (observation, association, company) REFERENCES followed_company_observations (id, association, company)
+) STRICT";
+
+const TABLES: [(&str, &str); 4] = [
     ("followed_company_identities", FOLLOWED_COMPANY_IDENTITIES),
     ("followed_company_follows", FOLLOWED_COMPANY_FOLLOWS),
     (
@@ -83,6 +93,33 @@ const TABLES: [(&str, &str); 5] = [
         FOLLOWED_COMPANY_FOLLOW_OUTCOMES,
     ),
 ];
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum StoreVersion {
+    Original = 1,
+    Openings = 2,
+}
+
+impl StoreVersion {
+    fn marker_definition(self) -> std::borrow::Cow<'static, str> {
+        match self {
+            Self::Original => FOLLOWED_COMPANY_STORE.into(),
+            Self::Openings => FOLLOWED_COMPANY_STORE.replace("version = 1", "version = 2").into(),
+        }
+    }
+
+    pub(super) fn read(rows: &PreparedRows<'_>) -> Result<Self, PrivateStoreUnavailable> {
+        match rows.query_row(
+            "SELECT version FROM followed_company_store WHERE slot=1",
+            [],
+            |row| row.get::<_, i64>(0),
+        )? {
+            1 => Ok(Self::Original),
+            2 => Ok(Self::Openings),
+            _ => Err(PrivateStoreUnavailable),
+        }
+    }
+}
 
 /// The exclusive owner calls this inside its first prepared transaction only.
 /// Any prior object is a refusal, including an independently valid empty shelf.
@@ -98,14 +135,24 @@ pub(super) fn initialize(
     {
         return Err(PrivateStoreUnavailable);
     }
+    let version = if cfg!(feature = "verified-employer-openings") {
+        StoreVersion::Openings
+    } else {
+        StoreVersion::Original
+    };
+    rows.execute(&version.marker_definition(), [])?;
     for (_, definition) in TABLES {
         rows.execute(definition, [])?;
+    }
+    if version == StoreVersion::Openings {
+        rows.execute(FOLLOWED_COMPANY_OPENINGS, [])?;
     }
     rows.create_original_follow_index()?;
     let inserted = rows.execute(
         "INSERT INTO followed_company_store (slot,signature,version,scope,applicant,enrollment)
-         VALUES (1,'kareero-followed-companies',1,?1,?2,?3)",
+         VALUES (1,'kareero-followed-companies',?1,?2,?3,?4)",
         rusqlite::params![
+            version as i64,
             ready.scope.as_slice(),
             ready.applicant.as_bytes().as_slice(),
             ready.enrollment.as_bytes().as_slice()
@@ -117,18 +164,26 @@ pub(super) fn initialize(
     Ok(())
 }
 
-pub(super) fn require(rows: &PreparedRows<'_>) -> Result<(), PrivateStoreUnavailable> {
+pub(super) fn require(rows: &PreparedRows<'_>) -> Result<StoreVersion, PrivateStoreUnavailable> {
+    let version = StoreVersion::read(rows)?;
+    let openings = version == StoreVersion::Openings;
     let count: u32 = rows.query_row(
         "SELECT count(*) FROM sqlite_schema WHERE sql IS NOT NULL",
         [],
         |row| row.get(0),
     )?;
-    if count != 6 {
+    if count != 6 + u32::from(openings) {
         return Err(PrivateStoreUnavailable);
     }
-    for (name, expected) in TABLES {
+    let marker = version.marker_definition();
+    let extra_table = openings.then_some((OPENING_TABLE, FOLLOWED_COMPANY_OPENINGS));
+    for (name, expected) in TABLES
+        .into_iter()
+        .chain([("followed_company_store", marker.as_ref())])
+        .chain(extra_table)
+    {
         let actual: String = rows.query_row(
-            "SELECT sql FROM sqlite_schema WHERE type='table' AND name=?1",
+            "SELECT sql FROM sqlite_schema WHERE type='table' AND name=?1 AND tbl_name=?1",
             [name],
             |row| row.get(0),
         )?;
@@ -160,10 +215,15 @@ pub(super) fn require(rows: &PreparedRows<'_>) -> Result<(), PrivateStoreUnavail
         [],
         |row| row.get(0),
     )?;
-    if unknown != 0 || count != generated.iter().map(|(_, count)| *count).sum::<u32>() {
+    if unknown != 0
+        || count != generated.iter().map(|(_, count)| *count).sum::<u32>() + u32::from(openings)
+    {
         return Err(PrivateStoreUnavailable);
     }
-    for (table, count) in generated {
+    for (table, count) in generated
+        .into_iter()
+        .chain(openings.then_some((OPENING_TABLE, 1)))
+    {
         for ordinal in 1..=count {
             let name = format!("sqlite_autoindex_{table}_{ordinal}");
             let exists: bool = rows.query_row(
@@ -176,5 +236,5 @@ pub(super) fn require(rows: &PreparedRows<'_>) -> Result<(), PrivateStoreUnavail
             }
         }
     }
-    Ok(())
+    Ok(version)
 }

@@ -1,12 +1,36 @@
 use super::*;
-use provider_connections::company_source::opening_fixture;
+use provider_connections::company_source::observed_opening;
 
 const PAGE: &str = "https://alder.example/teams/rail/jobs/engineer";
 const BOARD: &str = "https://boards.greenhouse.io/alder/jobs/41";
 const TITLE: &str = "Rail engineer";
 
 fn reviewed(board: Option<&str>, date: i64, suffix: &str) -> ReviewedObservation {
-    let (page, job) = opening_fixture(PAGE, board, TITLE, date, suffix).unwrap();
+    let mut nodes = vec![
+        json!({
+            "@context": "https://schema.org",
+            "@type": "Organization",
+            "@id": "https://alder.example/teams/rail#organization",
+            "name": "Alder Works",
+            "url": "https://alder.example/teams/rail",
+            "identifier": {"@type": "PropertyValue", "propertyID": "Trade register", "value": "Synthetic 47"}
+        }),
+        json!({"@type": "WebPage", "url": PAGE, "datePublished": "2026-03-01"}),
+    ];
+    if let Some(board) = board {
+        nodes.push(json!({
+            "@type": "JobPosting",
+            "title": TITLE,
+            "hiringOrganization": {"@id": "https://alder.example/teams/rail#organization"},
+            "mainEntityOfPage": PAGE,
+            "url": board
+        }));
+    }
+    let graph = json!({"@context": "https://schema.org", "@graph": nodes});
+    let body = format!(
+        r#"<html><head><script type="application/ld+json">{graph}</script></head><body><main><h1>Alder Works</h1><p>Open position.</p></main></body></html>{suffix}"#
+    );
+    let (page, job) = observed_opening(body.as_bytes(), PAGE, date).unwrap();
     assert_eq!(job.is_some(), board.is_some());
     ReviewedObservation::from_source_with_opening(page, job).unwrap()
 }
@@ -66,7 +90,10 @@ fn unchanged_text_refreshes_and_withdraws_the_verified_opening() {
             board
         );
         assert_eq!(after.current.excerpt, detail.current.excerpt);
-        assert_eq!(before.expected == after.expected, !advances && history_count > 0);
+        assert_eq!(
+            before.expected == after.expected,
+            !advances && history_count > 0
+        );
         history_count += usize::from(advances);
         assert_eq!(after.history.len(), history_count);
         assert!(after.original == detail.original);

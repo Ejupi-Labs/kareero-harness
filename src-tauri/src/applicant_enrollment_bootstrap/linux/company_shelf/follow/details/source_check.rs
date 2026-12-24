@@ -3,7 +3,10 @@ use super::{
     CompanyCheckStatus, CompanyObservation, ReadyShelf, Result, SavedCompany, current_row,
     read_observation,
 };
-use crate::applicant_enrollment_bootstrap::linux::company_consent::ReviewedObservation;
+use crate::applicant_enrollment_bootstrap::linux::{
+    company_consent::{ReviewedObservation, ReviewedOpening},
+    company_shelf::stores_openings,
+};
 use private_sqlite::{PreparedRows, PrivateStoreUnavailable};
 use rusqlite::params;
 use uuid::Uuid;
@@ -54,6 +57,15 @@ pub(crate) struct VerifiedEmployerEvidence {
     pub(crate) observed_at: i64,
     pub(crate) name: String,
     pub(crate) cue: String,
+    opening: Option<(String, ReviewedOpening)>,
+}
+
+impl VerifiedEmployerEvidence {
+    pub(crate) fn opening(&self) -> Option<(&str, &str, &str)> {
+        self.opening
+            .as_ref()
+            .map(|(page, opening)| (page.as_str(), opening.board_url(), opening.title()))
+    }
 }
 
 /// A native connector may supply a qualified observation, or a separately
@@ -111,6 +123,11 @@ pub(crate) fn read_verified_employer(
             observation,
             saved.label(),
         )?,
+        opening: observation
+            .opening()
+            .cloned()
+            .filter(|_| cfg!(feature = "verified-employer-openings"))
+            .map(|opening| (observation.final_url.clone(), opening)),
     };
     Ok((current, evidence))
 }
@@ -200,6 +217,13 @@ fn same_material(saved: &ReviewedObservation, new: &ReviewedObservation) -> bool
         && saved.channel == new.channel
 }
 
+fn opening_advances(saved: &ReviewedObservation, new: &ReviewedObservation) -> bool {
+    saved.opening() != new.opening()
+        || (new.opening().is_some()
+            && (saved.observed_at != new.observed_at
+                || saved.source_body_digest != new.source_body_digest))
+}
+
 /// Waited-for network outcomes are interpreted only in the rejoined original
 /// Ready transaction. Changed evidence receives one new native observation.
 pub(crate) fn apply_source_check(
@@ -223,37 +247,45 @@ pub(crate) fn apply_source_check(
         }
         SourceCheckResponse::Unavailable => CompanyCheckStatus::Unavailable,
         SourceCheckResponse::WrongPublisher => CompanyCheckStatus::WrongPublisher,
-        SourceCheckResponse::Page(page) => {
+        SourceCheckResponse::Page(mut page) => {
+            if page.opening().is_some() && !stores_openings(rows)? {
+                page.opening = None;
+            }
             if page.source_url != old.source_url {
                 return Err(PrivateStoreUnavailable);
             }
             super::projection::check_reviewed_observation(&page)?;
             if page.source_proof != old.source_proof || page.publisher != old.publisher {
                 CompanyCheckStatus::WrongPublisher
-            } else if same_material(old, &page) {
-                CompanyCheckStatus::Unchanged
             } else {
-                let id = Uuid::new_v4();
-                let original = saved.original_receipt().receipt();
-                let association = original.association;
-                let company = original.company;
-                let evidence = super::projection::evidence_digest(
-                    &page,
-                    *id.as_bytes(),
-                    *association.as_bytes(),
-                    *company.as_bytes(),
-                )?;
-                super::super::insert_observation(rows, association, company, id, &page)?;
-                desired.current = CompanyObservation {
-                    id,
-                    scope: ready.scope,
-                    goal,
-                    association,
-                    company,
-                    evidence,
-                    observation: page,
+                let status = if same_material(old, &page) {
+                    CompanyCheckStatus::Unchanged
+                } else {
+                    CompanyCheckStatus::Changed
                 };
-                CompanyCheckStatus::Changed
+                if status == CompanyCheckStatus::Changed || opening_advances(old, &page) {
+                    let id = Uuid::new_v4();
+                    let original = saved.original_receipt().receipt();
+                    let association = original.association;
+                    let company = original.company;
+                    let evidence = super::projection::evidence_digest(
+                        &page,
+                        *id.as_bytes(),
+                        *association.as_bytes(),
+                        *company.as_bytes(),
+                    )?;
+                    super::super::insert_observation(rows, association, company, id, &page)?;
+                    desired.current = CompanyObservation {
+                        id,
+                        scope: ready.scope,
+                        goal,
+                        association,
+                        company,
+                        evidence,
+                        observation: page,
+                    };
+                }
+                status
             }
         }
     };

@@ -73,6 +73,20 @@ pub struct CompanyJob {
 }
 
 impl CompanyJob {
+    /// Return the exact opening fields only for the complete original observation.
+    pub fn fields_for(&self, company: &CompanyObservation) -> Option<(&str, &str)> {
+        self.matches(company)
+            .then_some((self.board_url(), self.title()))
+    }
+
+    /// Check the spelling and bounds of stored fields without qualifying a proof.
+    pub fn canonical_fields(page: &str, board_url: &str, title: &str) -> bool {
+        crate::official_employer::canonical_page(page)
+            && crate::greenhouse::canonical_job(board_url)
+            && page::clean_text(title, 256).as_deref() == Some(title)
+            && !title.contains(['<', '>'])
+    }
+
     pub(crate) fn matches(&self, company: &CompanyObservation) -> bool {
         &self.observation == company
     }
@@ -123,8 +137,9 @@ pub(crate) fn unique_json(bytes: &[u8]) -> Option<serde_json::Value> {
     page::unique_json(bytes)
 }
 
-#[cfg(test)]
-pub(crate) fn observed_opening(
+/// Parse controlled fixture bytes through the production opening parser.
+#[cfg(any(test, feature = "campaign-network-fixture"))]
+pub fn observed_opening(
     bytes: &[u8],
     url: &str,
     observed_at: i64,
