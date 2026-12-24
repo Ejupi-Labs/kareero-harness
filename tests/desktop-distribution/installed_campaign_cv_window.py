@@ -5,7 +5,7 @@ from contextlib import contextmanager, nullcontext
 import re
 import time
 
-from installed_workspace_window import (WindowFailure, require, command, in_view, campaign_window_rows,
+from installed_workspace_window import (WindowFailure, command, in_view, campaign_window_rows,
                                         campaign_ancestry, campaign_document_path, BUTTON_ROLES,
                                         CAMPAIGN_DOCUMENT_CHECKS, CAMPAIGN_SHORTLIST_CHECKS)
 from installed_campaign_cv_records import GOAL, ROLE, FACTS, SOURCE_URL
@@ -42,6 +42,25 @@ def index_nodes(tree):
     index = {row['id']: row for row in tree}
     require(len(index) == len(tree), 'campaign-tree')
     return index
+
+
+class DraftEntryFailure(WindowFailure):
+    def __init__(self, reason):
+        self.reason = reason if reason in DRAFT_ENTRY_REASONS else 'window-identity'
+        Exception.__init__(self, self.reason)
+
+
+def campaign_failure(reason):
+    # These reasons are accepted only in the Campaign CV receipt at the
+    # selected-publication checkpoint, never by the generic desktop receipt.
+    if reason in DRAFT_ENTRY_REASONS:
+        return DraftEntryFailure(reason)
+    return WindowFailure(reason)
+
+
+def require(condition, reason):
+    if not condition:
+        raise campaign_failure(reason)
 
 
 def ancestors(index, row):
@@ -267,7 +286,7 @@ class Journey:
                 if error.reason in preserve:
                     refusal = error.reason
             time.sleep(.12)
-        raise WindowFailure(refusal)
+        raise campaign_failure(refusal)
 
     def owned_keyboard(self):
         self.app.active()
@@ -295,7 +314,7 @@ class Journey:
                 continue
             self.key('shift+Tab' if reverse else 'Tab')
             time.sleep(.06)
-        raise WindowFailure(reason)
+        raise campaign_failure(reason)
 
     def activate(self, name, reason='campaign-control', *, selector=None, reverse=False, witness=None, verified=False,
                  retain=False, focus_reason=None):
@@ -414,9 +433,11 @@ class Journey:
             direction, count = ('4', '36') if index == 0 else ('5', '2')
             left, top, _, height = view
             self.owned_keyboard()
-            command('xdotool', 'mousemove', str(left + 8), str(top + height // 2), 'click', '--repeat', count, direction, reason=reason)
+            with draft_refusal(reason) if reason in DRAFT_ENTRY_REASONS else nullcontext():
+                command('xdotool', 'mousemove', str(left + 8), str(top + height // 2), 'click', '--repeat', count,
+                        direction, reason='campaign-input' if reason in DRAFT_ENTRY_REASONS else reason)
             time.sleep(.15)
-        raise WindowFailure(reason)
+        raise campaign_failure(reason)
 
     def read(self, *expected, reason='campaign-control', roles=VALUES):
         self.scan(lambda tree: [[leaf_projection(tree, item, reason, roles)] for item in expected], reason)
@@ -862,7 +883,7 @@ def draft_refusal(reason):
         yield
     except WindowFailure as error:
         if error.reason in {'campaign-control', 'campaign-input', 'campaign-focus'} | DRAFT_ENTRY_REASONS:
-            raise WindowFailure(reason) from None
+            raise campaign_failure(reason) from None
         raise
 
 

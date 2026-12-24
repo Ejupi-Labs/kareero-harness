@@ -1179,6 +1179,21 @@ class KeyboardEvidence(unittest.TestCase):
         self.assertEqual(len(matching), 1)
         self.assertFalse(matching[0].kwargs.get('reverse', False))
 
+    def test_draft_entry_refusal_survives_timeout_and_preserves_a_real_window_failure(self):
+        journey = cv.Journey(Mock(), Mock())
+        reason = 'campaign-draft-material-arrival'
+        journey.snapshot = Mock(return_value=([], (0, 0, 960, 700)))
+        with patch.object(cv.time, 'monotonic', side_effect=[0, 0, 16]), patch.object(cv.time, 'sleep'):
+            with self.assertRaises(workspace.WindowFailure) as timeout:
+                journey.wait(lambda tree, view: False, reason)
+        self.assertEqual(timeout.exception.reason, reason)
+        self.assertEqual(workspace.WindowFailure(reason).reason, 'window-identity')
+
+        journey.snapshot.side_effect = workspace.WindowFailure('window-identity')
+        with self.assertRaises(workspace.WindowFailure) as lost:
+            journey.wait(lambda tree, view: False, reason)
+        self.assertEqual(lost.exception.reason, 'window-identity')
+
     def test_packet_entry_requires_a_unique_enabled_button_inside_the_original_section(self):
         action = 'Prepare a document from confirmed facts'
         rows = [row('document', None, 'document web'),
