@@ -87,10 +87,12 @@ fn complete_child_failures_report_fixed_role_and_location_only() {
 fn the_empty_success_sections_of_a_failed_single_test_are_not_successful_visits() {
     let role = RestartChild::Writer;
     let exact = failed(role, &panic_at(role, CHOICE, 217));
-    let sections = |prefix: &str| captured(
-        &exact.replacen("failures:", &format!("{prefix}failures:"), 1),
-        101 << 8,
-    );
+    let sections = |prefix: &str| {
+        captured(
+            &exact.replacen("failures:", &format!("{prefix}failures:"), 1),
+            101 << 8,
+        )
+    };
     let complete = sections("successes:\n\nsuccesses:\n\n");
     assert_eq!(
         child_failure(&complete, role).as_deref(),

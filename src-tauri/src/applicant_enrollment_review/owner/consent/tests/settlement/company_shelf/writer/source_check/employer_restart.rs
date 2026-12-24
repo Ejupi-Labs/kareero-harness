@@ -133,9 +133,7 @@ fn child_failure(output: &Output, role: RestartChild) -> Option<String> {
         return None;
     }
     let mut lines = stdout.lines().filter(|line| !line.is_empty());
-    if lines.next()? != "running 1 test"
-        || lines.next()? != format!("test {selector} ... FAILED")
-    {
+    if lines.next()? != "running 1 test" || lines.next()? != format!("test {selector} ... FAILED") {
         return None;
     }
     // With --show-output libtest includes an empty success section on failure.
