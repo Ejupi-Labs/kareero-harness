@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
 import { createNativeCampaignReviewedMaterial } from './native-campaign-reviewed-material';
-import { savedCvReceiptControl, watchCvFileReader } from './saved-cv-receipt-view';
+import { savedCvReceiptControl, watchCvFileReader, type ReadSavedCvPages } from './saved-cv-receipt-view';
 import { SavedCvReceipts } from './saved-cv-receipt';
 import { mountGoalMaterialHistory } from './goal-material-history';
 import { mountApp } from './main';
@@ -10,7 +10,8 @@ import { dragSurface, moveMarker, sectionSequence } from './campaign-cv-section-
 import { activateCv, flushRestore as flush, openSectionRestoreRoute, sectionRestoreFixture } from './campaign-cv-restore.test-fixture';
 import type { MaterialReview } from './campaign-reviewed-material';
 import type { DraftView, ExportReceipt, OrderSave } from './campaign-cv-draft';
-import type { SavedBinding } from './saved-cv-inspection-contract';
+import type { AttemptReadback, DisplayPage, PageSet, SavedBinding } from './saved-cv-inspection-contract';
+import type { SavedPageSource } from './saved-cv-inspection-view';
 import type { Invoke } from './local-goals';
 
 const command = 'read_saved_campaign_cv_binding';
@@ -4280,7 +4281,7 @@ it.each([false, true])('returns using the settled proof when Back interrupts sel
 const openCurrentDraft = 'Open current CV draft';
 const returnToHistory = 'Back to document review history';
 
-function historyDraftJourney(source: typeof contexts[number], shell = false, paged = false) {
+function historyDraftJourney(source: typeof contexts[number], shell = false, paged = false, readSavedPages?: ReadSavedCvPages) {
   const data = fixture(source), { context, publication } = data;
   const revision = (ordinal: number, order?: DraftView['head']['order'], parent: DraftView['head'] | null = null) => {
     const view = draftFixture(context, publication.identity, ordinal, order, parent);
@@ -4352,7 +4353,7 @@ function historyDraftJourney(source: typeof contexts[number], shell = false, pag
       adapter: { today: async () => ({ ok: true, value: goal }), get: async () => ({ ok: true, value: goal }),
         listSavedGoals: async () => ({ ok: true, value: { goals: [], nextGoalId: null } }),
         create: async () => { throw Error('Unexpected goal write'); } } }));
-  } else mounted.push(mountGoalMaterialHistory(host, goalId, exit, call));
+  } else mounted.push(mountGoalMaterialHistory(host, goalId, exit, call, undefined, { readSavedPages }));
   async function showEarlier() {
     await flush();
     if (shell) {
@@ -4372,6 +4373,143 @@ function historyDraftJourney(source: typeof contexts[number], shell = false, pag
 }
 
 const compareToday = 'Compare with current draft';
+const viewSavedPages = 'View saved pages';
+const returnToSavedFile = 'Return to saved document';
+const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jX1sAAAAASUVORK5CYII=';
+
+function savedPageFixture(binding: SavedBinding) {
+  const digest = (digit: string) => digit.repeat(64);
+  const request = { operationId: fixtureId(986), binding: structuredClone(binding), intent: { action: 'start' as const } };
+  const key = { attemptId: fixtureId(987), outputDigest: digest('1'), pageSetDigest: digest('2'),
+    comparisonDigest: digest('3'), coverageDigest: digest('4') };
+  const component = { name: 'Synthetic testing component', version: '1', artifactDigest: digest('5') };
+  const pages: PageSet = {
+    key, textMatches: true, coverageComplete: true,
+    render: { configurationDigest: digest('6'), renderer: component, decoder: component, decoderLibrary: component,
+      effectiveFonts: [], outputFormat: 'pdf' },
+    pages: [
+      { key: { ordinal: 1, imageDigest: digest('7'), textDigest: digest('8') }, width: 1, height: 1 },
+      { key: { ordinal: 2, imageDigest: digest('7'), textDigest: digest('9') }, width: 1, height: 1 },
+    ],
+  };
+  const textEvidence = { attemptId: key.attemptId, inputDigest: binding.contentDigest, outputDigest: key.outputDigest,
+    orderedTextDigest: digest('a'), comparisonDigest: key.comparisonDigest, matches: true };
+  const text = ['Synthetic earlier Word first page', 'Synthetic earlier Word final page'];
+  const attempt: AttemptReadback = { request, attemptId: key.attemptId, requestedConfiguration: pages.render.configurationDigest,
+    configurationCurrent: true, reservationDigest: null, stage: 'pages_ready', status: { kind: 'finished' }, retryEligible: false,
+    textEvidence, textEvidenceCurrent: true, pages, position: null, positionRevision: 0, checks: [], findings: [],
+    settlementRevision: 0, evidenceCurrent: true, decision: null, pendingDecision: null, decisionRecovery: null };
+  const check = vi.fn<SavedPageSource['service']['check']>().mockResolvedValue({ outcome: 'confirmed', attempt });
+  const readText = vi.fn<SavedPageSource['service']['readText']>().mockResolvedValue({ evidence: textEvidence, orderedText: text.join('\n') });
+  const readPage = vi.fn<SavedPageSource['service']['readPage']>(async (_, position): Promise<DisplayPage> => ({
+    ...pages.pages[position.page.ordinal - 1], evidence: key, imageData: png, text: text[position.page.ordinal - 1],
+  }));
+  const source: SavedPageSource = { readOnly: { request, evidence: key, textEvidence }, service: { check, readText, readPage } };
+  return { source, check, readText, readPage, text };
+}
+
+function settleSyntheticPageImage() {
+  const assign = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src')!.set!;
+  vi.spyOn(HTMLImageElement.prototype, 'src', 'set').mockImplementation(function (this: HTMLImageElement, source) {
+    assign.call(this, source);
+    if (source !== png) return;
+    queueMicrotask(() => {
+      Object.defineProperties(this, { naturalWidth: { value: 1 }, naturalHeight: { value: 1 } });
+      this.dispatchEvent(new Event('load'));
+    });
+  });
+}
+
+it.each(contexts)('views saved pages from the confirmed %s Word receipt and returns to the exact action', async source => {
+  settleSyntheticPageImage();
+  let evidence!: ReturnType<typeof savedPageFixture>;
+  const read = vi.fn<ReadSavedCvPages>(async binding => (evidence = savedPageFixture(binding)).source);
+  const view = historyDraftJourney(source, false, false, read);
+  const { host, call, earlier, peer } = view;
+  await view.showEarlier();
+  expect(button(host, viewSavedPages)).toBeUndefined();
+  expect(read).not.toHaveBeenCalled();
+  await click(button(host, inspect));
+  const origin = button(host, viewSavedPages)!;
+  expect(origin.getAttribute('aria-label')).toBe(`${viewSavedPages} · ${earlier.document!.filename} · Version ${earlier.document!.fileVersionId}`);
+  const draft = button(host, openCurrentDraft)!;
+  const before = call.mock.calls.length;
+  await click(origin);
+  await vi.waitFor(() => expect(host.querySelector('.saved-cv-pages pre')?.textContent).toBe(evidence.text[0]));
+  const pages = host.querySelector<HTMLElement>('.saved-cv-pages')!;
+  expect(pages.textContent).toContain(earlier.document!.fileVersionId);
+  expect(pages.textContent).not.toContain(peer.document!.fileVersionId);
+  expect(read).toHaveBeenCalledExactlyOnceWith(view.proof.binding, expect.any(AbortSignal));
+  expect(evidence.check).toHaveBeenCalledExactlyOnceWith({ kind: 'original_operation', request: evidence.source.readOnly.request });
+  expect(evidence.readText).toHaveBeenCalledExactlyOnceWith(view.proof.binding, evidence.source.readOnly.textEvidence);
+  expect(pages.querySelector('img')?.alt).toBe('Saved CV page 1 of 2');
+  expect(pages.textContent).not.toMatch(/Start inspection|Save position|Record.*review/);
+  const next = button(pages, 'Next page')!;
+  next.focus(); next.click();
+  expect(pages.querySelector('img, pre')).toBeNull();
+  await vi.waitFor(() => expect(pages.querySelector('pre')?.textContent).toBe(evidence.text[1]));
+  await click(button(pages, returnToSavedFile));
+  expect(button(host, viewSavedPages)).toBe(origin);
+  expect(button(host, openCurrentDraft)).toBe(draft);
+  expect(document.activeElement).toBe(origin);
+  expect(read.mock.calls[0][1].aborted).toBe(true);
+  expect(host.querySelector('.saved-cv-pages')).toBeNull();
+  expect(call.mock.calls.slice(before)).toEqual([]);
+  await click(draft);
+  await vi.waitFor(() => expect(host.querySelector('[data-cv-focus="heading"]')).toBeTruthy());
+});
+
+it.each(['return', 'another receipt'] as const)('discards a late saved Word source after %s', async departure => {
+  const pending = delayed();
+  const read = vi.fn<ReadSavedCvPages>(async () => await pending.response as SavedPageSource);
+  const view = historyDraftJourney('Campaign', false, false, read);
+  const { host, peer } = view;
+  await view.inspectEarlier();
+  const origin = button(host, viewSavedPages)!;
+  await click(origin);
+  expect(host.textContent).toContain('Checking the saved pages');
+  origin.click();
+  expect(read).toHaveBeenCalledTimes(1);
+  if (departure === 'return') {
+    await click(button(host, returnToSavedFile));
+    expect(document.activeElement).toBe(origin);
+  } else {
+    await click([...host.querySelectorAll<HTMLButtonElement>('[data-review-binding]')]
+      .find(row => row.textContent?.includes(peer.document!.fileVersionId)));
+    await click(button(host, inspect));
+    expect(button(host, viewSavedPages)).not.toBe(origin);
+  }
+  const focus = document.activeElement;
+  expect(read.mock.calls[0][1].aborted).toBe(true);
+  const evidence = savedPageFixture(view.proof.binding);
+  pending.deliver(evidence.source);
+  await flush();
+  expect(evidence.check).not.toHaveBeenCalled();
+  expect(host.querySelector('.saved-cv-pages')).toBeNull();
+  expect(document.activeElement).toBe(focus);
+});
+
+it.each(['missing', 'crossed file'] as const)('keeps the original Word receipt available when saved pages evidence is %s', async problem => {
+  const read = vi.fn<ReadSavedCvPages>(async binding => problem === 'missing' ? null
+    : savedPageFixture({ ...binding, fileVersionId: fixtureId(993) }).source);
+  const view = historyDraftJourney('Panta', false, false, read);
+  await view.inspectEarlier();
+  const origin = button(view.host, viewSavedPages)!;
+  await click(origin);
+  await vi.waitFor(() => expect(view.host.textContent).toMatch(/saved pages could not be verified/i));
+  expect(view.host.querySelector('.saved-cv-pages img, .saved-cv-pages pre')).toBeNull();
+  await click(button(view.host, returnToSavedFile));
+  expect(document.activeElement).toBe(origin);
+  expect(view.host.querySelector('[data-saved-cv-result]')?.textContent).toContain('File confirmed');
+});
+
+it('keeps saved Word pages off without an explicit History reader', async () => {
+  const view = historyDraftJourney('Campaign');
+  await view.inspectEarlier();
+  expect(button(view.host, viewSavedPages)).toBeUndefined();
+  expect(button(view.host, compareToday)).toBeTruthy();
+  expect(button(view.host, openCurrentDraft)).toBeTruthy();
+});
 
 it.each(contexts)('compares the earlier Word text to the saved current %s CV before editing', async source => {
   const view = historyDraftJourney(source);
