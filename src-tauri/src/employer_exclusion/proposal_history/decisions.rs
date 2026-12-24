@@ -280,6 +280,8 @@ struct Recovery {
     original: Recorded,
     decision: DecisionRecord,
     currently_excluded: bool,
+    applicant_excluded: bool,
+    goal_excluded: bool,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -480,19 +482,28 @@ impl Ledger {
             Some(closure) => Some(read_record(connection, closure)?),
             None => None,
         };
-        let scope = request.decision_scope();
-        let currently_excluded = self.active.contains_key(&DecisionScope {
-            scope: Scope::ApplicantWide,
-            ..scope
-        }) || self.active.contains_key(&DecisionScope {
-            scope: Scope::Goal(entry.goal.goal),
-            ..scope
-        });
+        let (applicant_excluded, goal_excluded) =
+            self.active_scopes(request.decision_scope(), entry.goal.goal);
         Ok(Check::Recorded(Box::new(Recovery {
             original: record,
             decision: DecisionRecord { original, closure },
-            currently_excluded,
+            currently_excluded: applicant_excluded || goal_excluded,
+            applicant_excluded,
+            goal_excluded,
         })))
+    }
+
+    fn active_scopes(&self, scope: DecisionScope, goal: GoalId) -> (bool, bool) {
+        (
+            self.active.contains_key(&DecisionScope {
+                scope: Scope::ApplicantWide,
+                ..scope
+            }),
+            self.active.contains_key(&DecisionScope {
+                scope: Scope::Goal(goal),
+                ..scope
+            }),
+        )
     }
 }
 
@@ -1036,6 +1047,8 @@ fn with_history<T>(
         },
     )
 }
+
+pub(crate) mod bridge;
 
 #[cfg(test)]
 mod tests;
