@@ -95,7 +95,46 @@ fn the_exact_review_consumes_once_and_response_loss_cannot_write_again() {
     assert!(Arc::ptr_eq(&first, &visit.submitted(token).unwrap()));
     assert!(visit.submitted(Uuid::new_v4()).is_err());
 
-    visit.settle(token, &first).unwrap();
+    let receipt = follow::FollowReceipt {
+        request: first.request(),
+        goal,
+        company: Uuid::new_v4(),
+        association: Uuid::new_v4(),
+        observation: Uuid::new_v4(),
+        outcome: follow::FollowOutcome::AlreadyFollowed,
+    };
+    visit.settle(token, &first, receipt).unwrap();
+    // Two new agreeing reads cannot replace an outcome this visit
+    // already witnessed, even for an otherwise identical proposal.
+    for replacement in [
+        follow::FollowReceipt {
+            outcome: follow::FollowOutcome::Saved,
+            ..receipt
+        },
+        follow::FollowReceipt {
+            observation: Uuid::new_v4(),
+            ..receipt
+        },
+        follow::FollowReceipt {
+            association: Uuid::new_v4(),
+            ..receipt
+        },
+        follow::FollowReceipt {
+            company: Uuid::new_v4(),
+            ..receipt
+        },
+        follow::FollowReceipt {
+            goal: Uuid::new_v4(),
+            ..receipt
+        },
+        follow::FollowReceipt {
+            request: Uuid::new_v4(),
+            ..receipt
+        },
+    ] {
+        assert!(visit.settle(token, &first, replacement).is_err());
+    }
+    visit.settle(token, &first, receipt).unwrap();
     let later = visit.begin(now).unwrap();
     assert_ne!(later, token);
     assert!(visit.submitted(token).is_err());
