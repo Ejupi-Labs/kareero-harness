@@ -244,6 +244,29 @@ class CompanyDraftWindowTests(unittest.TestCase):
                         with self.assertRaises(CheckFailure):
                             driver.scoped_control(tree, driver.GOAL, 'Followed companies')
 
+    def test_shelf_readiness_precedes_the_first_full_inventory_and_a_failure_is_terminal(self):
+        for visit in ('writer', 'reader'):
+            with self.subTest(visit=visit):
+                app = Mock()
+                region = row((0,), 'landmark', 'Followed companies')
+                region['identity'] = 'original shelf'
+                anchor = row((0, 0), 'heading', 'Followed companies')
+                goal = row((0, 1), 'paragraph', driver.GOAL)
+                busy = [dict(region, states=region['states'] | {'BUSY'}), anchor, goal]
+                ready = [region, anchor, goal,
+                         row((0, 2), 'paragraph', 'Choose a company to view its saved evidence.')]
+                refusal = CheckFailure(f'company-draft-tree-{visit}-followed-companies-inventory')
+                with (patch.object(driver, 'destination_tree', side_effect=[busy, ready]) as probe,
+                      patch.object(driver, 'snapshot', side_effect=refusal) as full,
+                      patch.object(driver.time, 'sleep'),
+                      self.assertRaisesRegex(CheckFailure, '^' + str(refusal) + '$')):
+                    driver.open_company(app, driver.ORIGINAL, visit=visit)
+                self.assertEqual(probe.call_count, 2)
+                self.assertTrue(all(call.kwargs['surface'] == 'followed-companies' for call in probe.call_args_list))
+                self.assertEqual(probe.call_args_list[0].kwargs['deadline'], probe.call_args_list[1].kwargs['deadline'])
+                full.assert_called_once_with(app, visit=visit, surface='followed-companies')
+                app.key.assert_not_called()
+
     def test_one_today_press_waits_passively_before_full_goal_capture(self):
         for visit in ('writer', 'reader'):
             for fault in ('none', 'wrong region', 'ambiguous', 'lost window', 'changed inventory'):
