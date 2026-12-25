@@ -3252,7 +3252,12 @@ it.each([
     if (command === 'visit_company_note') {
       const input = args?.input as { action: string };
       if (input.action === 'open-company') return { status: 'ready', editor, text: null };
-      if (input.action === 'save') return delayed ? response.promise : result;
+      if (input.action === 'save') {
+        if (!delayed) return result;
+        const reply = await response.promise;
+        if (outcome === 'lost') throw new Error('Synthetic missing reply');
+        return reply;
+      }
       if (input.action === 'check') return { status: 'ready', editor: id(416), text };
     }
     return nativeCompanyRoute(command);
@@ -3286,8 +3291,7 @@ it.each([
     companyButton('Go back to the list').click();
     expect(field.isConnected).toBe(true);
     expect(requests()).toHaveLength(2);
-    if (outcome === 'lost') response.reject(new Error('Synthetic missing reply'));
-    else response.resolve(result);
+    response.resolve(result);
   }
   await vi.waitFor(() => expect(confirmation.textContent).toBe(status));
   expect(confirmation.isConnected).toBe(true);

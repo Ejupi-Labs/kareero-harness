@@ -64,6 +64,13 @@ export function mountPrivateExperience(options: {
   const panel = document.createElement('div');
   section.append(title, employerLabel, privacy, panel, status);
   root.append(section);
+  // A busy note region suppresses its children's live announcements.
+  const progress = ordinary ? paragraph('', 'private-experience-progress') : undefined;
+  if (progress) {
+    progress.setAttribute('role', 'status');
+    progress.setAttribute('aria-atomic', 'true');
+    root.append(progress);
+  }
 
   let view: View = 'closed';
   let note: OpenNote | null = null;
@@ -84,6 +91,12 @@ export function mountPrivateExperience(options: {
     active = null;
     note = null;
     draft = null;
+    activationControls.clear();
+    panel.replaceChildren();
+    if (progress) {
+      progress.textContent = '';
+      progress.remove();
+    }
     section.replaceChildren();
     section.remove();
   }
@@ -122,8 +135,6 @@ export function mountPrivateExperience(options: {
     if (!live()) return;
     panel.replaceChildren();
     activationControls.clear();
-    panel.setAttribute('aria-busy', active ? 'true' : 'false');
-    if (ordinary) section.setAttribute('aria-busy', active ? 'true' : 'false');
     const actions = document.createElement('div');
     actions.className = 'private-experience-actions';
     function action(label: string, activate: () => void, primary = false) {
@@ -233,6 +244,8 @@ export function mountPrivateExperience(options: {
       activationControls.add(button);
       if (preferredAction && button.textContent === preferredAction) preferred = button;
     }
+    panel.setAttribute('aria-busy', active ? 'true' : 'false');
+    if (ordinary) section.setAttribute('aria-busy', active ? 'true' : 'false');
     if (focus) {
       if (preferred) preferred.focus();
       else focusPrimary();
@@ -256,7 +269,13 @@ export function mountPrivateExperience(options: {
     let focused = trigger;
     let focus = trigger instanceof HTMLElement && panel.contains(trigger)
       ? ordinary?.captureFocus(trigger) : undefined;
+    const stopFocusTracking = () => {
+      focusTracking.abort();
+      focus?.release();
+      focus = undefined;
+    };
     if (ordinary) {
+      lifetime.signal.addEventListener('abort', stopFocusTracking, { once: true });
       doc.addEventListener('visibilitychange', () => {
         if (doc.hidden) interrupted = true;
       }, { signal: focusTracking.signal });
@@ -279,6 +298,7 @@ export function mountPrivateExperience(options: {
       else if (element instanceof HTMLTextAreaElement) element.readOnly = true;
       else element.setAttribute('aria-disabled', 'true');
     }
+    if (progress && action === 'save') progress.textContent = 'Saving private note…';
     let reply: NoteResult;
     try {
       const signal = lifetime.signal;
@@ -290,9 +310,10 @@ export function mountPrivateExperience(options: {
       reply = { status: action === 'open' ? 'unavailable' : 'not-confirmed' };
     }
     const restoreFocus = !ordinary || (!interrupted && focus?.owns() === true);
-    focusTracking.abort();
-    focus?.release();
+    lifetime.signal.removeEventListener('abort', stopFocusTracking);
+    stopFocusTracking();
     if (!live() || lifetime.signal.aborted) return;
+    if (progress) progress.textContent = '';
     active = null;
     if (reply.status === 'ready') {
       const settled = action === 'check' ? pending : action;

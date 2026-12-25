@@ -520,8 +520,9 @@ class CompanyDraftWindowTests(unittest.TestCase):
                     elif state == 'busy':
                         records[2]['states'].add('BUSY')
                     elif state == 'confirmed':
-                        records.extend((row((0, 1, 3, 0), 'paragraph', text=driver.NOTE),
-                                        row((0, 1, 3, 1), 'push button', 'Edit note')))
+                        saved_note = row((0, 1, 3, 0), 'paragraph', text=driver.NOTE)
+                        saved_note['raw_note'] = driver.NOTE
+                        records.extend((saved_note, row((0, 1, 3, 1), 'push button', 'Edit note')))
                     status = row((0, 1, 4), 'status', text=saved_text if state == 'confirmed' else '')
                     records.append(status)
                     if state == 'busy':
@@ -554,7 +555,7 @@ class CompanyDraftWindowTests(unittest.TestCase):
                 elif fault == 'replaced final status':
                     final[-1]['identity'] = 'substitute'
                 elif fault == 'different final text':
-                    final[-3]['text'] = driver.NOTE + ' changed'
+                    final[-3].update(text=driver.NOTE + ' changed', raw_note=driver.NOTE + ' changed')
                 elif fault == 'missing Edit':
                     final.pop(-2)
 
