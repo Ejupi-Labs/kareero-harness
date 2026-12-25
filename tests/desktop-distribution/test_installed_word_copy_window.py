@@ -322,7 +322,7 @@ class PacketWindow(unittest.TestCase):
     def test_reports_the_exact_library_file_and_checkbox_boundaries(self):
         for fault, phase in (
             ('foreign heading', 'heading'), ('wrong version', 'file'), ('foreign checkbox', 'checkbox'),
-            ('crossed label', 'checkbox'), ('additional checked file', 'selection'), ('foreign role', 'role'),
+            ('crossed label', 'checkbox'), ('additional checked file', 'selection'), ('foreign role', 'role-group'),
         ):
             with self.subTest(fault=fault):
                 tree = library()
@@ -389,7 +389,7 @@ class PacketWindow(unittest.TestCase):
                     journey = Mock()
                     journey.snapshot.side_effect = [(tree, (0, 0, 100, 100)) for tree in snapshots]
                     with (patch.object(actor, 'activate_pre_packet') as review,
-                          self.assertRaisesRegex(actor.CopyFailure, '^word-copy-library-(checkbox|role)$')):
+                          self.assertRaisesRegex(actor.CopyFailure, '^word-copy-library-(checkbox|role-labels)$')):
                         actor.pick_document(journey, FILE)
                     if selected:
                         journey.key.assert_called_once_with('space')
@@ -424,7 +424,7 @@ class PacketWindow(unittest.TestCase):
                         review.assert_called_once()
                         spaces = 2
                     else:
-                        phase = 'role' if fault == 'replacement before cv' else 'selection'
+                        phase = 'role-pinned' if fault == 'replacement before cv' else 'selection'
                         with self.assertRaisesRegex(actor.CopyFailure, '^word-copy-library-' + phase + '$'):
                             actor.pick_document(journey, FILE)
                         review.assert_not_called()
@@ -440,7 +440,7 @@ class PacketWindow(unittest.TestCase):
         sibling['position'] = 1
         tree.insert(-2, sibling)
         index['role']['parent'] = index['role']['actual_parent'] = 'sibling'
-        with self.assertRaisesRegex(actor.CopyFailure, '^word-copy-library-role$'):
+        with self.assertRaisesRegex(actor.CopyFailure, '^word-copy-library-role-group$'):
             actor.library_choice(tree, FILE)
 
     def test_cv_space_requires_the_bound_radio_and_guards_review(self):
@@ -454,12 +454,25 @@ class PacketWindow(unittest.TestCase):
                 index['cv']['states'].add('CHECKED')
             return tree
 
-        for fault in ('none', 'remount-loading', 'redrawn', 'preselected', 'crossed radio label', 'missing radio label',
-                      'missing inverse', 'foreign radio', 'duplicate radio', 'focus before space', 'changed-role', 'focus after space',
-                      'conflicting-cv', 'review lost evidence'):
+        phases = {
+            'wrong group name': 'role-group', 'wrong legend inverse': 'role-labels',
+            'preselected': 'role-initial', 'crossed radio label': 'role-option-label',
+            'missing radio label': 'role-option-label', 'missing inverse': 'role-option-label',
+            'foreign radio': 'role-options', 'duplicate radio': 'role-options',
+            'focus before space': 'role-focus', 'clipped before space': 'role-focus',
+            'changed-role': 'cv', 'focus after space': 'cv', 'conflicting-cv': 'cv',
+            'review lost evidence': 'role-option-label',
+        }
+        for fault in ('none', 'remount-loading', 'redrawn', *phases):
             with self.subTest(fault=fault):
                 before = stage('cover' if fault == 'focus before space' else 'cv', selected=True)
                 pre = actor.cv.index_nodes(before)
+                if fault == 'wrong group name':
+                    pre['role']['name'] += ' wrong version'
+                if fault == 'wrong legend inverse':
+                    pre['label']['label_for_ids'] = ('choice',)
+                if fault == 'clipped before space':
+                    pre['cv']['rect'] = (110, 110, 20, 20)
                 if fault == 'preselected':
                     pre['cover']['states'].add('CHECKED')
                 if fault == 'crossed radio label':
@@ -480,7 +493,13 @@ class PacketWindow(unittest.TestCase):
                     post['cover']['states'].add('CHECKED')
                 if fault == 'redrawn':
                     redraw(after)
-                snapshots = [stage(None), stage('choice'), stage('choice', selected=True), before, after]
+                first_checked = stage('choice', selected=True)
+                initial_refusals = {'wrong group name', 'wrong legend inverse', 'preselected'}
+                if fault in initial_refusals:
+                    pre['cv']['states'].discard('FOCUSED')
+                    pre['choice']['states'].add('FOCUSED')
+                    first_checked = before
+                snapshots = [stage(None), stage('choice'), first_checked, before, after]
                 if fault == 'remount-loading':
                     loading = [row('loading-library', None, 'section'),
                                row('loading-heading', 'loading-library', 'heading', 'Saved documents'),
@@ -504,20 +523,22 @@ class PacketWindow(unittest.TestCase):
                     selector(review_tree)
 
                 journey.snapshot.side_effect = read
-                early = {'preselected', 'crossed radio label', 'missing radio label', 'missing inverse', 'foreign radio',
-                         'duplicate radio', 'focus before space'}
+                early = set(phases) - {'changed-role', 'focus after space', 'conflicting-cv', 'review lost evidence'}
                 with patch.object(actor, 'activate_pre_packet', side_effect=review_while_opted_in) as review:
                     if fault in ('none', 'remount-loading', 'redrawn'):
                         actor.pick_document(journey, FILE)
                         review.assert_called_once()
                     else:
-                        phase = 'role' if fault in early or fault == 'review lost evidence' else 'cv'
+                        phase = phases[fault]
                         with self.assertRaisesRegex(actor.CopyFailure, '^word-copy-library-' + phase + '$'):
                             actor.pick_document(journey, FILE)
                         if fault != 'review lost evidence':
                             review.assert_not_called()
                     spaces = 1 if fault in early else 2
                     self.assertEqual([call.args for call in journey.key.call_args_list], [('space',)] * spaces)
+                if fault in initial_refusals:
+                    self.assertEqual(journey.focus.call_count, 1)
+                    self.assertEqual(journey.snapshot.call_count, 3)
                 self.assertIs(journey.word_choice_inverse_labels, False)
 
     def test_cancel_is_verified_before_the_only_explicit_copy(self):

@@ -84,7 +84,9 @@ class VisitControls(unittest.TestCase):
 
         self.assertEqual(len(PRE_PACKET_REASONS), 12)
         self.assertEqual(LIBRARY_REASONS, {'word-copy-library-' + phase for phase in
-                                         ('heading', 'file', 'caption', 'checkbox', 'selection', 'role', 'cv')})
+                                         ('heading', 'file', 'caption', 'checkbox', 'selection', 'cv',
+                                          'role-group', 'role-labels', 'role-options', 'role-option-label',
+                                          'role-initial', 'role-pinned', 'role-focus')})
         for word_copy in (False, True):
             mode = 'word-copy' if word_copy else None
             pins = SimpleNamespace(variant=mode, fields=lambda: {'syntheticPin': 'a' * 64})
@@ -97,6 +99,12 @@ class VisitControls(unittest.TestCase):
                         progress.reason = reason
                         report = visit.result(pins, progress, passed=False)
                         self.assertEqual(report['reason'], reason if word_copy and length == bound else 'receipt')
+            progress = visit.Progress(mode)
+            bound = progress.expected.index('campaign-file-bound') + 1
+            progress.phases = list(progress.expected[:bound])
+            for unknown in ('word-copy-library-role-unknown', 'word-copy-library-role-focus native-value'):
+                progress.reason = unknown
+                self.assertEqual(visit.result(pins, progress, passed=False)['reason'], 'receipt')
 
     def test_initial_failures_stay_with_their_own_visit(self):
         for mode, foreign in ((None, visit.WORD_INITIAL_TREE_REASONS), ('word-copy', visit.INITIAL_TREE_REASONS)):
