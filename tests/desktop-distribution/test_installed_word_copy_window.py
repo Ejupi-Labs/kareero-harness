@@ -284,28 +284,32 @@ class PacketWindow(unittest.TestCase):
                 journey.key.assert_not_called()
                 self.assertEqual(journey.snapshot.call_count, 1)
 
-    def test_space_keeps_the_same_wrapped_caption_for_its_role(self):
-        for fault in ('none', 'before space', 'after space'):
+    def test_space_reproves_the_same_wrapped_caption_for_its_role_after_redraw(self):
+        for fault in ('none', 'replacement before space', 'displaced caption', 'focus left', 'replacement before down'):
             with self.subTest(fault=fault):
                 snapshots = [wrapped_library() for _ in range(5)]
-                for tree in snapshots[:2]:
-                    tree.pop()
-                for step, tree in enumerate(snapshots[1:], start=1):
+                for step, tree in enumerate(snapshots):
+                    if step < 2:
+                        tree.pop()
                     index = actor.cv.index_nodes(tree)
-                    focused = index['choice' if step < 3 else 'role']
-                    focused['states'].add('FOCUSED')
-                    if 'role' in index:
+                    if step:
+                        index['choice' if step < 3 else 'role']['states'].add('FOCUSED')
+                    if step >= 2:
                         index['choice']['states'].add('CHECKED')
-                        index['role']['text'] = 'CV' if tree is snapshots[-1] else 'Choose a role'
-                if fault != 'none':
-                    tree = snapshots[1 if fault == 'before space' else 2]
-                    index = actor.cv.index_nodes(tree)
-                    index['caption']['id'] = 'replacement-caption'
-                    index['choice']['label_ids'] = ('replacement-caption',)
-                    for part in ('filename', 'version'):
-                        index[part]['parent'] = index[part]['actual_parent'] = 'replacement-caption'
-                    if 'role' in index:
-                        index['role']['label_ids'] = ('label', 'replacement-caption')
+                        index['role']['text'] = 'CV' if step == 4 else 'Choose a role'
+                    if fault == 'displaced caption' and step == 2:
+                        index['label-row']['position'] = 1
+                    if fault == 'focus left' and step == 2:
+                        index['choice']['states'].remove('FOCUSED')
+                        index['role']['states'].add('FOCUSED')
+                    if step >= 2 or (step == 1 and fault == 'replacement before space'):
+                        prefix = 'replacement-' if step == 3 and fault == 'replacement before down' else 'redrawn-'
+                        for item in tree:
+                            item['id'] = prefix + item['id']
+                            for key in ('parent', 'actual_parent'):
+                                if item[key] is not None:
+                                    item[key] = prefix + item[key]
+                            item['label_ids'] = tuple(prefix + value for value in item['label_ids'])
                 journey = Mock()
                 journey.snapshot.side_effect = [(tree, (0, 0, 100, 100)) for tree in snapshots]
                 with (patch.object(actor, 'command') as command,
@@ -316,14 +320,28 @@ class PacketWindow(unittest.TestCase):
                                                         reason='campaign-input')
                         review.assert_called_once()
                     else:
-                        with self.assertRaisesRegex(actor.CopyFailure, '^word-copy-library-selection$'):
+                        phase = 'role' if fault == 'replacement before down' else 'selection'
+                        with self.assertRaisesRegex(actor.CopyFailure, '^word-copy-library-' + phase + '$'):
                             actor.pick_document(journey, FILE)
                         command.assert_not_called()
                         review.assert_not_called()
-                if fault == 'before space':
+                if fault == 'replacement before space':
                     journey.key.assert_not_called()
                 else:
                     journey.key.assert_called_once_with('space')
+
+    def test_role_in_a_sibling_file_row_cannot_borrow_the_wrapped_caption(self):
+        tree = wrapped_library()
+        index = actor.cv.index_nodes(tree)
+        tree.insert(2, row('rows', 'library', 'section'))
+        index['file']['parent'] = index['file']['actual_parent'] = 'rows'
+        sibling = row('sibling', 'rows', 'section')
+        sibling['position'] = 1
+        tree.insert(-2, sibling)
+        for key in ('label', 'role'):
+            index[key]['parent'] = index[key]['actual_parent'] = 'sibling'
+        with self.assertRaisesRegex(actor.CopyFailure, '^word-copy-library-role$'):
+            actor.library_choice(tree, FILE)
 
     def test_down_requires_the_focused_placeholder_and_confirms_cv_on_the_same_role(self):
         def stage(focus, checked=False, value=None, role_id='role'):
