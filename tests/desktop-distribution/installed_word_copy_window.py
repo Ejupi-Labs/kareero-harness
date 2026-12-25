@@ -13,7 +13,8 @@ PRE_PACKET_REASONS = frozenset(f'word-copy-{stage}-{detail}'
     for stage in ('draft-back', 'preparation-back', 'review-documents', 'save-packet')
     for detail in ('unreached', 'unavailable', 'lost'))
 LIBRARY_REASONS = frozenset('word-copy-library-' + phase for phase in (
-    'heading', 'file', 'caption', 'checkbox', 'selection', 'role', 'cv',
+    'heading', 'file', 'caption', 'checkbox', 'selection', 'cv',
+    'role-group', 'role-labels', 'role-options', 'role-option-label', 'role-initial', 'role-pinned', 'role-focus',
 ))
 REASONS = frozenset('word-copy-' + phase for phase in (
     'original', 'library', 'review', 'save', 'packet', 'reader', 'panel', 'result', 'restart',
@@ -261,25 +262,25 @@ def library_choice(tree, document):
         or row['id'] in target['label_for_ids']
     )]
     if 'CHECKED' not in choice['states']:
-        require(not groups, 'library-role')
+        require(not groups, 'library-role-group')
         require(target['label_for_ids'] == (choice['id'],), 'library-checkbox')
         return choice, None
 
-    group = unique(groups, 'library-role')
+    group = unique(groups, 'library-role-group')
     require(group in scope and in_file(group) and VISIBLE <= group['states']
             and not {'EDITABLE', 'DEFUNCT'} & group['states']
-            and ' '.join(group['name'].split()) == f'Use as {caption}', 'library-role')
-    require(len(group['label_ids']) in (1, 2), 'library-role')
+            and ' '.join(group['name'].split()) == f'Use as {caption}', 'library-role-group')
+    require(len(group['label_ids']) in (1, 2), 'library-role-labels')
     legend_id = group['label_ids'][0]
     legend = index.get(legend_id)
     require(legend_id != caption_id and group['label_ids'] in ((legend_id,), (legend_id, caption_id))
             and legend is not None and legend['parent'] == legend['actual_parent'] == group['id']
             and visible_local_label(tree, legend, group['pid'], 'Use as')
-            and legend['label_for_ids'] == (group['id'],), 'library-role')
+            and legend['label_for_ids'] == (group['id'],), 'library-role-labels')
     require(len(target['label_for_ids']) == 2 and
             set(target['label_for_ids']) == {choice['id'], group['id']} and not any(
                 group['id'] in row['label_for_ids'] for row in tree if row not in (legend, target)
-            ), 'library-role')
+            ), 'library-role-labels')
     role_radios(tree, group)
     return choice, group
 
@@ -305,27 +306,27 @@ def role_radios(tree, group):
     radios = [row for row in members if row['native_role'] == RADIO]
     file_controls = cv.children(tree, index[group['parent']])
     require(tuple(radio['name'] for radio in radios) == DOCUMENT_ROLES
-            and [row for row in file_controls if row['native_role'] == RADIO] == radios, 'library-role')
+            and [row for row in file_controls if row['native_role'] == RADIO] == radios, 'library-role-options')
     labels = []
     for radio, name in zip(radios, DOCUMENT_ROLES):
         require(radio['pid'] == group['pid'] and READY <= radio['states']
-                and not {'EDITABLE', 'DEFUNCT'} & radio['states']
-                and len(radio['label_ids']) == 1, 'library-role')
+                and not {'EDITABLE', 'DEFUNCT'} & radio['states'], 'library-role-options')
+        require(len(radio['label_ids']) == 1, 'library-role-option-label')
         label_id = radio['label_ids'][0]
         label = index.get(label_id)
         branch = index[radio['parent']]
-        require(label in members and radio['actual_parent'] == branch['id']
-                and label['parent'] == label['actual_parent'] == branch['id']
+        require(radio['actual_parent'] == branch['id']
                 and (branch == group or branch['parent'] == branch['actual_parent'] == group['id'])
                 and branch['pid'] == group['pid'] and VISIBLE <= branch['states']
-                and not {'EDITABLE', 'DEFUNCT'} & branch['states']
+                and not {'EDITABLE', 'DEFUNCT'} & branch['states'], 'library-role-options')
+        require(label in members and label['parent'] == label['actual_parent'] == branch['id']
                 and visible_local_label(tree, label, group['pid'], name)
-                and label['label_for_ids'] == (radio['id'],), 'library-role')
+                and label['label_for_ids'] == (radio['id'],), 'library-role-option-label')
         require(not any(
             row != label and radio['id'] in row['label_for_ids']
             or row != radio and label_id in row['label_ids']
             for row in tree
-        ), 'library-role')
+        ), 'library-role-option-label')
         labels.append(label)
     return radios, labels
 
@@ -415,7 +416,7 @@ def pick_document_with_inverse_labels(journey, document):
     tree, _, (checkbox, role) = wait(journey, after_choice, 'library-selection')
     focus = cv.focus_leaf(tree)
     require(focus is not None and focus['id'] == checkbox['id'], 'library-selection')
-    require(role is not None, 'library-role')
+    require(role is not None, 'library-role-group')
 
     def role_controls(tree, group):
         radios, labels = role_radios(tree, group)
@@ -426,26 +427,26 @@ def pick_document_with_inverse_labels(journey, document):
         return tuple(cv.form_context(tree, control, 'Saved documents') for control in controls)
 
     initial_radios, controls = role_controls(tree, role)
-    require(not any('CHECKED' in radio['states'] for radio in initial_radios), 'library-role')
+    require(not any('CHECKED' in radio['states'] for radio in initial_radios), 'library-role-initial')
     role_context = form_positions(tree, controls)
     checkbox_context = cv.form_context(tree, checkbox, 'Saved documents')
 
     def pinned_cv(tree):
         current = after_choice(tree)
         require(current is not None and same_handles(current[0], checkbox) and current[1] is not None,
-                'library-role')
+                'library-role-pinned')
         radios, current_controls = role_controls(tree, current[1])
         require(all(same_handles(node, original) for node, original in zip(current_controls, controls))
-                and form_positions(tree, current_controls) == role_context
-                and not any('CHECKED' in radio['states'] for radio in radios), 'library-role')
+                and form_positions(tree, current_controls) == role_context, 'library-role-pinned')
+        require(not any('CHECKED' in radio['states'] for radio in radios), 'library-role-initial')
         return [radios[0]]
 
-    focus_library(journey, pinned_cv, 'library-role')
+    focus_library(journey, pinned_cv, 'library-role-focus')
     tree, view = journey.snapshot()
     current = pinned_cv(tree)[0]
     focus = cv.focus_leaf(tree)
     require(focus is not None and current['id'] == focus['id'] and cv.AVAILABLE <= current['states']
-            and in_view(current, view), 'library-role')
+            and in_view(current, view), 'library-role-focus')
     journey.key('space')
 
     def selected(tree, check_focus=False):
