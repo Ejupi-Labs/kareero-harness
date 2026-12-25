@@ -25,6 +25,7 @@ from installed_inbox_check import (CheckFailure, FIREFOX_EMPTY_NATIVE_REASONS, F
                                    FIREFOX_POPUP_GEOMETRY_DETAILS,
                                    FIREFOX_PREOPEN, FIREFOX_PREOPEN_NATIVE_DETAILS, FIREFOX_RETURN_MENU, FIREFOX_STEPS,
                                    QuitChoiceReason, QuitChoiceStage, firefox_quit_choice_refusal,
+                                   QuitPermissionReason, QuitPermissionStage, firefox_quit_permission_refusal,
                                    paired_diagnostic_reason, require)
 
 
@@ -4940,9 +4941,16 @@ class FirefoxSession:
         except CheckFailure:
             raise CheckFailure(reason) from None
 
-    def prequit_permission_clear(self, rows, frame, tree):
+    def prequit_permission_clear(self, rows, frame, tree, stage):
         def refusal(detail):
             return CLOSE_PERMISSION + detail
+
+        def competing(detail):
+            return firefox_quit_permission_refusal(stage, detail)
+
+        def clear_fragments(chrome):
+            require(not any(native_permission_fragments(chrome)), competing(QuitPermissionReason.FRAGMENT))
+            require(not any(row.get("permission_marks") for row in chrome), competing(QuitPermissionReason.STRUCTURAL_MARK))
 
         prior = self.permission_prior
         require(prior is not None and self.permission_request_started and self.permission_click_started
@@ -4961,17 +4969,16 @@ class FirefoxSession:
         context = permission_context(rows, self.process.pid)
         require(context == prior.context, refusal("identity"))
         chrome = native(rows)
-        require(not disputed_permission_window(chrome, context), refusal("competing"))
+        require(not disputed_permission_window(chrome, context), competing(QuitPermissionReason.WINDOW))
         original = self.completed_permission_blank()
         known = {prior.notification[1:]}
         if original is not None:
             known.add(original.identity[1:])
         if len(notices) == 1 and original is None:
             require(native_identity(notices[0])[1:] in known, refusal("identity"))
-        require(all(native_identity(notice)[1:] in known for notice in notices), refusal("competing"))
+        require(all(native_identity(notice)[1:] in known for notice in notices), competing(QuitPermissionReason.NOTIFICATION))
         if not notices:
-            require(not any(native_permission_fragments(chrome))
-                    and not any(row.get("permission_marks") for row in chrome), refusal("competing"))
+            clear_fragments(chrome)
             require_no_retired_permission_branch(tree, prior, None, refusal("departure"))
             return
 
@@ -4986,8 +4993,7 @@ class FirefoxSession:
                     empty = self.original_permission_blank(rows, tree, notice, refusal("evidence"))
                 except CheckFailure:
                     raise CheckFailure(refusal("evidence")) from None
-                require(not any(native_permission_fragments(chrome))
-                        and not any(row.get("permission_marks") for row in chrome), refusal("competing"))
+                clear_fragments(chrome)
                 require_no_retired_permission_branch(tree, prior, empty, refusal("departure"))
                 if prior.pair is not None:
                     state, _ = permission_offer(rows, viewport, self.process.pid, prior, baseline=baseline, detailed=True)
@@ -4998,7 +5004,7 @@ class FirefoxSession:
         require(state != "live", refusal("live"))
         require(state != PERMISSION_OFFER_CHANGED, refusal("identity"))
         require(state not in FIREFOX_OFFER_DISPUTES and state not in FIREFOX_PAIRED_OFFER_DISPUTES,
-                refusal("competing"))
+                competing(QuitPermissionReason.RETAINED_OFFER))
         require(state == PERMISSION_PROMPT_STALE, refusal("evidence"))
         require(self.permission_departure is not None and
                 all(proof[0] == prior for proof in self.permission_departure), refusal("departure"))
@@ -5019,10 +5025,10 @@ class FirefoxSession:
         require(all((identity, visible) in original for _, identity, visible in tree.nodes
                     if identity[2] in surfaces), CLOSE_QUESTION)
 
-    def close_panel(self, surface):
+    def close_panel(self, surface, *, stage=QuitPermissionStage.BEFORE_DISMISSAL):
         rows, frame, tree = surface
         require(self.confirmed_receipt_branch is not None, "firefox-close-before-panel-identity")
-        self.prequit_permission_clear(rows, frame, tree)
+        self.prequit_permission_clear(rows, frame, tree, stage)
         try:
             root, content = popup(rows)
         except CheckFailure:
@@ -5107,13 +5113,14 @@ class FirefoxSession:
             self.close_key("Escape")
             deadline = time.monotonic() + 5
             while True:
-                live_panel = self.close_panel(self.closing_surface())
+                live_panel = self.close_panel(self.closing_surface(), stage=QuitPermissionStage.AFTER_DISMISSAL)
                 if live_panel is None:
                     break
                 require(live_panel == panel, "firefox-close-before-panel-identity")
                 require(time.monotonic() < deadline, "firefox-close-before-panel-dismissal")
                 time.sleep(0.12)
-        require(self.close_panel(self.closing_surface()) is None, "firefox-close-before-panel-reappearance")
+        require(self.close_panel(self.closing_surface(), stage=QuitPermissionStage.FINAL) is None,
+                "firefox-close-before-panel-reappearance")
         self.close_key("ctrl+q")
 
         deadline = time.monotonic() + 20

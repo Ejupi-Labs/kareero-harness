@@ -350,11 +350,30 @@ def firefox_quit_choice_refusal(stage: QuitChoiceStage, reason: QuitChoiceReason
     return f"firefox-close-choice-{stage.value}-{reason.value}"
 
 
+class QuitPermissionStage(Enum):
+    BEFORE_DISMISSAL = "before-dismissal"
+    AFTER_DISMISSAL = "after-dismissal"
+    FINAL = "final"
+
+
+class QuitPermissionReason(Enum):
+    WINDOW = "window"
+    NOTIFICATION = "notification"
+    FRAGMENT = "fragment"
+    STRUCTURAL_MARK = "structural-mark"
+    RETAINED_OFFER = "retained-offer"
+
+
+def firefox_quit_permission_refusal(stage: QuitPermissionStage, reason: QuitPermissionReason) -> str:
+    return f"firefox-close-permission-{stage.value}-{reason.value}"
+
+
 FIREFOX_CLOSE_ACTOR_DETAILS = (
     "generation", "window-focus", "tree-acquisition", "application-registration", "frame-caption",
     "application-name", "viewport", "native-topology", "tab-inventory", "tab-selection",
 )
 FIREFOX_CLOSE_ACTOR_REFUSALS = frozenset({
+    *(firefox_quit_permission_refusal(stage, reason) for stage in QuitPermissionStage for reason in QuitPermissionReason),
     *(firefox_quit_choice_refusal(stage, reason) for stage in QuitChoiceStage for reason in QuitChoiceReason),
     "firefox-close-before-reactivation",
     *(f"firefox-close-before-panel-{detail}" for detail in

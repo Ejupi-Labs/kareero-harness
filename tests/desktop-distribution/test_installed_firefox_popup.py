@@ -6786,6 +6786,33 @@ class FirefoxPopupControls(unittest.TestCase):
                 self.assertEqual(session.snapshot.call_count, len(prefix) + 1)
                 session.process.wait.assert_not_called()
 
+    def test_other_competing_permission_branches_preserve_the_observation_phase(self):
+        for stage, detail in (
+            (stage, detail) for stage in firefox.QuitPermissionStage
+            for detail in ("window", "notification", "structural-mark", "retained-offer")
+        ):
+            with self.subTest(stage=stage, detail=detail):
+                with_blank = detail == "notification"
+                session, clean, _, _, retired = self.completed_permission_close(blank=with_blank)
+                rows = retired if detail in ("notification", "retained-offer") else clean
+                session.snapshot = Mock(return_value=rows)
+                rows, frame, tree = session.closing_surface()
+                notice = next((item for item in rows if item["role"] == "notification"), None)
+                if detail == "notification":
+                    self.assertIsNotNone(notice)
+                    notices = [dict(notice, native_path="/unrecognized-notification")]
+                else:
+                    notices = [notice] if notice is not None else []
+                if detail == "structural-mark":
+                    rows[2]["permission_marks"] = frozenset({"description"})
+                disputed = min(firefox.FIREFOX_OFFER_DISPUTES)
+                with (patch.object(firefox, "close_notification_inventory", return_value=notices),
+                      patch.object(firefox, "disputed_permission_window", return_value=detail == "window"),
+                      patch.object(firefox, "permission_offer", return_value=(disputed, None)),
+                      self.failure(f"firefox-close-permission-{stage.value}-{detail}")):
+                    session.prequit_permission_clear(rows, frame, tree, stage)
+                session.key.assert_not_called()
+
     def test_close_rechecks_permission_after_escape_and_at_the_final_quit_boundary(self):
         for earlier in (0, 1):
             with self.subTest(earlier=earlier):
