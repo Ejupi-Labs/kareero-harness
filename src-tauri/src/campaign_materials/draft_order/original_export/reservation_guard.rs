@@ -1,6 +1,11 @@
-//! The bounded, read-only original Materials hold for one first reservation.
+//! Protect the original Materials claim during one inspection ledger transaction.
 use super::*;
 use crate::saved_cv_inspection::contract::{AdmissionReservation, ReservationResult, SavedBinding};
+
+pub(crate) enum OriginalHoldError {
+    Refused,
+    Uncertain,
+}
 
 pub(crate) struct FirstReservationProof {
     original: Original,
@@ -38,15 +43,32 @@ impl FirstReservationProof {
         live: &dyn Fn() -> bool,
         commit: impl FnOnce(&dyn Fn() -> bool) -> ReservationResult,
     ) -> ReservationResult {
-        use ReservationResult::*;
-        if reservation.request.binding != self.binding
-            || !reservation.request.valid()
+        if !reservation.request.valid()
             || !reservation.first_snapshot
             || reservation.request.intent.predecessor().is_some()
-            || !live()
-            || self.original.settled(owner).is_err()
         {
-            return Refused;
+            return ReservationResult::Refused;
+        }
+        match self.with_unchanged_materials(owner, &reservation.request.binding, live, commit) {
+            Ok(reply) => reply,
+            Err(OriginalHoldError::Refused) => ReservationResult::Refused,
+            Err(OriginalHoldError::Uncertain) => ReservationResult::Uncertain,
+        }
+    }
+
+    /// Keep a verified original under writer exclusion without ever changing Materials.
+    /// The caller already owns the physical inspection lock. It must not open another
+    /// handle to the Materials database while this critical section is live.
+    pub(crate) fn with_unchanged_materials<T>(
+        &self,
+        owner: &MaterialsOwner<'_>,
+        binding: &SavedBinding,
+        live: &dyn Fn() -> bool,
+        commit: impl FnOnce(&dyn Fn() -> bool) -> T,
+    ) -> std::result::Result<T, OriginalHoldError> {
+        use OriginalHoldError::*;
+        if binding != &self.binding || !live() || self.original.settled(owner).is_err() {
+            return Err(Refused);
         }
         let root = owner.workspace();
         // A writable pager can recover a hot journal during its initial reads.
@@ -54,13 +76,13 @@ impl FirstReservationProof {
         // chance to open, then keep that lock until our RESERVED byte is held.
         let Ok((mut reader, witness)) = career_document_db::open_initialized_read(root, FILE)
         else {
-            return Refused;
+            return Err(Refused);
         };
         if self.original.binding(owner, &witness).is_err() || !original_handle(&reader) {
-            return Refused;
+            return Err(Refused);
         }
         let Ok(shared) = reader.transaction() else {
-            return Refused;
+            return Err(Refused);
         };
         if shared
             .query_row("SELECT 1 FROM sqlite_schema LIMIT 1", [], |_| Ok(()))
@@ -69,19 +91,19 @@ impl FirstReservationProof {
             || !original_handle(&shared)
             || career_document_db::check_read_snapshot(&witness, root, FILE).is_err()
         {
-            return Refused;
+            return Err(Refused);
         }
         let Ok(Some(mut bound)) =
             career_document_db::open_for_reservation(root, FILE, StoreKind::Materials)
         else {
-            return Refused;
+            return Err(Refused);
         };
         if self.original.binding(owner, &bound.witness).is_err()
             || bound.recheck().is_err()
             || !original_handle(&bound.db)
             || !live()
         {
-            return Refused;
+            return Err(Refused);
         }
         #[cfg(test)]
         materials_progress("BEGIN");
@@ -91,7 +113,7 @@ impl FirstReservationProof {
         else {
             #[cfg(test)]
             materials_progress("REFUSED");
-            return Refused;
+            return Err(Refused);
         };
         let intact = || {
             live()
@@ -110,7 +132,7 @@ impl FirstReservationProof {
             materials_progress("HELD");
         }
         let result = if !reader_ended || !reader_closed {
-            Uncertain
+            Err(Uncertain)
         } else if held
             && storage_schema::recognize(&tx).is_ok_and(|schema| schema.has_cv_drafts())
             && historical_file::claimed_in_snapshot(&tx, &self.claimed.input).is_ok_and(|claim| {
@@ -123,9 +145,9 @@ impl FirstReservationProof {
             && intact()
         {
             let reply = commit(&intact);
-            if intact() { reply } else { Uncertain }
+            if intact() { Ok(reply) } else { Err(Uncertain) }
         } else {
-            Refused
+            Err(Refused)
         };
         let rolled_back = tx.rollback().is_ok();
         let bound_current = bound.recheck().is_ok();
@@ -134,7 +156,7 @@ impl FirstReservationProof {
         {
             result
         } else {
-            Uncertain
+            Err(Uncertain)
         }
     }
 }
