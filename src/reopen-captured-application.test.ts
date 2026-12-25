@@ -446,6 +446,24 @@ describe('finishing a public Browser application after the save acknowledgement 
       const index = sequence.indexOf(control);
       expect(index).toBeGreaterThan(0);
       const previous = sequence[index - 1];
+      // Some engines update the focus-visible selector only after the focus handler.
+      const nativeMatches = control.matches.bind(control);
+      const matches = vi.spyOn(control, 'matches').mockImplementation(selector =>
+        selector !== ':focus-visible' && nativeMatches(selector));
+      for (const interruption of ['cancel', 'pointer']) {
+        previous.focus();
+        await settle();
+        scroll.mockClear();
+        const key = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+        previous.dispatchEvent(key);
+        if (interruption === 'cancel') key.preventDefault();
+        else previous.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+        control.focus();
+        control.dispatchEvent(new KeyboardEvent('keyup', { key: 'Tab', bubbles: true }));
+        await settle();
+        expect(document.activeElement).toBe(control);
+        expect(scroll).not.toHaveBeenCalled();
+      }
       previous.focus();
       await settle();
       expect(document.activeElement).toBe(previous);
@@ -456,6 +474,7 @@ describe('finishing a public Browser application after the save acknowledgement 
       await settle();
       expect(document.activeElement).toBe(control);
       expect(scroll).toHaveBeenCalledExactlyOnceWith({ top: window.scrollY + 76, behavior: 'instant' });
+      matches.mockRestore();
     }
     await reach(include);
     include.click();
