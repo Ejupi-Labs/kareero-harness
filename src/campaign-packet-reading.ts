@@ -18,8 +18,10 @@ function revealPacketChoice(control: HTMLElement) {
     }
   };
   const name = group.querySelector('.packet-file-choice label') ?? group.querySelector('p');
-  if (control instanceof HTMLSelectElement) {
-    include(control.labels[0] ?? null);
+  const roles = control.closest('.packet-file-roles');
+  if (roles) {
+    if (control instanceof HTMLInputElement) include(control.labels?.[0] ?? null);
+    include(roles.querySelector('legend'));
     const text = name?.firstChild;
     const versionStart = text instanceof Text ? text.data.lastIndexOf('\nVersion ') : -1;
     if (text instanceof Text && versionStart >= 0) {
@@ -31,7 +33,7 @@ function revealPacketChoice(control: HTMLElement) {
   }
   include(name);
   include(group.querySelector('ul'));
-  const tallName = control.matches('input') && name && name.getBoundingClientRect().bottom > bottom;
+  const tallName = control.matches('input[type="checkbox"]') && name && name.getBoundingClientRect().bottom > bottom;
   const delta = top < 8 || tallName ? Math.floor(top - 8) : Math.max(0, Math.ceil(bottom + 8 - height));
   if (delta && doc.activeElement === control) (doc.scrollingElement ?? doc.documentElement).scrollTop += delta;
 }

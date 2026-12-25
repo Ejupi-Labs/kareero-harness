@@ -49,20 +49,22 @@ def library(*, selected=True):
         tree[4]['states'].add('CHECKED')
         tree[3]['label_for_ids'] += ('role',)
         tree.extend([
-            row('label', 'role', 'label', 'Use as'),
             row('role', 'file', 'grouping', f'Use as {caption}', labels=('label', 'caption')),
+            row('label', 'role', 'label', 'Use as'),
             row('prompt', 'role', 'paragraph', 'Choose a role'),
         ])
-        tree[5]['label_for_ids'] = ('role',)
+        tree[6]['label_for_ids'] = ('role',)
+        tree[7]['position'] = 1
         for position, (key, name) in enumerate((
             ('cv', 'CV'), ('cover', 'Cover letter'), ('other', 'Other document'),
-        )):
-            label = row(key + '-label', 'role', 'label', name)
+        ), start=2):
+            branch = row(key + '-option', 'role', 'section')
+            branch['position'] = position
+            label = row(key + '-label', branch['id'], 'label', name)
             label['label_for_ids'] = (key,)
-            radio = row(key, 'role', 'radio button', name, labels=(key + '-label',))
-            radio['position'] = 2 * position + 2
-            label['position'] = radio['position'] + 1
-            tree.extend((radio, label))
+            label['position'] = 1
+            radio = row(key, branch['id'], 'radio button', name, labels=(key + '-label',))
+            tree.extend((branch, radio, label))
     return tree
 
 
@@ -386,15 +388,13 @@ class PacketWindow(unittest.TestCase):
                         index['caption']['label_for_ids'] += ('other' if conflict == 'extra target' else 'choice',)
                     journey = Mock()
                     journey.snapshot.side_effect = [(tree, (0, 0, 100, 100)) for tree in snapshots]
-                    with (patch.object(actor, 'command') as command,
-                          patch.object(actor, 'activate_pre_packet') as review,
+                    with (patch.object(actor, 'activate_pre_packet') as review,
                           self.assertRaisesRegex(actor.CopyFailure, '^word-copy-library-(checkbox|role)$')):
                         actor.pick_document(journey, FILE)
                     if selected:
                         journey.key.assert_called_once_with('space')
                     else:
                         journey.key.assert_not_called()
-                    command.assert_not_called()
                     review.assert_not_called()
 
     def test_checkbox_space_reproves_the_same_wrapped_caption_before_cv_space(self):
@@ -506,8 +506,7 @@ class PacketWindow(unittest.TestCase):
                 journey.snapshot.side_effect = read
                 early = {'preselected', 'crossed radio label', 'missing radio label', 'missing inverse', 'foreign radio',
                          'duplicate radio', 'focus before space'}
-                with (patch.object(actor, 'command') as command,
-                      patch.object(actor, 'activate_pre_packet', side_effect=review_while_opted_in) as review):
+                with patch.object(actor, 'activate_pre_packet', side_effect=review_while_opted_in) as review:
                     if fault in ('none', 'remount-loading', 'redrawn'):
                         actor.pick_document(journey, FILE)
                         review.assert_called_once()
@@ -517,7 +516,6 @@ class PacketWindow(unittest.TestCase):
                             actor.pick_document(journey, FILE)
                         if fault != 'review lost evidence':
                             review.assert_not_called()
-                    command.assert_not_called()
                     spaces = 1 if fault in early else 2
                     self.assertEqual([call.args for call in journey.key.call_args_list], [('space',)] * spaces)
                 self.assertIs(journey.word_choice_inverse_labels, False)

@@ -266,6 +266,11 @@ export function createCampaignPacket(options: Options) {
       retireCvReader();
     }
     const scroll = passive ? captureDocumentScroll(doc) : undefined;
+    // A retired radio must not affect its replacement's native group if reinserted.
+    root.querySelectorAll<HTMLInputElement>('.packet-file-roles input[type="radio"]').forEach(input => {
+      input.removeAttribute('name');
+      input.disabled = true;
+    });
     root.replaceChildren();
     retireEntryName?.();
     const section = doc.createElement('section'); section.className = 'profile campaign-document-packet';
@@ -396,25 +401,28 @@ export function createCampaignPacket(options: Options) {
       name.textContent = `${d.filename} · ${d.format.toUpperCase()}\nVersion ${id}`;
       const check = doc.createElement('input'); check.type = 'checkbox'; check.dataset.packetFocus = 'doc-' + id;
       name.htmlFor = check.id = prefix + 'choice-' + id;
-      const readingLabel = () => {
-        const selection = doc.getSelection();
-        return !!selection && !selection.isCollapsed && Array.from({ length: selection.rangeCount },
-          (_, index) => selection.getRangeAt(index)).some(range => range.intersectsNode(name));
-      };
-      let selectedOnRelease = false;
-      name.onpointerdown = () => { selectedOnRelease = false; };
-      name.onpointerup = () => { selectedOnRelease = readingLabel(); };
-      name.onpointercancel = () => { selectedOnRelease = false; };
-      name.onclick = event => {
-        const selectedByPointer = event.detail > 0 && selectedOnRelease;
-        selectedOnRelease = false;
-        if (!live(check) || check.disabled || !editable() || selectedByPointer || readingLabel()) {
-          event.preventDefault();
-          return;
-        }
-        check.focus({ preventScroll: true });
-        if (!live(check)) event.preventDefault();
-      };
+      function connectLabel(label: HTMLLabelElement, input: HTMLInputElement) {
+        const readingLabel = () => {
+          const selection = doc.getSelection();
+          return !!selection && !selection.isCollapsed && Array.from({ length: selection.rangeCount },
+            (_, index) => selection.getRangeAt(index)).some(range => range.intersectsNode(label));
+        };
+        let selectedOnRelease = false;
+        label.onpointerdown = () => { selectedOnRelease = false; };
+        label.onpointerup = () => { selectedOnRelease = readingLabel(); };
+        label.onpointercancel = () => { selectedOnRelease = false; };
+        label.onclick = event => {
+          const selectedByPointer = event.detail > 0 && selectedOnRelease;
+          selectedOnRelease = false;
+          if (!live(input) || input.disabled || !editable() || selectedByPointer || readingLabel()) {
+            event.preventDefault();
+            return;
+          }
+          input.focus({ preventScroll: true });
+          if (!live(input)) event.preventDefault();
+        };
+      }
+      connectLabel(name, check);
       check.checked = !!selected; check.disabled = !editable() || !docsAvailable || conflict;
       check.onchange = () => {
         if (!live(check) || check.disabled || !editable()) return;
@@ -428,20 +436,43 @@ export function createCampaignPacket(options: Options) {
         check.setAttribute('aria-describedby', warning.id);
         row.append(warning);
       } else if (selected) {
-        const label = doc.createElement('label'); label.textContent = 'Use as'; label.id = prefix + 'label-' + id;
-        const role = doc.createElement('select'); role.dataset.packetFocus = 'role-' + id;
-        label.htmlFor = role.id = prefix + 'role-' + id;
-        role.setAttribute('aria-labelledby', label.id + ' ' + name.id);
-        role.disabled = check.disabled; role.required = true;
-        for (const [value, text] of [['', 'Choose a role'], ...Object.entries(packetRoles)]) {
-          const option = doc.createElement('option'); option.value = value; option.textContent = text; role.append(option);
-        }
-        role.value = selected.role ?? '';
-        role.onchange = () => {
-          if (!live(role) || role.disabled || !editable()) return;
-          choices.setRole(id, role.value); review = null; status = ''; render();
+        const roles = doc.createElement('fieldset');
+        roles.className = 'packet-file-roles';
+        const legend = doc.createElement('legend'); legend.textContent = 'Use as'; legend.id = prefix + 'use-' + id;
+        roles.setAttribute('aria-labelledby', legend.id + ' ' + name.id);
+        const prompt = doc.createElement('p'); prompt.textContent = 'Choose a role';
+        roles.append(legend, prompt);
+        const focusRole = (value: string) => 'role-' + id + '-' + value;
+        const assign = (value: string, focus: string) => {
+          choices.setRole(id, value); review = null; status = ''; render(focus, true);
         };
-        row.append(label, role);
+        for (const [value, text] of Object.entries(packetRoles)) {
+          const option = doc.createElement('div'); option.className = 'packet-file-role';
+          const input = doc.createElement('input'); input.type = 'radio'; input.value = value;
+          input.name = prefix + 'roles-' + id;
+          input.id = prefix + focusRole(value);
+          input.dataset.packetFocus = focusRole(value);
+          input.disabled = check.disabled; input.required = true;
+          input.checked = value === selected.role;
+          input.onclick = event => {
+            if (!live(input) || input.disabled || !editable()) event.preventDefault();
+          };
+          input.onchange = () => {
+            if (live(input) && !input.disabled && editable() && input.checked) assign(value, focusRole(value));
+          };
+          const label = doc.createElement('label'); label.textContent = text; label.htmlFor = input.id;
+          connectLabel(label, input);
+          option.append(input, label);
+          roles.append(option);
+        }
+        if (selected.role) {
+          const clear = button(doc, 'Clear role', 'clear-role-' + id, () => {
+            if (editable()) assign('', focusRole('cv'));
+          }, check.disabled);
+          clear.setAttribute('aria-label', 'Clear role · ' + name.textContent);
+          roles.append(clear);
+        }
+        row.append(roles);
       }
       library.append(row);
     }
@@ -486,7 +517,7 @@ export function createCampaignPacket(options: Options) {
     const target = previous || force ? focus ?? previous : undefined;
     if (target) {
       const find = (key: string) => root.querySelector<HTMLElement>(`[data-packet-focus="${key}"]`);
-      const fallback = target === 'more-documents' || target.startsWith('doc-') || target.startsWith('role-') || target.startsWith('remove-')
+      const fallback = target === 'more-documents' || target.startsWith('doc-') || target.startsWith('role-') || target.startsWith('clear-role-') || target.startsWith('remove-')
         ? 'library' : 'history';
       const control = find(target);
       if (control && reason) {

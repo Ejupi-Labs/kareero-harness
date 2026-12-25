@@ -457,7 +457,27 @@ textarea[data-material-focus="excerpt"] { margin-block-start: .4rem; }
 }
 .campaign-document-packet .packet-file label { display: block; margin-block: .7rem; }
 .campaign-document-packet .packet-file-choice label { white-space: pre-line; margin: 0; line-height: 1.4; overflow-wrap: anywhere; }
-.campaign-document-packet .packet-file select { display: block; color-scheme: light dark; }
+.campaign-document-packet .packet-file-roles {
+  min-inline-size: 0;
+  margin: .75rem 0 0;
+  padding: .5rem .85rem;
+  border: 1px solid var(--border);
+}
+.campaign-document-packet .packet-file-roles legend { padding-inline: .25rem; font-weight: 600; }
+.campaign-document-packet .packet-file-role {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: .7rem;
+  margin-block: .55rem;
+}
+.campaign-document-packet .packet-file-role input {
+  inline-size: max(24px, 1.25rem);
+  block-size: max(24px, 1.25rem);
+  margin: 0;
+  color-scheme: light dark;
+}
+.campaign-document-packet .packet-file-role label { margin: 0; line-height: 1.4; }
 .campaign-document-packet .packet-held p + p { margin-top: .5rem; }
 .campaign-document-packet .packet-record ul { margin-block: .5rem; padding-inline-start: 1.4rem; }
 .campaign-document-packet h2 { margin-block-end: max(8px, .5rem); }
