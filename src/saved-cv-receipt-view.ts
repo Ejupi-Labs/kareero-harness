@@ -4,6 +4,7 @@ import { captureDocumentScroll } from './document-recovery-feedback';
 import { waitForNativeResponse } from './local-goals';
 import { observeReviewText } from './review-text-interaction';
 import { mountSavedCvPassageReview } from './saved-cv-passage-review';
+import { mountRequiredPassages } from './saved-cv-required-passages';
 import { mountSavedCvPages, type SavedPageSource } from './saved-cv-inspection-view';
 import type { InspectionUnavailable, InspectionRecordRead, InspectionPreparation, InspectionSetupResult,
   SavedCvReceipts, TextComparison } from './saved-cv-receipt';
@@ -339,7 +340,7 @@ const pageUnavailable = 'Page inspection is unavailable.';
 
 // Stay within the same receipt and its existing keyboard and reading boundary.
 function inspectionRecord(doc: Document, selection: Selection, file: string, owned: () => boolean,
-  beforeReveal: () => () => MousePoint | undefined) {
+  beforeReveal: () => () => MousePoint | undefined, change: () => void) {
   const block = doc.createElement('div'); block.dataset.savedCvInspection = '';
   const { group: result, status } = namedResult(doc, 'savedCvInspectionResult');
   const actions = doc.createElement('div'); actions.className = 'saved-cv-inspection-actions';
@@ -405,10 +406,11 @@ function inspectionRecord(doc: Document, selection: Selection, file: string, own
       }
     }
     if (actions.childElementCount && actions.parentElement !== block) block.append(actions);
+    change();
   }
   function checkMessage(answer: InspectionRecordRead) {
     switch (answer.state) {
-      case 'setup_available': return `Setup available · ${file}. Inspection records have not been set up for this workspace. ${pageUnavailable}`;
+      case 'setup_available': return `Setup available · ${file}. Inspection records have not been set up for this workspace. Setting them up here supports recording required passages for each saved version. Earlier inspection records keep their original capabilities. ${pageUnavailable}`;
       case 'reserved': return `Inspection reserved for this version. No saved pages were confirmed. ${file}`;
       case 'uninspected': return `Uninspected · ${file}. No inspection attempt is recorded for this version. ${pageUnavailable}`;
       case 'unconfirmed': return `Unconfirmed · ${file}. The inspection record for this version could not be confirmed. ${inspectionReasons[answer.reason]} ${pageUnavailable}`;
@@ -416,7 +418,7 @@ function inspectionRecord(doc: Document, selection: Selection, file: string, own
   }
   function setupMessage(answer: InspectionPreparation | InspectionSetupResult) {
     switch (answer.state) {
-      case 'prepared': return `Set up inspection records · ${file}. Workspace location: ${answer.workspace}. This establishes one local workspace record. ${pageUnavailable}`;
+      case 'prepared': return `Set up inspection records · ${file}. Workspace location · ${answer.workspace}. This establishes one local workspace record with support for confirming required passages. ${pageUnavailable}`;
       case 'setup_complete': return `Inspection records were set up · ${file}. ${pageUnavailable} Choose Check inspection record to check this version.`;
       case 'cancelled': return `Setup cancelled · ${file}. The setup confirmation was withdrawn. ${pageUnavailable} Choose Check inspection record to check this version.`;
       case 'unconfirmed': return `Setup could not be confirmed · ${file}. ${inspectionReasons[answer.reason]} ${pageUnavailable} Choose Check inspection record to check this version.`;
@@ -454,6 +456,7 @@ function inspectionRecord(doc: Document, selection: Selection, file: string, own
       request.signal.removeEventListener('abort', reader.dispose);
       reader.dispose();
       if (waiting === request) waiting = undefined;
+      change();
     }
   }
   function checkRecord() {
@@ -603,6 +606,7 @@ export function savedCvReceiptControl(doc: Document, selection: Selection, curre
     control.setAttribute('aria-label', `${value} · ${file}`);
   }
   let closePassages: (() => void) | undefined;
+  let requiredPassages: ReturnType<typeof mountRequiredPassages> | undefined;
   function offerPassageReview(content: HTMLElement, result: Extract<TextComparison, { state: 'matches' }>,
     active: () => boolean) {
     if (!result.paragraphs.some(row => row.style === 'body')) {
@@ -642,8 +646,15 @@ export function savedCvReceiptControl(doc: Document, selection: Selection, curre
       revealSavedCvControl(review.heading);
     };
     content.prepend(opener);
+    if (selection.canInspect()) {
+      requiredPassages = mountRequiredPassages(doc, selection, result.paragraphs,
+        valid, target => revealSavedCvControl(target), () => !inspectionRecordControl?.pending(),
+        content, () => closePassages?.());
+      opener.after(requiredPassages.block);
+    }
   }
   function closeComparison() {
+    requiredPassages?.dispose(); requiredPassages = undefined;
     closePassages?.();
     comparison?.abort(); comparison = undefined;
     textOutcome.remove(); textStatus.textContent = ''; textOutcome.style.minHeight = '';
@@ -942,7 +953,8 @@ export function savedCvReceiptControl(doc: Document, selection: Selection, curre
       if (openCurrentDraft && selection.currentDraftBinding()) panel.append(draftBlock);
       panel.append(compare, details);
       if (selection.canInspect()) {
-        inspectionRecordControl = inspectionRecord(doc, selection, file, () => active() && !readingChanges, pointer);
+        inspectionRecordControl = inspectionRecord(doc, selection, file, () => active() && !readingChanges, pointer,
+          () => requiredPassages?.update());
         details.append(inspectionRecordControl.block);
       }
     }

@@ -28,6 +28,22 @@ type Reference = { kind: 'draft_receipt'; goalId: string; receipt: ExportReceipt
   | { kind: 'history' | 'material_receipt'; goalId: string; operation: MaterialOperation; document: DocumentProof };
 type SetupInput = { action: 'prepare'; reference: Reference }
   | { action: 'confirm' | 'cancel'; reference: Reference; confirmationId: string };
+export type PassagePositions = { name: number; contact: number[]; essential: number[] };
+export type PassageConfirmation = { operation: string; predecessor: string | null; revision: number;
+  confirmedAtMs: number; positions: PassagePositions };
+type PassageAction = { action: 'read' | 'prepare' }
+  | { action: 'check' | 'cancel'; operationId: string }
+  | { action: 'confirm'; operationId: string; positions: PassagePositions };
+type PassageInput = PassageAction & { reference: Reference };
+export type PassageReply =
+  | { state: 'read'; confirmation: PassageConfirmation | null }
+  | { state: 'prepared'; operationId: string; previous: PassageConfirmation | null }
+  | { state: 'confirmed' | 'checked'; confirmation: PassageConfirmation }
+  | { state: 'cancelled'; operationId: string }
+  | InspectionUnconfirmed;
+type PassageProof = { operationId: string; previous: PassageConfirmation | null };
+type PassageAttempt = PassageProof & { reference: Reference; positions: PassagePositions };
+
 export type InspectionUnavailable = 'reference_unavailable' | 'workspace_unavailable' | 'original_save_unavailable' | 'inspection_unavailable';
 type InspectionUnconfirmed = { state: 'unconfirmed'; reason: InspectionUnavailable };
 export type InspectionRecordRead = { state: 'setup_available' | 'uninspected' | 'reserved'; binding: SavedBinding } | InspectionUnconfirmed;
@@ -224,10 +240,46 @@ function comparisonResult(response: unknown, binding: SavedBinding, retained: Re
   return { state: 'matches', paragraphs };
 }
 
+const passageCommand = 'saved_campaign_cv_passages';
+const passageOffers = new WeakMap<Window, () => void>();
+
+export function eligiblePassage(row: ComparedParagraph | undefined): boolean {
+  return !!row && row.style === 'body' && (row.source.kind === 'fact' || row.source.kind === 'narrative') &&
+    !!trimUnicodeWhitespace(row.text);
+}
+
+function validPositions(value: unknown, paragraphs: ComparedParagraph[]): value is PassagePositions {
+  const occurrence = (number: unknown) => typeof number === 'number' && Number.isInteger(number) &&
+    number > 0 && number <= paragraphs.length && eligiblePassage(paragraphs[number - 1]);
+  const ordered = (items: unknown) => Array.isArray(items) && items.length > 0 && items.length <= paragraphs.length &&
+    Object.keys(items).length === items.length &&
+    items.every((number, index) => Object.hasOwn(items, index) && occurrence(number) && (!index || items[index - 1] < number));
+  return keys(value, 'name', 'contact', 'essential') && occurrence(value.name) &&
+    ordered(value.contact) && ordered(value.essential);
+}
+
+function validConfirmation(value: unknown, paragraphs: ComparedParagraph[]): value is PassageConfirmation {
+  return keys(value, 'operation', 'predecessor', 'revision', 'confirmedAtMs', 'positions') &&
+    isGoalId(value.operation) && typeof value.revision === 'number' && Number.isInteger(value.revision) &&
+    value.revision >= 1 && value.revision <= 256 &&
+    (value.revision === 1 ? value.predecessor === null : isGoalId(value.predecessor) && value.predecessor !== value.operation) &&
+    typeof value.confirmedAtMs === 'number' && Number.isSafeInteger(value.confirmedAtMs) &&
+    value.confirmedAtMs > 0 && Number.isFinite(new Date(value.confirmedAtMs).getTime()) &&
+    validPositions(value.positions, paragraphs);
+}
+
+function confirmsAttempt(confirmation: PassageConfirmation, attempt: PassageAttempt) {
+  return confirmation.operation === attempt.operationId && exact(confirmation.positions, attempt.positions) &&
+    confirmation.revision === (attempt.previous?.revision ?? 0) + 1 &&
+    confirmation.predecessor === (attempt.previous?.operation ?? null) &&
+    confirmation.confirmedAtMs >= (attempt.previous?.confirmedAtMs ?? 0);
+}
+
 // One owner per mounted material workspace or goal History. Retain the review
 // occurrences for attribution checks; the native read owns saved document bytes.
 export class SavedCvReceipts {
   private readonly records = new Map<string, RecordOfSave>();
+  private readonly pendingPassages = new Map<string, PassageAttempt>();
 
   constructor(private readonly goalId: string, private readonly invoke: Invoke, private readonly deadlineMs = 10_000) {}
 
@@ -325,7 +377,26 @@ export class SavedCvReceipts {
       if (consent === ready) consent = undefined;
       if (inspectionSetups.get(ready.window)?.retire === ready.retire) inspectionSetups.delete(ready.window);
     }
+    let passageOffer: PassageProof | undefined, passageRead: Proof | undefined;
+    let passageWaiting: AbortSignal | undefined, releasePassage: (() => void) | undefined;
+    const pendingPassage = () => {
+      const waiting = this.pendingPassages.get(id);
+      return waiting && exact(waiting.reference, input) ? waiting : undefined;
+    };
+    const passageAvailable = (original: Proof | undefined, owned: () => boolean) =>
+      inspectionCurrent(original, owned) && !inspecting && !consent && !inspectionSetups.has(inspectionWindow()!);
+    const cancelPassage = (operationId: string) => this.request(passageCommand,
+      { action: 'cancel', reference: input, operationId }, new AbortController().signal);
+    const discardPassageOffer = () => {
+      if (releasePassage) releasePassage();
+      else if (passageOffer) {
+        const { operationId } = passageOffer;
+        passageOffer = undefined;
+        void cancelPassage(operationId);
+      }
+    };
     const retire = () => {
+      discardPassageOffer(); passageRead = undefined;
       proof = undefined; fileRead?.abort(); setupAvailable = undefined;
       const previous = inspecting; inspecting = undefined;
       previous?.abort(); consent?.retire();
@@ -387,6 +458,97 @@ export class SavedCvReceipts {
           return result;
         } catch { retire(); return textUnavailable; }
         finally { if (comparing === signal) comparing = undefined; }
+      },
+      canReadPassages: () => passageAvailable(proof, () => true),
+      pendingPassageId: () => pendingPassage()?.operationId,
+      discardPassageOffer,
+      requiredPassages: async (action: PassageAction, compared: ComparedParagraph[],
+        owned: () => boolean, signal: AbortSignal): Promise<PassageReply> => {
+        const original = proof, win = inspectionWindow();
+        let admittedPrepare: (() => void) | undefined;
+        const active = () => !signal.aborted && passageAvailable(original, owned) &&
+          (!admittedPrepare || passageOffers.get(win!) === admittedPrepare);
+        if (!original || !win || !active() || (passageWaiting && !passageWaiting.aborted)) return inspectionUnavailable;
+        const offer = passageOffer, pending = pendingPassage();
+        if (this.pendingPassages.has(id) && action.action !== 'check') return inspectionUnavailable;
+        if (action.action === 'prepare' && (passageRead !== original || offer)) return inspectionUnavailable;
+        if (action.action === 'check' && pending?.operationId !== action.operationId) return inspectionUnavailable;
+        if ((action.action === 'cancel' || action.action === 'confirm') && offer?.operationId !== action.operationId) {
+          return inspectionUnavailable;
+        }
+        if (action.action === 'confirm' && !validPositions(action.positions, compared)) return inspectionUnavailable;
+        const discardPrepared = (reply: unknown) => {
+          if (object(reply) && reply.state === 'prepared' && isGoalId(reply.operationId)) void cancelPassage(reply.operationId);
+        };
+        passageWaiting = signal;
+        try {
+          if (!await navigationReady() || !active() || passageWaiting !== signal) return inspectionUnavailable;
+          if (action.action !== 'check' && this.pendingPassages.has(id)) return inspectionUnavailable;
+          if ((action.action === 'cancel' || action.action === 'confirm') &&
+            (passageOffer !== offer || !releasePassage || passageOffers.get(win) !== releasePassage)) return inspectionUnavailable;
+          if (action.action === 'prepare') {
+            passageOffers.get(win)?.();
+            const release = () => {
+              if (passageOffers.get(win) === release) passageOffers.delete(win);
+              if (releasePassage === release) releasePassage = undefined;
+              const old = passageOffer;
+              passageOffer = undefined;
+              if (old) void cancelPassage(old.operationId);
+            };
+            admittedPrepare = releasePassage = release;
+            passageOffers.set(win, release);
+          }
+          let attempt = pending;
+          if (action.action === 'read') passageRead = undefined;
+          if (action.action === 'confirm') {
+            attempt = { ...offer!, reference: input, positions: structuredClone(action.positions) };
+            this.pendingPassages.set(id, attempt);
+            passageOffer = undefined;
+          }
+          if (action.action === 'cancel') passageOffer = undefined;
+          if (action.action === 'cancel' || action.action === 'confirm') releasePassage?.();
+          const response = await this.request(passageCommand, { ...action, reference: input }, signal,
+            action.action === 'prepare' ? discardPrepared : undefined);
+          if (!active()) {
+            if (action.action === 'prepare') discardPrepared(response);
+            return inspectionUnavailable;
+          }
+          if (action.action === 'cancel') return exact(response, { state: 'cancelled', operationId: action.operationId })
+            ? { state: 'cancelled', operationId: action.operationId } : inspectionFailure(response);
+          const fields = action.action === 'prepare' ? ['operationId', 'previous'] : ['confirmation'];
+          const expected = action.action === 'confirm' ? 'confirmed' : action.action === 'check' ? 'checked'
+            : action.action === 'prepare' ? 'prepared' : 'read';
+          if (!keys(response, 'state', 'binding', 'paragraphs', ...fields) || response.state !== expected ||
+              !exact(response.binding, original.binding) || !exact(response.paragraphs, compared)) {
+            if (action.action === 'prepare') discardPrepared(response);
+            return inspectionFailure(response);
+          }
+          if (action.action === 'prepare') {
+            if (!isGoalId(response.operationId) || (response.previous !== null &&
+                (!validConfirmation(response.previous, compared) || response.previous.operation === response.operationId ||
+                  response.previous.revision === 256))) {
+              discardPrepared(response);
+              return inspectionUnavailable;
+            }
+            passageOffer = { operationId: response.operationId, previous: structuredClone(response.previous) };
+            return { state: 'prepared', ...passageOffer };
+          }
+          const confirmation = response.confirmation;
+          if (action.action === 'read') {
+            if (confirmation !== null && !validConfirmation(confirmation, compared)) return inspectionUnavailable;
+            passageRead = original;
+            return { state: 'read', confirmation: structuredClone(confirmation) };
+          }
+          if (!attempt || !validConfirmation(confirmation, compared) || !confirmsAttempt(confirmation, attempt)) {
+            return inspectionUnavailable;
+          }
+          if (this.pendingPassages.get(id) !== attempt) return inspectionUnavailable;
+          this.pendingPassages.delete(id);
+          return { state: action.action === 'confirm' ? 'confirmed' : 'checked', confirmation: structuredClone(confirmation) };
+        } finally {
+          if (admittedPrepare && releasePassage === admittedPrepare && !passageOffer) admittedPrepare();
+          if (passageWaiting === signal) passageWaiting = undefined;
+        }
       },
       checkInspection: async (owned: () => boolean): Promise<InspectionRecordRead> => {
         const original = proof;
@@ -465,7 +627,7 @@ export class SavedCvReceipts {
     };
   }
 
-  private async request(command: string, input: Reference | SetupInput, signal: AbortSignal,
+  private async request(command: string, input: Reference | SetupInput | PassageInput, signal: AbortSignal,
     late?: (response: unknown) => void): Promise<unknown> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let cancel: () => void = () => {};
