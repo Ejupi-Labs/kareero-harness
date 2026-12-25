@@ -25,6 +25,7 @@ SELECTOR = 'campaign::installed_source_input::supply_installed_campaign_source'
 NATIVE = 'source-input-native'
 MARKER = 'source-input-account'
 SCHEMA = 'installed-linux-campaign-cv-v1'
+INITIAL_TREE_REASONS = {'campaign-startup-tree', 'campaign-input-tree'}
 PHASES = ('birth-verified', 'goal-and-facts-confirmed', 'inputs-cold-verified', 'controlled-source-verified',
           'campaign-publication-selected', 'campaign-draft-created', 'campaign-file-saved', 'campaign-file-bound',
           'live-file-confirmed', 'live-original-text-compared', 'setup-available', 'setup-cancelled', 'setup-confirmed',
@@ -141,7 +142,8 @@ def result(pins, progress, *, passed, outer=False):
                          and progress.phases[-1:] == ['campaign-draft-created'])
         live_inspect = (progress.reason in actor.LIVE_INSPECT_REASONS
                         and progress.phases[-1:] == ['campaign-file-bound'])
-        fields['reason'] = progress.reason if progress.reason in REASONS or draft_entry or original_save or live_inspect else 'receipt'
+        initial_tree = progress.reason in INITIAL_TREE_REASONS and progress.phases == ['birth-verified']
+        fields['reason'] = progress.reason if progress.reason in REASONS or draft_entry or original_save or live_inspect or initial_tree else 'receipt'
     return fields
 
 
@@ -153,7 +155,7 @@ def validate_result(value, pins, code, *, outer=False):
         check(value == result(pins, progress, passed=True, outer=outer), 'Incomplete campaign result.')
     else:
         reason = value.get('reason')
-        allowed = REASONS | actor.DRAFT_ENTRY_REASONS | actor.POST_DRAFT_REASONS | actor.LIVE_INSPECT_REASONS
+        allowed = REASONS | INITIAL_TREE_REASONS | actor.DRAFT_ENTRY_REASONS | actor.POST_DRAFT_REASONS | actor.LIVE_INSPECT_REASONS
         check(code == 1 and isinstance(reason, str) and reason in allowed
               and type(value.get('observations')) is list, 'Wrong campaign failure.')
         progress.reason = value['reason']
@@ -186,8 +188,18 @@ def native_source(home, inputs, pins):
 
 def app_session(launcher, digest, sample, action, *, empty_today=False):
     with windows.Desktop(launcher, digest, sample) as desktop, desktop.launch(prepare_workspace=False) as app:
-        app.ready_ordinary(empty_today=empty_today)
-        value = action(app)
+        try:
+            app.ready_ordinary(empty_today=empty_today)
+        except windows.WindowFailure as error:
+            if empty_today and error.reason == 'campaign-tree':
+                raise windows.WindowFailure('campaign-startup-tree') from None
+            raise
+        try:
+            value = action(app)
+        except windows.WindowFailure as error:
+            if empty_today and error.reason == 'campaign-tree':
+                raise windows.WindowFailure('campaign-input-tree') from None
+            raise
         app.close()
         return value
 
