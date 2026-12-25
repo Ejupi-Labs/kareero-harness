@@ -3483,6 +3483,7 @@ it('keeps the ordinary company note separate when preparing and saving an introd
   const edit = 'Another private sentence only for my own note.';
   const introduction = 'I would like to help the rail team with scheduling.';
   const cv = provided(460);
+  const preparation = deferred<unknown>();
   const requestId = id(461);
   const opens = [id(462), id(463)];
   let openCount = 0;
@@ -3499,7 +3500,7 @@ it('keeps the ordinary company note separate when preparing and saving an introd
   const outward = vi.fn<Invoke>(async (command, args) => {
     expect(command).toBe('visit_open_application');
     const request = args?.request as { operation: string };
-    if (request.operation === 'prepare') return { status: 'ready', requestId, head: 0, documents: [cv] };
+    if (request.operation === 'prepare') return preparation.promise;
     if (request.operation === 'save') return { status: 'saved', revision: 1, savedAt: 1_700_000_101 };
     throw new Error('Unexpected open application operation');
   });
@@ -3530,12 +3531,28 @@ it('keeps the ordinary company note separate when preparing and saving an introd
   pressPrivateNote('Discard changes');
   clickCompany('Prepare an open application');
   const panel = root.querySelector<HTMLElement>('[data-open-application]')!;
+  const heading = document.getElementById(panel.getAttribute('aria-labelledby') ?? '');
+  expect(heading?.textContent).toBe('Open application');
+  expect(panel.contains(heading)).toBe(true);
+  expect(panel.closest('[aria-labelledby]')).toBe(panel);
+  const localStatus = panel.querySelector<HTMLElement>('[role="status"]')!;
+  const noteStatus = root.querySelector<HTMLElement>('.private-experience-status')!;
+  expect(noteStatus).toBeTruthy();
+  expect(panel.contains(noteStatus)).toBe(false);
+  await vi.waitFor(() => expect(localStatus.textContent).toBe('Checking the official invitation and your CVs…'));
+  const pendingStage = localStatus.closest<HTMLElement>('[data-open-stage]');
+  expect(pendingStage?.dataset.openStage ?? 'home').toBe('home');
+  expect(localStatus.closest('[hidden]')).toBeNull();
+  preparation.resolve({ status: 'ready', requestId, head: 0, documents: [cv] });
   const select = await vi.waitFor(() => {
     const field = panel.querySelector('select')!;
     expect(field.closest('[hidden]')).toBeNull();
     return field;
   });
   expect(root.textContent).not.toContain(privateText);
+  expect(panel.querySelector('[role="status"]')).toBe(localStatus);
+  expect(localStatus.closest<HTMLElement>('[data-open-stage]')?.dataset.openStage).toBe('editing');
+  expect(localStatus.textContent).toBe('');
   expect(panel.querySelector('textarea')?.value).toBe('');
   expect(select.value).toBe('');
   expect(document.activeElement).toBe(panel.querySelector('[data-open-stage="editing"] h4'));

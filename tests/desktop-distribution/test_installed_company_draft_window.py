@@ -935,20 +935,23 @@ class CompanyDraftWindowTests(unittest.TestCase):
         for fault in (None, 'immediate', 'foreign status', 'lost heading', 'contradictory',
                       'broken full read', 'substituted editor', 'missing raw text',
                       'private raw text', 'wrong selection', 'foreign option',
-                      'complete Prepare', 'complete Leave this draft?', *contradictions):
+                      'complete Prepare', 'complete Leave this draft?', 'adjacent note', 'duplicate local',
+                      'substituted application', 'substituted status', 'namesake application',
+                      'relocated sibling status', *contradictions):
             with self.subTest(fault=fault):
                 app = Mock()
                 retained = [
                     row((0,), 'landmark', driver.COMPANY_REGION),
                     row((0, 0), 'heading', company),
+                    row((0, 1), 'landmark', 'Open application'),
                     row((0, 1, 0), 'heading', 'Open application'),
                     row((0, 1, 1, 0), 'paragraph', f'{driver.GOAL} · {company}'),
                     row((0, 1, 1, 1), 'push button', 'Prepare an open application'),
                 ]
                 retained[-1]['states'].add('FOCUSED')
                 progress = row((0, 1, 1, 2), 'status bar', text=status)
-                binding = retained[:3]
-                pending = binding + retained[3:] + [progress]
+                binding = retained[:4]
+                pending = binding + retained[4:] + [progress]
                 ready = binding + [
                     row((0, 1, 2), 'landmark', stage),
                     row((0, 1, 2, 0), 'heading', stage),
@@ -976,6 +979,40 @@ class CompanyDraftWindowTests(unittest.TestCase):
                 ]
                 for node in retained + pending + full:
                     node['identity'] = node['path']
+                # The renderer moves the same live status from home to the editor.
+                ready[-1]['identity'] = progress['identity']
+                if fault in ('adjacent note', 'relocated sibling status'):
+                    note_path = (0, 2)
+                    note_status = row((*note_path, 1), 'status bar', text=status)
+                    note_status['identity'] = 'note-announcement'
+                    note_rows = [row(note_path, 'landmark', driver.NOTE_REGION), note_status]
+                    retained[1:1] = note_rows
+                    pending += note_rows
+                    ready += note_rows
+                    full += note_rows
+                    if fault == 'relocated sibling status':
+                        full = [dict(node, identity=note_status['identity']) if node['path'] == (0, 1, 2, 9)
+                                else node for node in full if node is not note_status]
+                if fault == 'duplicate local':
+                    pending += [dict(progress, path=(0, 1, 1, 3), identity='extra application status')]
+                if fault == 'substituted application':
+                    pending = [dict(node, identity='wrong application') if node is binding[2] else node
+                               for node in pending]
+                if fault == 'substituted status':
+                    ready = [dict(node, identity='substitute-status') if node['path'] == (0, 1, 2, 9)
+                             else node for node in ready]
+                    full = [dict(node, identity='substitute-status') if node['path'] == (0, 1, 2, 9)
+                            else node for node in full]
+                if fault == 'namesake application':
+                    peer = driver.company_heading(driver.PEER)
+                    ready = binding + [row((1,), 'landmark', driver.COMPANY_REGION),
+                                       row((1, 0), 'heading', peer),
+                                       row((1, 1), 'landmark', 'Open application'),
+                                       row((1, 1, 0), 'heading', 'Open application'),
+                                       row((1, 1, 1), 'landmark', stage),
+                                       row((1, 1, 1, 0), 'heading', stage)]
+                    for node in ready:
+                        node.setdefault('identity', node['path'])
                 if fault == 'foreign status':
                     pending = pending[:-1] + [dict(progress, path=(1, 2))]
                 if fault == 'lost heading':
@@ -991,9 +1028,9 @@ class CompanyDraftWindowTests(unittest.TestCase):
                     if fault == f'complete {name}':
                         full = sorted(full + competing, key=lambda node: node['path'])
                 if fault == 'complete Prepare':
-                    full = sorted(full + [retained[3], retained[4]], key=lambda node: node['path'])
+                    full = sorted(full + retained[-2:], key=lambda node: node['path'])
                 if fault == 'substituted editor':
-                    full = [dict(node, identity='replacement') if node is ready[4] else node
+                    full = [dict(node, identity='replacement') if node['path'] == panel else node
                             for node in full]
 
                 probes = [ready] if fault == 'immediate' else [pending, ready]
@@ -1025,8 +1062,9 @@ class CompanyDraftWindowTests(unittest.TestCase):
                     with self.assertRaises(CheckFailure):
                         driver.save_introduction(app, company, docs, docs[1], 'Synthetic words', 1)
 
-                good = fault in (None, 'immediate')
-                passive_refusal = fault in ('foreign status', 'lost heading', 'contradictory',
+                good = fault in (None, 'immediate', 'adjacent note')
+                passive_refusal = fault in ('foreign status', 'lost heading', 'contradictory', 'duplicate local',
+                                            'substituted application', 'substituted status', 'namesake application',
                                             *(f'passive {name}' for name in competing_stages))
                 self.assertEqual([call.args for call in app.key.call_args_list],
                                  [('Return',), ('Tab',)] if good else [('Return',)])
