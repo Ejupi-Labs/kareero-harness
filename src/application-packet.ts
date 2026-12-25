@@ -52,9 +52,9 @@ export function mountApplicationPacket(
   let cancelFeedback: (() => void) | undefined;
   let conflict: string | null = null;
   const activationLifetime = new AbortController();
+  let tab: KeyboardEvent | undefined;
   if (captured) {
     let heldActivation: string | undefined;
-    let tab: KeyboardEvent | undefined;
     let movement = 0;
     const { signal } = activationLifetime;
     const win = doc.defaultView!;
@@ -269,7 +269,9 @@ export function mountApplicationPacket(
     if (checkbox) row.append(input, caption);
     else row.append(caption, input);
     input.addEventListener('focus', () => {
-      if (captured && alive && host.contains(row) && input.matches(':focus-visible')) revealWorkspaceControl(input, row);
+      // focus precedes focusin, which consumes this Tab before the next destination.
+      if (captured && alive && host.contains(row) && ((tab && !tab.defaultPrevented) || input.matches(':focus-visible')))
+        revealWorkspaceControl(input, row);
     });
     return row;
   }
