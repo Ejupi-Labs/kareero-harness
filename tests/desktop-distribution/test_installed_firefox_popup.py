@@ -6080,8 +6080,8 @@ class FirefoxPopupControls(unittest.TestCase):
     def test_close_refuses_wrong_question_and_inexact_choices(self):
         for change, reason in (
                 ("question", "firefox-close-question"), ("foreign", "firefox-close-question"),
-                ("order", "firefox-close-choices"), ("hidden", "firefox-close-choices"),
-                ("disabled", "firefox-close-choices"), ("focus", "firefox-close-choices")):
+                ("order", "firefox-close-choice-first-order"), ("hidden", "firefox-close-choice-first-missing"),
+                ("disabled", "firefox-close-choice-first-enabled"), ("focus", "firefox-close-choice-first-focus")):
             with self.subTest(change=change):
                 rows, frame, message, buttons = self.quit_rows(nested=True)
                 if change == "question":
@@ -6182,6 +6182,49 @@ class FirefoxPopupControls(unittest.TestCase):
                     call("Return", "firefox-close-input")])
                 self.assertEqual(session.closing_surface.call_count, 5)
                 session.process.wait.assert_called_once()
+
+    def test_close_reports_the_first_refused_choice_on_either_read_without_return(self):
+        for stage in ("first", "second"):
+            for detail in ("missing", "additional", "names", "order", "ancestry", "visibility",
+                           "enabled", "position", "inventory", "focus", "focusable"):
+                with self.subTest(stage=stage, detail=detail):
+                    session = self.closing_session()
+                    original = session.closing_surface.return_value
+                    rows, frame, question, buttons = self.quit_rows()
+                    cancel, quit_button = buttons
+                    if detail == "missing":
+                        rows.remove(cancel)
+                    elif detail == "additional":
+                        path = (*cancel["path"][:-1], 10)
+                        rows.append(dict(cancel, path=path, native_path="/unexpected", name="Unexpected choice"))
+                    elif detail == "names":
+                        cancel["name"] = "Unexpected choice"
+                    elif detail == "order":
+                        cancel["name"], quit_button["name"] = quit_button["name"], cancel["name"]
+                    elif detail == "ancestry":
+                        cancel["ancestors"] = (*cancel["ancestors"][:-1], ("panel", "Other panel"))
+                        cancel["states"].discard("ENABLED")
+                    elif detail == "visibility":
+                        cancel["states"].discard("SHOWING")
+                    elif detail == "enabled":
+                        cancel["states"].discard("ENABLED")
+                    elif detail == "position":
+                        question["path"] = (*question["path"][:-1], 10)
+                    elif detail == "inventory":
+                        path = (*quit_button["path"][:-1], 11)
+                        rows.append(dict(cancel, path=path, native_path="/unexpected", role="entry"))
+                    elif detail == "focus":
+                        cancel["states"].add("FOCUSED")
+                    else:
+                        quit_button["states"].discard("FOCUSABLE")
+                    broken = (rows, frame, self.quit_tree(rows, frame))
+                    session.closing_surface.side_effect = [original, original, *([original] if stage == "second" else []), broken]
+                    with self.failure(f"firefox-close-choice-{stage}-{detail}"):
+                        session.close()
+                    self.assertEqual(session.closing_surface.call_count, 3 if stage == "first" else 4)
+                    session.key.assert_called_once_with("ctrl+q", "firefox-close-input")
+                    session.process.wait.assert_not_called()
+                    session.require_retired.assert_not_called()
 
     def test_close_refuses_replaced_prompt_then_never_retries_input(self):
         session = self.closing_session()

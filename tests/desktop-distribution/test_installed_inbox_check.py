@@ -64,6 +64,26 @@ class InstalledInboxReceiptTests(unittest.TestCase):
                 receipt['observations'].pop()
                 self.assertIsNone(check.checked_result(receipt, self.pins, 0, **options))
 
+    def test_quit_choice_reasons_are_closed_and_only_valid_at_the_terminal_checkpoint(self):
+        from test_installed_firefox_assets import expected_pins
+
+        options = dict(firefox_assets=expected_pins())
+        stop = check.FIREFOX_VISIT.index('original-records-unchanged') + 1
+        details = ('missing', 'additional', 'names', 'order', 'ancestry', 'visibility',
+                   'enabled', 'position', 'inventory', 'focus', 'focusable')
+        allowed = {f'firefox-close-choice-{stage}-{detail}' for stage in ('first', 'second') for detail in details}
+        self.assertEqual({reason for reason in check.FIREFOX_FAILURES if reason.startswith('firefox-close-choice-')}, allowed)
+        receipt = check.new_receipt(self.pins, **options)
+        receipt.update(permissionReturn='retained', recordsSha256='b' * 64)
+        for reason in allowed | {'firefox-close-choices', 'firefox-close-choice-third-focus',
+                                 'firefox-close-choice-second-raw-data'}:
+            for size in (stop - 1, stop, stop + 1):
+                with self.subTest(reason=reason, size=size):
+                    steps = check.FIREFOX_VISIT[:size]
+                    receipt.update(reason=reason, observations=list(steps), viewports=[{'width': 960, 'height': 700}] * 4)
+                    self.assertEqual(check.checked_result(receipt, self.pins, 0, **options),
+                                     receipt if size == stop and reason in allowed else None)
+
     def test_incomplete_picker_reasons_are_only_allowed_before_addon_confirmation(self):
         from test_installed_firefox_assets import expected_pins
 
