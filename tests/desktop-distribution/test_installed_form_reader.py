@@ -317,7 +317,86 @@ def reviewed_embedded_view(locator='fixture.socket'):
     return view
 
 
+def live_embedded_view(*, original_application):
+    view = reviewed_embedded_view()
+    view.web_app = EmbeddedNode('application', 84)
+    view.web_app.application = view.web_app
+    for node in (view.root, view.frame, view.host):
+        node.application = view.root
+    for node in (view.forward, view.returned, view.pane, view.document, view.field):
+        node.application = view.root if original_application else view.web_app
+    return view
+
+
+def read_live_view(view, references):
+    desktop = SimpleNamespace(childCount=1, getChildAtIndex=lambda _: view.root, clear_cache=lambda: None)
+    view.root.parent = desktop
+    at = SimpleNamespace(Registry=SimpleNamespace(getDesktop=lambda _: desktop), RELATION_LABELLED_BY='labelled-by',
+                         DESKTOP_COORDS='desktop', **{'STATE_' + flag: flag for flag in reader.STATES | {'ACTIVE', 'DEFUNCT'}})
+    gi = SimpleNamespace(GLib=SimpleNamespace(Error=RuntimeError))
+    with (patch.dict(sys.modules, {'pyatspi': at, 'gi': SimpleNamespace(repository=gi), 'gi.repository': gi}),
+          patch.object(reader, 'original_process') as original,
+          patch.object(reader, 'owned', side_effect=lambda pid, root: root == 42 and pid in (42, 84)),
+          patch.object(reader, 'proc_identity', side_effect=lambda pid: (1000, 1, str(pid)))):
+        rows = reader.read_form(42, '42', reviewed_client=view.client, references=references)
+        original.assert_has_calls([call(42, '42', reviewed=True)] * 2)
+    return reader.decode_rows(json.dumps(rows).encode(), live=True)
+
+
 class ReviewedWordReaderTests(unittest.TestCase):
+    def test_live_embedded_witness_keeps_both_real_generations_in_each_coherent_application_shape(self):
+        for original_application in (True, False):
+            with self.subTest(original_application=original_application):
+                view = live_embedded_view(original_application=original_application)
+                references = reader.LiveReferences()
+                first = read_live_view(view, references)
+                second = read_live_view(view, references)
+                self.assertEqual(first, second)
+                root, frame, host, forward, pane, document, button = first
+                root_token = root['native'][2]
+                for row in (root, frame, host):
+                    self.assertEqual(row['native'][:2], (42, '42'))
+                    self.assertEqual(row['native'][3], root_token)
+                web_rows = (forward, pane, document, button)
+                for row in web_rows:
+                    self.assertEqual(row['native'][:2], (84, '84'))
+                    self.assertEqual(row['native'][3], forward['native'][3])
+                self.assertEqual(forward['native'][3] == root_token, original_application)
+
+    def test_live_embedded_witness_refuses_mixed_missing_and_unproved_application_bindings(self):
+        for fault in ('same-process impostor', 'crossed descendant', 'unbridged web control',
+                      'missing declaration', 'changed reverse filler', 'changed application after read'):
+            with self.subTest(fault=fault):
+                view = live_embedded_view(original_application=False)
+                references = reader.LiveReferences()
+                if fault == 'same-process impostor':
+                    impostor = EmbeddedNode('application', 42)
+                    impostor.application = impostor
+                    view.frame.application = impostor
+                elif fault == 'crossed descendant':
+                    view.field.application = view.root
+                elif fault == 'unbridged web control':
+                    # The verified embedding remains. A second web-owned branch
+                    # under the desktop frame cannot borrow its application.
+                    control = EmbeddedNode('push button', 84, name='Save both Word files')
+                    control.parent = view.frame
+                    control.index = 1
+                    control.application = view.web_app
+                    view.frame.children = [view.host, control]
+                elif fault == 'missing declaration':
+                    view.document.application = None
+                else:
+                    read_live_view(view, references)
+                    if fault == 'changed reverse filler':
+                        substitute = EmbeddedNode('filler', 84, children=[view.pane])
+                        substitute.parent = view.host
+                        substitute.application = view.web_app
+                    else:
+                        for node in (view.forward, view.returned, view.pane, view.document, view.field):
+                            node.application = view.root
+                with self.assertRaises(ValueError):
+                    read_live_view(view, references)
+
     def test_complete_native_rows_are_stable_across_fresh_observations(self):
         view = reviewed_view()
         first = read_cached_roots(view.root, reviewed_client=view.client)
