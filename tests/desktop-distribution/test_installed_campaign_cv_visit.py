@@ -85,7 +85,10 @@ class VisitControls(unittest.TestCase):
         self.assertEqual(len(PRE_PACKET_REASONS), 12)
         self.assertEqual(LIBRARY_REASONS, {'word-copy-library-' + phase for phase in
                                          ('heading', 'file', 'caption', 'checkbox', 'selection', 'cv',
-                                          'role-group', 'role-labels', 'role-options', 'role-option-label',
+                                          'role-group', 'role-group-unchecked-present', 'role-group-checked-missing',
+                                          'role-group-checked-duplicate', 'role-group-scope', 'role-group-parent',
+                                          'role-group-state', 'role-group-caption',
+                                          'role-labels', 'role-options', 'role-option-label',
                                           'role-initial', 'role-pinned', 'role-focus')})
         for word_copy in (False, True):
             mode = 'word-copy' if word_copy else None

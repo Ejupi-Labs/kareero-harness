@@ -322,7 +322,7 @@ class PacketWindow(unittest.TestCase):
     def test_reports_the_exact_library_file_and_checkbox_boundaries(self):
         for fault, phase in (
             ('foreign heading', 'heading'), ('wrong version', 'file'), ('foreign checkbox', 'checkbox'),
-            ('crossed label', 'checkbox'), ('additional checked file', 'selection'), ('foreign role', 'role-group'),
+            ('crossed label', 'checkbox'), ('additional checked file', 'selection'), ('foreign role', 'role-group-scope'),
         ):
             with self.subTest(fault=fault):
                 tree = library()
