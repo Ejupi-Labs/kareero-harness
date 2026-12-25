@@ -124,8 +124,13 @@ def scoped_control(tree, heading, label, roles=BUTTONS):
     if isinstance(heading, tuple) and roles == ENTRIES:
         company, _ = heading
         description = company + ' ' + NOTE_PRIVACY
-        need('EDITABLE' in selected['states'] and selected.get('description') in (
-            description, description + ' ' + description), 'control')
+        need('EDITABLE' in selected['states'] and selected.get('description') == description, 'control')
+        if 'identity' in selected:
+            targets = selected['note_description_targets']
+            local = [row for target in targets for row in branch
+                     if row['identity'] == target and 'VISIBLE' in row['states']]
+            need(len(targets) == len(local) == 2 and
+                 [values(row) for row in local] == [{company}, {NOTE_PRIVACY}], 'control')
     return selected
 
 
@@ -220,7 +225,20 @@ def capture_tree(app, *, visit, surface, readiness_deadline=None):
                 row['states'].add('BUSY')
         row.update(path=path, identity=node)
         if not readiness and row['role'] in ENTRIES and row['name'] == 'Your private note':
-            row['description'] = desktop.relations(node, desktop.pyatspi.RELATION_DESCRIBED_BY, writing=True)
+            targets = []
+            for relation in node.getRelationSet():
+                if relation.getRelationType() != desktop.pyatspi.RELATION_DESCRIBED_BY:
+                    continue
+                count = relation.getNTargets()
+                need(0 <= count <= 2 and len(targets) + count <= 2, 'control')
+                targets.extend(relation.getTarget(index) for index in range(count))
+            row['note_description_targets'] = targets
+            for target in targets:
+                check_tree(target is not None, 'node')
+                check_tree(desktop.belongs(target.get_process_id(), pid), 'owner')
+            row['description'] = ' '.join(
+                desktop.get_text(target, writing=True) or desktop.normalize(target.name or '') for target in targets
+            )
         if not readiness and row['role'] in SELECTS:
             label = desktop.relations(node, desktop.pyatspi.RELATION_LABELLED_BY, writing=scoped_tree)
             if label:

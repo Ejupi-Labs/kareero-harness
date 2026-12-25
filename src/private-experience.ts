@@ -177,7 +177,6 @@ export function mountPrivateExperience(options: {
       input.disabled = !!active;
       input.setAttribute('data-note-focus', '');
       input.addEventListener('input', () => { draft = input.value; });
-      label.append(input);
       const save = action('Save note', () => {});
       save.type = 'submit';
       action('Cancel', cancel);
@@ -185,7 +184,7 @@ export function mountPrivateExperience(options: {
         event.preventDefault();
         if (live() && !active && !discard) void run('save');
       });
-      form.append(label, actions);
+      form.append(label, input, actions);
       panel.append(form);
     } else if (view === 'remove') {
       panel.append(paragraph('Remove the private note for ' + employer + '?'));
