@@ -58,6 +58,28 @@ class RouteReceiptTests(unittest.TestCase):
             changed = {**receipt, 'reason': f'company-draft-private-note-save-result-{fault}'}
             self.assertIsNone(check.valid_receipt(changed, route, pins, 0))
 
+    def test_passive_native_read_phases_require_the_failed_original_writer_prefix(self):
+        route = check.DRAFT_ROUTE
+        pins = {**PINS, 'fixtureSha256': 'f' * 64}
+        expected = check.required_observations(route)
+        end = expected.index('company-identified') + 1
+        receipt = check.new_receipt(route, pins)
+        receipt.update(outcome='FAIL', observations=list(expected[:end]),
+                       viewports=[{'width': 960, 'height': 700}] * 2,
+                       evidence={key: 'e' * 64 for key in ('enrollment', 'genesis', 'originals')})
+        phases = ('desktop-root', 'retained-route', 'adjacent-status', 'retained-busy-heading',
+                  'local-status', 'local-note-body')
+        for phase in phases:
+            with self.subTest(phase=phase):
+                reason = 'company-draft-private-note-save-result-passive-tree-read-' + phase
+                bounded = {**receipt, 'reason': reason}
+                self.assertEqual(check.valid_receipt(bounded, route, pins, 0), bounded)
+                for prefix in (expected[:end - 1], expected[:end + 1]):
+                    self.assertIsNone(check.valid_receipt({**bounded, 'observations': list(prefix)}, route, pins, 0))
+                self.assertIsNone(check.valid_receipt({**bounded, 'reason': reason + '-private-value'}, route, pins, 0))
+        self.assertIsNone(check.valid_receipt(
+            {**receipt, 'reason': 'company-draft-private-note-save-result-passive-tree-read-unknown'}, route, pins, 0))
+
     def test_initial_note_tree_reasons_are_closed_and_bound_to_the_failed_writer_prefix(self):
         route = check.DRAFT_ROUTE
         pins = {**PINS, 'fixtureSha256': 'f' * 64}
