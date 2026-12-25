@@ -737,6 +737,29 @@ class FormReaderTests(unittest.TestCase):
         self.assertEqual(reader.failure_message(RuntimeError('Applicant name and source')), b'reader-fault:unclassified')
         self.assertEqual(reader.failure_message(ValueError('reader-tree-final', 'Applicant name')), b'reader-fault:unclassified')
 
+    def test_reviewed_live_handle_has_closed_faults_in_validation_order(self):
+        for handle, fault in (
+            ((False, None, None, None), 'handle-process'),
+            ((17, '١', None, None), 'handle-generation'),
+            ((17, '29', ':1.private', None), 'handle-bus'),
+            ((17, '29', ':1.2', '/private-value'), 'handle-path'),
+        ):
+            with self.subTest(fault=fault):
+                self.assertEqual(reader.native_handle_fault(handle), fault)
+                error = ValueError('reader-' + fault)
+                self.assertEqual(reader.failure_message(error, reviewed=True), ('reader-fault:' + fault).encode())
+                self.assertEqual(reader.failure_message(error), b'reader-fault:unclassified')
+        self.assertIsNone(reader.native_handle_fault((17, '29', ':1.2', '/valid_path')))
+
+    def test_reviewed_serialized_handle_refusal_is_distinct(self):
+        row = dict(name='', labelled_by='', role='entry', text='', states=[], rect=None,
+                   id=0, parent=None, depth=0, native=[17, '29', ':1.2', '/hostile-value'])
+        with self.assertRaisesRegex(ValueError, '^reader-handle-serialized$'):
+            reader.decode_rows(json.dumps([row]).encode(), reviewed=True)
+        row['native'] = [17, '29', ':1.2', '/valid_path']
+        with self.assertRaisesRegex(ValueError, '^reader-handle-repeated$'):
+            reader.decode_rows(json.dumps([row, dict(row, id=1)]).encode(), reviewed=True)
+
     def test_only_a_proved_local_parent_difference_can_defer_the_first_empty_read(self):
         for kind, expected in (("local", "local-parent"), ("missing", "parent-absent"),
                                ("foreign", "parent-other"), ("application", "parent-other"),

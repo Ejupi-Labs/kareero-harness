@@ -220,7 +220,10 @@ bash() {
         boundaries = {f'reviewed-word-{stage}-{detail}'
                       for stage in ('pre-tab', 'pre-return')
                       for detail in ('client', 'foreground', 'keyboard', 'inventory',
-                                     'reader-local-parent', 'reader-unclassified', 'disagreement', 'cleanup')}
+                                     'reader-local-parent', 'reader-unclassified', 'disagreement', 'cleanup',
+                                     *('reader-' + detail for detail in ('process-generation', 'process-account',
+                                       'handle-process', 'handle-generation', 'handle-bus', 'handle-path',
+                                       'handle-repeated', 'role-missing', 'reverse-position', 'handle-serialized')))}
         self.assertTrue(boundaries <= failures - earlier_failures)
         self.assertIn('reviewed-word-folder', failures - earlier_failures)
         viewport = {'width': 960, 'height': 700}

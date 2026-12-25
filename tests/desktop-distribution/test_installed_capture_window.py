@@ -501,10 +501,16 @@ class CapturedAttachmentControls(unittest.TestCase):
         desktop.input_command = Mock(return_value="41")
         other = types.SimpleNamespace(**(vars(FIRST) | {"digest": "c" * 64}))
         before, _, _ = reviewed_save_tree("digest")
-        for after_tab in (False, True):
-            with self.subTest(after_tab=after_tab):
+        for after_tab, fault in (
+            (after_tab, fault) for after_tab in (False, True) for fault in (
+                "local-parent", "process-generation", "process-account", "handle-process",
+                "handle-generation", "handle-bus", "handle-path", "handle-repeated",
+                "role-missing", "reverse-position", "handle-serialized")
+        ):
+            with self.subTest(after_tab=after_tab, fault=fault):
                 boundary = "reviewed-word-pre-return" if after_tab else "reviewed-word-pre-tab"
-                refusal = boundary + "-reader-local-parent"
+                refusal = reader.diagnostic_reason(None, boundary, ("reader-fault:" + fault).encode())
+                self.assertEqual(refusal, boundary + "-reader-" + fault)
                 driver = Mock(window="0x29", generation="original", process=types.SimpleNamespace(pid=17))
                 driver.client.return_value = (0, 0, 960, 700)
                 mark = Mock()
