@@ -440,8 +440,31 @@ class PacketWindow(unittest.TestCase):
         sibling['position'] = 1
         tree.insert(-2, sibling)
         index['role']['parent'] = index['role']['actual_parent'] = 'sibling'
-        with self.assertRaisesRegex(actor.CopyFailure, '^word-copy-library-role-group$'):
+        with self.assertRaisesRegex(actor.CopyFailure, '^word-copy-library-role-group-parent$'):
             actor.library_choice(tree, FILE)
+
+    def test_role_group_reports_the_first_failed_predicate(self):
+        for fault in ('unchecked-present', 'checked-missing', 'checked-duplicate', 'scope', 'state', 'caption'):
+            with self.subTest(fault=fault):
+                tree = library(selected=fault != 'checked-missing')
+                index = actor.cv.index_nodes(tree)
+                choice = index['choice']
+                if fault == 'unchecked-present':
+                    choice['states'].remove('CHECKED')
+                elif fault == 'checked-missing':
+                    choice['states'].add('CHECKED')
+                elif fault == 'checked-duplicate':
+                    tree.append(dict(index['role'], id='another-role'))
+                elif fault == 'scope':
+                    tree.append(row('unrelated', None, 'section'))
+                    index['role']['parent'] = index['role']['actual_parent'] = 'unrelated'
+                elif fault == 'state':
+                    index['role']['states'].remove('VISIBLE')
+                else:
+                    index['role']['name'] += ' wrong version'
+                with self.assertRaisesRegex(actor.CopyFailure, f'^word-copy-library-role-group-{fault}$'):
+                    actor.library_choice(tree, FILE)
+        self.assertIn('word-copy-library-role-group', actor.LIBRARY_REASONS)
 
     def test_cv_space_requires_the_bound_radio_and_guards_review(self):
         def stage(focus, *, selected=False, cv_checked=False):
@@ -455,7 +478,7 @@ class PacketWindow(unittest.TestCase):
             return tree
 
         phases = {
-            'wrong group name': 'role-group', 'wrong legend inverse': 'role-labels',
+            'wrong group name': 'role-group-caption', 'wrong legend inverse': 'role-labels',
             'extra checkbox label': 'checkbox',
             'preselected': 'role-initial', 'crossed radio label': 'role-option-label',
             'missing radio label': 'role-option-label', 'missing inverse': 'role-option-label',

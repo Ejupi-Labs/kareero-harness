@@ -14,7 +14,9 @@ PRE_PACKET_REASONS = frozenset(f'word-copy-{stage}-{detail}'
     for detail in ('unreached', 'unavailable', 'lost'))
 LIBRARY_REASONS = frozenset('word-copy-library-' + phase for phase in (
     'heading', 'file', 'caption', 'checkbox', 'selection', 'cv',
-    'role-group', 'role-labels', 'role-options', 'role-option-label', 'role-initial', 'role-pinned', 'role-focus',
+    'role-group', 'role-group-unchecked-present', 'role-group-checked-missing', 'role-group-checked-duplicate',
+    'role-group-scope', 'role-group-parent', 'role-group-state', 'role-group-caption',
+    'role-labels', 'role-options', 'role-option-label', 'role-initial', 'role-pinned', 'role-focus',
 ))
 REASONS = frozenset('word-copy-' + phase for phase in (
     'original', 'library', 'review', 'save', 'packet', 'reader', 'panel', 'result', 'restart',
@@ -262,14 +264,17 @@ def library_choice(tree, document):
         or row['id'] in target['label_for_ids']
     )]
     if 'CHECKED' not in choice['states']:
-        require(not groups, 'library-role-group')
+        require(not groups, 'library-role-group-unchecked-present')
         require(target['label_for_ids'] == (choice['id'],), 'library-checkbox')
         return choice, None
 
-    group = unique(groups, 'library-role-group')
-    require(group in scope and in_file(group) and VISIBLE <= group['states']
-            and not {'EDITABLE', 'DEFUNCT'} & group['states']
-            and ' '.join(group['name'].split()) == f'Use as {caption}', 'library-role-group')
+    require(bool(groups), 'library-role-group-checked-missing')
+    group = unique(groups, 'library-role-group-checked-duplicate')
+    require(group in scope, 'library-role-group-scope')
+    require(in_file(group), 'library-role-group-parent')
+    require(VISIBLE <= group['states'] and not {'EDITABLE', 'DEFUNCT'} & group['states'],
+            'library-role-group-state')
+    require(' '.join(group['name'].split()) == f'Use as {caption}', 'library-role-group-caption')
     require(len(group['label_ids']) in (1, 2), 'library-role-labels')
     legend_id = group['label_ids'][0]
     legend = index.get(legend_id)
@@ -416,7 +421,7 @@ def pick_document_with_inverse_labels(journey, document):
     tree, _, (checkbox, role) = wait(journey, after_choice, 'library-selection')
     focus = cv.focus_leaf(tree)
     require(focus is not None and focus['id'] == checkbox['id'], 'library-selection')
-    require(role is not None, 'library-role-group')
+    require(role is not None, 'library-role-group-checked-missing')
 
     def role_controls(tree, group):
         radios, labels = role_radios(tree, group)
