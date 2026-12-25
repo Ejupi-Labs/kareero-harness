@@ -27,6 +27,7 @@ MARKER = 'source-input-account'
 SCHEMA = 'installed-linux-campaign-cv-v1'
 WORD_COPY = 'word-copy'
 WORD_SCHEMA = 'installed-linux-word-copy-v1'
+WORD_INITIAL_TREE_REASONS = {'word-copy-startup-tree', 'word-copy-input-tree'}
 PHASES = ('birth-verified', 'goal-and-facts-confirmed', 'inputs-cold-verified', 'controlled-source-verified',
           'campaign-publication-selected', 'campaign-draft-created', 'campaign-file-saved', 'campaign-file-bound',
           'live-file-confirmed', 'live-original-text-compared', 'setup-available', 'setup-cancelled', 'setup-confirmed',
@@ -186,6 +187,8 @@ def result(pins, progress, *, passed, outer=False):
                         and progress.phases[-1:] == ['campaign-file-bound'])
         word_failure = (word_copy and progress.phases
                         and progress.reason in WORD_REASONS.get(progress.phases[-1], ()))
+        if word_copy and progress.phases == ['birth-verified']:
+            word_failure = progress.reason in WORD_INITIAL_TREE_REASONS or word_failure
         if word_copy and progress.phases[-1:] == ['campaign-file-bound']:
             from installed_word_copy_window import LIBRARY_REASONS, PRE_PACKET_REASONS
             word_failure = word_failure or progress.reason in PRE_PACKET_REASONS | LIBRARY_REASONS
@@ -233,10 +236,20 @@ def native_source(home, inputs, pins):
                 raise RuntimeError('Source process did not retire.')
 
 
-def app_session(launcher, digest, sample, action, *, empty_today=False):
+def app_session(launcher, digest, sample, action, *, empty_today=False, word_inputs=False):
     with windows.Desktop(launcher, digest, sample) as desktop, desktop.launch(prepare_workspace=False) as app:
-        app.ready_ordinary(empty_today=empty_today)
-        value = action(app)
+        try:
+            app.ready_ordinary(empty_today=empty_today)
+        except windows.WindowFailure as error:
+            if word_inputs and error.reason == 'campaign-tree':
+                raise windows.WindowFailure('word-copy-startup-tree') from None
+            raise
+        try:
+            value = action(app)
+        except windows.WindowFailure as error:
+            if word_inputs and error.reason == 'campaign-tree':
+                raise windows.WindowFailure('word-copy-input-tree') from None
+            raise
         app.close()
         return value
 
@@ -279,7 +292,7 @@ def desktop_visit(archive, receipt, pins, progress):
 
         progress.reason = 'inputs'
         app_session(launcher, pins.first.desktop, sample, lambda app: actor.create_inputs(actor.Journey(app, progress.mark)),
-                    empty_today=True)
+                    empty_today=True, word_inputs=word_copy)
         inputs_snapshot = workspace.snapshot()
         changed_files(original, inputs_snapshot, added=(cv.observe.WORKSPACE + '/' + cv.FACT_DB,),
                       modified=(cv.observe.WORKSPACE + '/' + cv.GOAL_DB,))

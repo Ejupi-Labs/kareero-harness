@@ -1210,16 +1210,19 @@ class Journey:
         self.ancestry = getattr(app, 'campaign_ancestry', None)
         self.starting_document_path = getattr(app, 'campaign_document_ancestry', None)
         self.after_draft = False
+        self.word_choice_inverse_labels = False
 
     def snapshot(self):
         def reason(stage):
             return 'campaign-draft-tree-' + stage if self.after_draft else 'campaign-tree'
 
         try:
+            options = {}
             if self.after_draft:
-                rows, view = self.app.snapshot(today=True, interactive=True, interactive_diagnostics=self.after_draft)
-            else:
-                rows, view = self.app.snapshot(today=True, interactive=True)
+                options['interactive_diagnostics'] = self.after_draft
+            if self.word_choice_inverse_labels:
+                options['inverse_labels'] = True
+            rows, view = self.app.snapshot(today=True, interactive=True, **options)
         except WindowFailure as error:
             if error.reason == 'window-identity' or (self.after_draft and error.reason in POST_DRAFT_TREE_REASONS):
                 raise
@@ -1240,6 +1243,13 @@ class Journey:
                     raise
                 raise WindowFailure(reason('document')) from None
             require(path == self.starting_document_path, reason('document'))
+        if self.word_choice_inverse_labels:
+            # The actionable frame projection excludes other application
+            # branches. An inverse from one of those branches cannot vanish.
+            projected_ids = {row['id'] for row in projected}
+            require(all(isinstance(row.get('label_for_ids'), tuple) for row in rows), reason('projection'))
+            require(not any(row['id'] not in projected_ids and projected_ids.intersection(row['label_for_ids'])
+                            for row in rows), reason('projection'))
         self.ancestry = current
         return projected, view
 

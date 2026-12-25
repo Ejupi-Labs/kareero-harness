@@ -191,7 +191,13 @@ def caption_words(row):
     return {' '.join(value.split()) for value in cv.values(row) if value.strip()}
 
 
+def require_inverse_inventory(tree):
+    require(bool(tree) and all(isinstance(row.get('label_for_ids'), tuple) for row in tree),
+            'library-checkbox')
+
+
 def library_choice(tree, document):
+    require_inverse_inventory(tree)
     heading, scope = section(tree, 'Saved documents', 'library-heading')
     filename = ' '.join(f'{document.filename} · DOCX'.split())
     version = f'Version {document.version}'
@@ -236,9 +242,9 @@ def library_choice(tree, document):
     roles = [row for row in tree if row['native_role'] in cv.SELECTS and VISIBLE <= row['states']
              and (row in scope or caption_id in row['label_ids'] or
                   ' '.join(row['name'].split()) == f'Use as {caption}')]
-    caption_inverse = tuple(target.get('label_for_ids', ()))
+    caption_inverse = target['label_for_ids']
     require(not any(
-        row != target and choice['id'] in row.get('label_for_ids', ())
+        row != target and choice['id'] in row['label_for_ids']
         for row in tree
     ), 'library-checkbox')
     if not roles:
@@ -252,13 +258,13 @@ def library_choice(tree, document):
     require((caption_id not in labels) if partial else (caption_id in labels), 'library-role')
     label = index.get(next(iter(labels - {caption_id})))
     require(label in scope and cv.values(label) == {'Use as'} and VISIBLE <= label['states'], 'library-role')
-    label_inverse = tuple(label.get('label_for_ids', ()))
+    label_inverse = label['label_for_ids']
     if partial or label_inverse:
         require(label_inverse == (role['id'],), 'library-role')
     if partial or caption_inverse:
         require(len(caption_inverse) == 2 and set(caption_inverse) == {choice['id'], role['id']}, 'library-role')
     require(not any(
-        row not in (label, target) and role['id'] in row.get('label_for_ids', ())
+        row not in (label, target) and role['id'] in row['label_for_ids']
         for row in tree
     ), 'library-role')
     group = index[row_id]
@@ -281,13 +287,23 @@ def focus_library(journey, selector, phase):
 
 
 def pick_document(journey, document):
+    journey.word_choice_inverse_labels = True
+    try:
+        pick_document_with_inverse_labels(journey, document)
+    finally:
+        journey.word_choice_inverse_labels = False
+
+
+def pick_document_with_inverse_labels(journey, document):
     def library_arrived(tree):
+        require_inverse_inventory(tree)
         return section(tree, 'Saved documents', 'library-heading') if has(tree, 'Saved documents', {'heading'}) else None
 
     tree, _, (heading, _) = wait(journey, library_arrived, 'library-heading')
     library_context = cv.form_context(tree, heading, 'Saved documents')
 
     def loaded(tree):
+        require_inverse_inventory(tree)
         heading, scope = section(tree, 'Saved documents', 'library-heading')
         require(cv.form_context(tree, heading, 'Saved documents') == library_context, 'library-heading')
         if has(tree, LIBRARY_LOADING):

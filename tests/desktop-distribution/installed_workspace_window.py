@@ -413,12 +413,13 @@ def reading_role(role, child_count):
     return 'section-text' if role == 'section' and child_count == 0 else role
 
 
-def accessible_rows(owner, *, today=False, interactive=False, interactive_diagnostics=False):
+def accessible_rows(owner, *, today=False, interactive=False, interactive_diagnostics=False, inverse_labels=False):
     import pyatspi as at
     from gi.repository import GLib
     errors = (GLib.Error, RuntimeError, AttributeError, NotImplementedError, ValueError, OSError, IndexError)
     reason = 'today-tree' if today else 'accessibility-unavailable'
     default_reason = reason
+    require(not inverse_labels or interactive, reason)
 
     def diagnostic(stage):
         return 'campaign-draft-tree-' + stage if interactive_diagnostics else default_reason
@@ -531,7 +532,8 @@ def accessible_rows(owner, *, today=False, interactive=False, interactive_diagno
         if interactive:
             reason = diagnostic('relations')
             row['label_ids'] = related(node, at.RELATION_LABELLED_BY)
-            row['label_for_ids'] = related(node, at.RELATION_LABEL_FOR)
+            if inverse_labels:
+                row['label_for_ids'] = related(node, at.RELATION_LABEL_FOR)
             row['description_ids'] = related(node, at.RELATION_DESCRIBED_BY)
             if role == 'combo box':
                 reason = diagnostic('selection')
@@ -569,7 +571,7 @@ def accessible_rows(owner, *, today=False, interactive=False, interactive_diagno
                         and (node.description or '') == row['description'], reason)
                 reason = diagnostic('recheck-relations')
                 require(related(node, at.RELATION_LABELLED_BY) == row['label_ids']
-                        and related(node, at.RELATION_LABEL_FOR) == row['label_for_ids']
+                        and (not inverse_labels or related(node, at.RELATION_LABEL_FOR) == row['label_for_ids'])
                         and related(node, at.RELATION_DESCRIBED_BY) == row['description_ids'], reason)
                 if 'selection' in row:
                     reason = diagnostic('recheck-selection')
@@ -663,11 +665,15 @@ class Window:
         require(result[2] > 0 and result[3] > 0, 'window-identity')
         return result
 
-    def snapshot(self, *, today=False, interactive=False, interactive_diagnostics=False):
+    def snapshot(self, *, today=False, interactive=False, interactive_diagnostics=False, inverse_labels=False):
         self.active()
-        if interactive_diagnostics:
-            rows = accessible_rows(self.process.pid, today=today, interactive=interactive,
-                                   interactive_diagnostics=interactive_diagnostics)
+        if interactive_diagnostics or inverse_labels:
+            options = {}
+            if interactive_diagnostics:
+                options['interactive_diagnostics'] = interactive_diagnostics
+            if inverse_labels:
+                options['inverse_labels'] = True
+            rows = accessible_rows(self.process.pid, today=today, interactive=interactive, **options)
         else:
             rows = (accessible_rows(self.process.pid, today=today, interactive=True) if interactive
                     else accessible_rows(self.process.pid, today=today))
