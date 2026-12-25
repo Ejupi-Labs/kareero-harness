@@ -2874,6 +2874,121 @@ class LiveInspect(unittest.TestCase):
             ArrivalNode('definition', value, details)
         return outcome, compare, details
 
+    @staticmethod
+    def native_pairs(details, *, wrapped):
+        leaves = details.children[1:]
+        details.children[1:] = []
+        container = ArrivalNode('description list', parent=details)
+        for offset in range(0, len(leaves), 2):
+            term, value = leaves[offset:offset + 2]
+            pair = ArrivalNode('section', parent=container) if wrapped else container
+            term.role, value.role = 'description term', 'description value'
+            term.parent = value.parent = pair
+            pair.children.extend((term, value))
+        return leaves
+
+    def test_native_description_values_complete_the_original_receipt_after_one_return(self):
+        for wrapped in (True, False):
+            with self.subTest(wrapped=wrapped):
+                fixture = self.saved()
+                lineage = fixture.file.lineage['lineage']
+                lineage['exportedReview']['reviewDigest'] = lineage['root']['reviewDigest']
+
+                def key(_):
+                    self.back(fixture)
+                    _, _, details = self.confirmed(fixture)
+                    details.children[-1].name = lineage['root']['reviewDigest']
+                    self.native_pairs(details, wrapped=wrapped)
+
+                fixture.journey.key.side_effect = key
+                with self.clock():
+                    self.run_live(fixture)
+                fixture.journey.key.assert_called_once_with('Return')
+                self.assertEqual([call.args[0] for call in fixture.journey.mark.call_args_list],
+                                 ['live-file-confirmed', 'live-original-text-compared'])
+
+    def test_native_description_values_stay_with_their_exact_pairs_and_receipt(self):
+        for fault in ('missing', 'duplicate', 'wrong term', 'foreign owner', 'wrong position',
+                      'sibling list', 'sibling receipt', 'conflicting value', 'other role'):
+            with self.subTest(fault=fault):
+                fixture = self.saved()
+
+                def key(_):
+                    self.back(fixture)
+                    _, _, details = self.confirmed(fixture)
+                    term, value, next_term, next_value, *_ = self.native_pairs(details, wrapped=True)
+                    pair = term.parent
+                    if fault == 'missing':
+                        pair.children.remove(value)
+                    elif fault == 'duplicate':
+                        ArrivalNode('description value', value.name, pair)
+                    elif fault == 'wrong term':
+                        pair.children[1], next_term.parent.children[1] = next_value, value
+                        value.parent, next_value.parent = next_term.parent, pair
+                    elif fault == 'foreign owner':
+                        value.pid = 86
+                    elif fault == 'wrong position':
+                        pair.children.reverse()
+                    elif fault == 'sibling list':
+                        pair.children.remove(value)
+                        value.parent = ArrivalNode('description list', parent=details)
+                        value.parent.children.append(value)
+                    elif fault == 'sibling receipt':
+                        pair.children.remove(value)
+                        value.parent = ArrivalNode('grouping', parent=fixture.editor)
+                        value.parent.children.append(value)
+                    elif fault == 'conflicting value':
+                        value.name += ' mismatched'
+                    else:
+                        value.role = 'push button'
+
+                fixture.journey.key.side_effect = key
+                with self.clock(), self.assertRaisesRegex(cv.WindowFailure, '^campaign-draft-original-inspect-read$'):
+                    self.run_live(fixture)
+                fixture.journey.key.assert_called_once_with('Return')
+                fixture.journey.activate.assert_not_called()
+                fixture.journey.mark.assert_not_called()
+
+    def test_compare_reads_repeated_fact_revision_labels_in_their_own_pairs(self):
+        fixture = self.saved()
+        self.back(fixture)
+        _, compare, details = self.confirmed(fixture)
+        compare.name = cv.action_label('Back to file check', self.version)
+        self.native_pairs(details, wrapped=True)
+        ArrivalNode('paragraph', cv.MATCHES, fixture.panel)
+        inputs = SimpleNamespace(facts=[
+            {'id': 'first-fact', 'revision': 'first-revision', 'contribution': 'First original contribution'},
+            {'id': 'second-fact', 'revision': 'second-revision', 'contribution': 'Second original contribution'},
+        ])
+        passages = ArrivalNode('list', parent=fixture.panel)
+        for wording, caption in [(cv.ROLE, 'Opportunity'), *[
+            (item['contribution'], f'Profile fact {n}') for n, item in enumerate(inputs.facts, 1)
+        ]]:
+            item = ArrivalNode('list item', parent=passages)
+            ArrivalNode('paragraph', wording, item)
+            ArrivalNode('paragraph', caption, item)
+        sources = ArrivalNode('section', parent=fixture.panel)
+        ArrivalNode('heading', 'Text sources', sources)
+        for number, item in enumerate(inputs.facts, 1):
+            ArrivalNode('term', f'Profile fact {number}', sources)
+            ArrivalNode('definition', item['id'], sources)
+            ArrivalNode('term', 'Fact revision', sources)
+            ArrivalNode('definition', item['revision'], sources)
+        leaves = self.native_pairs(sources, wrapped=False)
+        groups = cv.comparison_groups(fixture.projection(), fixture.file, inputs)
+        self.assertEqual([[row['id'] for row in pair] for pair in groups[-4:]],
+                         [leaves[i:i + 2] for i in range(0, 8, 2)])
+        leaves[3].name, leaves[7].name = leaves[7].name, leaves[3].name
+        with self.assertRaisesRegex(cv.WindowFailure, '^campaign-comparison$'):
+            cv.comparison_groups(fixture.projection(), fixture.file, inputs)
+
+    def test_description_value_cannot_supply_a_generic_file_identity(self):
+        fixture = self.saved()
+        original = next(child for child in fixture.editor.children if child.name == cv.FILENAME)
+        original.role = 'description value'
+        with self.assertRaisesRegex(cv.WindowFailure, '^campaign-draft-original-file-name$'):
+            cv.saved_file_identity(fixture.projection())
+
     def back(self, fixture):
         fixture.activation.name = cv.action_label('Back', self.version)
 
