@@ -388,26 +388,28 @@ fn verify_schema(db: &Connection) -> Result<()> {
 }
 
 fn verify_version_schema(db: &Connection, expected_version: i64) -> Result<()> {
-    let mut schemas = vec![
+    let schemas = [
         ("inspection_profile", PROFILE_SCHEMA),
         ("inspection_reservations", RESERVATION_SCHEMA),
         ("inspection_reservations_by_file", BINDING_INDEX),
     ];
     #[cfg(target_os = "linux")]
-    if expected_version == passages::VERSION {
-        schemas.extend(passages::SCHEMA);
-    } else if expected_version != VERSION {
-        return Err(CustodyUnavailable);
-    }
+    let schemas = match expected_version {
+        VERSION => schemas.to_vec(),
+        passages::VERSION => schemas.into_iter().chain(passages::SCHEMA).collect(),
+        _ => return Err(CustodyUnavailable),
+    };
     #[cfg(not(target_os = "linux"))]
     if expected_version != VERSION {
         return Err(CustodyUnavailable);
     }
-    let (application, version, objects): (i64, i64, usize) = db.query_row(
+    let (application, version, objects): (i64, i64, i64) = db.query_row(
         "SELECT application_id,user_version,(SELECT count(*) FROM sqlite_schema WHERE sql IS NOT NULL) FROM pragma_application_id,pragma_user_version",
         [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     ).checked()?;
-    if (application, version, objects) != (APPLICATION, expected_version, schemas.len()) {
+    if (application, version, usize::try_from(objects).checked()?)
+        != (APPLICATION, expected_version, schemas.len())
+    {
         return Err(CustodyUnavailable);
     }
     for (name, expected) in schemas {

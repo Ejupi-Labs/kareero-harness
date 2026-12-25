@@ -816,21 +816,21 @@ fn commit_passages(
             }
             let Ok(page_size) = bound
                 .db
-                .query_row("PRAGMA page_size", [], |row| row.get::<_, u64>(0))
+                .query_row("PRAGMA page_size", [], |row| row.get::<_, u32>(0))
             else {
                 return Refused;
             };
-            let Some(limit) = LEDGER_LIMIT.checked_div(page_size) else {
+            let Some(limit) = LEDGER_LIMIT.checked_div(u64::from(page_size)) else {
                 return Refused;
             };
             let Ok(actual_limit) = bound.db.query_row(
                 format!("PRAGMA max_page_count={limit}").as_str(),
                 [],
-                |row| row.get::<_, u64>(0),
+                |row| row.get::<_, u32>(0),
             ) else {
                 return Refused;
             };
-            if actual_limit != limit || !intact() {
+            if u64::from(actual_limit) != limit || !intact() {
                 return Refused;
             }
             let Ok(tx) = bound

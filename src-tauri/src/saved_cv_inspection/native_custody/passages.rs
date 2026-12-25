@@ -97,10 +97,11 @@ pub(super) fn initialize_head(db: &Connection, generation: Uuid) -> Result<()> {
 
 pub(super) fn read_ledger(db: &Connection, generation: Uuid) -> Result<Vec<StoredPassage>> {
     verify_version_schema(db, VERSION)?;
-    let (heads, ledger_generation, count, head): (usize, String, usize, Option<String>) = db.query_row(
+    let (heads, ledger_generation, count, head): (i64, String, i64, Option<String>) = db.query_row(
         "SELECT (SELECT count(*) FROM inspection_passage_head),generation,confirmations,last_digest FROM inspection_passage_head WHERE singleton=1",
         [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
     ).checked()?;
+    let count = usize::try_from(count).checked()?;
     if heads != 1 || ledger_generation != generation.to_string() || count > MAX_RECORDS {
         return Err(CustodyUnavailable);
     }
@@ -112,13 +113,14 @@ pub(super) fn read_ledger(db: &Connection, generation: Uuid) -> Result<Vec<Store
     let mut latest = BTreeMap::<String, usize>::new();
     let mut previous = None;
     while let Some(row) = rows.next().checked()? {
-        let (ordinal, operation, file, payload, digest): (usize, String, String, String, String) = (
+        let (ordinal, operation, file, payload, digest): (i64, String, String, String, String) = (
             row.get(0).checked()?,
             row.get(1).checked()?,
             row.get(2).checked()?,
             row.get(3).checked()?,
             row.get(4).checked()?,
         );
+        let ordinal = usize::try_from(ordinal).checked()?;
         let record: StoredPassage = serde_json::from_str(&payload).checked()?;
         let confirmation = &record.confirmation;
         let predecessor = latest.get(&file).map(|index| &records[*index]);
@@ -234,10 +236,11 @@ pub(super) fn append_record(
         return Err(CustodyUnavailable);
     }
     let digest = sha256(payload.as_bytes());
+    let ordinal = i64::try_from(record.ordinal).checked()?;
     tx.execute(
         "INSERT INTO inspection_passages VALUES(?1,?2,?3,?4,?5)",
         params![
-            record.ordinal,
+            ordinal,
             operation.to_string(),
             claim.file_version_id,
             payload,
@@ -247,7 +250,7 @@ pub(super) fn append_record(
     .checked()?;
     let changed = tx.execute(
         "UPDATE inspection_passage_head SET confirmations=?1,last_digest=?2 WHERE singleton=1 AND generation=?3 AND confirmations=?4 AND last_digest IS ?5",
-        params![record.ordinal, digest, generation.to_string(), existing.len(), previous_digest],
+        params![ordinal, digest, generation.to_string(), ordinal - 1, previous_digest],
     ).checked()?;
     if changed != 1 {
         return Err(CustodyUnavailable);
