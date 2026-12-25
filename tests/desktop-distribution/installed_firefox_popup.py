@@ -3291,6 +3291,7 @@ class FirefoxSession:
         self.preopen_notification = None
         self.preopen_tree = None
         self.quit_tab_binding = None
+        self.quit_hidden_tabs = frozenset()
         self.preopen_application_name = None
         self.preopen_popup = None
         self.preopen_toolbar_clicked = False
@@ -4930,7 +4931,8 @@ class FirefoxSession:
         except OSError:
             raise CheckFailure(reason) from None
 
-    def closing_surface(self, *, after_request=False, allow_unselected=False, bind_tabs=False):
+    def closing_surface(self, *, after_request=False, allow_unselected=False, bind_tabs=False,
+                        reduced_question=False):
         phase = "after" if after_request else "before"
 
         def refusal(detail):
@@ -4992,14 +4994,14 @@ class FirefoxSession:
         context = (app["registration"], native_identity(app), native_identity(frame), frame["caption"])
         selected = refusal("tab-selection")
         tree = native_menu_tree(rows, context, self.process.pid, refusal("native-topology"),
-                                selection_reason=selected, allow_unselected=after_request and allow_unselected)
+                                selection_reason=selected, allow_unselected=after_request and (allow_unselected or reduced_question))
         tabs = [row for row in chrome if row["role"] == "page tab"]
         require(not any("SELECTED" in row["states"] and not VISIBLE <= row["states"] for row in tabs), selected)
         original = self.preopen_tree.selected
         require(tree.selected in (None, original), selected)
         present = native_tab_inventory(tree)
         expected = native_tab_inventory(self.preopen_tree)
-        retiring = after_request and allow_unselected and present < expected
+        retiring = after_request and (allow_unselected or reduced_question) and present < expected
         second = after_request and not allow_unselected
         second_reason = "firefox-close-after-tab-second-inventory"
         inventory_reason = (second_reason if second else "firefox-close-after-tab-set") if after_request else (
@@ -5019,6 +5021,8 @@ class FirefoxSession:
             if bind_tabs:
                 require(not after_request and tree.selected == original, selected)
                 self.quit_tab_binding = visibility
+                self.quit_hidden_tabs = frozenset(identity for identity, row in witnessed.items()
+                                                  if not row["states"] & (VISIBLE | {"SELECTED"}))
             if after_request:
                 require(self.quit_tab_binding is not None, inventory_reason)
                 require(all(self.quit_tab_binding.get(identity) is visible for identity, visible in visibility.items()),
@@ -5198,6 +5202,13 @@ class FirefoxSession:
         self.closed = True
         self.mark("firefox-closed")
 
+    def reduced_quit_tabs(self, rows, tree):
+        # closing_surface has already joined these paths to exact owned native rows.
+        tabs = {row["path"]: row for row in native(rows) if row["role"] == "page tab"}
+        return tuple((path, identity, visible, tabs[path]["name"],
+                      frozenset(tabs[path]["states"] & (VISIBLE | {"SELECTED"})))
+                     for path, identity, visible in tree.nodes if identity[2] == "page tab")
+
     def close(self):
         require(not self.closed and not self.close_started and self.send_started and self.process is not None
                 and self.observations == list(FIREFOX_STEPS[:-1]), CLOSE_BROWSER)
@@ -5235,16 +5246,28 @@ class FirefoxSession:
                 self.finish_close(deadline, timeout_reason=CLOSE_TREE_LOST)
                 return
             prompt = quit_prompt(rows, frame, tree, self.process.pid)
-            retiring = native_tab_inventory(tree) < native_tab_inventory(self.preopen_tree)
-            if retiring or tree.selected is None:
-                reason = "firefox-close-after-tab-retirement-timeout" if retiring else CLOSE_SELECTION_LOST
-                require(prompt is None, "firefox-close-after-tab-reduced-question" if retiring else reason)
+            missing_tabs = native_tab_inventory(self.preopen_tree) - native_tab_inventory(tree)
+            if prompt is None and (missing_tabs or tree.selected is None):
+                reason = "firefox-close-after-tab-retirement-timeout" if missing_tabs else CLOSE_SELECTION_LOST
                 self.close_selection_lost(rows, frame, tree)
                 self.finish_close(deadline, timeout_reason=reason)
                 return
             if prompt is not None:
+                tab_proof = None
+                if missing_tabs:
+                    require(tree.selected == self.preopen_tree.selected and tree.selected is not None
+                            and missing_tabs <= self.quit_hidden_tabs, "firefox-close-after-tab-reduced-question")
+                    tab_proof = self.reduced_quit_tabs(rows, tree)
+                else:
+                    require(tree.selected is not None, CLOSE_SELECTION_LOST)
                 try:
-                    rows, frame, tree = self.closing_surface(after_request=True)
+                    if tab_proof is None:
+                        rows, frame, tree = self.closing_surface(after_request=True)
+                    else:
+                        rows, frame, tree = self.closing_surface(after_request=True, reduced_question=True)
+                        require(tree.selected == self.preopen_tree.selected
+                                and self.reduced_quit_tabs(rows, tree) == tab_proof,
+                                "firefox-close-after-tab-second-inventory")
                 except FirefoxTreeIncomplete:
                     raise CheckFailure(CLOSE_TREE_LOST) from None
                 require(quit_prompt(rows, frame, tree, self.process.pid, stage=QuitChoiceStage.SECOND) == prompt,
