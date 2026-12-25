@@ -441,8 +441,18 @@ describe('finishing a public Browser application after the save acknowledgement 
       // The control itself is just visible. The question wraps below the fold.
       vi.spyOn(control, 'getBoundingClientRect').mockReturnValue(new DOMRect(30, bottom - 25, 16, 16));
       vi.spyOn(pair, 'getBoundingClientRect').mockReturnValue(new DOMRect(20, bottom - 44, 310, 110));
+      const sequence = [...panel.querySelectorAll<HTMLElement>('button:enabled, input:enabled, textarea:enabled')]
+        .filter(node => visible(node) && node.tabIndex >= 0);
+      const index = sequence.indexOf(control);
+      expect(index).toBeGreaterThan(0);
+      const previous = sequence[index - 1];
+      previous.focus();
+      await settle();
+      expect(document.activeElement).toBe(previous);
       scroll.mockClear();
+      expect(previous.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))).toBe(true);
       control.focus();
+      control.dispatchEvent(new KeyboardEvent('keyup', { key: 'Tab', bubbles: true }));
       await settle();
       expect(document.activeElement).toBe(control);
       expect(scroll).toHaveBeenCalledExactlyOnceWith({ top: window.scrollY + 76, behavior: 'instant' });
