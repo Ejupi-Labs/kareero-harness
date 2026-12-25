@@ -125,9 +125,10 @@ export function mountApplicationPacket(
   const localListing = captured || manual;
   const recovery = localListing ? enteredPacketRecovery(doc, scope, key) : null;
   let unreadable = false;
-  let needsFreshReview = false;
+  let freshReviewReason: string | null = null;
   let preserveFocus = false;
   const closedNotice = 'Unfinished save closed. No new version was saved.';
+  const refusedNotice = 'The reviewed version can no longer be saved.';
 
   function here() {
     return alive && (!manual || host.isConnected);
@@ -185,7 +186,7 @@ export function mountApplicationPacket(
       }
     }
     draw(manual);
-    if (manual && needsFreshReview) void reloadAfterClosure();
+    if (manual && freshReviewReason) void reloadManualReview();
     else load();
   }
 
@@ -562,7 +563,7 @@ export function mountApplicationPacket(
     save: 'Saving the reviewed CV and letter…',
     check: 'Checking this save…',
     close: 'Closing the unfinished save…',
-    reload: closedNotice + ' Loading the current listing and saved versions…',
+    reload: 'Loading the current listing and saved versions…',
     export: 'Exporting the Word documents…',
   };
   async function action<T>(
@@ -577,8 +578,10 @@ export function mountApplicationPacket(
     // In-place Save protects the commands individually. Its status must
     // remain live outside any aria-busy subtree.
     if (!settleInPlace) host.setAttribute('aria-busy', 'true');
-    announce(progress[kind]);
+    const reloadReason = kind === 'reload' ? freshReviewReason : null;
+    announce(reloadReason ? reloadReason + ' ' + progress.reload : progress[kind]);
     visit = followPacketVisit(host);
+    let reloadManualDraft = false;
     const manualRead = manual && (kind === 'load' || kind === 'check' || kind === 'close' || kind === 'reload');
     function mayFinish() {
       if (manualRead && focusOutsidePacket()) {
@@ -592,8 +595,8 @@ export function mountApplicationPacket(
       const result = await read();
       if (!here()) return;
       if (kind !== 'export' && !mayFinish()) {
-        announce(pending ? 'Check this save to confirm the result.' : kind === 'reload'
-          ? closedNotice + ' Your place was kept. Load the packet again to continue.'
+        announce(pending ? 'Check this save to confirm the result.' : reloadReason
+          ? reloadReason + ' Your place was kept. Load the packet again to continue.'
           : 'Your place was kept. Choose the action again to continue.');
         return;
       }
@@ -612,16 +615,24 @@ export function mountApplicationPacket(
           visit.current() && remember(null)) {
         const retained = preview?.reviewed.draft;
         preview = null;
-        choosing = !retained && !!context?.history.length;
-        notice = 'The reviewed version can no longer be saved. Check the current listing and facts, then review again.';
-        if (retained) correct(retained);
-        draw(true);
-        if (retained) offerRefresh();
+        if (manual) {
+          if (retained) draft = structuredClone(retained);
+          freshReviewReason = refusedNotice;
+          notice = freshReviewReason;
+          reloadManualDraft = true;
+          draw(true);
+        } else {
+          choosing = !retained && !!context?.history.length;
+          notice = refusedNotice + ' Check the current listing and facts, then review again.';
+          if (retained) correct(retained);
+          draw(true);
+          if (retained) offerRefresh();
+        }
       } else if (kind === 'save' && retry && code === 'packet_review_expired') {
         announce('The review expired. The earlier save may still finish. Check it again before making another version.');
-      } else if (kind === 'reload') {
+      } else if (reloadReason) {
         if (recovery?.read() !== null) unreadable = true;
-        const feedback = closedNotice + (unreadable
+        const feedback = reloadReason + (unreadable
           ? ' Read the current save status before continuing.'
           : ' The listing and facts could not be loaded. Load the packet again or go back.');
         if (unreadable && mayFinish()) {
@@ -652,6 +663,7 @@ export function mountApplicationPacket(
         settleInPlace?.();
       }
     }
+    if (reloadManualDraft && here()) await reloadManualReview();
   }
   function offerRefresh() {
     const panel = host.querySelector<HTMLElement>('.packet-editor');
@@ -684,6 +696,7 @@ export function mountApplicationPacket(
     });
   }
   function showVersion(value: Saved, message = '') {
+    freshReviewReason = null;
     saved = value;
     if (entry?.origin === 'agent' && value.operation.operationId === entry.packet?.operationId)
       originalSelection = value;
@@ -807,12 +820,13 @@ export function mountApplicationPacket(
       draw(true);
     });
   }
-  async function reloadAfterClosure() {
-    if (!manual || !recovery || !here() || !needsFreshReview || pending) return;
+  async function reloadManualReview() {
+    const reason = freshReviewReason;
+    if (!manual || !recovery || !here() || !reason || pending) return;
     function slotAvailable() {
       if (recovery?.read() === null) return true;
       unreadable = true;
-      notice = closedNotice + ' Read the current save status before continuing.';
+      notice = reason + ' Read the current save status before continuing.';
       return false;
     }
     if (!slotAvailable()) {
@@ -825,8 +839,8 @@ export function mountApplicationPacket(
         return;
       }
       context = current;
-      needsFreshReview = false;
-      notice = closedNotice + ' Review the documents again before saving.';
+      freshReviewReason = null;
+      notice = reason + ' Review the documents again before saving.';
       if (draft) correct(draft);
       else draft = blank(current);
       draw(true);
@@ -855,12 +869,12 @@ export function mountApplicationPacket(
         return;
       }
       preview = saved = null;
-      needsFreshReview = true;
+      freshReviewReason = closedNotice;
       notice = closedNotice;
       closed = true;
       draw(true);
     });
-    if (closed && here()) await reloadAfterClosure();
+    if (closed && here()) await reloadManualReview();
   }
   function panelFocus(key: string) {
     [...host.querySelectorAll<HTMLElement>('[data-packet-focus]')]
@@ -1063,7 +1077,7 @@ export function mountApplicationPacket(
     const message = el('p', [notice, storageWarning].filter(Boolean).join(' '));
     message.setAttribute('role', 'status');
     panel.append(message);
-    if (manual && (unreadable || pending || needsFreshReview || (!context && !saved))) {
+    if (manual && (unreadable || pending || freshReviewReason || (!context && !saved))) {
       const entry = api.enteredJob;
       if (entry && entry.listing.goalId === scope.goalId && 'manual:' + entry.listing.listingId === scope.vacancyId) {
         panel.append(el('h3', entry.listing.title));
@@ -1071,8 +1085,8 @@ export function mountApplicationPacket(
         panel.append(el('p', 'Entered manually · Listing ID ' + entry.listing.listingId));
       }
     }
-    if (needsFreshReview && !pending && !unreadable) {
-      panel.append(button('Load packet', () => void reloadAfterClosure()));
+    if (freshReviewReason && !pending && !unreadable) {
+      panel.append(button('Load packet', () => void reloadManualReview()));
     } else if (!context && !saved && (!recovery || (!pending && !unreadable))) {
       panel.append(button('Load packet', load));
     } else if (unreadable) {
@@ -1126,7 +1140,7 @@ export function mountApplicationPacket(
         draw(true);
       }));
     } else if (!choosing) editor(panel);
-    if (context && !pending && !unreadable && !needsFreshReview && context.history.length) panel.append(historyPanel());
+    if (context && !pending && !unreadable && !freshReviewReason && context.history.length) panel.append(historyPanel());
     const backButton = button('Back to listing', () => requestBack(backButton), false, true);
     backButton.setAttribute('data-packet-back', '');
     panel.append(backButton);
