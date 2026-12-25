@@ -1035,7 +1035,7 @@ class DraftArrival:
     def wait(self):
         processed = 0
         save = self.stage == 'save'
-        schedule = SaveArrivalSchedule() if save else None
+        schedule = SaveArrivalSchedule() if self.stage in ('save', 'inspect') else None
         if schedule is not None:
             schedule.delay(time.monotonic(), True)
         try:
@@ -1044,7 +1044,7 @@ class DraftArrival:
                 self.need(not self.overflow, 'signal')
                 notified = []
                 saved_notification = False
-                if save:
+                if schedule is not None:
                     self.journey.app.active()
                     self.current_registration()
                 while self.queue:
@@ -1057,15 +1057,17 @@ class DraftArrival:
                     notified.append(target)
                 self.need(not self.overflow, 'signal')
                 if schedule is not None:
-                    # Even a verified saved notification may precede the settled
-                    # editor projection. It still cannot replace the complete read.
+                    # Notifications can arrive before the full native projection
+                    # has settled. The bounded pause supplies no result evidence.
                     delay = schedule.delay(time.monotonic(), any(target is not None for target in notified))
                     if delay > 0:
                         time.sleep(min(.04, delay, max(0, self.deadline - time.monotonic())))
                         continue
-                    if not saved_notification and self.save_still_pending():
+                    if save and not saved_notification and self.save_still_pending():
                         time.sleep(min(.04, max(0, self.deadline - time.monotonic())))
                         continue
+                    if not save:
+                        schedule = None  # Inspect coalesces only before its first full read.
                 if self.stage == 'inspect':
                     self.journey.app.active()
                 self.current_registration()
@@ -2471,8 +2473,10 @@ def inspection_message(file, state):
 def check_record(journey, file, expected):
     journey.activate(action_label('Check inspection record', file.document.version), 'campaign-setup')
     message = inspection_message(file, expected)
-    detail = ('Inspection records have not been set up for this workspace.' if expected == 'Setup available'
-              else 'No inspection attempt is recorded for this version.')
+    detail = ('Inspection records have not been set up for this workspace. '
+              'Setting them up here supports recording required passages for each saved version. '
+              'Earlier inspection records keep their original capabilities.'
+              if expected == 'Setup available' else 'No inspection attempt is recorded for this version.')
     journey.read(f'{message}. {detail} Page inspection is unavailable.', reason='campaign-setup')
 
 
@@ -2486,7 +2490,8 @@ def setup_record(journey, workspace, file):
     for action in ('Cancel', 'Confirm setup'):
         journey.activate(action_label('Set up inspection records', version), reason)
         message = inspection_message(file, 'Set up inspection records')
-        journey.read(f'{message}. Workspace location: {workspace.root}. This establishes one local workspace record. Page inspection is unavailable.', reason=reason)
+        journey.read(f'{message}. Workspace location · {workspace.root}. This establishes one local workspace record '
+                     'with support for confirming required passages. Page inspection is unavailable.', reason=reason)
         require(workspace.snapshot() == baseline, reason)
         journey.activate(action_label(action, version), reason)
         if action == 'Cancel':
