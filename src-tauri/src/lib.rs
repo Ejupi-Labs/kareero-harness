@@ -518,6 +518,8 @@ pub fn run() {
             campaign_materials_commands::inspection::check_saved_campaign_cv_inspection,
             #[cfg(all(target_os = "linux", feature = "cv-inspection-workspace"))]
             campaign_materials_commands::inspection::setup_saved_campaign_cv_inspection,
+            #[cfg(all(target_os = "linux", feature = "cv-inspection-workspace"))]
+            campaign_materials_commands::inspection::saved_campaign_cv_passages,
             campaign_materials_commands::take_over_campaign_cv_draft,
             campaign_materials_commands::read_campaign_cv_save_recovery,
             campaign_materials_commands::stage_campaign_cv_order_save,

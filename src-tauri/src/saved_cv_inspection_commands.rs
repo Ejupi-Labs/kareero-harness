@@ -2,6 +2,8 @@
 
 #[path = "saved_cv_inspection_consent.rs"]
 mod consent;
+#[path = "saved_cv_passage_commands.rs"]
+pub(crate) mod passage_actions;
 
 use crate::{
     applicant_enrollment_bootstrap::linux::{
@@ -87,23 +89,28 @@ enum Action {
     Cancel(Uuid),
 }
 
+fn confirmation_uuid(input: &Value) -> Option<Uuid> {
+    let code = input.as_str()?;
+    if code.len() != 36 {
+        return None;
+    }
+    let id = Uuid::parse_str(code).ok()?;
+    if id.get_version_num() != 4
+        || id.get_variant() != uuid::Variant::RFC4122
+        || id.to_string() != code
+    {
+        return None;
+    }
+    Some(id)
+}
+
 fn parse_action(input: &Value) -> Option<(Action, &Value)> {
     let object = input.as_object()?;
     let reference = object.get("reference")?;
     let action = match (object.get("action")?.as_str()?, object.len()) {
         ("prepare", 2) => Action::Prepare,
         (verb @ ("confirm" | "cancel"), 3) => {
-            let code = object.get("confirmationId")?.as_str()?;
-            if code.len() != 36 {
-                return None;
-            }
-            let id = Uuid::parse_str(code).ok()?;
-            if id.get_version_num() != 4
-                || id.get_variant() != uuid::Variant::RFC4122
-                || id.to_string() != code
-            {
-                return None;
-            }
+            let id = confirmation_uuid(object.get("confirmationId")?)?;
             if verb == "confirm" {
                 Action::Confirm(id)
             } else {
@@ -263,6 +270,24 @@ impl Selected {
         })
     }
 
+    async fn withdraw(&self, offers: &Offers, key: &str, id: Uuid) -> Result<(), Reason> {
+        let pending = offers
+            .matching(&self.owner, key, id)
+            .ok_or(Reason::Inspection)?;
+        let withdrawing = Arc::clone(&pending);
+        let cancelled = spawn_blocking(move || withdrawing.permission.cancel())
+            .await
+            .unwrap_or(false);
+        if !cancelled {
+            return Err(Reason::Inspection);
+        }
+        offers.finish(&pending);
+        if !self.live() {
+            return Err(Reason::Workspace);
+        }
+        Ok(())
+    }
+
     async fn setup(self: Arc<Self>, offers: &Arc<Offers>, action: Action) -> Result<Reply, Reason> {
         let key = self
             .lookup
@@ -277,15 +302,7 @@ impl Selected {
                 if result.is_err() {
                     offers.finish(&pending);
                 } else {
-                    // Drop stale file witnesses even if the renderer disappears before Cancel.
-                    let weak = Arc::downgrade(offers);
-                    let token = Arc::downgrade(&pending);
-                    tauri::async_runtime::spawn(async move {
-                        tokio::time::sleep(consent::LIFETIME).await;
-                        if let (Some(offers), Some(pending)) = (weak.upgrade(), token.upgrade()) {
-                            offers.finish(&pending);
-                        }
-                    });
+                    expire(offers, &pending);
                 }
                 result
             }
@@ -301,26 +318,25 @@ impl Selected {
                 result
             }
             Action::Cancel(id) => {
-                let pending = offers
-                    .matching(&self.owner, &key, id)
-                    .ok_or(Reason::Inspection)?;
-                let withdrawing = Arc::clone(&pending);
-                let cancelled = spawn_blocking(move || withdrawing.permission.cancel())
-                    .await
-                    .unwrap_or(false);
-                if !cancelled {
-                    return Err(Reason::Inspection);
-                }
-                offers.finish(&pending);
-                if !self.live() {
-                    return Err(Reason::Workspace);
-                }
+                self.withdraw(offers, &key, id).await?;
                 Ok(Reply::Cancelled {
                     confirmation_id: id,
                 })
             }
         }
     }
+}
+
+fn expire(offers: &Arc<Offers>, pending: &Arc<Proposal>) {
+    // Drop stale file witnesses even if the renderer disappears before Cancel.
+    let weak = Arc::downgrade(offers);
+    let token = Arc::downgrade(pending);
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(consent::LIFETIME).await;
+        if let (Some(offers), Some(pending)) = (weak.upgrade(), token.upgrade()) {
+            offers.finish(&pending);
+        }
+    });
 }
 
 pub(crate) async fn inspect_request(
@@ -390,6 +406,27 @@ pub(crate) async fn setup_saved_campaign_cv_inspection<R: Runtime>(
     offers: State<'_, Arc<Offers>>,
 ) -> Result<Reply, ()> {
     Ok(invoke(window, request, &entries, &offers, true).await)
+}
+
+#[tauri::command]
+pub(crate) async fn saved_campaign_cv_passages<R: Runtime>(
+    window: WebviewWindow<R>,
+    request: tauri::ipc::Request<'_>,
+    entries: State<'_, Arc<Entries>>,
+    offers: State<'_, Arc<Offers>>,
+) -> Result<passage_actions::Reply, ()> {
+    use passage_actions::Reply::Unconfirmed;
+    let Some(input) = super::saved_cv_reference_input(request.body()) else {
+        return Ok(Unconfirmed {
+            reason: Reason::Reference,
+        });
+    };
+    let Ok(root) = super::root(window.app_handle()) else {
+        return Ok(Unconfirmed {
+            reason: Reason::Workspace,
+        });
+    };
+    Ok(passage_actions::request(root, window.label(), &entries, &offers, input).await)
 }
 
 #[cfg(test)]
