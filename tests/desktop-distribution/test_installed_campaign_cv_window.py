@@ -3461,9 +3461,8 @@ class LiveInspect(unittest.TestCase):
                         self.assertEqual(movement, [] if case == 'already visible' else ['4' if case == 'above' else '5'])
                         self.assertEqual(fixture.journey.activate.call_count, 2)
                     else:
-                        reason = 'campaign-draft-original-inspect-position'
-                        if case == 'expired before movement':
-                            reason += '-timeout'
+                        reason = ('campaign-draft-original-inspect-arrival-position-timeout'
+                                  if case == 'expired before movement' else 'campaign-draft-original-inspect-position')
                         with self.assertRaisesRegex(cv.WindowFailure, '^' + reason + '$'):
                             self.run_live(fixture)
                         fixture.journey.activate.assert_not_called()
@@ -3488,9 +3487,12 @@ class LiveInspect(unittest.TestCase):
         for stage, failure_read in (('read', 3), ('position', 4)):
             with self.subTest(stage=stage):
                 fixture = self.saved()
+                clipped_pair = []
+
                 def key(_):
                     self.back(fixture)
-                    self.confirmed(fixture)
+                    _, _, details = self.confirmed(fixture)
+                    clipped_pair.extend(details.children[-2:])
 
                 def snapshot():
                     rows = fixture.projection()
@@ -3498,16 +3500,23 @@ class LiveInspect(unittest.TestCase):
                     if call == failure_read:
                         raise cv.WindowFailure('campaign-draft-tree-recheck-content')
                     if stage == 'position' and call == 3:
-                        rows[-1]['rect'] = (0, 160, 25, 20)
+                        term, value = clipped_pair
+                        next(row for row in rows if row['id'] is term)['rect'] = (5, 95, 25, 20)
+                        next(row for row in rows if row['id'] is value)['rect'] = (35, 95, 40, 20)
                     return rows, (0, 0, 100, 100)
 
                 fixture.journey.key.side_effect = key
                 fixture.journey.snapshot.side_effect = snapshot
                 fixture.journey.owned_keyboard = Mock()
-                with (self.clock(), patch.object(cv, 'command'),
+                with (self.clock(), patch.object(cv, 'command') as command,
                       self.assertRaisesRegex(cv.WindowFailure, f'^campaign-draft-original-inspect-{stage}$')):
                     self.run_live(fixture)
                 self.assertEqual(fixture.journey.snapshot.call_count, failure_read)
+                if stage == 'position':
+                    command.assert_called_once_with('xdotool', 'mousemove', '8', '50', 'click', '--repeat', '1', '5',
+                                                    reason='campaign-input')
+                else:
+                    command.assert_not_called()
                 fixture.journey.key.assert_called_once_with('Return')
                 fixture.journey.activate.assert_not_called()
                 fixture.journey.mark.assert_not_called()
