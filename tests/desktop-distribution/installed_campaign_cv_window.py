@@ -1339,8 +1339,7 @@ class LiveInspectArrival(DraftArrival):
         self.readiness_phase = phase
         if outcome is not None:
             self.outcome_binding = outcome[:2]
-        if phase == 2:
-            self.pending_children = tuple(children)
+        self.pending_children = tuple(children) if phase == 2 else None
         return None if compare is None else {'back': action[:2], 'outcome': outcome[:2], 'compare': compare}
 
     def read_inspect_when_ready(self):
