@@ -317,6 +317,74 @@ def check_today(rows, viewport, owner):
     return verified
 
 
+TODAY_CHECKING = 'Checking saved goals…'
+TODAY_EMPTY = 'No saved goals yet.'
+TODAY_STATE_ROLES = ('paragraph', 'label', 'static', 'text', 'section-text', 'status', 'status bar')
+TODAY_CONFLICTING_ACTIONS = {
+    'Try checking again', 'Find an earlier goal', 'Hide earlier goals',
+    'Resume draft', 'Resume and check draft', 'Discard draft', 'Open goal',
+}
+TODAY_CONFLICTING_PREFIXES = (
+    'Can’t check saved goals right now.', 'No recent goal was returned', 'Most recent goal',
+    'Last confirmed in this session', 'Confirmed goal', 'Your draft is held while this app is open.',
+    'Saving this goal…', 'This draft conflicts with a saved goal.', 'The save still needs checking.',
+)
+
+
+def today_binding(rows, control):
+    index = {row['id']: row for row in rows}
+    binding = []
+    node = control
+    while node is not None:
+        binding.append(tuple(node[key] for key in ('id', 'pid', 'native_role', 'parent', 'actual_parent', 'position')))
+        node = index[node['parent']] if node['parent'] is not None else None
+    return tuple(binding)
+
+
+def inspect_initial_today(projected, document):
+    reason = 'campaign-tree'
+    visible = [row for row in projected if 'VISIBLE' in row['states']]
+    require(not any(
+        any(value.startswith(TODAY_CONFLICTING_PREFIXES) for value in (row['name'], row['text']))
+        or row['role'] in BUTTON_ROLES and (row['name'] in TODAY_CONFLICTING_ACTIONS
+                                            or row['name'].startswith('Open goal, '))
+        or row['role'] == 'heading' and exact(row, 'Create a goal')
+        or 'EDITABLE' in row['states']
+        for row in visible
+    ), reason)
+    headings = [row for row in visible if row['role'] == 'heading' and 'Today' in (row['name'], row['text'])]
+    cues = [(row, text) for row in visible
+            for text in {row['name'], row['text']} if text in (TODAY_CHECKING, TODAY_EMPTY)]
+    require(len(headings) <= 1 and len(cues) <= 1, reason)
+    if document is None:
+        require(not headings and not cues, reason)
+        return None, None, None
+    page = next(row for row in projected if row['id'] == document[0][0])
+    local = scoped_rows(projected, page, reason)
+    heading = headings[0] if headings else None
+    if heading is not None:
+        require(heading in local and exact(heading, 'Today'), reason)
+    if not cues:
+        return heading, None, None
+    cue, status = cues[0]
+    require(heading is not None and cue in local and cue['role'] in TODAY_STATE_ROLES and exact(cue, status), reason)
+    return heading, cue, status
+
+
+def verify_initial_empty_today(projected, viewport, owner, document):
+    heading, cue, status = inspect_initial_today(projected, document)
+    require(status == TODAY_EMPTY, 'campaign-tree')
+    page = next(row for row in projected if row['id'] == document[0][0])
+    local = scoped_rows(projected, page, 'campaign-tree')
+    verified = check_today(projected, viewport, owner)
+    require({'VISIBLE', 'SHOWING'} <= page['states'] and 'EDITABLE' not in page['states']
+            and all(row in local for row in verified), 'campaign-tree')
+    title, nav, create, empty = verified
+    require(title == heading and empty == cue, 'campaign-tree')
+    bindings = tuple((today_binding(projected, row), row.get('label_ids', ())) for row in (title, nav, create, empty))
+    return create, bindings
+
+
 def command(*args, reason):
     try:
         reply = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, check=True, timeout=5)
@@ -413,13 +481,15 @@ def reading_role(role, child_count):
     return 'section-text' if role == 'section' and child_count == 0 else role
 
 
-def accessible_rows(owner, *, today=False, interactive=False, interactive_diagnostics=False, inverse_labels=False):
+def accessible_rows(owner, *, today=False, interactive=False, interactive_diagnostics=False, inverse_labels=False,
+                    empty_readiness=False):
     import pyatspi as at
     from gi.repository import GLib
     errors = (GLib.Error, RuntimeError, AttributeError, NotImplementedError, ValueError, OSError, IndexError)
     reason = 'today-tree' if today else 'accessibility-unavailable'
     default_reason = reason
     require(not inverse_labels or interactive, reason)
+    require(not empty_readiness or today and not interactive, reason)
 
     def diagnostic(stage):
         return 'campaign-draft-tree-' + stage if interactive_diagnostics else default_reason
@@ -515,16 +585,18 @@ def accessible_rows(owner, *, today=False, interactive=False, interactive_diagno
         name = node.name or ''
         require(isinstance(name, str) and len(name) <= MAX_TEXT, reason)
         reason = attribute('text')
-        text = read_text(node)
+        text = read_text(node) if not empty_readiness or role in ('paragraph', 'text', 'static', 'heading', 'status bar', 'section') else ''
         require(isinstance(text, str) and len(text) <= MAX_TEXT, reason)
         reason = attribute('description')
-        description = node.description or ''
+        description = (node.description or '') if not empty_readiness else ''
         require(isinstance(description, str) and len(description) <= MAX_TEXT, reason)
-        try:
-            rect = node.queryComponent().getExtents(at.DESKTOP_COORDS)
-            bounds = (rect.x, rect.y, rect.width, rect.height)
-        except errors:
-            bounds = None
+        bounds = None
+        if not empty_readiness:
+            try:
+                rect = node.queryComponent().getExtents(at.DESKTOP_COORDS)
+                bounds = (rect.x, rect.y, rect.width, rect.height)
+            except errors:
+                pass
         reason = attribute('state')
         row = dict(id=node, parent=parent, actual_parent=actual_parent, position=position, pid=pid,
                    role=reading_role(role, child_count), native_role=role, child_count=child_count,
@@ -539,6 +611,8 @@ def accessible_rows(owner, *, today=False, interactive=False, interactive_diagno
                 reason = diagnostic('selection')
                 row['selection'] = selected_names(node)
         records.append(row)
+        if empty_readiness and role in ('push button', 'button', 'entry', 'combo box', 'check box', 'link'):
+            return
         for index in range(child_count):
             reason = diagnostic('traversal')
             walk(node.getChildAtIndex(index), node, index, depth + 1)
@@ -618,6 +692,7 @@ class Window:
         self.window = self.title = None
         self.campaign_ancestry = None
         self.campaign_document_ancestry = None
+        self.campaign_initial_today = None
         self.closed = False
 
     def installed(self):
@@ -665,9 +740,13 @@ class Window:
         require(result[2] > 0 and result[3] > 0, 'window-identity')
         return result
 
-    def snapshot(self, *, today=False, interactive=False, interactive_diagnostics=False, inverse_labels=False):
+    def snapshot(self, *, today=False, interactive=False, interactive_diagnostics=False, inverse_labels=False,
+                 empty_readiness=False):
         self.active()
-        if interactive_diagnostics or inverse_labels:
+        if empty_readiness:
+            require(today and not interactive and not interactive_diagnostics and not inverse_labels, 'campaign-tree')
+            rows = accessible_rows(self.process.pid, today=True, empty_readiness=True)
+        elif interactive_diagnostics or inverse_labels:
             options = {}
             if interactive_diagnostics:
                 options['interactive_diagnostics'] = interactive_diagnostics
@@ -743,7 +822,70 @@ class Window:
             time.sleep(0.15)
         raise WindowFailure(reason)
 
+    def ready_empty_campaign_today(self):
+        deadline = time.monotonic() + 35
+        pinned_frame = pinned_document = pinned_heading = None
+        observed_cue = False
+        while time.monotonic() < deadline:
+            owned = self.owned_windows()
+            require(pinned_frame is None or bool(owned), 'window-identity')
+            if owned:
+                require(len(owned) == 1 and owned[0][1:] == (self.process.pid, 'Kareero') and
+                        (self.window is None or self.window == owned[0][0]), 'window-identity')
+                self.window, _, self.title = owned[0]
+                foreground = self.foreground(waiting=True)
+                require(pinned_frame is None or foreground, 'window-identity')
+                if foreground:
+                    try:
+                        rows, _ = self.snapshot(today=True, empty_readiness=True)
+                    except WindowFailure as error:
+                        if error.reason == 'window-identity':
+                            raise
+                        raise WindowFailure('campaign-tree') from None
+                    require(time.monotonic() < deadline, 'campaign-readiness')
+                    if rows:
+                        projected = campaign_window_rows(rows, self.process.pid)
+                        frame = campaign_ancestry(projected)
+                        require(pinned_frame is None or pinned_frame == frame, 'campaign-tree')
+                        pinned_frame = frame
+                        document = campaign_document_path(projected)
+                        require(pinned_document is None or pinned_document == document, 'campaign-tree')
+                        pinned_document = document
+                        heading, cue, status = inspect_initial_today(projected, document)
+                        heading_binding = today_binding(projected, heading) if heading else None
+                        require(pinned_heading is None or pinned_heading == heading_binding, 'campaign-tree')
+                        pinned_heading = heading_binding
+                        require(not observed_cue or status is not None, 'campaign-tree')
+                        observed_cue = status is not None
+                        if status == TODAY_EMPTY:
+                            try:
+                                complete, viewport = self.snapshot(today=True, interactive=True)
+                            except WindowFailure as error:
+                                if error.reason == 'window-identity':
+                                    raise
+                                raise WindowFailure('campaign-tree') from None
+                            require(time.monotonic() < deadline, 'campaign-readiness')
+                            complete = campaign_window_rows(complete, self.process.pid)
+                            require(campaign_ancestry(complete) == pinned_frame
+                                    and campaign_document_path(complete) == pinned_document, 'campaign-tree')
+                            check_campaign_start_focus(complete)
+                            _, bindings = verify_initial_empty_today(complete, viewport, self.process.pid, document)
+                            require(bindings[0][0] == pinned_heading
+                                    and bindings[-1][0] == today_binding(projected, cue), 'campaign-tree')
+                            require(time.monotonic() < deadline, 'campaign-readiness')
+                            self.campaign_ancestry = pinned_frame
+                            self.campaign_document_ancestry = pinned_document
+                            self.campaign_initial_today = bindings
+                            return
+                    else:
+                        require(pinned_frame is None, 'campaign-tree')
+            time.sleep(.15)
+        raise WindowFailure('campaign-readiness')
+
     def ready_ordinary(self, *, empty_today=False):
+        if empty_today:
+            Window.ready_empty_campaign_today(self)
+            return
         deadline = time.monotonic() + 35
         reason = 'campaign-readiness'
         while time.monotonic() < deadline:

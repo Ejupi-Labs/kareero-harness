@@ -98,6 +98,19 @@ class VisitControls(unittest.TestCase):
                         report = visit.result(pins, progress, passed=False)
                         self.assertEqual(report['reason'], reason if word_copy and length == bound else 'receipt')
 
+    def test_initial_failures_stay_with_their_own_visit(self):
+        for mode, foreign in ((None, visit.WORD_INITIAL_TREE_REASONS), ('word-copy', visit.INITIAL_TREE_REASONS)):
+            pins = SimpleNamespace(variant=mode, fields=lambda: {'syntheticPin': 'a' * 64})
+            for reason in foreign:
+                with self.subTest(mode=mode, reason=reason):
+                    progress = visit.Progress(mode)
+                    progress.mark('birth-verified')
+                    progress.reason = reason
+                    report = visit.result(pins, progress, passed=False)
+                    self.assertEqual(report['reason'], 'receipt')
+                    with self.assertRaises(RuntimeError):
+                        visit.validate_result(dict(report, reason=reason), pins, 1)
+
     def test_word_tree_refusals_are_closed_and_require_the_exact_birth_prefix(self):
         for mode in (None, 'word-copy'):
             pins = SimpleNamespace(variant=mode, fields=lambda: {'syntheticPin': 'a' * 64})
@@ -185,6 +198,22 @@ class VisitControls(unittest.TestCase):
             self.assertEqual(visit.validate_result(receipt, pins, 1).reason, reason)
             with self.assertRaises(RuntimeError):
                 visit.validate_result(dict(receipt, reason=reason + ' private value'), pins, 1)
+
+    def test_initial_tree_reasons_are_closed_and_require_the_workspace_birth_prefix(self):
+        pins = SimpleNamespace(fields=lambda: {'syntheticPin': 'a' * 64})
+        for reason in ('campaign-startup-tree', 'campaign-input-tree', 'campaign-unknown-tree'):
+            for length in (0, 1, 2):
+                progress = visit.Progress()
+                progress.phases = list(visit.PHASES[:length])
+                progress.reason = reason
+                report = visit.result(pins, progress, passed=False)
+                if length == 1 and reason != 'campaign-unknown-tree':
+                    self.assertEqual(report['reason'], reason)
+                    visit.validate_result(report, pins, 1)
+                else:
+                    self.assertEqual(report['reason'], 'receipt')
+                    with self.assertRaises(RuntimeError):
+                        visit.validate_result(dict(report, reason=reason), pins, 1)
 
     def test_draft_entry_refusals_are_confined_to_the_selected_publication(self):
         pins = SimpleNamespace(fields=lambda: {'syntheticPin': 'a' * 64})

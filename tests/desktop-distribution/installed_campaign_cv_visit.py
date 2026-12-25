@@ -28,6 +28,7 @@ SCHEMA = 'installed-linux-campaign-cv-v1'
 WORD_COPY = 'word-copy'
 WORD_SCHEMA = 'installed-linux-word-copy-v1'
 WORD_INITIAL_TREE_REASONS = {'word-copy-startup-tree', 'word-copy-input-tree'}
+INITIAL_TREE_REASONS = {'campaign-startup-tree', 'campaign-input-tree'}
 PHASES = ('birth-verified', 'goal-and-facts-confirmed', 'inputs-cold-verified', 'controlled-source-verified',
           'campaign-publication-selected', 'campaign-draft-created', 'campaign-file-saved', 'campaign-file-bound',
           'live-file-confirmed', 'live-original-text-compared', 'setup-available', 'setup-cancelled', 'setup-confirmed',
@@ -185,6 +186,8 @@ def result(pins, progress, *, passed, outer=False):
                          and progress.phases[-1:] == ['campaign-draft-created'])
         live_inspect = (not word_copy and progress.reason in actor.LIVE_INSPECT_REASONS
                         and progress.phases[-1:] == ['campaign-file-bound'])
+        initial_tree = (not word_copy and progress.phases == ['birth-verified']
+                        and progress.reason in INITIAL_TREE_REASONS)
         word_failure = (word_copy and progress.phases
                         and progress.reason in WORD_REASONS.get(progress.phases[-1], ()))
         if word_copy and progress.phases == ['birth-verified']:
@@ -193,7 +196,7 @@ def result(pins, progress, *, passed, outer=False):
             from installed_word_copy_window import LIBRARY_REASONS, PRE_PACKET_REASONS
             word_failure = word_failure or progress.reason in PRE_PACKET_REASONS | LIBRARY_REASONS
         fields['reason'] = progress.reason if (progress.reason in REASONS or draft_entry or original_save
-                                               or live_inspect or word_failure) else 'receipt'
+                                               or live_inspect or initial_tree or word_failure) else 'receipt'
     return fields
 
 
@@ -206,6 +209,7 @@ def validate_result(value, pins, code, *, outer=False):
         check(value == result(pins, progress, passed=True, outer=outer), 'Incomplete campaign result.')
     else:
         reason = value.get('reason')
+        # Reconstruct the applicable variant and phase below before admitting its reason.
         check(code == 1 and isinstance(reason, str)
               and type(value.get('observations')) is list, 'Wrong campaign failure.')
         progress.reason = value['reason']
@@ -243,12 +247,16 @@ def app_session(launcher, digest, sample, action, *, empty_today=False, word_inp
         except windows.WindowFailure as error:
             if word_inputs and error.reason == 'campaign-tree':
                 raise windows.WindowFailure('word-copy-startup-tree') from None
+            if empty_today and error.reason == 'campaign-tree':
+                raise windows.WindowFailure('campaign-startup-tree') from None
             raise
         try:
             value = action(app)
         except windows.WindowFailure as error:
             if word_inputs and error.reason == 'campaign-tree':
                 raise windows.WindowFailure('word-copy-input-tree') from None
+            if empty_today and error.reason == 'campaign-tree':
+                raise windows.WindowFailure('campaign-input-tree') from None
             raise
         app.close()
         return value
