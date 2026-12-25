@@ -445,7 +445,7 @@ describe('finishing a public Browser application after the save acknowledgement 
       control.focus();
       await settle();
       expect(document.activeElement).toBe(control);
-      expect(scroll).toHaveBeenCalledWith({ top: window.scrollY + 76, behavior: 'instant' });
+      expect(scroll).toHaveBeenCalledExactlyOnceWith({ top: window.scrollY + 76, behavior: 'instant' });
     }
     await reach(include);
     include.click();
