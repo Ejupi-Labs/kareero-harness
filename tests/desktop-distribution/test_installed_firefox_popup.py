@@ -6219,6 +6219,89 @@ class FirefoxPopupControls(unittest.TestCase):
                     self.assertEqual(session.closing_surface.call_count, 4)
                     session.process.wait.assert_not_called()
 
+    def acquire_quit_with_extra_content(self, nested, role, *, visible, editable):
+        fixture, frame, _, buttons = self.quit_rows(nested)
+        warning = self.quit_warning(fixture, buttons)
+        extra = dict(row("Additional dialog text", role, ancestors=warning["ancestors"],
+                         visible=visible, rect=(40, 185, 260, 14)),
+                     path=(*warning["path"][:-1], warning["path"][-1] + 1),
+                     native_path="/synthetic/extra_dialog_content", owner=PID)
+        if not visible:
+            extra["states"].discard("VISIBLE")
+        if editable:
+            extra["states"].update({"EDITABLE", "FOCUSABLE"})
+        panel = next(item for item in fixture if item["path"] == warning["path"][:-1])
+        panel["states"].add("FOCUSABLE")
+        tab = dict(row(firefox.TITLE, "page tab", ancestors=(*frame["ancestors"], ("frame", frame["name"]))),
+                   path=(*frame["path"], 1), native_path="/synthetic/selected_tab", owner=PID)
+        tab["states"].add("SELECTED")
+        fixture.extend((extra, tab))
+        nodes = {}
+        for item in reversed(sorted(fixture, key=lambda item: item["path"])):
+            path = item["path"]
+            children = [nodes[child] for child in sorted(nodes) if child[:-1] == path]
+            obj = native_node(item["role"], item["name"], item["states"], children, owner=item["owner"])
+            obj.path = item["native_path"]
+            obj.fixture_text = item["text"]
+            obj.fixture_rect = item["rect"]
+            nodes[path] = obj
+        desktop = native_node("desktop frame", "Desktop", {"VISIBLE", "SHOWING"}, [nodes[(0,)]])
+        constants = {"STATE_" + name: name for name in {*firefox.STATES, "CHECKED", "INDETERMINATE"}}
+        with (patch.multiple(firefox.pyatspi, create=True,
+                             Registry=Mock(getDesktop=Mock(return_value=desktop)), DESKTOP_COORDS=0, **constants),
+              patch.object(firefox, "belongs", side_effect=lambda candidate, expected: candidate == expected),
+              patch.object(firefox, "normalize", side_effect=lambda text: " ".join(text.split())),
+              patch.object(firefox, "get_text", side_effect=lambda node: node.fixture_text),
+              patch.object(firefox, "component_bounds", side_effect=lambda node: node.fixture_rect)):
+            rows = firefox.firefox_tree(PID, read_shutdown_tabs=True)
+        app, = (item for item in rows if item["role"] == "application")
+        frame, = (item for item in rows if item["role"] == "frame")
+        context = (app["registration"], firefox.native_identity(app), firefox.native_identity(frame), frame["caption"])
+        tree = firefox.native_menu_tree(rows, context, PID, "firefox-close-after-native-topology")
+        acquired = [item for item in rows if item["native_path"] == extra["native_path"]]
+        self.assertEqual(len(acquired), int(visible))
+        if visible and editable:
+            self.assertTrue({"EDITABLE", "FOCUSABLE"} <= acquired[0]["states"])
+        self.assertIn((extra["path"], (extra["native_path"], PID, role), visible), tree.nodes)
+        return rows, frame, tree
+
+    def test_quit_acquisition_and_decision_keep_passive_dialog_content(self):
+        for nested in (False, True):
+            for visible in (False, True):
+                with self.subTest(nested=nested, visible=visible):
+                    session = self.closing_session()
+                    early = session.closing_surface.return_value
+                    genuine = self.acquire_quit_with_extra_content(nested, "text", visible=visible, editable=False)
+                    session.preopen_tree = genuine[2]
+                    session.closing_surface.side_effect = [early, early, genuine, genuine]
+                    session.close()
+                    self.assertEqual(session.key.call_args_list, [
+                        call("ctrl+q", "firefox-close-input"), call("Return", "firefox-close-input"),
+                    ])
+                    session.require_retired.assert_called_once()
+
+    def test_quit_acquisition_and_decision_refuse_visible_or_hidden_editable_descendants(self):
+        for nested in (False, True):
+            for stage in ("first", "second"):
+                for visible in (False, True):
+                    for role in ("text", "password text"):
+                        with self.subTest(nested=nested, stage=stage, visible=visible, role=role):
+                            session = self.closing_session()
+                            early = session.closing_surface.return_value
+                            genuine = self.acquire_quit_with_extra_content(nested, "text", visible=visible, editable=False)
+                            invalid = self.acquire_quit_with_extra_content(nested, role, visible=visible, editable=True)
+                            session.preopen_tree = genuine[2]
+                            # Supply a spare sample to expose an unintended pre-Return reread or acceptance.
+                            session.closing_surface.side_effect = [early, early,
+                                *([genuine] if stage == "second" else []), invalid, invalid]
+                            with self.failure(f"firefox-close-choice-{stage}-inventory"):
+                                session.close()
+                            self.assertEqual(session.closing_surface.call_count, 3 if stage == "first" else 4)
+                            session.key.assert_called_once_with("ctrl+q", "firefox-close-input")
+                            session.process.wait.assert_not_called()
+                            session.require_retired.assert_not_called()
+                            self.assertNotIn("firefox-closed", session.observations)
+
     def test_close_refuses_wrong_question_and_inexact_choices(self):
         for change, reason in (
                 ("question", "firefox-close-question"), ("foreign", "firefox-close-question"),
