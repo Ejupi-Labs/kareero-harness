@@ -204,13 +204,17 @@ class CompanyDraftWindowTests(unittest.TestCase):
               patch.object(driver, 'focus', return_value=(field, [])),
               patch.object(driver, 'write_note_text') as write,
               patch.object(driver, 'checked_note_text') as readback,
-              patch.object(driver, 'save_verified_note') as save):
+              patch.object(driver, 'save_verified_note', return_value=(field, 14.0)) as save,
+              patch.object(driver, 'await_note_save') as result):
             driver.private_save(app, driver.company_heading(driver.ORIGINAL))
         write.assert_called_once_with(app, driver.NOTE)
         readback.assert_called_once()
         save.assert_called_once()
         self.assertEqual([call.args[-1] for call in press.call_args_list], ['Open private note', 'Add note'])
-        self.assertEqual(evidence.call_args.args[-2:], (driver.NOTE, 'Private note saved.'))
+        panel = (driver.company_heading(driver.ORIGINAL), 'Private note')
+        evidence.assert_called_once_with(app, panel, 'control', 'No private note saved.')
+        save.assert_called_once_with(app, panel, field, driver.NOTE)
+        result.assert_called_once_with(app, panel, field, 14.0, driver.NOTE)
 
     def test_reader_goal_failure_is_bound_to_the_surface_being_observed(self):
         app, desktop, display, _, _, _ = self.native_tree()
