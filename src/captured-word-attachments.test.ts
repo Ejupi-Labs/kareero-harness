@@ -584,7 +584,7 @@ describe('Save the two reviewed Word files locally', () => {
     expect(heading?.tagName).toBe('H3');
     expect(heading?.textContent).toBe('Folder path for this visit');
     expect(receipt!.contains(heading)).toBe(true);
-    expect(receipt!.contains(f.button(copyPath))).toBe(true);
+    expect(receipt!.contains(f.button(copyPath) ?? null)).toBe(true);
     expect(field.readOnly).toBe(true);
     expect(field.value).toBe(literal);
     expect(document.activeElement).toBe(save);
