@@ -226,6 +226,8 @@ async function readBothDocuments(panel: HTMLElement, saved: Saved) {
     return matches[0];
   });
   const targets = ['Read CV', 'Read cover letter'].map(label => button(panel, label));
+  expect(panel.querySelectorAll('.packet-document-actions')).toHaveLength(1);
+  expect([...panel.querySelectorAll('.packet-document-actions > button')]).toEqual(targets);
   for (const target of targets) {
     expect(target.type).toBe('button');
     expect(target.compareDocumentPosition(headings[0]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
