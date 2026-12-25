@@ -42,6 +42,60 @@ class CompanyDraftWindowTests(unittest.TestCase):
         app._word_draft_company = None
         return app, desktop, display, root, leaf, node
 
+    def test_private_note_description_targets_are_not_children_of_the_editable_field(self):
+        company = driver.company_heading(driver.ORIGINAL)
+        for arrangement in ('leaf', 'one child', 'unrelated child', 'foreign target', 'inventory change'):
+            with self.subTest(arrangement=arrangement):
+                app, desktop, display, _, _, node = self.native_tree()
+                desktop.pyatspi.RELATION_DESCRIBED_BY = 77
+                desktop.pyatspi.STATE_BUSY = 88
+                title, heading, employer, privacy = node(), node(), node(), node()
+                child = node(owner=8 if arrangement == 'unrelated child' else 7)
+                field = node(child) if arrangement in ('one child', 'unrelated child') else node()
+                field.queryText.return_value.characterCount = len(driver.NOTE)
+                note = node(heading, employer, privacy, field)
+                root = node(title, note)
+                root.getState.return_value.contains.return_value = False
+                display.getChildAtIndex.side_effect = [root]
+                names = {
+                    root: ('landmark', company), title: ('heading', company),
+                    note: ('landmark', 'Private note for ' + company), heading: ('heading', 'Private note'),
+                    employer: ('paragraph', company), privacy: ('paragraph', driver.NOTE_PRIVACY),
+                    field: ('entry', 'Your private note'), child: ('section', ''),
+                }
+
+                def describe(item):
+                    record = row((), *names[item])
+                    if item is field:
+                        record['states'].add('EDITABLE')
+                        if arrangement == 'inventory change':
+                            field.childCount = 1
+                    return record
+
+                desktop.describe.side_effect = describe
+                desktop.get_text = lambda item, *, writing: names[item][1]
+                desktop._writing_value = lambda item: driver.NOTE
+                relation = Mock()
+                relation.getRelationType.return_value = desktop.pyatspi.RELATION_DESCRIBED_BY
+                relation.getNTargets.return_value = 2
+                targets = (employer, node(owner=9) if arrangement == 'foreign target' else privacy)
+                relation.getTarget.side_effect = targets.__getitem__
+                field.getRelationSet.return_value = [relation]
+                with patch.dict(sys.modules, {'installed_applicant_window': desktop}):
+                    if arrangement in ('leaf', 'one child'):
+                        tree = driver.snapshot(app)
+                        actual = driver.scoped_control(tree, (company, 'Private note'),
+                                                       'Your private note', driver.ENTRIES)
+                        self.assertIs(actual['identity'], field)
+                        self.assertEqual(actual['note_description_targets'], [employer, privacy])
+                        self.assertEqual(actual['raw_note'], driver.NOTE)
+                        self.assertEqual([item['identity'] for item in tree if item['identity'] is child],
+                                         [child] if arrangement == 'one child' else [])
+                    else:
+                        with self.assertRaisesRegex(CheckFailure, '^company-draft-tree$'):
+                            driver.snapshot(app)
+                app.key.assert_not_called()
+
     def test_goal_observation_requires_a_complete_owned_tree(self):
         cases = {
             'desktop': 'desktop', 'missing root child': 'node', 'multiple owned roots': 'roots',
