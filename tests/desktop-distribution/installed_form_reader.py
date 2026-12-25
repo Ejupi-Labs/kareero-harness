@@ -216,6 +216,14 @@ def valid_client(rect):
             and rect[2] > 0 and rect[3] > 0)
 
 
+def rectangle_contains(outer, inner):
+    if not valid_client(outer) or not valid_client(inner):
+        return False
+    left, top, width, height = outer
+    x, y, w, h = inner
+    return left <= x and top <= y and x + w <= left + width and y + h <= top + height
+
+
 def reviewed_word_snapshot(window, reason, *, session=None):
     from installed_desktop_window import input_command
     from installed_inbox_check import CheckFailure, require
@@ -633,8 +641,24 @@ def verify_reviewed_document(rows, index, pid, client, *, live=False):
             or application_binding(frame) != application_binding(root)
             or frame["name"] != "Kareero" or root["id"] not in parent_ids(frame)
             or document["role"] != "document web" or frame["id"] not in parent_ids(document)
-            or any(not {"VISIBLE", "SHOWING"} <= set(row["states"]) for row in (frame, document))):
+            or not {"VISIBLE", "SHOWING"} <= set(frame["states"]) or "VISIBLE" not in document["states"]):
         raise ValueError("reader-owner-frame-document" if live else "reader-owner")
+    scrolled = "SHOWING" not in document["states"]
+    if scrolled:
+        if not live:
+            raise ValueError("reader-owner")
+        # The producer has already proved the exact reciprocal bridge. Check
+        # its forward chain again within this live observation.
+        ancestors = [index[key] for key in parent_ids(document)]
+        if len(ancestors) < 4 or not {"VISIBLE", "ENABLED", "SENSITIVE", "FOCUSED", "FOCUSABLE"} <= set(document["states"]):
+            raise ValueError("reader-owner-frame-document")
+        pane, forward, host = ancestors[:3]
+        if ((pane["role"], forward["role"], host["role"]) != ("scroll pane", "filler", "filler")
+                or application_binding(pane) != application_binding(document)
+                or application_binding(forward) != application_binding(document)
+                or application_binding(host) != application_binding(root)
+                or pane["native"][0] == pid):
+            raise ValueError("reader-owner-frame-document")
     if any(application_binding(row) != application_binding(document) for row in rows
            if document["id"] in parent_ids(row)):
         raise ValueError("reader-owner-document-binding" if live else "reader-owner")
@@ -659,7 +683,14 @@ def verify_reviewed_document(rows, index, pid, client, *, live=False):
     if (leaf is None or document["id"] not in parent_ids(leaf)
             or not {row["id"] for row in focused if row is not leaf} <= set(parent_ids(leaf))):
         raise ValueError("reader-state")
-    if not overlaps_client(document["rect"]) or not overlaps_client(leaf["rect"]):
+    if scrolled:
+        if not {"VISIBLE", "SHOWING", "ENABLED", "SENSITIVE"} <= set(leaf["states"]):
+            raise ValueError("reader-state")
+        if (not rectangle_contains(frame["rect"], client) or not rectangle_contains(document["rect"], client)
+                or document["rect"][1] >= y or not rectangle_contains(client, leaf["rect"])
+                or not rectangle_contains(document["rect"], leaf["rect"])):
+            raise ValueError("reader-rectangle")
+    elif not overlaps_client(document["rect"]) or not overlaps_client(leaf["rect"]):
         raise ValueError("reader-rectangle")
 
 

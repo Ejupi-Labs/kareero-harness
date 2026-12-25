@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from installed_form_reader import form_observation, reviewed_word_session
+from installed_form_reader import form_observation, rectangle_contains, reviewed_word_session
 from installed_first_fact import empty_application, first_fact as exercise_first_fact, observe_document_pair
 from installed_packet_question import CONTRIBUTION_DETAILS, owns_keyboard
 import re
@@ -920,6 +920,11 @@ def reviewed_save_proof(window, subject, chosen, other, original, expected_files
     require(owns_keyboard(rows, target)
             and {"FOCUSED", "FOCUSABLE", "VISIBLE", "ENABLED", "SENSITIVE"} <= target["states"]
             and in_view(target, viewport), reason)
+    scrolled = [row for row in rows if row["role"] == "document web" and "SHOWING" not in row["states"]]
+    if scrolled:
+        require(len(scrolled) == 1 and "SHOWING" in target["states"]
+                and rectangle_contains(viewport, target["rect"])
+                and rectangle_contains(scrolled[0]["rect"], target["rect"]), reason)
     return (reviewed_native(origin, origin_reason), reviewed_native(digests, digest_reason),
             reviewed_native((save,), save_reason), viewport)
 
