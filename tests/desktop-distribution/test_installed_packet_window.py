@@ -66,9 +66,10 @@ LISTING = "123e4567-e89b-42d3-a456-000000000001"
 CROSSED_LISTING = "123e4567-e89b-42d3-a456-000000000002"
 
 
-def history_projection(label=None, *, reference=LISTING, split=False, loading=False):
+def history_projection(label=None, *, reference=LISTING, split=False, loading=False, empty=False, offset=0):
     def node(key, parent, depth, text, role, states=ENABLED):
-        return dict(record(text, role, states=states), id=key, parent=parent, depth=depth)
+        return dict(record(text, role, states=states), id=key + offset,
+                    parent=None if parent is None else parent + offset, depth=depth)
 
     tree = [
         node(0, None, 0, "Application", "application"),
@@ -83,6 +84,9 @@ def history_projection(label=None, *, reference=LISTING, split=False, loading=Fa
     if loading:
         tree.append(node(8, 3, 4, "Loading the listing and saved versions…", "paragraph"))
         return tree
+    if empty:
+        tree.append(node(8, 3, 4, "Review CV and cover letter", "push button", {"VISIBLE", "FOCUSABLE"}))
+        return tree
     if split:
         tree.append(node(8, 2, 3, "", "section"))
     parent, depth = (8, 4) if split else (3, 4)
@@ -94,7 +98,7 @@ def history_projection(label=None, *, reference=LISTING, split=False, loading=Fa
     if label is not None:
         tree.extend([
             node(12, 11, depth + 2, "", "list item"),
-            node(13, 12, depth + 3, label, "push button", ENABLED | {"FOCUSED"}),
+            node(13, 12, depth + 3, label, "push button", ENABLED | {"FOCUSED", "FOCUSABLE"}),
         ])
     return tree
 
@@ -160,13 +164,15 @@ class Observations(unittest.TestCase):
 
     def test_cold_history_ready_without_exact_version_is_not_a_timeout(self):
         expected = "2026-01-02T03:04:05Z"
-        driver = history_driver(expected)
-        driver.snapshot = Mock(return_value=history_projection())
-        with patch.object(window.time, "sleep", side_effect=AssertionError("ready history was polled again")):
-            with self.assertRaisesRegex(CheckFailure, "^reopen-packet-history-missing$"):
-                driver.reopen_and_export(expected)
-        driver.focus.assert_not_called()
-        driver.key.assert_not_called()
+        for empty in (False, True):
+            with self.subTest(empty=empty):
+                driver = history_driver(expected)
+                driver.snapshot = Mock(return_value=history_projection(empty=empty))
+                with patch.object(window.time, "sleep", side_effect=AssertionError("ready history was polled again")):
+                    with self.assertRaisesRegex(CheckFailure, "^reopen-packet-history-missing$"):
+                        driver.reopen_and_export(expected)
+                driver.focus.assert_not_called()
+                driver.key.assert_not_called()
 
         driver = history_driver(expected)
         driver.snapshot = Mock(return_value=history_projection(loading=True))
@@ -177,6 +183,38 @@ class Observations(unittest.TestCase):
                 driver.reopen_and_export(expected)
         driver.focus.assert_not_called()
         driver.key.assert_not_called()
+
+    def test_exact_cold_history_uses_the_owned_form_reader_and_fresh_local_ancestry(self):
+        expected = "2026-01-02T03:04:05Z"
+        label = f"Open version 1 · {expected}"
+        driver = history_driver(expected)
+        del driver.focus
+        driver.active = Mock()
+        driver.process = types.SimpleNamespace(pid=43)
+        driver.descendants = set()
+        driver.read_packet = Mock()
+        driver.observations = []
+        travelling = history_projection(label, offset=40)
+        travelling[-1]["states"].remove("FOCUSED")
+        travelling[4]["states"].update({"FOCUSED", "FOCUSABLE"})
+        original = iter((history_projection(label), travelling, history_projection(label, offset=80),
+                         history_projection(label, offset=120)))
+
+        def fresh(observed, require, category):
+            self.assertIs(observed, driver)
+            self.assertTrue(driver._form_observation)
+            self.assertEqual(category, "packet-form-reader")
+            return next(original)
+
+        with (patch.object(window, "fresh_snapshot", side_effect=fresh) as stock,
+              patch.object(window, "owned_descendants", return_value=set()),
+              patch.object(window, "accessibility", side_effect=AssertionError("flat read during history"))):
+            driver.reopen_and_export(expected)
+        self.assertEqual(stock.call_count, 4)
+        self.assertFalse(driver._form_observation)
+        self.assertEqual(driver.key.call_args_list, [call("Tab", "reopen-packet-open"),
+                                                    call("Return", "reopen-packet-open")])
+        driver.mark.assert_any_call("original-packet-reopened")
 
     def test_opening_failure_reports_only_fixed_visible_states(self):
         for label, reason in [

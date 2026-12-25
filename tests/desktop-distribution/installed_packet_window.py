@@ -7,8 +7,8 @@ import re
 import signal
 import subprocess
 import time
-from installed_packet_question import QUESTION, answers, field_candidates, field_choices, field_reason, form_name, owns_keyboard, reach_answer, reach_field
-from installed_form_reader import form_observation, fresh_snapshot
+from installed_packet_question import QUESTION, answers, field_candidates, field_choices, field_reason, focused_control, form_name, owns_keyboard, reach_answer, reach_field
+from installed_form_reader import form_observation, fresh_snapshot, tree_index
 
 import pyatspi
 from gi.repository import GLib
@@ -266,6 +266,70 @@ def opening_failure(tree):
     return "packet-open-editor"
 
 
+def manual_history_row(rows, reference, label):
+    reason = "reopen-packet-history-identity"
+    if not rows:
+        return None
+    try:
+        index = tree_index(rows)
+    except ValueError:
+        raise CheckFailure(reason) from None
+
+    def named(scope, role, text):
+        return [row for row in scope if row["role"] == role and text_values(row) == {text}
+                and "VISIBLE" in row["states"]]
+
+    def descendants(owner, scope):
+        return [row for row in scope if owner["id"] in parents(row)]
+
+    def parents(row):
+        while row["parent"] is not None:
+            row = index[row["parent"]]
+            yield row["id"]
+
+    headings = named(rows, "heading", "Application packet")
+    if not headings:
+        return None
+    require(len(headings) == 1, reason)
+    editor = index.get(headings[0]["parent"])
+    require(editor is not None and editor["role"] in ("section", "panel", "landmark", "region")
+            and "VISIBLE" in editor["states"], reason)
+    scope = descendants(editor, rows)
+    top = [row for row in scope if row["parent"] == editor["id"]]
+    require(len(named(top, "heading", TITLE)) == len(named(top, "paragraph", GOAL)) ==
+            len(named(top, "paragraph", "Entered manually · Listing ID " + reference)) == 1, reason)
+
+    state = opening_failure(scope)
+    if state in ("packet-open-pending", "packet-open-unreadable"):
+        raise CheckFailure("reopen-packet-history-pending")
+    if state in ("packet-open-unverified", "packet-open-moved"):
+        raise CheckFailure("reopen-packet-history-unverified")
+    if state == "packet-open-loading":
+        return None
+
+    histories = named(rows, "heading", "Saved versions")
+    if not histories:
+        ready = [row for row in scope if row["role"] in BUTTONS and "VISIBLE" in row["states"]
+                 and text_values(row) == {"Review CV and cover letter"}]
+        require(not ready, "reopen-packet-history-missing")
+        return None
+    require(len(histories) == 1, reason)
+    history = index.get(histories[0]["parent"])
+    require(history is not None and history["parent"] == editor["id"]
+            and history["role"] in ("section", "panel", "landmark", "region")
+            and "VISIBLE" in history["states"], reason)
+    local = descendants(history, scope)
+    versions = [row for row in scope if row["role"] in BUTTONS and "VISIBLE" in row["states"]
+                and any(re.fullmatch(r"Open version [0-9]+ · .+", text) for text in text_values(row))]
+    require(bool(versions), "reopen-packet-history-missing")
+    require(len(versions) == 1, "reopen-packet-version")
+    chosen = versions[0]
+    require(chosen in local and tuple(index[key]["role"] for key in parents(chosen))[:2] ==
+            ("list item", "list"), reason)
+    require(chosen["name"] == label and text_values(chosen) == {label}, "reopen-packet-receipt-mismatch")
+    return chosen if controls(local, label, BUTTONS) == [chosen] else None
+
+
 def visible_text(tree, viewport):
     values = []
     for node in tree:
@@ -479,17 +543,24 @@ class Window:
     def visible(self, node, reason="control-unavailable"):
         require(in_view(node, self.client()), reason)
 
-    def focus(self, name, roles=BUTTONS, reason="control-unavailable"):
+    def focus(self, name, roles=BUTTONS, reason="control-unavailable", *, witness=None):
         form = field_reason(reason)
         if form:
             if name == QUESTION and roles == ENTRIES:
                 return reach_answer(self, roles, form, require)
             return reach_field(self, name, roles, form, require)
-        self.expect(name, roles, reason)
+        if witness is None:
+            self.expect(name, roles, reason)
         deadline = time.monotonic() + 28
         for _ in range(90):
             require(time.monotonic() < deadline, reason)
-            selected = controls(self.snapshot(), name, roles)
+            rows = self.snapshot()
+            if witness is None:
+                selected = controls(rows, name, roles)
+            else:
+                current = witness(rows)
+                require(current is not None and focused_control(rows)[1], reason)
+                selected = [current]
             require(len(selected) <= 1, reason)
             if selected and "FOCUSED" in selected[0]["states"]:
                 self.visible(selected[0], reason)
@@ -865,31 +936,16 @@ class Window:
         label = "Open version 1 · " + expected_packet_time
 
         def exact_history(rows):
-            headings = [row for row in rows if row["role"] == "heading"
-                        and text_values(row) == {"Application packet"} and "VISIBLE" in row["states"]]
-            state = opening_failure(rows)
-            if state in ("packet-open-pending", "packet-open-unreadable"):
-                require(False, "reopen-packet-history-pending")
-            if state in ("packet-open-unverified", "packet-open-moved"):
-                require(False, "reopen-packet-history-unverified")
-            if state == "packet-open-loading":
-                return False
-            versions = [row for row in rows if row["role"] in BUTTONS and "VISIBLE" in row["states"]
-                        and any(re.fullmatch(r"Open version [0-9]+ · .+", text) for text in text_values(row))]
-            if not versions:
-                return False
-            require(len(versions) == len(headings) == 1, "reopen-packet-version")
-            require(versions[0]["name"] == label and text_values(versions[0]) == {label},
-                    "reopen-packet-receipt-mismatch")
-            return bool(controls(rows, label, BUTTONS))
+            return manual_history_row(rows, self.listing_ref, label)
 
-        self.wait(exact_history, "reopen-packet-history")
-        self.focus(label, BUTTONS, "reopen-packet-open")
-        rows = self.snapshot()
-        require(exact_history(rows), "reopen-packet-open")
-        chosen = unique_control(rows, label, BUTTONS, "reopen-packet-open")
-        require("FOCUSED" in chosen["states"] and in_view(chosen, self.client()), "reopen-packet-open")
-        self.key("Return", "reopen-packet-open")
+        with form_observation(self):
+            self.wait(exact_history, "reopen-packet-history")
+            self.focus(label, BUTTONS, "reopen-packet-open", witness=exact_history)
+            rows = self.snapshot()
+            chosen = exact_history(rows)
+            require(chosen is not None and owns_keyboard(rows, chosen) and in_view(chosen, self.client()),
+                    "reopen-packet-open")
+            self.key("Return", "reopen-packet-open")
         self.expect("Export Word documents", reason="reopen-packet-ready")
         self.read_packet()
         self.saved_packet_time = self.read_timestamp("packet", "reopen-packet-timestamp")

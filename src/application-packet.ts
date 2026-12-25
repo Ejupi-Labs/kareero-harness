@@ -1233,7 +1233,19 @@ export function mountApplicationPacket(
       const current = await loadContext();
       if (!admit()) return;
       const history = currentPanel.querySelector<HTMLElement>('.packet-history');
-      const changedHistory = JSON.stringify(context?.history) !== JSON.stringify(current.history);
+      const byVersion = new Map(current.history.map(row => [row.version, row]));
+      const known = context?.history ?? [];
+      if (byVersion.size !== current.history.length ||
+          new Set(current.history.map(row => row.operationId)).size !== current.history.length ||
+          known.some(row => {
+            const next = byVersion.get(row.version);
+            return !next || next.operationId !== row.operationId || next.savedAt !== row.savedAt;
+          })) {
+        announce('The saved versions could not be verified. Load the packet again or go back.');
+        return;
+      }
+      const changedHistory = known.length !== current.history.length ||
+        known.some((row, index) => row.version !== current.history[index].version);
       if (history && changedHistory && (history.contains(doc.activeElement) ||
           Array.from({ length: doc.getSelection()?.rangeCount ?? 0 }, (_, i) =>
             doc.getSelection()!.getRangeAt(i)).some(range => !range.collapsed && range.intersectsNode(history)))) {
@@ -1242,7 +1254,9 @@ export function mountApplicationPacket(
       }
 
       const initial = !context;
-      context = current;
+      // The form's displayed evidence and callbacks belong to its original
+      // context. A passive history refresh only advances the version catalogue.
+      context = initial ? current : { ...context, history: current.history };
       if (initial) {
         draft = blank(current);
         const existing = new Set(currentPanel.children);

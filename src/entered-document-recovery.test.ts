@@ -577,7 +577,7 @@ describe.each(surface)('passive saved history from %s', entry => {
   });
 
   it.each(['absent', 'different operation', 'different timestamp', 'duplicate'] as const)(
-    'retains the original mounted history when recovery returns a %s row', async fault => {
+    'retains the original mounted history for the %s recovery case', async fault => {
       const f = await saveBeforeReopening();
       const view = f.mount();
       await enter(view, entry, original);

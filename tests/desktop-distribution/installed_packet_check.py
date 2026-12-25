@@ -66,6 +66,7 @@ FAILURES = {
     "packet-evidence-source", "packet-save-action", "packet-save-ready", "packet-save-timestamp",
     "reopen-packet-control", "reopen-packet-history", "reopen-packet-version", "reopen-packet-open",
     "reopen-packet-history-unverified", "reopen-packet-history-pending",
+    "reopen-packet-history-identity", "reopen-packet-history-missing",
     "reopen-packet-ready", "reopen-packet-timestamp", "reopen-packet-receipt-mismatch",
     "packet-export-action", "packet-export-scan", "packet-export-confirmation",
     "packet-export-cv", "packet-export-letter",
