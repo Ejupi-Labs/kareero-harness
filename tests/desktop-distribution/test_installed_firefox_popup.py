@@ -6767,6 +6767,49 @@ class FirefoxPopupControls(unittest.TestCase):
                 session.process.wait.assert_not_called()
                 session.require_retired.assert_not_called()
 
+    def test_quit_question_reads_preserve_individual_visibility_flags_on_each_survivor(self):
+        for reduced in (False, True):
+            for change in (None, "first", "second"):
+                with self.subTest(reduced=reduced, change=change):
+                    session, rows_at = self.closing_actor()
+
+                    def tabs(*, omit=False, changed=False):
+                        rows = rows_at(0)
+                        rows[-1]["states"].difference_update({"VISIBLE", "SHOWING", "SELECTED"})
+                        if omit:
+                            self.retiring_tab_rows(rows, ("selected",))
+                        frame, selected = rows[1:3]
+                        path = (*frame["path"], len(rows) - 2)
+                        other = dict(row("Surviving background", "page tab", ancestors=selected["ancestors"],
+                                         visible=False), path=path, native_path="/surviving-background", owner=PID)
+                        if changed:
+                            other["states"].remove("VISIBLE")
+                        rows.append(other)
+                        frame["native_tree"] += ((path, other["native_path"], PID, other["role"], False),)
+                        return rows
+
+                    before = tabs()
+                    context = firefox.permission_context(before, PID)
+                    session.preopen_tree = firefox.native_menu_tree(before, context, PID, "test-setup")
+                    first = self.close_rows_with_quit_warning(tabs(omit=reduced, changed=change == "first"))
+                    second = self.close_rows_with_quit_warning(tabs(omit=reduced, changed=change is not None))
+                    session.snapshot = Mock(side_effect=[before, before, first, second])
+
+                    if change is None:
+                        session.close()
+                        self.assertEqual(session.key.call_args_list, [call("ctrl+q", "firefox-close-input"),
+                                                                      call("Return", "firefox-close-input")])
+                        session.require_retired.assert_called_once_with()
+                    else:
+                        reason = ("firefox-close-after-tab-visibility" if change == "first"
+                                  else "firefox-close-after-tab-second-inventory")
+                        with self.failure(reason):
+                            session.close()
+                        session.key.assert_called_once_with("ctrl+q", "firefox-close-input")
+                        session.process.wait.assert_not_called()
+                        session.require_retired.assert_not_called()
+                    self.assertEqual(session.snapshot.call_count, 3 if change == "first" else 4)
+
     def test_close_rejects_retiring_subset_before_quit_or_at_either_question_read(self):
         for phase in ("before", "first-question", "second-question"):
             with self.subTest(phase=phase):
