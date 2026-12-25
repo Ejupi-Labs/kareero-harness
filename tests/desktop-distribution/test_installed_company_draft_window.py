@@ -923,6 +923,101 @@ class CompanyDraftWindowTests(unittest.TestCase):
                     else:
                         self.assertEqual(driver.scope(tree, (company, stage), 'prepare'), tree[-3:])
 
+    def test_prepare_proves_the_complete_editor_before_navigating(self):
+        company = driver.company_heading(driver.ORIGINAL)
+        stage = 'Write your introduction'
+        status = 'Checking the official invitation and your CVs…'
+        docs = document(1), document(2)
+        labels = ['Choose a CV version', *(driver.document_label(doc) for doc in docs)]
+        for fault in (None, 'immediate', 'foreign status', 'lost heading', 'contradictory',
+                      'broken full read', 'substituted editor', 'missing raw text',
+                      'private raw text', 'wrong selection', 'foreign option'):
+            with self.subTest(fault=fault):
+                app = Mock()
+                retained = [
+                    row((0,), 'landmark', driver.COMPANY_REGION),
+                    row((0, 0), 'heading', company),
+                    row((0, 1, 0), 'heading', 'Open application'),
+                    row((0, 1, 1, 0), 'paragraph', f'{driver.GOAL} · {company}'),
+                    row((0, 1, 1, 1), 'push button', 'Prepare an open application'),
+                ]
+                retained[-1]['states'].add('FOCUSED')
+                progress = row((0, 1, 1, 2), 'status bar', text=status)
+                binding = retained[:3]
+                pending = binding + retained[3:] + [progress]
+                ready = binding + [
+                    row((0, 1, 2), 'landmark', stage),
+                    row((0, 1, 2, 0), 'heading', stage),
+                    row((0, 1, 2, 1), 'paragraph', f'{driver.GOAL} · {company}'),
+                    row((0, 1, 2, 9), 'status bar'),
+                ]
+                panel = (0, 1, 2)
+                source = (*panel, 2)
+                chooser = row((*panel, 3), 'list box', 'Your CV')
+                chooser['selected'] = {labels[1] if fault == 'wrong selection' else labels[0]}
+                field = row((*panel, 4), 'text', 'Your introduction')
+                field['states'].add('EDITABLE')
+                if fault != 'missing raw text':
+                    field['raw_introduction'] = driver.NOTE if fault == 'private raw text' else ''
+                options = [row((*chooser['path'], index), 'list item', label)
+                           for index, label in enumerate(labels)]
+                if fault == 'foreign option':
+                    options[-1]['name'] = driver.document_label(document(3))
+                full = ready + [
+                    row(source, 'landmark', 'Official application instructions'),
+                    row((*source, 0), 'heading', 'Official application instructions'),
+                    *(row((*source, i), 'paragraph', text=word) for i, word in enumerate(
+                        ('Observed', 'Nov 14, 2023', driver.INSTRUCTIONS, driver.DESTINATION), 1)),
+                    chooser, *options, field,
+                ]
+                for node in retained + pending + full:
+                    node['identity'] = node['path']
+                if fault == 'foreign status':
+                    pending = pending[:-1] + [dict(progress, path=(1, 2))]
+                if fault == 'lost heading':
+                    pending = [node for node in pending if node is not binding[-1]]
+                if fault == 'contradictory':
+                    ready = ready + [progress]
+                if fault == 'substituted editor':
+                    full = [dict(node, identity='replacement') if node is ready[4] else node
+                            for node in full]
+
+                probes = [ready] if fault == 'immediate' else [pending, ready]
+                deadlines = []
+                reads = []
+
+                def passive(_, *, deadline, **kwargs):
+                    deadlines.append(deadline)
+                    return probes.pop(0)
+
+                def complete(*args, **kwargs):
+                    if not app.key.called:
+                        return retained
+                    reads.append(len(deadlines))
+                    if fault == 'broken full read':
+                        raise CheckFailure('broken first full read')
+                    return full
+
+                def navigate(_, heading, label, *args, **kwargs):
+                    if label == 'Prepare an open application':
+                        return retained[-1], retained
+                    app.key('Tab')
+                    raise CheckFailure('first editing Tab')
+
+                with (patch.object(driver, 'destination_tree', side_effect=passive),
+                      patch.object(driver, 'snapshot', side_effect=complete),
+                      patch.object(driver, 'focus', side_effect=navigate),
+                      patch.object(driver.time, 'sleep')):
+                    with self.assertRaises(CheckFailure):
+                        driver.save_introduction(app, company, docs, docs[1], 'Synthetic words', 1)
+
+                good = fault in (None, 'immediate')
+                passive_refusal = fault in ('foreign status', 'lost heading', 'contradictory')
+                self.assertEqual([call.args for call in app.key.call_args_list],
+                                 [('Return',), ('Tab',)] if good else [('Return',)])
+                self.assertEqual(reads, [] if passive_refusal else [1 if fault == 'immediate' else 2])
+                self.assertEqual(len(set(deadlines)), 1)
+
     def test_cv_uses_the_owned_native_list_and_verifies_each_exact_keyboard_choice(self):
         one, two = document(1), document(2)
         placeholder = 'Choose a CV version'
