@@ -257,6 +257,7 @@ bash() {
             reason = 'reviewed-word-folder-' + category
             for offset in (after_save - 1, after_save, after_save + 1):
                 receipt = {**base, 'outcome': 'FAIL', 'reason': reason,
+                           'recordsSha256': 'b' * 64,
                            'observations': list(steps[:offset]), 'viewports': [viewport] * 4}
                 with self.subTest(category=category, offset=offset):
                     decoded = check.checked_result(receipt, self.pins, 0, **options)
