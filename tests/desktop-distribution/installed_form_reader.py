@@ -35,7 +35,13 @@ DIAGNOSTICS = {"identity", "session", "owner", "tree", "tree-forward", "tree-fin
                "parent-unavailable", "return-changed"}
 FIRST_FACT_READER_FAILURES = {stage + "-" + diagnostic for stage in DIAGNOSTIC_STAGES for diagnostic in DIAGNOSTICS}
 
-REVIEWED_DIAGNOSTICS = DIAGNOSTICS | {
+LIVE_OWNER_DIAGNOSTICS = {
+    "owner-roots", "owner-family", "owner-app-family", "owner-app-proxy",
+    "owner-desktop-app", "owner-web-app", "owner-crossing-absent",
+    "owner-crossing-inventory", "owner-crossing-binding", "owner-frame-document",
+    "owner-document-binding", "owner-local-transition", "owner-final-generation",
+}
+REVIEWED_DIAGNOSTICS = DIAGNOSTICS | LIVE_OWNER_DIAGNOSTICS | {
     "process-generation", "process-account", "handle-process", "handle-generation",
     "handle-bus", "handle-path", "handle-repeated", "role-missing", "reverse-position",
     "handle-serialized",
@@ -628,10 +634,10 @@ def verify_reviewed_document(rows, index, pid, client, *, live=False):
             or frame["name"] != "Kareero" or root["id"] not in parent_ids(frame)
             or document["role"] != "document web" or frame["id"] not in parent_ids(document)
             or any(not {"VISIBLE", "SHOWING"} <= set(row["states"]) for row in (frame, document))):
-        raise ValueError("reader-owner")
+        raise ValueError("reader-owner-frame-document" if live else "reader-owner")
     if any(application_binding(row) != application_binding(document) for row in rows
            if document["id"] in parent_ids(row)):
-        raise ValueError("reader-owner")
+        raise ValueError("reader-owner-document-binding" if live else "reader-owner")
 
     if live and not valid_client(frame["rect"]):
         raise ValueError("reader-rectangle")
@@ -662,7 +668,7 @@ def verify_live_embedding(rows, index, edge, owner):
     foreign = [row for row in rows if row["native"][0] != owner]
     if not edge:
         if foreign:
-            raise ValueError("reader-owner")
+            raise ValueError("reader-owner-crossing-absent")
         return
 
     natives = {row["native"]: row for row in rows}
@@ -686,9 +692,10 @@ def verify_live_embedding(rows, index, edge, owner):
     if len(documents) != 1 or not within(documents[0], pane_row):
         raise ValueError("reader-bridge-final")
     embedded = [row for row in rows if row in (forward_row, pane_row) or within(row, pane_row)]
-    if (foreign != embedded or any((row["native"][:2], row["native"][3]) != (pane[:2], pane[3])
-                                   for row in embedded)):
-        raise ValueError("reader-owner")
+    if foreign != embedded:
+        raise ValueError("reader-owner-crossing-inventory")
+    if any((row["native"][:2], row["native"][3]) != (pane[:2], pane[3]) for row in embedded):
+        raise ValueError("reader-owner-crossing-binding")
 
 def read_form(pid, generation, *, reviewed_client=None, references=None):
     import pyatspi as at
@@ -716,13 +723,16 @@ def read_form(pid, generation, *, reviewed_client=None, references=None):
     form_rows = []
     visited = 0
 
-    def check_node(node):
+    def owner_error(detail):
+        return ValueError("reader-owner-" + detail if references is not None else "reader-owner")
+
+    def check_node(node, *, owner_detail="family"):
         node_pid = reviewed_value(node.get_process_id, "handle-process") if reviewed else node.get_process_id()
         if reviewed and (type(node_pid) is not int or node_pid <= 1):
             raise ValueError("reader-handle-process")
         if node_pid not in observed:
             if not owned(node_pid, pid):
-                raise ValueError("reader-owner")
+                raise owner_error(owner_detail)
             observed[node_pid] = proc_identity(node_pid)
 
     def reviewed_value(read, fault):
@@ -742,19 +752,19 @@ def read_form(pid, generation, *, reviewed_client=None, references=None):
             app = reviewed_value(node.get_application, "identity")
             if app is None:
                 raise ValueError("reader-identity")
-            check_node(app)
+            check_node(app, owner_detail="app-family")
             app_pid = reviewed_value(app.get_process_id, "handle-process")
             reviewed_value(app.clear_cache, "identity")
             if (reviewed_value(app.getRoleName, "role-missing") != "application"
                     or reviewed_value(app.get_process_id, "handle-process") != app_pid
                     or reviewed_value(app.getState, "state").contains(at.STATE_DEFUNCT)):
-                raise ValueError("reader-owner")
+                raise owner_error("app-proxy")
             if owner == pid:
                 if app != roots[0] or app_pid != pid:
-                    raise ValueError("reader-owner")
+                    raise owner_error("desktop-app")
             elif app != roots[0]:
                 if app_pid != owner or reviewed_value(app.get_application, "identity") != app:
-                    raise ValueError("reader-owner")
+                    raise owner_error("web-app")
             app_token = references.reference(app, observed[app_pid])
             token = references.reference(node, observed[owner])
             if references.applications.setdefault(token, app_token) != app_token:
@@ -895,7 +905,7 @@ def read_form(pid, generation, *, reviewed_client=None, references=None):
                 if any(obj.getState().contains(at.STATE_DEFUNCT) for obj in (node, parent, native_parent)):
                     raise ValueError("reader-parent-unavailable")
                 if proc_identity(process) != observed[process] or not owned(process, pid):
-                    raise ValueError("reader-owner")
+                    raise owner_error("local-transition")
                 check_original_process()
                 raise ValueError("reader-local-parent")
             try:
@@ -960,7 +970,7 @@ def read_form(pid, generation, *, reviewed_client=None, references=None):
 
     roots = owned_roots()
     if reviewed and len(roots) != 1:
-        raise ValueError("reader-owner")
+        raise owner_error("roots")
     try:
         for index, root in enumerate(roots):
             walk(root, None, index, 0)
@@ -1037,7 +1047,7 @@ def read_form(pid, generation, *, reviewed_client=None, references=None):
             verify_reviewed_document(records, index, pid, reviewed_client, live=True)
     for node_pid, identity in observed.items():
         if proc_identity(node_pid) != identity or not owned(node_pid, pid):
-            raise ValueError("reader-owner")
+            raise owner_error("final-generation")
     check_original_process()
     return records
 

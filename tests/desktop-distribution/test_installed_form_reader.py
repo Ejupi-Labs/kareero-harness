@@ -33,6 +33,27 @@ def choice(name="Include a confirmed fact", **changes):
 
 
 class LiveReferenceControls(unittest.TestCase):
+    def test_reviewed_owner_diagnostics_are_closed_at_both_boundaries_and_stay_out_of_legacy_readers(self):
+        expected = {
+            "owner-roots", "owner-family", "owner-app-family", "owner-app-proxy",
+            "owner-desktop-app", "owner-web-app", "owner-crossing-absent",
+            "owner-crossing-inventory", "owner-crossing-binding", "owner-frame-document",
+            "owner-document-binding", "owner-local-transition", "owner-final-generation",
+        }
+        self.assertEqual(reader.LIVE_OWNER_DIAGNOSTICS, expected)
+        for fault in expected | {"owner"}:
+            with self.subTest(fault=fault):
+                failure = ValueError("reader-" + fault)
+                expected_wire = ("reader-fault:" + fault).encode()
+                self.assertEqual(reader.failure_message(failure, reviewed=True), expected_wire)
+                if fault != "owner":
+                    self.assertEqual(reader.failure_message(failure), b"reader-fault:unclassified")
+                for boundary in reader.LIVE_STEPS:
+                    self.assertEqual(reader.diagnostic_reason(None, boundary, expected_wire), boundary + "-reader-" + fault)
+                    self.assertIn(boundary + "-reader-" + fault, reader.REVIEWED_READER_FAILURES)
+                    self.assertEqual(reader.diagnostic_reason(None, boundary, expected_wire + b"-native-value"),
+                                     boundary + "-reader-unclassified")
+
     def test_equal_independent_proxies_retain_the_reference_without_serializing_the_transport(self):
         class Proxy:
             __hash__ = None
@@ -133,7 +154,7 @@ class LiveReferenceControls(unittest.TestCase):
                     if app == "a":
                         reader.verify_reviewed_document(rows, index, 42, (0, 0, 960, 700), live=True)
                     else:
-                        with self.assertRaisesRegex(ValueError, "^reader-owner$"):
+                        with self.assertRaisesRegex(ValueError, "^reader-owner-frame-document$"):
                             reader.verify_reviewed_document(rows, index, 42, (0, 0, 960, 700), live=True)
 
     def test_retirement_requires_eof_zero_exit_and_no_process_group(self):
@@ -364,8 +385,14 @@ class ReviewedWordReaderTests(unittest.TestCase):
                 self.assertEqual(forward['native'][3] == root_token, original_application)
 
     def test_live_embedded_witness_refuses_mixed_missing_and_unproved_application_bindings(self):
-        for fault in ('same-process impostor', 'crossed descendant', 'unbridged web control',
-                      'missing declaration', 'changed reverse filler', 'changed application after read'):
+        expected = {
+            'same-process impostor': 'owner-desktop-app', 'crossed descendant': 'owner-crossing-binding',
+            'unbridged web control': 'owner-crossing-inventory', 'missing declaration': 'identity',
+            'invalid application role': 'owner-app-proxy', 'foreign declared application': 'owner-app-family',
+            'other owned application': 'owner-web-app', 'foreign node': 'owner-family',
+            'changed reverse filler': 'bridge-final', 'changed application after read': 'identity',
+        }
+        for fault, reason in expected.items():
             with self.subTest(fault=fault):
                 view = live_embedded_view(original_application=False)
                 references = reader.LiveReferences()
@@ -385,6 +412,16 @@ class ReviewedWordReaderTests(unittest.TestCase):
                     view.frame.children = [view.host, control]
                 elif fault == 'missing declaration':
                     view.document.application = None
+                elif fault == 'invalid application role':
+                    view.web_app.role = 'panel'
+                elif fault == 'foreign declared application':
+                    view.field.application = EmbeddedNode('application', 99)
+                elif fault == 'other owned application':
+                    impostor = EmbeddedNode('application', 42)
+                    impostor.application = impostor
+                    view.field.application = impostor
+                elif fault == 'foreign node':
+                    view.field.pid = 99
                 else:
                     read_live_view(view, references)
                     if fault == 'changed reverse filler':
@@ -394,7 +431,7 @@ class ReviewedWordReaderTests(unittest.TestCase):
                     else:
                         for node in (view.forward, view.returned, view.pane, view.document, view.field):
                             node.application = view.root
-                with self.assertRaises(ValueError):
+                with self.assertRaisesRegex(ValueError, '^reader-' + reason + '$'):
                     read_live_view(view, references)
 
     def test_complete_native_rows_are_stable_across_fresh_observations(self):
