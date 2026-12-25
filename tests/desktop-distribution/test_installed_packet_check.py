@@ -2,10 +2,47 @@
 
 import copy
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 
 import installed_packet_check as check
+
+
+class InstalledApplicationRetirementTests(unittest.TestCase):
+    def test_external_failure_keeps_the_private_route_identity_until_the_exit_trap(self):
+        # Run only each subshell's declarations with an inert observer.
+        # An external command can unwind function locals before EXIT.
+        for route in ("packet",):
+            with self.subTest(route=route):
+                script = Path(__file__).with_name(f"run_installed_{route}.sh").read_text()
+                preamble = script.split("run_route() (", 1)[1].split("    cleanup() {", 1)[0]
+                self.assertIn("trap 'cleanup' EXIT", preamble)
+                probe = """
+cleanup() {
+    local status=$?
+    trap - EXIT
+    echo "$status $account $unit $stage $uid $created $service"
+    exit "$status"
+}
+run_route() (
+""" + preamble + """
+    unit=selected
+    stage=ephemeral
+    uid=42
+    created=yes
+    service=yes
+    /usr/bin/false
+)
+set +e
+# The actual route redirects its output for the whole call.
+run_route 2>&1
+"""
+                result = subprocess.run(['/usr/bin/bash', '--noprofile', '--norc', '-c', probe],
+                                        env={}, capture_output=True, text=True, timeout=5)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stderr, "")
+                self.assertEqual(result.stdout, f"1 kareero-{route}-check selected ephemeral 42 yes yes\n")
 
 
 class InstalledPacketReceiptTests(unittest.TestCase):
@@ -53,11 +90,39 @@ class InstalledPacketReceiptTests(unittest.TestCase):
         self.assertTrue(check.accepted(check.checked_result(self.passed, self.pins, 0)))
         self.assertIsNone(check.checked_result(partial | {"reason": "complete"}, self.pins, 0))
 
+    def test_a_retired_packet_failure_never_qualifies_the_standalone_route(self):
+        partial = check.new_receipt(self.pins)
+        first = check.STEPS.index("assessment-returned") + 1
+        partial.update(observations=list(check.STEPS[:first]), reason="packet-motivation-question",
+                       viewports=[{"width": 960, "height": 700}])
+        self.assertFalse(check.accepted(check.checked_result(partial, self.pins, 0)))
+        self.assertTrue(check.accepted(check.checked_result(self.passed, self.pins, 0)))
+        for unresolved in (check.checked_result(partial, self.pins, 97),
+                           check.checked_result(partial, self.pins | {"tree": "d" * 40}, 0),
+                           check.checked_result(partial | {"reason": "scope-retirement"}, self.pins, 0),
+                           check.checked_result(partial | {"reason": "window-close"}, self.pins, 0),
+                           check.checked_result(partial | {"reason": "unexpected-failure"}, self.pins, 0),
+                           check.checked_result(partial | {"reason": "unknown"}, self.pins, 0)):
+            self.assertFalse(check.accepted(unresolved))
+
     def test_packet_failure_codes_are_explicit_and_never_qualify_a_partial_run(self):
         reasons = (
             "packet-open-control", "packet-open-editor", "packet-motivation",
+            "packet-form-reader-unavailable", "packet-form-reader-retirement", "packet-fact-relation",
+            "packet-fact-empty-list", "packet-fact-caption-only",
+            "packet-fact-include-changed", "packet-fact-include-session-note",
+            "packet-fact-include-saved-vacancy", "packet-fact-include-unrelated-both",
+            "packet-fact-include-duplicate-wording", "packet-fact-include-extra-prefix",
+            "packet-fact-include-extra-suffix", "packet-fact-include-extra-around",
+            "packet-fact-include-replacement", "packet-fact-include-empty-name", "packet-fact-next-unnamed",
+            "packet-fact-next-review", "packet-fact-next-choice",
+            "packet-fact-next-other", "packet-fact-next-unfocused",
+            "packet-fact-deadline",
+            "packet-fact-name", "packet-fact-duplicate", "packet-motivation-approval-readback",
+            "packet-cv-wording-state", "packet-letter-wording-focus",
             "packet-motivation-control", "packet-motivation-focus", "packet-motivation-clipped",
             "packet-motivation-entry", "packet-motivation-readback",
+            "packet-motivation-role", "packet-motivation-relation",
             "packet-motivation-approval", "packet-fact-selection", "packet-fact-control",
             "packet-fact-focus", "packet-fact-clipped", "packet-fact-key",
             "packet-fact-readback", "packet-cv-wording",

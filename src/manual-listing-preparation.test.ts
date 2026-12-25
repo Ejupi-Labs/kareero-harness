@@ -114,19 +114,19 @@ it('keeps the manual packet motivation and approval in view with their exact lab
     const label = (name: string) => [...packet.querySelectorAll('label')].find(item => item.textContent === name)!;
     const motivationLabel = label('Why are you applying?');
     const approvalLabel = label('I approve this motivation for the letter');
-    const motivation = motivationLabel.querySelector('textarea')!;
-    const approval = approvalLabel.querySelector('input[type="checkbox"]') as HTMLInputElement;
-    const contact = label('Contact details (optional)').querySelector('textarea')!;
+    const motivation = motivationLabel.control as HTMLTextAreaElement;
+    const approval = approvalLabel.control as HTMLInputElement;
+    const contact = label('Contact details (optional)').control as HTMLTextAreaElement;
     const height = window.innerHeight;
     const motivationRect = vi.spyOn(motivation, 'getBoundingClientRect');
-    const motivationLabelRect = vi.spyOn(motivationLabel, 'getBoundingClientRect');
+    const motivationContextRect = vi.spyOn(motivationLabel.parentElement!, 'getBoundingClientRect');
     const approvalRect = vi.spyOn(approval, 'getBoundingClientRect');
-    const approvalLabelRect = vi.spyOn(approvalLabel, 'getBoundingClientRect');
+    const approvalContextRect = vi.spyOn(approvalLabel.parentElement!, 'getBoundingClientRect');
 
     // The existing reveal already handles a clipped input even if its label
     // and field together would exceed the available viewport.
     motivationRect.mockReturnValue(new DOMRect(86, height - 103, 789, 113));
-    motivationLabelRect.mockReturnValue(new DOMRect(86, -100, 789, height + 110));
+    motivationContextRect.mockReturnValue(new DOMRect(86, -100, 789, height + 110));
     scroll.mockClear(); motivation.focus(); await settle();
     expect(document.activeElement).toBe(motivation);
     expect(scroll).toHaveBeenCalledWith({ top: window.scrollY + 20, behavior: 'instant' });
@@ -135,7 +135,7 @@ it('keeps the manual packet motivation and approval in view with their exact lab
     // Revealing the field alone would not bring the question into view.
     contact.focus(); await settle(); scroll.mockClear();
     motivationRect.mockReturnValue(new DOMRect(86, 20, 789, 113));
-    motivationLabelRect.mockReturnValue(new DOMRect(86, -23, 789, 156));
+    motivationContextRect.mockReturnValue(new DOMRect(86, -23, 789, 156));
     motivation.focus(); await settle();
     expect(scroll).toHaveBeenCalledWith({ top: window.scrollY - 33, behavior: 'instant' });
     const words = 'I want to bring my field measurements to your research team.';
@@ -146,35 +146,43 @@ it('keeps the manual packet motivation and approval in view with their exact lab
     // The checkbox itself fits near the bottom, but its wrapped approval text
     // extends beyond it and must be revealed before the person confirms it.
     approvalRect.mockReturnValue(new DOMRect(86, height - 40, 16, 16));
-    approvalLabelRect.mockReturnValue(new DOMRect(86, height - 45, 600, 60));
+    approvalContextRect.mockReturnValue(new DOMRect(86, height - 45, 600, 60));
     scroll.mockClear(); approval.focus(); await settle();
     expect(scroll).toHaveBeenCalledWith({ top: window.scrollY + 25, behavior: 'instant' });
-    approval.click(); expect(approval.checked).toBe(true);
+    const approvalChange = vi.fn();
+    approval.addEventListener('change', approvalChange);
+    approvalLabel.click(); expect(approval.checked).toBe(true);
+    expect(approvalChange).toHaveBeenCalledTimes(1);
     expect(motivation.value).toBe(words);
 
     // The visible text alone is the accessible name, independent of the live
     // value inside the associated control. Labels remain unique across fields.
     const references = [motivation, approval].map(control => {
-      const id = control.getAttribute('aria-labelledby');
-      expect(id).toBeTruthy();
-      const text = document.getElementById(id!)!;
-      expect(text.contains(control)).toBe(false);
-      expect(control.labels?.[0]?.contains(text)).toBe(true);
-      expect(document.querySelectorAll('[id="' + id + '"]')).toHaveLength(1);
-      return text.textContent;
+      const caption = control.labels?.[0];
+      expect(control.labels).toHaveLength(1);
+      expect(caption?.control).toBe(control);
+      expect(caption?.htmlFor).toBe(control.id);
+      expect(control.id).toBeTruthy();
+      expect(control.hasAttribute('aria-labelledby')).toBe(false);
+      expect(control.hasAttribute('aria-label')).toBe(false);
+      expect(caption?.contains(control)).toBe(false);
+      expect(caption?.parentElement).toBe(control.parentElement);
+      expect(control.parentElement?.hasAttribute('data-focus-context')).toBe(true);
+      expect(document.querySelectorAll('[id="' + control.id + '"]')).toHaveLength(1);
+      return caption?.textContent;
     });
     expect(references).toEqual(['Why are you applying?', 'I approve this motivation for the letter']);
 
     // A rapid Tab away cannot run the stale field reveal. The new control's
     // own question and ring are fully visible, so no scroll is appropriate.
     approvalRect.mockReturnValue(new DOMRect(86, 200, 16, 16));
-    approvalLabelRect.mockReturnValue(new DOMRect(86, 195, 600, 30));
+    approvalContextRect.mockReturnValue(new DOMRect(86, 195, 600, 30));
     scroll.mockClear(); motivation.focus(); approval.focus(); await settle();
     expect(document.activeElement).toBe(approval);
     expect(scroll).not.toHaveBeenCalled();
     // Retain the current approval on a resize, including its whole label.
     approvalRect.mockReturnValue(new DOMRect(86, height - 40, 16, 16));
-    approvalLabelRect.mockReturnValue(new DOMRect(86, height - 45, 600, 60));
+    approvalContextRect.mockReturnValue(new DOMRect(86, height - 45, 600, 60));
     window.dispatchEvent(new Event('resize'));
     expect(scroll).toHaveBeenCalledWith({ top: window.scrollY + 25, behavior: 'instant' });
     expect(document.activeElement).toBe(approval);
@@ -224,9 +232,9 @@ it('keeps manual fact controls and other confirmed wording during selection, rem
     const label = (name: string, parent: HTMLElement = packet) =>
       [...parent.querySelectorAll('label')].find(item => item.textContent === name)!;
     const check = (name: string, parent: HTMLElement = packet) =>
-      label(name, parent).querySelector<HTMLInputElement>('input[type=checkbox]')!;
+      label(name, parent).control as HTMLInputElement;
     const wording = (name: string, parent: HTMLElement = packet) =>
-      label(name, parent).querySelector<HTMLTextAreaElement>('textarea')!;
+      label(name, parent).control as HTMLTextAreaElement;
     const write = (field: HTMLTextAreaElement, value: string) => {
       field.focus(); field.value = value;
       field.dispatchEvent(new Event('input', { bubbles: true }));
@@ -273,7 +281,7 @@ it('keeps manual fact controls and other confirmed wording during selection, rem
     expect(wording('Cover letter wording', firstGroup)).toBe(letter);
     expect(check('I confirm my revised wording matches this fact', firstGroup)).toBe(approval);
     expect(approval.checked).toBe(true);
-    expect(label('Why are you applying?').querySelector('textarea')).toBe(motivation);
+    expect(label('Why are you applying?').control).toBe(motivation);
     expect(check('I approve this motivation for the letter')).toBe(motivationApproval);
     expect(motivationApproval.checked).toBe(true);
     expect(button(packet, 'Review CV and cover letter')).toBe(review);
@@ -370,6 +378,7 @@ describe('entered packet save recovery', () => {
     let review: any;
     let check: () => Promise<unknown> = async () => null;
     let save: () => Promise<unknown> = async () => { throw Error('lost'); };
+    let close: () => Promise<unknown> = async () => ({ status: 'closed', operation });
     let contextFails = false;
     const calls = vi.fn(async (command: string, args: Record<string, any>) => {
       if (command === 'get_packet_context') {
@@ -383,6 +392,7 @@ describe('entered packet save recovery', () => {
       }
       if (command === 'save_application_packet') return save();
       if (command === 'check_application_packet_save') return check();
+      if (command === 'close_unfinished_packet_save') return close();
       if (command === 'export_application_packet') return { cv: 'CV.docx', letter: 'Letter.docx' };
       throw Error(command);
     });
@@ -392,17 +402,110 @@ describe('entered packet save recovery', () => {
     const saved = () => ({ operation, version: 1, savedAt: enteredAt, reviewed: review });
     async function prepare() {
       await settle();
-      const motivation = [...host.querySelectorAll('label')].find(l => l.textContent === 'Why are you applying?')!.querySelector('textarea')!;
+      const motivation = [...host.querySelectorAll('label')].find(l => l.textContent === 'Why are you applying?')!.control as HTMLTextAreaElement;
       motivation.value = 'I want to work on water research.';
       motivation.dispatchEvent(new Event('input', { bubbles: true }));
-      const approval = [...host.querySelectorAll('label')].find(l => l.textContent === 'I approve this motivation for the letter')!.querySelector('input')!;
+      const approval = [...host.querySelectorAll('label')].find(l => l.textContent === 'I approve this motivation for the letter')!.control as HTMLInputElement;
       approval.click();
       await click('Review CV and cover letter');
     }
     return { host, calls, mount, click, has, saved, prepare,
       setCheck: (fn: typeof check) => { check = fn; }, setSave: (fn: typeof save) => { save = fn; },
-      failContext: () => { contextFails = true; } };
+      setClose: (fn: typeof close) => { close = fn; },
+      failContext: (fail = true) => { contextFails = fail; } };
   }
+  async function afterMissingReceipt() {
+    const f = fixture();
+    localStorage.setItem(key, pending);
+    const view = f.mount();
+    await f.click('Check this save');
+    return { ...f, view };
+  }
+  it('offers closure only after a new successful negative Check and never after an expired retry alone', async () => {
+    const f = await afterMissingReceipt();
+    expect(f.has('Close unfinished save')).toBe(true);
+    f.setSave(async () => { throw { code: 'packet_review_expired' }; });
+    await f.click('Retry the same save');
+    expect(f.has('Close unfinished save')).toBe(false);
+    expect(localStorage.getItem(key)).toBe(pending);
+    await f.click('Check this save');
+    expect(f.has('Close unfinished save')).toBe(true);
+    f.setCheck(async () => { throw Error('unavailable'); });
+    await f.click('Check this save');
+    expect(f.has('Close unfinished save')).toBe(false);
+    expect(f.calls.mock.calls.filter(([name]) => name === 'close_unfinished_packet_save')).toHaveLength(0);
+  });
+  it('opens the existing version when the earlier writer beats closure', async () => {
+    const f = fixture();
+    f.mount(); await f.prepare();
+    await f.click('Save reviewed version');
+    await f.click('Check this save');
+    f.failContext();
+    f.setClose(async () => ({ status: 'saved', version: f.saved() }));
+    await f.click('Close unfinished save');
+    expect(f.has('Export Word documents')).toBe(true);
+    expect(localStorage.getItem(key)).toBeNull();
+    expect(f.calls.mock.calls.filter(([name]) => name === 'save_application_packet')).toHaveLength(1);
+    expect(f.calls.mock.calls.filter(([name]) => name === 'get_packet_context')).toHaveLength(1);
+  });
+  it.each(['error', 'different', 'extra', 'wrong saved', 'wrong scope', 'partial'])(
+    'preserves the pending operation for a %s closure response', async kind => {
+      const f = await afterMissingReceipt();
+      f.setClose(async () => {
+        if (kind === 'error') throw Error('reply lost');
+        if (kind === 'extra') return { status: 'closed', operation, version: null };
+        if (kind === 'wrong saved') return { status: 'saved', version: { ...f.saved(), version: 12 } };
+        if (kind === 'partial') return { status: 'closed' };
+        return { status: 'closed', operation: { ...operation, ...(kind === 'different'
+          ? { digest: 'c'.repeat(64) } : { vacancyId: 'manual:' + goalId }) } };
+      });
+      await f.click('Close unfinished save');
+      expect(localStorage.getItem(key)).toBe(pending);
+      expect(f.has('Check this save')).toBe(true);
+      expect(f.has('Close unfinished save')).toBe(false);
+      expect(f.has('Review CV and cover letter')).toBe(false);
+    },
+  );
+  it('keeps a failed reload separate from a successful closure', async () => {
+    const f = await afterMissingReceipt();
+    f.failContext();
+    await f.click('Close unfinished save');
+    expect(localStorage.getItem(key)).toBeNull();
+    expect(f.host.textContent).toMatch(/no new version/i);
+    expect(f.has('Back to listing')).toBe(true);
+    f.failContext(false);
+    await f.click('Load packet');
+    expect(f.has('Review CV and cover letter')).toBe(true);
+  });
+  it('can confirm the same closure after local cleanup fails', async () => {
+    const f = await afterMissingReceipt();
+    const remove = vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => { throw Error('busy'); });
+    try { await f.click('Close unfinished save'); } finally { remove.mockRestore(); }
+    expect(localStorage.getItem(key)).toBe(pending);
+    expect(f.has('Check this save')).toBe(true);
+    await f.click('Check this save');
+    await f.click('Close unfinished save');
+    expect(f.has('Review CV and cover letter')).toBe(true);
+    expect(localStorage.getItem(key)).toBeNull();
+  });
+  it.each(['replacement', 'departed', 'moved'])('guards a delayed closure after the owner has %s', async kind => {
+    const f = await afterMissingReceipt();
+    let finish!: (value: unknown) => void;
+    f.setClose(() => new Promise(resolve => { finish = resolve; }));
+    const control = button(f.host, 'Close unfinished save');
+    control.focus(); control.click(); control.click();
+    expect(f.calls.mock.calls.filter(([name]) => name === 'close_unfinished_packet_save')).toHaveLength(1);
+    const replacement = JSON.stringify({ ...operation, operationId: '123e4567-e89b-42d3-a456-426614174097' });
+    if (kind === 'replacement') localStorage.setItem(key, replacement);
+    if (kind === 'departed') f.view.dispose();
+    const next = document.body.appendChild(document.createElement('button'));
+    next.focus();
+    finish({ status: 'closed', operation });
+    await settle();
+    expect(document.activeElement).toBe(next);
+    expect(localStorage.getItem(key)).toBe(kind === 'moved' ? null : kind === 'departed' ? pending : replacement);
+    expect(f.has('Review CV and cover letter')).toBe(kind === 'moved');
+  });
   it('does not dispatch when reservation fails, retaining the review', async () => {
     const f = fixture(); f.mount(); await f.prepare();
     const spy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw Error('full'); });

@@ -40,7 +40,6 @@ export function mountApplicationPacket(
   const captured = scope.vacancyId.startsWith('browser:');
   const key = 'application-packet-pending.' + scope.goalId + '.' + scope.vacancyId;
   let closeApplication: (() => void) | null = null;
-  let visit: ReturnType<typeof followPacketVisit> | undefined;
   let alive = true, busy = false, choosing = false, changed = false;
   let context: PacketContext, draft: PacketDraft;
   let preview: Preview | null = null, saved: Saved | null = null;
@@ -58,6 +57,27 @@ export function mountApplicationPacket(
   const localListing = captured || manual;
   const recovery = localListing ? enteredPacketRecovery(doc, scope, key) : null;
   let unreadable = false;
+  let needsFreshReview = false;
+  let preserveFocus = false;
+  const closedNotice = 'Unfinished save closed. No new version was saved.';
+
+  function here() {
+    return alive && (!manual || host.isConnected);
+  }
+
+  function focusOutsidePacket() {
+    const active = doc.activeElement;
+    return !!active && active !== doc.body && active !== doc.documentElement && !host.contains(active);
+  }
+
+  function readingPacket() {
+    const selection = doc.getSelection();
+    if (!selection || selection.isCollapsed) return false;
+    for (let index = 0; index < selection.rangeCount; index++)
+      if (selection.getRangeAt(index).intersectsNode(host)) return true;
+    return false;
+  }
+  let visit: ReturnType<typeof followPacketVisit> | undefined;
   function open() {
     if (recovery) {
       const current = recovery.read();
@@ -96,8 +116,9 @@ export function mountApplicationPacket(
         warnPersistence();
       }
     }
-    draw();
-    load();
+    draw(manual);
+    if (manual && needsFreshReview) void reloadAfterClosure();
+    else load();
   }
 
   function stillCurrent(op: Operation) {
@@ -174,24 +195,40 @@ export function mountApplicationPacket(
     label.dataset.focusContext = '';
     return caption;
   }
+  function question(text: string, input: HTMLInputElement | HTMLTextAreaElement, checkbox = false) {
+    const label = el('label');
+    if (!manual) {
+      if (checkbox) {
+        label.className = 'vacancy-check';
+        label.append(input, labelText(label, input, text));
+      } else label.append(labelText(label, input, text), input);
+      return label;
+    }
+    // A native label has no editable text inside it, while the focus context
+    // includes the entire question and control.
+    input.id = 'manual-packet-control-' + ++nextPacketLabel;
+    label.htmlFor = input.id;
+    label.textContent = text;
+    const row = el('div');
+    row.className = checkbox ? 'packet-question vacancy-check' : 'packet-question';
+    row.dataset.focusContext = '';
+    if (checkbox) row.append(input, label);
+    else row.append(label, input);
+    return row;
+  }
   function field(label: string, value: string, set: (v: string) => void, max: number, multi = true) {
-    const l = el('label');
     const input = multi ? el('textarea') : el('input');
     input.value = value;
     input.maxLength = max;
     input.oninput = () => { edited(); set(input.value); };
-    l.append(labelText(l, input, label), input);
-    return l;
+    return question(label, input);
   }
   function tick(label: string, value: boolean, set: (b: boolean) => void) {
-    const l = el('label');
-    l.className = 'vacancy-check';
     const input = el('input');
     input.type = 'checkbox';
     input.checked = value;
     input.onchange = () => { edited(); set(input.checked); };
-    l.append(input, labelText(l, input, label));
-    return { l, input };
+    return { l: question(label, input, true), input };
   }
   function source(s: EvidenceSource) {
     if (s.manualObservation) return manualPreparationEvidence(doc, s);
@@ -448,6 +485,8 @@ export function mountApplicationPacket(
     review: 'Preparing both documents for review…',
     save: 'Saving the reviewed CV and letter…',
     check: 'Checking this save…',
+    close: 'Closing the unfinished save…',
+    reload: closedNotice + ' Loading the current listing and saved versions…',
     export: 'Exporting the Word documents…',
   };
   async function action<T>(
@@ -456,25 +495,37 @@ export function mountApplicationPacket(
     finish: (value: T) => void,
     retry = false,
   ) {
-    if (busy || !alive) return;
+    if (busy || !here()) return;
     busy = true;
     host.setAttribute('aria-busy', 'true');
     announce(progress[kind]);
     visit = followPacketVisit(host);
+    const manualRead = manual && (kind === 'load' || kind === 'check' || kind === 'close' || kind === 'reload');
+    function mayFinish() {
+      if (manualRead && focusOutsidePacket()) {
+        if (readingPacket()) return false;
+        preserveFocus = true;
+        return true;
+      }
+      return visit!.current();
+    }
     try {
       const result = await read();
-      if (!alive) return;
-      if (!visit.current() && kind !== 'export') {
-        announce(pending ? 'Check this save to confirm the result.' : 'Your place was kept. Choose the action again to continue.');
+      if (!here()) return;
+      if (kind !== 'export' && !mayFinish()) {
+        announce(pending ? 'Check this save to confirm the result.' : kind === 'reload'
+          ? closedNotice + ' Your place was kept. Load the packet again to continue.'
+          : 'Your place was kept. Choose the action again to continue.');
         return;
       }
       finish(result);
     } catch (error) {
-      if (!alive) return;
+      if (!here()) return;
       const code = typeof error === 'object' && error && 'code' in error ? String(error.code) : '';
       const refused = ['stale_fact', 'stale_evidence', 'packet_review_expired'].includes(code);
-      if (pending && recovery && (kind === 'save' || kind === 'check') && !stillCurrent(pending)) {
-        draw(true);
+      if (pending && recovery && (kind === 'save' || kind === 'check' || kind === 'close') && !stillCurrent(pending)) {
+        if (mayFinish()) draw(true);
+        else announce(notice);
         return;
       }
       if (kind === 'save' && code === 'packet_conflict' && pending && captured) conflict = pending.operationId;
@@ -489,6 +540,15 @@ export function mountApplicationPacket(
         if (retained) offerRefresh();
       } else if (kind === 'save' && retry && code === 'packet_review_expired') {
         announce('The review expired. The earlier save may still finish. Check it again before making another version.');
+      } else if (kind === 'reload') {
+        if (recovery?.read() !== null) unreadable = true;
+        const feedback = closedNotice + (unreadable
+          ? ' Read the current save status before continuing.'
+          : ' The listing and facts could not be loaded. Load the packet again or go back.');
+        if (unreadable && mayFinish()) {
+          notice = feedback;
+          draw(true);
+        } else announce(feedback);
       } else if (pending && kind !== 'load') {
         announce('Kareero could not confirm this save. Check the same save before starting another.');
       } else if (kind === 'load') {
@@ -504,9 +564,10 @@ export function mountApplicationPacket(
           : 'Kareero could not complete this action. You can try again.');
       }
     } finally {
+      preserveFocus = false;
+      visit?.stop();
+      visit = undefined;
       if (alive) {
-        visit?.stop();
-        visit = undefined;
         busy = false;
         host.removeAttribute('aria-busy');
       }
@@ -647,6 +708,61 @@ export function mountApplicationPacket(
       correct(words);
       draw(true);
     });
+  }
+  async function reloadAfterClosure() {
+    if (!manual || !recovery || !here() || !needsFreshReview || pending) return;
+    function slotAvailable() {
+      if (recovery?.read() === null) return true;
+      unreadable = true;
+      notice = closedNotice + ' Read the current save status before continuing.';
+      return false;
+    }
+    if (!slotAvailable()) {
+      draw(!focusOutsidePacket());
+      return;
+    }
+    await action('reload', loadContext, current => {
+      if (!slotAvailable()) {
+        draw(true);
+        return;
+      }
+      context = current;
+      needsFreshReview = false;
+      notice = closedNotice + ' Review the documents again before saving.';
+      if (draft) correct(draft);
+      else draft = blank(current);
+      draw(true);
+    });
+  }
+  async function closeUnfinished(op: Operation) {
+    if (!manual || !recovery || !checkedAbsent || pending !== op) return;
+    checkedAbsent = false;
+    if (!stillCurrent(op)) {
+      draw(true);
+      return;
+    }
+    draw(true);
+    let closed = false;
+    await action('close', () => api.closeUnfinished(op), winner => {
+      if (!stillCurrent(op)) {
+        draw(true);
+        return;
+      }
+      if (winner) {
+        accept(winner, op);
+        return;
+      }
+      if (!remember(null)) {
+        announce('The unfinished save was closed. Check again to clear its recovery details.');
+        return;
+      }
+      preview = saved = null;
+      needsFreshReview = true;
+      notice = closedNotice;
+      closed = true;
+      draw(true);
+    });
+    if (closed && here()) await reloadAfterClosure();
   }
   function panelFocus(key: string) {
     [...host.querySelectorAll<HTMLElement>('[data-packet-focus]')]
@@ -817,7 +933,7 @@ export function mountApplicationPacket(
     const message = el('p', [notice, storageWarning].filter(Boolean).join(' '));
     message.setAttribute('role', 'status');
     panel.append(message);
-    if ((unreadable || pending) && manual) {
+    if (manual && (unreadable || pending || needsFreshReview || (!context && !saved))) {
       const entry = api.enteredJob;
       if (entry && entry.listing.goalId === scope.goalId && 'manual:' + entry.listing.listingId === scope.vacancyId) {
         panel.append(el('h3', entry.listing.title));
@@ -825,7 +941,9 @@ export function mountApplicationPacket(
         panel.append(el('p', 'Entered manually · Listing ID ' + entry.listing.listingId));
       }
     }
-    if (!context && !saved && (!recovery || (!pending && !unreadable))) {
+    if (needsFreshReview && !pending && !unreadable) {
+      panel.append(button('Load packet', () => void reloadAfterClosure()));
+    } else if (!context && !saved && (!recovery || (!pending && !unreadable))) {
       panel.append(button('Load packet', load));
     } else if (unreadable) {
       panel.append(button('Read save status again', open, true));
@@ -840,6 +958,13 @@ export function mountApplicationPacket(
         const actions = el('div');
         actions.className = 'retry-packet';
         actions.append(button('Retry the same save', () => save(op, true)));
+        if (manual) {
+          const explanation = el('p', 'If this version was already saved, Kareero will open it. Otherwise, closing stops this save and you’ll need to review the documents again. Earlier versions are kept.');
+          explanation.id = 'unfinished-save-' + ++nextPacketLabel;
+          const close = button('Close unfinished save', () => void closeUnfinished(op));
+          close.setAttribute('aria-describedby', explanation.id);
+          actions.append(explanation, close);
+        }
         const retained = preview;
         if (conflict === op.operationId && retained?.operation?.operationId === conflict) {
           actions.append(
@@ -865,10 +990,10 @@ export function mountApplicationPacket(
         }),
       );
     } else if (!choosing) editor(panel);
-    if (context && !pending && !unreadable && context.history.length) panel.append(historyPanel());
+    if (context && !pending && !unreadable && !needsFreshReview && context.history.length) panel.append(historyPanel());
     panel.append(button('Back to listing', back));
     host.replaceChildren(panel);
-    if (focus) {
+    if (focus && !preserveFocus) {
       // Saving replaces the review at its bottom with the pending heading.
       // Settle our own reveal before the visit starts tracking later scrolling.
       if (pending) focusWorkspaceControl(heading);
@@ -877,6 +1002,12 @@ export function mountApplicationPacket(
   }
   function load() {
     void action('load', loadContext, current => {
+      if (manual && recovery?.read() !== null) {
+        unreadable = true;
+        notice = 'Another save needs checking. Read the save status again for this listing.';
+        draw(true);
+        return;
+      }
       context = current;
       draft = blank(current);
       choosing = captured && current.history.length > 0;

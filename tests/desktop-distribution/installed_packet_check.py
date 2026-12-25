@@ -15,6 +15,7 @@ import stat
 import subprocess
 import sys
 
+from installed_packet_question import CONTRIBUTION_DETAILS
 from linux_installed import unpack
 from linux_package_smoke import MEMBERS, identity, inspect_install, read_json
 
@@ -47,9 +48,13 @@ FAILURES = {
     "packet-review", "packet-save", "reopen-assessment", "reopen-packet", "prohibited-control",
     "export-unavailable", "return-focus", "window-close", "scope-retirement",
     "native-state", "record-drift", "delegated-effect", "export-state", "export-content",
+    "packet-open-moved", "packet-open-unverified", "packet-open-loading",
+    "packet-open-pending", "packet-open-unreadable", "packet-open-reload",
     "packet-open-control", "packet-open-editor", "packet-motivation", "packet-motivation-approval",
-    "packet-motivation-control", "packet-motivation-focus", "packet-motivation-clipped",
+    "packet-motivation-question", "packet-motivation-control", "packet-motivation-focus", "packet-motivation-clipped",
     "packet-motivation-entry", "packet-motivation-readback",
+    "packet-motivation-role", "packet-motivation-relation",
+    "packet-motivation-duplicate", "packet-motivation-name", "packet-motivation-state",
     "packet-fact-selection", "packet-fact-control", "packet-fact-focus", "packet-fact-clipped",
     "packet-fact-key", "packet-fact-readback", "packet-cv-wording", "packet-letter-wording",
     "packet-preview-action", "packet-preview-ready",
@@ -64,6 +69,13 @@ FAILURES = {
     "packet-export-action", "packet-export-scan", "packet-export-confirmation",
     "packet-export-cv", "packet-export-letter",
 }
+FAILURES.update({"packet-form-reader-unavailable", "packet-form-reader-retirement"})
+FAILURES.update("packet-fact-" + detail for detail in CONTRIBUTION_DETAILS)
+FAILURES.update(prefix + "-" + detail
+    for prefix in ('packet-fact', 'packet-motivation', 'packet-motivation-approval', 'packet-cv-wording', 'packet-letter-wording')
+    for detail in ("control", "name", "relation", "role", "state", "duplicate", "focus", "clipped",
+                   "already-selected", "key", "entry", "readback"))
+
 
 
 class CheckFailure(Exception):

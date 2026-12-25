@@ -53,7 +53,7 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-function fixture(acknowledgement?: Promise<void>) {
+function fixture({ acknowledgement, contextReady }: { acknowledgement?: Promise<void>; contextReady?: Promise<void> } = {}) {
   const sessions = new Map<string, AgentSnapshot>();
   let committed: Saved | null = null;
   let review: Reviewed | undefined;
@@ -94,6 +94,7 @@ function fixture(acknowledgement?: Promise<void>) {
         return structuredClone(next);
       }
       case 'get_packet_context': {
+        if (contextReady) await contextReady;
         const item = itemFor(input);
         if (unavailable && item === original) throw { code: 'store_unavailable' };
         return { postings: [choiceFor(item)], facts: [fact], history: committed && item === original
@@ -120,6 +121,9 @@ function fixture(acknowledgement?: Promise<void>) {
       case 'check_application_packet_save':
         expect(input).toEqual(operation);
         return committed && structuredClone(committed);
+      case 'close_unfinished_packet_save':
+        expect(input).toEqual(operation);
+        return committed ? { status: 'saved', version: structuredClone(committed) } : { status: 'closed', operation };
       case 'get_application_packet':
         expect(input).toEqual({ ...scopeFor(original), operationId: operation.operationId });
         return committed && structuredClone(committed);
@@ -184,7 +188,7 @@ function packet(view: View) {
 function input(root: HTMLElement, label: string) {
   const match = [...root.querySelectorAll('label')].find(item => item.textContent === label);
   expect(match).toBeDefined();
-  const field = match!.querySelector<HTMLInputElement | HTMLTextAreaElement>('input, textarea');
+  const field = match!.control as HTMLInputElement | HTMLTextAreaElement | null;
   expect(field).not.toBeNull();
   return field!;
 }
@@ -262,7 +266,7 @@ async function reviewEnteredPair(first: View) {
 
 it.each(['workspace reveal', 'later scroll'] as const)('settles an entered save after the pending heading moves into view and a %s', async mode => {
   let acknowledge!: () => void;
-  const f = fixture(new Promise<void>(resolve => { acknowledge = resolve; }));
+  const f = fixture({ acknowledgement: new Promise<void>(resolve => { acknowledge = resolve; }) });
   const first = f.mount();
   await enter(first, 'Direct', original);
   await reviewEnteredPair(first);
@@ -383,3 +387,78 @@ it.each(surface)('recovers the original entered document save from the other ent
   }
   reopened.retire();
 });
+
+it.each(surface)('can leave an interrupted save with no version and start a fresh review via %s', async entry => {
+  const f = fixture();
+  localStorage.setItem(storageKey(original), JSON.stringify(operation));
+  const view = f.mount();
+  const back = await enter(view, entry, original);
+  assertOriginalVisible(packet(view).textContent);
+  expect(packet(view).textContent).not.toContain('Close unfinished save');
+  await activate(button(packet(view), 'Check this save'));
+  expect(calls('close_unfinished_packet_save')).toHaveLength(0);
+  expect(calls('get_packet_context')).toHaveLength(0);
+  expect(packet(view).textContent).toMatch(/already saved/i);
+  await activate(button(packet(view), 'Close unfinished save'));
+  expect(calls('close_unfinished_packet_save')).toEqual([['close_unfinished_packet_save', { input: operation }]]);
+  expect(localStorage.getItem(storageKey(original))).toBeNull();
+  expect(packet(view).querySelector('[role=status]')?.textContent).toMatch(/no new version/i);
+  expect(packet(view).querySelector('h2')).toBe(document.activeElement);
+  expect(button(packet(view), 'Review CV and cover letter')).toBeTruthy();
+  expect(input(packet(view), 'Why are you applying?').value).toBe('');
+  expect(calls('get_packet_context')).toHaveLength(1);
+  for (const command of ['save_application_packet', 'preview_application_packet', 'export_application_packet'])
+    expect(calls(command)).toHaveLength(0);
+  expect(f.unexpectedEffects).toEqual([]);
+  assertLocalOnly(packet(view));
+  await back();
+});
+
+it.each(surface)('opens the %s editor before waiting and leaves later navigation alone', async entry => {
+  let resume!: () => void;
+  const f = fixture({ contextReady: new Promise<void>(resolve => { resume = resolve; }) });
+  const view = f.mount();
+  await enter(view, entry, original);
+  expect(document.activeElement).toBe(packet(view).querySelector('h2'));
+  expect(packet(view).textContent).toMatch(/loading/i);
+  const elsewhere = view.host.appendChild(document.createElement('button'));
+  elsewhere.focus();
+  resume();
+  await flush();
+  expect(button(packet(view), 'Review CV and cover letter')).toBeTruthy();
+  expect(document.activeElement).toBe(elsewhere);
+  expect(calls('get_packet_context')).toHaveLength(1);
+});
+
+it.each(surface)('retiring the %s editor during a failed read leaves the next view untouched', async entry => {
+  let resume!: () => void;
+  const f = fixture({ contextReady: new Promise<void>(resolve => { resume = resolve; }) });
+  f.loseCurrentFacts();
+  const view = f.mount();
+  await enter(view, entry, original);
+  view.retire();
+  const next = document.body.appendChild(document.createElement('button'));
+  next.focus();
+  const before = view.host.innerHTML;
+  resume();
+  await flush();
+  expect(document.activeElement).toBe(next);
+  expect(view.host.innerHTML).toBe(before);
+});
+
+for (const failed of [false, true]) {
+  it.each(surface)('keeps focus on the %s heading when the person waits for a ' +
+    (failed ? 'failed' : 'successful') + ' first read', async entry => {
+    let resume!: () => void;
+    const f = fixture({ contextReady: new Promise<void>(resolve => { resume = resolve; }) });
+    if (failed) f.loseCurrentFacts();
+    const view = f.mount();
+    await enter(view, entry, original);
+    expect(document.activeElement).toBe(packet(view).querySelector('h2'));
+    resume();
+    await flush();
+    expect(button(packet(view), failed ? 'Load packet' : 'Review CV and cover letter')).toBeTruthy();
+    expect(document.activeElement).toBe(packet(view).querySelector('h2'));
+    expect(view.host.querySelector('[aria-busy=true]')).toBeNull();
+  });
+}

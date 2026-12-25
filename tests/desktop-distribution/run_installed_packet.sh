@@ -36,7 +36,9 @@ trap 'rm -rf -- "$reports"' EXIT
 
 run_route() (
     set -euo pipefail
-    local account=kareero-packet-check stage= unit= created=no uid= service=no
+    # EXIT still needs these values after a redirected call unwinds its locals.
+    # The subshell already isolates them from the next application visit.
+    account=kareero-packet-check stage= unit= created=no uid= service=no
     trap 'cleanup' EXIT
     cleanup() {
         local status=$? closed=yes
@@ -88,7 +90,7 @@ run_route() (
     sudo -n install -d -m 0700 -o "$account" -g "$account" "$stage/home" \
         "$stage/home/.local" "$stage/home/.local/share" "$stage/home/config" "$stage/home/cache" \
         "$stage/home/state" "$stage/home/runtime"
-    for source in installed_packet_check.py installed_packet_window.py installed_packet_records.py linux_package_smoke.py linux_installed.py; do
+    for source in installed_webkit_bridge.py installed_form_reader.py installed_packet_question.py installed_packet_check.py installed_packet_window.py installed_packet_records.py linux_package_smoke.py linux_installed.py; do
         sudo -n install -m 0440 -g "$account" "$driver/$source" "$stage/$source"
     done
     sudo -n install -m 0440 -g "$account" "$archive" "$stage/$(basename "$archive")"
