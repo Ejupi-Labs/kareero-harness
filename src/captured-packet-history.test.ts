@@ -588,6 +588,41 @@ describe('Saving an approved Browser review in place', () => {
     expect(f.button('Export Word documents')).toBeDefined();
   });
 
+  it.each(['before', 'during'] as const)('leaves text selected %s a reading jump in place', async when => {
+    const { f, editor, wording } = await reviewedVisit('direct', saved => saved);
+    const jump = f.button('Read CV')!;
+    const title = [...editor.querySelectorAll('h3')].find(item => item.textContent === 'CV')!;
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    const bounds = vi.spyOn(title, 'getBoundingClientRect').mockReturnValue(
+      new DOMRect(10, window.innerHeight + 20, 200, 50),
+    );
+    const selection = document.getSelection()!;
+    const selectWording = () => {
+      const range = document.createRange();
+      range.selectNodeContents(wording);
+      selection.removeAllRanges();
+      selection.addRange(range);
+    };
+    try {
+      jump.focus();
+      if (when === 'before') selectWording();
+      else title.addEventListener('focus', selectWording, { once: true });
+      jump.click();
+      expect(selection.toString()).toBe(wording.textContent);
+      expect(document.activeElement).toBe(when === 'before' ? jump : title);
+      expect(scroll).not.toHaveBeenCalled();
+      expect(f.inputs('save_application_packet')).toEqual([]);
+      selection.removeAllRanges();
+      jump.click();
+      expect(document.activeElement).toBe(title);
+      expect(scroll).toHaveBeenCalledOnce();
+    } finally {
+      selection.removeAllRanges();
+      scroll.mockRestore();
+      bounds.mockRestore();
+    }
+  });
+
   it('keeps held Read activation local and retires both jumps while Save is unresolved', async () => {
     const reply = deferred();
     const { f, action, receipt } = await reviewedVisit('direct', () => reply.promise);
