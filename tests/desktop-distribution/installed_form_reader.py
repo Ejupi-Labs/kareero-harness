@@ -657,6 +657,39 @@ def verify_reviewed_document(rows, index, pid, client, *, live=False):
         raise ValueError("reader-rectangle")
 
 
+
+def verify_live_embedding(rows, index, edge, owner):
+    foreign = [row for row in rows if row["native"][0] != owner]
+    if not edge:
+        if foreign:
+            raise ValueError("reader-owner")
+        return
+
+    natives = {row["native"]: row for row in rows}
+    host, forward, returned, pane = edge
+    host_row, forward_row, pane_row = (natives.get(handle) for handle in (host, forward, pane))
+    if (None in (host_row, forward_row, pane_row) or returned in natives
+            or host_row["role"] != "filler" or forward_row["role"] != "filler"
+            or pane_row["role"] != "scroll pane" or host[0] != owner or pane[0] == owner
+            or forward_row["parent"] != host_row["id"] or pane_row["parent"] != forward_row["id"]
+            or any((handle[:2], handle[3]) != (pane[:2], pane[3]) for handle in (forward, returned))):
+        raise ValueError("reader-bridge-final")
+
+    def within(row, ancestor):
+        while row["parent"] is not None:
+            row = index[row["parent"]]
+            if row is ancestor:
+                return True
+        return False
+
+    documents = [row for row in rows if row["role"] == "document web"]
+    if len(documents) != 1 or not within(documents[0], pane_row):
+        raise ValueError("reader-bridge-final")
+    embedded = [row for row in rows if row in (forward_row, pane_row) or within(row, pane_row)]
+    if (foreign != embedded or any((row["native"][:2], row["native"][3]) != (pane[:2], pane[3])
+                                   for row in embedded)):
+        raise ValueError("reader-owner")
+
 def read_form(pid, generation, *, reviewed_client=None, references=None):
     import pyatspi as at
     from gi.repository import GLib
@@ -711,8 +744,17 @@ def read_form(pid, generation, *, reviewed_client=None, references=None):
                 raise ValueError("reader-identity")
             check_node(app)
             app_pid = reviewed_value(app.get_process_id, "handle-process")
-            if app_pid != owner or (node in roots and app != node):
+            reviewed_value(app.clear_cache, "identity")
+            if (reviewed_value(app.getRoleName, "role-missing") != "application"
+                    or reviewed_value(app.get_process_id, "handle-process") != app_pid
+                    or reviewed_value(app.getState, "state").contains(at.STATE_DEFUNCT)):
                 raise ValueError("reader-owner")
+            if owner == pid:
+                if app != roots[0] or app_pid != pid:
+                    raise ValueError("reader-owner")
+            elif app != roots[0]:
+                if app_pid != owner or reviewed_value(app.get_application, "identity") != app:
+                    raise ValueError("reader-owner")
             app_token = references.reference(app, observed[app_pid])
             token = references.reference(node, observed[owner])
             if references.applications.setdefault(token, app_token) != app_token:
@@ -971,6 +1013,7 @@ def read_form(pid, generation, *, reviewed_client=None, references=None):
         raise ValueError("reader-bridge-final") from None
     if references is not None:
         edge = tuple(native_handle(obj) for obj in bridge.edge) if bridge.edge is not None else ()
+        verify_live_embedding(records, tree_index(records), edge, pid)
         if references.bridge is not None and edge != references.bridge:
             raise ValueError("reader-bridge-final")
         references.bridge = edge
