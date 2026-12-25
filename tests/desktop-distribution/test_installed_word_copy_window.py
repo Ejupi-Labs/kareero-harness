@@ -200,6 +200,23 @@ class PacketWindow(unittest.TestCase):
                 with self.assertRaises(actor.CopyFailure):
                     actor.library_choice(tree, FILE)
 
+    def test_partial_forward_projection_needs_exact_local_inverses(self):
+        tree = library()
+        index = {item['id']: item for item in tree}
+        index['role']['label_ids'] = ('label',)
+        index['label']['label_for_ids'] = ('role',)
+        index['caption']['label_for_ids'] = ('choice', 'role')
+        self.assertEqual(actor.library_choice(tree, FILE)[1]['id'], 'role')
+        for target, wrong in [('label', ()), ('label', ('other', 'role')),
+                              ('caption', ('role',)), ('caption', ('choice', 'role', 'role')),
+                              ('caption', ('choice', 'foreign'))]:
+            with self.subTest(target=target, wrong=wrong):
+                original = index[target]['label_for_ids']
+                index[target]['label_for_ids'] = wrong
+                with self.assertRaises(actor.CopyFailure):
+                    actor.library_choice(tree, FILE)
+                index[target]['label_for_ids'] = original
+
     def test_wrapped_version_is_proved_inside_its_current_label_relationship(self):
         tree = wrapped_library()
         other_version = '22345678-1234-4234-8234-123456789abc'

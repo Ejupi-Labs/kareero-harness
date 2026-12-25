@@ -214,8 +214,16 @@ describe.each(['Campaign', 'Panta'])('%s packet document identity', entry => {
     expect(label.contains(box)).toBe(false);
     expect(box.hasAttribute('aria-labelledby')).toBe(false);
     expect(nameOf(box)).toBe(`${second.filename} · ${second.format.toUpperCase()} Version ${second.fileVersionId}`);
-    const words = label.lastElementChild!.firstChild!;
-    document.getSelection()!.setBaseAndExtent(words, 0, words, 7);
+    const library = box.closest('section')!;
+    expect(document.getElementById(library.getAttribute('aria-labelledby')!)?.textContent).toBe('Saved documents');
+    expect(box.closest('[role="group"]')).toBe(label.closest('[role="group"]'));
+    expect(box.closest('[role="group"]')).not.toBe(checkbox(first).closest('[role="group"]'));
+    expect(label.childNodes).toHaveLength(1);
+    const words = label.firstChild!;
+    expect(words.nodeType).toBe(Node.TEXT_NODE);
+    const versionStart = words.textContent!.indexOf('Version');
+    expect(versionStart).toBeGreaterThan(0);
+    document.getSelection()!.setBaseAndExtent(words, versionStart, words, versionStart + 7);
     label.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
     expect(checkbox(second).checked).toBe(false);
     expect(document.getSelection()!.toString()).toBe('Version');
