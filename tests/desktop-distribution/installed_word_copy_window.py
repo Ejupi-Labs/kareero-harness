@@ -244,8 +244,13 @@ def library_choice(tree, document):
             and len(role['label_ids']) == len(labels) == 2 and caption_id in labels, 'library-role')
     label = index.get(next(iter(labels - {caption_id})))
     require(label in scope and cv.values(label) == {'Use as'} and VISIBLE <= label['states'], 'library-role')
-    common = set(target_ancestors) & set(cv.ancestors(index, role)) & set(cv.ancestors(index, label))
-    require(any(heading['parent'] in cv.ancestors(index, index[node]) for node in common), 'library-role')
+    group = index[row_id]
+    file_row = role['parent']
+    require(file_row != heading['parent'] and
+            role['actual_parent'] == label['parent'] == label['actual_parent'] == file_row and
+            role['pid'] == label['pid'] == choice['pid'] and
+            (row_id == file_row or group['parent'] == group['actual_parent'] == file_row),
+            'library-role')
     return choice, role
 
 
@@ -280,12 +285,18 @@ def pick_document(journey, document):
 
     bound = loaded(tree)
     if bound is None:
-        _, _, bound = wait(journey, loaded, 'library-file')
+        tree, _, bound = wait(journey, loaded, 'library-file')
     initial, _ = bound
     require('CHECKED' not in initial['states'], 'library-selection')
 
-    def same_choice(current):
-        return all(current[key] == initial[key] for key in ('id', 'parent', 'actual_parent', 'label_ids'))
+    def choice_context(tree, choice):
+        target = cv.index_nodes(tree)[choice['label_ids'][0]]
+        return tuple(cv.form_context(tree, control, 'Saved documents') for control in (choice, target))
+
+    def same_handles(current, expected):
+        return all(current[key] == expected[key] for key in ('id', 'parent', 'actual_parent', 'label_ids'))
+
+    initial_context = choice_context(tree, initial)
 
     def current_library_choice(tree):
         heading, _ = section(tree, 'Saved documents', 'library-heading')
@@ -294,8 +305,8 @@ def pick_document(journey, document):
 
     def unchecked(tree):
         current, role = current_library_choice(tree)
-        require(same_choice(current) and role is None and
-                'CHECKED' not in current['states'], 'library-selection')
+        require(same_handles(current, initial) and choice_context(tree, current) == initial_context and
+                role is None and 'CHECKED' not in current['states'], 'library-selection')
         return [current]
 
     focus_library(journey, unchecked, 'library-checkbox')
@@ -306,9 +317,11 @@ def pick_document(journey, document):
             cv.AVAILABLE <= current['states'] and in_view(current, view), 'library-selection')
     journey.key('space')
 
-    def after_choice(tree, *, redraw=False):
+    def after_choice(tree):
         checkbox, role = current_library_choice(tree)
-        require(redraw or same_choice(checkbox), 'library-selection')
+        # Space may rebuild the panel. Re-prove the focused file and its label
+        # at their original positions before pinning the new native handles.
+        require(choice_context(tree, checkbox) == initial_context, 'library-selection')
         if 'CHECKED' not in checkbox['states']:
             return None
         return checkbox, role
@@ -322,8 +335,8 @@ def pick_document(journey, document):
 
     def pinned_role(tree):
         current = after_choice(tree)
-        require(current is not None and current[0]['id'] == checkbox['id'] and current[1] is not None and
-                current[1]['id'] == role['id'] and cv.form_context(tree, current[1], 'Saved documents') == role_context,
+        require(current is not None and same_handles(current[0], checkbox) and current[1] is not None and
+                same_handles(current[1], role) and cv.form_context(tree, current[1], 'Saved documents') == role_context,
                 'library-role')
         return [current[1]]
 
@@ -342,7 +355,7 @@ def pick_document(journey, document):
     command('xdotool', 'key', '--clearmodifiers', 'Down', reason='campaign-input')
 
     def selected(tree, check_focus=False):
-        bound = after_choice(tree, redraw=True)
+        bound = after_choice(tree)
         require(bound is not None and bound[1] is not None, 'library-cv')
         current = bound[1]
         # The packet may redraw on role change. Prove the same library,
