@@ -209,6 +209,95 @@ describe('direct saved-search arrival in the goal session', () => {
     } finally { scroll.mockRestore(); bounds.mockRestore(); vi.unstubAllGlobals(); }
   });
 
+  it.each([1, 2, 22])('jumps to the first saved match with %s existing results and no new search', async count => {
+    const reading = deferred();
+    const native = vi.fn<Call>().mockReturnValueOnce(reading.promise);
+    const screen = session(native, { openSavedSearch: true });
+    screen.mount();
+    const input = terms(screen.host);
+    const first = { ...manualVacancy, employer: 'Example Research' };
+    const rows = [first, ...Array.from({ length: count - 1 }, (_, index) =>
+      ({ ...vacancy, id: 'additional-' + index, title: 'Saved placement ' + index }))];
+    const label = count === 1 ? 'View 1 saved result' : `View ${Math.min(count, 20)} saved results`;
+    expect(screen.button(label)).toBeUndefined();
+    expect(document.activeElement).toBe(input);
+    edit(screen.host, input.id, 'Unsubmitted new query');
+    input.setSelectionRange(2, 7, 'backward');
+    reading.resolve({
+      ...empty(), revision: 1, vacancies: rows,
+      context: { note: '', selectedVacancyId: vacancy.id, selectedVacancy: vacancy },
+    });
+    await flush();
+    expect(document.activeElement).toBe(input);
+    expect([input.value, input.selectionStart, input.selectionEnd, input.selectionDirection])
+      .toEqual(['Unsubmitted new query', 2, 7, 'backward']);
+    const jump = screen.button(label);
+    expect(jump).toBeDefined();
+    expect(jump.type).toBe('button');
+    expect(jump.hidden).toBe(false);
+    const stops = Array.from(screen.host.querySelectorAll<HTMLElement>('input,button,[tabindex="0"]'))
+      .filter(node => node.tabIndex >= 0 && !node.closest('[hidden]') && !node.hasAttribute('disabled'));
+    expect(stops[stops.indexOf(input) + 1]).toBe(jump);
+    const status = screen.host.querySelector('[role=status]')?.textContent;
+    if (count === 1) jump.focus();
+    jump.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: count === 1 ? 0 : 1 }));
+    const firstTitle = screen.host.querySelector('.agent-saved-results ol li:first-child h4');
+    expect(firstTitle?.textContent).toBe(first.title);
+    expect(document.activeElement).toBe(firstTitle);
+    expect(firstTitle?.closest('article')?.textContent).toContain(first.employer);
+    expect(firstTitle?.closest('article')?.querySelector('button')?.textContent).toBe('View saved listing');
+    expect(input.labels?.[0].textContent).toBe('Search terms for saved vacancies');
+    expect(input.value).toBe('Unsubmitted new query');
+    expect(screen.host.querySelector('[role=status]')?.textContent).toBe(status);
+    expect(native.mock.calls).toEqual([['get_goal_agent_session', { input: { goalId } }]]);
+  });
+
+  it.each(['normal', 'empty', 'another goal', 'failed read'] as const)(
+    'does not offer a saved result jump on %s arrival', async scenario => {
+      const current = { ...empty(), revision: 1, vacancies: [vacancy] };
+      const result = scenario === 'empty' ? empty()
+        : scenario === 'another goal' ? { ...current, goalId: latest.id }
+        : scenario === 'failed read' ? null : current;
+      const native = vi.fn<Call>().mockResolvedValue(result);
+      const screen = session(native, { openSavedSearch: scenario !== 'normal' });
+      screen.mount();
+      await flush();
+      expect(screen.button('View 1 saved result')).toBeUndefined();
+      expect(native).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each(['pending search', 'failed refresh', 'changed matches', 'departed'] as const)(
+    'refuses a stale saved result jump after %s', async scenario => {
+      const update = deferred();
+      const native = vi.fn<Call>()
+        .mockResolvedValueOnce({ ...empty(), revision: 1, vacancies: [manualVacancy] })
+        .mockReturnValueOnce(update.promise);
+      const screen = session(native, { openSavedSearch: true });
+      const instance = screen.mount();
+      await flush();
+      const input = terms(screen.host);
+      const formerlyOffered = screen.button('View 1 saved result');
+      expect(formerlyOffered).toBeDefined();
+      formerlyOffered.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
+      if (scenario === 'departed') instance.dispose();
+      else if (scenario === 'pending search') {
+        edit(screen.host, input.id, 'New search');
+        enter(input, 'Enter');
+      } else {
+        screen.button('Check session').click();
+        update.resolve(scenario === 'failed refresh' ? null : { ...empty(), revision: 2, vacancies: [vacancy] });
+        await flush();
+      }
+      const focused = document.activeElement;
+      const calls = native.mock.calls.length;
+      formerlyOffered.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
+      expect(document.activeElement).toBe(focused);
+      expect(native).toHaveBeenCalledTimes(calls);
+      if (scenario !== 'changed matches') expect(screen.button('View 1 saved result')).toBeUndefined();
+    },
+  );
+
   it('keeps entered terms reachable after a failed first read and does not take focus back from a later successful check', async () => {
     const reading = deferred(), checked = deferred();
     const native = vi.fn<Call>().mockReturnValueOnce(reading.promise).mockReturnValueOnce(checked.promise);
