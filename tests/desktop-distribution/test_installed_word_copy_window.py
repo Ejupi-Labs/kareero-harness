@@ -301,6 +301,42 @@ class PacketWindow(unittest.TestCase):
                 journey.key.assert_not_called()
                 self.assertEqual(journey.snapshot.call_count, 1)
 
+    def test_conflicting_inverse_stops_before_space_or_the_next_role_key(self):
+        for selected in (False, True):
+            for conflict in ('wrong target', 'extra target', 'foreign label', 'duplicate target'):
+                with self.subTest(selected=selected, conflict=conflict):
+                    snapshots = [wrapped_library() for _ in range(3 if selected else 2)]
+                    for step, tree in enumerate(snapshots):
+                        if step < 2:
+                            tree.pop()
+                        index = actor.cv.index_nodes(tree)
+                        index['caption']['label_for_ids'] = ('choice',) if step < 2 else ('choice', 'role')
+                        if step:
+                            index['choice']['states'].add('FOCUSED')
+                        if step == 2:
+                            index['choice']['states'].add('CHECKED')
+                            index['label']['label_for_ids'] = ('role',)
+                    if conflict == 'foreign label':
+                        other = row('other', 'library', 'label', 'Other CV')
+                        other['label_for_ids'] = ('choice',)
+                        snapshots[-1].append(other)
+                    elif conflict == 'wrong target':
+                        index['caption']['label_for_ids'] = ('other',)
+                    else:
+                        index['caption']['label_for_ids'] += ('other' if conflict == 'extra target' else 'choice',)
+                    journey = Mock()
+                    journey.snapshot.side_effect = [(tree, (0, 0, 100, 100)) for tree in snapshots]
+                    with (patch.object(actor, 'command') as command,
+                          patch.object(actor, 'activate_pre_packet') as review,
+                          self.assertRaisesRegex(actor.CopyFailure, '^word-copy-library-(checkbox|role)$')):
+                        actor.pick_document(journey, FILE)
+                    if selected:
+                        journey.key.assert_called_once_with('space')
+                    else:
+                        journey.key.assert_not_called()
+                    command.assert_not_called()
+                    review.assert_not_called()
+
     def test_space_reproves_the_same_wrapped_caption_for_its_role_after_redraw(self):
         for fault in ('none', 'replacement before space', 'displaced caption', 'focus left', 'replacement before down'):
             with self.subTest(fault=fault):
