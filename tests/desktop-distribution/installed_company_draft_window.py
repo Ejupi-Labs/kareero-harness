@@ -24,11 +24,12 @@ REASONS = frozenset('company-draft-' + stage for stage in (
     'prepare', 'choice', 'review', 'save', 'history', 'peer',
 ))
 NOTE_STEPS = ('open', 'add', 'editing', 'text-input', 'readback', 'save')
-NOTE_REFUSALS = frozenset(f'company-draft-private-note-{step}-{fault}'
-    for step in NOTE_STEPS for fault in ('control', 'focus', 'text', 'unconfirmed'))
 NOTE_PRIVACY = 'Only you see this note. Saving it has no effect on searches.'
 TREE_SURFACES = ('today', 'goal-detail', 'followed-companies', 'company-detail', 'private-reason')
 TREE_INVARIANTS = ('desktop', 'roots', 'node', 'owner', 'nodes', 'depth', 'inventory', 'read')
+NOTE_FAULTS = ('control', 'focus', 'text', 'unconfirmed')
+NOTE_REFUSALS = frozenset(f'company-draft-private-note-{step}-{fault}'
+    for step in NOTE_STEPS for fault in (*NOTE_FAULTS, *(f'tree-{invariant}' for invariant in TREE_INVARIANTS)))
 TREE_REFUSALS = {
     f'company-draft-tree-{visit}-{surface}-{invariant}': launch
     for visit, launch in (('writer', 'writing-window'), ('reader', 'reader-window'))
@@ -47,6 +48,12 @@ OPTIONS = ('menu item', 'list item', 'option', 'radio menu item', 'check menu it
 VISIBLE = {'VISIBLE', 'SHOWING'}
 ENABLED = {'VISIBLE', 'ENABLED', 'SENSITIVE'}
 UUID = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}')
+
+
+class _UnscopedTreeFailure(CheckFailure):
+    def __init__(self, invariant):
+        super().__init__('company-draft-tree')
+        self.invariant = invariant
 
 
 def need(condition, stage):
@@ -185,8 +192,11 @@ def capture_tree(app, *, visit, surface, readiness_deadline=None):
     need(not scoped_tree or (visit in ('writer', 'reader') and surface in TREE_SURFACES), 'tree')
 
     def check_tree(condition, invariant):
-        reason = f'company-draft-tree-{visit}-{surface}-{invariant}' if scoped_tree else 'company-draft-tree'
-        require(condition, reason)
+        if condition:
+            return
+        if scoped_tree:
+            raise CheckFailure(f'company-draft-tree-{visit}-{surface}-{invariant}')
+        raise _UnscopedTreeFailure(invariant) from None
 
     app.active()
     need(app.client()[2:] == (960, 700), 'window')
@@ -467,9 +477,13 @@ def note_step(step, action):
         return action()
     except CheckFailure as error:
         fault = str(error).removeprefix('company-draft-')
-        if fault in ('control', 'focus', 'text', 'unconfirmed'):
-            raise CheckFailure(f'company-draft-private-note-{step}-{fault}') from None
-        raise
+        if step not in NOTE_STEPS:
+            raise
+        if isinstance(error, _UnscopedTreeFailure) and error.invariant in TREE_INVARIANTS:
+            fault = f'tree-{error.invariant}'
+        elif fault not in NOTE_FAULTS:
+            raise
+        raise CheckFailure(f'company-draft-private-note-{step}-{fault}') from None
 
 
 def write_note_text(app, text):
