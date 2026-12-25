@@ -5,7 +5,7 @@ import { createAgentAdapter, type AgentSnapshot } from './local-agent-session';
 import { createManualListings, type ManualListing } from './local-manual-listings';
 import type { Goal } from './local-goals';
 import type { AssessmentScope, PostingChoice } from './local-assessments';
-import type { Operation, PacketDraft, Reviewed, Saved } from './local-packets';
+import type { Operation, PacketContext, PacketDraft, Reviewed, Saved } from './local-packets';
 
 const native = vi.hoisted(() => vi.fn());
 vi.mock('@tauri-apps/api/core', () => ({ invoke: (...args: unknown[]) => native(...args) }));
@@ -59,6 +59,7 @@ function fixture({ acknowledgement, contextReady }: { acknowledgement?: Promise<
   let review: Reviewed | undefined;
   let unavailable = false;
   let versionUnavailable = false;
+  let replacementContext: Pick<PacketContext, 'facts' | 'history'> | undefined;
   let contextGate = contextReady;
   let nextRequest = 20;
   const agentMutations: unknown[] = [];
@@ -99,6 +100,8 @@ function fixture({ acknowledgement, contextReady }: { acknowledgement?: Promise<
         if (contextGate) await contextGate;
         const item = itemFor(input);
         if (unavailable && item === original) throw { code: 'store_unavailable' };
+        if (replacementContext && item === original)
+          return { postings: [choiceFor(item)], ...structuredClone(replacementContext) };
         return { postings: [choiceFor(item)], facts: [fact], history: committed && item === original
           ? [{ version: committed.version, operationId: committed.operation.operationId, savedAt: committed.savedAt }] : [] };
       }
@@ -163,6 +166,7 @@ function fixture({ acknowledgement, contextReady }: { acknowledgement?: Promise<
     loseCurrentFacts() { unavailable = true; },
     restoreCurrentFacts() { unavailable = false; },
     loseSavedVersion() { versionUnavailable = true; },
+    replaceContext(replacement: Pick<PacketContext, 'facts' | 'history'>) { replacementContext = replacement; },
     delayContext() {
       let finish!: () => void;
       contextGate = new Promise<void>(resolve => { finish = resolve; });
@@ -570,6 +574,64 @@ describe.each(surface)('passive saved history from %s', entry => {
     expect(calls('save_application_packet')).toHaveLength(1);
     expect(calls('check_application_packet_save')).toHaveLength(0);
     expect(calls('export_application_packet')).toHaveLength(0);
+  });
+
+  it.each(['absent', 'different operation', 'different timestamp', 'duplicate'] as const)(
+    'retains the original mounted history when recovery returns a %s row', async fault => {
+      const f = await saveBeforeReopening();
+      const view = f.mount();
+      await enter(view, entry, original);
+      f.loseSavedVersion();
+      await activate(button(packet(view), historyLabel));
+      const originalRow = { version: 1, savedAt, operationId: operation.operationId };
+      const old = button(packet(view), historyLabel);
+      const edited = input(packet(view), 'Why are you applying?');
+      type(edited, 'Keep these newer unsaved words.');
+      const history = fault === 'absent' ? [] : fault === 'duplicate' ? [originalRow, originalRow] : [{
+        ...originalRow,
+        ...(fault === 'different operation' ? { operationId: id(95) } : { savedAt: when }),
+      }];
+      f.replaceContext({ history, facts: [] });
+      await activate(button(packet(view), 'Load packet'));
+      expect(button(packet(view), historyLabel)).toBe(old);
+      expect(input(packet(view), 'Why are you applying?')).toBe(edited);
+      expect(edited.value).toBe('Keep these newer unsaved words.');
+      expect(button(packet(view), 'Load packet').getAttribute('aria-disabled')).not.toBe('true');
+      expect(packet(view).querySelector('[role=status]')?.textContent).toMatch(/saved versions.*(?:changed|could not be verified)/i);
+      expect(calls('get_application_packet')).toHaveLength(1);
+      expect(calls('check_application_packet_save')).toHaveLength(0);
+      expect(calls('export_application_packet')).toHaveLength(0);
+    },
+  );
+
+  it('accepts an appended history row without replacing the mounted draft’s fact inventory', async () => {
+    const f = await saveBeforeReopening();
+    const view = f.mount();
+    await enter(view, entry, original);
+    f.loseSavedVersion();
+    await activate(button(packet(view), historyLabel));
+    const edited = input(packet(view), 'Why are you applying?');
+    type(edited, 'Keep these newer unsaved words.');
+    const newerSavedAt = '2026-12-01T10:27:00.000Z';
+    f.replaceContext({
+      history: [
+        { version: 2, savedAt: newerSavedAt, operationId: id(96) },
+        { version: 1, savedAt, operationId: operation.operationId },
+      ],
+      facts: [{ ...fact, revision: id(97), contribution: 'A new fact revision for a later draft.' }],
+    });
+    await activate(button(packet(view), 'Load packet'));
+    expect(button(packet(view), 'Open version 2 · ' + newerSavedAt)).toBeTruthy();
+    expect(button(packet(view), historyLabel)).toBeTruthy();
+    expect(input(packet(view), 'Why are you applying?')).toBe(edited);
+    expect(edited.value).toBe('Keep these newer unsaved words.');
+    input(packet(view), 'Include ' + fact.contribution).click();
+    const wording = input(packet(view), 'CV wording');
+    expect(wording.value).toBe(fact.contribution);
+    expect(wording.closest('fieldset')?.querySelector('legend')?.textContent).toContain(fact.contribution);
+    expect(calls('get_application_packet')).toHaveLength(1);
+    expect(calls('preview_application_packet')).toHaveLength(1);
+    expect(calls('save_application_packet')).toHaveLength(1);
   });
 
   it.each(['hidden editor', 'new pending save'] as const)('does not publish the earlier read over a %s', async mode => {
