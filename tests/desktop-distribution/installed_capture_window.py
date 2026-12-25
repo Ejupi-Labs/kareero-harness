@@ -931,7 +931,16 @@ def reviewed_save_proof(window, subject, chosen, other, original, expected_files
 
 
 WORD_FILE_RECEIPT = "Word file save result"
+WORD_FILE_RECEIPT_ROLES = frozenset(("section", "panel", "grouping", "landmark"))
 WORD_FILE_PENDING = {"Checking the two reviewed Word files…", "Saving the two Word files on this device…"}
+
+
+def reviewed_folder_receipt_carrier(rows, reason):
+    carriers = [row for row in rows if row["role"] in WORD_FILE_RECEIPT_ROLES
+                and WORD_FILE_RECEIPT in text_values(row)]
+    require(len(carriers) == 1 and "VISIBLE" in carriers[0]["states"]
+            and carriers[0]["name"] == WORD_FILE_RECEIPT, reason)
+    return carriers[0]
 
 
 def receipt_descendants(rows, parent):
@@ -967,7 +976,7 @@ def reviewed_folder_receipt_projection(rows, viewport, other, original):
         require(len(candidates) == 1, reason)
         return candidates[0]
 
-    receipt = one(WORD_FILE_RECEIPT, ("section", "panel", "grouping"))
+    receipt = reviewed_folder_receipt_carrier(rows, binding)
     owned = receipt_descendants(rows, receipt)
     origin = [one("Review Word attachments", ("heading",)),
               one("Saved operation · " + original.packet_operation, ("paragraph",)),
@@ -1027,10 +1036,7 @@ def folder_receipt_plan(rows, proof):
         siblings = children.setdefault(row["parent"], [])
         paths[row["id"]] = (*paths.get(row["parent"], ()), len(siblings))
         siblings.append(row)
-    regions = [row for row in rows if row["name"] == WORD_FILE_RECEIPT
-               and row["role"] in ("section", "panel", "grouping") and "VISIBLE" in row["states"]]
-    require(len(regions) == 1, reason)
-    region = regions[0]
+    region = reviewed_folder_receipt_carrier(rows, reason)
     anchors = set((*proof[0], *proof[1]))
     selected = [row for row in rows if row["native"] in anchors]
     require(len(selected) == len(anchors), reason)
