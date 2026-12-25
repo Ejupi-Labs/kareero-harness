@@ -110,7 +110,10 @@ describe('keeping the active Career profile answer in view', () => {
     } finally { view.scroll.mockRestore(); view.restoreViewport(); }
   });
 
-  it.each(['queued focus scroll', 'partial native reveal', 'complete native reveal', 'reader wheel', 'pointer press'] as const)(
+  it.each([
+    'queued focus scroll', 'partial native reveal', 'complete native reveal',
+    'reader wheel', 'pointer press', 'late partial reveal', 'late wheel', 'late reverse scroll',
+  ] as const)(
     'measures the current answer without displacing user intent after %s', async mode => {
       const view = await editor();
       const page = document.scrollingElement ?? document.documentElement;
@@ -126,14 +129,17 @@ describe('keeping the active Career profile answer in view', () => {
         view.kind.focus();
         await vi.advanceTimersByTimeAsync(50);
         tab(view.kind, input);
-        if (mode === 'reader wheel') input.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 111 }));
+        // WebKit can deliver Tab's native scroll between the two frame callbacks.
+        if (mode.startsWith('late')) await vi.advanceTimersByTimeAsync(17);
+        if (mode === 'reader wheel' || mode === 'late wheel') input.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 111 }));
         if (mode === 'pointer press') input.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
-        const move = mode === 'queued focus scroll' ? 0 : mode === 'complete native reveal' ? 352 : 111;
+        const move = mode === 'queued focus scroll' ? 0 : mode === 'complete native reveal' ? 352
+          : mode === 'late reverse scroll' ? -44 : 111;
         page.scrollTop = offset = before + move;
         y -= move;
         document.dispatchEvent(new Event('scroll'));
         await vi.advanceTimersByTimeAsync(70);
-        if (mode === 'queued focus scroll' || mode === 'partial native reveal') {
+        if (mode === 'queued focus scroll' || mode === 'partial native reveal' || mode === 'late partial reveal') {
           expect(view.scroll).toHaveBeenCalledExactlyOnceWith({ top: before + 292, behavior: 'instant' });
         } else expect(view.scroll).not.toHaveBeenCalled();
         expect(document.activeElement).toBe(input);
