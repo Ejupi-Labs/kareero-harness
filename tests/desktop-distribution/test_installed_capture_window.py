@@ -498,6 +498,36 @@ class CapturedAttachmentControls(unittest.TestCase):
         add("Copy folder path", "push button", receipt)
         return rows, receipt, result, label, field
 
+    def test_reviewed_folder_plan_pins_both_attachment_headings_and_digest_values(self):
+        rows, receipt, _, _, _ = self.scoped_reviewed_folder_rows("Saving the two Word files on this device…")
+        save = next(row for row in rows if row["name"] == "Word files saved")
+        save.update(name=capture.REVIEWED_SAVE, id=max(row["id"] for row in rows) + 1,
+                    parent=receipt["id"], actual_parent=receipt["id"], depth=receipt["depth"] + 1)
+        operation = next(row for row in rows if row["name"].startswith("Saved operation"))
+        summaries = [row for row in rows if row["name"] == "SHA-256"]
+        proof = ((operation["native"],), tuple(row["native"] for row in summaries), (save["native"],), None)
+        _, anchors = capture.folder_receipt_plan(rows, proof)
+        leaves = [(role, name) for _, (_, role, name, _) in anchors]
+        self.assertIn(("heading", "CV.docx"), leaves)
+        self.assertIn(("heading", "Cover letter.docx"), leaves)
+        self.assertIn(("paragraph", FILES[0][2]), leaves)
+        self.assertIn(("paragraph", FILES[1][2]), leaves)
+
+    def test_reviewed_folder_receipt_reports_the_first_specific_failed_gate(self):
+        for fault in ("status", "binding", "field", "literal-text"):
+            with self.subTest(fault=fault):
+                rows, _, status, label, field = self.scoped_reviewed_folder_rows()
+                if fault == "status":
+                    status["name"] = "Kareero could not confirm the export."
+                elif fault == "binding":
+                    next(row for row in rows if row["name"].startswith("Saved operation"))["name"] += "-other"
+                elif fault == "field":
+                    field["label_ids"] = (label["id"] + 100,)
+                else:
+                    field["text"] = "relative/application-exports/packet-Ab123/Version 1"
+                with self.assertRaisesRegex(CheckFailure, "^reviewed-word-folder-" + fault + "$"):
+                    capture.reviewed_folder_receipt_projection(rows, None, self.folder_other, ORIGINAL)
+
     def test_reviewed_folder_receipt_projects_literal_unicode_and_repeated_spaces_from_original_scope(self):
         rows, _, _, _, field = self.scoped_reviewed_folder_rows()
         result = capture.reviewed_folder_receipt_projection(rows, None, self.folder_other, ORIGINAL)

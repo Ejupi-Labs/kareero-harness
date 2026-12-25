@@ -384,6 +384,41 @@ class ReviewedWordReaderTests(unittest.TestCase):
                     self.assertEqual(row['native'][3], forward['native'][3])
                 self.assertEqual(forward['native'][3] == root_token, original_application)
 
+    def test_scoped_read_only_folder_field_rechecks_literal_text_and_its_label(self):
+        view = live_embedded_view(original_application=True)
+        literal = "/home/Résumé  and field notes/application-exports/packet-Ab123/Version 1"
+        label = EmbeddedNode('heading', 84, name='Folder path for this visit', states={'VISIBLE', 'SHOWING'})
+        field = EmbeddedNode('entry', 84, name='Folder path for this visit', text=literal,
+                             states={'VISIBLE', 'SHOWING', 'ENABLED', 'SENSITIVE', 'FOCUSABLE'}, labels=(label,))
+        field.index = 1
+        receipt = EmbeddedNode('section', 84, name='Word file save result', children=[label, field])
+        for node in (label, field, receipt):
+            node.application = view.root
+        view.document.children = [receipt]
+        receipt.parent = view.document
+        path = (0, 0, 0, 0, 0, 0, 0)
+        scope = path, {path: ((84, '84'), 'section', receipt.actual_name, '')}
+        desktop = SimpleNamespace(childCount=1, getChildAtIndex=lambda _: view.root, clear_cache=lambda: None)
+        view.root.parent = desktop
+        at = SimpleNamespace(Registry=SimpleNamespace(getDesktop=lambda _: desktop), RELATION_LABELLED_BY='labelled-by',
+                             DESKTOP_COORDS='desktop',
+                             **{'STATE_' + flag: flag for flag in reader.STATES | {'ACTIVE', 'DEFUNCT'}})
+        gi = SimpleNamespace(GLib=SimpleNamespace(Error=RuntimeError))
+        with (patch.dict(sys.modules, {'pyatspi': at, 'gi': SimpleNamespace(repository=gi), 'gi.repository': gi}),
+              patch.object(reader, 'original_process'),
+              patch.object(reader, 'owned', side_effect=lambda pid, root: root == 42 and pid in (42, 84)),
+              patch.object(reader, 'proc_identity', side_effect=lambda pid: (1000, 1, str(pid)))):
+            references = reader.LiveReferences()
+            first = reader.read_form(42, '42', reviewed_client=view.client, references=references,
+                                     receipt_scope=scope)
+            second = reader.read_form(42, '42', reviewed_client=view.client, references=references,
+                                      receipt_scope=scope)
+        first_field, = (row for row in first if row['role'] == 'entry')
+        second_field, = (row for row in second if row['role'] == 'entry')
+        self.assertEqual(first_field, second_field)
+        self.assertEqual(first_field['text'], literal)
+        self.assertEqual(first_field['labelled_by'], label.actual_name)
+
     def test_receipt_only_acquisition_retains_the_original_bridge_and_refuses_a_bad_receipt_parent(self):
         view = live_embedded_view(original_application=True)
         receipt = EmbeddedNode('section', 84, name='Word file save result', children=[view.field])

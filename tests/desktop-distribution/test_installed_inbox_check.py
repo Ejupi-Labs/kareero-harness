@@ -247,6 +247,23 @@ bash() {
                 self.assertEqual(result, stopped if position == offset else None)
                 self.assertFalse(check.accepted(result))
 
+    def test_reviewed_folder_failure_categories_are_closed_and_only_follow_the_save(self):
+        options = dict(saved_search_word_export=True)
+        base = check.new_receipt(self.pins, **options)
+        _, steps, _ = check.contract(False, False, **options)
+        after_save = steps.index('reviewed-word-save-activated') + 1
+        viewport = {'width': 960, 'height': 700}
+        for category in ('status', 'binding', 'field', 'literal-text', 'unexpected'):
+            reason = 'reviewed-word-folder-' + category
+            for offset in (after_save - 1, after_save, after_save + 1):
+                receipt = {**base, 'outcome': 'FAIL', 'reason': reason,
+                           'observations': list(steps[:offset]), 'viewports': [viewport] * 4}
+                with self.subTest(category=category, offset=offset):
+                    decoded = check.checked_result(receipt, self.pins, 0, **options)
+                    self.assertEqual(decoded, receipt if category != 'unexpected' and offset == after_save else None)
+                    self.assertIsNone(check.checked_result(receipt, self.pins, 0, saved_search=True))
+                    self.assertFalse(check.accepted(decoded))
+
     def test_saved_search_requires_the_same_three_visits_followed_by_the_other_and_original_results(self):
         options = dict(saved_search=True)
         route = check.new_receipt(self.pins, **options)
