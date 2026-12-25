@@ -70,6 +70,20 @@
 .agent-local-search .hint { margin-block-start: .6rem; }
 .agent-local-search > .actions { gap: .75rem; }
 .agent-local-search input { font-size: 1rem; }
+.agent-saved-jump {
+  display: flex;
+  min-block-size: 2.75em;
+  margin-block-start: .45rem;
+}
+.agent-saved-jump .button {
+  min-block-size: 2.75em;
+  max-inline-size: 100%;
+  padding: .3em .65em;
+  text-align: start;
+}
+.agent-saved-jump .button:focus-visible,
+.agent-vacancy h4[tabindex="-1"]:focus { outline: 3px solid var(--focus); outline-offset: 3px; }
+
 .agent-search-response {
   display: flex;
   flex-wrap: wrap;

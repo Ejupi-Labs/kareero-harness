@@ -369,6 +369,9 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   response.append(savedHeading, outcome, prior, recoveryActions, resultTerm);
   const termsField = field('Search terms for saved vacancies', terms);
   termsField.dataset.focusContext = '';
+  const savedJump = openSavedSearch ? el('div', undefined, 'agent-saved-jump') : null;
+  let savedJumpBinding: string | null = null;
+  if (savedJump) termsField.append(savedJump);
   searchArea.append(termsField, searchGuide, actions(searchButton, chooseSource), sourceOptions, response);
   const savedItems = el('div', undefined, 'agent-saved-results');
   const matches = el('ol');
@@ -514,6 +517,64 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   function usable() {
     return alive && current && snapshot !== null && !mutating && retryLocal === null && !view.pendingSearch;
   }
+  function savedJumpResults() {
+    if (!savedJump || !usable() || reading || snapshot?.goalId !== goal.id || listingInspection
+      || savedSearchFeedback?.kind === 'failed' || savedSearchFeedback?.kind === 'unconfirmed'
+      || savedSearchFeedback?.kind === 'loading') return null;
+    const rows = snapshot.vacancies.slice(0, 20);
+    if (!rows.length || matches.closest('[hidden], [inert]') || matches.children.length !== rows.length
+      || !rows.every((item, index) => {
+        const entry = displayed[index];
+        return entry && entry.row === matches.children[index] && !entry.row.hidden
+          && entry.record.parentElement === entry.row && sameSummary(item, entry.item);
+      })) return null;
+    return { rows, binding: JSON.stringify([snapshot.revision, rows]) };
+  }
+
+  function updateSavedJump() {
+    const slot = savedJump;
+    if (!slot) return;
+    const available = savedJumpResults();
+    const binding = available?.binding ?? null;
+    if (binding === savedJumpBinding) return;
+    savedJumpBinding = binding;
+    if (!available) {
+      slot.replaceChildren();
+      return;
+    }
+    const label = available.rows.length === 1 ? 'View 1 saved result'
+      : `View ${available.rows.length} saved results`;
+    const control = el('button', label, 'button button-secondary');
+    control.type = 'button';
+    control.dataset.agentFocus = 'view-saved-results';
+    let pointer: { x: number; y: number; moved: boolean } | null = null;
+    control.addEventListener('pointerdown', event => {
+      pointer = event.button === 0 && event.isPrimary !== false
+        ? { x: event.clientX, y: event.clientY, moved: false } : null;
+    });
+    control.addEventListener('pointermove', event => {
+      if (pointer && Math.hypot(event.clientX - pointer.x, event.clientY - pointer.y) > 5) pointer.moved = true;
+    });
+    const cancelPointer = () => { if (pointer) pointer.moved = true; };
+    control.addEventListener('pointercancel', cancelPointer);
+    control.addEventListener('pointerleave', cancelPointer);
+    control.addEventListener('keydown', event => {
+      pointer = null;
+      if (event.key === 'Enter' && (event.repeat || heldSearchKeys.has(listingEnterKey(event)))) event.preventDefault();
+    });
+    control.addEventListener('click', event => {
+      const wasDrag = event.detail > 0 && pointer?.moved;
+      pointer = null;
+      if (wasDrag || doc.getSelection()?.isCollapsed === false || !acceptsInput(control)
+        || slot.firstElementChild !== control || (event.detail === 0 && heldSearchKeys.size > 0)) return;
+      if (savedJumpResults()?.binding !== binding) return;
+      const first = displayed[0];
+      first.title.tabIndex = -1;
+      focusWorkspaceControl(first.title, first.employer);
+    });
+    slot.replaceChildren(control);
+  }
+
   function canRetrySearch() {
     return current && !mutating && !reading && savedSearchFeedback?.kind === 'unconfirmed'
       && savedSearchFeedback.checked && view.pendingSearch?.request.expectedRevision === snapshot?.revision;
@@ -539,6 +600,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   }
   function modelSelection() { return choices.models.find(model => model.generation === modelInput.value) ?? null; }
   function refreshControls() {
+    updateSavedJump();
     block(save, !usable());
     block(ask, !usable() || startingTurn || uncertainTurn !== null || hasRunningTurn() || !modelSelection());
     block(check, reading);
@@ -1146,7 +1208,9 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     when.dateTime = item.observedAt;
     const caption = el('p', source + ' · ', 'saved-caption');
     caption.append(when);
-    heading.append(el('h4', item.title), el('p', item.employer ?? (listingId ? 'Employer not entered.' : 'Employer unknown')), caption);
+    const title = el('h4', item.title);
+    const employer = el('p', item.employer ?? (listingId ? 'Employer not entered.' : 'Employer unknown'));
+    heading.append(title, employer, caption);
     const identifier = el('p', 'Reference ' + reference, 'saved-caption');
     record.append(heading);
     const options: HTMLButtonElement[] = [];
@@ -1174,7 +1238,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
         if (control.getAttribute('aria-label') !== name) control.setAttribute('aria-label', name);
       }
     }
-    return { item, selected, record, distinguish, row: el('li') };
+    return { item, selected, record, title, employer, distinguish, row: el('li') };
   }
 
   const retainedHeading = el('h3', 'Selected outside these results');
@@ -1468,8 +1532,10 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     response.dataset.state = failed ? 'failed' : pending ? 'checking' : 'ready';
     savedItems.setAttribute('aria-busy', String(pending));
     showSavedRows(state);
+    updateSavedJump();
     if (focusResult) {
-      focusWorkspaceControl(outcome, retry[0] ?? matches.querySelector('button') ?? response);
+      const firstTitle = matches.hidden ? undefined : displayed[0]?.title;
+      focusWorkspaceControl(outcome, retry[0] ?? firstTitle ?? response);
     }
     loadingToRemove?.remove();
     if (held && active !== doc.activeElement && doc.activeElement === doc.body) {
