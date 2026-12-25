@@ -544,6 +544,8 @@ class PacketWindow(unittest.TestCase):
                     pre['role']['name'] += ' wrong version'
                 if fault == 'wrong legend inverse':
                     pre['label']['label_for_ids'] = ()
+                if fault == 'lost caption description':
+                    pre['caption']['description_for_ids'] = ()
                 if fault == 'extra checkbox label':
                     pre['label']['label_for_ids'] = ('choice',)
                 if fault == 'clipped before space':
