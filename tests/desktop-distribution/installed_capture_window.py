@@ -954,11 +954,14 @@ def reviewed_folder_path(path):
 
 
 def reviewed_folder_receipt_projection(rows, viewport, other, original):
-    reason = "reviewed-word-folder"
+    binding = "reviewed-word-folder-binding"
+    status = "reviewed-word-folder-status"
+    field_reason = "reviewed-word-folder-field"
+    literal = "reviewed-word-folder-literal-text"
     visible = [row for row in rows if "VISIBLE" in row["states"]]
-    require(not foreign_receipt_visible(rows, other), reason)
+    require(not foreign_receipt_visible(rows, other), binding)
 
-    def one(name, roles=()):
+    def one(name, roles, reason=binding):
         candidates = [row for row in visible if (not roles or row["role"] in roles)
                       and name in text_values(row)]
         require(len(candidates) == 1, reason)
@@ -969,8 +972,11 @@ def reviewed_folder_receipt_projection(rows, viewport, other, original):
     origin = [one("Review Word attachments", ("heading",)),
               one("Saved operation · " + original.packet_operation, ("paragraph",)),
               *(one(name, ("heading",)) for name in ATTACHMENT_NAMES)]
-    require(all(row["native"][:2] == receipt["native"][:2] for row in origin), reason)
-    parents = tree_index(rows)
+    require(all(row["native"][:2] == receipt["native"][:2] for row in origin), binding)
+    try:
+        parents = tree_index(rows)
+    except ValueError:
+        require(False, binding)
     origin_ids = {row["id"] for row in origin}
     branch = receipt
     while branch["parent"] is not None:
@@ -978,26 +984,27 @@ def reviewed_folder_receipt_projection(rows, viewport, other, original):
         if origin_ids <= {row["id"] for row in receipt_descendants(rows, branch)}:
             break
     require(origin_ids <= {row["id"] for row in receipt_descendants(rows, branch)}
-            and branch["role"] not in ("application", "frame", "document web", "scroll pane"), reason)
+            and branch["role"] not in ("application", "frame", "document web", "scroll pane"), binding)
     require(not any(row_text(row).startswith(("Kareero could not confirm the export.",
                                                "The reviewed Word files changed",
-                                               "The files may already exist.")) for row in visible), reason)
+                                               "The files may already exist.")) for row in visible), status)
     statuses = [row for row in owned if row in visible and row["role"] in
                 ("status", "status bar", "paragraph", "section-text", "text", "static", "section") and
                 row_text(row) in WORD_FILE_PENDING | {REVIEWED_RESULT}]
     # A status and its text child may expose the same exact message.
     roots = [row for row in statuses if not any(row in receipt_descendants(rows, other_row)
                                               for other_row in statuses if row is not other_row)]
-    require(len(roots) == 1 and all(row_text(row) == row_text(roots[0]) for row in statuses), reason)
+    require(len(roots) == 1 and all(row_text(row) == row_text(roots[0]) for row in statuses)
+            and all(row["native"][:2] == receipt["native"][:2] for row in statuses), status)
     if row_text(roots[0]) in WORD_FILE_PENDING:
         require(not any(REVIEWED_FOLDER in text_values(row) for row in visible)
-                and not any("Copy folder path" in text_values(row) for row in visible), reason)
+                and not any("Copy folder path" in text_values(row) for row in visible), status)
         return None
 
-    label = one(REVIEWED_FOLDER, ("heading",))
-    field = one(REVIEWED_FOLDER, ENTRIES)
-    copy = one("Copy folder path", BUTTONS)
-    save = one("Word files saved", BUTTONS)
+    label = one(REVIEWED_FOLDER, ("heading",), field_reason)
+    field = one(REVIEWED_FOLDER, ENTRIES, field_reason)
+    copy = one("Copy folder path", BUTTONS, field_reason)
+    save = one("Word files saved", BUTTONS, field_reason)
     require(all(row in owned and row["native"][:2] == receipt["native"][:2]
                 for row in (label, field, copy, save, *statuses))
             and label["parent"] == field["parent"] and field["labelled_by"] == REVIEWED_FOLDER
@@ -1005,13 +1012,14 @@ def reviewed_folder_receipt_projection(rows, viewport, other, original):
             and all(row.get("actual_parent", row["parent"]) == row["parent"]
                     for row in (label, field, copy, save, *statuses))
             and {"VISIBLE", "SHOWING", "FOCUSABLE", "ENABLED", "SENSITIVE"} <= field["states"]
-            and "EDITABLE" not in field["states"] and in_view(label, viewport) and in_view(field, viewport)
-            and reviewed_folder_path(field["text"]), reason)
+            and "EDITABLE" not in field["states"] and in_view(label, viewport) and in_view(field, viewport),
+            field_reason)
+    require(reviewed_folder_path(field["text"]), literal)
     return field
 
 
 def folder_receipt_plan(rows, proof):
-    reason = "reviewed-word-folder"
+    reason = "reviewed-word-origin"
     children = {}
     paths = {}
     index = tree_index(rows)
@@ -1026,6 +1034,15 @@ def folder_receipt_plan(rows, proof):
     anchors = set((*proof[0], *proof[1]))
     selected = [row for row in rows if row["native"] in anchors]
     require(len(selected) == len(anchors), reason)
+    for section, summary in zip(attachment_sections(rows, reason), proof[1], strict=True):
+        headings = [row for row in section if row["role"] == "heading" and row_text(row) in ATTACHMENT_NAMES]
+        summaries = [row for row in section if row["native"] == summary]
+        require(len(headings) == len(summaries) == 1, reason)
+        index_after_summary = section.index(summaries[0]) + 1
+        digests = [row for row in section[index_after_summary:] if row["role"] in VISIBLE_TEXT_ROLES
+                   and "VISIBLE" in row["states"] and re.fullmatch(r"[a-f0-9]{64}", row_text(row))]
+        require(len(digests) == 1, reason)
+        selected.extend((headings[0], digests[0]))
     save = next((row for row in rows if row["native"] == proof[2][0]), None)
     require(save is not None and save in receipt_descendants(rows, region), reason)
     expected = {}

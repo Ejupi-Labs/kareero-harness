@@ -391,7 +391,10 @@ class ReviewedWordReaderTests(unittest.TestCase):
         field = EmbeddedNode('entry', 84, name='Folder path for this visit', text=literal,
                              states={'VISIBLE', 'SHOWING', 'ENABLED', 'SENSITIVE', 'FOCUSABLE'}, labels=(label,))
         field.index = 1
-        receipt = EmbeddedNode('section', 84, name='Word file save result', children=[label, field])
+        view.field.index = 2
+        view.field.actual_states |= {'VISIBLE', 'SHOWING', 'ENABLED', 'SENSITIVE', 'FOCUSED', 'FOCUSABLE'}
+        view.field.actual_name = 'Word files saved'
+        receipt = EmbeddedNode('section', 84, name='Word file save result', children=[label, field, view.field])
         for node in (label, field, receipt):
             node.application = view.root
         view.document.children = [receipt]

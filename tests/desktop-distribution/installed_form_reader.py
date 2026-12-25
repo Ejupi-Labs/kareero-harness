@@ -47,6 +47,8 @@ REVIEWED_DIAGNOSTICS = DIAGNOSTICS | LIVE_OWNER_DIAGNOSTICS | {
     "handle-serialized",
 }
 REVIEWED_READER_BOUNDARIES = frozenset(("reviewed-word-pre-tab", "reviewed-word-pre-return"))
+REVIEWED_FOLDER_FAILURES = frozenset("reviewed-word-folder-" + detail
+                                     for detail in ("status", "binding", "field", "literal-text"))
 REVIEWED_READER_FAILURES = {
     boundary + "-" + detail
     for boundary in REVIEWED_READER_BOUNDARIES
@@ -845,6 +847,9 @@ def read_form(pid, generation, *, reviewed_client=None, references=None, receipt
             return value if required else normalize(value)
         return normalize(value)
 
+    def complete_text(role, states):
+        return "EDITABLE" in states or reviewed and role in ("entry", "text") and "FOCUSABLE" in states
+
     def flags(node):
         state = node.getState()
         if reviewed and (state is None or state.contains(at.STATE_DEFUNCT)):
@@ -961,11 +966,9 @@ def read_form(pid, generation, *, reviewed_client=None, references=None, receipt
         rect = geometry(node, required=required_geometry or form_field and "FOCUSED" in states)
         if role == "section" and child_count == 0:
             role = "section-text"
-        complete_text = ("EDITABLE" in states
-                         or reviewed and role in ("entry", "text") and "FOCUSABLE" in states)
         record = dict(id=len(records), parent=None if parent is None else tree_nodes[parent], depth=depth,
                       name=name, labelled_by="", role=role,
-                      text=text(node, required=complete_text), states=states, rect=rect)
+                      text=text(node, required=complete_text(role, states)), states=states, rect=rect)
         if receipt_scope is not None:
             scoped_nodes[path] = node
             if path in anchored:
@@ -1040,7 +1043,7 @@ def read_form(pid, generation, *, reviewed_client=None, references=None, receipt
         node.clear_cache()
         if (node.getRoleName() == record["role"]
                 and flags(node) == record["states"] and normalize(node.name) == record["name"]
-                and text(node, required="EDITABLE" in record["states"]) == record["text"]):
+                and text(node, required=complete_text(record["role"], record["states"])) == record["text"]):
             record["labelled_by"] = label(node)
     # Revalidate the actual objects and links without a second recursive tree
     # traversal. Looking at every current focus state also detects a previously
@@ -1060,18 +1063,16 @@ def read_form(pid, generation, *, reviewed_client=None, references=None, receipt
         if reviewed:
             states = set(current_states)
             required_geometry = native_role in ("frame", "document web") or {"FOCUSED", "FOCUSABLE"} <= states
-            complete_text = ("EDITABLE" in states
-                             or native_role in ("entry", "text") and "FOCUSABLE" in states)
             inert = bridge_candidate is not None and node is bridge_candidate[0]
             if (current_states != record["states"] or native_handle(node, allow_inert=inert) != record["native"]
-                    or normalize(node.name) != record["name"] or text(node, required=complete_text) != record["text"]
+                    or normalize(node.name) != record["name"] or text(node, required=complete_text(native_role, states)) != record["text"]
                     or geometry(node, required=required_geometry) != record["rect"]):
                 raise ValueError("reader-tree-final")
             if parent is not None and reviewed_value(node.get_index_in_parent, "reverse-position") != position:
                 raise ValueError("reader-reverse-position")
         if record["labelled_by"]:
             if (current_states != record["states"] or normalize(node.name) != record["name"]
-                    or text(node, required="EDITABLE" in current_states) != record["text"]
+                    or text(node, required=complete_text(record["role"], current_states)) != record["text"]
                     or label(node) != record["labelled_by"]):
                 raise ValueError("reader-tree-final")
     try:
@@ -1168,10 +1169,16 @@ def folder_receipt_read(window, viewport, plan, other, original, deadline):
                 stdin=instructions, stdout=output, stderr=subprocess.DEVNULL, start_new_session=True,
             )
             remaining = deadline - time.monotonic()
-            require(remaining > 0 and child.wait(timeout=remaining) == 0 and group_gone(child.pid), reason)
+            require(remaining > 0, reason)
+            status = child.wait(timeout=remaining)
+            require(group_gone(child.pid) and time.monotonic() < deadline, reason)
             output.seek(0)
             payload = output.read(MAX_REPLY + 1)
             require(len(payload) <= MAX_REPLY, reason)
+            if status == 1:
+                reason_by_payload = {name.encode("ascii"): name for name in REVIEWED_FOLDER_FAILURES}
+                require(False, reason_by_payload.get(payload, reason))
+            require(status == 0, reason)
             value = json.loads(payload)
     except (OSError, ValueError, subprocess.SubprocessError):
         require(False, reason)
@@ -1240,12 +1247,12 @@ def serve_reviewed_folder(pid, generation, client):
                     or not all(label_state.contains(flag) for flag in (at.STATE_VISIBLE, at.STATE_SHOWING))
                     or proc_identity(node.get_process_id())[2] != field["native"][1]
                     or proc_identity(target.get_process_id())[2] != label["native"][1]):
-                raise ValueError("reader-label")
+                raise ValueError("reviewed-word-folder-field")
             interface = node.queryText()
             count = interface.characterCount
             if (type(count) is not int or count != len(field["text"]) or not 0 < count <= 1024
                     or interface.getText(0, count) != field["text"] or interface.characterCount != count):
-                raise ValueError("reader-text")
+                raise ValueError("reviewed-word-folder-literal-text")
         original_process(pid, generation, reviewed=True)
         if time.monotonic() >= deadline:
             raise ValueError("reader-timeout")
@@ -1272,7 +1279,14 @@ def main():
         return serve_reviewed_word(int(arguments[0]), arguments[1], client)
     try:
         if client is not None and arguments[2] == "reviewed-folder":
-            return serve_reviewed_folder(int(arguments[0]), arguments[1], client)
+            try:
+                return serve_reviewed_folder(int(arguments[0]), arguments[1], client)
+            except Exception as error:
+                reason = error.args[0] if len(error.args) == 1 and isinstance(error.args[0], str) else None
+                if reason in REVIEWED_FOLDER_FAILURES:
+                    sys.stdout.buffer.write(reason.encode("ascii"))
+                    return 1
+                raise
         payload = json.dumps(read_form(int(arguments[0]), arguments[1], reviewed_client=client),
                              ensure_ascii=False).encode()
         if len(payload) > MAX_REPLY:

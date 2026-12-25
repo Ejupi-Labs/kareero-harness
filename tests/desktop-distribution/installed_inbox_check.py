@@ -19,7 +19,7 @@ import time
 
 from installed_packet_question import CONTRIBUTION_DETAILS
 from installed_first_fact import STAGES as FIRST_FACT_VISIT, FAILURES as FIRST_FACT_FAILURES
-from installed_form_reader import FIRST_FACT_READER_FAILURES, REVIEWED_READER_FAILURES
+from installed_form_reader import FIRST_FACT_READER_FAILURES, REVIEWED_FOLDER_FAILURES, REVIEWED_READER_FAILURES
 from linux_installed import unpack
 from linux_package_smoke import MEMBERS, identity, inspect_install, read_json
 
@@ -153,7 +153,7 @@ REVIEWED_WORD_STAGES = {
     'reviewed-word-window': 'saved-search-word-pair-matched',
     'reviewed-word-tab': 'saved-search-word-pair-matched',
     'reviewed-word-save': 'saved-search-word-pair-matched',
-    'reviewed-word-folder': 'reviewed-word-save-activated',
+    **dict.fromkeys(REVIEWED_FOLDER_FAILURES | {'reviewed-word-folder'}, 'reviewed-word-save-activated'),
 }
 
 

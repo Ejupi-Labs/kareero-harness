@@ -487,6 +487,8 @@ class CapturedAttachmentControls(unittest.TestCase):
         for node in rows[4:-1]:
             node.update(parent=section["id"], actual_parent=section["id"], depth=5)
         receipt = add("Word file save result", "section", section)
+        saved_action = next(row for row in rows if row["name"] == "Word files saved")
+        saved_action.update(parent=receipt["id"], actual_parent=receipt["id"], depth=receipt["depth"] + 1)
         result = add(status, "status bar", receipt)
         if status != capture.REVIEWED_RESULT:
             return rows, receipt, result, None, None
@@ -546,9 +548,9 @@ class CapturedAttachmentControls(unittest.TestCase):
                 elif fault == "wrong pair":
                     next(row for row in rows if row["name"] == "Cover letter.docx")["name"] = "Other letter.docx"
                 elif fault == "status moved":
-                    status.update(parent=3, actual_parent=3)
+                    status.update(parent=3, actual_parent=3, depth=4)
                 elif fault == "label moved":
-                    label.update(parent=3, actual_parent=3)
+                    label.update(parent=3, actual_parent=3, depth=4)
                 elif fault == "missing label relation":
                     field.update(labelled_by="", label_ids=())
                 elif fault == "editable":
