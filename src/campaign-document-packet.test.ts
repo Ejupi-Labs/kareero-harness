@@ -162,9 +162,9 @@ const rows = (packets: PacketReceipt[], nextBefore: string | null = null) => ava
 const checkbox = (d: SavedDocument) => root.querySelector<HTMLInputElement>(`[data-packet-focus="doc-${d.fileVersionId}"]`)!;
 const selector = (d: SavedDocument) => root.querySelector<HTMLSelectElement>(`[data-packet-focus="role-${d.fileVersionId}"]`)!;
 const keyOf = (element: Element | null) => element?.getAttribute('data-packet-focus');
-const nameOf = (control: HTMLElement) => control.getAttribute('aria-label') ??
+const nameOf = (control: HTMLElement) => (control.getAttribute('aria-label') ??
   control.getAttribute('aria-labelledby')?.split(/\s+/).map(key => document.getElementById(key)?.textContent).join(' ') ??
-  root.querySelector(`label[for="${control.id}"]`)?.textContent ?? '';
+  root.querySelector(`label[for="${control.id}"]`)?.textContent ?? '').replace(/\s+/g, ' ').trim();
 const chooseVersion = (d: SavedDocument, role = 'cv') => {
   const box = checkbox(d); box.focus(); box.click();
   const select = selector(d); select.focus(); select.value = role; select.dispatchEvent(new Event('change'));
@@ -791,24 +791,27 @@ describe.each(['Campaign', 'Panta'])('%s packet document identity', entry => {
     const page = document.documentElement, view = window.innerHeight;
     const box = checkbox(second), role = selector(second);
     const name = box.labels![0], label = role.labels[0];
-    const version = name.querySelector('span')!;
+    const rangeRect = Object.getOwnPropertyDescriptor(Range.prototype, 'getBoundingClientRect');
     const rect = (top: number, height: number) => () => new DOMRect(30, top + 900 - page.scrollTop, 390, height);
     Object.defineProperty(window, 'innerHeight', { configurable: true, value: 480 });
     try {
       page.scrollTop = 900;
       name.getBoundingClientRect = rect(-710, 648);
-      version.getBoundingClientRect = rect(-140, 78);
+      const versionRect = rect(-140, 78);
+      Object.defineProperty(Range.prototype, 'getBoundingClientRect', { configurable: true, value: versionRect });
       label.getBoundingClientRect = rect(-39, 38);
       role.getBoundingClientRect = rect(23, 58);
       box.focus();
       box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
       role.focus();
       expect(document.activeElement).toBe(role);
-      expect(version.getBoundingClientRect().top).toBeGreaterThanOrEqual(8);
+      expect(versionRect().top).toBeGreaterThanOrEqual(8);
       expect(label.getBoundingClientRect().top).toBeGreaterThanOrEqual(8);
       expect(role.getBoundingClientRect().bottom).toBeLessThanOrEqual(472);
       expect(name.getBoundingClientRect().top).toBeLessThan(0);
     } finally {
+      if (rangeRect) Object.defineProperty(Range.prototype, 'getBoundingClientRect', rangeRect);
+      else Reflect.deleteProperty(Range.prototype, 'getBoundingClientRect');
       page.scrollTop = 0;
       Object.defineProperty(window, 'innerHeight', { configurable: true, value: view });
     }

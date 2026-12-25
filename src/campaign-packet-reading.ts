@@ -9,7 +9,7 @@ function revealPacketChoice(control: HTMLElement) {
   const height = doc.documentElement.clientHeight || doc.defaultView?.innerHeight || 0;
   let { top, bottom } = control.getBoundingClientRect();
   if (!height || top === bottom) return;
-  const include = (node: Element | null) => {
+  const include = (node: { getBoundingClientRect(): DOMRect } | null) => {
     if (!node) return;
     const rect = node.getBoundingClientRect();
     if (rect.height && Math.max(bottom, rect.bottom) - Math.min(top, rect.top) <= height - 16) {
@@ -17,11 +17,18 @@ function revealPacketChoice(control: HTMLElement) {
       bottom = Math.max(bottom, rect.bottom);
     }
   };
+  const name = group.querySelector('.packet-file-choice label') ?? group.querySelector('p');
   if (control instanceof HTMLSelectElement) {
     include(control.labels[0] ?? null);
-    include(group.querySelector('.packet-file-choice span'));
+    const text = name?.firstChild;
+    const versionStart = text instanceof Text ? text.data.lastIndexOf('\nVersion ') : -1;
+    if (text instanceof Text && versionStart >= 0) {
+      const version = doc.createRange();
+      version.setStart(text, versionStart + 1);
+      version.setEnd(text, text.length);
+      if (typeof version.getBoundingClientRect === 'function') include(version);
+    }
   }
-  const name = group.querySelector('.packet-file-choice label') ?? group.querySelector('p');
   include(name);
   include(group.querySelector('ul'));
   const tallName = control.matches('input') && name && name.getBoundingClientRect().bottom > bottom;

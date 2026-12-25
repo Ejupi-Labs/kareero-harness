@@ -241,9 +241,21 @@ def library_choice(tree, document):
     role = unique(roles, 'library-role')
     labels = set(role['label_ids'])
     require(role in scope and ' '.join(role['name'].split()) == f'Use as {caption}'
-            and len(role['label_ids']) == len(labels) == 2 and caption_id in labels, 'library-role')
+            and len(role['label_ids']) == len(labels) and len(labels) in (1, 2), 'library-role')
+    partial = len(labels) == 1
+    require((caption_id not in labels) if partial else (caption_id in labels), 'library-role')
     label = index.get(next(iter(labels - {caption_id})))
     require(label in scope and cv.values(label) == {'Use as'} and VISIBLE <= label['states'], 'library-role')
+    label_inverse = tuple(label.get('label_for_ids', ()))
+    caption_inverse = tuple(target.get('label_for_ids', ()))
+    if partial or label_inverse:
+        require(label_inverse == (role['id'],), 'library-role')
+    if partial or caption_inverse:
+        require(len(caption_inverse) == 2 and set(caption_inverse) == {choice['id'], role['id']}, 'library-role')
+    require(not any(
+        row not in (label, target) and role['id'] in row.get('label_for_ids', ())
+        for row in tree
+    ), 'library-role')
     group = index[row_id]
     file_row = role['parent']
     require(file_row != heading['parent'] and

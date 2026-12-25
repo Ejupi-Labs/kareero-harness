@@ -362,7 +362,8 @@ export function createCampaignPacket(options: Options) {
       }
       section.append(card);
     }
-    const library = doc.createElement('section'); const lh = doc.createElement('h2'); lh.tabIndex = -1; lh.dataset.packetFocus = 'library'; lh.textContent = 'Saved documents'; library.append(lh);
+    const library = doc.createElement('section'); const lh = doc.createElement('h2'); lh.tabIndex = -1; lh.dataset.packetFocus = 'library'; lh.textContent = 'Saved documents';
+    lh.id = prefix + 'library'; library.setAttribute('aria-labelledby', lh.id); library.append(lh);
     if (loading) { const p = doc.createElement('p'); p.textContent = 'Loading saved documents and reviews…'; library.append(p); }
     else if (!docsAvailable) { const p = doc.createElement('p'); p.textContent = 'Saved documents could not be loaded.'; library.append(p); }
     else if (!documents.length) { const p = doc.createElement('p'); p.textContent = 'No saved PDF or Word documents were found.'; library.append(p); }
@@ -389,10 +390,10 @@ export function createCampaignPacket(options: Options) {
       const id = d.fileVersionId, selected = choices.checked(id), conflict = choices.conflicting(id);
       if (conflict && selected) continue;
       const row = doc.createElement('div'); row.className = 'packet-file';
+      row.setAttribute('role', 'group');
       const choice = doc.createElement('div'); choice.className = 'packet-file-choice';
       const name = doc.createElement('label'); name.id = prefix + 'file-' + id;
-      const version = doc.createElement('span'); version.textContent = 'Version ' + id;
-      name.append(`${d.filename} · ${d.format.toUpperCase()} `, version);
+      name.textContent = `${d.filename} · ${d.format.toUpperCase()}\nVersion ${id}`;
       const check = doc.createElement('input'); check.type = 'checkbox'; check.dataset.packetFocus = 'doc-' + id;
       name.htmlFor = check.id = prefix + 'choice-' + id;
       const readingLabel = () => {

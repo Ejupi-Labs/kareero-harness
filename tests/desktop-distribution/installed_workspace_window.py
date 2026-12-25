@@ -531,6 +531,7 @@ def accessible_rows(owner, *, today=False, interactive=False, interactive_diagno
         if interactive:
             reason = diagnostic('relations')
             row['label_ids'] = related(node, at.RELATION_LABELLED_BY)
+            row['label_for_ids'] = related(node, at.RELATION_LABEL_FOR)
             row['description_ids'] = related(node, at.RELATION_DESCRIBED_BY)
             if role == 'combo box':
                 reason = diagnostic('selection')
@@ -568,6 +569,7 @@ def accessible_rows(owner, *, today=False, interactive=False, interactive_diagno
                         and (node.description or '') == row['description'], reason)
                 reason = diagnostic('recheck-relations')
                 require(related(node, at.RELATION_LABELLED_BY) == row['label_ids']
+                        and related(node, at.RELATION_LABEL_FOR) == row['label_for_ids']
                         and related(node, at.RELATION_DESCRIBED_BY) == row['description_ids'], reason)
                 if 'selection' in row:
                     reason = diagnostic('recheck-selection')

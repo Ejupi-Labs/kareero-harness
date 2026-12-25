@@ -294,7 +294,7 @@ class EmbeddedTodayTraversal(unittest.TestCase):
         self.pane.add('section', name='No saved goals yet.', flags=VISIBLE)
         flags = set(desktop.STATES) | {'DEFUNCT', 'ACTIVE', 'CHECKED', 'SELECTED'}
         self.at = SimpleNamespace(Registry=SimpleNamespace(getDesktop=lambda index: self.desktop), DESKTOP_COORDS=0,
-                                  RELATION_LABELLED_BY=1, RELATION_DESCRIBED_BY=2,
+                                  RELATION_LABELLED_BY=1, RELATION_DESCRIBED_BY=2, RELATION_LABEL_FOR=3,
                                   **{'STATE_' + flag: flag for flag in flags})
 
     def rows(self, today=True, interactive=False, stage=False):
