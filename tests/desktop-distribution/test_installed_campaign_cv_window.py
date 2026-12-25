@@ -3073,6 +3073,166 @@ class LiveInspect(unittest.TestCase):
         ArrivalNode('paragraph', 'Continue editing the latest saved draft for this opportunity.', draft)
         ArrivalNode('push button', cv.action_label('Compare with current draft', version), draft, states=cv.AVAILABLE)
 
+    def test_pinned_pending_receipt_can_defer_once_for_its_exact_native_append(self):
+        for expanded in (False, True):
+            with self.subTest(expanded=expanded):
+                self.exercise_inspect_append(expanded=expanded)
+
+    def test_inspect_append_cannot_rescue_missing_proof_or_wrong_child_changes(self):
+        for fault in ('missing pending proof', 'earlier refusal', 'file children', 'shrink',
+                      'prefix replaced', 'prefix reordered', 'foreign suffix',
+                      'extra suffix', 'wrong suffix order', 'duplicate Compare'):
+            with self.subTest(fault=fault):
+                self.exercise_inspect_append(fault=fault)
+
+    def exercise_inspect_append(self, *, expanded=False, fault=None):
+        fixture = self.saved()
+        readiness = cv.LiveInspectArrival.inspect_readiness
+        inspect = cv.LiveInspectArrival.inspect_file
+        parent = fixture.editor if fault == 'file children' else fixture.panel
+        get_child = parent.getChildAtIndex
+        pending = None
+        attempts, full, deadlines = [], [], []
+        complete_pending = False
+        in_readiness = False
+        changes = 0
+
+        def key(_):
+            nonlocal pending
+            self.back(fixture)
+            cue = 'Checking the saved file… ' if fault != 'earlier refusal' else 'Unconfirmed · '
+            pending = self.outcome(fixture, f'{cue}{cv.FILENAME} · Version {self.version}')
+
+        def observe_readiness(arrival, file):
+            nonlocal in_readiness, complete_pending
+            attempts.append(complete_pending)
+            deadlines.append(arrival.deadline)
+            in_readiness = True
+            try:
+                ready = readiness(arrival, file)
+                if ready is None and not changes:
+                    complete_pending = True
+                return ready
+            finally:
+                in_readiness = False
+
+        def observe_full(arrival, file, title, *, before=False, **kwargs):
+            if not before:
+                full.append(len(attempts))
+                deadlines.append(arrival.deadline)
+            return inspect(arrival, file, title, before=before, **kwargs)
+
+        def get(position):
+            nonlocal changes
+            child = get_child(position)
+            if not in_readiness or changes or (not complete_pending and fault != 'missing pending proof'):
+                return child
+            changes += 1
+            if fault == 'file children':
+                ArrivalNode('paragraph', 'Unrelated file child', fixture.editor)
+                return child
+            if fault == 'shrink':
+                fixture.panel.children.remove(pending)
+                return child
+            _, compare, details = self.confirmed(fixture, pending=pending)
+            if expanded:
+                fixture.panel.children.remove(details)
+                ArrivalNode('push button', cv.action_label('View saved pages', self.version),
+                            fixture.panel, states=cv.AVAILABLE)
+                ArrivalNode('status', parent=fixture.panel)
+                draft = ArrivalNode('section', parent=fixture.panel)
+                ArrivalNode('paragraph', 'Continue editing the latest saved draft for this opportunity. Earlier Word version: '
+                            f'{cv.FILENAME} · Version {self.version}.', draft)
+                ArrivalNode('push button', cv.action_label('Open current CV draft', self.version),
+                            draft, states=cv.AVAILABLE)
+                ArrivalNode('push button', cv.action_label('Compare with current draft', self.version),
+                            draft, states=cv.AVAILABLE)
+                ArrivalNode('paragraph', parent=draft)
+                fixture.panel.children.append(details)
+            if fault == 'prefix replaced':
+                replacement = ArrivalNode(pending.role, pending.name, states={'FOCUSABLE'})
+                replacement.parent, replacement.registration = fixture.panel, pending.registration
+                fixture.panel.children[fixture.panel.children.index(pending)] = replacement
+            elif fault == 'prefix reordered':
+                fixture.panel.children[:2] = reversed(fixture.panel.children[:2])
+            elif fault == 'foreign suffix':
+                compare.pid = 86
+            elif fault == 'extra suffix':
+                ArrivalNode('push button', 'Unrelated action', fixture.panel, states=cv.AVAILABLE)
+            elif fault == 'wrong suffix order':
+                fixture.panel.children[-2:] = [details, compare]
+            elif fault == 'duplicate Compare':
+                ArrivalNode(compare.role, compare.name, fixture.panel, states=cv.AVAILABLE)
+            return child
+
+        fixture.journey.key.side_effect = key
+        with (self.clock(), patch.object(parent, 'getChildAtIndex', side_effect=get),
+              patch.object(cv.LiveInspectArrival, 'inspect_readiness', observe_readiness),
+              patch.object(cv.LiveInspectArrival, 'inspect_file', observe_full)):
+            if fault is None:
+                self.run_live(fixture)
+            else:
+                with self.assertRaisesRegex(cv.WindowFailure, '^campaign-draft-original-inspect-arrival-'):
+                    self.run_live(fixture)
+
+        fixture.journey.key.assert_called_once_with('Return')
+        self.assertEqual(len(set(deadlines)), 1)
+        self.assertEqual(changes, int(fault != 'earlier refusal'))
+        if fault is None:
+            self.assertEqual(attempts, [False, True, True])
+            self.assertEqual(full, [3, 3])
+            self.assertEqual([call.args[0] for call in fixture.journey.mark.call_args_list],
+                             ['live-file-confirmed', 'live-original-text-compared'])
+        else:
+            self.assertEqual(len(attempts), 1 if fault in ('missing pending proof', 'earlier refusal') else 2)
+            self.assertEqual(full, [])
+            fixture.journey.activate.assert_not_called()
+            fixture.journey.mark.assert_not_called()
+
+    def test_completed_inspect_reads_never_defer_a_direct_receipt_count_change(self):
+        for changed_read in (1, 2):
+            with self.subTest(changed_read=changed_read):
+                fixture = self.saved()
+                inspect = cv.LiveInspectArrival.inspect_file
+                get_child = fixture.panel.getChildAtIndex
+                full = 0
+                mutated = False
+                in_full = False
+
+                def key(_):
+                    self.back(fixture)
+                    self.confirmed(fixture)
+
+                def observe_full(arrival, file, title, *, before=False, **kwargs):
+                    nonlocal full, in_full
+                    if not before:
+                        full += 1
+                        in_full = True
+                    try:
+                        return inspect(arrival, file, title, before=before, **kwargs)
+                    finally:
+                        in_full = False
+
+                def get(position):
+                    nonlocal mutated
+                    child = get_child(position)
+                    if in_full and full == changed_read and not mutated:
+                        mutated = True
+                        ArrivalNode('paragraph', 'A new direct child during the full read', fixture.panel)
+                    return child
+
+                fixture.journey.key.side_effect = key
+                stage = 'first' if changed_read == 1 else 'second'
+                with (self.clock(), patch.object(fixture.panel, 'getChildAtIndex', side_effect=get),
+                      patch.object(cv.LiveInspectArrival, 'inspect_file', observe_full),
+                      self.assertRaisesRegex(cv.WindowFailure, f'^campaign-draft-original-inspect-arrival-{stage}-section$')):
+                    self.run_live(fixture)
+                self.assertTrue(mutated)
+                self.assertEqual(full, changed_read)
+                fixture.journey.key.assert_called_once_with('Return')
+                fixture.journey.activate.assert_not_called()
+                fixture.journey.mark.assert_not_called()
+
     def test_inspect_reads_a_full_section_only_after_the_expanded_receipt_confirms(self):
         for staged in (False, True):
             with self.subTest(staged=staged):
