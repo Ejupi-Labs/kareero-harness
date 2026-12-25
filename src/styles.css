@@ -535,7 +535,7 @@ textarea[data-material-focus="excerpt"] { margin-block-start: .4rem; }
 }
 .saved-sources > .browser-shelf { margin: 0; }
 .saved-sources > div + div { border-block-start: 1px solid var(--border); }
-.saved-group > summary {
+.saved-group > button {
   position: relative;
   display: flex;
   flex-wrap: wrap;
@@ -547,12 +547,16 @@ textarea[data-material-focus="excerpt"] { margin-block-start: .4rem; }
   padding-block: .65rem;
   margin-block: .5rem;
   cursor: pointer;
-  list-style: none;
+  width: 100%;
+  border: 0;
+  border-radius: .2rem;
+  padding-inline-start: 0;
+  text-align: start;
+  background: transparent;
   color: var(--action);
   font-weight: 650;
 }
-.saved-group > summary::-webkit-details-marker { display: none; }
-.saved-group > summary::after {
+.saved-group > button::after {
   content: "";
   position: absolute;
   inset-inline-end: .25rem;
@@ -563,8 +567,8 @@ textarea[data-material-focus="excerpt"] { margin-block-start: .4rem; }
   border-block-end: 2px solid currentColor;
   transform: translateY(-.12rem) rotate(45deg);
 }
-.saved-group[open] > summary::after { transform: translateY(.12rem) rotate(225deg); }
-.saved-group > summary:hover > span:first-child { text-decoration: underline; text-underline-offset: .2em; }
+.saved-group > button[aria-expanded="true"]::after { transform: translateY(.12rem) rotate(225deg); }
+.saved-group > button:hover > span:first-child { text-decoration: underline; text-underline-offset: .2em; }
 .saved-count, .saved-caption {
   font-size: .9375rem;
   font-variant-numeric: tabular-nums;
@@ -595,13 +599,13 @@ textarea[data-material-focus="excerpt"] { margin-block-start: .4rem; }
   .goal-heading h1 { font-size: 1.75rem; }
   .goal-task > .actions { flex-basis: 100%; }
   .saved-opportunities { margin-block: 1.65rem .65rem; }
-  .saved-group > summary { gap: .25rem .85rem; padding-block: .375rem; }
+  .saved-group > button { gap: .25rem .85rem; padding-block: .375rem; }
   .saved-count { flex-basis: 100%; }
   .goal-workspace .saved-rows .vacancy-facts { grid-template-columns: minmax(0, 1fr); gap: .2rem; }
   .goal-workspace .saved-rows .vacancy-facts dd { margin-block-end: .7rem; }
 }
 @media (forced-colors: active) {
-  .saved-group > summary { color: LinkText; }
+  .saved-group > button { color: LinkText; }
   .saved-sources, .saved-sources > div + div { border-color: CanvasText; }
 }
 

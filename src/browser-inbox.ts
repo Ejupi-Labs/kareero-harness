@@ -190,7 +190,7 @@ export function mountGoalBrowserListings(
   host: HTMLElement, goalId: string, api: BrowserInbox, openInbox: () => void, entry: HTMLElement = host,
 ) {
   const doc = host.ownerDocument;
-  const { group, summary, body, report } = savedGroup(doc, 'From your browser');
+  const { group, toggle, body, report, setExpanded } = savedGroup(doc, 'From your browser');
   const reads = savedSourceReads(group);
   const inbox = control(doc, 'Review browser inbox', openInbox);
   inbox.dataset.focus = 'review-inbox';
@@ -210,7 +210,7 @@ export function mountGoalBrowserListings(
     const actions = doc.createElement('div');
     actions.className = 'actions saved-actions';
     const open = (kind: 'assessment' | 'packet') => {
-      if (!live || busy || assessment || !group.open || !body.contains(article)) return;
+      if (!live || busy || assessment || !group.isConnected || body.hidden || !body.contains(article)) return;
       returnTo = { item, kind };
       const review = doc.createElement('section');
       review.className = 'vacancy-search';
@@ -251,7 +251,7 @@ export function mountGoalBrowserListings(
       }
       report('Checking linked listings…', 'checking');
     });
-    let target: HTMLElement = summary;
+    let target: HTMLElement = toggle;
     try {
       const items = await api.forGoal(goalId);
       if (!live) return;
@@ -271,7 +271,7 @@ export function mountGoalBrowserListings(
       read.update(() => {
         report('Linked listings unavailable', 'failed');
         const retry = control(doc, 'Check again', () => {
-          if (!live || busy || !body.contains(retry)) return;
+          if (!live || busy || !group.isConnected || body.hidden || !body.contains(retry)) return;
           retry.setAttribute('aria-disabled', 'true');
           void refresh(retry);
         });
@@ -281,10 +281,10 @@ export function mountGoalBrowserListings(
       });
     } finally {
       busy = false;
-      read.finish(live ? (group.open ? target : summary) : undefined);
+      read.finish(live ? (body.hidden ? toggle : target) : undefined);
     }
   }
 
   void refresh();
-  return { dispose() { live = false; reads.dispose(); assessment?.dispose(); assessment = null; } };
+  return { setExpanded, dispose() { live = false; reads.dispose(); assessment?.dispose(); assessment = null; } };
 }

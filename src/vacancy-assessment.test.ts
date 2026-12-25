@@ -454,6 +454,7 @@ describe('Assessment of a saved posting', () => {
     const view = mountVacancySearch(s.el, scope.goalId, createVacancyAdapter(local));
     mounted.push(view.dispose);
     await flush();
+    s.el.querySelector<HTMLButtonElement>('.saved-group > button')!.click();
     action(s.el, 'Open ' + source.listingTitle).click();
     await flush();
     action(s.el, 'Assess for this goal').click();

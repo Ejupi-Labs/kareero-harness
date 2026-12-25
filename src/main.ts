@@ -573,9 +573,11 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       goalListings = mountGoalBrowserListings(place('.browser-shelf'), searchGoal.id, inboxApi, openInbox, entry);
       goalManualListings = mountGoalManualListings(place('.manual-shelf'), searchGoal.id, manualApi, () => openListingRoute('listings'), entry);
       vacancies = mountVacancySearch(place('.goal-panta'), searchGoal.id, options.vacancyAdapter, undefined, place('.panta-shelf'), mountedEntry);
-      if (route.kind === 'detail') for (const name of route.expandedSources ?? []) {
-        const group = content.querySelector<HTMLDetailsElement>('.' + name + ' .saved-group');
-        if (group) group.open = true;
+      if (route.kind === 'detail') {
+        const expanded = route.expandedSources ?? [];
+        goalListings.setExpanded(expanded.includes('browser-shelf'));
+        goalManualListings.setExpanded(expanded.includes('manual-shelf'));
+        vacancies.setExpanded(expanded.includes('panta-shelf'));
       }
       schedule = mountLocalSearchSchedule(place('.local-search-schedule'), searchGoal);
       mountedSearchGoal = searchGoal.id;
@@ -664,7 +666,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
 
   function rememberOpenSources(detail: Detail): Detail {
     const expandedSources = ['browser-shelf', 'manual-shelf', 'panta-shelf'].filter(name =>
-      content.querySelector<HTMLDetailsElement>('.' + name + ' .saved-group')?.open);
+      content.querySelector('.' + name + ' .saved-group > button')?.getAttribute('aria-expanded') === 'true');
     return { ...detail, expandedSources };
   }
 
@@ -1250,7 +1252,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     const target = event.target;
     const tracked = target instanceof HTMLElement && root.contains(target) &&
       target.closest('.today-summary, .today-destinations, .goal-editor, .app-header, [data-action="back-detail"], ' +
-        '.goal-heading, .goal-actions, .goal-task, .saved-group > summary, .saved-rows > .button, .saved-actions, ' +
+        '.goal-heading, .goal-actions, .goal-task, .saved-group > button, .saved-rows > .button, .saved-actions, ' +
         '.saved-pagination, .vacancy-saved-row, .goal-shortlist > .campaign-shortlist, ' +
         '.panta-start, .goal-panta .panta-fields, .goal-panta .panta-review, .listing-workspace, ' +
         '.agent-heading, .agent-saved');

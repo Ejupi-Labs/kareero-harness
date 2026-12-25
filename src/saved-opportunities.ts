@@ -3,32 +3,58 @@ import { focusWithoutMovingReadingPosition, focusWorkspaceControl, measureWorksp
 export const displayTime = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' });
 export const savedTime = (at: string) => displayTime.format(new Date(at)) + ' UTC';
 
+const sourceIds = new WeakMap<Document, number>();
+
 export function savedGroup(doc: Document, name: string) {
-  const group = doc.createElement('details');
+  const group = doc.createElement('div');
   group.className = 'saved-group';
   group.dataset.focusContext = '';
-  const summary = doc.createElement('summary');
+  const toggle = doc.createElement('button');
+  toggle.type = 'button';
+  toggle.setAttribute('aria-label', name);
   const title = doc.createElement('span');
   title.textContent = name;
+  const count = doc.createElement('span');
+  count.className = 'saved-count';
+  count.setAttribute('aria-hidden', 'true');
+  toggle.append(title, count);
+
   const status = doc.createElement('span');
-  status.className = 'saved-count';
+  status.className = 'visually-hidden';
   status.setAttribute('role', 'status');
   status.setAttribute('aria-atomic', 'true');
-  summary.append(title, status);
   const body = doc.createElement('div');
   body.className = 'saved-rows';
-  group.append(summary, body);
+  let index = sourceIds.get(doc) ?? 0;
+  do { body.id = 'saved-source-rows-' + ++index; } while (doc.getElementById(body.id));
+  sourceIds.set(doc, index);
+  toggle.setAttribute('aria-controls', body.id);
+
+  function setExpanded(expanded: boolean) {
+    toggle.setAttribute('aria-expanded', String(expanded));
+    body.hidden = !expanded;
+  }
+
+  setExpanded(false);
+  toggle.addEventListener('click', () => {
+    if (!group.isConnected) return;
+    if (!body.hidden && body.contains(doc.activeElement)) focusWithoutMovingReadingPosition(toggle);
+    setExpanded(body.hidden);
+  });
+  group.append(toggle, status, body);
 
   function report(message: string, state: 'checking' | 'ready' | 'failed' = 'ready') {
     group.dataset.state = state;
     body.toggleAttribute('data-focus-explanation', state === 'failed');
     body.setAttribute('aria-busy', String(state === 'checking'));
-    if (status.textContent !== message) {
-      summary.setAttribute('aria-label', name + ', ' + message);
-      status.textContent = message;
+    if (count.textContent !== message) {
+      const label = name + ', ' + message;
+      toggle.setAttribute('aria-label', label);
+      count.textContent = message;
+      status.textContent = label;
     }
   }
-  return { group, summary, body, report };
+  return { group, toggle, body, report, setExpanded };
 }
 
 type Identity = { title: string; employer: string | null; time: string; id: string };

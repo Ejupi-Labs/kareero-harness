@@ -1798,6 +1798,9 @@ it('starts all three saved sources independently and keeps a later selection thr
   received.click();
   expect(received.getAttribute('aria-expanded')).toBe('true');
   expect(controlled(received).hidden).toBe(false);
+  expect(exposed(received.closest('.saved-group')!)).toEqual([
+    received, controlled(received).querySelector('button[aria-label="Check again for linked browser listings"]'),
+  ]);
   expect(document.activeElement).toBe(received);
   expect(pantaToggle.getAttribute('aria-expanded')).toBe('false');
   const entered = group('Entered manually');
@@ -1809,9 +1812,6 @@ it('starts all three saved sources independently and keeps a later selection thr
   expect(entered.getAttribute('aria-label')).toBe('Entered manually, 1 linked');
   const manualRows = controlled(entered);
   const article = manualRows.querySelector('article')!;
-  const manualControls = exposed(entered.closest('.saved-group')!);
-  expect(manualControls[0]).toBe(entered);
-  expect(manualRows.contains(manualControls.at(-1)!)).toBe(true);
   entered.focus();
   entered.click();
   expect(entered.getAttribute('aria-expanded')).toBe('false');

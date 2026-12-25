@@ -269,6 +269,10 @@ describe('Swiss vacancy review and local goal references', () => {
     view.replies.list_goal_vacancies = { vacancies: [kept] };
     view.button('Back to saved vacancies').click(); await flush();
     view.button('Open Environmental internship').click(); await flush();
+    expect(calls(view, 'get_goal_vacancy')).toHaveLength(0);
+    const savedSource = view.root.querySelector<HTMLButtonElement>('.saved-group > button')!;
+    if (savedSource.getAttribute('aria-expanded') === 'false') savedSource.click();
+    view.button('Open Environmental internship').click(); await flush();
     expect(calls(view, 'get_goal_vacancy')[0][1]).toEqual({ input: { goalId: goal, vacancyId: 'saved:1' } });
     expect(view.root.textContent).toContain('Saved evidence from');
     expect(calls(view, 'confirm_vacancy_read')).toHaveLength(1);
@@ -307,6 +311,8 @@ describe('Swiss vacancy review and local goal references', () => {
 
     view.replies.list_goal_vacancies = { vacancies: [kept] };
     view.button('Back to saved vacancies').click(); await flush();
+    const savedSource = view.root.querySelector<HTMLButtonElement>('.saved-group > button')!;
+    if (savedSource.getAttribute('aria-expanded') === 'false') savedSource.click();
     view.button('Open Environmental internship').click(); await flush();
     expect(calls(view, 'open_vacancy_source')).toHaveLength(1);
     view.root.querySelector('details')!.open = true;
@@ -486,6 +492,8 @@ describe('Swiss vacancy review and local goal references', () => {
       previousObservation: { lead: { ...lead, title: 'Environmental field work' }, observedAt: old } };
     view.replies.list_goal_vacancies = { vacancies: [snapshot] }; view.replies.get_goal_vacancy = snapshot;
     view.button('Back to saved vacancies').click(); await flush();
+    const savedSource = view.root.querySelector<HTMLButtonElement>('.saved-group > button')!;
+    if (savedSource.getAttribute('aria-expanded') === 'false') savedSource.click();
     view.button('Open Environmental internship').click(); await flush();
     expect(view.root.textContent).toContain(old);
     expect(view.root.textContent).toContain('Environmental field work');
