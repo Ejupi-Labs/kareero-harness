@@ -164,6 +164,19 @@ def destination_tree(app, *, visit, surface, deadline):
     return capture_tree(app, visit=visit, surface=surface, readiness_deadline=deadline)
 
 
+def raw_note_value(desktop, node):
+    try:
+        count = node.queryText().characterCount
+        if type(count) is not int or not 0 <= count <= 14000:
+            return None
+        value = desktop._writing_value(node)
+        if isinstance(value, str) and len(value) == count and node.queryText().characterCount == count:
+            return value
+    except desktop.ACCESS_ERRORS:
+        pass
+    return None
+
+
 def capture_tree(app, *, visit, surface, readiness_deadline=None):
     import installed_applicant_window as desktop
 
@@ -225,6 +238,8 @@ def capture_tree(app, *, visit, surface, readiness_deadline=None):
                 row['states'].add('BUSY')
         row.update(path=path, identity=node)
         if not readiness and row['role'] in ENTRIES and row['name'] == 'Your private note':
+            if 'EDITABLE' in row['states']:
+                row['raw_note'] = raw_note_value(desktop, node)
             targets = []
             for relation in node.getRelationSet():
                 if relation.getRelationType() != desktop.pyatspi.RELATION_DESCRIBED_BY:
@@ -469,13 +484,13 @@ def checked_note_text(app, panel, field, text):
     need(current['identity'] == field['identity'] and 'FOCUSED' in current['states'], 'focus')
     app.visible(current)
     keyboard(app)
-    need(current['text'] == text, 'text')
+    need(current.get('raw_note') == text, 'text')
 
 
 def save_verified_note(app, panel, field, text):
     _, tree = focus(app, panel, 'Save note')
     current = scoped_control(tree, panel, 'Your private note', ENTRIES)
-    need(current['identity'] == field['identity'] and current['text'] == text, 'text')
+    need(current['identity'] == field['identity'] and current.get('raw_note') == text, 'text')
     app.key('Return')
 
 
@@ -485,7 +500,7 @@ def private_save(app, company):
     note_step('open', lambda: evidence(app, panel, 'control', 'No private note saved.'))
     note_step('add', lambda: press(app, panel, 'Add note'))
     field, _ = note_step('editing', lambda: focus(app, panel, 'Your private note', ENTRIES))
-    note_step('editing', lambda: need(field['text'] == '', 'text'))
+    note_step('editing', lambda: need(field.get('raw_note') == '', 'text'))
     note_step('text-input', lambda: write_note_text(app, NOTE))
     note_step('readback', lambda: checked_note_text(app, panel, field, NOTE))
     note_step('save', lambda: save_verified_note(app, panel, field, NOTE))
@@ -493,20 +508,30 @@ def private_save(app, company):
 
 
 def discard_private_edit(app, company):
+    try:
+        edit_and_discard_note(app, company)
+    except CheckFailure as error:
+        if str(error) in ('company-draft-control', 'company-draft-focus', 'company-draft-text'):
+            raise CheckFailure('company-draft-note') from None
+        raise
+
+
+def edit_and_discard_note(app, company):
     panel = (company, 'Private note')
     press(app, panel, 'Edit note')
     field, _ = focus(app, panel, 'Your private note', ENTRIES)
-    need(field['text'] == NOTE, 'note')
+    need(field.get('raw_note') == NOTE, 'note')
     app.key('ctrl+a')
     current, _ = focus(app, panel, 'Your private note', ENTRIES)
     need(current['identity'] == field['identity'], 'focus')
+    need(current.get('raw_note') == NOTE, 'note')
     write_note_text(app, UNSAVED)
     checked_note_text(app, panel, field, UNSAVED)
     press(app, company, 'Prepare an open application')
     evidence(app, panel, 'note', 'Discard your unsaved note changes?')
     press(app, panel, 'Keep editing')
     field, _ = focus(app, panel, 'Your private note', ENTRIES)
-    need(field['text'] == UNSAVED, 'note')
+    need(field.get('raw_note') == UNSAVED, 'note')
     press(app, panel, 'Cancel')
     press(app, panel, 'Discard changes')
     evidence(app, panel, 'note', NOTE)
