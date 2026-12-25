@@ -433,10 +433,14 @@ describe('finishing a public Browser application after the save acknowledgement 
     const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
     const bottom = window.visualViewport?.height ?? window.innerHeight;
     async function reach(control: HTMLElement) {
-      const label = control.closest('label')!;
+      const pair = control.closest<HTMLElement>('[data-focus-context]')!;
+      const labels = pair.querySelectorAll('label');
+      expect(labels).toHaveLength(1);
+      expect(labels[0].control).toBe(control);
+      expect(labels[0].htmlFor).toBe(control.id);
       // The control itself is just visible. The question wraps below the fold.
       vi.spyOn(control, 'getBoundingClientRect').mockReturnValue(new DOMRect(30, bottom - 25, 16, 16));
-      vi.spyOn(label, 'getBoundingClientRect').mockReturnValue(new DOMRect(20, bottom - 44, 310, 110));
+      vi.spyOn(pair, 'getBoundingClientRect').mockReturnValue(new DOMRect(20, bottom - 44, 310, 110));
       scroll.mockClear();
       control.focus();
       await settle();
