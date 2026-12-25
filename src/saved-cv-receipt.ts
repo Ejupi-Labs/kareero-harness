@@ -491,7 +491,7 @@ export class SavedCvReceipts {
         };
         passageWaiting = signal;
         try {
-          if (!await navigationReady() || !active() || passageWaiting !== signal) return inspectionUnavailable;
+          if (!await savedCvInspectionNavigationReady() || !active() || passageWaiting !== signal) return inspectionUnavailable;
           if (action.action !== 'check' && this.pendingPassages.has(id)) return inspectionUnavailable;
           if ((action.action === 'cancel' || action.action === 'confirm') &&
             (passageOffer !== offer || !releasePassage || passageOffers.get(win) !== releasePassage)) return inspectionUnavailable;
