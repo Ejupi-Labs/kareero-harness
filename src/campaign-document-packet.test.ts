@@ -228,6 +228,49 @@ describe.each(['Campaign', 'Panta'])('%s packet document identity', entry => {
   }
 
   if (entry === 'Campaign') {
+    it.each(['original CV', 'CV and cover letter'])(
+      'puts each full caption for a reviewed %s in its own text block within the list item', async selection => {
+        const { service } = await open();
+        const additional = selection === 'CV and cover letter';
+        const members = additional ? [asMember(first, 'cover_letter'), asMember(second)] : [asMember(second)];
+        const reviewed = record(402, members, 'reviewed');
+        vi.mocked(service.review).mockResolvedValueOnce(available(reviewed));
+        vi.mocked(service.save).mockResolvedValueOnce(available({ ...reviewed, state: 'saved' }));
+        chooseVersion(second);
+        if (additional) chooseVersion(first, 'cover_letter');
+        await press('start');
+
+        const heading = button('review');
+        const card = heading.closest('section')!;
+        const list = card.querySelector(':scope > ul')!;
+        const captions = members.map(({ filename, role, fileVersionId, contentDigest }) =>
+          `${filename} · ${role === 'cv' ? 'CV' : 'Cover letter'} · Version ${fileVersionId} · ${contentDigest}`);
+        expect([...card.querySelectorAll('ul, ol, [role="list"]')]).toEqual([list]);
+        expect([null, 'list']).toContain(list.getAttribute('role'));
+        const items = [...list.children];
+        expect(items.map(item => item.tagName)).toEqual(members.map(() => 'LI'));
+        for (const [index, item] of items.entries()) {
+          expect([null, 'listitem']).toContain(item.getAttribute('role'));
+          expect(item.children).toHaveLength(1);
+          const caption = item.firstElementChild!;
+          expect(caption.matches('p, div')).toBe(true);
+          expect(caption.textContent).toBe(captions[index]);
+          expect(caption.getAttribute('aria-hidden')).not.toBe('true');
+          expect(item.textContent).toBe(captions[index]);
+          expect(caption.hasAttribute('tabindex')).toBe(false);
+        }
+        expect(document.activeElement).toBe(heading);
+        expect(button('save').parentElement).toBe(card);
+        expect(service.save).not.toHaveBeenCalled();
+
+        await press('save');
+        const saved = button('review');
+        expect(saved.textContent).toBe('Saved packet');
+        expect([...saved.closest('section')!.querySelectorAll('ul > li')].map(item => item.textContent)).toEqual(captions);
+        expect(service.save).toHaveBeenCalledExactlyOnceWith(reviewed.operation);
+      },
+    );
+
     it('keeps the original Save as one block action after the explanation', async () => {
       const { service } = await open();
       const reviewed = record(402, [asMember(second)], 'reviewed');

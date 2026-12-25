@@ -211,16 +211,53 @@ class PacketWindow(unittest.TestCase):
                     actor.packet_card(tree, FILE, IDENTITY, False, PACKET)
 
     def test_native_review_card_can_project_the_member_in_its_own_text_child(self):
-        for item_exposes_name in (False, True):
-            with self.subTest(item_exposes_name=item_exposes_name):
+        for item_field in (None, 'name', 'text'):
+            with self.subTest(item_field=item_field):
                 tree = card()
                 member = tree[-2]
-                leaf = row('member-text', 'member', 'text', member['name'])
-                if not item_exposes_name:
-                    member['name'] = ''
-                tree.insert(-1, leaf)
+                exact = member['name']
+                member['name'] = ''
+                if item_field:
+                    member[item_field] = exact
+                caption = row('caption', 'member', 'paragraph')
+                caption['text'] = exact
+                tree[-1:-1] = [caption, row('caption-text', 'caption', 'text', exact)]
                 result = actor.packet_card(tree, FILE, IDENTITY, False, PACKET)
                 self.assertEqual((result.packet_id, result.action['id']), (PACKET, 'action'))
+
+    def test_native_review_refuses_conflicting_caption_names_and_text_values(self):
+        for source in ('member', 'caption'):
+            for exact_field, competing_field in (('name', 'text'), ('text', 'name')):
+                with self.subTest(source=source, exact_field=exact_field):
+                    tree = card()
+                    member = tree[-2]
+                    exact = member['name']
+                    caption = row('caption', 'member', 'paragraph', exact)
+                    tree.insert(-1, caption)
+                    projected = member if source == 'member' else caption
+                    projected[exact_field] = exact
+                    projected[competing_field] = '• ' + exact
+                    with self.assertRaisesRegex(actor.CopyFailure, '^word-copy-review$'):
+                        actor.packet_card(tree, FILE, IDENTITY, False, PACKET)
+
+    def test_native_review_refuses_an_injected_marker_or_competing_caption(self):
+        for fault in ('list marker', 'extra text', 'different caption beside the item', 'changed member'):
+            with self.subTest(fault=fault):
+                tree = card()
+                member = tree[-2]
+                exact = member['name']
+                caption = row('caption', 'member', 'paragraph', exact)
+                tree.insert(-1, caption)
+                if fault == 'list marker':
+                    tree.insert(-1, row('marker', 'member', 'list marker', '•'))
+                elif fault == 'extra text':
+                    tree.insert(-1, row('marker', 'caption', 'text', '•'))
+                elif fault == 'different caption beside the item':
+                    tree.insert(-1, row('competing', 'members', 'paragraph', exact.replace(FILE.digest, 'b' * 64)))
+                else:
+                    member['name'] = caption['name'] = exact.replace(FILE.version, PACKET)
+                with self.assertRaisesRegex(actor.CopyFailure, '^word-copy-review$'):
+                    actor.packet_card(tree, FILE, IDENTITY, False, PACKET)
 
     def test_native_review_refuses_conflicting_scope_and_member_projections(self):
         for fault in ('unnamed card', 'borrowed heading', 'duplicated card', 'duplicate list',
@@ -285,6 +322,42 @@ class PacketWindow(unittest.TestCase):
                             actor.save_packet(journey, file)
                     journey.key.assert_not_called()
                     self.assertEqual(journey.snapshot.call_count, conflict + 1)
+
+    def test_caption_must_still_belong_to_the_original_review_before_save_input(self):
+        file = SimpleNamespace(document=FILE, lineage={'opportunity': {'observation': {
+            'authority': IDENTITY[0], 'tenant': IDENTITY[1], 'postingId': IDENTITY[2],
+        }}})
+        view = (0, 0, 100, 100)
+        activate = actor.activate_pre_packet
+
+        def select_save(journey, stage, selector, **kwargs):
+            if stage == 'save-packet':
+                return activate(journey, stage, selector, **kwargs)
+
+        for fault in ('decorated item', 'detached caption', 'changed list parent'):
+            with self.subTest(fault=fault):
+                trees = [card() for _ in range(5)]
+                for tree in trees:
+                    tree.insert(-1, row('caption', 'member', 'paragraph', tree[-2]['name']))
+                for tree in trees[:3]:
+                    tree[1]['states'].add('FOCUSED')
+                for tree in trees[3:]:
+                    tree[-1]['states'].add('FOCUSED')
+                final = actor.cv.index_nodes(trees[-1])
+                if fault == 'decorated item':
+                    final['member']['text'] = '• ' + final['member']['name']
+                elif fault == 'detached caption':
+                    final['caption']['actual_parent'] = 'card'
+                else:
+                    final['members']['actual_parent'] = 'title'
+                journey = Mock()
+                journey.snapshot.side_effect = [(tree, view) for tree in trees] + [(card(True), view)]
+                with (patch.object(actor, 'activate_pre_packet', side_effect=select_save),
+                      patch.object(actor, 'pick_document'), patch.object(actor.time, 'sleep')):
+                    with self.assertRaisesRegex(actor.CopyFailure, '^word-copy-review$'):
+                        actor.save_packet(journey, file)
+                journey.key.assert_called_once_with('Tab')
+                self.assertEqual(journey.snapshot.call_count, len(trees))
 
     def test_explicit_unconfirmed_review_stops_before_starting_save(self):
         file = SimpleNamespace(document=FILE, lineage={'opportunity': {'observation': {
