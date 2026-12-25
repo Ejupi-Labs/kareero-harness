@@ -1,5 +1,13 @@
 # Resume the local CV and letter for a captured listing
 
+## Recognize the selected vacancy before reopening its application
+
+In an ordinary installed visit the first version saved in Direct, returned to the original row and remained on disk. After a normal restart two Browser results shared the same title, public job ID and URL. Choosing the second result in Agent reached the vacancy handoff. The assessment controls lacked the selected receipt in their description. The person cannot distinguish those captures by title alone.
+
+- Reuse the selected Browser reference from [the saved inbox work](https://github.com/Ejupi-Labs/kareero-harness/commit/208a2887569e9842e7d3f76d10380f6e61d896ee) in the assessment identity. Keep both assessment actions described by the same visible identity. In **Application materials** show the same selected Browser reference next to **Prepare or reopen CV and letter** and describe that action with its own local visible title, version choice and reference. Keep its existing short accessible name, order, return focus and explicit activation. Wrap the reference at a narrow width. Never reuse a previous result’s identity or expose the private operation or payload digest.
+- The choice remains the original full scoped vacancy. A title, URL or visible reference alone never authorizes a read. No implicit selection of a reviewed version, extra session mutation, assessment, export or submission. Preserve unavailable and non-Browser paths. A later selection or return replaces only the intended identity and a retired button cannot open a different packet.
+- Test both namesakes and return after revision, visible and programmatic descriptions, the original Use operation and absence of an implicit packet selection. Recheck the existing three-process installed comparison with two same-title receipts. Verify the approved wording and saved time in Direct, change only the motivation with approval in Agent and reopen both versions after another restart.
+
 ## Identify the capture and the current goal
 
 The Browser row opens the packet through its retained `BrowserListing` and current goal. In Agent use `AgentSnapshot.context.selectedVacancyId` and `selectedVacancy` from the active goal. Only the matching selected Browser vacancy receives **Prepare or reopen CV and letter** before the separate Campaign document action. The existing **View browser listing** inspects evidence without changing the session. The person's **Use** action invokes `update_goal_agent_session` with the existing `record_vacancy_search` action and exact `vacancyId`. Preserve the native session's `goalId`, `requestId` and `expectedRevision` checks. Preparing a packet from a linked Browser capture does not require an assessment.
