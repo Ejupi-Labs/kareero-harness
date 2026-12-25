@@ -47,6 +47,20 @@ def library():
     ]
 
 
+def wrapped_library():
+    tree = library()
+    caption = tree[3]
+    caption.update(role='label', native_role='label', name='')
+    tree[3:3] = [row('label-row', 'file', 'section')]
+    for item in (caption, tree[5]):
+        item['parent'] = item['actual_parent'] = 'label-row'
+    tree[5:5] = [
+        row('filename', 'caption', 'text', f'{FILE.filename} · DOCX'),
+        row('version', 'caption', 'text', f'Version {VERSION}'),
+    ]
+    return tree
+
+
 def reader(packet, *, expanded=False, focused='confirmed'):
     tree = [
         row('reader', None, 'section'), row('heading', 'reader', 'heading', 'Original saved CV'),
@@ -186,6 +200,45 @@ class PacketWindow(unittest.TestCase):
                 with self.assertRaises(actor.CopyFailure):
                     actor.library_choice(tree, FILE)
 
+    def test_wrapped_version_is_proved_inside_its_current_label_relationship(self):
+        tree = wrapped_library()
+        other_version = '22345678-1234-4234-8234-123456789abc'
+        tree += [
+            row('other-file', 'library', 'section'),
+            row('other-label', 'other-file', 'label', f'{FILE.filename} · DOCX Version {other_version}'),
+            row('other-choice', 'other-file', 'check box', f'{FILE.filename} · DOCX Version {other_version}',
+                labels=('other-label',)),
+        ]
+        choice, role = actor.library_choice(tree, FILE)
+        self.assertEqual((choice['id'], role['id']), ('choice', 'role'))
+        for fault in ('reversed', 'missing', 'short version', 'extra text', 'hidden', 'editable',
+                      'foreign parent', 'other label', 'old role caption', 'duplicate exact checkbox'):
+            with self.subTest(fault=fault):
+                tree = wrapped_library()
+                index = actor.cv.index_nodes(tree)
+                if fault == 'reversed':
+                    tree[5:7] = reversed(tree[5:7])
+                elif fault == 'missing':
+                    tree.remove(index['version'])
+                elif fault == 'short version':
+                    index['version']['name'] = 'Version ' + VERSION[:-4]
+                elif fault == 'extra text':
+                    tree.insert(7, row('extra', 'caption', 'text', 'Other wording'))
+                elif fault == 'hidden':
+                    index['version']['states'].clear()
+                elif fault == 'editable':
+                    index['version']['states'].add('EDITABLE')
+                elif fault == 'foreign parent':
+                    index['version']['actual_parent'] = 'file'
+                elif fault == 'other label':
+                    index['choice']['label_ids'] = ('filename',)
+                elif fault == 'old role caption':
+                    index['role']['label_ids'] = ('label', 'retired-caption')
+                else:
+                    tree.append(dict(index['choice'], id='duplicate'))
+                with self.assertRaises(actor.CopyFailure):
+                    actor.library_choice(tree, FILE)
+
     def test_reports_the_exact_library_file_and_checkbox_boundaries(self):
         for fault, phase in (
             ('foreign heading', 'heading'), ('wrong version', 'file'), ('foreign checkbox', 'checkbox'),
@@ -230,6 +283,47 @@ class PacketWindow(unittest.TestCase):
                 journey.focus.assert_not_called()
                 journey.key.assert_not_called()
                 self.assertEqual(journey.snapshot.call_count, 1)
+
+    def test_space_keeps_the_same_wrapped_caption_for_its_role(self):
+        for fault in ('none', 'before space', 'after space'):
+            with self.subTest(fault=fault):
+                snapshots = [wrapped_library() for _ in range(5)]
+                for tree in snapshots[:2]:
+                    tree.pop()
+                for step, tree in enumerate(snapshots[1:], start=1):
+                    index = actor.cv.index_nodes(tree)
+                    focused = index['choice' if step < 3 else 'role']
+                    focused['states'].add('FOCUSED')
+                    if 'role' in index:
+                        index['choice']['states'].add('CHECKED')
+                        index['role']['text'] = 'CV' if tree is snapshots[-1] else 'Choose a role'
+                if fault != 'none':
+                    tree = snapshots[1 if fault == 'before space' else 2]
+                    index = actor.cv.index_nodes(tree)
+                    index['caption']['id'] = 'replacement-caption'
+                    index['choice']['label_ids'] = ('replacement-caption',)
+                    for part in ('filename', 'version'):
+                        index[part]['parent'] = index[part]['actual_parent'] = 'replacement-caption'
+                    if 'role' in index:
+                        index['role']['label_ids'] = ('label', 'replacement-caption')
+                journey = Mock()
+                journey.snapshot.side_effect = [(tree, (0, 0, 100, 100)) for tree in snapshots]
+                with (patch.object(actor, 'command') as command,
+                      patch.object(actor, 'activate_pre_packet') as review):
+                    if fault == 'none':
+                        actor.pick_document(journey, FILE)
+                        command.assert_called_once_with('xdotool', 'key', '--clearmodifiers', 'Down',
+                                                        reason='campaign-input')
+                        review.assert_called_once()
+                    else:
+                        with self.assertRaisesRegex(actor.CopyFailure, '^word-copy-library-selection$'):
+                            actor.pick_document(journey, FILE)
+                        command.assert_not_called()
+                        review.assert_not_called()
+                if fault == 'before space':
+                    journey.key.assert_not_called()
+                else:
+                    journey.key.assert_called_once_with('space')
 
     def test_down_requires_the_focused_placeholder_and_confirms_cv_on_the_same_role(self):
         def stage(focus, checked=False, value=None, role_id='role'):
