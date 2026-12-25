@@ -834,11 +834,7 @@ fn child(root: &Path, action: &str) -> Output {
 fn wait_for_signal(path: &Path) {
     let deadline = Instant::now() + Duration::from_secs(8);
     while !path.is_file() {
-        assert!(
-            Instant::now() < deadline,
-            "barrier did not signal {}",
-            path.display()
-        );
+        assert!(Instant::now() < deadline, "barrier did not signal");
         std::thread::sleep(Duration::from_millis(5));
     }
 }
