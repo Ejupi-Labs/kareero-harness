@@ -168,6 +168,24 @@ def reviewed_view():
     return SimpleNamespace(root=root, frame=frame, document=document, button=button, client=client)
 
 
+def reviewed_embedded_view(locator='fixture.socket'):
+    view = embedded_view()
+    view.frame = view.root.children[0]
+    view.frame.actual_name = 'Kareero'
+    view.frame.actual_states = {'VISIBLE', 'SHOWING'}
+    view.document.actual_states = {'VISIBLE', 'SHOWING'}
+    view.pane.actual_states = {'VISIBLE', 'SHOWING'}
+    view.field.role = 'push button'
+    view.field.actual_name = 'Save both Word files'
+    for index, node in enumerate((view.root, view.frame, view.host, view.forward, view.pane,
+                                  view.returned, view.document, view.field)):
+        node.path = f'/org/a11y/atspi/accessible/{index}'
+        node.app = SimpleNamespace(bus_name=f':1.{node.pid}')
+    view.forward.app = SimpleNamespace(bus_name=locator)
+    view.client = (10, 12, 120, 20)
+    return view
+
+
 class ReviewedWordReaderTests(unittest.TestCase):
     def test_complete_native_rows_are_stable_across_fresh_observations(self):
         view = reviewed_view()
@@ -179,6 +197,92 @@ class ReviewedWordReaderTests(unittest.TestCase):
         self.assertEqual(len({item['native'] for item in first}), 4)
         self.assertEqual(first[-1]['rect'], list(view.client))
         self.assertEqual(first[-1]['name'], 'Save both Word files')
+
+    def test_reviewed_bridge_locator_has_one_exact_forward_identity_across_fresh_reads(self):
+        view = reviewed_embedded_view()
+        first = read_cached_roots(view.root, reviewed_client=view.client)
+        second = read_cached_roots(reviewed_embedded_view().root, reviewed_client=view.client)
+        self.assertEqual(first, second)
+        self.assertEqual([row['role'] for row in first],
+                         ['application', 'frame', 'filler', 'filler', 'scroll pane', 'document web', 'push button'])
+        self.assertEqual([row['parent'] for row in first], [None, 0, 1, 2, 3, 4, 5])
+        self.assertEqual(len({row['native'] for row in first}), 7)
+        self.assertEqual(first[-1]['name'], 'Save both Word files')
+        self.assertTrue(question.owns_keyboard(first, first[-1]))
+        self.assertGreaterEqual(view.returned.refreshes, 2)
+        changed = read_cached_roots(reviewed_embedded_view('fixture.other').root, reviewed_client=view.client)
+        self.assertNotEqual(first[3]['native'], changed[3]['native'])
+        self.assertEqual(first[:3] + first[4:], changed[:3] + changed[4:])
+        self.assertEqual(reader.failure_message(ValueError('reader-handle-bus'), reviewed=True),
+                         b'reader-fault:handle-bus')
+
+    def test_reviewed_bridge_does_not_admit_an_invalid_or_unproved_locator(self):
+        for fault in ('empty', 'non-string', 'overlong', 'whitespace', 'control', 'non-ascii',
+                      'invalid path', 'ordinary action', 'strict host required', 'strict pane required',
+                      'interactive filler', 'wrong filler position', 'wrong pane position', 'wrong owner',
+                      'return on forward traversal', 'different pane', 'changed locator', 'changed path', 'second candidate'):
+            with self.subTest(fault=fault):
+                view = reviewed_embedded_view()
+                if fault in ('empty', 'non-string', 'overlong', 'whitespace', 'control', 'non-ascii'):
+                    view.forward.app.bus_name = {'empty': '', 'non-string': object(), 'overlong': 'x' * 65,
+                                                'whitespace': 'fixture socket', 'control': 'fixture\x7f',
+                                                'non-ascii': 'fixture.é'}[fault]
+                elif fault == 'invalid path':
+                    view.forward.path = '/invalid-path'
+                elif fault in ('ordinary action', 'strict host required', 'strict pane required'):
+                    node = {'ordinary action': view.field, 'strict host required': view.host,
+                            'strict pane required': view.pane}[fault]
+                    node.app.bus_name = 'fixture.other'
+                elif fault == 'interactive filler':
+                    view.forward.actual_states.add('FOCUSABLE')
+                elif fault == 'wrong filler position':
+                    view.forward.index = 1
+                elif fault == 'wrong pane position':
+                    view.pane.index = 1
+                elif fault == 'wrong owner':
+                    view.forward.pid = 93
+                elif fault == 'return on forward traversal':
+                    view.host.children.append(view.returned)
+                elif fault == 'different pane':
+                    view.returned.children = [EmbeddedNode('scroll pane', 84)]
+                elif fault == 'second candidate':
+                    leaf = EmbeddedNode('filler', 84)
+                    leaf.parent, leaf.index = view.document, 1
+                    leaf.path, leaf.app = '/org/a11y/atspi/accessible/9', SimpleNamespace(bus_name='fixture.other')
+                    view.document.children.append(leaf)
+                else:
+                    refresh = view.forward.clear_cache
+
+                    def change_after_initial_read():
+                        refresh()
+                        if view.forward.refreshes == 3:
+                            if fault == 'changed locator':
+                                view.forward.app.bus_name = 'fixture.changed'
+                            else:
+                                view.forward.path = '/org/a11y/atspi/accessible/10'
+
+                    view.forward.clear_cache = change_after_initial_read
+                with self.assertRaisesRegex(ValueError, '^reader-[a-z-]+$'):
+                    read_cached_roots(view.root, reviewed_client=view.client)
+
+    def test_reviewed_wire_bridge_identity_cannot_move_or_borrow_strict_anchors(self):
+        for fault in ('moved to action', 'duplicated', 'changed host', 'changed pane', 'interactive filler'):
+            with self.subTest(fault=fault):
+                view = reviewed_embedded_view()
+                rows = read_cached_roots(view.root, reviewed_client=view.client)
+                for row in rows:
+                    row['states'] = sorted(row['states'])
+                if fault == 'moved to action':
+                    rows[3]['native'], rows[-1]['native'] = rows[-1]['native'], rows[3]['native']
+                elif fault == 'duplicated':
+                    rows[-1]['native'] = rows[3]['native']
+                elif fault in ('changed host', 'changed pane'):
+                    row = rows[2 if fault == 'changed host' else 4]
+                    row['native'] = (*row['native'][:3], '/other_anchor')
+                elif fault == 'interactive filler':
+                    rows[3]['states'] = ['FOCUSABLE', 'VISIBLE']
+                with self.assertRaisesRegex(ValueError, '^reader-handle-(?:serialized|repeated)$'):
+                    reader.decode_rows(json.dumps(rows).encode(), reviewed=True)
 
     def test_missing_focus_geometry_ownership_or_accessibility_fails_closed(self):
         for fault in ('duplicate root', 'wrong window', 'second document', 'missing focus', 'foreign focus',
