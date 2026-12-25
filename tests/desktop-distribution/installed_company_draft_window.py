@@ -41,11 +41,13 @@ TREE_SURFACES = ('today', 'goal-detail', 'followed-companies', 'company-detail',
 TREE_INVARIANTS = ('desktop', 'roots', 'node', 'owner', 'nodes', 'depth', 'inventory', 'read')
 NOTE_FAULTS = ('control', 'focus', 'text', 'unconfirmed')
 NOTE_TREE_FAULTS = tuple(f'tree-{invariant}' for invariant in TREE_INVARIANTS)
+PASSIVE_NOTE_INVARIANTS = (*TREE_INVARIANTS, 'pinned-object', 'child-count', 'busy-heading', 'pinned-slot')
+PASSIVE_NOTE_FAULTS = tuple(f'passive-tree-{invariant}' for invariant in PASSIVE_NOTE_INVARIANTS)
 NOTE_REFUSALS = (
     frozenset(f'company-draft-private-note-{step}-{fault}'
               for step in NOTE_STEPS for fault in (*NOTE_FAULTS, *NOTE_TREE_FAULTS))
     | frozenset(f'company-draft-private-note-save-result-{fault}' for fault in ('unconfirmed', *NOTE_TREE_FAULTS))
-    | frozenset(f'company-draft-private-note-save-result-passive-{fault}' for fault in NOTE_TREE_FAULTS)
+    | frozenset(f'company-draft-private-note-save-result-{fault}' for fault in PASSIVE_NOTE_FAULTS)
 )
 TREE_REFUSALS = {
     f'company-draft-tree-{visit}-{surface}-{invariant}': launch
@@ -264,9 +266,9 @@ def capture_tree(app, *, visit, surface, readiness_deadline=None, note_route=Non
         node.clear_cache()
         check_tree(desktop.belongs(node.get_process_id(), pid), 'owner')
         if save_observation and path in note_route.pinned:
-            check_tree(node == note_route.pinned[path], 'inventory')
+            check_tree(node == note_route.pinned[path], 'pinned-object')
         count = node.childCount
-        check_tree(type(count) is int and count >= 0, 'inventory')
+        check_tree(type(count) is int and count >= 0, 'child-count' if save_observation else 'inventory')
         check_tree(count < 1600 - len(records), 'nodes')
         if readiness:
             stage = 'unconfirmed' if save_observation else 'goal' if surface == 'goal-detail' else 'company'
@@ -351,13 +353,13 @@ def capture_tree(app, *, visit, surface, readiness_deadline=None, note_route=Non
             child = node.getChildAtIndex(0)
             check_tree(child is not None, 'node')
             check_tree(desktop.belongs(child.get_process_id(), pid), 'owner')
-            check_tree(child.getRoleName() == 'heading', 'inventory')
+            check_tree(child.getRoleName() == 'heading', 'busy-heading' if save_observation else 'inventory')
             walk(child, (*path, 0), True, in_note)
             return
         if save_observation and not reading_region:
             positions = {target[len(path)] for target in note_route.pinned
                          if len(target) > len(path) and target[:len(path)] == path}
-            check_tree(all(index < count for index in positions), 'inventory')
+            check_tree(all(index < count for index in positions), 'pinned-slot')
             # Only note-related live regions are relevant beside the pinned route.
             status_parent = path in (note_route.company[1], note_route.progress[:-1])
             for index in range(count) if status_parent else sorted(positions):
@@ -771,7 +773,7 @@ def await_note_save(app, panel, binding, deadline, text):
         try:
             tree = destination_tree(app, visit=None, surface='private-note-save', deadline=deadline, note_route=binding)
         except _UnscopedTreeFailure as failure:
-            if failure.invariant not in TREE_INVARIANTS:
+            if failure.invariant not in PASSIVE_NOTE_INVARIANTS:
                 raise
             raise CheckFailure(f'company-draft-passive-tree-{failure.invariant}') from None
         need(time.monotonic() < deadline, stage)

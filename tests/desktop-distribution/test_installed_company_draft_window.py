@@ -680,6 +680,54 @@ class CompanyDraftWindowTests(unittest.TestCase):
         introduction.getChildAtIndex.assert_not_called()
         app.key.assert_not_called()
 
+    def test_save_probe_distinguishes_the_first_passive_inventory_refusal_without_input(self):
+        for fault in ('pinned-object', 'child-count', 'busy-heading', 'pinned-slot'):
+            with self.subTest(fault=fault):
+                app, desktop, display, _, _, new_node = self.native_tree()
+
+                def accessible(role, name='', *children):
+                    item = new_node(*children)
+                    item.getRoleName.return_value = role
+                    item.name = name
+                    item.getState.return_value.contains.side_effect = lambda state: state == 'visible'
+                    return item
+
+                company_name = driver.company_heading(driver.ORIGINAL)
+                title = accessible('heading', company_name)
+                note_title = accessible('heading', driver.NOTE_REGION)
+                note = accessible('landmark', driver.NOTE_REGION, note_title)
+                progress = accessible('status')
+                company = accessible('landmark', driver.COMPANY_REGION, title, note, progress)
+                root = accessible('application', '', company)
+                display.getChildAtIndex.side_effect = [root]
+                desktop.pyatspi.STATE_VISIBLE = 'visible'
+                desktop.pyatspi.STATE_BUSY = 'busy'
+                desktop.normalize = lambda value: ' '.join(value.split())
+                desktop.get_text = lambda item, **kwargs: item.name
+                pinned = {(0,): root, (0, 0): company, (0, 0, 0): title, (0, 0, 1): note, (0, 0, 2): progress}
+                if fault == 'pinned-object':
+                    company.getChildAtIndex.side_effect = [title, note, accessible('status')]
+                elif fault == 'child-count':
+                    note.childCount = -1
+                elif fault == 'busy-heading':
+                    note.getState.return_value.contains.side_effect = lambda state: state in ('visible', 'busy')
+                    note_title.getRoleName.return_value = 'paragraph'
+                elif fault == 'pinned-slot':
+                    company.childCount = 2
+                route = driver.NoteSaveRoute((company, (0, 0)), (note, (0, 0, 1)), ('editor', (0, 0, 1, 1)),
+                                             pinned, (0, 0, 2), (), driver.NOTE)
+                reason = 'company-draft-private-note-save-result-passive-tree-' + fault
+                with (patch.dict(sys.modules, {'installed_applicant_window': desktop}),
+                      patch.object(driver, 'snapshot') as full,
+                      patch.object(driver.time, 'monotonic', return_value=100),
+                      patch.object(driver.time, 'sleep') as sleep,
+                      self.assertRaisesRegex(CheckFailure, '^' + reason + '$')):
+                    driver.note_step('save-result', lambda: driver.await_note_save(
+                        app, (company_name, driver.NOTE_REGION), route, 115, driver.NOTE))
+                full.assert_not_called()
+                sleep.assert_not_called()
+                app.key.assert_not_called()
+
     def test_unavailable_or_nonempty_raw_note_stops_before_typing(self):
         for raw in (None, ' '):
             with self.subTest(raw=raw):
