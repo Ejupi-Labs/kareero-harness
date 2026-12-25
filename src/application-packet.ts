@@ -31,6 +31,7 @@ export function mountApplicationPacket(
   api: PacketApi = packetAdapter(),
   useInSession?: (item: Saved) => void,
   entry?: CapturedPacketEntry,
+  outerBack?: HTMLButtonElement,
 ) {
   const doc = host.ownerDocument;
   const captured = scope.vacancyId.startsWith('browser:');
@@ -51,18 +52,22 @@ export function mountApplicationPacket(
   if (captured) {
     let heldActivation: string | undefined;
     let tab: KeyboardEvent | undefined;
+    let movement = 0;
     const { signal } = activationLifetime;
+    const win = doc.defaultView!;
+    const interrupt = () => { movement++; tab = undefined; };
     doc.addEventListener('keydown', event => {
+      interrupt();
       const inPacket = event.target instanceof Node && host.contains(event.target);
+      const onOuterBack = !!outerBack?.isConnected && event.target === outerBack;
       tab = inPacket && event.key === 'Tab' && !event.altKey && !event.ctrlKey && !event.metaKey && !event.isComposing
         ? event : undefined;
-      if (!inPacket || (event.key !== 'Enter' && event.key !== ' ')) return;
+      if ((!inPacket && !onOuterBack) || (event.key !== 'Enter' && event.key !== ' ')) return;
       if (heldActivation === event.key && event.repeat) {
         event.preventDefault();
         event.stopImmediatePropagation();
-      } else if (!event.repeat && event.target instanceof HTMLButtonElement
-        && event.target.matches(
-          '[data-packet-review-save], [data-packet-back], [data-packet-decision]')) {
+      } else if (!event.repeat && (onOuterBack || event.target instanceof HTMLButtonElement && event.target.matches(
+        '[data-packet-review-save], [data-packet-back], [data-packet-decision]'))) {
         heldActivation = event.key;
       }
     }, { capture: true, signal });
@@ -70,17 +75,44 @@ export function mountApplicationPacket(
       if (heldActivation === event.key) heldActivation = undefined;
       if (event.key === 'Tab') tab = undefined;
     }, { capture: true, signal });
-    doc.defaultView?.addEventListener('blur', () => { heldActivation = undefined; tab = undefined; }, { signal });
-    doc.addEventListener('pointerdown', () => { tab = undefined; }, { capture: true, signal });
-    host.addEventListener('focusin', event => {
-      const key = tab;
-      tab = undefined;
-      const control = event.target;
-      if (!key || key.defaultPrevented || !(control instanceof HTMLButtonElement) ||
-          !control.matches('[data-packet-review-control], [data-packet-review-save], [data-packet-decision]')) return;
-      if (doc.activeElement === control && doc.getSelection()?.isCollapsed !== false)
-        revealWorkspaceControl(control, control.closest('.packet-confirm'));
+    win.addEventListener('blur', () => { heldActivation = undefined; interrupt(); }, { signal });
+    for (const event of ['pointerdown', 'wheel', 'touchstart', 'touchmove', 'input', 'copy'])
+      doc.addEventListener(event, interrupt, { capture: true, passive: true, signal });
+    doc.addEventListener('selectionchange', () => {
+      if (doc.getSelection()?.isCollapsed === false) interrupt();
     }, { signal });
+    doc.addEventListener('focusin', event => {
+      const key = tab;
+      interrupt();
+      const control = event.target;
+      if (!key || key.defaultPrevented || !(control instanceof HTMLButtonElement) || !host.contains(control) ||
+          !control.matches('[data-packet-review-control], [data-packet-review-save], [data-packet-decision]')) return;
+      const owner = movement;
+      const current = () => !signal.aborted && owner === movement && !doc.hidden && host.contains(control)
+        && doc.activeElement === control && doc.getSelection()?.isCollapsed !== false;
+      const geometry = () => {
+        const rect = control.getBoundingClientRect();
+        const top = win.visualViewport?.offsetTop ?? 0;
+        return { rect, top, bottom: top + (win.visualViewport?.height ?? win.innerHeight), x: win.scrollX, y: win.scrollY };
+      };
+      const followsFocus = (previous: ReturnType<typeof geometry>, next: ReturnType<typeof geometry>) => {
+        const shift = next.y - previous.y;
+        return previous.x === next.x && previous.top === next.top && previous.bottom === next.bottom
+          && Math.abs(previous.rect.height - next.rect.height) <= 1
+          && Math.abs(previous.rect.top - next.rect.top - shift) <= 1
+          && (shift === 0 || (shift > 0 ? previous.rect.bottom + 10 > previous.bottom : previous.rect.top - 10 < previous.top));
+      };
+      const start = geometry();
+      // The WebKit default Tab scroll can arrive after the first frame.
+      win.requestAnimationFrame(() => {
+        if (!current()) return;
+        const first = geometry();
+        if (!followsFocus(start, first)) return;
+        win.requestAnimationFrame(() => {
+          if (current() && followsFocus(first, geometry())) revealWorkspaceControl(control, control.closest('.packet-confirm'));
+        });
+      });
+    }, { capture: true, signal });
   }
 
   function warnPersistence() {
@@ -575,7 +607,7 @@ export function mountApplicationPacket(
     }, false, departure);
     const discard = button('Discard edits and ' + choice, () => { if (close()) run(); }, false, departure);
     const warning = departure
-      ? 'Going back to ' + (host.contains(from) ? 'the listing' : 'the agent session') + ' will discard your unsaved edits.'
+      ? 'Going back to ' + (entry?.origin === 'agent' ? 'the agent session' : 'the listing') + ' will discard your unsaved edits.'
       : 'Your edits have not been saved. Changing versions will discard them.';
     group.append(el('p', warning), keep, discard);
     if (departure) {
