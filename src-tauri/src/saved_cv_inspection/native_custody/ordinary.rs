@@ -1,7 +1,7 @@
 //! The ordinary Linux setup owns a single empty, native inspection destination.
 use super::{
     APPLICATION, BINDING_INDEX, Checked, CustodyUnavailable, LEAF, PROFILE_SCHEMA, PROVISION,
-    ProvisionRecord, RESERVATION_SCHEMA, Result, VERSION, v4, verify_schema,
+    ProvisionRecord, RESERVATION_SCHEMA, Result, VERSION, passages, v4, verify_version_schema,
 };
 #[cfg(test)]
 use crate::saved_cv_inspection::contract::{AdmissionReservation, ReservationResult};
@@ -252,6 +252,7 @@ impl CreatedLeaves {
 fn initialize_ledger_checked(
     tx: &Transaction<'_>,
     generation: Uuid,
+    version: i64,
     current: &dyn Fn() -> Result<()>,
 ) -> Result<()> {
     require(v4(generation))?;
@@ -268,25 +269,42 @@ fn initialize_ledger_checked(
     tx.pragma_update(None, "application_id", APPLICATION)
         .checked()?;
     current()?;
-    tx.pragma_update(None, "user_version", VERSION).checked()?;
+    tx.pragma_update(None, "user_version", version).checked()?;
     current()?;
     tx.execute(
         "INSERT INTO inspection_profile VALUES(1,?1,0,NULL)",
         [generation.to_string()],
     )
     .checked()?;
+    if version == passages::VERSION {
+        current()?;
+        passages::initialize_head(tx, generation)?;
+    }
     current()?;
-    verify_empty_ledger(tx, generation)
+    verify_empty_ledger_version(tx, generation, version)
 }
 
 #[cfg(test)]
 pub(super) fn initialize_ledger(tx: &Transaction<'_>, generation: Uuid) -> Result<()> {
-    initialize_ledger_checked(tx, generation, &|| Ok(()))
+    initialize_ledger_checked(tx, generation, VERSION, &|| Ok(()))
 }
 
+#[cfg(test)]
+pub(super) fn initialize_passage_ledger(tx: &Transaction<'_>, generation: Uuid) -> Result<()> {
+    initialize_ledger_checked(tx, generation, passages::VERSION, &|| Ok(()))
+}
+
+#[cfg(test)]
 pub(super) fn verify_empty_ledger(db: &Connection, generation: Uuid) -> Result<()> {
+    verify_empty_ledger_version(db, generation, VERSION)
+}
+
+fn verify_empty_ledger_version(db: &Connection, generation: Uuid, version: i64) -> Result<()> {
     require(v4(generation))?;
-    verify_schema(db)?;
+    verify_version_schema(db, version)?;
+    if version == passages::VERSION {
+        require(passages::read_ledger(db, generation)?.is_empty())?;
+    }
     let profile: (String, i64, Option<String>) = db.query_row(
         "SELECT generation,reservations,first_operation FROM inspection_profile WHERE singleton=1",
         [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
@@ -309,6 +327,7 @@ fn initialize_files(
     child: &File,
     child_witness: &ObjectWitness,
     generation: Uuid,
+    version: i64,
     current: &dyn Fn() -> bool,
 ) -> Result<ChildWitnesses> {
     let root = path.join(CHILD);
@@ -374,13 +393,13 @@ fn initialize_files(
                         && career_document_db::reserved_byte_held(id)
                         && ledger.metadata().checked()?.len() == 0,
                 )?;
-                initialize_ledger_checked(&tx, generation, &|| intact(&tx))?;
+                initialize_ledger_checked(&tx, generation, version, &|| intact(&tx))?;
                 intact(&tx)?;
                 require(!tx.is_autocommit() && career_document_db::reserved_byte_held(id))?;
                 tx.commit().checked()?;
                 require(bound.db.is_autocommit())?;
                 bound.recheck().checked()?;
-                verify_empty_ledger(&bound.db, generation)?;
+                verify_empty_ledger_version(&bound.db, generation, version)?;
                 intact(&bound.db)
             })();
             let closed = bound.db.close().checked();
@@ -398,7 +417,7 @@ fn initialize_files(
             )?;
             career_document_db::check_read_snapshot(&ledger_binding, &root, LEAF).checked()?;
             let record = ProvisionRecord {
-                version: VERSION,
+                version,
                 generation,
                 ledger: ledger_binding.witness().checked()?,
                 provision: provision_binding.witness().checked()?,
@@ -452,7 +471,7 @@ fn verify_child(
                 require(bytes.len() <= 1024)?;
                 let record: ProvisionRecord = serde_json::from_slice(&bytes).checked()?;
                 require(
-                    record.version == VERSION
+                    matches!(record.version, VERSION | passages::VERSION)
                         && record.generation == generation
                         && serde_json::to_vec(&record).checked()? == bytes,
                 )?;
@@ -472,7 +491,7 @@ fn verify_child(
                             && career_document_db::original_handle(&bound.db),
                     )?;
                     let tx = bound.db.transaction().checked()?;
-                    verify_empty_ledger(&tx, generation)?;
+                    verify_empty_ledger_version(&tx, generation, record.version)?;
                     career_document_db::check_read_snapshot(&bound.witness, &root, LEAF)
                         .checked()?;
                     require(career_document_db::original_handle(&tx))?;
@@ -499,6 +518,7 @@ fn create_child_observed(
     workspace: &File,
     path: &Path,
     generation: Uuid,
+    version: i64,
     current: &dyn Fn() -> bool,
     observe_settled: &dyn Fn(&File, &File, &File) -> bool,
 ) -> Result<ChildWitnesses> {
@@ -520,8 +540,9 @@ fn create_child_observed(
             require(current())?;
             workspace.sync_all().checked()?;
             require(current())?;
-            let witnesses =
-                initialize_files(workspace, path, child, &witness, generation, current)?;
+            let witnesses = initialize_files(
+                workspace, path, child, &witness, generation, version, current,
+            )?;
             let mut leaves = CreatedLeaves::default();
             watch.drain(|mask, cookie, name| cookie == 0 && leaves.observe(mask, name))?;
             require(leaves.complete() && current())?;
@@ -549,6 +570,7 @@ pub(crate) fn create_reserved_child(token: ReservedInspectionChild<'_>) -> Resul
         token.workspace(),
         token.original_path(),
         token.generation(),
+        passages::VERSION,
         &|| token.current(),
         &|child, provision, ledger| token.observe_settled(child, provision, ledger),
     )
@@ -561,7 +583,26 @@ pub(super) fn create_child(
     generation: Uuid,
     current: &dyn Fn() -> bool,
 ) -> Result<ChildWitnesses> {
-    create_child_observed(workspace, path, generation, current, &|_, _, _| true)
+    create_child_observed(workspace, path, generation, VERSION, current, &|_, _, _| {
+        true
+    })
+}
+
+#[cfg(test)]
+pub(super) fn create_passage_child(
+    workspace: &File,
+    path: &Path,
+    generation: Uuid,
+    current: &dyn Fn() -> bool,
+) -> Result<ChildWitnesses> {
+    create_child_observed(
+        workspace,
+        path,
+        generation,
+        passages::VERSION,
+        current,
+        &|_, _, _| true,
+    )
 }
 
 struct EmptyCustody {
@@ -709,7 +750,8 @@ pub(crate) fn check_settled_child(
 }
 
 #[path = "ordinary_reservation.rs"]
-mod reservation;
+pub(super) mod reservation;
+pub(crate) use reservation::{append_required_passages, read_required_passages};
 
 #[derive(Eq, PartialEq)]
 #[cfg_attr(test, derive(Clone, Debug))]
@@ -745,7 +787,6 @@ pub(crate) fn read_settled_child(
             current,
             observe_lock,
         )
-        .map(|proof| SettledInspection::Reserved(Box::new(proof)))
     }
 }
 #[cfg(test)]
