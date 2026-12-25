@@ -191,11 +191,15 @@ export function mountRequiredPassages(doc: Document, selection: Selection, parag
     });
     const selections = (role: number) => selectionRows.flatMap(({ inputs }, index) => inputs[role]?.checked ? [index + 1] : []);
     const positionList = () => ({ name: selections(0)[0], contact: selections(1), essential: selections(2) });
-    const review = button('Review required passages', trigger => {
+    let nearby: HTMLButtonElement | undefined;
+    function openSummary(trigger: HTMLButtonElement) {
       const positions = positionList();
-      if (!positions.name || !positions.contact.length || !positions.essential.length || offer !== prepared) return;
+      if (content.firstElementChild !== form || !form.contains(trigger) ||
+          (trigger !== review && trigger !== nearby) || offer !== prepared ||
+          !positions.name || !positions.contact.length || !positions.essential.length) return;
       const summary = element('div'), summaryHeading = heading('Review required passages');
       const edit = button('Edit choices', () => {
+        if (offer !== prepared || content.firstElementChild !== summary || !form.contains(trigger)) return;
         content.replaceChildren(form);
         focus(trigger);
       });
@@ -213,12 +217,25 @@ export function mountRequiredPassages(doc: Document, selection: Selection, parag
       summary.append(selectedWords(positions), buttons);
       content.replaceChildren(summary);
       focus(summaryHeading);
-    });
-    function updateReview() {
-      const positions = positionList();
-      review.setAttribute('aria-disabled', String(!positions.name || !positions.contact.length || !positions.essential.length));
     }
-    form.addEventListener('change', updateReview);
+    const review = button('Review required passages', openSummary);
+    function updateReview(changed = -1) {
+      const positions = positionList();
+      const complete = !!positions.name && positions.contact.length > 0 && positions.essential.length > 0;
+      review.setAttribute('aria-disabled', String(!complete));
+      const group = complete && changed >= 0 && changed + 1 < selectionRows.length ? selectionRows[changed].group : undefined;
+      if (nearby && nearby.parentElement === group) return;
+      nearby?.remove();
+      nearby = undefined;
+      if (!group) return;
+      nearby = button('Review choices now', openSummary);
+      group.append(nearby);
+    }
+    form.addEventListener('change', event => {
+      if (content.firstElementChild !== form || offer !== prepared) return;
+      const changed = selectionRows.findIndex(({ inputs }) => inputs.some(input => input === event.target));
+      if (changed >= 0) updateReview(changed);
+    });
     const buttons = element('div');
     buttons.className = 'saved-cv-inspection-actions';
     buttons.append(review, button('Cancel', source => void perform(source, { action: 'cancel', operationId: prepared.operationId })));

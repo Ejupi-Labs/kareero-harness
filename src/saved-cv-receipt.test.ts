@@ -5520,6 +5520,16 @@ it('reviews the exact roles, checks a lost save once, and starts an empty revisi
   expect(early.parentElement?.nextElementSibling?.querySelector('[data-passage-text]')).toBeTruthy();
   expect(document.activeElement).toBe(fields[2]);
   const allFields = [...pane.querySelectorAll<HTMLInputElement>('input')];
+  const laterInput = allFields[5];
+  laterInput.focus();
+  laterInput.click();
+  const later = button(pane, 'Review choices now')!;
+  expect(later).not.toBe(early);
+  expect(later.previousElementSibling).toBe(laterInput.closest('fieldset'));
+  expect(early.isConnected).toBe(false);
+  expect(document.activeElement).toBe(laterInput);
+  expect([...pane.querySelectorAll('button')].filter(control => control.textContent === 'Review choices now')).toEqual([later]);
+  laterInput.click();
   const last = allFields.at(-1)!;
   last.click();
   expect(button(pane, 'Review choices now')).toBeUndefined();
