@@ -449,6 +449,12 @@ textarea[data-material-focus="excerpt"] { margin-block-start: .4rem; }
 .campaign-document-packet { overflow-wrap: anywhere; }
 .campaign-document-packet :is(.button, input, select, [tabindex="-1"]) { scroll-margin-block: max(8px, .75rem); }
 .campaign-document-packet .button { margin: .65rem .85rem .65rem 0; max-width: 100%; }
+.campaign-document-packet .button[data-packet-focus="save"] {
+  display: block;
+  inline-size: fit-content;
+  margin-inline: 0;
+  white-space: normal;
+}
 .campaign-document-packet .packet-entry-reason { margin: 0; padding: .5rem; }
 .campaign-document-packet .packet-file, .campaign-document-packet .packet-record {
   margin-block: 1rem; padding-block-start: 1rem; border-top: 1px solid var(--border);
