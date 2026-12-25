@@ -810,6 +810,7 @@ def firefox_tree(pid, *, chooser_only=False, browser_caption=None, debugger=Fals
     if chooser_only or debugger:
         return chooser_tree(pid, browser_caption, debugger=debugger)
     records, structure = [], []
+    shutdown_interactive = set()
     native_title_nodes = {}
     structure_complete = True
     visited = 0
@@ -871,6 +872,9 @@ def firefox_tree(pid, *, chooser_only=False, browser_caption=None, debugger=Fals
             # siblings and the boundary of each web document. Never collect its
             # page content into this native topology witness.
             structure.append((path, row["native_path"], owner, role, VISIBLE <= row["states"]))
+            if (read_shutdown_tabs and any(parent_role == "dialog" for parent_role, _ in ancestors)
+                    and quit_interactive(row)):
+                shutdown_interactive.add(path)
             if role == "application":
                 row["registration"] = node
                 row["raw_application_name"] = bounded_application_name(raw_name)
@@ -986,6 +990,9 @@ def firefox_tree(pid, *, chooser_only=False, browser_caption=None, debugger=Fals
         for frame in (row for row in records if row["role"] == "frame" and row.get("native_path")):
             path = frame["path"]
             frame["native_tree"] = tuple(item for item in structure if item[0][:len(path)] == path)
+            if read_shutdown_tabs:
+                frame["shutdown_interactive"] = frozenset(
+                    item for item in shutdown_interactive if item[:len(path)] == path)
     return records
 
 
@@ -3129,6 +3136,15 @@ def quit_direct(child, parent):
     return child["path"][:-1] == parent["path"] and picker_descendant(child, parent)
 
 
+def quit_interactive(row):
+    if row["role"] == "password text":
+        return True
+    if row["role"] in {"dialog", "internal frame", "panel", "section", "grouping", "filler"}:
+        # A focusable container can hold the native question without being a choice.
+        return bool(row["states"] & (PERMISSION_INTERACTIVE_STATES - {"FOCUSABLE"}))
+    return permission_interactive(row)
+
+
 def quit_prompt(rows, frame, tree, pid, *, stage=QuitChoiceStage.FIRST):
     """Retain the exact native prompt to compare immediately before answering."""
     chrome = native(rows)
@@ -3195,8 +3211,11 @@ def quit_prompt(rows, frame, tree, pid, *, stage=QuitChoiceStage.FIRST):
                and (ENABLED | {"CHECKED"}) <= warning["states"]
                and not warning["states"] & {"FOCUSED", "EDITABLE", "INDETERMINATE"},
                QuitChoiceReason.INVENTORY)
+    interactive_paths = frame.get("shutdown_interactive", frozenset()) | {
+        row["path"] for row in branch if quit_interactive(row)
+    }
     choice({(path, identity, visible) for path, identity, visible in owned
-            if identity[2] in PERMISSION_INTERACTIVE_ROLES}
+            if identity[2] in PERMISSION_INTERACTIVE_ROLES or path in interactive_paths}
            == {(row["path"], (*native_identity(row)[1:], row["role"]), True)
                for row in (*controls, *warnings)}, QuitChoiceReason.INVENTORY)
     if nested:
