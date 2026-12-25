@@ -6077,6 +6077,147 @@ class FirefoxPopupControls(unittest.TestCase):
                 buttons[-1]["native_path"] += "-replacement"
                 self.assertNotEqual(first, firefox.quit_prompt(rows, frame, self.quit_tree(rows, frame), PID))
 
+    def quit_warning(self, rows, buttons):
+        button = buttons[-1]
+        path = (*button["path"][:-1], button["path"][-1] + 1)
+        warning = dict(row("Ask before quitting with Ctrl+Q", "check box", ancestors=button["ancestors"],
+                           rect=(40, 150, 260, 30)), path=path, native_path="/synthetic/quit_warning", owner=PID)
+        warning["states"].update({"CHECKED", "FOCUSABLE"})
+        rows.append(warning)
+        return warning
+
+    def test_shutdown_acquisition_reads_both_native_warning_states(self):
+        for state in ("CHECKED", "INDETERMINATE"):
+            with self.subTest(state=state):
+                warning = native_node("check box", "Ask before quitting with Ctrl+Q",
+                                      {"VISIBLE", "SHOWING", "ENABLED", "SENSITIVE", "FOCUSABLE", state})
+                panel = native_node("panel", "Close window and quit Firefox?", {"VISIBLE", "SHOWING"}, [warning])
+                dialog = native_node("dialog", "", {"VISIBLE", "SHOWING"}, [panel])
+                frame = native_node("frame", MAIN_ROW[4], {"VISIBLE", "SHOWING"}, [dialog])
+                app = native_node("application", "Firefox", {"VISIBLE", "SHOWING"}, [frame])
+                desktop = native_node("desktop frame", "Desktop", {"VISIBLE", "SHOWING"}, [app])
+                constants = {"STATE_" + name: name for name in {*firefox.STATES, "CHECKED", "INDETERMINATE"}}
+                with (patch.multiple(firefox.pyatspi, create=True,
+                                     Registry=Mock(getDesktop=Mock(return_value=desktop)), DESKTOP_COORDS=0, **constants),
+                      patch.object(firefox, "belongs", side_effect=lambda candidate, expected: candidate == expected),
+                      patch.object(firefox, "get_text", return_value="")):
+                    rows = firefox.firefox_tree(PID, read_shutdown_tabs=True)
+                acquired, = (item for item in rows if item["role"] == "check box")
+                self.assertEqual(acquired["states"] & {"CHECKED", "INDETERMINATE"}, {state})
+                original_frame, = (item for item in rows if item["role"] == "frame")
+                self.assertIn((acquired["path"], warning.path, PID, "check box", True), original_frame["native_tree"])
+
+    def test_both_native_questions_quit_once_with_or_without_the_unchanged_warning(self):
+        for nested in (False, True):
+            for preference in (False, True):
+                with self.subTest(nested=nested, preference=preference):
+                    session = self.closing_session()
+                    early = session.closing_surface.return_value
+                    rows, frame, _, buttons = self.quit_rows(nested)
+                    if preference:
+                        warning = self.quit_warning(rows, buttons)
+                    after = (rows, frame, self.quit_tree(rows, frame))
+                    session.closing_surface.side_effect = [early, early, after, after]
+                    session.close()
+                    self.assertEqual(session.key.call_args_list, [
+                        call("ctrl+q", "firefox-close-input"), call("Return", "firefox-close-input"),
+                    ])
+                    self.assertEqual(session.closing_surface.call_count, 4)
+                    session.process.wait.assert_called_once()
+                    session.require_retired.assert_called_once()
+                    self.assertEqual(session.observations[-1], "firefox-closed")
+                    if preference:
+                        self.assertIn("CHECKED", warning["states"])
+                        self.assertNotIn("FOCUSED", warning["states"])
+
+    def test_warning_substitutions_on_either_read_never_confirm_or_change_preference(self):
+        for nested in (False, True):
+            for stage in ("first", "second"):
+                for fault in ("unchecked", "indeterminate", "focused", "disabled", "insensitive",
+                              "clipped", "duplicate", "foreign", "wrong label", "editable", "wrong ancestry",
+                              "hidden raw-only row", "other interactive"):
+                    with self.subTest(nested=nested, stage=stage, fault=fault):
+                        session = self.closing_session()
+                        early = session.closing_surface.return_value
+                        proper, frame, _, buttons = self.quit_rows(nested)
+                        self.quit_warning(proper, buttons)
+                        good = (proper, frame, self.quit_tree(proper, frame))
+                        rows, frame, _, buttons = self.quit_rows(nested)
+                        warning = self.quit_warning(rows, buttons)
+                        if fault == "unchecked":
+                            warning["states"].discard("CHECKED")
+                        elif fault == "indeterminate":
+                            warning["states"].add("INDETERMINATE")
+                        elif fault == "focused":
+                            warning["states"].add("FOCUSED")
+                        elif fault == "disabled":
+                            warning["states"].discard("ENABLED")
+                        elif fault == "insensitive":
+                            warning["states"].discard("SENSITIVE")
+                        elif fault == "clipped":
+                            warning["rect"] = (360, 150, 260, 30)
+                        elif fault == "duplicate":
+                            rows.append(dict(warning, path=(*warning["path"][:-1], warning["path"][-1] + 1),
+                                             native_path="/synthetic/duplicate_warning"))
+                        elif fault == "foreign":
+                            warning["owner"] = PID + 1
+                        elif fault == "wrong label":
+                            warning["name"] = "Ask before closing tabs"
+                        elif fault == "editable":
+                            warning["states"].add("EDITABLE")
+                        elif fault == "wrong ancestry":
+                            warning["ancestors"] = (*warning["ancestors"][:-1], ("panel", "Unrelated question"))
+                        elif fault == "hidden raw-only row":
+                            warning["states"].difference_update({"VISIBLE", "SHOWING"})
+                        elif fault == "other interactive":
+                            rows.append(dict(warning, role="entry", path=(*warning["path"][:-1], warning["path"][-1] + 1),
+                                             native_path="/synthetic/other_input"))
+                        tree = self.quit_tree(rows, frame)
+                        if fault == "hidden raw-only row":
+                            rows.remove(warning)
+                        session.closing_surface.side_effect = [early, early, *([good] if stage == "second" else []),
+                                                                (rows, frame, tree)]
+                        with self.assertRaises(firefox.CheckFailure) as result:
+                            session.close()
+                        self.assertRegex(result.exception.reason, r"^firefox-close-(question|choice-[a-z-]+)$")
+                        session.key.assert_called_once_with("ctrl+q", "firefox-close-input")
+                        self.assertEqual(session.closing_surface.call_count, 3 if stage == "first" else 4)
+                        session.process.wait.assert_not_called()
+                        self.assertNotIn("firefox-closed", session.observations)
+
+    def test_changed_warning_between_two_otherwise_valid_questions_never_receives_return(self):
+        for nested in (False, True):
+            for change in ("handle", "position", "bounds", "removed", "added"):
+                with self.subTest(nested=nested, change=change):
+                    session = self.closing_session()
+                    early = session.closing_surface.return_value
+                    first, frame, _, buttons = self.quit_rows(nested)
+                    if change != "added":
+                        warning = self.quit_warning(first, buttons)
+                        if change == "position":
+                            first.append(dict(warning, role="section", name="", states={"VISIBLE", "SHOWING"},
+                                              native_path="/synthetic/spacing",
+                                              path=(*warning["path"][:-1], warning["path"][-1] + 1)))
+                    original = (first, frame, self.quit_tree(first, frame))
+                    second, frame, _, buttons = self.quit_rows(nested)
+                    if change != "removed":
+                        warning = self.quit_warning(second, buttons)
+                        if change == "handle":
+                            warning["native_path"] = "/synthetic/replaced_warning"
+                        elif change == "position":
+                            second.insert(-1, dict(warning, role="section", name="", states={"VISIBLE", "SHOWING"},
+                                                   native_path="/synthetic/spacing"))
+                            warning["path"] = (*warning["path"][:-1], warning["path"][-1] + 1)
+                        elif change == "bounds":
+                            warning["rect"] = (42, 150, 260, 30)
+                    later = (second, frame, self.quit_tree(second, frame))
+                    session.closing_surface.side_effect = [early, early, original, later]
+                    with self.assertRaises(firefox.CheckFailure):
+                        session.close()
+                    session.key.assert_called_once_with("ctrl+q", "firefox-close-input")
+                    self.assertEqual(session.closing_surface.call_count, 4)
+                    session.process.wait.assert_not_called()
+
     def test_close_refuses_wrong_question_and_inexact_choices(self):
         for change, reason in (
                 ("question", "firefox-close-question"), ("foreign", "firefox-close-question"),
