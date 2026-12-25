@@ -603,10 +603,19 @@ describe('Saving an approved Browser review in place', () => {
       selection.removeAllRanges();
       selection.addRange(range);
     };
+    const focusTitle = title.focus.bind(title);
+    const focus = vi.spyOn(title, 'focus');
     try {
       jump.focus();
       if (when === 'before') selectWording();
-      else title.addEventListener('focus', selectWording, { once: true });
+      else {
+        // jsdom collapses the selection after both focus events. Finish the real
+        // focus first, then select the passage before control returns to Read.
+        focus.mockImplementationOnce(options => {
+          focusTitle(options);
+          selectWording();
+        });
+      }
       jump.click();
       expect(selection.toString()).toBe(wording.textContent);
       expect(document.activeElement).toBe(when === 'before' ? jump : title);
@@ -618,6 +627,7 @@ describe('Saving an approved Browser review in place', () => {
       expect(scroll).toHaveBeenCalledOnce();
     } finally {
       selection.removeAllRanges();
+      focus.mockRestore();
       scroll.mockRestore();
       bounds.mockRestore();
     }
