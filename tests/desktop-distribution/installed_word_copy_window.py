@@ -587,7 +587,7 @@ def packet_card(tree, document, identity, saved, packet_id=None, *, optional_sav
     return Card(found, action)
 
 
-def reviewed_packet_arrival(tree, document, identity):
+def reviewed_packet_arrival(tree, document, identity, packet_id=None):
     preparing = has(tree, REVIEW_PREPARING)
     unconfirmed = has(tree, REVIEW_UNCONFIRMED)
     if preparing or unconfirmed:
@@ -595,7 +595,7 @@ def reviewed_packet_arrival(tree, document, identity):
                 and not has(tree, 'Save this packet', set(cv.BUTTON_ROLES)), 'review')
         require(not unconfirmed, 'review-unconfirmed')
         return None
-    return packet_card(tree, document, identity, False, optional_save=True)
+    return packet_card(tree, document, identity, False, packet_id, optional_save=True)
 
 
 def save_packet(journey, file):
@@ -615,7 +615,7 @@ def save_packet(journey, file):
     _, _, reviewed = wait(journey, lambda tree: reviewed_packet_arrival(tree, document, identity), 'review')
 
     def save(tree):
-        card = packet_card(tree, document, identity, False, reviewed.packet_id, optional_save=True)
+        card = reviewed_packet_arrival(tree, document, identity, reviewed.packet_id)
         return card.action if card else None
 
     activate_pre_packet(journey, 'save-packet', save)
