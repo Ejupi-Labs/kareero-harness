@@ -371,6 +371,10 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   termsField.dataset.focusContext = '';
   const savedJump = openSavedSearch ? el('div', undefined, 'agent-saved-jump') : null;
   let savedJumpBinding: string | null = null;
+  let savedJumpInitialRead = true;
+  let savedJumpPassiveRead = false;
+  let savedJumpConfirmed = false;
+  let savedJumpReadEpoch = 0;
   if (savedJump) termsField.append(savedJump);
   searchArea.append(termsField, searchGuide, actions(searchButton, chooseSource), sourceOptions, response);
   const savedItems = el('div', undefined, 'agent-saved-results');
@@ -518,7 +522,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     return alive && current && snapshot !== null && !mutating && retryLocal === null && !view.pendingSearch;
   }
   function savedJumpResults() {
-    if (!savedJump || !usable() || reading || snapshot?.goalId !== goal.id || listingInspection
+    if (!savedJump || !savedJumpConfirmed || !usable() || snapshot?.goalId !== goal.id || listingInspection
       || savedSearchFeedback?.kind === 'failed' || savedSearchFeedback?.kind === 'unconfirmed'
       || savedSearchFeedback?.kind === 'loading') return null;
     const rows = snapshot.vacancies.slice(0, 20);
@@ -535,11 +539,22 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     const slot = savedJump;
     if (!slot) return;
     const available = savedJumpResults();
-    const binding = available?.binding ?? null;
-    if (binding === savedJumpBinding) return;
+    const existing = slot.querySelector('button');
+    if (reading && savedJumpPassiveRead && existing && available?.binding === savedJumpBinding) {
+      block(existing, true);
+      return;
+    }
+    const binding = reading ? null : available?.binding ?? null;
+    const keepFocus = existing !== null && doc.activeElement === existing;
+    slot.hidden = binding === null && (!savedJumpInitialRead || listingInspection !== null);
+    if (binding === savedJumpBinding) {
+      if (existing && binding !== null) block(existing, false);
+      return;
+    }
     savedJumpBinding = binding;
-    if (!available) {
+    if (!available || binding === null) {
       slot.replaceChildren();
+      if (keepFocus && acceptsInput(terms)) focusWithoutMovingReadingPosition(terms);
       return;
     }
     const label = available.rows.length === 1 ? 'View 1 saved result'
@@ -547,10 +562,11 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     const control = el('button', label, 'button button-secondary');
     control.type = 'button';
     control.dataset.agentFocus = 'view-saved-results';
-    let pointer: { x: number; y: number; moved: boolean } | null = null;
+    let pointer: { x: number; y: number; moved: boolean; epoch: number } | null = null;
+    let keyEpoch: number | null = null;
     control.addEventListener('pointerdown', event => {
       pointer = event.button === 0 && event.isPrimary !== false
-        ? { x: event.clientX, y: event.clientY, moved: false } : null;
+        ? { x: event.clientX, y: event.clientY, moved: false, epoch: savedJumpReadEpoch } : null;
     });
     control.addEventListener('pointermove', event => {
       if (pointer && Math.hypot(event.clientX - pointer.x, event.clientY - pointer.y) > 5) pointer.moved = true;
@@ -560,12 +576,16 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     control.addEventListener('pointerleave', cancelPointer);
     control.addEventListener('keydown', event => {
       pointer = null;
-      if (event.key === 'Enter' && (event.repeat || heldSearchKeys.has(listingEnterKey(event)))) event.preventDefault();
+      if (event.key !== 'Enter' && event.key !== ' ') return;
+      if (!event.repeat) keyEpoch = savedJumpReadEpoch;
+      if (reading || event.repeat || (event.key === 'Enter' && heldSearchKeys.has(listingEnterKey(event)))) event.preventDefault();
     });
     control.addEventListener('click', event => {
-      const wasDrag = event.detail > 0 && pointer?.moved;
+      const obsoletePress = event.detail > 0 ? pointer && (pointer.moved || pointer.epoch !== savedJumpReadEpoch)
+        : keyEpoch !== null && keyEpoch !== savedJumpReadEpoch;
       pointer = null;
-      if (wasDrag || doc.getSelection()?.isCollapsed === false || !acceptsInput(control)
+      keyEpoch = null;
+      if (reading || obsoletePress || doc.getSelection()?.isCollapsed === false || !acceptsInput(control)
         || slot.firstElementChild !== control || (event.detail === 0 && heldSearchKeys.size > 0)) return;
       if (savedJumpResults()?.binding !== binding) return;
       const first = displayed[0];
@@ -573,6 +593,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       focusWorkspaceControl(first.title, first.employer);
     });
     slot.replaceChildren(control);
+    if (keepFocus) focusWithoutMovingReadingPosition(control);
   }
 
   function canRetrySearch() {
@@ -599,8 +620,8 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     }
   }
   function modelSelection() { return choices.models.find(model => model.generation === modelInput.value) ?? null; }
-  function refreshControls() {
-    updateSavedJump();
+  function refreshControls(refreshJump = true) {
+    if (refreshJump) updateSavedJump();
     block(save, !usable());
     block(ask, !usable() || startingTurn || uncertainTurn !== null || hasRunningTurn() || !modelSelection());
     block(check, reading);
@@ -620,6 +641,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       next.applications.some(item => previous.applications.find(app => app.id === item.id)?.status !== item.status);
     snapshot = next;
     current = true;
+    savedJumpConfirmed = true;
     if (!changed) return false;
     if (savedSearchFeedback && 'revision' in savedSearchFeedback && next.revision !== savedSearchFeedback.revision) {
       // Neither a model search nor another writer supplies our submitted query.
@@ -702,6 +724,8 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       setStatus(message, true);
     }
     reading = true;
+    savedJumpPassiveRead = !interactive;
+    savedJumpReadEpoch++;
     if (checkingSearch) {
       const restore = rememberVisiblePassage();
       drawSavedResults();
@@ -711,6 +735,8 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     let result: AgentResult;
     try { result = await adapter.read(goal.id); } catch { result = { ok: false, code: 'unavailable' }; }
     reading = false;
+    savedJumpInitialRead = false;
+    savedJumpPassiveRead = false;
     if (!alive) return;
     const wasCurrent = current;
     const initial = snapshot === null;
@@ -719,7 +745,12 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     const received = result.ok && result.value.goalId === goal.id ? result.value : null;
     const outdated = received && received.revision < Math.max(snapshot?.revision ?? 0,
       view.pendingSearch?.request.expectedRevision ?? 0);
+    savedJumpConfirmed = Boolean(received && !outdated);
     if (received && !outdated) {
+      const previousMatches = snapshot?.vacancies.slice(0, 20) ?? [];
+      const currentMatches = received.vacancies.slice(0, 20);
+      const savedMatchesChanged = openSavedSearch && (previousMatches.length !== currentMatches.length ||
+        !previousMatches.every((item, index) => sameSummary(item, currentMatches[index])));
       const changed = apply(received);
       const newer = view.pendingSearch && received.revision > view.pendingSearch.request.expectedRevision;
       if (current && snapshot) settleFences(snapshot);
@@ -737,7 +768,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       } else if (!recovery && (interactive || initial)) {
         setStatus(retryLocal ? 'Saved session checked. You can retry the same local action.' : 'Saved session checked.');
       }
-      if (changed || interactive || !wasCurrent || newer) draw();
+      if (changed || savedMatchesChanged || interactive || !wasCurrent || newer) draw();
       if (view.handback && usable()) {
         const action = view.handback;
         delete view.handback;
@@ -1091,6 +1122,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     response.hidden = false;
     detail.hidden = true;
     detail.replaceChildren();
+    updateSavedJump();
   }
 
   function backToResults(inspection: ListingInspection) {
@@ -1149,6 +1181,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     header.append(heading, summary, message, actions(back));
     detail.replaceChildren(header, body);
     savedItems.hidden = response.hidden = true;
+    updateSavedJump();
     detail.hidden = false;
     focusWorkspaceControl(heading, header);
     setStatus('Reading the saved listing…', true);
@@ -1478,6 +1511,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       // Direct arrival can accept typing while the original session is still
       // being checked. No results or alternate source actions are available yet.
       savedItems.hidden = response.hidden = true;
+      updateSavedJump();
       return;
     }
     if (!listingInspection) savedItems.hidden = response.hidden = false;
@@ -1854,7 +1888,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   function draw(focusSearchResult = false) {
     if (!alive) return;
     const restorePassage = rememberVisiblePassage();
-    refreshControls();
+    refreshControls(false);
     drawHistory();
     drawSavedResults(focusSearchResult);
     updateAssessment();

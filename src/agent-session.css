@@ -70,7 +70,7 @@
 .agent-local-search .hint { margin-block-start: .6rem; }
 .agent-local-search > .actions { gap: .75rem; }
 .agent-local-search input { font-size: 1rem; }
-.agent-saved-jump {
+.agent-saved-jump:not([hidden]) {
   display: flex;
   min-block-size: 2.75em;
   margin-block-start: .45rem;
