@@ -56,7 +56,7 @@ def library(*, selected=True):
         tree[6]['label_for_ids'] = ('role',)
         tree[7]['position'] = 1
         for position, (key, name) in enumerate((
-            ('cv', 'CV'), ('cover', 'Cover letter'), ('other', 'Other document'),
+            ('cv', 'CV'), ('cover', 'Cover letter'), ('supplement', 'Other document'),
         ), start=2):
             branch = row(key + '-option', 'role', 'section')
             branch['position'] = position
