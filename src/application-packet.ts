@@ -480,11 +480,12 @@ export function mountApplicationPacket(
     void action('save', () => api.save(op), value => accept(value, op), () => {
       if (pending !== op || !host.contains(reviewButton)) return;
       reviewButton.removeAttribute('data-packet-review-save');
-      reviewButton.removeAttribute('aria-disabled');
-      reviewButton.textContent = 'Check this save';
-      reviewButton.onclick = () => {
-        if (alive && !busy && pending === op && host.contains(reviewButton)) check(op);
-      };
+      // A release can still click the original disabled target after the
+      // response. Keep it in place and give Check its own physical control.
+      const checkButton = button('Check this save', () => {
+        if (pending === op) check(op);
+      }, true);
+      reviewButton.after(checkButton);
       for (const control of host.querySelectorAll<HTMLButtonElement>('.packet-editor button[aria-disabled=true]'))
         control.tabIndex = -1;
     });

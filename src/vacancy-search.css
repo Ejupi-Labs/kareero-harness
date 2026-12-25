@@ -52,6 +52,10 @@
 .packet-review-feedback { display: grid; }
 .packet-review-feedback > * { grid-area: 1 / 1; margin: 0; }
 .packet-review-feedback > [aria-hidden=true] { visibility: hidden; }
+.captured-packet button[aria-disabled=true] { color: var(--muted); cursor: default; }
+@media (forced-colors: active) {
+  .captured-packet button[aria-disabled=true] { color: GrayText; }
+}
 .packet-listing { margin-block: 1rem; padding-block-end: .9rem; border-block-end: 1px solid var(--border); }
 .packet-listing :is(p, h3) { margin-block: .2rem; }
 .packet-listing h3 { font-size: 1.25rem; line-height: 1.3; }
