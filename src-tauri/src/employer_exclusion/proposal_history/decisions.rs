@@ -7,8 +7,10 @@ use std::{collections::BTreeMap, time::Duration};
 use time::{UtcOffset, format_description::well_known::Rfc3339};
 
 const VERSION: i64 = 1;
-// Preserve complete history or refuse. There is no implicit compaction or reset.
-const MAX_OPERATIONS: usize = 8192;
+// Above the ordinary allowance, each new operation must close an active
+// decision. At most one such decision can have been opened per ordinary operation.
+const ORDINARY_OPERATION_LIMIT: usize = 8192;
+const MAX_OPERATIONS: usize = 2 * ORDINARY_OPERATION_LIMIT;
 const MAX_RECORD_BYTES: usize = 4096;
 const MAX_CUE_BYTES: usize = 256;
 const META: &str = "CREATE TABLE employer_exclusion_meta (
@@ -370,7 +372,11 @@ impl Ledger {
         action: Action,
         new_decision: DecisionId,
     ) -> Result<Outcome> {
-        match action {
+        let count = self.requests.len();
+        if count >= MAX_OPERATIONS {
+            return Err(Unavailable);
+        }
+        let outcome = match action {
             Action::Open => match self.active.get(&scope) {
                 Some(id) => Ok(Outcome::AlreadyExcluded(*id)),
                 None if new_decision.valid() && !self.decisions.contains_key(&new_decision) => {
@@ -391,7 +397,11 @@ impl Ledger {
                     Err(Unavailable)
                 }
             }
+        }?;
+        if count >= ORDINARY_OPERATION_LIMIT && !matches!(outcome, Outcome::Reinstated(_)) {
+            return Err(Unavailable);
         }
+        Ok(outcome)
     }
 
     fn next_revision(&self, outcome: Outcome) -> Result<Revision> {
@@ -406,7 +416,6 @@ impl Ledger {
     fn apply(&mut self, fact: Fact, custody: Custody) -> Result<()> {
         if !fact.valid(custody)
             || self.requests.contains_key(&fact.request)
-            || self.requests.len() >= MAX_OPERATIONS
             || self.outcome(fact.scope, fact.action, fact.outcome.decision())? != fact.outcome
             || self.next_revision(fact.outcome)? != fact.revision
         {
@@ -712,6 +721,7 @@ fn load(connection: &Connection, custody: Custody) -> Result<Option<Ledger>> {
     }
     // The complete bounded original sequence is necessary to distinguish an
     // empty history from missing intervals, including non-revision outcomes.
+    // The extra row is an overflow sentinel, rejected before decoding its fact.
     let mut ledger = Ledger::default();
     let mut statement = connection.prepare("SELECT sequence,request,workspace,applicant,lineage,employer,origin_goal,scope_goal,action,target,outcome,decision,revision,fact_digest,receipt_digest
         FROM main.employer_exclusion_events ORDER BY sequence LIMIT ?1")?;
@@ -956,12 +966,6 @@ fn with_history<T>(
         |_, _| Ok(()),
         |_, custody, ledger| {
             let ledger = ledger.ok_or(Unavailable)?;
-            let policy = PolicyRead {
-                entry: custody.entry,
-                lineage: custody.lineage,
-                floor: Revision(0),
-                current: Revision(ledger.revision),
-            };
             let applicant_scope = DecisionScope {
                 owner: custody.entry.goal.owner,
                 employer: verified.employer,
@@ -979,12 +983,35 @@ fn with_history<T>(
                 } else if interval.scope == goal_scope {
                     goal.push(interval);
                 }
-                if applicant.len() + goal.len() > MAX_INTERVALS {
-                    return Err(Unavailable);
-                }
             }
-            applicant.sort_unstable_by_key(|interval| interval.opened);
-            goal.sort_unstable_by_key(|interval| interval.opened);
+            let interval_count = applicant.len() + goal.len();
+            let excess = interval_count.saturating_sub(MAX_INTERVALS);
+            let floor = if excess == 0 {
+                Revision(0)
+            } else {
+                // Both scopes share one revision order. Only closures can remove
+                // intervals without losing coverage at the resulting floor.
+                let mut closures: Vec<_> = applicant
+                    .iter()
+                    .chain(&goal)
+                    .filter_map(|interval| interval.closed())
+                    .collect();
+                closures.sort_unstable();
+                *closures.get(excess - 1).ok_or(Unavailable)?
+            };
+            for intervals in [&mut applicant, &mut goal] {
+                intervals.retain(|interval| interval.closed().is_none_or(|closed| closed > floor));
+                intervals.sort_unstable_by_key(|interval| interval.opened);
+            }
+            if applicant.len() + goal.len() != interval_count.min(MAX_INTERVALS) {
+                return Err(Unavailable);
+            }
+            let policy = PolicyRead {
+                entry: custody.entry,
+                lineage: custody.lineage,
+                floor,
+                current: Revision(ledger.revision),
+            };
             let history = ApplicableHistory {
                 applicant: Coverage::Complete {
                     read: &policy,
