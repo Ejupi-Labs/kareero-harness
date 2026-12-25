@@ -172,8 +172,8 @@ def reviewed_word_snapshot(window, reason):
         require(focus.isascii() and focus.isdecimal() and int(focus) == target, reason + "-keyboard")
         listing = observe("inventory", lambda: input_command("wmctrl", "-lp", reason=reason + "-inventory"))
         owned_rows = [line.split(None, 4) for line in listing.splitlines()]
-        owned_rows = [row for row in owned_rows if len(row) == 5 and row[2] == str(pid)]
-        require(len(owned_rows) == 1 and owned_rows[0][4] == "Kareero"
+        owned_rows = [row for row in owned_rows if len(row) >= 3 and row[2] == str(pid)]
+        require(len(owned_rows) == 1 and len(owned_rows[0]) == 5 and owned_rows[0][4] == "Kareero"
                 and observe("inventory", lambda: int(owned_rows[0][0], 16)) == target, reason + "-inventory")
         client = observe("client", window.client)
         require(valid_client(client), reason + "-client")
