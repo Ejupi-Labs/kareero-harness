@@ -6761,9 +6761,29 @@ class FirefoxPopupControls(unittest.TestCase):
                 if issue in ("identity", "competing"):
                     self.extension_structure(rows)
                 session.snapshot = Mock(return_value=rows)
-                with self.failure("firefox-close-before-panel-permission-" + issue):
+                with self.failure("firefox-close-permission-before-dismissal-fragment" if issue == "competing"
+                                  else "firefox-close-before-panel-permission-" + issue):
                     session.close()
                 session.key.assert_not_called()
+                session.process.wait.assert_not_called()
+
+    def test_detached_permission_fragment_stops_at_each_original_quit_gate(self):
+        for phase in ("before-dismissal", "after-dismissal", "final"):
+            with self.subTest(phase=phase):
+                session, clean, _, _, retired = self.completed_permission_close()
+                receipt = self.add_confirmed_close_receipt(session, retired)
+                fragment = dict(row("Deny", "button", ancestors=clean[2]["ancestors"]),
+                                path=(0, 0, 2), native_path="/unrelated-choice", owner=PID)
+                competing = [*clean, fragment]
+                self.extension_structure(competing)
+                prefix = {"before-dismissal": [], "after-dismissal": [receipt],
+                          "final": [receipt, clean]}[phase]
+                session.snapshot = Mock(side_effect=[*prefix, competing])
+                with self.failure("firefox-close-permission-" + phase + "-fragment"):
+                    session.close()
+                self.assertEqual(session.key.call_args_list,
+                                 [call("Escape", "firefox-close-input")] if prefix else [])
+                self.assertEqual(session.snapshot.call_count, len(prefix) + 1)
                 session.process.wait.assert_not_called()
 
     def test_close_rechecks_permission_after_escape_and_at_the_final_quit_boundary(self):
