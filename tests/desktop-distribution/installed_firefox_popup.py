@@ -43,6 +43,7 @@ QUIT_QUESTIONS = {
     "Close window and quit Firefox?": ("Cancel", "Quit Firefox"),
     "Quit Firefox or close current tab?": ("Cancel", "Close current tab", "Quit Firefox"),
 }
+QUIT_SHORTCUT_WARNING = "Ask before quitting with Ctrl+Q"
 CLOSE_BROWSER = "firefox-close-browser"
 CLOSE_PANEL = "firefox-close-panel"
 CLOSE_QUESTION = "firefox-close-question"
@@ -847,6 +848,15 @@ def firefox_tree(pid, *, chooser_only=False, browser_caption=None, debugger=Fals
             raise FirefoxTreeIncomplete()
         row = {"role": role, "name": name, "ancestors": ancestors, "path": path,
                "states": {key for key in STATES if state.contains(getattr(pyatspi, "STATE_" + key))}}
+        if (read_shutdown_tabs and native_branch and role == "check box"
+                and any(parent_role in ("panel", "dialog") and parent_name in QUIT_QUESTIONS
+                        for parent_role, parent_name in ancestors)):
+            try:
+                row["states"].update(flag for flag in ("CHECKED", "INDETERMINATE")
+                                     if state.contains(getattr(pyatspi, "STATE_" + flag)))
+            except ACCESS_ERRORS:
+                # A failed preference read is a refusal, not a disappearing shutdown tree.
+                raise CheckFailure(CLOSE_QUESTION) from None
         if "DEFUNCT" in row["states"]:
             raise FirefoxTreeIncomplete()
         current_native_window = (native_branch and role in ("frame", "dialog", "file chooser")
@@ -3175,8 +3185,20 @@ def quit_prompt(rows, frame, tree, pid, *, stage=QuitChoiceStage.FIRST):
         choice(quit_contains(row, panel), QuitChoiceReason.VISIBILITY)
         choice(ENABLED <= row["states"], QuitChoiceReason.ENABLED)
         choice(row["path"] > question["path"], QuitChoiceReason.POSITION)
-    choice({path for path, identity, _ in owned if identity[2] in PERMISSION_INTERACTIVE_ROLES}
-           == {row["path"] for row in controls}, QuitChoiceReason.INVENTORY)
+    warnings = [row for row in branch if row["role"] == "check box"]
+    choice(len(warnings) <= 1, QuitChoiceReason.INVENTORY)
+    if warnings:
+        warning = warnings[0]
+        choice(warning["name"] == QUIT_SHORTCUT_WARNING
+               and picker_descendant(warning, panel)
+               and quit_contains(warning, panel)
+               and (ENABLED | {"CHECKED"}) <= warning["states"]
+               and not warning["states"] & {"FOCUSED", "EDITABLE", "INDETERMINATE"},
+               QuitChoiceReason.INVENTORY)
+    choice({(path, identity, visible) for path, identity, visible in owned
+            if identity[2] in PERMISSION_INTERACTIVE_ROLES}
+           == {(row["path"], (*native_identity(row)[1:], row["role"]), True)
+               for row in (*controls, *warnings)}, QuitChoiceReason.INVENTORY)
     if nested:
         body_and_message = {row["path"]: row for row in branch if row["role"] == "section"}
         message = body_and_message.get(question["path"][:-1])
