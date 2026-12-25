@@ -154,6 +154,64 @@ class CompanyDraftWindowTests(unittest.TestCase):
                         desktop.pyatspi.Registry.getDesktop.assert_called_once_with(0)
                 app.key.assert_not_called()
 
+    def test_initial_note_reports_only_the_first_tree_failure_and_stops(self):
+        for fault in ('desktop', 'roots', 'node', 'owner', 'nodes', 'depth', 'inventory', 'read'):
+            with self.subTest(fault=fault):
+                app, desktop, display, root, leaf, node = self.native_tree()
+                if fault == 'desktop':
+                    desktop.pyatspi.Registry.getDesktop.return_value = None
+                elif fault == 'roots':
+                    display.childCount = 0
+                elif fault == 'node':
+                    root.getChildAtIndex.side_effect = [None]
+                elif fault == 'owner':
+                    leaf.get_process_id.return_value = 8
+                elif fault == 'nodes':
+                    root.childCount = 1600
+                elif fault == 'depth':
+                    branch = leaf
+                    for _ in range(48):
+                        branch = node(branch)
+                    root.getChildAtIndex.side_effect = [branch]
+                elif fault == 'inventory':
+                    leaf.clear_cache.side_effect = lambda: setattr(root, 'childCount', 0)
+                else:
+                    leaf.get_process_id.side_effect = RuntimeError('private native diagnostic')
+                with patch.dict(sys.modules, {'installed_applicant_window': desktop}):
+                    with self.assertRaisesRegex(CheckFailure, f'^company-draft-private-note-open-tree-{fault}$'):
+                        driver.private_save(app, driver.company_heading(driver.ORIGINAL))
+                app.key.assert_not_called()
+                desktop.pyatspi.Registry.getDesktop.assert_called_once_with(0)
+
+    def test_note_maps_unscoped_tree_failure_only_for_the_fixed_initial_steps(self):
+        app, desktop, _, _, leaf, _ = self.native_tree()
+        leaf.get_process_id.side_effect = RuntimeError('private native diagnostic')
+        with patch.dict(sys.modules, {'installed_applicant_window': desktop}):
+            for step in ('open', 'add', 'editing', 'text-input', 'readback', 'save'):
+                with self.subTest(step=step):
+                    with self.assertRaisesRegex(CheckFailure, f'^company-draft-private-note-{step}-tree-read$'):
+                        driver.note_step(step, lambda: driver.snapshot(app))
+            for action in (lambda: driver.snapshot(app), lambda: driver.note_step('discard', lambda: driver.snapshot(app))):
+                with self.assertRaisesRegex(CheckFailure, '^company-draft-tree$'):
+                    action()
+        app.key.assert_not_called()
+
+    def test_successful_initial_note_observes_save_receipt(self):
+        app = Mock()
+        field = {'raw_note': ''}
+        with (patch.object(driver, 'press') as press,
+              patch.object(driver, 'evidence') as evidence,
+              patch.object(driver, 'focus', return_value=(field, [])),
+              patch.object(driver, 'write_note_text') as write,
+              patch.object(driver, 'checked_note_text') as readback,
+              patch.object(driver, 'save_verified_note') as save):
+            driver.private_save(app, driver.company_heading(driver.ORIGINAL))
+        write.assert_called_once_with(app, driver.NOTE)
+        readback.assert_called_once()
+        save.assert_called_once()
+        self.assertEqual([call.args[-1] for call in press.call_args_list], ['Open private note', 'Add note'])
+        self.assertEqual(evidence.call_args.args[-2:], (driver.NOTE, 'Private note saved.'))
+
     def test_reader_goal_failure_is_bound_to_the_surface_being_observed(self):
         app, desktop, display, _, _, _ = self.native_tree()
         display.getChildAtIndex.side_effect = [None]

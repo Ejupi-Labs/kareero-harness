@@ -37,6 +37,32 @@ class RouteReceiptTests(unittest.TestCase):
             changed = {**receipt, 'observations': list(observations)}
             self.assertIsNone(check.valid_receipt(changed, route, pins, 0))
 
+    def test_initial_note_tree_reasons_are_closed_and_bound_to_the_failed_writer_prefix(self):
+        route = check.DRAFT_ROUTE
+        pins = {**PINS, 'fixtureSha256': 'f' * 64}
+        expected = check.required_observations(route)
+        end = expected.index('company-identified') + 1
+        receipt = check.new_receipt(route, pins)
+        receipt.update(outcome='FAIL', observations=list(expected[:end]),
+                       viewports=[{'width': 960, 'height': 700}] * 2,
+                       evidence={key: 'e' * 64 for key in ('enrollment', 'genesis', 'originals')})
+        for step in ('open', 'add', 'editing', 'text-input', 'readback', 'save'):
+            for fault in ('desktop', 'roots', 'node', 'owner', 'nodes', 'depth', 'inventory', 'read'):
+                reason = f'company-draft-private-note-{step}-tree-{fault}'
+                with self.subTest(reason=reason):
+                    bounded = {**receipt, 'reason': reason}
+                    self.assertEqual(check.valid_receipt(bounded, route, pins, 0), bounded)
+        for changes in (
+            {'reason': 'company-draft-private-note-discard-tree-read'},
+            {'reason': 'company-draft-private-note-save-tree-native-address'},
+            {'observations': list(expected[:end - 1])},
+            {'observations': list(expected[:end + 1])},
+            {'observations': list(expected[:expected.index('reader-window') + 1])},
+            {'outcome': 'PASS'}, {'outcome': 'INCOMPLETE'}, {'evidence': {}},
+        ):
+            bounded = {**receipt, 'reason': 'company-draft-private-note-save-tree-read', **changes}
+            self.assertIsNone(check.valid_receipt(bounded, route, pins, 0))
+
     def test_company_tree_refusal_requires_the_matching_launch_prefix(self):
         route = check.DRAFT_ROUTE
         pins = {**PINS, 'fixtureSha256': 'f' * 64}
