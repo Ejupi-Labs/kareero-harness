@@ -929,9 +929,13 @@ class CompanyDraftWindowTests(unittest.TestCase):
         status = 'Checking the official invitation and your CVs…'
         docs = document(1), document(2)
         labels = ['Choose a CV version', *(driver.document_label(doc) for doc in docs)]
+        competing_stages = ('Review your draft', 'Draft result', 'Saved drafts')
+        contradictions = tuple(f'{inventory} {name}' for inventory in ('passive', 'complete')
+                               for name in competing_stages)
         for fault in (None, 'immediate', 'foreign status', 'lost heading', 'contradictory',
                       'broken full read', 'substituted editor', 'missing raw text',
-                      'private raw text', 'wrong selection', 'foreign option'):
+                      'private raw text', 'wrong selection', 'foreign option',
+                      'complete Prepare', 'complete Leave this draft?', *contradictions):
             with self.subTest(fault=fault):
                 app = Mock()
                 retained = [
@@ -978,6 +982,16 @@ class CompanyDraftWindowTests(unittest.TestCase):
                     pending = [node for node in pending if node is not binding[-1]]
                 if fault == 'contradictory':
                     ready = ready + [progress]
+                for name in (*competing_stages, 'Leave this draft?'):
+                    other = (0, 1, 3)
+                    competing = [row(other, 'landmark', name), row((*other, 0), 'heading', name)]
+                    if fault == f'passive {name}':
+                        # Keep the hypothetical complete read healthy so it cannot hide a bad passive read.
+                        ready = ready + competing
+                    if fault == f'complete {name}':
+                        full = sorted(full + competing, key=lambda node: node['path'])
+                if fault == 'complete Prepare':
+                    full = sorted(full + [retained[3], retained[4]], key=lambda node: node['path'])
                 if fault == 'substituted editor':
                     full = [dict(node, identity='replacement') if node is ready[4] else node
                             for node in full]
@@ -1012,7 +1026,8 @@ class CompanyDraftWindowTests(unittest.TestCase):
                         driver.save_introduction(app, company, docs, docs[1], 'Synthetic words', 1)
 
                 good = fault in (None, 'immediate')
-                passive_refusal = fault in ('foreign status', 'lost heading', 'contradictory')
+                passive_refusal = fault in ('foreign status', 'lost heading', 'contradictory',
+                                            *(f'passive {name}' for name in competing_stages))
                 self.assertEqual([call.args for call in app.key.call_args_list],
                                  [('Return',), ('Tab',)] if good else [('Return',)])
                 self.assertEqual(reads, [] if passive_refusal else [1 if fault == 'immediate' else 2])
