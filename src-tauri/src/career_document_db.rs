@@ -346,10 +346,32 @@ pub(crate) fn open_inspection_custody_read(
     root: &Path,
     leaf: &'static str,
 ) -> Result<Option<BoundDatabase>, VacancyError> {
+    open_existing_inspection_ledger(root, leaf, false)
+}
+
+/// Only the existing inspection ledger can receive confirmed passage positions.
+/// The caller keeps the original ledger and inspection lock held across this open.
+#[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
+pub(crate) fn open_inspection_custody_write(
+    root: &Path,
+    leaf: &'static str,
+) -> Result<Option<BoundDatabase>, VacancyError> {
+    if leaf != "saved-cv-inspection-custody.sqlite3" {
+        return Err(VacancyError::store());
+    }
+    open_existing_inspection_ledger(root, leaf, true)
+}
+
+#[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
+fn open_existing_inspection_ledger(
+    root: &Path,
+    leaf: &'static str,
+    writable: bool,
+) -> Result<Option<BoundDatabase>, VacancyError> {
     let guard = INSPECTION_CUSTODY_LOCK
         .try_lock()
         .map_err(|_| VacancyError::store())?;
-    let bound = open_guarded(root, leaf, false, false, guard)?;
+    let bound = open_guarded(root, leaf, writable, false, guard)?;
     if let Some(bound) = &bound {
         bound.db.pragma_update(None, "trusted_schema", "OFF")?;
         bound.recheck()?;
