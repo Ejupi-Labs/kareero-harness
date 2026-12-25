@@ -74,6 +74,27 @@ class InstalledInboxReceiptTests(unittest.TestCase):
                 receipt['observations'].pop()
                 self.assertIsNone(check.checked_result(receipt, self.pins, 0, **options))
 
+    def test_quit_tab_transition_reasons_are_closed_at_the_terminal_checkpoint(self):
+        from test_installed_firefox_assets import expected_pins
+
+        options = dict(firefox_assets=expected_pins())
+        stop = check.FIREFOX_VISIT.index('original-records-unchanged') + 1
+        reasons = {'firefox-close-before-tab-row'} | {
+            'firefox-close-after-tab-' + reason for reason in
+            ('set', 'row', 'visibility', 'reduced-question', 'second-inventory', 'retirement-timeout')
+        }
+        receipt = check.new_receipt(self.pins, **options)
+        receipt.update(permissionReturn='retained', viewports=[{'width': 960, 'height': 700}] * 4,
+                       recordsSha256='b' * 64)
+        for reason in reasons:
+            with self.subTest(reason=reason):
+                receipt.update(reason=reason, observations=list(check.FIREFOX_VISIT[:stop]))
+                self.assertEqual(check.checked_result(receipt, self.pins, 0, **options), receipt)
+                self.assertIsNone(check.checked_result({**receipt, 'observations': receipt['observations'][:-1]},
+                                                      self.pins, 0, **options))
+                self.assertIsNone(check.checked_result({**receipt, 'reason': reason + '-private-value'},
+                                                      self.pins, 0, **options))
+
     def test_quit_choice_reasons_are_closed_and_only_valid_at_the_terminal_checkpoint(self):
         from test_installed_firefox_assets import expected_pins
 

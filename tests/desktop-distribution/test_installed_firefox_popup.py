@@ -6605,6 +6605,91 @@ class FirefoxPopupControls(unittest.TestCase):
                     session.process.wait.assert_called_once()
                     self.assertEqual("firefox-closed" in session.observations, reason is None)
 
+    def current_close_tabs(self, rows, *, visible=False):
+        frame, selected = rows[1:3]
+        hidden_path, address, owner, role, _ = frame["native_tree"][2]
+        other = dict(row("Another tab", role, ancestors=selected["ancestors"], visible=visible),
+                     path=hidden_path, native_path=address, owner=owner)
+        frame["native_tree"] = (*frame["native_tree"][:2], (hidden_path, address, owner, role, visible))
+        return [*rows, other]
+
+    def test_last_prequit_join_accounts_for_hidden_rows_and_anchors_retirement_visibility(self):
+        for fault in ("none", "missing final row", "changed after quit", "retirement timeout"):
+            with self.subTest(fault=fault):
+                session, rows_at = self.closing_actor()
+                early = self.current_close_tabs(rows_at(0))
+                final = self.current_close_tabs(rows_at(0), visible=True)
+                retiring = self.retiring_tab_rows(rows_at(0), ("hidden",))
+                if fault != "changed after quit":
+                    retiring[-1]["states"].add("SHOWING")
+                    retiring[1]["native_tree"] = (retiring[1]["native_tree"][0],
+                                                   (*retiring[1]["native_tree"][1][:-1], True))
+                reasons = {"missing final row": "before-tab-row", "changed after quit": "after-tab-visibility",
+                           "retirement timeout": "after-tab-retirement-timeout"}
+                if fault == "missing final row":
+                    final.pop()
+                if fault == "retirement timeout":
+                    session.process.wait.side_effect = firefox.subprocess.TimeoutExpired("Firefox", 20)
+                session.snapshot = Mock(side_effect=[early, final, retiring])
+                if fault == "none":
+                    session.close()
+                    self.assertIn("firefox-closed", session.observations)
+                    session.require_retired.assert_called_once_with()
+                else:
+                    with self.failure("firefox-close-" + reasons[fault]):
+                        session.close()
+                    self.assertNotIn("firefox-closed", session.observations)
+                    session.require_retired.assert_not_called()
+                if fault == "missing final row":
+                    session.key.assert_not_called()
+                    self.assertEqual(session.snapshot.call_count, 2)
+                else:
+                    session.key.assert_called_once_with("ctrl+q", "firefox-close-input")
+                    self.assertEqual(session.snapshot.call_count, 3)
+                if fault in ("none", "retirement timeout"):
+                    session.process.wait.assert_called_once()
+                else:
+                    session.process.wait.assert_not_called()
+
+    def test_quit_question_reads_keep_every_exact_tab_from_the_last_prequit_inventory(self):
+        for fault in ("none", "first visibility", "second visibility", "first reduced", "second reduced"):
+            with self.subTest(fault=fault):
+                session, rows_at = self.closing_actor()
+                original, question_frame, _, _ = self.quit_rows()
+                prompt = original[2:]
+                prompt_nodes = self.quit_tree(original, question_frame).nodes[1:]
+
+                def question(which):
+                    if fault == which + " reduced":
+                        rows = self.retiring_tab_rows(rows_at(0), ("selected",))
+                    else:
+                        rows = self.current_close_tabs(rows_at(0), visible=fault != which + " visibility")
+                    frame = rows[1]
+                    index = len(frame["native_tree"]) - 1
+                    children = [dict(item, path=(*item["path"][:2], index, *item["path"][3:]))
+                                for item in prompt]
+                    frame["native_tree"] += tuple((item["path"], *identity, visible)
+                                                 for item, (_, identity, visible) in zip(children, prompt_nodes))
+                    return rows + children
+
+                before = self.current_close_tabs(rows_at(0), visible=True)
+                session.snapshot = Mock(side_effect=[before, before, question("first"), question("second")])
+                if fault == "none":
+                    session.close()
+                    self.assertEqual(session.key.call_args_list, [call("ctrl+q", "firefox-close-input"),
+                                                                  call("Return", "firefox-close-input")])
+                    session.process.wait.assert_called_once()
+                    session.require_retired.assert_called_once_with()
+                else:
+                    reason = ("after-tab-second-inventory" if fault.startswith("second") else
+                              "after-tab-reduced-question" if fault == "first reduced" else "after-tab-visibility")
+                    with self.failure("firefox-close-" + reason):
+                        session.close()
+                    session.key.assert_called_once_with("ctrl+q", "firefox-close-input")
+                    session.process.wait.assert_not_called()
+                    session.require_retired.assert_not_called()
+                self.assertEqual(session.snapshot.call_count, 3 if fault.startswith("first") else 4)
+
     def test_close_rejects_retiring_subset_before_quit_or_at_either_question_read(self):
         for phase in ("before", "first-question", "second-question"):
             with self.subTest(phase=phase):
