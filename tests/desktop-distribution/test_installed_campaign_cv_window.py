@@ -2772,6 +2772,123 @@ class LiveInspect(unittest.TestCase):
                 self.assertEqual([call.args[0] for call in fixture.journey.mark.call_args_list],
                                  ['live-file-confirmed', 'live-original-text-compared'])
 
+    def test_live_inspect_coalesces_only_before_its_first_complete_read(self):
+        for notifications in ('absent', 'delayed', 'burst'):
+            with self.subTest(notifications=notifications):
+                fixture = self.saved()
+                ticks, reads = [0.0], []
+                inspect = cv.LiveInspectArrival.inspect_file
+
+                def observe_result(arrival, file, title, *, before=False):
+                    if not before:
+                        reads.append(ticks[0])
+                    return inspect(arrival, file, title, before=before)
+
+                def key(_):
+                    self.back(fixture)
+                    self.confirmed(fixture)
+
+                def advance(duration):
+                    first = ticks[0] == 0
+                    ticks[0] += duration
+                    if notifications == 'burst' or (notifications == 'delayed' and first):
+                        self.event(fixture, fixture.panel, 'object:state-changed:showing')
+
+                fixture.journey.key.side_effect = key
+                with (patch.object(cv.time, 'monotonic', side_effect=lambda: ticks[0]),
+                      patch.object(cv.time, 'sleep', side_effect=advance),
+                      patch.object(cv.LiveInspectArrival, 'inspect_file', observe_result),
+                      patch.object(cv.DraftArrival, 'save_notification', side_effect=AssertionError),
+                      patch.object(cv.DraftArrival, 'save_still_pending', side_effect=AssertionError)):
+                    self.run_live(fixture)
+                self.assertEqual(len(reads), 2)
+                self.assertGreaterEqual(reads[0], cv.SAVE_QUIET)
+                self.assertLessEqual(reads[0], cv.SAVE_COALESCING_LIMIT)
+                self.assertEqual(reads[0], reads[1])
+                fixture.journey.key.assert_called_once_with('Return')
+
+    def test_coalesced_inspect_never_restarts_a_failed_first_native_result_read(self):
+        fixture = self.saved()
+        read_times = []
+        inspect = cv.LiveInspectArrival.inspect_file
+
+        def observe_result(arrival, file, title, *, before=False):
+            if not before:
+                read_times.append(cv.time.monotonic())
+                arrival.need(False, 'section')
+            return inspect(arrival, file, title, before=before)
+
+        def key(_):
+            self.back(fixture)
+            self.confirmed(fixture)
+            self.event(fixture, fixture.panel, 'object:state-changed:showing')
+
+        fixture.journey.key.side_effect = key
+        with (self.clock(), patch.object(cv.LiveInspectArrival, 'inspect_file', observe_result),
+              self.assertRaisesRegex(cv.WindowFailure, '^campaign-draft-original-inspect-arrival-section$')):
+            self.run_live(fixture)
+        self.assertEqual(len(read_times), 1)
+        self.assertGreaterEqual(read_times[0], cv.SAVE_QUIET)
+        fixture.journey.key.assert_called_once_with('Return')
+        fixture.journey.activate.assert_not_called()
+        fixture.journey.mark.assert_not_called()
+
+    def test_setup_reads_the_full_current_offer_and_refuses_earlier_copy_and_a_different_workspace(self):
+        file = SimpleNamespace(document=SimpleNamespace(version=self.version))
+        identity = f'{cv.FILENAME} · Version {self.version}'
+        setup_available = (f'Setup available · {identity}. Inspection records have not been set up for this workspace. '
+                           'Setting them up here supports recording required passages for each saved version. '
+                           'Earlier inspection records keep their original capabilities. Page inspection is unavailable.')
+        prepared = (f'Set up inspection records · {identity}. Workspace location · /synthetic/workspace. '
+                    'This establishes one local workspace record with support for confirming required passages. '
+                    'Page inspection is unavailable.')
+        cancelled = (f'Setup cancelled · {identity}. The setup confirmation was withdrawn. Page inspection is unavailable. '
+                     'Choose Check inspection record to check this version.')
+        finished = (f'Inspection records were set up · {identity}. Page inspection is unavailable. '
+                    'Choose Check inspection record to check this version.')
+        uninspected = (f'Uninspected · {identity}. No inspection attempt is recorded for this version. '
+                       'Page inspection is unavailable.')
+        for fault in ('none', 'old available', 'old offer', 'other workspace'):
+            with self.subTest(fault=fault):
+                seen = [setup_available, prepared, cancelled, setup_available, prepared, finished, uninspected]
+                if fault == 'old available':
+                    seen[0] = (f'Setup available · {identity}. Inspection records have not been set up for this workspace. '
+                               'Page inspection is unavailable.')
+                elif fault == 'old offer':
+                    seen[1] = (f'Set up inspection records · {identity}. Workspace location: /synthetic/workspace. '
+                               'This establishes one local workspace record. Page inspection is unavailable.')
+                elif fault == 'other workspace':
+                    seen[1] = prepared.replace('/synthetic/workspace', '/synthetic/other')
+                journey = Mock()
+                journey.read.side_effect = lambda value, *, reason: cv.require(value == seen.pop(0), reason)
+                workspace = Mock(root='/synthetic/workspace')
+                workspace.snapshot.return_value = 'baseline'
+
+                def confirm_setup(previous, document):
+                    self.assertEqual(previous, 'baseline')
+                    self.assertIs(document, file)
+                    self.assertEqual(journey.activate.call_args.args[0],
+                                     cv.action_label('Confirm setup', self.version))
+                    workspace.snapshot.return_value = 'settled'
+                    return 'generation', 'settled'
+
+                workspace.setup.side_effect = confirm_setup
+                if fault == 'none':
+                    self.assertEqual(cv.setup_record(journey, workspace, file), 'generation')
+                    workspace.setup.assert_called_once_with('baseline', file)
+                    self.assertEqual(workspace.snapshot.call_count, 7)
+                    self.assertEqual(seen, [])
+                    self.assertEqual([entry.args[0] for entry in journey.activate.call_args_list],
+                                     [cv.action_label(action, self.version) for action in
+                                      ('Check inspection record', 'Set up inspection records', 'Cancel',
+                                       'Check inspection record', 'Set up inspection records', 'Confirm setup',
+                                       'Check inspection record')])
+                else:
+                    with self.assertRaisesRegex(cv.WindowFailure, '^campaign-setup$'):
+                        cv.setup_record(journey, workspace, file)
+                    self.assertEqual(journey.activate.call_count, 1 if fault == 'old available' else 2)
+                    workspace.setup.assert_not_called()
+
     def test_stale_confirmation_missing_original_or_changed_native_focus_stops_before_return(self):
         for fault in ('stale confirmation', 'missing original', 'changed focus'):
             with self.subTest(fault=fault):

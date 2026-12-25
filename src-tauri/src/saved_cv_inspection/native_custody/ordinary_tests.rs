@@ -306,3 +306,335 @@ fn an_original_unpublished_reservation_is_a_read_only_exact_child_result() {
     overwrite("UPDATE inspection_reservations SET digest='damaged'");
     assert!(read(&saved).is_err());
 }
+
+fn confirmation_ledger(generation: Uuid) -> Connection {
+    let mut db = Connection::open_in_memory().unwrap();
+    let tx = db.transaction().unwrap();
+    initialize_passage_ledger(&tx, generation).unwrap();
+    tx.commit().unwrap();
+    db
+}
+
+fn passage_claim(file: &str) -> super::PassageClaim {
+    super::PassageClaim {
+        file_version_id: file.into(),
+        binding_digest: "a".repeat(64),
+        comparison_digest: "b".repeat(64),
+        owner_digest: "c".repeat(64),
+    }
+}
+
+fn passage_positions() -> super::PassagePositions {
+    super::PassagePositions {
+        name: 1,
+        contact: vec![1, 64],
+        essential: vec![2, 64],
+    }
+}
+
+#[test]
+fn passage_positions_require_nonempty_sorted_original_body_numbers() {
+    use serde_json::json;
+
+    assert!(passage_positions().valid());
+    for positions in [
+        json!({"name": 0, "contact": [1], "essential": [2]}),
+        json!({"name": 65, "contact": [1], "essential": [2]}),
+        json!({"name": 1, "contact": [], "essential": [2]}),
+        json!({"name": 1, "contact": [1], "essential": []}),
+        json!({"name": 1, "contact": [2,1], "essential": [2]}),
+        json!({"name": 1, "contact": [1], "essential": [2,2]}),
+        json!({"name": 1, "contact": [1,65], "essential": [2]}),
+        json!({"name": 1, "contact": [1], "essential": [2], "unexpected": true}),
+    ] {
+        assert!(
+            !serde_json::from_value::<super::PassagePositions>(positions)
+                .is_ok_and(|value| value.valid())
+        );
+    }
+}
+
+#[test]
+fn passage_ledger_requires_v2_and_retains_independent_ordered_originals() {
+    use super::{
+        AdmissionLockWitness,
+        passages::{append_record, exact_record, read_ledger},
+    };
+    let generation = Uuid::new_v4();
+    let mut legacy = Connection::open_in_memory().unwrap();
+    initialize(&mut legacy, generation);
+    assert!(read_ledger(&legacy, generation).is_err());
+    let mut db = confirmation_ledger(generation);
+    assert!(read_ledger(&db, generation).unwrap().is_empty());
+    assert!(read_ledger(&db, Uuid::new_v4()).is_err());
+    let lock = AdmissionLockWitness {
+        file: ((1, 2), (1, 3)),
+        nonce: Uuid::new_v4(),
+    };
+    let original = passage_claim("original");
+    let sibling = passage_claim("sibling");
+    let first = Uuid::new_v4();
+    let second = Uuid::new_v4();
+    let exact = |confirmed: &super::PassageConfirmation, operation, predecessor, revision| {
+        assert_eq!(confirmed.operation, operation);
+        assert_eq!(confirmed.predecessor, predecessor);
+        assert_eq!(confirmed.revision, revision);
+        assert_eq!(confirmed.positions, passage_positions());
+        assert!(confirmed.confirmed_at_ms > 0);
+    };
+    let tx = db.transaction().unwrap();
+    let original_first = append_record(
+        &tx,
+        generation,
+        &original,
+        (first, None, passage_positions()),
+        lock,
+    )
+    .unwrap();
+    exact(&original_first, first, None, 1);
+    assert!(
+        append_record(
+            &tx,
+            generation,
+            &original,
+            (first, None, passage_positions()),
+            lock
+        )
+        .is_err()
+    );
+    assert!(
+        append_record(
+            &tx,
+            generation,
+            &original,
+            (second, None, passage_positions()),
+            lock
+        )
+        .is_err()
+    );
+    let different_owner = super::PassageClaim {
+        owner_digest: "d".repeat(64),
+        ..original.clone()
+    };
+    assert!(
+        append_record(
+            &tx,
+            generation,
+            &different_owner,
+            (second, Some(first), passage_positions()),
+            lock
+        )
+        .is_err()
+    );
+    let replacement = AdmissionLockWitness {
+        nonce: Uuid::new_v4(),
+        ..lock
+    };
+    assert!(
+        append_record(
+            &tx,
+            generation,
+            &original,
+            (second, Some(first), passage_positions()),
+            replacement
+        )
+        .is_err()
+    );
+    let original_second = append_record(
+        &tx,
+        generation,
+        &original,
+        (second, Some(first), passage_positions()),
+        lock,
+    )
+    .unwrap();
+    exact(&original_second, second, Some(first), 2);
+    let sibling_first = Uuid::new_v4();
+    let separate = append_record(
+        &tx,
+        generation,
+        &sibling,
+        (sibling_first, None, passage_positions()),
+        lock,
+    )
+    .unwrap();
+    exact(&separate, sibling_first, None, 1);
+    tx.commit().unwrap();
+
+    let records = read_ledger(&db, generation).unwrap();
+    assert_eq!(records.len(), 3);
+    assert_eq!(
+        exact_record(&records, &original, Some(first)),
+        Ok(Some(&original_first))
+    );
+    assert_eq!(
+        exact_record(&records, &original, None),
+        Ok(Some(&original_second))
+    );
+    assert!(exact_record(&records, &sibling, Some(first)).is_err());
+    assert_eq!(
+        exact_record(&records, &passage_claim("different-file"), None),
+        Ok(None)
+    );
+    let starts: i64 = db
+        .query_row("SELECT reservations FROM inspection_profile", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(starts, 0);
+    db.execute(
+        "UPDATE inspection_passages SET digest=?1 WHERE ordinal=1",
+        ["0".repeat(64)],
+    )
+    .unwrap();
+    assert!(read_ledger(&db, generation).is_err());
+}
+
+#[test]
+fn passage_ledger_refuses_a_gap_or_additional_schema() {
+    use super::{
+        AdmissionLockWitness,
+        passages::{append_record, read_ledger},
+    };
+    let generation = Uuid::new_v4();
+    let mut db = confirmation_ledger(generation);
+    let lock = AdmissionLockWitness {
+        file: ((1, 2), (1, 3)),
+        nonce: Uuid::new_v4(),
+    };
+    let tx = db.transaction().unwrap();
+    append_record(
+        &tx,
+        generation,
+        &passage_claim("original"),
+        (Uuid::new_v4(), None, passage_positions()),
+        lock,
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    db.execute(
+        "UPDATE inspection_passages SET ordinal=2 WHERE ordinal=1",
+        [],
+    )
+    .unwrap();
+    assert!(read_ledger(&db, generation).is_err());
+    db.execute(
+        "UPDATE inspection_passages SET ordinal=1 WHERE ordinal=2",
+        [],
+    )
+    .unwrap();
+    assert!(read_ledger(&db, generation).is_ok());
+    db.execute("CREATE TABLE unexpected(value TEXT)", [])
+        .unwrap();
+    assert!(read_ledger(&db, generation).is_err());
+}
+
+#[test]
+#[ignore = "Requires the independently admitted disposable Linux account and physical filesystem handles"]
+fn primed_passage_ledger_is_read_only_without_an_inspection_start() {
+    use super::ordinary::reservation::{append_passages_child, read_passages_child};
+    use super::{INSPECTION_LOCK_FILE, PassageAppend};
+
+    crate::applicant_enrollment_bootstrap::linux::anchor::workspace_birth::ordinary::require_disposable_publication_account().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let path = workspace.path().canonicalize().unwrap();
+    let parent = fs::File::open(&path).unwrap();
+    let child = path.join(CHILD);
+    let generation = Uuid::new_v4();
+    let witnesses = create_passage_child(&parent, &path, generation, &|| true).unwrap();
+    let claim = passage_claim("original");
+    let operation = Uuid::new_v4();
+    let saved = crate::fault_controls::verified(&crate::fault_controls::binding());
+    let read = |operation| {
+        read_passages_child(
+            &parent,
+            &path,
+            (&witnesses, generation),
+            &claim,
+            operation,
+            &|| true,
+        )
+    };
+    let ordinary_check = || {
+        read_settled_child(
+            &parent,
+            &path,
+            generation,
+            &witnesses,
+            &saved,
+            &|| true,
+            &|_| true,
+        )
+    };
+    let untouched = protected_bytes(&child);
+    assert_eq!(read(None), Ok(None));
+    assert_eq!(ordinary_check(), Ok(SettledInspection::Uninspected));
+    assert_eq!(protected_bytes(&child), untouched);
+    let outcome = append_passages_child(
+        &parent,
+        &path,
+        (&witnesses, generation),
+        &claim,
+        (operation, None, passage_positions()),
+        &|| true,
+        |held, commit| commit(held),
+    );
+    let PassageAppend::Confirmed(confirmed) = outcome else {
+        panic!("passage append did not produce an exact result");
+    };
+    let primed = protected_bytes(&child);
+    assert_eq!(primed.len(), 3);
+    assert!(child.join(INSPECTION_LOCK_FILE).exists());
+    assert_eq!(read(Some(operation)), Ok(Some(confirmed)));
+    assert_eq!(ordinary_check(), Ok(SettledInspection::Uninspected));
+    assert_eq!(protected_bytes(&child), primed);
+    let lock = child.join(INSPECTION_LOCK_FILE);
+    fs::rename(&lock, path.join("original-lock")).unwrap();
+    assert!(read(None).is_err());
+    assert!(ordinary_check().is_err());
+    fs::copy(path.join("original-lock"), &lock).unwrap();
+    assert!(read(None).is_err());
+    assert!(ordinary_check().is_err());
+}
+
+#[test]
+#[ignore = "Requires the independently admitted disposable Linux account and physical filesystem handles"]
+fn interrupted_passage_lock_is_preserved_and_proves_no_result() {
+    use super::ordinary::reservation::{append_passages_child, read_passages_child};
+    use super::{INSPECTION_LOCK_FILE, PassageAppend};
+
+    crate::applicant_enrollment_bootstrap::linux::anchor::workspace_birth::ordinary::require_disposable_publication_account().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let path = workspace.path().canonicalize().unwrap();
+    let parent = fs::File::open(&path).unwrap();
+    let child = path.join(CHILD);
+    let generation = Uuid::new_v4();
+    let witnesses = create_passage_child(&parent, &path, generation, &|| true).unwrap();
+    let claim = passage_claim("original");
+    assert!(matches!(
+        append_passages_child(
+            &parent,
+            &path,
+            (&witnesses, generation),
+            &claim,
+            (Uuid::new_v4(), None, passage_positions()),
+            &|| true,
+            |_, _| PassageAppend::Refused,
+        ),
+        PassageAppend::Refused | PassageAppend::Uncertain
+    ));
+    let interrupted = protected_bytes(&child);
+    assert!(child.join(INSPECTION_LOCK_FILE).exists());
+    assert!(
+        read_passages_child(
+            &parent,
+            &path,
+            (&witnesses, generation),
+            &claim,
+            None,
+            &|| true
+        )
+        .is_err()
+    );
+    assert_eq!(protected_bytes(&child), interrupted);
+}

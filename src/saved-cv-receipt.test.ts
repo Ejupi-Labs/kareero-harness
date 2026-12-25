@@ -4124,7 +4124,8 @@ const confirmationId = fixtureId(971);
 const workspaceLocation = '/synthetic/workspace/com.ejupilabs.kareero';
 
 function inspectionReceipt(source: typeof contexts[number], kind: 'history' | 'material_receipt' | 'draft_receipt',
-  handler: Invoke, options: { enabled?: unknown; legacy?: boolean; deadline?: number } = {}) {
+  handler: Invoke, options: { enabled?: unknown; legacy?: boolean; deadline?: number;
+    snapshot?: Parameters<typeof savedCvReceiptControl>[5] } = {}) {
   Object.defineProperty(window, '__KAREERO_CV_INSPECTION_RECORDS__', { configurable: true, value: options.enabled ?? true });
   const data = fixture(source), row = options.legacy ? data.original : data.restored;
   const file = options.legacy ? data.result(row) : data.result(row, data.after);
@@ -4135,7 +4136,8 @@ function inspectionReceipt(source: typeof contexts[number], kind: 'history' | 'm
   const call = vi.fn<Invoke>(async (name, args) => name === command ? file : handler(name, args));
   const store = new SavedCvReceipts(goalId, call, options.deadline);
   expect(store.observe(row, kind === 'draft_receipt' ? immediate : undefined)).toBe(true);
-  const receipt = savedCvReceiptControl(document, store.select(row, entry)!, () => true);
+  const receipt = savedCvReceiptControl(document, store.select(row, entry)!, () => true,
+    options.snapshot ? async () => false : undefined, () => true, options.snapshot);
   document.body.append(receipt.panel);
   mounted.push({ dispose: receipt.close });
   return { ...data, row, file, reference, call, receipt, host: receipt.panel };
@@ -5415,4 +5417,285 @@ it('does not withdraw a later prepared inspection setup when an earlier original
   expect(view.host.querySelector('[data-saved-cv-result]')?.textContent).toContain('File confirmed');
   expect(view.host.querySelector('[data-cv-focus="heading"]')).toBeNull();
   expect(button(view.host, openCurrentDraft)).toBeTruthy();
+});
+
+it('opens a fresh required-passage review only after explicitly reading the exact saved version', async () => {
+  const operationId = fixtureId(983), passageCommand = 'saved_campaign_cv_passages';
+  let compared: ReturnType<typeof matchingText>;
+  const entry = inspectionReceipt('Campaign', 'draft_receipt', async (name, args) => {
+    if (name === compareCommand) return compared;
+    expect(name).toBe(passageCommand);
+    const input = args?.input as { action: string };
+    if (input.action === 'read') return { ...compared, state: 'read', confirmation: null };
+    expect(input.action).toBe('prepare');
+    return { ...compared, state: 'prepared', operationId, previous: null };
+  });
+  compared = matchingText(entry.row, entry.file.binding);
+  const { host, receipt, call, reference } = entry;
+
+  await click(receipt.action);
+  expect(button(host, 'Read my confirmed passages')).toBeUndefined();
+  await click(button(host, 'Compare saved text'));
+  expect(call.mock.calls.filter(([name]) => name === passageCommand)).toEqual([]);
+  expect(button(host, 'Confirm required passages for this version')).toBeUndefined();
+  const opener = button(host, 'Read my confirmed passages')!;
+  expect(opener.getAttribute('aria-label')).toContain(entry.row.document!.fileVersionId);
+  await click(opener);
+  expect(call.mock.calls.at(-1)).toEqual([passageCommand, { input: { action: 'read', reference } }]);
+  expect(host.textContent).toContain('No required passages have been confirmed');
+  await click(button(host, 'Confirm required passages for this version'));
+  expect(call.mock.calls.at(-1)).toEqual([passageCommand, { input: { action: 'prepare', reference } }]);
+  const review = host.querySelector<HTMLElement>('[data-saved-cv-required-passages]')!;
+  expect(review.contains(document.activeElement)).toBe(true);
+  expect(review.textContent).toContain(entry.row.document!.fileVersionId);
+  expect(review.querySelectorAll('input').length).toBeGreaterThan(0);
+  expect(review.querySelector('input:checked')).toBeNull();
+  expect(button(review, 'Save required passages')).toBeUndefined();
+  expect(call.mock.calls.filter(([name]) => name === passageCommand)).toHaveLength(2);
+});
+
+it.each(['wrong version', 'changed words', 'incompatible workspace'] as const)(
+  'keeps temporary reading available when the required-passage read has %s', async fault => {
+    const passageCommand = 'saved_campaign_cv_passages';
+    let compared: ReturnType<typeof matchingText>;
+    const entry = inspectionReceipt('Panta', 'history', async (name) => {
+      if (name === compareCommand) return compared;
+      expect(name).toBe(passageCommand);
+      if (fault === 'incompatible workspace') return { state: 'unconfirmed', reason: 'inspection_unavailable' };
+      const readback = structuredClone(compared);
+      if (fault === 'wrong version') readback.binding.fileVersionId = fixtureId(984);
+      else readback.paragraphs[1].text += ' changed';
+      return { ...readback, state: 'read', confirmation: null };
+    });
+    compared = matchingText(entry.row, entry.file.binding);
+    await click(entry.receipt.action);
+    await click(button(entry.host, 'Compare saved text'));
+    await click(button(entry.host, 'Read my confirmed passages'));
+    expect(button(entry.host, 'Confirm required passages for this version')).toBeUndefined();
+    expect(entry.host.textContent).not.toContain('No required passages have been confirmed');
+    await click(button(entry.host, 'Check name and contact details'));
+    expect(entry.host.querySelector('[data-saved-cv-passage-review]')).toBeTruthy();
+    expect(entry.call.mock.calls.filter(([name]) => name === passageCommand)).toHaveLength(1);
+  });
+
+it('reviews the exact roles, checks a lost save once, and starts an empty revision form', async () => {
+  const cmd = 'saved_campaign_cv_passages', operationId = fixtureId(985), revisionId = fixtureId(986);
+  const positions = { name: 2, contact: [2], essential: [2] };
+  const confirmation = { operation: operationId, predecessor: null, revision: 1, confirmedAtMs: 1800000000000, positions };
+  let compared: ReturnType<typeof matchingText>, recorded = false, checks = 0;
+  const entry = inspectionReceipt('Campaign', 'draft_receipt', async (name, args) => {
+    if (name === compareCommand) return compared;
+    expect(name).toBe(cmd);
+    const input = args?.input as { action: string; operationId?: string };
+    if (input.action === 'read') return { ...compared, state: 'read', confirmation: recorded ? confirmation : null };
+    if (input.action === 'prepare') return { ...compared, state: 'prepared', operationId: recorded ? revisionId : operationId,
+      previous: recorded ? confirmation : null };
+    if (input.action === 'confirm') {
+      recorded = true;
+      throw Error('reply was lost');
+    }
+    if (input.action === 'check') {
+      const result = structuredClone(compared);
+      if (++checks === 1) result.binding.fileVersionId = fixtureId(987);
+      return { ...result, state: 'checked', confirmation };
+    }
+    expect(input.action).toBe('cancel');
+    return { state: 'cancelled', operationId: input.operationId };
+  });
+  compared = matchingText(entry.row, entry.file.binding);
+  const { host, receipt, call, reference } = entry;
+  await click(receipt.action);
+  await click(button(host, 'Compare saved text'));
+  await click(button(host, 'Read my confirmed passages'));
+  await click(button(host, 'Confirm required passages for this version'));
+
+  const pane = host.querySelector<HTMLElement>('[data-saved-cv-required-passages]')!;
+  const fields = [...pane.querySelectorAll<HTMLInputElement>('input')].slice(0, 3);
+  fields.slice(0, 2).forEach(input => input.click());
+  expect(button(pane, 'Review choices now')).toBeUndefined();
+  fields[2].focus();
+  fields[2].click();
+  const early = button(pane, 'Review choices now')!;
+  expect(early.previousElementSibling).toBe(fields[2].closest('fieldset'));
+  expect(early.parentElement?.nextElementSibling?.querySelector('[data-passage-text]')).toBeTruthy();
+  expect(document.activeElement).toBe(fields[2]);
+  const allFields = [...pane.querySelectorAll<HTMLInputElement>('input')];
+  const laterInput = allFields[5];
+  laterInput.focus();
+  laterInput.click();
+  const later = button(pane, 'Review choices now')!;
+  expect(later).not.toBe(early);
+  expect(later.previousElementSibling).toBe(laterInput.closest('fieldset'));
+  expect(early.isConnected).toBe(false);
+  expect(document.activeElement).toBe(laterInput);
+  expect([...pane.querySelectorAll('button')].filter(control => control.textContent === 'Review choices now')).toEqual([later]);
+  laterInput.click();
+  const last = allFields.at(-1)!;
+  last.click();
+  expect(button(pane, 'Review choices now')).toBeUndefined();
+  early.click();
+  expect(button(pane, 'Save required passages')).toBeUndefined();
+  last.click();
+  fields[2].click();
+  expect(button(pane, 'Review choices now')).toBeUndefined();
+  fields[2].click();
+  const nearby = button(pane, 'Review choices now')!;
+  await click(nearby);
+  expect(pane.textContent).toContain(compared.paragraphs[1].text);
+  await click(button(pane, 'Edit choices'));
+  expect(document.activeElement).toBe(nearby);
+  expect(pane.querySelectorAll('input:checked')).toHaveLength(3);
+  expect(call.mock.calls.at(-1)).toEqual([cmd, { input: { action: 'prepare', reference } }]);
+  await click(button(pane, 'Review required passages'));
+  expect(pane.textContent).toContain(compared.paragraphs[1].text);
+  expect(pane.textContent).toContain('Paragraph 2');
+  const staleSave = button(pane, 'Save required passages')!;
+  await click(button(pane, 'Edit choices'));
+  staleSave.click(); await flush();
+  expect(call.mock.calls.filter(([name, args]) => name === cmd &&
+    (args?.input as { action: string }).action === 'confirm')).toHaveLength(0);
+  expect(pane.querySelectorAll('input:checked')).toHaveLength(3);
+  expect(document.activeElement).toBe(button(pane, 'Review required passages'));
+  await click(button(pane, 'Review required passages'));
+  await click(button(pane, 'Save required passages'));
+  expect(call.mock.calls.at(-1)).toEqual([cmd, { input: { action: 'confirm', reference, operationId, positions } }]);
+  const check = button(pane, 'Check saved passages')!;
+  expect(document.activeElement).toBe(check);
+  await click(check);
+  expect(call.mock.calls.at(-1)).toEqual([cmd, { input: { action: 'check', reference, operationId } }]);
+  expect(pane.textContent).not.toContain('Workspace owner');
+  await click(check);
+  expect(pane.textContent).toContain('Workspace owner · Revision 1');
+  expect(pane.querySelector('time')?.dateTime).toBe(new Date(confirmation.confirmedAtMs).toISOString());
+  expect(call.mock.calls.filter(([name, args]) => name === cmd &&
+    (args?.input as { action: string }).action === 'confirm')).toHaveLength(1);
+
+  await click(button(pane, 'Read my confirmed passages'));
+  await click(button(pane, 'Change required passages for this version'));
+  expect(pane.querySelector('input:checked')).toBeNull();
+  [...pane.querySelectorAll<HTMLInputElement>('input')].slice(0, 3).forEach(input => input.click());
+  await click(button(pane, 'Review required passages'));
+  expect(pane.textContent).toContain('Saving adds a revision for this version.');
+  await click(button(pane, 'Cancel'));
+  expect(call.mock.calls.at(-1)).toEqual([cmd, { input: { action: 'cancel', reference, operationId: revisionId } }]);
+  expect(document.activeElement).toBe(button(pane, 'Change required passages for this version'));
+});
+
+
+it('keeps recovery available across a delayed save and check when a draft comparison is requested', async () => {
+  const operationId = fixtureId(936), previousId = fixtureId(935);
+  const positions = { name: 2, contact: [2], essential: [2] };
+  const previous = { operation: previousId, predecessor: null, revision: 1, confirmedAtMs: 1800000000000, positions };
+  const confirmation = { operation: operationId, predecessor: previousId, revision: 2,
+    confirmedAtMs: previous.confirmedAtMs - 60000, positions };
+  const saving = delayed(), checking = delayed(), snapshot = vi.fn(async () => undefined);
+  let comparison: ReturnType<typeof matchingText>;
+  const entry = inspectionReceipt('Panta', 'history', async (command, args) => {
+    if (command === compareCommand) return comparison;
+    expect(command).toBe('saved_campaign_cv_passages');
+    switch ((args!.input as {action:string}).action) {
+      case 'read': return { ...comparison, state: 'read', confirmation: previous };
+      case 'prepare': return { ...comparison, state: 'prepared', operationId, previous };
+      case 'confirm': return saving.response;
+      case 'check': return checking.response;
+      default: throw Error('unexpected passage action');
+    }
+  }, { snapshot });
+  comparison = matchingText(entry.row, entry.file.binding);
+  const { host } = entry;
+  await click(entry.receipt.action);
+  await click(button(host, 'Compare saved text'));
+  await click(button(host, 'Read my confirmed passages'));
+  await click(button(host, 'Change required passages for this version'));
+  const panel = host.querySelector<HTMLElement>('[data-saved-cv-required-passages]')!;
+  [...panel.querySelectorAll<HTMLInputElement>('input')].slice(0, 3).forEach(input => input.click());
+  await click(button(panel, 'Review required passages'));
+  await click(button(panel, 'Save required passages'));
+  const draft = button(host, compareToday)!;
+  draft.focus(); draft.click(); await flush();
+  expect(snapshot).not.toHaveBeenCalled();
+  expect(button(host, 'Cancel comparison')).toBeUndefined();
+  saving.deliver(null);
+  await flush();
+  expect(document.activeElement).toBe(draft);
+  expect(button(panel, 'Save required passages')?.getAttribute('aria-disabled')).not.toBe('false');
+  await click(button(panel, 'Check saved passages'));
+  draft.focus(); draft.click(); await flush();
+  expect(snapshot).not.toHaveBeenCalled();
+  checking.deliver({ ...comparison, state: 'checked', confirmation });
+  await flush();
+  expect(document.activeElement).toBe(draft);
+  expect(panel.textContent).toContain('Workspace owner · Revision 2');
+  expect(panel.querySelector('time')?.dateTime).toBe(new Date(confirmation.confirmedAtMs).toISOString());
+  expect(button(panel, 'Check saved passages')).toBeUndefined();
+  expect(entry.call.mock.calls.filter(([, args]) => (args!.input as { action?: string }).action === 'confirm')).toHaveLength(1);
+});
+
+it.each(['newer', 'empty', 'unavailable'] as const)(
+  'never presents two current results or replaces selected words after a %s reread', async mode => {
+    const operation = fixtureId(931), current = fixtureId(932);
+    const confirmation = { operation, revision: 1, predecessor: null, confirmedAtMs: 1800000000000,
+      positions: { name: 2, contact: [2], essential: [2] } };
+    const again = delayed();
+    let comparison: ReturnType<typeof matchingText>, reads = 0;
+    const entry = inspectionReceipt('Campaign', 'draft_receipt', async (name, args) => {
+      if (name === compareCommand) return comparison;
+      expect((args!.input as { action: string }).action).toBe('read');
+      if (++reads === 1) return { ...comparison, state: 'read', confirmation };
+      return again.response;
+    });
+    comparison = matchingText(entry.row, entry.file.binding);
+    await click(entry.receipt.action);
+    await click(button(entry.host, 'Compare saved text'));
+    const panel = entry.host.querySelector<HTMLElement>('[data-saved-cv-required-passages]')!;
+    const read = button(panel, 'Read my confirmed passages')!;
+    await click(read);
+    const back = panel.querySelector<HTMLElement>('summary')!;
+    expect(panel.querySelectorAll('time')).toHaveLength(1);
+    await click(read);
+    back.focus();
+    expect(document.activeElement).toBe(back);
+    again.deliver(mode === 'unavailable' ? null : { ...comparison, state: 'read',
+      confirmation: mode === 'empty' ? null : { ...confirmation, operation: current, revision: 2, predecessor: operation } });
+    await flush();
+    expect(document.activeElement).toBe(back);
+    expect(panel.querySelectorAll('time')).toHaveLength(1);
+    entry.receipt.action.focus();
+    await flush();
+    expect(document.activeElement).toBe(entry.receipt.action);
+    expect(panel.textContent).not.toContain('Workspace owner · Revision 1');
+    expect(panel.querySelectorAll('time')).toHaveLength(mode === 'newer' ? 1 : 0);
+    if (mode === 'newer') expect(panel.textContent).toContain('Workspace owner · Revision 2');
+    if (mode === 'empty') expect(panel.textContent).toContain('No required passages have been confirmed');
+    if (mode === 'unavailable') {
+      expect(panel.textContent).toContain('could not be verified');
+      expect(button(panel, 'Change required passages for this version')).toBeUndefined();
+    }
+  });
+
+it('cancels a late required-passage offer after closing its comparison without moving focus', async () => {
+  const cmd = 'saved_campaign_cv_passages', operationId = fixtureId(988);
+  const pending = delayed();
+  let compared: ReturnType<typeof matchingText>;
+  const entry = inspectionReceipt('Campaign', 'draft_receipt', async (name, args) => {
+    if (name === compareCommand) return compared;
+    expect(name).toBe(cmd);
+    const input = args?.input as { action: string };
+    if (input.action === 'read') return { ...compared, state: 'read', confirmation: null };
+    if (input.action === 'prepare') return pending.response;
+    expect(input.action).toBe('cancel');
+    return { state: 'cancelled', operationId };
+  });
+  compared = matchingText(entry.row, entry.file.binding);
+  await click(entry.receipt.action);
+  const compare = button(entry.host, 'Compare saved text')!;
+  await click(compare);
+  await click(button(entry.host, 'Read my confirmed passages'));
+  await click(button(entry.host, 'Confirm required passages for this version'));
+  await click(compare);
+  pending.deliver({ ...compared, state: 'prepared', operationId, previous: null });
+  await flush();
+  expect(entry.call.mock.calls.at(-1)).toEqual([cmd, { input: { action: 'cancel', reference: entry.reference, operationId } }]);
+  expect(entry.host.querySelector('[data-saved-cv-required-passages]')).toBeNull();
+  expect(document.activeElement).toBe(compare);
 });

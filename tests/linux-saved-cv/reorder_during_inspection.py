@@ -172,7 +172,6 @@ def reserve_against_writer(run, case, movement, writer, route, staged, pending, 
         require(first.materials_rows(case) == pending and later.documents_on_disk(case) == documents)
         first.observe_events(movement, case, {first.LEDGER: first.WRITES, first.JOURNAL: first.SIDECAR})
         guard.reply()
-        guard.materials('HELD')
         guard.paused('reservation-confirmed', binding_digest)
         require(first.reserved_owner(case.root / ORIGINAL, committed[ORIGINAL]) is None)
         case.unchanged(committed)

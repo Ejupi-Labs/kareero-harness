@@ -52,12 +52,14 @@ INSPECTION_EXPECTED = {
     "inspectionInitialChecks": 2, "inspectionHistoricalChecks": 6, "inspectionUnwitnessedRefusals": 4,
 }
 RESERVATION_EXPECTED = {
-    "reservationCases": 4, "reservationActors": 14, "reservationWriterActors": 6,
+    "reservationCases": 4, "reservationActors": 16, "reservationWriterActors": 6,
     "reservationWriterBaselines": 2, "reservationWriterFirstRefusals": 2,
     "reservationWriterGuardFirstBlocks": 2, "reservationWriterAfterRelease": 2,
     "reservationPeerRefusals": 2, "reservationConfirmed": 2, "reservationColdReads": 4,
     "reservationEmptyReads": 4,
     "reservationOriginalLockChecks": 4, "reservationUnpublishedRows": 2,
+    "reservationPassageConfirmations": 4, "reservationPassageReopens": 2,
+    "reservationPassageColdReads": 4,
 }
 LATER_SAVE_EXPECTED = {
     "laterSaveCases": 8, "laterSaveWriterActors": 12, "laterSaveColdActors": 24,

@@ -63,6 +63,62 @@ class FirstReservationControls(unittest.TestCase):
         with self.assertRaises(observe.Refusal):
             verify_row(row, generation, binding, lock, nonce, 'b' * 64)
 
+    def test_passage_chain_requires_the_exact_original_claim_and_preserved_first_row(self):
+        from first_reservation import verify_passage_chain
+
+        generation, version, peer, nonce, first_operation, second_operation = (str(uuid.uuid4()) for _ in range(6))
+        claim = {'fileVersionId': version, 'bindingDigest': 'a' * 64,
+                 'comparisonDigest': 'b' * 64, 'ownerDigest': 'c' * 64}
+        lock = {'file': [[41, 501], [41, 502]], 'nonce': nonce}
+        first_positions = {'name': 2, 'contact': [2], 'essential': [2]}
+        second_positions = {'name': 2, 'contact': [5], 'essential': [2, 5]}
+
+        def row(ordinal, operation, previous, predecessor, positions, *, changes=None, **confirmation_changes):
+            payload = {'generation': generation, 'ordinal': ordinal, 'previousDigest': previous,
+                       'lock': lock, 'claim': claim, 'confirmation': {'operation': operation,
+                           'predecessor': predecessor, 'revision': ordinal, 'positions': positions,
+                           'confirmedAtMs': 1800000000000 + ordinal, **confirmation_changes},
+                       **(changes or {})}
+            raw = records.canonical(payload)
+            return ordinal, operation, version, raw.decode(), observe.digest(raw)
+
+        first = row(1, first_operation, None, None, first_positions)
+        second = row(2, second_operation, first[-1], first_operation, second_positions)
+
+        def verify(rows, *, prior=(), head=None):
+            expected_head = head or [(1, generation, len(rows), rows[-1][-1])]
+            return verify_passage_chain(expected_head, rows, generation, claim, lock,
+                                        (first_positions, second_positions)[:len(rows)], prior=prior)
+
+        self.assertEqual(verify([first]), (first,))
+        self.assertEqual(verify([first, second], prior=(first,)), (first, second))
+        for changed in (
+                row(2, second_operation, first[-1], first_operation, second_positions, confirmedAtMs=True),
+                row(2, second_operation, first[-1], first_operation, second_positions, confirmedAtMs=0),
+                row(2, second_operation, first[-1], first_operation, second_positions, revision=3),
+                row(2, first_operation, first[-1], first_operation, second_positions),
+                row(2, second_operation, 'd' * 64, first_operation, second_positions),
+                row(2, second_operation, first[-1], None, second_positions),
+                row(2, second_operation, first[-1], first_operation, {'name': 1, 'contact': [5], 'essential': [2, 5]}),
+                row(2, second_operation, first[-1], first_operation, second_positions,
+                    changes={'claim': {**claim, 'fileVersionId': peer}}),
+                row(2, second_operation, first[-1], first_operation, second_positions,
+                    changes={'claim': {**claim, 'ownerDigest': 'd' * 64}}),
+                row(2, second_operation, first[-1], first_operation, second_positions,
+                    changes={'claim': {**claim, 'comparisonDigest': 'd' * 64}}),
+                row(2, second_operation, first[-1], first_operation, second_positions,
+                    changes={'lock': {**lock, 'nonce': str(uuid.uuid4())}}),
+                row(2, second_operation, first[-1], first_operation, second_positions, extra='unknown'),
+                (*second[:-1], 'd' * 64)):
+            with self.subTest(changed=changed), self.assertRaises(observe.Refusal):
+                verify([first, changed], prior=(first,))
+        with self.assertRaises(observe.Refusal):
+            verify([first, second], prior=(first,), head=[(1, generation, 2, first[-1])])
+        overwritten = row(1, first_operation, None, None, first_positions, confirmedAtMs=1800000000999)
+        replacement = row(2, second_operation, overwritten[-1], first_operation, second_positions)
+        with self.assertRaises(observe.Refusal):
+            verify([overwritten, replacement], prior=(first,))
+
     def test_real_material_review_append_binds_uuid_token_and_original_context(self):
         from first_reservation import verify_review_append
 

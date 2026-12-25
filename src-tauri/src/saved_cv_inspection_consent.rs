@@ -89,6 +89,7 @@ pub(super) struct Proposal {
     key: String,
     pub permission: Permission,
     pub proof: OnceLock<Proof>,
+    pub passages: OnceLock<inspection::passages::Offer>,
 }
 
 #[derive(Default)]
@@ -103,6 +104,7 @@ impl Offers {
             key,
             permission: Permission::new(Instant::now()),
             proof: OnceLock::new(),
+            passages: OnceLock::new(),
         });
         if let Some(previous) = slot.replace(Arc::clone(&next)) {
             previous.permission.retire();

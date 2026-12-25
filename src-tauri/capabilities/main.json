@@ -21,6 +21,7 @@
     "allow-compare-saved-campaign-packet-cv-text",
     "allow-check-saved-campaign-cv-inspection",
     "allow-setup-saved-campaign-cv-inspection",
+    "allow-saved-campaign-cv-passages",
     "allow-provider-connection-status",
     "allow-provider-connection-actions",
     "allow-portal-credentials",

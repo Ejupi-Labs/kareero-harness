@@ -19,12 +19,14 @@ import published_save_records
 
 
 COUNTS = {
-    "reservationCases": 4, "reservationActors": 14, "reservationWriterActors": 6,
+    "reservationCases": 4, "reservationActors": 16, "reservationWriterActors": 6,
     "reservationWriterBaselines": 2, "reservationWriterFirstRefusals": 2,
     "reservationWriterGuardFirstBlocks": 2, "reservationWriterAfterRelease": 2,
     "reservationPeerRefusals": 2, "reservationConfirmed": 2, "reservationColdReads": 4,
     "reservationEmptyReads": 4,
     "reservationOriginalLockChecks": 4, "reservationUnpublishedRows": 2,
+    "reservationPassageConfirmations": 4, "reservationPassageReopens": 2,
+    "reservationPassageColdReads": 4,
 }
 RESERVATION_SELECTOR = publication.INSPECTION_SELECTOR.replace("::inspection_actor", "::first_reservation_actor")
 WRITER_SELECTOR = publication.PUBLISHED_SELECTOR.replace("::published_save_actor", "::published_reservation_writer_actor")
@@ -111,7 +113,7 @@ class ReservationActor(publication.Actor):
     actor_counter = "reservationActors"
 
     def __init__(self, run, case, mode):
-        require(mode in ('refuse', 'reserve', 'reserve-withheld', 'race-lose', 'cold', 'empty',
+        require(mode in ('refuse', 'reserve', 'reserve-withheld', 'reserve-recorded', 'choose-passages', 'race-lose', 'cold', 'empty',
                          'lock-without-proof', 'unresolved', 'force-loss'), "RESERVATION_SEQUENCE")
         super().__init__(run, case, mode, ())
         self.mode = mode
@@ -280,9 +282,113 @@ def verify_writer_result(case, before, earlier_rows):
     return current, observed
 
 
-def ledger(case, inventory, generation, binding=None, proof=None):
-    with observe.reader(case.root / LEDGER, 0x4b434943) as db:
-        require(db.execute('PRAGMA user_version').fetchone() == (1,))
+def verify_passage_chain(head, rows, generation, claim, lock, positions, *, prior=()):
+    require(1 <= len(rows) == len(positions) <= 2 and len(prior) <= len(rows)
+            and tuple(rows[:len(prior)]) == tuple(prior))
+    require(len(head) == 1 and len(head[0]) == 4 and type(head[0][0]) is int and type(head[0][2]) is int)
+    require(head == [(1, generation, len(rows), rows[-1][-1])])
+    previous_digest = predecessor = None
+    for ordinal, (row, selected) in enumerate(zip(rows, positions), 1):
+        require(len(row) == 5)
+        index, operation, version, raw, digest = row
+        require(type(index) is int and index == ordinal and observe.canonical_uuid(operation)
+                and operation != predecessor and version == claim['fileVersionId'])
+        require(type(raw) is str and 0 < len(raw.encode()) <= 4096 and observe.digest(raw.encode()) == digest)
+        try:
+            value = observe.closed_json(raw)
+        except (ValueError, UnicodeError):
+            require(False)
+        require(type(value) is dict and type(value.get('confirmation')) is dict)
+        confirmation = value['confirmation']
+        time_ms = confirmation.get('confirmedAtMs')
+        require(type(time_ms) is int and 0 < time_ms <= 2**53 - 1)
+        expected = {'generation': generation, 'ordinal': ordinal, 'previousDigest': previous_digest,
+                    'lock': lock, 'claim': claim, 'confirmation': {'operation': operation, 'predecessor': predecessor,
+                        'revision': ordinal, 'positions': selected, 'confirmedAtMs': time_ms}}
+        require(records.canonical(expected) == raw.encode())
+        previous_digest, predecessor = digest, operation
+    return tuple(rows)
+
+
+def expected_passages(case, inventory, chosen, generation, material):
+    review = chosen['review']
+    matches = [row for row in material['material_reviews'] if row[0] == review['operationId']]
+    require(len(matches) == 1)
+    original = matches[0]
+    require(original[2] == review['reviewDigest'] and observe.digest(original[5].encode()) == original[3]
+            and observe.digest(original[6]) == original[7] == chosen['contentDigest'])
+    draft = observe.closed_json(original[5])
+    paragraphs = draft['paragraphs']
+    require(2 < len(paragraphs) <= 64)
+    grouped, compared, eligible = [], [], []
+    for index, row in enumerate(paragraphs, 1):
+        require(set(row) == {'provenance', 'text'} and type(row['text']) is str and bool(row['text'].strip()))
+        source = row['provenance']
+        kind = source.get('kind')
+        fields = {'opportunity': ('kind',), 'fact': ('kind', 'id', 'revision'),
+                  'narrative': ('kind', 'fileVersionId', 'contentDigest')}
+        require(kind in fields and set(source) == set(fields[kind]) and (kind == 'opportunity') == (index == 1))
+        source = {key: source[key] for key in fields[kind]}
+        style = 'title' if kind == 'opportunity' else 'body'
+        if style == 'body':
+            eligible.append(index)
+        if not grouped or grouped[-1][0] != source:
+            grouped.append([source, []])
+        grouped[-1][1].append([style, row['text']])
+        compared.append({'style': style, 'text': row['text'], 'source': source, 'equivalent': False})
+    require(len(eligible) >= 2)
+    documents, _ = observe.documents_on_disk(case.root, inventory)
+    matches = [doc for doc in documents if doc.version == chosen['fileVersionId']]
+    require(len(matches) == 1 and matches[0].digest == chosen['contentDigest']
+            and matches[0].content == original[6])
+    published_save_records.docx_words(matches[0].content, [row['text'] for row in compared])
+    origin = observe.closed_json(case.read(publication.ORIGIN, records.MAX_PAYLOAD))
+    require(origin['operationId'] == case.operation and observe.canonical_uuid(case.operation)
+            and origin['accountUid'] == case.args.uid and observe.DIGEST.fullmatch(origin['birthDigest']))
+    owner = ['required-passages-workspace-owner-v1', case.args.uid, case.operation, case.operation,
+             origin['birthDigest'], generation]
+    claim = {'fileVersionId': chosen['fileVersionId'],
+             'bindingDigest': observe.digest(records.canonical(['required-passages-binding-v1', chosen])),
+             'comparisonDigest': observe.digest(records.canonical(['required-passages-content-v1', review, grouped, compared])),
+             'ownerDigest': observe.digest(records.canonical(owner))}
+    first, last = eligible[0], eligible[-1]
+    return claim, ({'name': first, 'contact': [first], 'essential': [first]},
+                   {'name': first, 'contact': [last], 'essential': [first, last]})
+
+
+def lock_identity(case, inventory):
+    child, lock = inventory[publication.INSPECTION_CHILD], inventory[LOCK]
+    return {'file': [[child.device, child.inode], [lock.device, lock.inode]], 'nonce': require_valid_nonce(case)}
+
+
+def passage_rows(db, case, inventory, generation, claim, positions, prior=()):
+    head = observe.rows(db, 'SELECT * FROM inspection_passage_head', 1)
+    rows = observe.rows(db, 'SELECT * FROM inspection_passages ORDER BY ordinal', 2)
+    return verify_passage_chain(head, rows, generation, claim, lock_identity(case, inventory), positions, prior=prior)
+
+
+def read_unreserved_passages(case, inventory, generation, claim, positions, prior=()):
+    publication.verify_inspection_provision(case, inventory, generation)
+    path = case.root / LEDGER
+    require(0 < path.stat().st_size <= publication.INSPECTION_LEDGER_LIMIT)
+    with observe.reader(path, 0x4b434943) as db:
+        publication.verify_inspection_schema(db)
+        require(observe.rows(db, 'SELECT * FROM inspection_profile', 1) == [(1, generation, 0, None)]
+                and not observe.rows(db, 'SELECT ordinal FROM inspection_reservations', 1))
+        return passage_rows(db, case, inventory, generation, claim, positions, prior)
+
+
+def ledger(case, inventory, generation, binding=None, proof=None, *, passages=None):
+    publication.verify_inspection_provision(case, inventory, generation)
+    path = case.root / LEDGER
+    require(0 < path.stat().st_size <= publication.INSPECTION_LEDGER_LIMIT)
+    with observe.reader(path, 0x4b434943) as db:
+        publication.verify_inspection_schema(db)
+        if passages is None:
+            publication.verify_empty_inspection_passages(db, generation)
+        else:
+            claim, positions, rows = passages
+            require(passage_rows(db, case, inventory, generation, claim, positions, rows) == rows)
         singleton = observe.rows(db, 'SELECT singleton,generation,reservations,first_operation FROM inspection_profile', 1)
         rows = observe.rows(db, 'SELECT * FROM inspection_reservations ORDER BY ordinal', 1)
         if binding is None:
@@ -422,10 +528,48 @@ def writer_first(run, case, route, journey):
     settle_case(run, case, confirmed_baseline)
 
 
+def choose_passages(run, case, initial, material, chosen, generation):
+    claim, positions = expected_passages(case, initial, chosen, generation, material)
+    digest = observe.digest(records.canonical(chosen))
+    with publication.Movement(case.root / publication.DATA) as movement:
+        movement.watch_passive(case.root, initial)
+        with ReservationActor(run, case, 'choose-passages') as actor:
+            case.unchanged(initial)
+            movement.quiet()
+            actor.reply()
+            actor.materials('HELD')
+            actor.paused('passages-confirmed', digest)
+            first = case.snapshot()
+            unchanged_files(initial, first, changed=(LEDGER,), added=(LOCK,))
+            require(first[LEDGER] != initial[LEDGER] and materials_rows(case) == material)
+            original_lock = lock_identity(case, first)
+            first_row = read_unreserved_passages(case, first, generation, claim, positions[:1])
+            require(reserved_owner(case.root / ORIGINAL, first[ORIGINAL]) is None, 'RESERVATION_LOCK')
+            observe_events(movement, case, {ORIGINAL: CLOSE, LEDGER: WRITES, JOURNAL: SIDECAR, LOCK: LOCK_CREATION})
+            run.report['reservationPassageConfirmations'] += 1
+            actor.reply()
+            actor.materials('HELD')
+            actor.paused('passages-corrected', digest)
+            corrected = case.snapshot()
+            unchanged_files(first, corrected, changed=(LEDGER,))
+            require(corrected[LEDGER] != first[LEDGER] and lock_identity(case, corrected) == original_lock
+                    and materials_rows(case) == material)
+            rows = read_unreserved_passages(case, corrected, generation, claim, positions, first_row)
+            require(reserved_owner(case.root / ORIGINAL, corrected[ORIGINAL]) is None, 'RESERVATION_LOCK')
+            observe_events(movement, case, {ORIGINAL: CLOSE, LEDGER: WRITES, JOURNAL: SIDECAR, LOCK: CLOSE})
+            run.report['reservationPassageConfirmations'] += 1
+            actor.finish()
+            case.unchanged(corrected)
+            movement.quiet()
+    run.no_actors()
+    return corrected, (claim, positions, rows)
+
+
 def guard_first(run, case, route, journey):
     report = run.report
     confirmed_baseline, confirmed_rows, chosen, generation = prepared_original(run, case, route, journey)
     digest = observe.digest(records.canonical(chosen))
+    confirmed_baseline, passages = choose_passages(run, case, confirmed_baseline, confirmed_rows, chosen, generation)
 
     with publication.Movement(case.root / publication.DATA) as movement, WriterActor(run, case, 'guard-first') as writer:
         movement.watch_passive(case.root, confirmed_baseline)
@@ -436,22 +580,28 @@ def guard_first(run, case, route, journey):
             # Both process creation orders are exercised. Each actor stays at
             # its authenticated ready pause until the same winning proposal is held.
             if route == 'campaign':
-                winner = actors.enter_context(ReservationActor(run, case, 'reserve'))
+                winner = actors.enter_context(ReservationActor(run, case, 'reserve-recorded'))
                 loser = actors.enter_context(ReservationActor(run, case, 'race-lose'))
             else:
                 loser = actors.enter_context(ReservationActor(run, case, 'race-lose'))
-                winner = actors.enter_context(ReservationActor(run, case, 'reserve'))
+                winner = actors.enter_context(ReservationActor(run, case, 'reserve-recorded'))
+            winner.reply()
+            winner.paused('passages-reopened', digest)
+            case.unchanged(confirmed_baseline)
+            require(ledger(case, confirmed_baseline, generation, passages=passages) is None)
+            observe_events(movement, case, {LOCK: CLOSE})
+            report['reservationPassageReopens'] += 1
             winner.reply()
             winner.materials('HELD')
             proof = winner.payload('reservation-before-commit', digest)
             held = case.snapshot()
-            unchanged_files(confirmed_baseline, held, added=(LOCK, JOURNAL))
-            require(ledger(case, held, generation) is None and materials_rows(case) == confirmed_rows)
+            unchanged_files(confirmed_baseline, held, added=(JOURNAL,))
+            require(ledger(case, held, generation, passages=passages) is None and materials_rows(case) == confirmed_rows)
             require_actor_inode(winner, case, ORIGINAL, held[ORIGINAL])
             require_actor_inode(winner, case, LOCK, held[LOCK], flock=True)
             require_actor_inode(winner, case, LEDGER, held[LEDGER])
             report['reservationOriginalLockChecks'] += 1
-            observe_events(movement, case, {ORIGINAL: CLOSE, LEDGER: CLOSE, JOURNAL: SIDECAR, LOCK: LOCK_CREATION})
+            observe_events(movement, case, {ORIGINAL: CLOSE, LEDGER: CLOSE, JOURNAL: SIDECAR, LOCK: CLOSE})
             loser.reply()
             loser.paused('reservation-refused')
             require_actor_inode(winner, case, ORIGINAL, held[ORIGINAL])
@@ -465,28 +615,27 @@ def guard_first(run, case, route, journey):
             case.unchanged(held)
             require_actor_inode(winner, case, ORIGINAL, held[ORIGINAL])
             require_actor_inode(winner, case, LEDGER, held[LEDGER])
-            require(ledger(case, held, generation) is None and materials_rows(case) == confirmed_rows)
+            require(ledger(case, held, generation, passages=passages) is None and materials_rows(case) == confirmed_rows)
             observe_events(movement, case, {ORIGINAL: CLOSE, **writer_source_closes(route, 'whole')})
             report['reservationWriterGuardFirstBlocks'] += 1
             winner.reply()
             winner.payload('reservation-after-commit', digest, proof)
             committed = case.snapshot()
-            unchanged_files(confirmed_baseline, committed, changed=(LEDGER,), added=(LOCK,))
+            unchanged_files(confirmed_baseline, committed, changed=(LEDGER,))
             require(committed[LOCK] == held[LOCK])
             require(committed[LEDGER] != confirmed_baseline[LEDGER])
             require_actor_inode(winner, case, ORIGINAL, committed[ORIGINAL])
             require_actor_inode(winner, case, LOCK, committed[LOCK], flock=True)
             require(reserved_owner(case.root / LEDGER, committed[LEDGER]) is None, 'RESERVATION_LOCK')
             report['reservationOriginalLockChecks'] += 1
-            reservation = ledger(case, committed, generation, chosen, proof)
+            reservation = ledger(case, committed, generation, chosen, proof, passages=passages)
             require(materials_rows(case) == confirmed_rows)
             observe_events(movement, case, {LEDGER: WRITES, JOURNAL: SIDECAR})
             winner.reply()
-            winner.materials('HELD')  # the proposed second operation cannot allocate another row
             winner.paused('reservation-confirmed', digest)
             require(reserved_owner(case.root / ORIGINAL, committed[ORIGINAL]) is None, 'RESERVATION_LOCK')
             case.unchanged(committed)
-            require(ledger(case, committed, generation, chosen, proof) == reservation)
+            require(ledger(case, committed, generation, chosen, proof, passages=passages) == reservation)
             winner.finish()
             case.unchanged(committed)
             observe_events(movement, case, {ORIGINAL: CLOSE, LEDGER: CLOSE, LOCK: CLOSE, JOURNAL: SIDECAR})
@@ -499,7 +648,7 @@ def guard_first(run, case, route, journey):
                                         **writer_source_closes(route, 'whole')})
     run.no_actors()
     report['reservationWriterAfterRelease'] += 1
-    require(ledger(case, final, generation, chosen, proof) == reservation)
+    require(ledger(case, final, generation, chosen, proof, passages=passages) == reservation)
     for _ in range(2):
         with publication.Movement(case.root / publication.DATA) as movement, ReservationActor(run, case, 'cold') as reader:
             movement.watch_passive(case.root, final)
@@ -511,6 +660,7 @@ def guard_first(run, case, route, journey):
             movement.quiet()
         run.no_actors()
         case.unchanged(final)
-        require(ledger(case, final, generation, chosen, proof) == reservation and materials_rows(case) == final_rows)
+        require(ledger(case, final, generation, chosen, proof, passages=passages) == reservation and materials_rows(case) == final_rows)
         report['reservationColdReads'] += 1
+        report['reservationPassageColdReads'] += 1
     settle_case(run, case, final)

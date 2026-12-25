@@ -382,19 +382,37 @@ struct LedgerState {
     store: Option<AdmissionStoreCustody>,
 }
 
+#[cfg(test)]
 fn verify_schema(db: &Connection) -> Result<()> {
+    verify_version_schema(db, VERSION)
+}
+
+fn verify_version_schema(db: &Connection, expected_version: i64) -> Result<()> {
+    let schemas = [
+        ("inspection_profile", PROFILE_SCHEMA),
+        ("inspection_reservations", RESERVATION_SCHEMA),
+        ("inspection_reservations_by_file", BINDING_INDEX),
+    ];
+    #[cfg(target_os = "linux")]
+    let schemas = match expected_version {
+        VERSION => schemas.to_vec(),
+        passages::VERSION => schemas.into_iter().chain(passages::SCHEMA).collect(),
+        _ => return Err(CustodyUnavailable),
+    };
+    #[cfg(not(target_os = "linux"))]
+    if expected_version != VERSION {
+        return Err(CustodyUnavailable);
+    }
     let (application, version, objects): (i64, i64, i64) = db.query_row(
         "SELECT application_id,user_version,(SELECT count(*) FROM sqlite_schema WHERE sql IS NOT NULL) FROM pragma_application_id,pragma_user_version",
         [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     ).checked()?;
-    if (application, version, objects) != (APPLICATION, VERSION, 3) {
+    if (application, version, usize::try_from(objects).checked()?)
+        != (APPLICATION, expected_version, schemas.len())
+    {
         return Err(CustodyUnavailable);
     }
-    for (name, expected) in [
-        ("inspection_profile", PROFILE_SCHEMA),
-        ("inspection_reservations", RESERVATION_SCHEMA),
-        ("inspection_reservations_by_file", BINDING_INDEX),
-    ] {
+    for (name, expected) in schemas {
         let sql: String = db
             .query_row("SELECT sql FROM sqlite_schema WHERE name=?1", [name], |r| {
                 r.get(0)
@@ -408,7 +426,7 @@ fn verify_schema(db: &Connection) -> Result<()> {
 }
 
 fn ledger_head(db: &Connection, profile: &ProvisionRecord) -> Result<(i64, Option<String>)> {
-    verify_schema(db)?;
+    verify_version_schema(db, profile.version)?;
     let (generation, count, first): (String, i64, Option<String>) = db.query_row(
         "SELECT generation,reservations,first_operation FROM inspection_profile WHERE singleton=1",
         [], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?)),
@@ -1213,7 +1231,14 @@ mod ordinary_tests;
 mod ordinary;
 #[cfg(target_os = "linux")]
 pub(crate) use ordinary::{
-    ChildWitnesses, SettledInspection, create_reserved_child, read_settled_child,
+    ChildWitnesses, SettledInspection, append_required_passages, create_reserved_child,
+    read_required_passages, read_settled_child,
 };
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use ordinary::{read_first_child, reserve_first_child};
+
+#[cfg(target_os = "linux")]
+#[path = "native_custody/passages.rs"]
+mod passages;
+#[cfg(target_os = "linux")]
+pub(crate) use passages::{PassageAppend, PassageClaim, PassageConfirmation, PassagePositions};

@@ -985,6 +985,7 @@ PUBLICATION_COUNTS = (
     "reservationWriterFirstRefusals", "reservationWriterGuardFirstBlocks", "reservationWriterAfterRelease",
     "reservationPeerRefusals", "reservationConfirmed", "reservationColdReads", "reservationEmptyReads",
     "reservationOriginalLockChecks", "reservationUnpublishedRows",
+    "reservationPassageConfirmations", "reservationPassageReopens", "reservationPassageColdReads",
     "laterSaveCases", "laterSaveWriterActors", "laterSaveColdActors", "laterSaveReservationActors",
     "laterSavePreparations", "laterSaveDraftBaselines", "laterSavePublishedBaselines",
     "laterSaveWriterFirstMaterialsRefusals", "laterSaveWriterFirstOwnerRefusals",

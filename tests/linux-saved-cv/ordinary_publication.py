@@ -824,6 +824,20 @@ INSPECTION_CHILD = observe.WORKSPACE + "/saved-cv-inspection"
 INSPECTION_PROVISION = INSPECTION_CHILD + "/saved-cv-inspection-provision.json"
 INSPECTION_LEDGER = INSPECTION_CHILD + "/saved-cv-inspection-custody.sqlite3"
 
+INSPECTION_CUSTODY_VERSION = 2
+INSPECTION_LEDGER_LIMIT = 1024 * 1024
+INSPECTION_SCHEMA_V1 = {
+    "inspection_profile": "CREATE TABLE inspection_profile(singleton INTEGER PRIMARY KEY CHECK(singleton=1),generation TEXT NOT NULL,reservations INTEGER NOT NULL CHECK(reservations>=0),first_operation TEXT) STRICT",
+    "inspection_reservations": "CREATE TABLE inspection_reservations(ordinal INTEGER PRIMARY KEY,operation TEXT NOT NULL UNIQUE,file_version TEXT NOT NULL,attempt TEXT NOT NULL UNIQUE,payload TEXT NOT NULL,digest TEXT NOT NULL,phase INTEGER NOT NULL CHECK(phase IN (0,1,2))) STRICT",
+    "inspection_reservations_by_file": "CREATE INDEX inspection_reservations_by_file ON inspection_reservations(file_version,ordinal)",
+}
+INSPECTION_SCHEMA_V2 = {
+    **INSPECTION_SCHEMA_V1,
+    "inspection_passage_head": "CREATE TABLE inspection_passage_head(singleton INTEGER PRIMARY KEY CHECK(singleton=1),generation TEXT NOT NULL,confirmations INTEGER NOT NULL CHECK(confirmations BETWEEN 0 AND 256),last_digest TEXT) STRICT",
+    "inspection_passages": "CREATE TABLE inspection_passages(ordinal INTEGER PRIMARY KEY,operation TEXT NOT NULL UNIQUE,file_version TEXT NOT NULL,payload TEXT NOT NULL,digest TEXT NOT NULL) STRICT",
+}
+INSPECTION_SCHEMAS = {1: INSPECTION_SCHEMA_V1, INSPECTION_CUSTODY_VERSION: INSPECTION_SCHEMA_V2}
+
 
 class InspectionActor(Actor):
     def __init__(self, run, case, action):
@@ -877,7 +891,37 @@ def require_inspection_events(events, control_watch, workspace_watch):
     require(events == pair + [creation] + pair, "INSPECTION_SEQUENCE")
 
 
-def verify_inspection(case, before, current, previous_chain, previous_terminal, binding_digest, *, ledger_path=None):
+def verify_inspection_provision(case, inventory, generation, custody_version=INSPECTION_CUSTODY_VERSION):
+    require(type(custody_version) is int and custody_version in INSPECTION_SCHEMAS
+            and observe.canonical_uuid(generation), "INSPECTION_RECORDS")
+    parent = inventory[INSPECTION_CHILD]
+
+    def pair(leaf):
+        entry = inventory[leaf]
+        return [[parent.device, parent.inode], [entry.device, entry.inode]]
+
+    expected = {"version": custody_version, "generation": generation,
+                "ledger": pair(INSPECTION_LEDGER), "provision": pair(INSPECTION_PROVISION)}
+    require(case.read(INSPECTION_PROVISION, 1024) == records.canonical(expected), "INSPECTION_RECORDS")
+
+
+def verify_inspection_schema(db, custody_version=INSPECTION_CUSTODY_VERSION):
+    require(type(custody_version) is int and custody_version in INSPECTION_SCHEMAS, "INSPECTION_RECORDS")
+    expected = INSPECTION_SCHEMAS[custody_version]
+    require(db.execute("PRAGMA user_version").fetchone() == (custody_version,), "INSPECTION_RECORDS")
+    actual = observe.rows(db, "SELECT name,sql FROM sqlite_schema WHERE sql IS NOT NULL", len(expected))
+    require(len(actual) == len(expected) and dict(actual) == expected, "INSPECTION_RECORDS")
+
+
+def verify_empty_inspection_passages(db, generation, custody_version=INSPECTION_CUSTODY_VERSION):
+    if custody_version == INSPECTION_CUSTODY_VERSION:
+        head = observe.rows(db, "SELECT singleton,generation,confirmations,last_digest FROM inspection_passage_head", 1)
+        require(head == [(1, generation, 0, None)], "INSPECTION_RECORDS")
+        require(not observe.rows(db, "SELECT ordinal FROM inspection_passages", 0), "INSPECTION_RECORDS")
+
+
+def verify_inspection(case, before, current, previous_chain, previous_terminal, binding_digest, *, ledger_path=None,
+                      custody_version=INSPECTION_CUSTODY_VERSION):
     require(set(current) == set(before) | {INSPECTION_CHILD, INSPECTION_PROVISION, INSPECTION_LEDGER}, "INSPECTION_RECORDS")
     for leaf, entry in before.items():
         actual = current[leaf]
@@ -907,23 +951,15 @@ def verify_inspection(case, before, current, previous_chain, previous_terminal, 
                         chainLength=len(prefix), chainDigest=observe.digest(prefix), **extra)
         term_prev = records.frame(expected)
         require(term_frames[index][1] == term_prev, "INSPECTION_RECORDS")
-    parent = current[INSPECTION_CHILD]
-    def pair(leaf):
-        entry = current[leaf]
-        return [[parent.device,parent.inode], [entry.device,entry.inode]]
-    raw = case.read(INSPECTION_PROVISION, 8192)
-    require(raw == records.canonical({"version": 1, "generation": generation,
-                                     "ledger": pair(INSPECTION_LEDGER), "provision": pair(INSPECTION_PROVISION)}), "INSPECTION_RECORDS")
-    with observe.reader(case.root / INSPECTION_LEDGER if ledger_path is None else ledger_path, 0x4b434943) as db:
-        require(db.execute("PRAGMA user_version").fetchone() == (1,), "INSPECTION_RECORDS")
-        require(observe.rows(db, "SELECT singleton,generation,reservations,first_operation FROM inspection_profile", 1) == [(1,generation,0,None)], "INSPECTION_RECORDS")
+    verify_inspection_provision(case, current, generation, custody_version)
+    path = case.root / INSPECTION_LEDGER if ledger_path is None else ledger_path
+    require(0 < path.stat().st_size <= INSPECTION_LEDGER_LIMIT, "INSPECTION_RECORDS")
+    with observe.reader(path, 0x4b434943) as db:
+        verify_inspection_schema(db, custody_version)
+        require(observe.rows(db, "SELECT singleton,generation,reservations,first_operation FROM inspection_profile", 1)
+                == [(1, generation, 0, None)], "INSPECTION_RECORDS")
         require(not observe.rows(db, "SELECT * FROM inspection_reservations", 0), "INSPECTION_RECORDS")
-        expected_schema = {
-            "inspection_profile": "CREATE TABLE inspection_profile(singleton INTEGER PRIMARY KEY CHECK(singleton=1),generation TEXT NOT NULL,reservations INTEGER NOT NULL CHECK(reservations>=0),first_operation TEXT) STRICT",
-            "inspection_reservations": "CREATE TABLE inspection_reservations(ordinal INTEGER PRIMARY KEY,operation TEXT NOT NULL UNIQUE,file_version TEXT NOT NULL,attempt TEXT NOT NULL UNIQUE,payload TEXT NOT NULL,digest TEXT NOT NULL,phase INTEGER NOT NULL CHECK(phase IN (0,1,2))) STRICT",
-            "inspection_reservations_by_file": "CREATE INDEX inspection_reservations_by_file ON inspection_reservations(file_version,ordinal)",
-        }
-        require(dict(observe.rows(db, "SELECT name,sql FROM sqlite_schema WHERE sql IS NOT NULL", 3)) == expected_schema, "INSPECTION_RECORDS")
+        verify_empty_inspection_passages(db, generation, custody_version)
     return generation
 
 

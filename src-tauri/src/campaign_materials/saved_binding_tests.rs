@@ -634,6 +634,7 @@ fn bundled_binding_command_only_serves_the_local_main_window() {
         .invoke_handler(tauri::generate_handler![
             inspection::check_saved_campaign_cv_inspection,
             inspection::setup_saved_campaign_cv_inspection,
+            inspection::saved_campaign_cv_passages,
             campaign_materials_commands::read_saved_campaign_cv_binding,
             campaign_materials_commands::compare_saved_campaign_cv_text
         ])
@@ -714,6 +715,14 @@ fn bundled_binding_command_only_serves_the_local_main_window() {
             (
                 "setup_saved_campaign_cv_inspection",
                 json!({"input": {"action":"prepare","reference":input}}),
+            ),
+            (
+                "saved_campaign_cv_passages",
+                json!({"input": {"action":"prepare","reference":input}}),
+            ),
+            (
+                "saved_campaign_cv_passages",
+                json!({"input": {"action":"read","reference":input}}),
             ),
         ] {
             assert!(invoke(command, &other, LOCAL, request.clone()).is_err());

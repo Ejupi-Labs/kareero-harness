@@ -346,10 +346,32 @@ pub(crate) fn open_inspection_custody_read(
     root: &Path,
     leaf: &'static str,
 ) -> Result<Option<BoundDatabase>, VacancyError> {
+    open_existing_inspection_ledger(root, leaf, false)
+}
+
+/// Only the existing inspection ledger can receive confirmed passage positions.
+/// The caller keeps the original ledger and inspection lock held across this open.
+#[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
+pub(crate) fn open_inspection_custody_write(
+    root: &Path,
+    leaf: &'static str,
+) -> Result<Option<BoundDatabase>, VacancyError> {
+    if leaf != "saved-cv-inspection-custody.sqlite3" {
+        return Err(VacancyError::store());
+    }
+    open_existing_inspection_ledger(root, leaf, true)
+}
+
+#[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
+fn open_existing_inspection_ledger(
+    root: &Path,
+    leaf: &'static str,
+    writable: bool,
+) -> Result<Option<BoundDatabase>, VacancyError> {
     let guard = INSPECTION_CUSTODY_LOCK
         .try_lock()
         .map_err(|_| VacancyError::store())?;
-    let bound = open_guarded(root, leaf, false, false, guard)?;
+    let bound = open_guarded(root, leaf, writable, false, guard)?;
     if let Some(bound) = &bound {
         bound.db.pragma_update(None, "trusted_schema", "OFF")?;
         bound.recheck()?;
@@ -649,6 +671,41 @@ pub(crate) mod tests {
             assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
             record("unchanged after reopen");
         }
+
+        // This is the live passage writer's mutex and existing-only opener.
+        const LEAF: &str = "saved-cv-inspection-custody.sqlite3";
+        let dir = tempfile::tempdir().unwrap();
+        let writer = || open_inspection_custody_write(dir.path(), LEAF);
+        assert!(writer().unwrap().is_none());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        assert!(open_inspection_custody_write(dir.path(), "materials.sqlite3").is_err());
+        let database = open(dir.path(), LEAF, true, StoreKind::InspectionCustody)
+            .unwrap()
+            .unwrap();
+        database
+            .db
+            .execute_batch("CREATE TABLE fixture(value INTEGER)")
+            .unwrap();
+        assert!(writer().is_err());
+        drop(database);
+        let before = std::fs::read(dir.path().join(LEAF)).unwrap();
+        let ledger = writer().unwrap().unwrap();
+        assert!(original_handle(&ledger.db));
+        assert_eq!(
+            ledger
+                .db
+                .query_row("PRAGMA trusted_schema", [], |row| row.get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        assert!(open_inspection_custody_read(dir.path(), LEAF).is_err());
+        ledger.recheck().unwrap();
+        drop(ledger);
+        let journal = dir.path().join(format!("{LEAF}-journal"));
+        std::fs::write(&journal, b"unresolved").unwrap();
+        assert!(writer().is_err());
+        assert_eq!(std::fs::read(&journal).unwrap(), b"unresolved");
+        assert_eq!(std::fs::read(dir.path().join(LEAF)).unwrap(), before);
     }
 
     /// The child attempts an immediate transaction and rolls it back if it can acquire the writer.

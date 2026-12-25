@@ -4,6 +4,23 @@ use serde_json::json;
 use std::{cell::RefCell, panic::AssertUnwindSafe};
 
 #[test]
+fn same_words_at_two_body_positions_can_hold_separate_confirmed_roles() {
+    let repeated = json!({"style":"body","text":"Maintained systems","source":{"kind":"fact"}});
+    let passages = json!([
+        {"style":"title","text":"Title","source":{"kind":"fact"}},
+        {"style":"body","text":"Vacancy","source":{"kind":"opportunity"}},
+        repeated,
+        {"style":"heading","text":"Experience","source":{"kind":"fact"}},
+        {"style":"body","text":"  ","source":{"kind":"narrative"}},
+        {"style":"body","text":"Profile","source":{"kind":"narrative"}},
+        repeated,
+    ]);
+    let (first, last) = super::passage_positions(&passages);
+    assert_eq!(first, json!({"name":3,"contact":[3],"essential":[3]}));
+    assert_eq!(last, json!({"name":3,"contact":[7],"essential":[3,7]}));
+}
+
+#[test]
 fn recovery_observes_ordinary_check_before_entering_private_diagnostics() {
     for (mode, state) in [
         ("cold", "reserved"),

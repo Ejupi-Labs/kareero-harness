@@ -65,7 +65,7 @@ fn workspace_identity_is_only_shown_if_the_complete_native_location_can_be_read(
     }
 }
 
-fn goal_profile() -> (tempfile::TempDir, Caller, Entries, Uuid) {
+pub(super) fn goal_profile() -> (tempfile::TempDir, Caller, Entries, Uuid) {
     let directory = tempfile::tempdir().unwrap();
     let profile = directory.path().join("workspace");
     let id = Uuid::new_v4();

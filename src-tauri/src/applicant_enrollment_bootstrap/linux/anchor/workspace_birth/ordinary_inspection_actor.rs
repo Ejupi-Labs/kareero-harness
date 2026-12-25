@@ -102,6 +102,219 @@ fn observe_recovery<T>(
     (observed, diagnostic())
 }
 
+// Use only verified body positions in the disposable document. The test
+// deliberately changes the roles, never the source text or its order.
+fn passage_positions(paragraphs: &Value) -> (Value, Value) {
+    let choices: Vec<_> = paragraphs
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .filter_map(|(index, paragraph)| {
+            (paragraph["style"] == "body"
+                && matches!(
+                    paragraph["source"]["kind"].as_str(),
+                    Some("fact" | "narrative")
+                )
+                && !paragraph["text"].as_str()?.trim().is_empty())
+            .then_some(index + 1)
+        })
+        .collect();
+    let first = *choices.first().expect("a name passage");
+    let last = *choices.last().expect("another contact passage");
+    assert!(first < last);
+    (
+        json!({"name":first,"contact":[first],"essential":[first]}),
+        json!({"name":first,"contact":[last],"essential":[first,last]}),
+    )
+}
+
+fn exercise_passages(root: &Path, goal: &str, receipts: &[Value], cold: bool) {
+    use crate::campaign_materials_commands::inspection::passage_actions;
+    let entries = Arc::new(Entries::default());
+    let offers = Arc::new(Offers::default());
+    let caller = Caller {
+        window: "main".into(),
+        profile: root.to_owned(),
+    };
+    let open = || {
+        entries
+            .accept_goal(
+                &caller,
+                entries.begin_open().unwrap(),
+                Uuid::parse_str(goal).unwrap(),
+            )
+            .unwrap()
+    };
+    open();
+    let history = |index: usize| {
+        json!({"kind":"history", "goalId":goal,
+        "operation":receipts[index]["revision"], "document":receipts[index]["document"]})
+    };
+    let original = history(0);
+    let sibling = history(2);
+    let receipt = json!({"kind":"draft_receipt","goalId":goal,"receipt":receipts[0]});
+    let run = |action: &str,
+               reference: &Value,
+               operation: Option<&Value>,
+               positions: Option<&Value>,
+               expected: &str| {
+        let mut input = json!({"action":action,"reference":reference});
+        if let Some(operation) = operation {
+            input["operationId"] = operation.clone();
+        }
+        if let Some(positions) = positions {
+            input["positions"] = positions.clone();
+        }
+        let reply = tauri::async_runtime::block_on(passage_actions::request(
+            root.to_owned(),
+            "main",
+            &entries,
+            &offers,
+            &input,
+        ));
+        let value = serde_json::to_value(reply).unwrap();
+        assert_eq!(value["state"], expected, "passage action {action}");
+        value
+    };
+    let uninspected = || {
+        request(
+            root,
+            &entries,
+            &offers,
+            false,
+            original.clone(),
+            "uninspected",
+        )
+    };
+    let binding = uninspected()["binding"].clone();
+    let returned = run("read", &original, None, None, "read");
+    assert_eq!(returned["binding"], binding);
+    assert_eq!(run("read", &receipt, None, None, "read"), returned);
+    let (first, changed) = passage_positions(&returned["paragraphs"]);
+    let peer = run("read", &sibling, None, None, "read");
+    assert_ne!(peer["binding"]["fileVersionId"], binding["fileVersionId"]);
+    assert_eq!(peer["binding"]["contentDigest"], binding["contentDigest"]);
+    assert_eq!(peer["confirmation"], Value::Null);
+    let read_exact = |operation: &Value| {
+        let exact = run("check", &original, Some(operation), None, "checked");
+        assert_eq!(exact["binding"], binding);
+        assert_eq!(exact["paragraphs"], returned["paragraphs"]);
+        assert_eq!(exact["confirmation"]["operation"], *operation);
+        run("check", &sibling, Some(operation), None, "unconfirmed");
+        exact["confirmation"].clone()
+    };
+    if cold {
+        let latest = &returned["confirmation"];
+        assert_eq!(latest["revision"], 2);
+        assert_eq!(latest["positions"], changed);
+        assert_eq!(read_exact(&latest["operation"]), *latest);
+        let earlier = read_exact(&latest["predecessor"]);
+        assert_eq!(earlier["revision"], 1);
+        assert_eq!(earlier["positions"], first);
+        assert_eq!(earlier["predecessor"], Value::Null);
+        assert_eq!(uninspected()["binding"], binding);
+        pause("passages-reopened", Some(&binding));
+    } else {
+        assert_eq!(returned["confirmation"], Value::Null);
+        let prepare = |previous: &Value| {
+            let prepared = run("prepare", &original, None, None, "prepared");
+            assert_eq!(prepared["binding"], binding);
+            assert_eq!(prepared["paragraphs"], returned["paragraphs"]);
+            assert_eq!(prepared["previous"], *previous);
+            prepared["operationId"].clone()
+        };
+        let empty = Value::Null;
+        let cancel = prepare(&empty);
+        run("cancel", &original, Some(&cancel), None, "cancelled");
+        run(
+            "confirm",
+            &original,
+            Some(&cancel),
+            Some(&first),
+            "unconfirmed",
+        );
+        let retired = prepare(&empty);
+        open();
+        run(
+            "confirm",
+            &original,
+            Some(&retired),
+            Some(&first),
+            "unconfirmed",
+        );
+        let invalid = prepare(&empty);
+        let title = json!({"name":1,"contact":[1],"essential":[1]});
+        assert_eq!(returned["paragraphs"][0]["style"], "title");
+        run(
+            "confirm",
+            &original,
+            Some(&invalid),
+            Some(&title),
+            "unconfirmed",
+        );
+        assert_eq!(run("read", &original, None, None, "read"), returned);
+
+        let superseded = prepare(&empty);
+        let id = prepare(&empty);
+        run(
+            "confirm",
+            &original,
+            Some(&superseded),
+            Some(&first),
+            "unconfirmed",
+        );
+        run("confirm", &sibling, Some(&id), Some(&first), "unconfirmed");
+        run("confirm", &receipt, Some(&id), Some(&first), "unconfirmed");
+        // Discard the first result and recover the exact operation without
+        // asking the caller to choose those roles, or to save, a second time.
+        drop(run(
+            "confirm",
+            &original,
+            Some(&id),
+            Some(&first),
+            "confirmed",
+        ));
+        let confirmed = read_exact(&id);
+        assert_eq!(confirmed["positions"], first);
+        assert_eq!(confirmed["revision"], 1);
+        assert!(confirmed["confirmedAtMs"].as_i64().unwrap() > 0);
+        run(
+            "confirm",
+            &original,
+            Some(&id),
+            Some(&changed),
+            "unconfirmed",
+        );
+        assert_eq!(uninspected()["binding"], binding);
+        pause("passages-confirmed", Some(&binding));
+
+        let replacement = prepare(&confirmed);
+        let changed_read = run(
+            "confirm",
+            &original,
+            Some(&replacement),
+            Some(&changed),
+            "confirmed",
+        );
+        let current = &changed_read["confirmation"];
+        assert_eq!(current["positions"], changed);
+        assert_eq!(current["revision"], 2);
+        assert_eq!(current["operation"], replacement);
+        assert_eq!(current["predecessor"], id);
+        assert_eq!(read_exact(&id), confirmed);
+        assert_eq!(read_exact(&replacement), *current);
+        assert_eq!(
+            run("read", &receipt, None, None, "read")["confirmation"],
+            *current
+        );
+        assert_eq!(run("read", &sibling, None, None, "read"), peer);
+        assert_eq!(uninspected()["binding"], binding);
+        pause("passages-corrected", Some(&binding));
+    }
+    entries.teardown("main");
+}
+
 fn after_confirmation(
     mode: &str,
     result: ReservationResult,
@@ -111,7 +324,7 @@ fn after_confirmation(
     assert_eq!(result, ReservationResult::Confirmed);
     match mode {
         "reserve-withheld" => withheld(),
-        "reserve" => normal(),
+        "reserve" | "reserve-recorded" => normal(),
         _ => panic!("unsupported first reservation producer"),
     }
 }
@@ -345,21 +558,20 @@ fn first_reservation_actor() {
                     Some(&serde_json::to_value(&entry.reservation.request.binding).unwrap()),
                 );
             }
-            "empty" | "lock-without-proof" => {
+            "empty" => {
                 let custody = custody.expect("readable unused private ledger");
                 assert!(
                     custody.operation.is_none()
                         && custody.latest_for_binding.is_none()
                         && custody.store.is_none()
                 );
-                // A diagnostic empty ledger cannot upgrade a public hold on
-                // an existing lock that has no attributable reservation.
-                let point = if mode == "empty" {
-                    "reservation-empty"
-                } else {
-                    "reservation-lock-without-proof"
-                };
-                pause(point, None);
+                pause("reservation-empty", None);
+            }
+            "lock-without-proof" => {
+                // In version two a complete lock with neither a confirmation
+                // nor a reservation has no attributable owner, even privately.
+                assert!(custody.is_none());
+                pause("reservation-lock-without-proof", None);
             }
             "unresolved" => {
                 assert!(
@@ -370,6 +582,8 @@ fn first_reservation_actor() {
             }
             _ => unreachable!("recovery case was already selected"),
         }
+    } else if mode == "choose-passages" {
+        exercise_passages(&root, goal, &receipts, false);
     } else if mode == "refuse" || mode == "race-lose" {
         let lookup = if mode == "race-lose" {
             &peer
@@ -421,7 +635,10 @@ fn first_reservation_actor() {
         assert_eq!(result, ReservationResult::Uncertain);
         pause("reservation-uncertain", None);
     } else {
-        assert!(matches!(mode.as_str(), "reserve" | "reserve-withheld"));
+        assert!(matches!(
+            mode.as_str(),
+            "reserve" | "reserve-withheld" | "reserve-recorded"
+        ));
         let binding = check(&root, &selected, &|| true).ok().unwrap().binding;
         let peer_binding = check(&root, &peer, &|| true).ok().unwrap().binding;
         assert_eq!(binding.content_digest, peer_binding.content_digest);
@@ -433,15 +650,20 @@ fn first_reservation_actor() {
                 .binding,
             binding
         );
-        assert_eq!(
-            qualify_first_reservation(
-                &root,
-                &selected,
-                |_, lock| proposal(&peer_binding, lock),
-                &|_| panic!("crossed original reached the commit")
-            ),
-            ReservationResult::Refused
-        );
+        if mode == "reserve-recorded" {
+            exercise_passages(&root, goal, &receipts, true);
+            // Exercise a crossed proposal with a real, already attributable
+            // lock. Never create an ownerless lock in a pristine control.
+            assert_eq!(
+                qualify_first_reservation(
+                    &root,
+                    &selected,
+                    |_, lock| proposal(&peer_binding, lock),
+                    &|_| panic!("crossed original reached the commit")
+                ),
+                ReservationResult::Refused
+            );
+        }
         let empty = read(&selected).expect("intact unused custody");
         assert!(
             empty.operation.is_none()

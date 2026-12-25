@@ -9,7 +9,7 @@ use crate::career_document_db::{original_handle, reserved_byte_held};
 use crate::saved_cv_inspection::contract::{SavedLineage, sha256};
 use historical_file::ClaimedDraft;
 
-// Compiled by the ordinary qualification feature but deliberately uncalled by the app.
+// The ordinary inspection command and reservation tests share this writer guard.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) mod reservation_guard;
 use crate::{
