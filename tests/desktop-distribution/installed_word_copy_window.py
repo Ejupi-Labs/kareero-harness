@@ -198,8 +198,8 @@ def caption_words(row):
 
 
 def require_inverse_inventory(tree):
-    require(bool(tree) and all(isinstance(row.get('label_for_ids'), tuple) for row in tree),
-            'library-checkbox')
+    require(bool(tree) and all(isinstance(row.get(key), tuple) for row in tree
+                               for key in ('label_for_ids', 'description_for_ids')), 'library-checkbox')
 
 
 def library_choice(tree, document):
@@ -239,13 +239,15 @@ def library_choice(tree, document):
             not {'EDITABLE', 'DEFUNCT'} & node['states'] and node['parent'] == node['actual_parent']
             for node in local_path
         ) and not any('EDITABLE' in index[key]['states'] for key in ancestors), 'library-caption')
-    require(not any(
-        row != target and row['id'] not in target_ancestors and
-        caption_id not in cv.ancestors(index, row) and caption_words(row) in ({caption}, {version})
-        and VISIBLE <= row['states'] for row in readable
-    ), 'library-caption')
+    def reject_duplicate_caption(legend_parts=()):
+        require(not any(
+            row != target and row['id'] not in target_ancestors and row not in legend_parts
+            and caption_id not in cv.ancestors(index, row) and caption_words(row) in ({caption}, {version})
+            and VISIBLE <= row['states'] for row in readable
+        ), 'library-caption')
+
     require(not any('CHECKED' in row['states'] for row in checkboxes if row != choice), 'library-selection')
-    require(not any(
+    require(target['label_for_ids'] == (choice['id'],) and not any(
         row != target and choice['id'] in row['label_for_ids']
         or row != choice and row['native_role'] in cv.CHECKBOXES and caption_id in row['label_ids']
         for row in tree
@@ -261,11 +263,13 @@ def library_choice(tree, document):
     groups = [row for row in tree if row['native_role'] in ROLE_GROUPS and (
         ' '.join(row['name'].split()) == f'Use as {caption}' or caption_id in row['label_ids']
         or in_file(row) and row['name'].startswith('Use as')
-        or row['id'] in target['label_for_ids']
+        or caption_id in row['description_ids'] or row['id'] in target['description_for_ids']
     )]
     if 'CHECKED' not in choice['states']:
         require(not groups, 'library-role-group-unchecked-present')
-        require(target['label_for_ids'] == (choice['id'],), 'library-checkbox')
+        require(not target['description_for_ids'] and not any(caption_id in row['description_ids'] for row in tree),
+                'library-role-labels')
+        reject_duplicate_caption()
         return choice, None
 
     require(bool(groups), 'library-role-group-checked-missing')
@@ -275,19 +279,47 @@ def library_choice(tree, document):
     require(VISIBLE <= group['states'] and not {'EDITABLE', 'DEFUNCT'} & group['states'],
             'library-role-group-state')
     require(' '.join(group['name'].split()) == f'Use as {caption}', 'library-role-group-caption')
-    require(len(group['label_ids']) in (1, 2), 'library-role-labels')
+    require(len(group['label_ids']) == 1, 'library-role-labels')
     legend_id = group['label_ids'][0]
     legend = index.get(legend_id)
-    require(legend_id != caption_id and group['label_ids'] in ((legend_id,), (legend_id, caption_id))
-            and legend is not None and legend['parent'] == legend['actual_parent'] == group['id']
-            and visible_local_label(tree, legend, group['pid'], 'Use as')
-            and legend['label_for_ids'] == (group['id'],), 'library-role-labels')
-    require(len(target['label_for_ids']) == 2 and
-            set(target['label_for_ids']) == {choice['id'], group['id']} and not any(
-                group['id'] in row['label_for_ids'] for row in tree if row not in (legend, target)
-            ), 'library-role-labels')
+    require(legend_id != caption_id and legend is not None
+            and legend['parent'] == legend['actual_parent'] == group['id']
+            and legend['label_for_ids'] == (group['id'],)
+            and not any(group['id'] in row['label_for_ids'] or legend_id in row['label_ids']
+                        for row in tree if row not in (legend, group)), 'library-role-labels')
+    require(group['description_ids'] == (caption_id,) and target['description_for_ids'] == (group['id'],)
+            and not any(group['id'] in row['description_for_ids'] for row in tree if row != target)
+            and not any(caption_id in row['description_ids'] for row in tree if row != group),
+            'library-role-labels')
+    legend_parts = role_legend_parts(tree, legend, group['pid'], caption)
+    reject_duplicate_caption(legend_parts)
     role_radios(tree, group)
     return choice, group
+
+
+def role_legend_parts(tree, legend, owner, caption):
+    full_name = f'Use as {caption}'
+
+    def local(row):
+        return (row['role'] in cv.VALUES and row['pid'] == owner and VISIBLE <= row['states']
+                and not {'EDITABLE', 'DEFUNCT'} & row['states'])
+
+    require(local(legend), 'library-role-labels')
+    parts = [row for row in cv.children(tree, legend) if cv.values(row)]
+    projection = [caption_words(row) for row in parts]
+    words = caption_words(legend)
+    if not parts:
+        require(words == {full_name}, 'library-role-labels')
+        return ()
+    require(all(local(row) and row['parent'] == row['actual_parent'] == legend['id'] for row in parts),
+            'library-role-labels')
+    # A bridge may expose the legend's visible prefix and its accessible suffix
+    # as two distinct local text objects. This never substitutes for the full
+    # native fieldset name, which has already been checked independently.
+    require((projection == [{full_name}] and words in (set(), {full_name}))
+            or (projection == [{'Use as'}, {caption}] and words in (set(), {'Use as'}, {full_name}, {'Use as', full_name})),
+            'library-role-labels')
+    return parts
 
 
 def visible_local_label(tree, label, pid, text):
@@ -386,7 +418,9 @@ def pick_document_with_inverse_labels(journey, document):
         return tuple(cv.form_context(tree, control, 'Saved documents') for control in (choice, target))
 
     def same_handles(current, expected):
-        return all(current[key] == expected[key] for key in ('id', 'parent', 'actual_parent', 'label_ids'))
+        keys = ('id', 'pid', 'native_role', 'parent', 'actual_parent',
+                'label_ids', 'label_for_ids', 'description_ids', 'description_for_ids')
+        return all(current[key] == expected[key] for key in keys)
 
     initial_context = choice_context(tree, initial)
 
@@ -425,8 +459,11 @@ def pick_document_with_inverse_labels(journey, document):
 
     def role_controls(tree, group):
         radios, labels = role_radios(tree, group)
-        legend = cv.index_nodes(tree)[group['label_ids'][0]]
-        return radios, [group, legend, *radios, *labels]
+        index = cv.index_nodes(tree)
+        legend = index[group['label_ids'][0]]
+        caption = index[group['description_ids'][0]]
+        suffix = role_legend_parts(tree, legend, group['pid'], ' '.join(group['name'].split()).removeprefix('Use as '))
+        return radios, [group, legend, caption, *suffix, *radios, *labels]
 
     def form_positions(tree, controls):
         return tuple(cv.form_context(tree, control, 'Saved documents') for control in controls)
@@ -441,7 +478,8 @@ def pick_document_with_inverse_labels(journey, document):
         require(current is not None and same_handles(current[0], checkbox) and current[1] is not None,
                 'library-role-pinned')
         radios, current_controls = role_controls(tree, current[1])
-        require(all(same_handles(node, original) for node, original in zip(current_controls, controls))
+        require(len(current_controls) == len(controls)
+                and all(same_handles(node, original) for node, original in zip(current_controls, controls))
                 and form_positions(tree, current_controls) == role_context, 'library-role-pinned')
         require(not any('CHECKED' in radio['states'] for radio in radios), 'library-role-initial')
         return [radios[0]]

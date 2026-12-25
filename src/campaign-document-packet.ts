@@ -398,7 +398,8 @@ export function createCampaignPacket(options: Options) {
       row.setAttribute('role', 'group');
       const choice = doc.createElement('div'); choice.className = 'packet-file-choice';
       const name = doc.createElement('label'); name.id = prefix + 'file-' + id;
-      name.textContent = `${d.filename} · ${d.format.toUpperCase()}\nVersion ${id}`;
+      const caption = `${d.filename} · ${d.format.toUpperCase()}\nVersion ${id}`;
+      name.textContent = caption;
       const check = doc.createElement('input'); check.type = 'checkbox'; check.dataset.packetFocus = 'doc-' + id;
       name.htmlFor = check.id = prefix + 'choice-' + id;
       function connectLabel(label: HTMLLabelElement, input: HTMLInputElement) {
@@ -438,8 +439,12 @@ export function createCampaignPacket(options: Options) {
       } else if (selected) {
         const roles = doc.createElement('fieldset');
         roles.className = 'packet-file-roles';
-        const legend = doc.createElement('legend'); legend.textContent = 'Use as'; legend.id = prefix + 'use-' + id;
-        roles.setAttribute('aria-labelledby', legend.id + ' ' + name.id);
+        const legend = doc.createElement('legend');
+        legend.textContent = 'Use as';
+        const suffix = doc.createElement('span'); suffix.className = 'visually-hidden';
+        suffix.textContent = ' ' + caption;
+        legend.append(suffix);
+        roles.setAttribute('aria-describedby', name.id);
         const prompt = doc.createElement('p'); prompt.textContent = 'Choose a role';
         roles.append(legend, prompt);
         const focusRole = (value: string) => 'role-' + id + '-' + value;

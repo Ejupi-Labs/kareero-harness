@@ -304,6 +304,30 @@ class PacketWindow(unittest.TestCase):
                     with self.assertRaises(actor.CopyFailure):
                         actor.library_choice(tree, FILE)
 
+    def test_legend_projection_can_split_visible_prefix_and_exact_local_suffix_without_renaming_group(self):
+        for fault in ('none', 'reversed', 'crossed parent', 'wrong suffix', 'wrong native group name'):
+            with self.subTest(fault=fault):
+                tree = library()
+                index = actor.cv.index_nodes(tree)
+                caption = index['caption']['name']
+                index['label']['name'] = 'Use as'
+                parts = [row('legend-prefix', 'label', 'text', 'Use as'),
+                         row('legend-suffix', 'label', 'text', caption)]
+                if fault == 'reversed':
+                    parts.reverse()
+                elif fault == 'crossed parent':
+                    parts[1]['actual_parent'] = 'file'
+                elif fault == 'wrong suffix':
+                    parts[1]['name'] = caption.replace(VERSION, PACKET)
+                elif fault == 'wrong native group name':
+                    index['role']['name'] = 'Use as'
+                tree.extend(parts)
+                if fault == 'none':
+                    self.assertIs(actor.library_choice(tree, FILE)[1], index['role'])
+                else:
+                    with self.assertRaises(actor.CopyFailure):
+                        actor.library_choice(tree, FILE)
+
     def test_wrapped_version_is_proved_inside_its_current_label_relationship(self):
         tree = wrapped_library()
         other_version = '22345678-1234-4234-8234-123456789abc'
