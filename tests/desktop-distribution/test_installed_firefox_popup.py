@@ -7016,7 +7016,6 @@ class FirefoxPopupControls(unittest.TestCase):
             for additional in (False, True):
                 with self.subTest(fault=fault, additional=additional):
                     session, clean, empty, _, _ = self.completed_permission_close(blank=True)
-                    frame = clean[1]
                     original = next(item for item in empty if item["role"] == "notification")
                     notice = dict(original, path=(0, 0, 3 if additional else 2), native_path="/unrecognized")
                     parent = (*notice["ancestors"], ("notification", notice["name"]))
@@ -7041,16 +7040,15 @@ class FirefoxPopupControls(unittest.TestCase):
                         notice["empty_native"] = False
                     observed = [*clean, *([original] if additional else []), notice, *nested]
                     self.extension_structure(observed)
-                    # Pass the same already matched data as close_panel, without
-                    # simulating a second snapshot or another key.
-                    context = firefox.permission_context(observed, PID)
-                    tree = firefox.native_menu_tree(observed, context, PID, "test-fixture")
+                    # Acquire the same original client rectangle and matched
+                    # inventories that close_panel receives in a real visit.
+                    session.snapshot = Mock(return_value=observed)
+                    rows, frame, tree = session.closing_surface()
                     scope = "additional" if additional else "sole"
                     category = "ambiguous" if fault == "foreign" else fault
-                    session.snapshot = Mock(side_effect=AssertionError("used a second observation"))
                     with self.failure(f"firefox-close-permission-before-dismissal-notification-{scope}-{category}"):
-                        session.prequit_permission_clear(observed, frame, tree, firefox.QuitPermissionStage.BEFORE_DISMISSAL)
-                    session.snapshot.assert_not_called()
+                        session.prequit_permission_clear(rows, frame, tree, firefox.QuitPermissionStage.BEFORE_DISMISSAL)
+                    session.snapshot.assert_called_once_with()
                     session.key.assert_not_called()
 
     def test_other_competing_permission_branches_preserve_the_observation_phase(self):
