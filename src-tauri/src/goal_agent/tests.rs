@@ -191,6 +191,7 @@ impl Fixture {
 
 #[derive(Default)]
 struct FakeMail {
+    accounts: AtomicUsize,
     sends: AtomicUsize,
     response: Mutex<Option<MailResult>>,
     checked: Mutex<Option<MailResult>>,
@@ -198,6 +199,7 @@ struct FakeMail {
 }
 impl Mail for FakeMail {
     fn account(&self, id: &str, generation: &str) -> Result<Account> {
+        self.accounts.fetch_add(1, Ordering::SeqCst);
         if id != "synthetic-account" || generation != "original-generation" {
             return Err(AgentError::new("account_unavailable"));
         }

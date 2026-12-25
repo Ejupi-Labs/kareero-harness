@@ -130,3 +130,21 @@ it('refuses another goal or listing in a returned native context', async () => {
   const wrong = { ...ctx, postings: [{ selection, source: { ...source, goalId: 'another' } }] };
   await expect(packetAdapter(async () => wrong).context(scope)).rejects.toThrow();
 });
+
+it('loads the provider context before offering a previous save or any application action', async () => {
+  const key = 'application-packet-pending.' + scope.goalId + '.' + scope.vacancyId;
+  localStorage.setItem(key, JSON.stringify(operation));
+  const f = setup();
+  f.calls.mockRejectedValueOnce(new Error('unavailable'));
+  const view = f.mount();
+  await wait();
+  expect([...f.doc.querySelectorAll('button')].map((item) => item.textContent)).toEqual([
+    'Load packet',
+    'Back to listing',
+  ]);
+  expect(localStorage.getItem(key)).toBe(JSON.stringify(operation));
+  await f.click('Load packet');
+  expect(f.doc.textContent).toContain('Check this save');
+  expect(f.calls.mock.calls.map(([command]) => command)).toEqual(['get_packet_context', 'get_packet_context']);
+  view.dispose();
+});

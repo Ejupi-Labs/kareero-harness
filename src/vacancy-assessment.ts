@@ -1,3 +1,4 @@
+import { manualPreparationEvidence } from './manual-preparation-evidence';
 import {
   createAssessmentAdapter,
   AssessmentError,
@@ -67,6 +68,7 @@ export function mountVacancyAssessment(
     return list;
   }
   function provenance(s: EvidenceSource) {
+    if (s.manualObservation) return manualPreparationEvidence(d, s);
     if (s.browserObservation) {
       const { payload, commitReceiptId, operationId, payloadSha256 } = s.browserObservation;
       const evidence = el('div');
@@ -123,7 +125,8 @@ export function mountVacancyAssessment(
           ['Evidence origin', f.origin],
           [
             'Source',
-            preview.source.browserObservation?.payload.source.kind ??
+            (preview.source.manualObservation ? 'Entered manually · unverified' : null) ??
+              preview.source.browserObservation?.payload.source.kind ??
               preview.source.source?.sourceName ??
               null,
           ],
@@ -133,7 +136,7 @@ export function mountVacancyAssessment(
       if (f.quote)
         a.append(
           el('blockquote', f.quote),
-          el('p', 'Interpretation confirmed ' + preview.interpretedAt, 'supporting'),
+          el('p', (preview.source.manualObservation ? 'Your interpretation recorded ' : 'Interpretation confirmed ') + preview.interpretedAt, 'supporting'),
         );
       a.append(el('p', f.reason));
       if (f.followUp) a.append(el('p', f.followUp, 'supporting'));
@@ -357,15 +360,18 @@ export function mountVacancyAssessment(
       unknown: 'No confirmed evidence',
       advertised: 'Use the advertised listing field',
     };
-    const hasPosting = !!(choice.source.source || choice.source.browserObservation);
-    if (choice.source.browserObservation) delete evidenceTypes.advertised;
+    const manual = choice.source.manualObservation;
+    const hasPosting = !!(choice.source.source || choice.source.browserObservation || manual?.excerpt);
+    if (choice.source.browserObservation || manual) delete evidenceTypes.advertised;
     if (hasPosting) evidenceTypes.quote = 'Use my interpretation of an exact excerpt';
     const mode = select('placementMode', evidenceTypes);
     placement.append(
       field('Placement evidence', mode),
       el(
         'p',
-        choice.source.browserObservation
+        manual
+          ? (manual.excerpt ? 'Use a literal passage of the entered excerpt and record your own interpretation.' : 'No excerpt was entered. The evidence remains unknown.')
+          : choice.source.browserObservation
           ? 'Confirm an exact passage if the original advert states the placement type.'
           : 'Advertised field: ' + (choice.source.advertisedType ?? 'unknown'),
         'supporting',
@@ -439,6 +445,12 @@ export function mountVacancyAssessment(
     }
     for (const [i, c] of choices.entries()) {
       const p = c.source.source;
+      if (c.source.manualObservation) {
+        const option = el('option', 'Entered manually · ' + c.source.listingTitle);
+        option.value = String(i);
+        options.append(option);
+        continue;
+      }
       if (c.source.browserObservation) {
         const o = el(
           'option',
@@ -537,6 +549,14 @@ export function mountVacancyAssessment(
           : null,
       };
       if (!draft.placement && !draft.pay && !draft.office) throw new Error('Choose at least one criterion.');
+      if (choice.source.manualObservation) {
+        const excerpt = choice.source.manualObservation.excerpt;
+        const placement = draft.placement?.evidence;
+        if (placement?.kind === 'advertised') throw new Error('An entered listing has no verified advertised field.');
+        const passages = [placement?.kind === 'quote' ? placement : null, draft.pay?.evidence, draft.office?.evidence];
+        if (passages.some(p => p && (!p.quote || !excerpt?.includes(p.quote))))
+          throw new Error('Use an exact passage of the entered excerpt or leave the evidence unknown.');
+      }
     } catch (e) {
       notice.textContent = (e as Error).message;
       return;

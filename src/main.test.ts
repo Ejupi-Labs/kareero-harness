@@ -1991,8 +1991,13 @@ describe('Reading saved opportunity results from the keyboard', () => {
       enteredAt: goal.createdAt, url: 'https://example.org/field' };
     manual.mockResolvedValueOnce({ listings: [listing], nextAfterListingId: id });
     const group = root.querySelector<HTMLElement>('.manual-shelf .saved-group')!;
-    group.querySelector('button')!.click(); await flush(); await flush();
-    const more = group.querySelector('button')!;
+    const pagination = () => group.querySelector<HTMLButtonElement>('.saved-pagination button')!;
+    pagination().click(); await flush(); await flush();
+    const listingActions = group.querySelectorAll<HTMLButtonElement>('.saved-actions button');
+    expect([...listingActions].map(action => action.textContent)).toEqual([
+      'Assess for this goal', 'Prepare application packet',
+    ]);
+    const more = pagination();
     expect(more.textContent).toBe('Load more linked listings');
     more.focus(); await flush();
     const page = deferred<unknown>();
@@ -2028,6 +2033,7 @@ describe('Reading saved opportunity results from the keyboard', () => {
       scroll.mockClear();
       if (moved) window.dispatchEvent(new WheelEvent('wheel', { deltaY: 10 }));
       page.resolve(null); await flush(); await flush();
+      expect(document.activeElement).toBe(pagination());
       expect(document.activeElement?.textContent).toBe('Try reading linked listings again');
       if (moved) expect(scroll).not.toHaveBeenCalled();
       else expect(scroll).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ top: anchored + 43 }));
