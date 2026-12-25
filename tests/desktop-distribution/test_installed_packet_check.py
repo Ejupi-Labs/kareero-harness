@@ -134,6 +134,7 @@ class InstalledPacketReceiptTests(unittest.TestCase):
             "packet-evidence-disclosure", "packet-evidence-scan",
             "packet-evidence-contribution", "packet-evidence-source",
             "packet-save-action", "packet-save-ready", "packet-save-timestamp",
+            "reopen-packet-history-unverified", "reopen-packet-history-pending",
             "reopen-packet-control", "reopen-packet-history", "reopen-packet-version",
             "reopen-packet-open", "reopen-packet-ready", "reopen-packet-timestamp",
             "reopen-packet-receipt-mismatch", "packet-export-action", "packet-export-scan",

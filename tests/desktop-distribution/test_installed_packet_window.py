@@ -64,6 +64,37 @@ def form_snapshot(field):
 
 
 class Observations(unittest.TestCase):
+    def test_cold_history_requires_the_verified_first_window_timestamp_before_open(self):
+        expected = "2026-01-02T03:04:05Z"
+        wrong = "2026-01-02T03:05:05Z"
+        for label in (f"Open version 1 · {wrong}", "Check this save",
+                      "The listing or saved versions could not be verified. Load the packet again or go back."):
+            with self.subTest(label=label):
+                driver = window.Window.__new__(window.Window)
+                driver.click = Mock()
+                driver.type = Mock()
+                driver.observe = Mock()
+                driver.no_delivery = Mock()
+                driver.manual_action = Mock(side_effect=["Assess for this goal", "Prepare application packet"])
+                driver.listing_details = Mock()
+                driver.read_assessment = Mock()
+                driver.read_timestamp = Mock(return_value=expected)
+                driver.return_focus = Mock()
+                driver.mark = Mock()
+                driver.expect = Mock(return_value=record(f"Open assessment from {expected}", "push button"))
+                driver.snapshot = Mock(return_value=[record("Application packet", "heading"),
+                                                    record(label, "push button")])
+                with patch.object(window.time, "sleep", side_effect=AssertionError("terminal result was polled again")):
+                    with self.assertRaises(CheckFailure) as refused:
+                        driver.reopen_and_export(expected)
+                self.assertIn(str(refused.exception), (
+                    "reopen-packet-receipt-mismatch", "reopen-packet-history-pending",
+                    "reopen-packet-history-unverified",
+                ))
+                self.assertEqual(driver.click.call_args_list[-1], call("Prepare application packet", "reopen-packet-control"))
+                driver.mark.assert_any_call("assessment-returned")
+                self.assertNotIn(call("original-packet-reopened"), driver.mark.call_args_list)
+
     def test_opening_failure_reports_only_fixed_visible_states(self):
         for label, reason in [
             ("Your place was kept. Choose the action again to continue.", "packet-open-moved"),

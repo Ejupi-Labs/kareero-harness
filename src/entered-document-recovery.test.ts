@@ -58,6 +58,8 @@ function fixture({ acknowledgement, contextReady }: { acknowledgement?: Promise<
   let committed: Saved | null = null;
   let review: Reviewed | undefined;
   let unavailable = false;
+  let versionUnavailable = false;
+  let contextGate = contextReady;
   let nextRequest = 20;
   const agentMutations: unknown[] = [];
   const unexpectedEffects: string[] = [];
@@ -94,7 +96,7 @@ function fixture({ acknowledgement, contextReady }: { acknowledgement?: Promise<
         return structuredClone(next);
       }
       case 'get_packet_context': {
-        if (contextReady) await contextReady;
+        if (contextGate) await contextGate;
         const item = itemFor(input);
         if (unavailable && item === original) throw { code: 'store_unavailable' };
         return { postings: [choiceFor(item)], facts: [fact], history: committed && item === original
@@ -126,7 +128,7 @@ function fixture({ acknowledgement, contextReady }: { acknowledgement?: Promise<
         return committed ? { status: 'saved', version: structuredClone(committed) } : { status: 'closed', operation };
       case 'get_application_packet':
         expect(input).toEqual({ ...scopeFor(original), operationId: operation.operationId });
-        return committed && structuredClone(committed);
+        return !versionUnavailable && committed ? structuredClone(committed) : null;
       case 'export_application_packet':
         expect(input).toEqual({ ...scopeFor(original), operationId: operation.operationId });
         expect(committed).not.toBeNull();
@@ -158,7 +160,15 @@ function fixture({ acknowledgement, contextReady }: { acknowledgement?: Promise<
     return { host, retire };
   }
   return { mount, sessions, agentMutations, unexpectedEffects, get saved() { return committed; },
-    loseCurrentFacts() { unavailable = true; } };
+    loseCurrentFacts() { unavailable = true; },
+    restoreCurrentFacts() { unavailable = false; },
+    loseSavedVersion() { versionUnavailable = true; },
+    delayContext() {
+      let finish!: () => void;
+      contextGate = new Promise<void>(resolve => { finish = resolve; });
+      return finish;
+    },
+  };
 }
 
 type View = ReturnType<ReturnType<typeof fixture>['mount']>;
@@ -462,3 +472,126 @@ for (const failed of [false, true]) {
     expect(view.host.querySelector('[aria-busy=true]')).toBeNull();
   });
 }
+
+describe.each(surface)('passive saved history from %s', entry => {
+  const historyLabel = 'Open version 1 · ' + savedAt;
+
+  async function saveBeforeReopening() {
+    const f = fixture({ acknowledgement: Promise.resolve() });
+    const first = f.mount();
+    await enter(first, entry, original);
+    await reviewEnteredPair(first);
+    await activate(button(packet(first), 'Save reviewed version'));
+    expect(button(packet(first), 'Export Word documents')).toBeTruthy();
+    expect(localStorage.getItem(storageKey(original))).toBeNull();
+    first.retire();
+    return f;
+  }
+
+  it.each(['layout scroll', 'deliberate reading'] as const)('shows the exact saved version after %s with no jump', async movement => {
+    const f = await saveBeforeReopening();
+    const settle = f.delayContext();
+    const view = f.mount();
+    await enter(view, entry, original);
+    const heading = packet(view).querySelector('h2')!;
+    expect(document.activeElement).toBe(heading);
+    const page = document.scrollingElement ?? document.documentElement;
+    const previous = page.scrollTop;
+    const user = movement === 'deliberate reading' ? button(packet(view), 'Back to listing') : heading;
+    const selection = document.getSelection()!;
+    try {
+      page.scrollTop = 73;
+      page.dispatchEvent(new Event('scroll', { bubbles: true }));
+      if (user !== heading) {
+        user.focus();
+        selection.setBaseAndExtent(user.firstChild!, 0, user.firstChild!, 4);
+      }
+      settle();
+      await flush();
+      expect(button(packet(view), historyLabel)).toBeTruthy();
+      expect(packet(view).querySelector('h2')).toBe(heading);
+      expect(document.activeElement).toBe(user);
+      expect(page.scrollTop).toBe(73);
+      if (user !== heading) {
+        expect(selection.anchorNode).toBe(user.firstChild);
+        expect(selection.toString()).toBe('Back');
+      }
+      expect(calls('get_packet_context')).toHaveLength(2);
+      expect(calls('get_application_packet')).toHaveLength(0);
+      expect(calls('preview_application_packet')).toHaveLength(1);
+      expect(calls('save_application_packet')).toHaveLength(1);
+      expect(calls('check_application_packet_save')).toHaveLength(0);
+      expect(calls('export_application_packet')).toHaveLength(0);
+    } finally {
+      selection.removeAllRanges();
+      page.scrollTop = previous;
+    }
+  });
+
+  it('lets the person retry an unavailable history and deliberately open the exact version', async () => {
+    const f = await saveBeforeReopening();
+    f.loseCurrentFacts();
+    const view = f.mount();
+    await enter(view, entry, original);
+    assertOriginalVisible(packet(view).textContent);
+    expect(packet(view).textContent).toMatch(/saved versions could not be verified/i);
+    expect(packet(view).textContent).not.toContain(historyLabel);
+    f.restoreCurrentFacts();
+    await activate(button(packet(view), 'Load packet'));
+    expect(calls('get_packet_context')).toHaveLength(3);
+    expect(calls('get_application_packet')).toHaveLength(0);
+    await activate(button(packet(view), historyLabel));
+    expect(calls('get_application_packet')).toEqual([['get_application_packet', {
+      input: { ...scopeFor(original), operationId: operation.operationId },
+    }]]);
+    expect(packet(view).textContent).toContain(cvText);
+    expect(packet(view).textContent).toContain(letterText);
+    expect(calls('save_application_packet')).toHaveLength(1);
+    expect(calls('check_application_packet_save')).toHaveLength(0);
+    expect(calls('export_application_packet')).toHaveLength(0);
+  });
+
+  it('keeps the original history and does not reset a later draft during a passive recovery read', async () => {
+    const f = await saveBeforeReopening();
+    const view = f.mount();
+    await enter(view, entry, original);
+    f.loseSavedVersion();
+    await activate(button(packet(view), historyLabel));
+    expect(packet(view).textContent).toMatch(/version could not be found|version could not be verified/i);
+    expect(button(packet(view), historyLabel)).toBeTruthy();
+    const edited = input(packet(view), 'Why are you applying?');
+    type(edited, 'Keep these newer unsaved words.');
+    await activate(button(packet(view), 'Load packet'));
+    expect(input(packet(view), 'Why are you applying?').value).toBe('Keep these newer unsaved words.');
+    expect(button(packet(view), historyLabel)).toBeTruthy();
+    expect(calls('get_application_packet')).toHaveLength(1);
+    expect(calls('get_packet_context')).toHaveLength(3);
+    expect(calls('preview_application_packet')).toHaveLength(1);
+    expect(calls('save_application_packet')).toHaveLength(1);
+    expect(calls('check_application_packet_save')).toHaveLength(0);
+    expect(calls('export_application_packet')).toHaveLength(0);
+  });
+
+  it.each(['hidden editor', 'new pending save'] as const)('does not publish the earlier read over a %s', async mode => {
+    const f = await saveBeforeReopening();
+    const settle = f.delayContext();
+    const view = f.mount();
+    await enter(view, entry, original);
+    const panel = packet(view);
+    const pending = { ...operation, operationId: id(99) };
+    if (mode === 'hidden editor') panel.hidden = true;
+    else localStorage.setItem(storageKey(original), JSON.stringify(pending));
+    settle();
+    await flush();
+    expect(panel.textContent).not.toContain(historyLabel);
+    expect(packet(view).textContent).not.toContain(historyLabel);
+    if (mode === 'hidden editor') expect(packet(view)).toBe(panel);
+    else {
+      expect(localStorage.getItem(storageKey(original))).toBe(JSON.stringify(pending));
+      expect(packet(view).textContent).toMatch(/save.*(status|check)/i);
+    }
+    expect(calls('get_application_packet')).toHaveLength(0);
+    expect(calls('check_application_packet_save')).toHaveLength(0);
+    expect(calls('export_application_packet')).toHaveLength(0);
+  });
+});
