@@ -58,6 +58,30 @@ async function openSavedGoal(call: Invoke, officialCompanyChecks?: boolean, offi
   await vi.waitFor(() => expect(root.querySelector('[data-action="open-agent"]')).toBeTruthy());
 }
 
+it('names the opening and ready goal regions without moving the followed-companies action', async () => {
+  const opening = deferred<unknown>();
+  const call = vi.fn<Invoke>(async command => {
+    if (command === 'open_saved_goal_entry') return opening.promise;
+    return nativeCompanyRoute(command);
+  });
+  const mounting = openSavedGoal(call);
+  await vi.waitFor(() => expect(call.mock.calls.filter(([name]) => name === 'open_saved_goal_entry')).toHaveLength(1));
+  const pending = root.querySelector('section.detail[aria-busy="true"]');
+  expect(pending?.querySelector('h1')?.textContent).toBe('Opening goal');
+  expect(pending?.getAttribute('aria-labelledby')).toBe(pending?.querySelector('h1')?.id);
+  expect(root.querySelector('[data-action="open-followed-companies"]')).toBeNull();
+
+  opening.resolve({ goal, entry: id(2) });
+  await mounting;
+  const region = root.querySelector('section.goal-workspace[aria-labelledby]');
+  const heading = region?.querySelector('header div h1');
+  expect(heading?.textContent).toBe(goal.title);
+  expect(region?.getAttribute('aria-labelledby')).toBe(heading?.id);
+  expect(region?.getAttribute('aria-busy')).not.toBe('true');
+  expect(region?.contains(action('open-followed-companies'))).toBe(true);
+  expect(region?.querySelector('header')?.contains(action('open-followed-companies'))).toBe(false);
+});
+
 it('opens and returns to a fresh Direct parent without a second saved-goal open', async () => {
   const child = deferred<string>();
   const call = vi.fn<Invoke>(async (command, args) => {
@@ -1940,6 +1964,29 @@ it.each([
     ['check_company_official_source', sourceInput(railCompany, initial.evidence)],
     ['check_company_official_source', sourceInput(railCompany, afterOfficialCheck.evidence)],
   ]));
+});
+
+it('keeps company detail busy until the original evidence and reason are ready', async () => {
+  const reading = deferred<unknown>();
+  const call = vi.fn<Invoke>(async command => {
+    switch (command) {
+      case 'read_followed_companies_shelf': return { status: 'available', companies: [railCompany] };
+      case 'read_followed_company': return reading.promise;
+      case 'retire_company_evidence': return null;
+      default: return nativeCompanyRoute(command);
+    }
+  });
+  await openCompanyDetail(call);
+  const region = root.querySelector('section.company-pane');
+  expect(region?.getAttribute('aria-labelledby')).toBe('company-detail-heading');
+  expect(region?.getAttribute('aria-busy')).toBe('true');
+  expect(region?.querySelector('[data-company-reason]')).toBeNull();
+  expectCompanyIdentity(region?.querySelector('h2') ?? null, railCompany);
+
+  reading.resolve(beforeOfficialCheck);
+  await vi.waitFor(() => expect(region?.querySelector('[data-company-reason]')?.textContent).toBe(beforeOfficialCheck.reason));
+  expect(region?.getAttribute('aria-busy')).not.toBe('true');
+  expectCompanyIdentity(region?.querySelector('h2') ?? null, railCompany);
 });
 
 it('retires a late private detail with website opening enabled on its own', async () => {

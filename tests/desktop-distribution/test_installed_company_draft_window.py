@@ -108,6 +108,138 @@ class CompanyDraftWindowTests(unittest.TestCase):
                 driver.read_drafts(app, [document(1), document(2)], Mock())
         app.key.assert_not_called()
 
+    def test_goal_action_requires_the_exact_named_scope_in_both_projections(self):
+        for nesting in ((), (0, 0)):
+            for fault in ('none', 'outside', 'wrong region', 'duplicate region', 'duplicate heading'):
+                with self.subTest(nesting=nesting, fault=fault):
+                    tree = [
+                        row((0,), 'landmark', driver.GOAL),
+                        row((0, *nesting, 1), 'heading', driver.GOAL),
+                        row((1,), 'landmark', 'Another goal'),
+                        row((1, 0), 'push button', 'Followed companies'),
+                    ]
+                    if fault != 'outside':
+                        tree.append(row((0, 2), 'push button', 'Followed companies'))
+                    if fault == 'wrong region':
+                        tree[0]['name'] = 'A similar goal'
+                    if fault == 'duplicate region':
+                        tree.append(row((2,), 'landmark', driver.GOAL))
+                    if fault == 'duplicate heading':
+                        tree.append(row((1, 1), 'heading', driver.GOAL))
+                    if fault == 'none':
+                        self.assertEqual(driver.scoped_control(tree, driver.GOAL, 'Followed companies')['path'], (0, 2))
+                    else:
+                        with self.assertRaises(CheckFailure):
+                            driver.scoped_control(tree, driver.GOAL, 'Followed companies')
+
+    def test_one_today_press_waits_passively_before_full_goal_capture(self):
+        for visit in ('writer', 'reader'):
+            for fault in ('none', 'wrong region', 'ambiguous', 'lost window', 'changed inventory'):
+                with self.subTest(visit=visit, fault=fault):
+                    app = Mock()
+                    today = [row((0, 0), 'heading', 'Today'),
+                             row((0, 1), 'push button', f'Open goal, {driver.GOAL}, Most recent goal')]
+                    goal = [row((0,), 'landmark', driver.GOAL),
+                            row((0, 0, 0), 'heading', driver.GOAL),
+                            row((0, 1), 'push button', 'Followed companies'),
+                            row((1, 0), 'push button', 'Followed companies')]
+                    pending = [row((0,), 'landmark', 'Opening goal'), row((0, 0), 'heading', 'Opening goal')]
+                    pending[0]['states'].add('BUSY')
+                    today[-1].update(identity='today-action')
+                    today[-1]['states'].add('FOCUSED')
+                    goal[2].update(identity='company-shelf-action')
+                    goal[2]['states'].add('FOCUSED')
+                    captures = iter((today, today, goal, goal))
+                    destination = [pending, goal]
+                    if fault == 'wrong region':
+                        destination[1] = [row((0,), 'landmark', 'Different goal'), goal[1]]
+                    if fault == 'ambiguous':
+                        destination[1] = [*goal, row((2,), 'landmark', driver.GOAL)]
+                    probes = iter(destination)
+
+                    def probe(*args, **kwargs):
+                        self.assertEqual([call.args for call in app.key.call_args_list], [('Return',)])
+                        sample = next(probes)
+                        if fault == 'lost window' and sample is goal:
+                            raise CheckFailure('company-draft-window')
+                        return sample
+
+                    def capture(app, *, visit, surface):
+                        next_tree = next(captures)
+                        if fault == 'changed inventory' and surface == 'goal-detail':
+                            raise CheckFailure(f'company-draft-tree-{visit}-goal-detail-inventory')
+                        return next_tree
+
+                    with (patch.object(driver, 'destination_tree', side_effect=probe, create=True) as readiness,
+                          patch.object(driver, 'snapshot', side_effect=capture),
+                          patch.object(driver, 'keyboard'),
+                          patch.object(driver, 'open_company', return_value='verified company') as company):
+                        if fault == 'none':
+                            self.assertEqual(driver.open_goal(app, visit=visit), 'verified company')
+                            company.assert_called_once_with(app, driver.ORIGINAL, visit=visit)
+                        else:
+                            with self.assertRaises(CheckFailure):
+                                driver.open_goal(app, visit=visit)
+                            company.assert_not_called()
+                        self.assertEqual(readiness.call_count, 2)
+                    presses = [('Return',)] * (2 if fault == 'none' else 1)
+                    self.assertEqual([call.args for call in app.key.call_args_list], presses)
+
+    def test_company_wait_keeps_both_same_name_choices_and_the_original_reason(self):
+        for visit in ('writer', 'reader'):
+            for fault in ('none', 'namesake readiness', 'missing reason'):
+                with self.subTest(visit=visit, fault=fault):
+                    app = Mock()
+                    heading = driver.company_heading(driver.ORIGINAL)
+                    peer = driver.company_heading(driver.PEER)
+                    shelf = [row((0, 0), 'heading', 'Followed companies'),
+                             row((0, 1), 'paragraph', driver.GOAL),
+                             row((0, 2), 'push button', heading),
+                             row((0, 3), 'push button', peer)]
+                    shelf[2]['states'].add('FOCUSED')
+                    shelf[2]['identity'] = 'original'
+                    pending = [row((0,), 'landmark', heading), row((0, 0), 'heading', heading)]
+                    pending[0]['states'].add('BUSY')
+                    ready = [row((0,), 'landmark', heading), row((0, 0), 'heading', heading),
+                             row((0, 1), 'paragraph', driver.identity_label(driver.ORIGINAL)),
+                             row((0, 2), 'paragraph', 'Original source confirmed.'),
+                             row((0, 3), 'paragraph', driver.REASON)]
+                    if fault == 'namesake readiness':
+                        ready[0]['name'] = ready[1]['name'] = peer
+                    probes = iter((pending, ready))
+
+                    def probe(*args, **kwargs):
+                        self.assertEqual([call.args for call in app.key.call_args_list], [('Return',)])
+                        return next(probes)
+
+                    if fault == 'missing reason':
+                        ready.pop()
+                    captures = iter((shelf, shelf, shelf, ready))
+
+                    def capture(app, *, visit, surface):
+                        candidate = next(captures)
+                        if fault == 'missing reason' and surface == 'company-detail':
+                            self.assertFalse(driver.present(candidate, driver.REASON))
+                        return candidate
+
+                    with (patch.object(driver, 'destination_tree', side_effect=probe, create=True),
+                          patch.object(driver, 'snapshot', side_effect=capture),
+                          patch.object(driver, 'keyboard')):
+                        if fault == 'none':
+                            self.assertEqual(driver.open_company(app, driver.ORIGINAL, visit=visit), heading)
+                        elif fault == 'namesake readiness':
+                            with self.assertRaises(CheckFailure):
+                                driver.open_company(app, driver.ORIGINAL, visit=visit)
+                        else:
+                            self.assertEqual(driver.open_company(app, driver.ORIGINAL, visit=visit), heading)
+                            with patch.object(driver, 'snapshot', return_value=ready), patch.object(
+                                driver.time, 'monotonic', side_effect=(0, 0, 16)
+                            ):
+                                with self.assertRaises(CheckFailure):
+                                    driver.evidence(app, heading, 'company', driver.REASON,
+                                                    visit=visit, surface='private-reason')
+                    app.key.assert_called_once_with('Return')
+
     def test_both_company_cues_include_the_verified_path(self):
         for domain in ("alder.example", "other-alder.example"):
             self.assertEqual(driver.identity_label(domain), domain + " · /works")
