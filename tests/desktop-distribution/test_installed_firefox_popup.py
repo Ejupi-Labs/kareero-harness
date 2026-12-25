@@ -6690,6 +6690,83 @@ class FirefoxPopupControls(unittest.TestCase):
                     session.require_retired.assert_not_called()
                 self.assertEqual(session.snapshot.call_count, 3 if fault.startswith("first") else 4)
 
+    def close_rows_with_quit_warning(self, rows, *, replacement_warning=False):
+        warning, warning_frame, _, buttons = self.quit_rows()
+        if replacement_warning:
+            buttons[-1]["native_path"] += "-replacement"
+        frame = rows[1]
+        index = len(frame["native_tree"]) - 1
+        children = [dict(item, path=(*item["path"][:2], index, *item["path"][3:]))
+                    for item in warning[2:]]
+        frame["native_tree"] += tuple(
+            (item["path"], *identity, visible)
+            for item, (_, identity, visible) in zip(children, self.quit_tree(warning, warning_frame).nodes[1:])
+        )
+        return rows + children
+
+    def test_close_can_confirm_unchanged_warning_with_original_selection_and_hidden_omission(self):
+        session, rows_at = self.closing_actor()
+        before = rows_at(0)
+        before[-1]["states"].difference_update({"VISIBLE", "SHOWING", "SELECTED"})
+        warnings = [self.close_rows_with_quit_warning(self.retiring_tab_rows(rows_at(0), ("selected",)))
+                    for _ in range(2)]
+        session.snapshot = Mock(side_effect=[before, before, *warnings])
+
+        session.close()
+
+        self.assertEqual(session.snapshot.call_count, 4)
+        self.assertEqual(session.key.call_args_list, [call("ctrl+q", "firefox-close-input"),
+                                                      call("Return", "firefox-close-input")])
+        session.process.wait.assert_called_once()
+        session.require_retired.assert_called_once_with()
+        self.assertIn("firefox-closed", session.observations)
+
+    def test_close_refuses_reduced_warning_with_unproved_hidden_omission_or_selection(self):
+        for fault in ("visible", "visible only", "showing only", "unselected", "selected tab missing"):
+            with self.subTest(fault=fault):
+                session, rows_at = self.closing_actor()
+                before = self.current_close_tabs(rows_at(0), visible=fault == "visible")
+                before[-1]["states"].difference_update({"VISIBLE", "SHOWING", "SELECTED"})
+                before[-1]["states"].update({"visible": {"VISIBLE", "SHOWING"}, "visible only": {"VISIBLE"},
+                                              "showing only": {"SHOWING"}}.get(fault, set()))
+                survivors = ("hidden",) if fault == "selected tab missing" else ("selected",)
+                rows = self.retiring_tab_rows(rows_at(0), survivors)
+                if fault == "unselected":
+                    rows[-1]["states"].remove("SELECTED")
+                warning = self.close_rows_with_quit_warning(rows)
+                session.snapshot = Mock(side_effect=[before, before, warning])
+
+                with self.failure("firefox-close-after-tab-reduced-question"):
+                    session.close()
+
+                self.assertEqual(session.snapshot.call_count, 3)
+                session.key.assert_called_once_with("ctrl+q", "firefox-close-input")
+                session.process.wait.assert_not_called()
+                session.require_retired.assert_not_called()
+
+    def test_close_refuses_changed_reduced_inventory_or_warning_on_second_read(self):
+        for fault, reason in (("reappeared", "firefox-close-after-tab-second-inventory"),
+                              ("further loss", "firefox-close-after-tab-second-inventory"),
+                              ("warning replaced", firefox.CLOSE_QUESTION)):
+            with self.subTest(fault=fault):
+                session, rows_at = self.closing_actor()
+                before = rows_at(0)
+                before[-1]["states"].difference_update({"VISIBLE", "SHOWING", "SELECTED"})
+                first = self.close_rows_with_quit_warning(self.retiring_tab_rows(rows_at(0), ("selected",)))
+                second = rows_at(0)
+                if fault != "reappeared":
+                    self.retiring_tab_rows(second, () if fault == "further loss" else ("selected",))
+                second = self.close_rows_with_quit_warning(second, replacement_warning=fault == "warning replaced")
+                session.snapshot = Mock(side_effect=[before, before, first, second])
+
+                with self.failure(reason):
+                    session.close()
+
+                self.assertEqual(session.snapshot.call_count, 4)
+                session.key.assert_called_once_with("ctrl+q", "firefox-close-input")
+                session.process.wait.assert_not_called()
+                session.require_retired.assert_not_called()
+
     def test_close_rejects_retiring_subset_before_quit_or_at_either_question_read(self):
         for phase in ("before", "first-question", "second-question"):
             with self.subTest(phase=phase):
