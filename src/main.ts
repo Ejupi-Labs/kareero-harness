@@ -1260,6 +1260,10 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     if (restoringFocus || preserve) return;
     const version = ++focusVersion;
     if (!tracked) return;
+    // The captured editor reveals these with their labels and cancels late Tab movement on user input.
+    if (target.closest('.captured-packet') && target.matches(
+      '.packet-question > input, .packet-question > textarea, [data-packet-review-control], ' +
+      '[data-packet-review-save], [data-packet-decision], .packet-document-heading')) return;
     queueMicrotask(() => {
       if (disposed || version !== focusVersion || doc.activeElement !== target) return;
       revealWorkspaceControl(target, target.closest<HTMLElement>('[data-focus-context]'));
