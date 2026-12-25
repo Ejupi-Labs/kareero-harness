@@ -591,7 +591,7 @@ export function mountFollowedCompanies(
           ${sourceEvidence(value.current, 'Official source', false, native.officialCompanyWebsites
             ? { identity, status: value.checkStatus } : undefined)}
         </div>
-        ${openApplicationPort ? `<section class="company-open-application" data-open-application></section>
+        ${openApplicationPort ? `<section class="company-open-application" data-open-application aria-labelledby="open-application-heading"></section>
           <div class="actions">${companyButton('Read saved company evidence', 'read-after-draft', false, 'hidden')}</div>` : ''}
 
         ${historicalOriginal || value.history.length || value.more ? `<details class="company-disclosure company-history" data-company-history${historyOpen ? ' open' : ''}>

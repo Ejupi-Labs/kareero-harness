@@ -211,7 +211,8 @@ def prepare_cues(app, pinned, deadline):
     pid = app.process.pid
     stage = 'prepare'
     application = next(path for path, row in pinned.items() if APPLICATION_HEADING in values(row))
-    parent = application[:-1]
+    parent = only((path for path, row in pinned.items() if row['role'] in NAMED_REGIONS
+                   and row['name'] == APPLICATION_HEADING and application[:len(path)] == path), stage)
 
     def count(node, limit):
         size = node.childCount
@@ -1021,7 +1022,9 @@ def prepare_introduction(app, company, documents):
                            and company in values(row) and 'VISIBLE' in row['states']), stage)
     application = only((row for row in company_rows if row['role'] == 'heading'
                         and APPLICATION_HEADING in values(row) and 'VISIBLE' in row['states']), stage)
-    need(inside(action, application['path'][:-1]), stage)
+    application_region = named_region(company_rows, APPLICATION_HEADING, stage)
+    parent = application_region['path']
+    need(inside(action, parent), stage)
     pinned = {row['path']: row for row in before if any(inside(anchor, row['path'])
                                                        for anchor in (company_anchor, application))}
 
@@ -1042,12 +1045,18 @@ def prepare_introduction(app, company, documents):
     def headings(tree):
         current = named_region(tree, company, stage, label=COMPANY_REGION)
         need(native_binding(current, stage) == native_binding(region, stage), stage)
+        company_branch = [row for row in tree if inside(row, current['path'])]
+        current_application = named_region(company_branch, APPLICATION_HEADING, stage)
+        need(native_binding(current_application, stage) == native_binding(application_region, stage), stage)
         for anchor in (company_anchor, application):
             matched = only((row for row in tree if row['role'] == 'heading'
                             and values(row) & values(anchor) and 'VISIBLE' in row['states']), stage)
             need(native_binding(matched, stage) == native_binding(anchor, stage), stage)
 
-    parent = application['path'][:-1]
+    previous = statuses(before)
+    need(len(previous) <= 1, stage)
+    original_status = native_binding(previous[0], stage)[0] if previous else None
+    pending_binding = None
     deadline = time.monotonic() + 15
     app.key('Return')
     while time.monotonic() < deadline:
@@ -1064,8 +1073,16 @@ def prepare_introduction(app, company, documents):
                                   and 'VISIBLE' in row['states']), stage)
             need(inside(ready, parent) and all(inside(row, ready['path']) for row in local)
                  and len(local) <= 1 and all(not status_values(cues, row) for row in local), stage)
+            ready_status = native_binding(local[0], stage) if local else None
+            if original_status is not None and ready_status is not None:
+                # The renderer moves the same live status into the newly active editor.
+                need(ready_status[0] == original_status, stage)
             break
         need(len(local) == len(pending) == 1, stage)
+        observed = native_binding(pending[0], stage)
+        need((original_status is None or observed[0] == original_status)
+             and (pending_binding is None or observed == pending_binding), stage)
+        original_status, pending_binding = observed[0], observed
         time.sleep(.10)
     else:
         raise CheckFailure('company-draft-prepare')
@@ -1083,6 +1100,8 @@ def prepare_introduction(app, company, documents):
     settled = statuses(tree)
     need(len(settled) <= 1 and all(inside(row, current['path']) and not status_values(tree, row)
                                   for row in settled), stage)
+    settled_status = native_binding(settled[0], stage) if settled else None
+    need(settled_status == ready_status, stage)
     reject_competing_stages(tree)
     need(not any(inside(row, parent) and 'VISIBLE' in row['states'] and row['role'] in BUTTONS
                  and 'Prepare an open application' in values(row) for row in tree), stage)
