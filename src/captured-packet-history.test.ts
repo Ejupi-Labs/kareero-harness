@@ -551,6 +551,41 @@ describe('Saving an approved Browser review in place', () => {
     },
   );
 
+  it.each([
+    ['direct', 'pointer'], ['direct', 'Space'], ['agent', 'pointer'], ['agent', 'Space'],
+  ] as const)('does not retarget a pending %s Save to Check on %s release', async (origin, input) => {
+    const reply = deferred();
+    const { f, action, receipt } = await reviewedVisit(origin, () => reply.promise);
+    action.focus();
+    action.click();
+    expect(f.button('Check this save')).toBeUndefined();
+    const press = (type: string) => input === 'pointer'
+      ? new MouseEvent(type, { bubbles: true, cancelable: true, button: 0 })
+      : new KeyboardEvent(type, { bubbles: true, cancelable: true, key: ' ', code: 'Space' });
+    action.dispatchEvent(press(input === 'pointer' ? 'pointerdown' : 'keydown'));
+    reply.resolve(receipt);
+    await wait();
+    const check = f.button('Check this save')!;
+    expect(check).toBeDefined();
+    expect(document.activeElement).toBe(action);
+    action.dispatchEvent(press(input === 'pointer' ? 'pointerup' : 'keyup'));
+    // jsdom does not synthesize the native click on release. Deliver it to
+    // the original pressed node even if it is now marked aria-disabled.
+    action.click();
+    expect(f.inputs('check_application_packet_save')).toEqual([]);
+    expect(f.inputs('save_application_packet')).toEqual([receipt.operation]);
+    expect(localStorage.getItem(marker)).toBe(JSON.stringify(receipt.operation));
+    f.check(() => receipt);
+    check.focus();
+    check.dispatchEvent(press(input === 'pointer' ? 'pointerdown' : 'keydown'));
+    check.dispatchEvent(press(input === 'pointer' ? 'pointerup' : 'keyup'));
+    check.click();
+    await wait();
+    expect(f.inputs('check_application_packet_save')).toEqual([receipt.operation]);
+    expect(f.inputs('save_application_packet')).toEqual([receipt.operation]);
+    expect(f.button('Export Word documents')).toBeDefined();
+  });
+
   it('blocks a held Return from invoking Check across a settled uncertain save', async () => {
     const reply = deferred();
     const { f, action } = await reviewedVisit('agent', async () => {
