@@ -696,22 +696,40 @@ export function createCareerProfile(options: Options) {
     const context = target.closest<HTMLElement>('.field');
     const doc = target.ownerDocument, win = doc.defaultView;
     if (!win || !context) return;
-    const position = captureDocumentScroll(doc);
-    const top = win.scrollY, left = win.scrollX;
+    const page = doc.scrollingElement ?? doc.documentElement;
+    const first = target.getBoundingClientRect();
+    const top = page.scrollTop, left = page.scrollLeft;
     const reveal = new AbortController();
     factReveal = reveal;
     const options = { capture: true, signal: reveal.signal };
-    for (const type of ['pointerdown', 'wheel', 'touchmove', 'scroll', 'input', 'keydown'])
+    // WebKit can deliver the scroll caused by Tab after focusin. A queued
+    // scroll event alone tells us nothing about the reader's intent.
+    for (const type of ['pointerdown', 'wheel', 'touchstart', 'touchmove', 'input', 'keydown'])
       doc.addEventListener(type, interruptFactReveal, options);
     win.addEventListener('blur', interruptFactReveal, options);
     win.requestAnimationFrame(() => {
       if (reveal.signal.aborted) return;
-      interruptFactReveal();
-      if (view === 'editor' && container?.contains(target) && doc.activeElement === target &&
-          !doc.hidden && doc.getSelection()?.isCollapsed !== false &&
-          position.unchanged() && win.scrollY === top && win.scrollX === left) {
-        revealWorkspaceControl(target, context);
+      const settled = target.getBoundingClientRect();
+      const shift = page.scrollTop - top;
+      // Only accept a native movement that carries this field toward the
+      // visible area. A separate scroll or a layout replacement wins.
+      const min = win.visualViewport?.offsetTop ?? 0;
+      const max = min + (win.visualViewport?.height ?? win.innerHeight);
+      if (page.scrollLeft !== left || Math.abs(first.top - settled.top - shift) > 1 ||
+          (shift > 0 && first.bottom <= max) || (shift < 0 && first.top >= min)) {
+        interruptFactReveal();
+        return;
       }
+      const position = captureDocumentScroll(doc);
+      win.requestAnimationFrame(() => {
+        if (reveal.signal.aborted) return;
+        interruptFactReveal();
+        if (view === 'editor' && container?.contains(target) && doc.activeElement === target &&
+            !doc.hidden && doc.getSelection()?.isCollapsed !== false && position.unchanged() &&
+            context.contains(target) && target.isConnected) {
+          revealWorkspaceControl(target, context);
+        }
+      });
     });
   }
   return {
