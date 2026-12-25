@@ -23,6 +23,8 @@ STATES = {"FOCUSED", "FOCUSABLE", "SHOWING", "VISIBLE", "SENSITIVE", "ENABLED",
 FIELDS = {"name", "labelled_by", "role", "text", "states", "rect", "id", "parent", "depth"}
 FORM_ROLES = ("entry", "text", "check box")
 KEYBOARD_STATES = {"FOCUSED", "FOCUSABLE", "EDITABLE"}
+BRIDGE_TAG = "webkit-filler"
+BRIDGE_INTERACTIVE = KEYBOARD_STATES | {"ACTIVE", "DEFUNCT", "ENABLED", "SENSITIVE"}
 
 DIAGNOSTIC_STAGES = {"first-fact-return-empty-reader", "first-fact-return-answers-reader"}
 DIAGNOSTICS = {"identity", "session", "owner", "tree", "tree-forward", "tree-final", "bridge-forward", "bridge-final",
@@ -108,6 +110,7 @@ def decode_rows(raw, *, reviewed=False):
     if not isinstance(rows, list) or not 1 <= len(rows) <= MAX_NODES:
         raise ValueError("reader-rows")
     native_keys = set()
+    bridge_row = None
     for row in rows:
         if not isinstance(row, dict) or set(row) != (FIELDS | {"native"} if reviewed else FIELDS):
             raise ValueError("reader-row")
@@ -124,17 +127,38 @@ def decode_rows(raw, *, reviewed=False):
         row["states"] = set(row["states"])
         if reviewed:
             handle = row["native"]
-            if not isinstance(handle, list) or native_handle_fault(handle) is not None:
+            if not isinstance(handle, list):
+                raise ValueError("reader-handle-serialized")
+            if len(handle) == 8 and handle[4] == BRIDGE_TAG:
+                if (bridge_row is not None or not inert_locator(handle[:4])
+                        or type(handle[7]) is not int or handle[7] != 0
+                        or any(not isinstance(anchor, list) or native_handle_fault(anchor) is not None
+                               for anchor in handle[5:7])):
+                    raise ValueError("reader-handle-serialized")
+                bridge_row = row
+                handle[5:7] = map(tuple, handle[5:7])
+            elif native_handle_fault(handle) is not None:
                 raise ValueError("reader-handle-serialized")
             row["native"] = tuple(handle)
-            if row["native"] in native_keys:
+            key = row["native"][:4]
+            if key in native_keys:
                 raise ValueError("reader-handle-repeated")
-            native_keys.add(row["native"])
-    tree_index(rows)
+            native_keys.add(key)
+    index = tree_index(rows)
+    if bridge_row is not None:
+        verify_bridge_wire(rows, index, bridge_row)
     return rows
 
 
-def native_handle_fault(handle):
+def unique_bus(value):
+    return isinstance(value, str) and len(value) <= 64 and re.fullmatch(r":[0-9]+\.[0-9]+", value) is not None
+
+
+def bounded_locator(value):
+    return isinstance(value, str) and re.fullmatch(r"[!-~]{1,64}", value) is not None
+
+
+def native_handle_fault(handle, *, allow_inert=False):
     if len(handle) != 4:
         return "handle-serialized"
     pid, generation, bus, path = handle
@@ -142,11 +166,33 @@ def native_handle_fault(handle):
         return "handle-process"
     if not isinstance(generation, str) or not generation.isascii() or not generation.isdecimal():
         return "handle-generation"
-    if not isinstance(bus, str) or len(bus) > 64 or re.fullmatch(r":[0-9]+\.[0-9]+", bus) is None:
+    if not unique_bus(bus) and not (allow_inert and bounded_locator(bus)):
         return "handle-bus"
     if not isinstance(path, str) or len(path) > 512 or re.fullmatch(r"(?:/[A-Za-z0-9_]+)+", path) is None:
         return "handle-path"
     return None
+
+
+def inert_locator(handle):
+    return not unique_bus(handle[2]) and native_handle_fault(handle, allow_inert=True) is None
+
+
+def verify_bridge_wire(rows, index, filler):
+    identity = filler["native"]
+    host = index.get(filler["parent"])
+    panes = [row for row in rows if row["parent"] == filler["id"]]
+    if (filler["role"] != "filler" or filler["states"] & BRIDGE_INTERACTIVE
+            or host is None or host["role"] != "filler" or host["native"] != identity[5]
+            or sum(row["parent"] == host["id"] for row in rows) != 1
+            or len(panes) != 1 or panes[0]["role"] != "scroll pane" or panes[0]["native"] != identity[6]
+            or filler["native"][:2] != panes[0]["native"][:2]
+            or host["native"][0] == filler["native"][0]):
+        raise ValueError("reader-handle-serialized")
+    root = host
+    while root["parent"] is not None:
+        root = index[root["parent"]]
+    if root["role"] != "application" or root["native"][:2] != host["native"][:2]:
+        raise ValueError("reader-handle-serialized")
 
 
 def valid_client(rect):
@@ -432,6 +478,7 @@ def read_form(pid, generation, *, reviewed_client=None):
     records = []
     observed = {}
     native_keys = set()
+    bridge_candidate = None
     tree_nodes = {}
     bridge = WebKitBridge(pid, at)
     links = []
@@ -453,7 +500,7 @@ def read_form(pid, generation, *, reviewed_client=None):
         except errors:
             raise ValueError("reader-" + fault) from None
 
-    def native_handle(node):
+    def native_handle(node, *, allow_inert=False):
         owner = reviewed_value(node.get_process_id, "handle-process")
         if type(owner) is not int or owner <= 1 or owner not in observed:
             raise ValueError("reader-handle-process")
@@ -461,11 +508,11 @@ def read_form(pid, generation, *, reviewed_client=None):
         if not isinstance(generation, str) or not generation.isascii() or not generation.isdecimal():
             raise ValueError("reader-handle-generation")
         bus = reviewed_value(lambda: node.app.bus_name, "handle-bus")
-        if not isinstance(bus, str) or len(bus) > 64 or re.fullmatch(r":[0-9]+\.[0-9]+", bus) is None:
+        if not unique_bus(bus) and not (allow_inert and bounded_locator(bus)):
             raise ValueError("reader-handle-bus")
         path = reviewed_value(lambda: node.path, "handle-path")
         handle = (owner, generation, bus, path)
-        fault = native_handle_fault(handle)
+        fault = native_handle_fault(handle, allow_inert=allow_inert)
         if fault is not None:
             raise ValueError("reader-" + fault)
         return handle
@@ -560,6 +607,7 @@ def read_form(pid, generation, *, reviewed_client=None):
         return rect
 
     def walk(node, parent, position, depth):
+        nonlocal bridge_candidate
         nonlocal visited
         visited += 1
         if node is None or visited > MAX_NODES or depth > MAX_DEPTH:
@@ -619,7 +667,13 @@ def read_form(pid, generation, *, reviewed_client=None):
                       name=name, labelled_by="", role=role,
                       text=text(node, required=complete_text), states=states, rect=rect)
         if reviewed:
-            key = native_handle(node)
+            inert = (native_role == "filler" and parent is not None and position == 0
+                     and child_count == 1 and not BRIDGE_INTERACTIVE.intersection(states))
+            key = native_handle(node, allow_inert=inert)
+            if inert_locator(key):
+                if bridge_candidate is not None:
+                    raise ValueError("reader-handle-bus")
+                bridge_candidate = (node, record)
             if key in native_keys:
                 raise ValueError("reader-handle-repeated")
             if not native_role:
@@ -688,7 +742,8 @@ def read_form(pid, generation, *, reviewed_client=None):
             required_geometry = native_role in ("frame", "document web") or {"FOCUSED", "FOCUSABLE"} <= states
             complete_text = ("EDITABLE" in states
                              or native_role in ("entry", "text") and "FOCUSABLE" in states)
-            if (current_states != record["states"] or native_handle(node) != record["native"]
+            inert = bridge_candidate is not None and node is bridge_candidate[0]
+            if (current_states != record["states"] or native_handle(node, allow_inert=inert) != record["native"]
                     or normalize(node.name) != record["name"] or text(node, required=complete_text) != record["text"]
                     or geometry(node, required=required_geometry) != record["rect"]):
                 raise ValueError("reader-tree-final")
@@ -703,6 +758,16 @@ def read_form(pid, generation, *, reviewed_client=None):
         bridge.verify(tree_nodes)
     except errors:
         raise ValueError("reader-bridge-final") from None
+    if bridge_candidate is not None:
+        node, record = bridge_candidate
+        if bridge.edge is None or bridge.edge[1] is not node:
+            raise ValueError("reader-handle-bus")
+        host, _, _, pane = bridge.edge
+        anchors = tuple(records[tree_nodes[anchor]]["native"] for anchor in (host, pane))
+        if (native_handle(node, allow_inert=True) != record["native"]
+                or any(native_handle(anchor) != key for anchor, key in zip((host, pane), anchors))):
+            raise ValueError("reader-tree-final")
+        record["native"] += (BRIDGE_TAG, *anchors, 0)
     if roots != owned_roots():
         raise ValueError("reader-tree-final")
     index = tree_index(records)
