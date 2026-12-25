@@ -98,6 +98,24 @@ class VisitControls(unittest.TestCase):
                         report = visit.result(pins, progress, passed=False)
                         self.assertEqual(report['reason'], reason if word_copy and length == bound else 'receipt')
 
+    def test_word_tree_refusals_are_closed_and_require_the_exact_birth_prefix(self):
+        for mode in (None, 'word-copy'):
+            pins = SimpleNamespace(variant=mode, fields=lambda: {'syntheticPin': 'a' * 64})
+            for reason in ('word-copy-startup-tree', 'word-copy-input-tree', 'word-copy-unknown-tree'):
+                progress = visit.Progress(mode)
+                for length in (0, 1, 2):
+                    with self.subTest(mode=mode, reason=reason, length=length):
+                        progress.phases = list(progress.expected[:length])
+                        progress.reason = reason
+                        report = visit.result(pins, progress, passed=False)
+                        accepted = mode == 'word-copy' and length == 1 and reason != 'word-copy-unknown-tree'
+                        self.assertEqual(report['reason'], reason if accepted else 'receipt')
+                        if accepted:
+                            visit.validate_result(report, pins, 1)
+                        else:
+                            with self.assertRaises(RuntimeError):
+                                visit.validate_result(dict(report, reason=reason), pins, 1)
+
     def test_word_copy_failures_are_content_free_and_scoped_to_the_current_actor(self):
         pins = SimpleNamespace(variant='word-copy', fields=lambda: {'syntheticPin': 'a' * 64})
         count = visit.WORD_PHASES.index('word-copy-packet-bound') + 1

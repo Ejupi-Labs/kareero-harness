@@ -21,7 +21,7 @@ def row(key, parent, role, value='', *, states=None, labels=(), descriptions=())
     return {'id': key, 'parent': parent, 'actual_parent': parent, 'role': role, 'native_role': role,
             'name': value, 'text': '', 'description': '', 'rect': (5, 5, 90, 20),
             'states': set(actor.cv.AVAILABLE if states is None else states),
-            'label_ids': labels, 'description_ids': descriptions, 'pid': 43, 'position': 0}
+            'label_ids': labels, 'label_for_ids': (), 'description_ids': descriptions, 'pid': 43, 'position': 0}
 
 
 def card(saved=False):
@@ -199,6 +199,39 @@ class PacketWindow(unittest.TestCase):
                     tree[-1]['parent'] = None
                 with self.assertRaises(actor.CopyFailure):
                     actor.library_choice(tree, FILE)
+
+    def test_word_choice_requires_a_complete_inverse_inventory_even_with_full_forward_labels(self):
+        tree = library()
+        self.assertIsNotNone(actor.library_choice(tree, FILE)[1])
+        for owner in ('caption', 'label', 'library'):
+            with self.subTest(owner=owner):
+                tree = library()
+                actor.cv.index_nodes(tree)[owner].pop('label_for_ids')
+                with self.assertRaises(actor.CopyFailure):
+                    actor.library_choice(tree, FILE)
+        tree = library()
+        outside = row('external-caption', None, 'label', 'A different file')
+        outside['label_for_ids'] = ('role',)
+        with self.assertRaises(actor.CopyFailure):
+            actor.library_choice([*tree, outside], FILE)
+        outside.pop('label_for_ids')
+        with self.assertRaises(actor.CopyFailure):
+            actor.library_choice([*tree, outside], FILE)
+
+    def test_first_library_read_is_opted_in_and_refusal_restores_ordinary_reads(self):
+        journey = Mock()
+        journey.word_choice_inverse_labels = False
+
+        def read_first():
+            self.assertIs(journey.word_choice_inverse_labels, True)
+            raise actor.CopyFailure('library-heading')
+
+        journey.snapshot.side_effect = read_first
+        with self.assertRaises(actor.CopyFailure):
+            actor.pick_document(journey, FILE)
+        self.assertIs(journey.word_choice_inverse_labels, False)
+        journey.snapshot.assert_called_once()
+        journey.key.assert_not_called()
 
     def test_partial_forward_projection_needs_exact_local_inverses(self):
         tree = library()
@@ -438,9 +471,19 @@ class PacketWindow(unittest.TestCase):
                 if fault == 'remount-loading':
                     snapshots[:0] = [loading, loading]
                 journey = Mock()
-                journey.snapshot.side_effect = [(tree, (0, 0, 100, 100)) for tree in snapshots]
+                journey.word_choice_inverse_labels = False
+                observed = iter(snapshots)
+
+                def read():
+                    self.assertIs(journey.word_choice_inverse_labels, True)
+                    return next(observed), (0, 0, 100, 100)
+
+                def review_while_opted_in(*args):
+                    self.assertIs(journey.word_choice_inverse_labels, True)
+
+                journey.snapshot.side_effect = read
                 with (patch.object(actor, 'command') as command,
-                      patch.object(actor, 'activate_pre_packet') as review):
+                      patch.object(actor, 'activate_pre_packet', side_effect=review_while_opted_in) as review):
                     if fault in ('none', 'remount-loading', 'redrawn'):
                         actor.pick_document(journey, FILE)
                         review.assert_called_once()
@@ -455,6 +498,7 @@ class PacketWindow(unittest.TestCase):
                         command.assert_called_once_with('xdotool', 'key', '--clearmodifiers', 'Down',
                                                         reason='campaign-input')
                     self.assertEqual([call.args for call in journey.key.call_args_list], [('space',)])
+                self.assertIs(journey.word_choice_inverse_labels, False)
 
     def test_cancel_is_verified_before_the_only_explicit_copy(self):
         packet = SimpleNamespace(document=FILE, packet_id=PACKET)
