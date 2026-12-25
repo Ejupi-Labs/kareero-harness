@@ -258,6 +258,34 @@ class PacketWindow(unittest.TestCase):
                 with self.assertRaises(actor.CopyFailure):
                     actor.packet_card(tree, FILE, IDENTITY, False, PACKET)
 
+    def test_conflicting_review_after_arrival_cannot_authorize_save(self):
+        file = SimpleNamespace(document=FILE, lineage={'opportunity': {'observation': {
+            'authority': IDENTITY[0], 'tenant': IDENTITY[1], 'postingId': IDENTITY[2],
+        }}})
+        view = (0, 0, 100, 100)
+        activate = actor.activate_pre_packet
+
+        def select_save(journey, stage, selector, **kwargs):
+            if stage == 'save-packet':
+                return activate(journey, stage, selector, **kwargs)
+
+        for message in (actor.REVIEW_UNCONFIRMED, actor.REVIEW_PREPARING):
+            for moment in ('first-control', 'traversal', 'before-return'):
+                with self.subTest(message=message, moment=moment):
+                    journey = Mock()
+                    trees = [card() for _ in range(4)]
+                    for tree in trees[2:]:
+                        actor.cv.index_nodes(tree)['action']['states'].add('FOCUSED')
+                    conflict = {'first-control': 1, 'traversal': 2, 'before-return': 3}[moment]
+                    trees[conflict].append(row('status', None, 'status', message))
+                    journey.snapshot.side_effect = [(tree, view) for tree in trees] + [(card(True), view)]
+                    with (patch.object(actor, 'activate_pre_packet', side_effect=select_save),
+                          patch.object(actor, 'pick_document')):
+                        with self.assertRaisesRegex(actor.CopyFailure, '^word-copy-review$'):
+                            actor.save_packet(journey, file)
+                    journey.key.assert_not_called()
+                    self.assertEqual(journey.snapshot.call_count, conflict + 1)
+
     def test_explicit_unconfirmed_review_stops_before_starting_save(self):
         file = SimpleNamespace(document=FILE, lineage={'opportunity': {'observation': {
             'authority': IDENTITY[0], 'tenant': IDENTITY[1], 'postingId': IDENTITY[2],
