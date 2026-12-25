@@ -245,9 +245,10 @@ export function mountApplicationPacket(
         heading.tabIndex = -1;
         heading.classList.add('packet-document-heading');
         const read = button(label, () => {
-          if (pending || !host.contains(heading)) return;
+          const canJump = () => alive && !pending && host.contains(heading) && doc.getSelection()?.isCollapsed !== false;
+          if (!canJump()) return;
           heading.focus({ preventScroll: true });
-          if (doc.activeElement === heading) revealWorkspaceControl(heading, section.querySelector('p'));
+          if (doc.activeElement === heading && canJump()) revealWorkspaceControl(heading, section.querySelector('p'));
         });
         read.setAttribute('data-packet-read-document', '');
         navigation.append(read);
