@@ -168,7 +168,9 @@ input[readonly], textarea[readonly] { background: var(--soft); }
 }
 
 [data-saved-cv-receipt] { padding-block: .9rem; overflow-wrap: anywhere; }
-[data-saved-cv-receipt] > .button { scroll-margin-block: .9rem; }
+/* Keep each receipt action in its own accessible position when a block
+   result appears. Mixing inline buttons and blocks can add a WebKit group. */
+[data-saved-cv-receipt] > .button { display: block; max-width: 100%; scroll-margin-block: .9rem; }
 [data-saved-cv-receipt] > [role=group] { margin-top: .9rem; scroll-margin-block: .9rem; border-radius: .2rem; }
 [data-saved-cv-receipt] > [role=group]:focus { outline: 3px solid var(--focus); outline-offset: 3px; }
 [data-saved-cv-compare] { margin-block-start: .85rem; }
