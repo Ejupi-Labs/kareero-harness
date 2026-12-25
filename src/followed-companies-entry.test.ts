@@ -2921,8 +2921,13 @@ it('reviews the exact private introduction and selected CV in Direct, then check
   expect(panel.textContent).not.toContain('Saved on this device. Nothing sent.');
   expect(companyButton('Open source website').getAttribute('aria-disabled')).toBe('true');
   clickCompany('Check saved draft');
-  await vi.waitFor(() => expect(activeStage('result', 'Draft result')).toBeTruthy());
-  expect(panel.textContent).toContain('Saved on this device. Nothing sent.');
+  await vi.waitFor(() => {
+    const status = panel.querySelector<HTMLElement>('[data-open-status][role="status"]');
+    expect(status?.closest('[hidden]')).toBeNull();
+    expect(status?.textContent).toBe('Saved on this device. Nothing sent.');
+    expect(activeStage('result', 'Draft result').querySelector('[data-open-result-detail]')?.textContent)
+      .toContain('Revision 1 · ');
+  });
   clickCompany('Back to company');
   clickCompany('Saved drafts');
   const history = () => panel.querySelector('[data-open-stage="history"]:not([hidden]) [data-open-history]');
