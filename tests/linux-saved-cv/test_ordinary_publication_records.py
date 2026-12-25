@@ -143,42 +143,88 @@ class RecordRefusals(unittest.TestCase):
             prefix = b"".join(chain)
             terminal.append(framed(dict(json.loads(terminal[2][9:]), previousDigest=sha(terminal[-1]),
                                         chainLength=len(prefix), chainDigest=sha(prefix), **extra)))
-        provision = dict(version=1, generation=generation, ledger=[[12, 40], [12, 42]],
-                         provision=[[12, 40], [12, 41]])
-        contents = {publication.CHAIN: b"".join(chain), publication.TERMINAL: b"".join(terminal),
-                    publication.INSPECTION_PROVISION: as_bytes(provision)}
+        def provision(version, identity=generation):
+            return as_bytes(dict(version=version, generation=identity, ledger=[[12, 40], [12, 42]],
+                                 provision=[[12, 40], [12, 41]]))
+
+        contents = {publication.CHAIN: b"".join(chain), publication.TERMINAL: b"".join(terminal)}
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             ledger = root / publication.INSPECTION_LEDGER
             ledger.parent.mkdir(parents=True)
-            with closing(sqlite3.connect(ledger)) as db:
-                db.executescript("""
-                    PRAGMA application_id=0x4b434943;
-                    PRAGMA user_version=1;
-                    CREATE TABLE inspection_profile(singleton INTEGER PRIMARY KEY CHECK(singleton=1),generation TEXT NOT NULL,reservations INTEGER NOT NULL CHECK(reservations>=0),first_operation TEXT) STRICT;
-                    CREATE TABLE inspection_reservations(ordinal INTEGER PRIMARY KEY,operation TEXT NOT NULL UNIQUE,file_version TEXT NOT NULL,attempt TEXT NOT NULL UNIQUE,payload TEXT NOT NULL,digest TEXT NOT NULL,phase INTEGER NOT NULL CHECK(phase IN (0,1,2))) STRICT;
-                    CREATE INDEX inspection_reservations_by_file ON inspection_reservations(file_version,ordinal);
-                """)
-                db.execute("INSERT INTO inspection_profile VALUES(1,?,0,NULL)", (generation,))
-                db.commit()
-
             case = SimpleNamespace(root=root, read=lambda leaf, limit: contents[leaf][:limit])
 
-            def check(binding):
-                return publication.verify_inspection(case, prior, current, parent_chain, parent_terminal, binding)
+            def initialize(version):
+                ledger.unlink(missing_ok=True)
+                contents[publication.INSPECTION_PROVISION] = provision(version)
+                with closing(sqlite3.connect(ledger)) as db:
+                    db.executescript(f"""
+                        PRAGMA application_id=0x4b434943;
+                        PRAGMA user_version={version};
+                        CREATE TABLE inspection_profile(singleton INTEGER PRIMARY KEY CHECK(singleton=1),generation TEXT NOT NULL,reservations INTEGER NOT NULL CHECK(reservations>=0),first_operation TEXT) STRICT;
+                        CREATE TABLE inspection_reservations(ordinal INTEGER PRIMARY KEY,operation TEXT NOT NULL UNIQUE,file_version TEXT NOT NULL,attempt TEXT NOT NULL UNIQUE,payload TEXT NOT NULL,digest TEXT NOT NULL,phase INTEGER NOT NULL CHECK(phase IN (0,1,2))) STRICT;
+                        CREATE INDEX inspection_reservations_by_file ON inspection_reservations(file_version,ordinal);
+                    """)
+                    db.execute("INSERT INTO inspection_profile VALUES(1,?,0,NULL)", (generation,))
+                    if version == 2:
+                        db.executescript("""
+                            CREATE TABLE inspection_passage_head(singleton INTEGER PRIMARY KEY CHECK(singleton=1),generation TEXT NOT NULL,confirmations INTEGER NOT NULL CHECK(confirmations BETWEEN 0 AND 256),last_digest TEXT) STRICT;
+                            CREATE TABLE inspection_passages(ordinal INTEGER PRIMARY KEY,operation TEXT NOT NULL UNIQUE,file_version TEXT NOT NULL,payload TEXT NOT NULL,digest TEXT NOT NULL) STRICT;
+                        """)
+                        db.execute("INSERT INTO inspection_passage_head VALUES(1,?,0,NULL)", (generation,))
+                    db.commit()
 
-            self.assertEqual(check(selected), generation)
+            def check(binding=selected, **kwargs):
+                return publication.verify_inspection(case, prior, current, parent_chain, parent_terminal, binding, **kwargs)
+
+            from first_reservation import ledger as check_reservation
+
+            initialize(2)
+            before = ledger.read_bytes()
+            self.assertEqual(check(), generation)
+            self.assertIsNone(check_reservation(case, current, generation))
+            self.assertEqual(ledger.read_bytes(), before)
             with self.assertRaisesRegex(observe.Refusal, "INSPECTION_RECORDS"):
                 check(sha(b"earlier, equal bytes but separate save"))
-            contents[publication.INSPECTION_PROVISION] = as_bytes(dict(provision, generation=other))
+
+            initialize(1)
+            self.assertEqual(check(custody_version=1), generation)
+            with self.assertRaises(observe.Refusal):
+                check()
+            with self.assertRaises(observe.Refusal):
+                check_reservation(case, current, generation)
+
+            for statement in (
+                "PRAGMA user_version=1",
+                "PRAGMA user_version=3",
+                "CREATE TABLE unexpected(value TEXT)",
+                "DROP TABLE inspection_passage_head",
+                "ALTER TABLE inspection_passages ADD COLUMN unexpected TEXT",
+                "DELETE FROM inspection_passage_head",
+                f"UPDATE inspection_passage_head SET generation='{other}'",
+                "UPDATE inspection_passage_head SET confirmations=1",
+                "UPDATE inspection_passage_head SET last_digest='unexpected'",
+                "INSERT INTO inspection_passages VALUES(2,'unexpected','other','{}','unexpected')",
+                f"UPDATE inspection_profile SET generation='{other}'",
+            ):
+                with self.subTest(statement=statement):
+                    initialize(2)
+                    with closing(sqlite3.connect(ledger)) as db:
+                        db.execute(statement)
+                        db.commit()
+                    bad = ledger.read_bytes()
+                    with self.assertRaises(observe.Refusal):
+                        check()
+                    with self.assertRaises(observe.Refusal):
+                        check_reservation(case, current, generation)
+                    self.assertEqual(ledger.read_bytes(), bad)
+
+            initialize(2)
+            contents[publication.INSPECTION_PROVISION] = provision(2, other)
             with self.assertRaisesRegex(observe.Refusal, "INSPECTION_RECORDS"):
-                check(selected)
-            contents[publication.INSPECTION_PROVISION] = as_bytes(provision)
-            with closing(sqlite3.connect(ledger)) as db:
-                db.execute("UPDATE inspection_profile SET generation=?", (other,))
-                db.commit()
-            with self.assertRaisesRegex(observe.Refusal, "INSPECTION_RECORDS"):
-                check(selected)
+                check()
+            with self.assertRaises(observe.Refusal):
+                check_reservation(case, current, generation)
 
     def test_framing_controls(self):
         good = framed({"ordinal": 0})
