@@ -466,6 +466,9 @@ class CapturedAttachmentControls(unittest.TestCase):
             with self.assertRaises(CheckFailure):
                 capture.reviewed_folder_projection(changed, None)
 
+    # Browser receipt and attachment SHA-256 values belong to separate evidence.
+    folder_other = types.SimpleNamespace(**(vars(FIRST) | {"digest": "c" * 64}))
+
     def scoped_reviewed_folder_rows(self, status=capture.REVIEWED_RESULT):
         path = "/home/Résumé  and field notes/application-exports/packet-Ab123/Version 1"
         rows, _, save = reviewed_save_tree("save")
@@ -497,7 +500,7 @@ class CapturedAttachmentControls(unittest.TestCase):
 
     def test_reviewed_folder_receipt_projects_literal_unicode_and_repeated_spaces_from_original_scope(self):
         rows, _, _, _, field = self.scoped_reviewed_folder_rows()
-        result = capture.reviewed_folder_receipt_projection(rows, None, FIRST, ORIGINAL)
+        result = capture.reviewed_folder_receipt_projection(rows, None, self.folder_other, ORIGINAL)
         self.assertIs(result, field)
         self.assertEqual(result["text"], "/home/Résumé  and field notes/application-exports/packet-Ab123/Version 1")
 
@@ -507,7 +510,7 @@ class CapturedAttachmentControls(unittest.TestCase):
             with self.subTest(fault=fault):
                 rows, _, status, label, field = self.scoped_reviewed_folder_rows()
                 if fault == "foreign receipt":
-                    rows.append(record("Receipt " + FIRST.receipt_id, role="paragraph"))
+                    rows.append(record("Receipt " + self.folder_other.receipt_id, role="paragraph"))
                 elif fault == "wrong operation":
                     next(row for row in rows if row["name"].startswith("Saved operation"))["name"] += "-other"
                 elif fault == "wrong pair":
@@ -528,11 +531,11 @@ class CapturedAttachmentControls(unittest.TestCase):
                 else:
                     status["name"] = "Kareero could not confirm the export. Check the saved version again."
                 with self.assertRaises(CheckFailure):
-                    capture.reviewed_folder_receipt_projection(rows, None, FIRST, ORIGINAL)
+                    capture.reviewed_folder_receipt_projection(rows, None, self.folder_other, ORIGINAL)
 
     def test_reviewed_folder_receipt_pending_does_not_confirm_or_accept_a_malformed_path(self):
         rows, _, _, _, _ = self.scoped_reviewed_folder_rows("Saving the two Word files on this device…")
-        self.assertIsNone(capture.reviewed_folder_receipt_projection(rows, None, FIRST, ORIGINAL))
+        self.assertIsNone(capture.reviewed_folder_receipt_projection(rows, None, self.folder_other, ORIGINAL))
         for path in ("relative/application-exports/packet-Ab123/Version 1",
                      "/home/../application-exports/packet-Ab123/Version 1",
                      "/home//application-exports/packet-Ab123/Version 1",
@@ -542,7 +545,7 @@ class CapturedAttachmentControls(unittest.TestCase):
                 rows, _, _, _, field = self.scoped_reviewed_folder_rows()
                 field["text"] = path
                 with self.assertRaises(CheckFailure):
-                    capture.reviewed_folder_receipt_projection(rows, None, FIRST, ORIGINAL)
+                    capture.reviewed_folder_receipt_projection(rows, None, self.folder_other, ORIGINAL)
 
     def test_reviewed_export_uses_one_tab_and_one_return_and_marks_confirmation_after_readback(self):
         found = "/home/synthetic/application-exports/packet-Ab123/Version 1"
