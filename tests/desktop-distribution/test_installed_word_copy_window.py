@@ -456,6 +456,7 @@ class PacketWindow(unittest.TestCase):
 
         phases = {
             'wrong group name': 'role-group', 'wrong legend inverse': 'role-labels',
+            'extra checkbox label': 'checkbox',
             'preselected': 'role-initial', 'crossed radio label': 'role-option-label',
             'missing radio label': 'role-option-label', 'missing inverse': 'role-option-label',
             'foreign radio': 'role-options', 'duplicate radio': 'role-options',
@@ -470,6 +471,8 @@ class PacketWindow(unittest.TestCase):
                 if fault == 'wrong group name':
                     pre['role']['name'] += ' wrong version'
                 if fault == 'wrong legend inverse':
+                    pre['label']['label_for_ids'] = ()
+                if fault == 'extra checkbox label':
                     pre['label']['label_for_ids'] = ('choice',)
                 if fault == 'clipped before space':
                     pre['cv']['rect'] = (110, 110, 20, 20)
@@ -494,7 +497,7 @@ class PacketWindow(unittest.TestCase):
                 if fault == 'redrawn':
                     redraw(after)
                 first_checked = stage('choice', selected=True)
-                initial_refusals = {'wrong group name', 'wrong legend inverse', 'preselected'}
+                initial_refusals = {'wrong group name', 'wrong legend inverse', 'extra checkbox label', 'preselected'}
                 if fault in initial_refusals:
                     pre['cv']['states'].discard('FOCUSED')
                     pre['choice']['states'].add('FOCUSED')
