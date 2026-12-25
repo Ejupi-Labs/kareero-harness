@@ -568,6 +568,53 @@ class CapturedAttachmentControls(unittest.TestCase):
                     launch.assert_called_once_with(driver)
                     legacy.assert_not_called()
 
+    def test_reviewed_export_refuses_if_final_active_check_exhausts_time_or_reader_exits(self):
+        desktop = types.ModuleType("installed_desktop_window")
+        desktop.CheckFailure = CheckFailure
+        desktop.input_command = Mock(return_value="41")
+        other = types.SimpleNamespace(**(vars(FIRST) | {"digest": "c" * 64}))
+        before, _, _ = reviewed_save_tree("digest")
+        after, _, _ = reviewed_save_tree("save")
+        for fault in ("reader exits before Tab", "deadline before Return"):
+            with self.subTest(fault=fault):
+                driver = Mock(window="0x29", generation="original", process=types.SimpleNamespace(pid=17))
+                driver.client.return_value = (0, 0, 960, 700)
+                mark = Mock()
+                now = 0
+                live_child = True
+                dispatched = []
+
+                def before_tab():
+                    if not live_child:
+                        raise ReaderFailure("reviewed-word-pre-tab-reader-transport")
+
+                def key(name, reason, *, before_dispatch=None):
+                    nonlocal live_child, now
+                    if name == "Tab" and fault == "reader exits before Tab":
+                        live_child = False
+                    if name == "Return" and fault == "deadline before Return":
+                        now = 15
+                    if before_dispatch is not None:
+                        before_dispatch()
+                    dispatched.append(name)
+
+                observer = types.SimpleNamespace(
+                    snapshot=Mock(side_effect=[(strict_reviewed_rows(rows), driver.client.return_value)
+                                               for rows in (before, after)]),
+                    before_tab=before_tab, finish=lambda: 15)
+                driver.key.side_effect = key
+                reason = "reviewed-word-pre-tab-reader-transport" if fault == "reader exits before Tab" else (
+                    "reviewed-word-pre-return-reader-timeout")
+                with (patch.dict(sys.modules, {"installed_desktop_window": desktop}),
+                      patch.object(capture, "reviewed_word_session", return_value=nullcontext(observer)),
+                      patch.object(capture.time, "monotonic", side_effect=lambda: now),
+                      patch.object(capture, "read_reviewed_folder") as folder,
+                      self.assertRaisesRegex(ReaderFailure, "^" + reason + "$")):
+                    capture.save_reviewed_word_files(driver, other, SECOND, ORIGINAL, FILES, mark)
+                self.assertEqual(dispatched, ["Tab"] if fault == "deadline before Return" else [])
+                folder.assert_not_called()
+                mark.assert_not_called()
+
     def test_reader_refusal_is_bound_to_the_actual_keyboard_boundary(self):
         desktop = types.ModuleType("installed_desktop_window")
         desktop.CheckFailure = CheckFailure

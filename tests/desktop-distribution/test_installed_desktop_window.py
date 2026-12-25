@@ -133,6 +133,32 @@ class DesktopControls(unittest.TestCase):
             with self.assertRaisesRegex(CheckFailure, "^window-identity$"):
                 driver.identity()
 
+    def test_guard_runs_after_final_ownership_and_can_refuse_dispatch(self):
+        for fault in ("none", "ownership", "deadline", "reader exit"):
+            with self.subTest(fault=fault):
+                driver = object.__new__(window.Window)
+                events = []
+
+                def active():
+                    events.append("owned")
+                    if fault == "ownership":
+                        raise CheckFailure("window-identity")
+
+                def before_dispatch():
+                    events.append("guard")
+                    if fault in ("deadline", "reader exit"):
+                        raise CheckFailure(fault)
+
+                driver.active = active
+                with patch.object(window, "input_command", side_effect=lambda *args, **kwargs: events.append("key")):
+                    if fault == "none":
+                        driver.key("Tab", "reviewed-word-tab", before_dispatch=before_dispatch)
+                        self.assertEqual(events, ["owned", "guard", "key"])
+                    else:
+                        with self.assertRaises(CheckFailure):
+                            driver.key("Tab", "reviewed-word-tab", before_dispatch=before_dispatch)
+                        self.assertEqual(events, ["owned"] if fault == "ownership" else ["owned", "guard"])
+
     def test_qualified_close_distinguishes_failure_without_issuing_another_key(self):
         for reason in ('window-close-timeout', 'window-close-exit', 'window-close-group',
                        'window-close-descendants', 'window-close-image', 'complete'):

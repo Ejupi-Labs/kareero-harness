@@ -89,6 +89,53 @@ class LiveReferenceControls(unittest.TestCase):
                 launch.assert_called_once()
                 self.assertEqual(session.step, 0)
 
+    def test_live_first_transient_requires_two_complete_agreeing_rechecks_with_same_deadline(self):
+        from installed_inbox_check import CheckFailure
+
+        client = (0, 0, 960, 700)
+        window = SimpleNamespace(process=SimpleNamespace(pid=42), generation="123", window="0x29",
+                                 active=Mock(), client=Mock(return_value=client))
+        first = [{"native": (42, "123", "a" * 32, "a" * 32), "states": {"FOCUSED"}}]
+        for transient, agrees in ((False, True), (True, True), (True, False)):
+            with self.subTest(transient=transient, agrees=agrees):
+                desktop = SimpleNamespace(input_command=lambda name, *_args, **_kwargs:
+                                          "41" if name == "xdotool" else "0x29 0 42 synthetic Kareero")
+                second = first if agrees else [dict(first[0], states=set())]
+                responses = [None, first, second] if transient else [first]
+                live = SimpleNamespace(request=Mock(side_effect=responses))
+                window.active.reset_mock()
+                with (patch.dict(sys.modules, {"installed_desktop_window": desktop}),
+                      patch.object(reader.time, "monotonic", return_value=0),
+                      patch.object(reader.time, "sleep") as sleep):
+                    if agrees:
+                        self.assertEqual(reader.reviewed_word_snapshot(window, reader.LIVE_STEPS[0], session=live),
+                                         (first, client))
+                    else:
+                        with self.assertRaisesRegex(CheckFailure, "^reviewed-word-pre-tab-disagreement$"):
+                            reader.reviewed_word_snapshot(window, reader.LIVE_STEPS[0], session=live)
+                self.assertEqual(live.request.call_args_list, [call(reader.LIVE_STEPS[0], client, 15)] * len(responses))
+                self.assertGreaterEqual(window.active.call_count, len(responses) + 1)
+                sleep.assert_not_called()
+
+    def test_live_wire_rejects_consistent_sibling_application_for_the_root_and_frame(self):
+        def node(index, parent, role, owner, token, app):
+            return {"id": index, "parent": parent, "depth": index, "role": role,
+                    "name": "Kareero" if role == "frame" else "", "native": (owner, "123", token * 32, app * 32),
+                    "states": {"VISIBLE", "SHOWING"}, "rect": (0, 0, 960, 700)}
+
+        for app in ("a", "e"):
+            with self.subTest(app=app):
+                rows = [node(0, None, "application", 42, "a", app), node(1, 0, "frame", 42, "b", app),
+                        node(2, 1, "document web", 43, "c", "f"), node(3, 2, "push button", 43, "d", "f")]
+                rows[-1]["states"].add("FOCUSED")
+                index = reader.tree_index(rows)
+                for _ in range(2):
+                    if app == "a":
+                        reader.verify_reviewed_document(rows, index, 42, (0, 0, 960, 700), live=True)
+                    else:
+                        with self.assertRaisesRegex(ValueError, "^reader-owner$"):
+                            reader.verify_reviewed_document(rows, index, 42, (0, 0, 960, 700), live=True)
+
     def test_retirement_requires_eof_zero_exit_and_no_process_group(self):
         from installed_inbox_check import CheckFailure
 
