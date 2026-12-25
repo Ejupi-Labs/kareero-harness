@@ -244,9 +244,10 @@ def capture_tree(app, *, visit, surface, readiness_deadline=None):
             for relation in node.getRelationSet():
                 if relation.getRelationType() != desktop.pyatspi.RELATION_DESCRIBED_BY:
                     continue
-                count = relation.getNTargets()
-                need(0 <= count <= 2 and len(targets) + count <= 2, 'control')
-                targets.extend(relation.getTarget(index) for index in range(count))
+                target_count = relation.getNTargets()
+                need(type(target_count) is int and 0 <= target_count <= 2
+                     and len(targets) + target_count <= 2, 'control')
+                targets.extend(relation.getTarget(index) for index in range(target_count))
             row['note_description_targets'] = targets
             for target in targets:
                 check_tree(target is not None, 'node')
