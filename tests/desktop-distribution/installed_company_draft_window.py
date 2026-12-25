@@ -31,6 +31,11 @@ TREE_REFUSALS = {
     for surface in TREE_SURFACES
     for invariant in TREE_INVARIANTS
 }
+NAMED_REGIONS = ('landmark', 'region', 'section')
+TEXT_CUES = ('paragraph', 'text', 'static', 'status', 'status bar', 'section-text')
+OPENING_GOAL = 'Opening goal'
+ORIGINAL_SOURCE_CONFIRMED = 'Original source confirmed.'
+COMPANY_DETAIL_UNAVAILABLE = 'The saved company evidence is unavailable.'
 BUTTONS = ('push button', 'button')
 ENTRIES = ('entry', 'text', 'paragraph')
 SELECTS = ('combo box',)
@@ -73,7 +78,20 @@ def inside(row, path):
     return row['path'][:len(path)] == path
 
 
+def named_region(tree, heading, stage):
+    region = only((row for row in tree if row['role'] in NAMED_REGIONS and row['name'] == heading
+                   and 'VISIBLE' in row['states']), stage)
+    anchor = only((row for row in tree if row['role'] == 'heading' and heading in values(row)
+                   and 'VISIBLE' in row['states']), stage)
+    need(region['path'] != anchor['path'] and inside(anchor, region['path']), stage)
+    return region
+
+
 def scope(tree, heading, stage):
+    if heading == GOAL or heading in (company_heading(ORIGINAL), company_heading(PEER)):
+        region = named_region(tree, heading, stage)
+        need('BUSY' not in region['states'], stage)
+        return [row for row in tree if inside(row, region['path'])]
     anchor = only((row for row in tree if row['role'] == 'heading' and heading in values(row)
                    and 'VISIBLE' in row['states']), stage)
     return [row for row in tree if inside(row, anchor['path'][:-1])]
@@ -114,8 +132,17 @@ def history_matches(tree, documents):
 
 
 def snapshot(app, *, visit=None, surface=None):
+    return capture_tree(app, visit=visit, surface=surface)
+
+
+def destination_tree(app, *, visit, surface, deadline):
+    return capture_tree(app, visit=visit, surface=surface, readiness_deadline=deadline)
+
+
+def capture_tree(app, *, visit, surface, readiness_deadline=None):
     import installed_applicant_window as desktop
 
+    readiness = readiness_deadline is not None
     scoped_tree = visit is not None or surface is not None
     need(not scoped_tree or (visit in ('writer', 'reader') and surface in TREE_SURFACES), 'tree')
 
@@ -142,7 +169,7 @@ def snapshot(app, *, visit=None, surface=None):
         if scoped_tree:
             check_tree(inventory(node, len(children)) == children, 'inventory')
 
-    def walk(node, path):
+    def walk(node, path, company_branch=False):
         check_tree(node is not None, 'node')
         check_tree(len(records) < 1600, 'nodes')
         check_tree(len(path) <= 48, 'depth')
@@ -154,9 +181,25 @@ def snapshot(app, *, visit=None, surface=None):
         count = node.childCount
         check_tree(type(count) is int and count >= 0, 'inventory')
         check_tree(count < 1600 - len(records), 'nodes')
-        row = desktop.describe(node, strict=True) if scoped_tree else desktop.describe(node)
+        if readiness:
+            need(time.monotonic() < readiness_deadline, 'goal' if surface == 'goal-detail' else 'company')
+            role = node.getRoleName()
+            state = node.getState()
+            name = desktop.normalize(node.name or '') if role in (*NAMED_REGIONS, 'heading') or company_branch else ''
+            company_branch = company_branch or (role in NAMED_REGIONS
+                and name in (company_heading(ORIGINAL), company_heading(PEER)))
+            text = desktop.get_text(node, writing=True) if role == 'heading' or (company_branch and role in TEXT_CUES) else ''
+            row = {
+                'role': role, 'name': name, 'text': text,
+                'states': {'VISIBLE'} if state.contains(desktop.pyatspi.STATE_VISIBLE) else set(),
+            }
+        else:
+            row = desktop.describe(node, strict=True) if scoped_tree else desktop.describe(node)
+        if row['role'] in NAMED_REGIONS and row['name'] in (OPENING_GOAL, GOAL, company_heading(ORIGINAL), company_heading(PEER)):
+            if node.getState().contains(desktop.pyatspi.STATE_BUSY):
+                row['states'].add('BUSY')
         row.update(path=path, identity=node)
-        if row['role'] in SELECTS:
+        if not readiness and row['role'] in SELECTS:
             label = desktop.relations(node, desktop.pyatspi.RELATION_LABELLED_BY, writing=scoped_tree)
             if label:
                 row['name'] = label
@@ -173,20 +216,21 @@ def snapshot(app, *, visit=None, surface=None):
             except desktop.ACCESS_ERRORS:
                 if scoped_tree:
                     raise
-        if row['role'] in OPTIONS and node.getState().contains(desktop.pyatspi.STATE_SELECTED):
+        if not readiness and row['role'] in OPTIONS and node.getState().contains(desktop.pyatspi.STATE_SELECTED):
             row['states'].add('SELECTED')
         records.append(row)
         children = inventory(node, count)
         start = len(records)
         for index, child in enumerate(children):
-            walk(child, (*path, index))
-        if row['role'] in SELECTS:
+            walk(child, (*path, index), company_branch)
+        if not readiness and row['role'] in SELECTS:
             row['selected'].update(option['name'] for option in records[start:]
                                    if option['role'] in OPTIONS and 'SELECTED' in option['states'])
-        if scoped_tree:
-            node.clear_cache()
-            check_tree(desktop.belongs(node.get_process_id(), pid), 'owner')
-        inventory_unchanged(node, children)
+        if not readiness:
+            if scoped_tree:
+                node.clear_cache()
+                check_tree(desktop.belongs(node.get_process_id(), pid), 'owner')
+            inventory_unchanged(node, children)
 
     try:
         display = desktop.pyatspi.Registry.getDesktop(0)
@@ -197,12 +241,14 @@ def snapshot(app, *, visit=None, surface=None):
         roots = [child for child in children if child is not None and desktop.belongs(child.get_process_id(), pid)]
         check_tree(len(roots) == 1, 'roots')
         walk(roots[0], (0,))
+        if readiness:
+            display.clear_cache()
         inventory_unchanged(display, children)
     except desktop.ACCESS_ERRORS:
         check_tree(False, 'read')
     app.active()
     bound = getattr(app, '_word_draft_company', None)
-    if bound is not None:
+    if not readiness and bound is not None:
         scope(records, bound, 'company')
     return records
 
@@ -289,6 +335,42 @@ def company_heading(domain):
     return f'{COMPANY} · {identity_label(domain)}'
 
 
+def await_destination(app, heading, *, visit, surface):
+    stage = 'goal' if surface == 'goal-detail' else 'company'
+    deadline = time.monotonic() + 15
+    ready_path = None
+    while time.monotonic() < deadline:
+        tree = destination_tree(app, visit=visit, surface=surface if visit else None, deadline=deadline)
+        need(time.monotonic() < deadline, stage)
+        pending_goal = stage == 'goal' and any(
+            row['role'] in NAMED_REGIONS and row['name'] == OPENING_GOAL and 'VISIBLE' in row['states']
+            for row in tree
+        )
+        expected = OPENING_GOAL if pending_goal else heading
+        region = named_region(tree, expected, stage)
+        if stage == 'company':
+            # The named company pane is retained throughout its native read.
+            identity = (region.get('identity'), region['path'])
+            need(ready_path is None or ready_path == identity, stage)
+            ready_path = identity
+            local = [row for row in tree if inside(row, region['path'])]
+            need(not present(local, COMPANY_DETAIL_UNAVAILABLE), stage)
+            if 'BUSY' not in region['states']:
+                need(present(local, ORIGINAL_SOURCE_CONFIRMED), stage)
+                return
+        elif pending_goal:
+            need('BUSY' in region['states'] and not any(
+                row['role'] in (*NAMED_REGIONS, 'heading') and heading in values(row)
+                and 'VISIBLE' in row['states'] for row in tree
+            ), stage)
+        elif 'BUSY' not in region['states']:
+            # The next operation independently captures and verifies the entire
+            # tree. The observation here supplies no control or input authority.
+            return
+        time.sleep(.10)
+    raise CheckFailure('company-draft-' + stage)
+
+
 def open_company(app, domain, *, visit=None):
     heading = company_heading(domain)
     def selected_label(tree):
@@ -307,7 +389,8 @@ def open_company(app, domain, *, visit=None):
     shelf_surface = 'followed-companies' if visit else None
     label = wait(app, selected_label, 'company', visit=visit, surface=shelf_surface)
     press(app, 'Followed companies', label, visit=visit, surface=shelf_surface)
-    evidence(app, heading, 'company', identity_label(domain), 'Original source confirmed.',
+    await_destination(app, heading, visit=visit, surface='company-detail')
+    evidence(app, heading, 'company', identity_label(domain), ORIGINAL_SOURCE_CONFIRMED,
              visit=visit, surface='company-detail' if visit else None)
     app._word_draft_company = heading
     return heading
@@ -315,6 +398,7 @@ def open_company(app, domain, *, visit=None):
 
 def open_goal(app, *, visit):
     press(app, 'Today', f'Open goal, {GOAL}, Most recent goal', visit=visit, surface='today')
+    await_destination(app, GOAL, visit=visit, surface='goal-detail')
     press(app, GOAL, 'Followed companies', visit=visit, surface='goal-detail')
     return open_company(app, ORIGINAL, visit=visit)
 

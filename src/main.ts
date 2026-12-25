@@ -367,7 +367,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
 
   function detailMarkup(view: Detail): string {
     const back = button('Back to Today', 'back-detail', { secondary: true, focus: 'back-detail' });
-    if (view.state === 'loading') return `<section class="detail"><h1 tabindex="-1" data-focus="detail-heading">Opening goal</h1><p class="supporting">Loading saved goal…</p>${back}</section>`;
+    if (view.state === 'loading') return `<section class="detail" aria-labelledby="saved-goal-heading" aria-busy="true"><h1 id="saved-goal-heading" tabindex="-1" data-focus="detail-heading">Opening goal</h1><p class="supporting">Loading saved goal…</p>${back}</section>`;
     if (view.state !== 'ready' || !view.goal) {
       const historyUnavailable = view.restoreHistoryAccess && view.state !== 'missing';
       const heading = historyUnavailable ? 'Application history unavailable' : 'Goal unavailable';
@@ -376,10 +376,10 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       return `<section class="detail"><h1 tabindex="-1" data-focus="detail-heading">${heading}</h1><div class="feedback"><p>${reason} Your saved work has not been changed.</p>${button('Try opening again', 'retry-detail', { focus: 'retry-detail' })}</div>${back}</section>`;
     }
     const { title, aim, createdAt } = view.goal;
-    return `<section class="goal-workspace">
+    return `<section class="goal-workspace" aria-labelledby="saved-goal-heading">
       <header class="goal-heading" data-focus-context>
         <div>
-          <h1 tabindex="-1" data-focus="detail-heading">${escapeHtml(title)}</h1>
+          <h1 id="saved-goal-heading" tabindex="-1" data-focus="detail-heading">${escapeHtml(title)}</h1>
           <p class="goal-date">Saved on this device · <time datetime="${escapeHtml(createdAt)}">${escapeHtml(savedTime(createdAt))}</time></p>
         </div>
         ${back}
