@@ -539,7 +539,7 @@ class DraftArrival:
                   detail if detail in SAVE_STRUCTURE_DETAILS else 'signal')
         return count
 
-    def native_child(self, parent, position, count, detail='document', *, flat=False):
+    def native_child(self, parent, position, count, detail='document', *, flat=False, observe_count=None):
         self.budget(self.presentation_timeout)
         child_detail = 'invalid-child' if flat else detail
         with self.structure_read(child_detail):
@@ -554,7 +554,11 @@ class DraftArrival:
                 self.presented_state(node, child_detail)
                 self.check_flat_count(parent, count)
             else:
-                self.need(self.native_count(parent, detail) == count, detail)
+                current_count = self.native_count(parent, detail)
+                if observe_count is None:
+                    self.need(current_count == count, detail)
+                else:
+                    observe_count(current_count)
             self.worker_owns(node)
         return node
 
@@ -1169,6 +1173,8 @@ class LiveInspectArrival(DraftArrival):
         self.opened = False
         self.readiness_phase = 0
         self.outcome_binding = None
+        self.pending_children = None
+        self.appended_children = None
 
     @contextmanager
     def inspect_section(self, detail):
@@ -1183,11 +1189,80 @@ class LiveInspectArrival(DraftArrival):
         self.journey.app.active()
         self.current_registration()
 
+    def confirm_inspect_append(self, file, file_count, receipt, count, prefix, outcome):
+        detail = 'readiness'
+        self.need(prefix is not None and outcome is not None and self.appended_children is None
+                  and 2 <= count - len(prefix) <= 5, detail)
+        self.verify_projection_owner()
+        self.need(self.native_count(file, detail) == file_count
+                  and self.native_child(file, self.receipt['position'], file_count, detail) == receipt, detail)
+        current = []
+        seen = set()
+        for position in range(count):
+            node = self.native_child(receipt, position, count, detail)
+            self.need(node not in seen, detail)
+            seen.add(node)
+            current.append((node, node.getRoleName(), node.name or ''))
+
+        outcome_node, outcome_position = outcome
+        for position, (node, role, name) in enumerate(prefix):
+            if position == outcome_position:
+                self.need(node == outcome_node, detail)
+                name = file_confirmation(self.version)
+            self.need(current[position] == (node, role, name), detail)
+
+        suffix = current[len(prefix):]
+        compare, role, name = suffix[0]
+        self.need(role in BUTTON_ROLES and name == action_label('Compare saved text', self.version)
+                  and self.has_states(self.presented_state(compare, detail), AVAILABLE - {'SHOWING'}), detail)
+        details, role, name = suffix[-1]
+        self.need(role in WORKSPACE_ROLES and name in ('', 'Confirmed file details')
+                  and self.native_count(details, detail) > 0, detail)
+        heading = self.native_child(details, 0, self.native_count(details, detail), detail)
+        self.need(heading.getRoleName() == 'heading'
+                  and self.heading_matches(heading, 'Confirmed file details', detail), detail)
+
+        optional = suffix[1:-1]
+        if optional and optional[0][1] in BUTTON_ROLES:
+            pages, _, name = optional[0]
+            self.need(name == action_label('View saved pages', self.version)
+                      and self.has_states(self.presented_state(pages, detail), AVAILABLE - {'SHOWING'}), detail)
+            optional = optional[1:]
+            if optional and optional[0][1] in ('status', 'status bar', 'paragraph'):
+                node, _, name = optional[0]
+                self.need(not name and not self.presented_text(node, detail=detail), detail)
+                optional = optional[1:]
+        if optional:
+            self.need(len(optional) == 1, detail)
+            draft, role, name = optional[0]
+            self.need(role in WORKSPACE_ROLES and not name, detail)
+            draft_count = self.native_count(draft, detail)
+            self.need(2 <= draft_count <= 4, detail)
+            children = [self.native_child(draft, position, draft_count, detail) for position in range(draft_count)]
+            explanation = ('Continue editing the latest saved draft for this opportunity. Earlier Word version: '
+                           f'{FILENAME} · Version {self.version}.')
+            self.need(children[0].getRoleName() in PRESENTED_TEXT
+                      and self.heading_matches(children[0], explanation, detail)
+                      and children[1].getRoleName() in BUTTON_ROLES
+                      and children[1].name == action_label('Open current CV draft', self.version), detail)
+            tail = children[2:]
+            if tail and tail[0].getRoleName() in BUTTON_ROLES:
+                self.need(tail[0].name == action_label('Compare with current draft', self.version), detail)
+                tail = tail[1:]
+            self.need(not tail or (len(tail) == 1 and tail[0].getRoleName() in PRESENTED_TEXT
+                                   and not tail[0].name and not self.presented_text(tail[0], detail=detail)), detail)
+        self.need(self.native_count(receipt, detail) == count and self.native_count(file, detail) == file_count
+                  and self.native_child(file, self.receipt['position'], file_count, detail) == receipt, detail)
+        self.verify_projection_owner()
+        self.outcome_binding = outcome
+        self.readiness_phase = 2
+        self.appended_children = tuple(current)
+
     def inspect_readiness(self, file):
         detail = 'readiness'
         receipt = self.receipt['id']
-        count = self.native_count(file, detail)
-        current = self.native_child(file, self.receipt['position'], count, detail)
+        file_count = self.native_count(file, detail)
+        current = self.native_child(file, self.receipt['position'], file_count, detail)
         self.need(current == receipt and receipt_group(current.getRoleName(), current.name, self.version)
                   and current.getRoleName() == self.receipt['native_role']
                   and current.name == self.receipt['name']
@@ -1195,15 +1270,27 @@ class LiveInspectArrival(DraftArrival):
         count = self.native_count(receipt, detail)
         action, outcome, compare = None, None, None
         seen = set()
+        children = []
+        observed_count = count
+
+        def remember_count(value):
+            nonlocal observed_count
+            observed_count = value
         back = action_label('Back', self.version)
         comparison = action_label('Compare saved text', self.version)
         pending = f'Checking the saved file… {FILENAME} · Version {self.version}'
         confirmed = file_confirmation(self.version)
         for position in range(count):
-            child = self.native_child(receipt, position, count, detail)
+            child = self.native_child(receipt, position, count, detail, observe_count=remember_count)
+            if observed_count != count:
+                self.need(self.pending_children is not None and len(self.pending_children) == count, detail)
+                self.confirm_inspect_append(file, file_count, receipt, observed_count,
+                                            self.pending_children, self.outcome_binding)
+                return None
             self.need(child not in seen, detail)
             seen.add(child)
             role, name = child.getRoleName(), child.name or ''
+            children.append((child, role, name))
             state = self.presented_state(child, detail)
             if child == self.chosen['id']:
                 self.need(position == self.action_path[-1][0] and role == self.action_path[-1][2]
@@ -1228,12 +1315,22 @@ class LiveInspectArrival(DraftArrival):
             phase = 2 if outcome[2] == pending else 3
             self.need(action[1] < outcome[1] and
                       (self.outcome_binding is None or self.outcome_binding == outcome[:2]), detail)
-            self.outcome_binding = outcome[:2]
         if compare is not None:
             self.need(phase == 3 and outcome[1] < compare[1], 'conflict')
         self.need(phase >= self.readiness_phase, detail)
+        after = self.native_count(receipt, detail)
+        self.need(self.native_count(file, detail) == file_count, detail)
+        if after != count:
+            self.need(phase == 2, detail)
+            self.confirm_inspect_append(file, file_count, receipt, after, tuple(children), outcome[:2])
+            return None
+        if self.appended_children is not None:
+            self.need(tuple(children) == self.appended_children and compare is not None, detail)
         self.readiness_phase = phase
-        self.need(self.native_count(receipt, detail) == count, detail)
+        if outcome is not None:
+            self.outcome_binding = outcome[:2]
+        if phase == 2:
+            self.pending_children = tuple(children)
         return None if compare is None else {'back': action[:2], 'outcome': outcome[:2], 'compare': compare}
 
     def read_inspect_when_ready(self):
