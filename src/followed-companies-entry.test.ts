@@ -2824,7 +2824,9 @@ it('reviews the exact private introduction and selected CV in Direct, then check
   });
   const reply = deferred<unknown>();
   const introduction = '  I would help with rail schedules.\n<literal>  ';
-  const docs = [provided(31), provided(32)], requestId = id(33), savedAt = 1_700_000_101;
+  const longName = 'Application document from the freshwater monitoring and community survey ' + 'revision '.repeat(5) + '.docx';
+  const docs = [31, 32, 34, 35, 36, 37, 38, 39].map(version => ({ ...provided(version), filename: longName }));
+  const requestId = id(33), savedAt = 1_700_000_101;
   const visit = vi.fn<Invoke>(async (command, args) => {
     expect(command).toBe('visit_open_application');
     const req = args?.request as { operation: string };
@@ -2842,10 +2844,32 @@ it('reviews the exact private introduction and selected CV in Direct, then check
   const select = await vi.waitFor(() => {
     const input = root.querySelector<HTMLSelectElement>('[data-open-application] select');
     expect(input?.closest('[hidden]')).toBeNull();
-    expect(input?.options).toHaveLength(3);
+    expect(input?.options).toHaveLength(docs.length + 1);
     return input!;
   });
   const panel = select.closest<HTMLElement>('[data-open-application]')!;
+  function activeStage(stage: string, label: string) {
+    const matches = [...panel.querySelectorAll<HTMLElement>('[data-open-stage]:not([hidden])')];
+    expect(matches).toHaveLength(1);
+    const active = matches[0];
+    expect(active.dataset.openStage).toBe(stage);
+    expect(active.tagName === 'SECTION' || active.getAttribute('role') === 'region').toBe(true);
+    const heading = document.getElementById(active.getAttribute('aria-labelledby')!);
+    expect(heading?.textContent).toBe(label);
+    expect(active.contains(heading)).toBe(true);
+    expect(active.textContent).not.toContain(detail.reason);
+    return active;
+  }
+  const editing = activeStage('editing', 'Write your introduction');
+  expect(editing.textContent).toContain(railCompany.officialDomain);
+  expect(editing.textContent).toContain(source.channel.destination);
+  expect(editing.querySelector('textarea')?.value).toBe('');
+  expect(select.multiple).toBe(false);
+  expect(select.size).toBeGreaterThan(1);
+  expect(select.size).toBeLessThan(select.options.length);
+  expect(select.labels?.[0]?.textContent).toBe('Your CV');
+  expect(select.selectedOptions).toHaveLength(1);
+  expect(select.selectedOptions[0].textContent).toBe('Choose a CV version');
   expect(panel.textContent).toContain(railCompany.qualifier);
   expect(panel.textContent).toContain(goal.title);
   expect(panel.textContent).toContain(source.channel.destination);
@@ -2853,15 +2877,26 @@ it('reviews the exact private introduction and selected CV in Direct, then check
   expect(select.value).toBe('');
   expect(Array.from(select.options).slice(1).map(option => option.textContent)).toEqual(
     docs.map(doc => doc.filename + ' · Version ' + doc.fileVersionId));
+  select.options[1].value = id(999);
+  select.selectedIndex = 1;
+  select.dispatchEvent(new Event('change', { bubbles: true }));
+  clickCompany('Review draft');
+  expect(activeStage('editing', 'Write your introduction')).toBe(editing);
+  expect(panel.textContent).toContain('Choose the exact CV version');
+  expect(visit).toHaveBeenCalledTimes(1);
+  select.options[1].value = docs[0].fileVersionId;
   select.value = docs[1].fileVersionId;
   select.dispatchEvent(new Event('change', { bubbles: true }));
   companyField<HTMLTextAreaElement>('Your introduction', introduction);
   clickCompany('Review draft');
+  expect(activeStage('review', 'Review your draft').textContent).toContain(introduction);
   expect(panel.textContent).toContain(introduction);
   expect(panel.querySelector('literal')).toBeNull();
   expect(panel.textContent).toContain(docs[1].fileVersionId);
   expect(visit).toHaveBeenCalledTimes(1);
   clickCompany('Back to editing');
+  expect(activeStage('editing', 'Write your introduction')).toBe(editing);
+  expect(select.selectedOptions[0].value).toBe(docs[1].fileVersionId);
   expect(panel.querySelector('textarea')?.value).toBe(introduction);
   expect(panel.querySelector('select')?.value).toBe(docs[1].fileVersionId);
   clickCompany('Review draft');
@@ -2886,11 +2921,13 @@ it('reviews the exact private introduction and selected CV in Direct, then check
   expect(panel.textContent).not.toContain('Saved on this device. Nothing sent.');
   expect(companyButton('Open source website').getAttribute('aria-disabled')).toBe('true');
   clickCompany('Check saved draft');
-  await vi.waitFor(() => expect(panel.textContent).toContain('Saved on this device. Nothing sent.'));
+  await vi.waitFor(() => expect(activeStage('result', 'Draft result')).toBeTruthy());
+  expect(panel.textContent).toContain('Saved on this device. Nothing sent.');
   clickCompany('Back to company');
   clickCompany('Saved drafts');
   const history = () => panel.querySelector('[data-open-stage="history"]:not([hidden]) [data-open-history]');
   await vi.waitFor(() => expect(history()?.textContent).toContain(introduction));
+  expect(activeStage('history', 'Saved drafts').contains(history())).toBe(true);
   expect(history()?.textContent).toContain(docs[1].fileVersionId);
   expect(history()?.textContent).toContain(source.channel.destination);
   const scope = { entry: id(3), evidence: beforeOfficialCheck.evidence };

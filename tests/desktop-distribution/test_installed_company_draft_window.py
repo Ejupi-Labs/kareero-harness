@@ -896,6 +896,83 @@ class CompanyDraftWindowTests(unittest.TestCase):
             with self.assertRaises(CheckFailure):
                 driver.scoped_control(tree, 'Alder Works · alder.example', 'Open private note')
 
+    def test_open_application_stage_stays_inside_the_exact_company_and_excludes_private_reason(self):
+        company = driver.company_heading(driver.ORIGINAL)
+        peer = driver.company_heading(driver.PEER)
+        for stage in ('Write your introduction', 'Review your draft', 'Draft result', 'Saved drafts'):
+            for fault in (None, 'wrong company', 'unnamed stage', 'duplicate stage'):
+                with self.subTest(stage=stage, fault=fault):
+                    path = (1, 1) if fault == 'wrong company' else (0, 2)
+                    tree = [
+                        row((0,), 'landmark', driver.COMPANY_REGION),
+                        row((0, 0), 'heading', company),
+                        row((0, 1), 'paragraph', driver.REASON),
+                        row((1,), 'landmark', driver.COMPANY_REGION),
+                        row((1, 0), 'heading', peer),
+                        row(path, 'section' if fault == 'unnamed stage' else 'landmark',
+                            '' if fault == 'unnamed stage' else stage),
+                        row((*path, 0), 'heading', stage),
+                        row((*path, 1), 'paragraph', driver.DESTINATION),
+                    ]
+                    if fault == 'duplicate stage':
+                        tree.extend((row((0, 3), 'landmark', stage), row((0, 3, 0), 'heading', stage)))
+                    if fault:
+                        with self.assertRaises(CheckFailure):
+                            driver.scope(tree, (company, stage), 'prepare')
+                    else:
+                        self.assertEqual(driver.scope(tree, (company, stage), 'prepare'), tree[-3:])
+
+    def test_cv_uses_the_owned_native_list_and_verifies_each_exact_keyboard_choice(self):
+        one, two = document(1), document(2)
+        placeholder = 'Choose a CV version'
+        options = [placeholder, driver.document_label(one), driver.document_label(two)]
+        for fault in (None, 'hidden option', 'wrong initial choice', 'foreign file', 'replaced after key'):
+            with self.subTest(fault=fault):
+                app = Mock()
+                selection = 1 if fault == 'wrong initial choice' else 0
+                company = driver.company_heading(driver.ORIGINAL)
+
+                def current_tree():
+                    scope = [
+                        row((0,), 'landmark', driver.COMPANY_REGION),
+                        row((0, 0), 'heading', company),
+                        row((0, 1), 'landmark', 'Write your introduction'),
+                        row((0, 1, 0), 'heading', 'Write your introduction'),
+                        row((0, 1, 1), 'list box', 'Your CV'),
+                    ]
+                    control = scope[-1]
+                    control['states'].update(('FOCUSED', 'FOCUSABLE'))
+                    control['selected'] = {options[selection]}
+                    items = [row((0, 1, 1, index), 'list item', label) for index, label in enumerate(options)]
+                    for item in scope + items:
+                        item['identity'] = item['path']
+                    if fault == 'hidden option':
+                        items[-1]['states'].clear()
+                    elif fault == 'foreign file':
+                        items[-1]['name'] = driver.document_label(document(3))
+                    elif fault == 'replaced after key' and selection:
+                        items[-1]['identity'] = 'substitute'
+                    return control, scope + items
+
+                def press(key):
+                    nonlocal selection
+                    self.assertEqual(key, 'Down')
+                    selection += 1
+
+                app.key.side_effect = press
+                with (patch.object(driver, 'focus', side_effect=lambda *args: current_tree()) as focus,
+                      patch.object(driver, 'snapshot', side_effect=lambda _: current_tree()[1]),
+                      patch.object(driver.time, 'sleep')):
+                    if fault:
+                        with self.assertRaises(CheckFailure):
+                            driver.choose_cv(app, (one, two), two, initial=placeholder)
+                    else:
+                        driver.choose_cv(app, (one, two), two, initial=placeholder)
+                        self.assertEqual(selection, 2)
+                        self.assertIn('list box', focus.call_args.args[3])
+                self.assertEqual([entry.args for entry in app.key.call_args_list],
+                                 [('Down',)] * (1 if fault == 'replaced after key' else 0 if fault else 2))
+
     def test_history_binds_exact_id_digest_and_literal_words_within_each_revision(self):
         one, two = document(1), document(2)
         tree = [row((0,), 'section'), row((0, 0), 'heading', 'Saved drafts')]
