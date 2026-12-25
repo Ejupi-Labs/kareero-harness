@@ -499,7 +499,9 @@ class CompanyDraftWindowTests(unittest.TestCase):
         saving_text = 'Saving private note…'
         for fault in ('immediate', 'delayed', 'changed editor', 'substituted editor', 'replacement company',
                       'moved note', 'same-name peer', 'competing status', 'lost reply', 'misleading note text',
-                      'unsettled', 'replaced final status', 'different final text', 'missing Edit'):
+                      'unsettled', 'wrong passive text', 'missing passive Edit', 'disabled passive Edit',
+                      'passive inventory failure', 'full read failure', 'replaced final status',
+                      'replaced final text element', 'replaced final Edit', 'different final text', 'missing Edit'):
             with self.subTest(fault=fault):
                 app = Mock()
                 app._word_draft_exact_inventory = False
@@ -529,19 +531,18 @@ class CompanyDraftWindowTests(unittest.TestCase):
                         records.extend((saved_note, row((0, 1, 3, 1), 'push button', 'Edit note')))
                     status = row((0, 1, 4), 'status', text=saved_text if state == 'confirmed' else '')
                     records.append(status)
-                    if state == 'busy':
-                        records.append(row((0, 2), 'status', text=saving_text))
+                    records.append(row((0, 2), 'status', text=saving_text if state == 'busy' else ''))
                     for item in records:
                         item['identity'] = item['path']
                     return records
 
                 before, pending, busy, settled, final = (tree(state) for state in
                                                         ('editing', 'editing', 'busy', 'confirmed', 'confirmed'))
-                pending[-2]['states'].discard('FOCUSED')
+                pending[-3]['states'].discard('FOCUSED')
                 if fault == 'changed editor':
-                    pending[-3]['raw_note'] += ' changed'
+                    pending[-4]['raw_note'] += ' changed'
                 elif fault == 'substituted editor':
-                    pending[-3]['identity'] = 'substitute'
+                    pending[-4]['identity'] = 'substitute'
                 elif fault == 'replacement company':
                     settled[0]['identity'] = 'substitute'
                 elif fault == 'moved note':
@@ -550,18 +551,28 @@ class CompanyDraftWindowTests(unittest.TestCase):
                 elif fault == 'same-name peer':
                     settled[1]['name'] = driver.company_heading(driver.PEER)
                 elif fault == 'competing status':
-                    settled.append(dict(settled[-1], text=saving_text, identity='competitor', path=(0, 1, 5)))
+                    settled.append(dict(settled[-2], text=saving_text, identity='competitor', path=(0, 1, 5)))
                 elif fault == 'lost reply':
-                    settled[-1]['text'] = 'The change is not confirmed. Check the current note.'
+                    settled[-2]['text'] = 'The change is not confirmed. Check the current note.'
                 elif fault == 'misleading note text':
-                    settled[-1]['text'] = ''
-                    settled[-3]['text'] = saved_text
+                    settled[-2]['text'] = ''
+                    settled[-4]['text'] = saved_text
+                elif fault == 'wrong passive text':
+                    settled[-4]['raw_note'] += ' '
+                elif fault == 'missing passive Edit':
+                    settled.pop(-3)
+                elif fault == 'disabled passive Edit':
+                    settled[-3]['states'].discard('ENABLED')
+                elif fault == 'replaced final text element':
+                    final[-4]['identity'] = 'substitute'
+                elif fault == 'replaced final Edit':
+                    final[-3]['identity'] = 'substitute'
                 elif fault == 'replaced final status':
-                    final[-1]['identity'] = 'substitute'
+                    final[-2]['identity'] = 'substitute'
                 elif fault == 'different final text':
-                    final[-3].update(text=driver.NOTE + ' changed', raw_note=driver.NOTE + ' changed')
+                    final[-4].update(text=driver.NOTE + ' changed', raw_note=driver.NOTE + ' changed')
                 elif fault == 'missing Edit':
-                    final.pop(-2)
+                    final.pop(-3)
 
                 probes = [pending, busy, settled] if fault == 'delayed' else (
                     [pending] if fault in ('changed editor', 'substituted editor', 'unsettled') else [settled])
@@ -573,6 +584,8 @@ class CompanyDraftWindowTests(unittest.TestCase):
                     app.key.assert_called_once_with('Return')
                     self.assertEqual(deadline, 115)
                     observed = next(inspected)
+                    if fault == 'passive inventory failure':
+                        raise driver._UnscopedTreeFailure('inventory')
                     if fault == 'unsettled':
                         current_time = 115
                     return observed
@@ -580,11 +593,21 @@ class CompanyDraftWindowTests(unittest.TestCase):
                 def complete(_):
                     app.key.assert_called_once_with('Return')
                     self.assertIs(app._word_draft_exact_inventory, True)
+                    if fault == 'full read failure':
+                        raise driver._UnscopedTreeFailure('read')
                     return final
 
+                full_faults = {
+                    'full read failure': 'tree-read',
+                    'replaced final status': 'tree-inventory',
+                    'replaced final text element': 'tree-inventory',
+                    'replaced final Edit': 'tree-inventory',
+                    'different final text': 'tree-inventory',
+                    'missing Edit': 'tree-inventory',
+                }
                 with (patch.object(driver, 'press'), patch.object(driver, 'opened_note_evidence') as opened,
-                      patch.object(driver, 'focus', side_effect=(({'raw_note': '', 'identity': before[-3]['identity']}, before),
-                                                                 (before[-2], before))),
+                      patch.object(driver, 'focus', side_effect=(({'raw_note': '', 'identity': before[-4]['identity']}, before),
+                                                                 (before[-3], before))),
                       patch.object(driver, 'write_note_text'), patch.object(driver, 'checked_note_text'),
                       patch.object(driver, 'destination_tree', side_effect=passive) as observe,
                       patch.object(driver, 'snapshot', side_effect=complete) as inventory,
@@ -593,16 +616,65 @@ class CompanyDraftWindowTests(unittest.TestCase):
                     if fault in ('immediate', 'delayed'):
                         driver.private_save(app, company)
                     else:
-                        with self.assertRaisesRegex(CheckFailure, '^company-draft-private-note-save-result-unconfirmed$'):
+                        reason = ('passive-tree-inventory' if fault == 'passive inventory failure'
+                                  else full_faults.get(fault, 'unconfirmed'))
+                        with self.assertRaisesRegex(CheckFailure, f'^company-draft-private-note-save-result-{reason}$'):
                             driver.private_save(app, company)
                 app.key.assert_called_once_with('Return')
                 opened.assert_called_once()
                 self.assertEqual(observe.call_count, len(probes))
-                if fault in ('immediate', 'delayed', 'replaced final status', 'different final text', 'missing Edit'):
+                if fault in ('immediate', 'delayed') or fault in full_faults:
                     inventory.assert_called_once_with(app)
                 else:
                     inventory.assert_not_called()
                 self.assertIs(app._word_draft_exact_inventory, False)
+
+    def test_save_probe_does_not_read_an_unrelated_introduction(self):
+        app, desktop, display, _, _, new_node = self.native_tree()
+
+        def accessible(role, name='', *children):
+            item = new_node(*children)
+            item.getRoleName.return_value = role
+            item.name = name
+            item.getState.return_value.contains.side_effect = lambda state: state in ('visible', 'enabled', 'sensitive')
+            return item
+
+        company_name = driver.company_heading(driver.ORIGINAL)
+        raw_text = 'First line  \n  second line'
+        reading = accessible('paragraph')
+        reading.queryText.return_value.characterCount = len(raw_text)
+        reading.queryText.return_value.getText.return_value = raw_text
+        edit = accessible('push button', 'Edit note')
+        confirmation = accessible('status', driver.NOTE_SAVED)
+        note = accessible('landmark', driver.NOTE_REGION, accessible('heading', driver.NOTE_REGION),
+                          accessible('paragraph', company_name), accessible('paragraph', driver.NOTE_PRIVACY),
+                          reading, edit, confirmation)
+        progress = accessible('status')
+        introduction = accessible('section', '', accessible('paragraph', 'Changing text'))
+        introduction.getChildAtIndex.side_effect = RuntimeError('unrelated introduction changed')
+        company = accessible('landmark', driver.COMPANY_REGION, accessible('heading', company_name),
+                             introduction, note, progress)
+        root = accessible('application', '', company)
+        display.getChildAtIndex.side_effect = [root]
+        desktop.pyatspi.STATE_VISIBLE = 'visible'
+        desktop.pyatspi.STATE_BUSY = 'busy'
+        desktop.pyatspi.STATE_EDITABLE = 'editable'
+        desktop.pyatspi.STATE_ENABLED = 'enabled'
+        desktop.pyatspi.STATE_SENSITIVE = 'sensitive'
+        desktop.normalize = lambda value: ' '.join(value.split())
+        desktop.get_text = lambda item, **kwargs: desktop.normalize(item.name)
+        desktop._writing_value = lambda item: item.queryText().getText(0, -1)
+        field = accessible('entry', 'Your private note')
+        binding = ((company, (0, 0)), (note, (0, 0, 2)), (field, (0, 0, 2, 3)))
+        with (patch.dict(sys.modules, {'installed_applicant_window': desktop}),
+              patch.object(driver, 'snapshot', side_effect=driver._UnscopedTreeFailure('read')) as full,
+              patch.object(driver.time, 'monotonic', return_value=100),
+              self.assertRaises(driver._UnscopedTreeFailure) as failure):
+            driver.await_note_save(app, (company_name, driver.NOTE_REGION), binding, 115, raw_text)
+        self.assertEqual(failure.exception.invariant, 'read')
+        full.assert_called_once_with(app)
+        introduction.getChildAtIndex.assert_not_called()
+        app.key.assert_not_called()
 
     def test_unavailable_or_nonempty_raw_note_stops_before_typing(self):
         for raw in (None, ' '):
