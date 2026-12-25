@@ -900,20 +900,21 @@ class CompanyDraftWindowTests(unittest.TestCase):
         company = driver.company_heading(driver.ORIGINAL)
         peer = driver.company_heading(driver.PEER)
         for stage in ('Write your introduction', 'Review your draft', 'Draft result', 'Saved drafts'):
-            for fault in (None, 'wrong company', 'unnamed stage', 'duplicate stage'):
+            for fault in (None, 'wrong company', 'unnamed stage', 'duplicate stage', 'duplicate company'):
                 with self.subTest(stage=stage, fault=fault):
                     path = (1, 1) if fault == 'wrong company' else (0, 2)
                     tree = [
                         row((0,), 'landmark', driver.COMPANY_REGION),
                         row((0, 0), 'heading', company),
                         row((0, 1), 'paragraph', driver.REASON),
-                        row((1,), 'landmark', driver.COMPANY_REGION),
-                        row((1, 0), 'heading', peer),
                         row(path, 'section' if fault == 'unnamed stage' else 'landmark',
                             '' if fault == 'unnamed stage' else stage),
                         row((*path, 0), 'heading', stage),
                         row((*path, 1), 'paragraph', driver.DESTINATION),
                     ]
+                    if fault in ('wrong company', 'duplicate company'):
+                        label = driver.COMPANY_REGION if fault == 'duplicate company' else 'Other company'
+                        tree[3:3] = [row((1,), 'landmark', label), row((1, 0), 'heading', peer)]
                     if fault == 'duplicate stage':
                         tree.extend((row((0, 3), 'landmark', stage), row((0, 3, 0), 'heading', stage)))
                     if fault:
@@ -961,7 +962,7 @@ class CompanyDraftWindowTests(unittest.TestCase):
 
                 app.key.side_effect = press
                 with (patch.object(driver, 'focus', side_effect=lambda *args: current_tree()) as focus,
-                      patch.object(driver, 'snapshot', side_effect=lambda _: current_tree()[1]),
+                      patch.object(driver, 'snapshot', side_effect=lambda _, *, visit, surface: current_tree()[1]),
                       patch.object(driver.time, 'sleep')):
                     if fault:
                         with self.assertRaises(CheckFailure):
