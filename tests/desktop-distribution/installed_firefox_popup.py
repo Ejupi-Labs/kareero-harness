@@ -3291,7 +3291,7 @@ class FirefoxSession:
         self.preopen_notification = None
         self.preopen_tree = None
         self.quit_tab_binding = None
-        self.quit_hidden_tabs = frozenset()
+        self.quit_tab_states = {}
         self.preopen_application_name = None
         self.preopen_popup = None
         self.preopen_toolbar_clicked = False
@@ -5021,8 +5021,8 @@ class FirefoxSession:
             if bind_tabs:
                 require(not after_request and tree.selected == original, selected)
                 self.quit_tab_binding = visibility
-                self.quit_hidden_tabs = frozenset(identity for identity, row in witnessed.items()
-                                                  if not row["states"] & (VISIBLE | {"SELECTED"}))
+                self.quit_tab_states = {identity: frozenset(row["states"] & (VISIBLE | {"SELECTED"}))
+                                        for identity, row in witnessed.items()}
             if after_request:
                 require(self.quit_tab_binding is not None, inventory_reason)
                 require(all(self.quit_tab_binding.get(identity) is visible for identity, visible in visibility.items()),
@@ -5202,12 +5202,15 @@ class FirefoxSession:
         self.closed = True
         self.mark("firefox-closed")
 
-    def reduced_quit_tabs(self, rows, tree):
+    def quit_warning_tabs(self, rows, tree, reason):
         # closing_surface has already joined these paths to exact owned native rows.
         tabs = {row["path"]: row for row in native(rows) if row["role"] == "page tab"}
-        return tuple((path, identity, visible, tabs[path]["name"],
-                      frozenset(tabs[path]["states"] & (VISIBLE | {"SELECTED"})))
-                     for path, identity, visible in tree.nodes if identity[2] == "page tab")
+        proof = tuple((path, identity, visible, tabs[path]["name"],
+                       frozenset(tabs[path]["states"] & (VISIBLE | {"SELECTED"})))
+                      for path, identity, visible in tree.nodes if identity[2] == "page tab")
+        require(all(self.quit_tab_states.get(identity) == states for _, identity, _, _, states in proof),
+                reason)
+        return proof
 
     def close(self):
         require(not self.closed and not self.close_started and self.send_started and self.process is not None
@@ -5253,23 +5256,24 @@ class FirefoxSession:
                 self.finish_close(deadline, timeout_reason=reason)
                 return
             if prompt is not None:
-                tab_proof = None
                 if missing_tabs:
                     require(tree.selected == self.preopen_tree.selected and tree.selected is not None
-                            and missing_tabs <= self.quit_hidden_tabs, "firefox-close-after-tab-reduced-question")
-                    tab_proof = self.reduced_quit_tabs(rows, tree)
+                            and all(self.quit_tab_states.get(identity) == frozenset() for identity in missing_tabs),
+                            "firefox-close-after-tab-reduced-question")
                 else:
                     require(tree.selected is not None, CLOSE_SELECTION_LOST)
+                tab_proof = self.quit_warning_tabs(rows, tree, "firefox-close-after-tab-visibility")
+                second_inventory = "firefox-close-after-tab-second-inventory"
                 try:
-                    if tab_proof is None:
-                        rows, frame, tree = self.closing_surface(after_request=True)
-                    else:
+                    if missing_tabs:
                         rows, frame, tree = self.closing_surface(after_request=True, reduced_question=True)
-                        require(tree.selected == self.preopen_tree.selected
-                                and self.reduced_quit_tabs(rows, tree) == tab_proof,
-                                "firefox-close-after-tab-second-inventory")
+                    else:
+                        rows, frame, tree = self.closing_surface(after_request=True)
                 except FirefoxTreeIncomplete:
                     raise CheckFailure(CLOSE_TREE_LOST) from None
+                require(tree.selected == self.preopen_tree.selected
+                        and self.quit_warning_tabs(rows, tree, second_inventory) == tab_proof,
+                        second_inventory)
                 require(quit_prompt(rows, frame, tree, self.process.pid, stage=QuitChoiceStage.SECOND) == prompt,
                         CLOSE_QUESTION)
                 require(time.monotonic() < deadline, CLOSE_DEADLINE)
