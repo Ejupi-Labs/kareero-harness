@@ -1,5 +1,6 @@
 """Pure controls for the additional installed captured-document journey."""
 
+from contextlib import contextmanager
 import importlib.util
 from pathlib import Path
 import sys
@@ -494,6 +495,71 @@ class CapturedAttachmentControls(unittest.TestCase):
                 driver.snapshot.assert_not_called()
                 self.assertEqual(mark.call_args_list, [call("reviewed-word-save-activated"),
                     *([call("reviewed-word-folder-confirmed")] if agrees else [])])
+
+    def test_reviewed_export_retains_one_observer_through_tab_and_requires_retirement_before_return(self):
+        desktop = types.ModuleType("installed_desktop_window")
+        desktop.CheckFailure = CheckFailure
+        desktop.input_command = Mock(return_value="41")
+        other = types.SimpleNamespace(**(vars(FIRST) | {"digest": "c" * 64}))
+        for fault in ("none", "first protocol", "second protocol", "failed exit", "hanging reader", "stray child"):
+            with self.subTest(fault=fault):
+                driver = Mock(window="0x29", generation="original", process=types.SimpleNamespace(pid=17))
+                driver.client.return_value = (0, 0, 960, 700)
+                mark = Mock()
+                before, _, _ = reviewed_save_tree("digest")
+                after, _, _ = reviewed_save_tree("save")
+                observations = [(strict_reviewed_rows(rows), driver.client.return_value) for rows in (before, after)]
+                events = []
+                prefix = "reviewed-word-pre-tab" if fault == "first protocol" else "reviewed-word-pre-return"
+                refusal = prefix + ("-reader-timeout" if fault == "hanging reader" else "-reader-unclassified")
+
+                def snapshot(boundary):
+                    events.append(boundary)
+                    if (fault == "first protocol" and boundary.endswith("pre-tab")
+                            or fault == "second protocol" and boundary.endswith("pre-return")):
+                        raise ReaderFailure(refusal)
+                    return observations[boundary.endswith("pre-return")]
+
+                def retire():
+                    events.append("retire")
+                    if fault in ("failed exit", "hanging reader", "stray child"):
+                        raise ReaderFailure(refusal)
+
+                live = types.SimpleNamespace(snapshot=snapshot, finish=retire)
+
+                @contextmanager
+                def session(window):
+                    self.assertIs(window, driver)
+                    events.append("start")
+                    try:
+                        yield live
+                    finally:
+                        events.append("exit")
+
+                driver.key.side_effect = lambda name, _: events.append(name)
+                with (patch.dict(sys.modules, {"installed_desktop_window": desktop}),
+                      patch.object(capture, "reviewed_word_session", side_effect=session, create=True) as launch,
+                      patch.object(capture, "reviewed_word_snapshot", side_effect=observations) as legacy,
+                      patch.object(capture, "read_reviewed_folder", return_value="verified folder") as folder):
+                    if fault == "none":
+                        self.assertEqual(capture.save_reviewed_word_files(driver, other, SECOND, ORIGINAL, FILES, mark),
+                                         "verified folder")
+                        self.assertEqual(events, ["start", "reviewed-word-pre-tab", "Tab",
+                                                  "reviewed-word-pre-return", "retire", "exit", "Return"])
+                        folder.assert_called_once()
+                    else:
+                        with self.assertRaisesRegex(ReaderFailure, "^" + refusal + "$"):
+                            capture.save_reviewed_word_files(driver, other, SECOND, ORIGINAL, FILES, mark)
+                        expected = ["start", "reviewed-word-pre-tab"]
+                        if fault != "first protocol":
+                            expected += ["Tab", "reviewed-word-pre-return"]
+                        if fault in ("failed exit", "hanging reader", "stray child"):
+                            expected.append("retire")
+                        self.assertEqual(events, [*expected, "exit"])
+                        folder.assert_not_called()
+                        mark.assert_not_called()
+                    launch.assert_called_once_with(driver)
+                    legacy.assert_not_called()
 
     def test_reader_refusal_is_bound_to_the_actual_keyboard_boundary(self):
         desktop = types.ModuleType("installed_desktop_window")

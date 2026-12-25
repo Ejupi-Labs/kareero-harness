@@ -32,6 +32,33 @@ def choice(name="Include a confirmed fact", **changes):
     return row
 
 
+class LiveReferenceControls(unittest.TestCase):
+    def test_equal_independent_proxies_retain_the_reference_without_serializing_the_transport(self):
+        class Proxy:
+            __hash__ = None
+
+            def __init__(self, identity):
+                self.identity = identity
+
+            def __eq__(self, other):
+                return isinstance(other, Proxy) and self.identity == other.identity
+
+            def __str__(self):
+                raise AssertionError("Native identity cannot be read from a proxy string")
+
+        generation = (42, "original")
+        for protected in ("owner root", "embedding seam", "attachment", "digest", "save"):
+            with self.subTest(protected=protected):
+                session = reader.LiveReferences()
+                native = object()
+                original = Proxy(native)
+                reference = session.reference(original, generation)
+                self.assertEqual(session.reference(Proxy(native), generation), reference)
+                self.assertNotEqual(session.reference(Proxy(object()), generation), reference)
+                with self.assertRaises((ValueError, RuntimeError)):
+                    session.reference(Proxy(native), (42, "replaced"))
+
+
 class CachedNode:
     """Simulate a bus proxy retaining properties from an editor that was just replaced."""
 
