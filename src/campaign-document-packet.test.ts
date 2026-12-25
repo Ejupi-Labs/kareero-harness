@@ -28,7 +28,7 @@ function setup(onReviewEmail?: (packet: PacketReceipt) => void) {
   };
   const announce = vi.fn(); controller = createCampaignPacket({ context, service, onBack: vi.fn(), onReviewEmail, announce, deadlineMs: 20 }); controller.mount(root); return { service, announce };
 }
-function choose() { const checkbox = root.querySelector<HTMLInputElement>('input[type="checkbox"]'); if (!checkbox) throw new Error('Missing document'); checkbox.click(); const role = root.querySelector<HTMLSelectElement>('select')!; role.value = 'cv'; role.dispatchEvent(new Event('change')); }
+function choose() { const checkbox = root.querySelector<HTMLInputElement>('input[type="checkbox"]'); if (!checkbox) throw new Error('Missing document'); checkbox.click(); root.querySelector<HTMLInputElement>('input[type="radio"][value="cv"]')!.click(); }
 beforeEach(() => { root = document.createElement('main'); document.body.append(root); });
 afterEach(() => { controller?.dispose(); document.body.replaceChildren(); vi.useRealTimers(); });
 
@@ -113,14 +113,14 @@ describe('campaign document packet', () => {
   it('retains focus on the document and does not keep a stale save action when its role changes', async () => {
     setup(); await flush(); const checkbox = root.querySelector<HTMLInputElement>('input[type="checkbox"]')!; checkbox.focus(); checkbox.click();
     expect((document.activeElement as HTMLElement).dataset.packetFocus).toBe(`doc-${id(5)}`);
-    expect(button('start').getAttribute('aria-disabled')).toBe('true'); const initialRole = root.querySelector<HTMLSelectElement>('select')!; initialRole.value = 'cv'; initialRole.dispatchEvent(new Event('change'));
-    button('start').click(); await flush(); const role = root.querySelector<HTMLSelectElement>('select')!; role.focus(); role.value = 'cover_letter'; role.dispatchEvent(new Event('change'));
-    expect((document.activeElement as HTMLElement).dataset.packetFocus).toBe(`role-${id(5)}`); expect(root.querySelector('[data-packet-focus="save"]')).toBeNull();
+    expect(button('start').getAttribute('aria-disabled')).toBe('true'); root.querySelector<HTMLInputElement>('input[type="radio"][value="cv"]')!.click();
+    button('start').click(); await flush(); const role = root.querySelector<HTMLInputElement>('input[type="radio"][value="cover_letter"]')!; role.focus(); role.click();
+    expect((document.activeElement as HTMLElement).dataset.packetFocus).toBe(`role-${id(5)}-cover_letter`); expect(root.querySelector('[data-packet-focus="save"]')).toBeNull();
   });
   it('passes the explicitly selected role to review', async () => {
     const { service } = setup(); const letter = receipt(); letter.binding.members = [{ ...member, role: 'cover_letter' }];
     vi.mocked(service.review).mockResolvedValue(available(letter)); await flush(); choose();
-    const role = root.querySelector<HTMLSelectElement>('select')!; role.value = 'cover_letter'; role.dispatchEvent(new Event('change'));
+    root.querySelector<HTMLInputElement>('input[type="radio"][value="cover_letter"]')!.click();
     button('start').click(); await flush(); expect(service.review).toHaveBeenCalledWith(context, [{ ...member, role: 'cover_letter' }]);
     expect(root.textContent).toContain('Cover letter'); expect(service.save).not.toHaveBeenCalled();
   });
@@ -160,14 +160,17 @@ const asMember = (d: SavedDocument, role: PacketMember['role'] = 'cv'): PacketMe
 const page = (documents: SavedDocument[], nextBefore: string | null = null) => available({ documents, nextBefore });
 const rows = (packets: PacketReceipt[], nextBefore: string | null = null) => available({ packets, nextBefore });
 const checkbox = (d: SavedDocument) => root.querySelector<HTMLInputElement>(`[data-packet-focus="doc-${d.fileVersionId}"]`)!;
-const selector = (d: SavedDocument) => root.querySelector<HTMLSelectElement>(`[data-packet-focus="role-${d.fileVersionId}"]`)!;
+const roleGroup = (d: SavedDocument) => checkbox(d).closest('.packet-file')!.querySelector('fieldset')!;
+const selector = (d: SavedDocument, role = 'cv') =>
+  roleGroup(d).querySelector<HTMLInputElement>(`input[type="radio"][value="${role}"]`)!;
+const selectedRole = (d: SavedDocument) => roleGroup(d).querySelector<HTMLInputElement>('input[type="radio"]:checked')?.value;
 const keyOf = (element: Element | null) => element?.getAttribute('data-packet-focus');
 const nameOf = (control: HTMLElement) => (control.getAttribute('aria-label') ??
   control.getAttribute('aria-labelledby')?.split(/\s+/).map(key => document.getElementById(key)?.textContent).join(' ') ??
   root.querySelector(`label[for="${control.id}"]`)?.textContent ?? '').replace(/\s+/g, ' ').trim();
 const chooseVersion = (d: SavedDocument, role = 'cv') => {
   const box = checkbox(d); box.focus(); box.click();
-  const select = selector(d); select.focus(); select.value = role; select.dispatchEvent(new Event('change'));
+  const option = selector(d, role); option.focus(); option.click();
 };
 const press = async (key: string) => { const action = button(key); action.focus(); action.click(); await flush(); };
 const deferred = <T>() => {
@@ -235,12 +238,64 @@ describe.each(['Campaign', 'Panta'])('%s packet document identity', entry => {
     expect(checkbox(first).checked).toBe(false);
     expect(document.activeElement).toBe(checkbox(second));
     const role = selector(second);
-    expect(nameOf(role)).toBe('Use as ' + nameOf(checkbox(second)));
-    expect(role.value).toBe('');
-    role.focus(); role.value = 'cv'; role.dispatchEvent(new Event('change'));
+    expect(nameOf(roleGroup(second))).toBe('Use as ' + nameOf(checkbox(second)));
+    expect(selectedRole(second)).toBeUndefined();
+    role.focus(); role.labels![0].click();
     expect(document.activeElement).toBe(selector(second));
     label.click();
     expect(checkbox(second).checked).toBe(true);
+    expect(service.review).not.toHaveBeenCalled();
+    expect(service.save).not.toHaveBeenCalled();
+    expect(service.documents).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the original full caption with an independently labelled role group for each chosen version', async () => {
+    const { service } = await open();
+    checkbox(first).click();
+    checkbox(second).click();
+    const groups = [roleGroup(first), roleGroup(second)];
+    expect(groups[0]).not.toBe(groups[1]);
+    const radioNames = [];
+    for (const [index, document] of [first, second].entries()) {
+      const group = groups[index];
+      const legend = group.querySelector('legend')!;
+      const caption = checkbox(document).labels![0];
+      expect(legend.textContent).toBe('Use as');
+      expect(group.getAttribute('aria-labelledby')).toBe(legend.id + ' ' + caption.id);
+      expect(group.textContent).toContain('Choose a role');
+      expect(nameOf(group)).toBe('Use as ' + nameOf(checkbox(document)));
+      const radios = [...group.querySelectorAll<HTMLInputElement>('input[type="radio"]')];
+      expect(radios.map(radio => radio.value)).toEqual(['cv', 'cover_letter', 'other']);
+      expect(radios.map(nameOf)).toEqual(['CV', 'Cover letter', 'Other document']);
+      expect(radios.every(radio => radio.required && !radio.checked)).toBe(true);
+      for (const radio of radios) {
+        expect(radio.labels).toHaveLength(1);
+        expect(radio.labels![0].control).toBe(radio);
+        expect(radio.labels![0].htmlFor).toBe(radio.id);
+        expect(radio.labels![0].parentElement).toBe(radio.parentElement);
+        expect(radio.id).not.toBe('');
+        expect(radios[0].name).not.toBe('');
+        expect(radio.name).toBe(radios[0].name);
+        expect(root.querySelectorAll('[id="' + radio.id + '"]')).toHaveLength(1);
+      }
+      radioNames.push(radios[0].name);
+    }
+    expect(new Set(radioNames).size).toBe(2);
+
+    selector(first, 'cover_letter').labels![0].click();
+    expect(selectedRole(first)).toBe('cover_letter');
+    expect(selectedRole(second)).toBeUndefined();
+    const secondRole = selector(second, 'other');
+    secondRole.focus(); secondRole.click();
+    expect(document.activeElement).toBe(selector(second, 'other'));
+    const clear = [...roleGroup(first).querySelectorAll('button')].find(item => item.textContent === 'Clear role')!;
+    clear.focus(); clear.click();
+    expect(document.activeElement).toBe(selector(first));
+    expect(checkbox(first).checked).toBe(true);
+    expect(selectedRole(first)).toBeUndefined();
+    expect(checkbox(second).checked).toBe(true);
+    expect(selectedRole(second)).toBe('other');
+    await press('start');
     expect(service.review).not.toHaveBeenCalled();
     expect(service.save).not.toHaveBeenCalled();
     expect(service.documents).toHaveBeenCalledTimes(1);
@@ -256,13 +311,13 @@ describe.each(['Campaign', 'Panta'])('%s packet document identity', entry => {
       expect(box.closest('label')).toBeNull();
       box.focus(); box.click();
       expect(document.activeElement).toBe(checkbox(doc));
-      const role = selector(doc);
-      expect(role.value).toBe('');
-      expect(nameOf(role)).toContain(doc.fileVersionId);
-      expect(nameOf(role)).toContain(doc.filename);
+      const value = doc === second ? 'cover_letter' : 'cv';
+      const role = selector(doc, value);
+      expect(selectedRole(doc)).toBeUndefined();
+      expect(nameOf(roleGroup(doc))).toBe('Use as ' + nameOf(checkbox(doc)));
       expect(button('start').getAttribute('aria-disabled')).toBe('true');
-      role.focus(); role.value = doc === second ? 'cover_letter' : 'cv'; role.dispatchEvent(new Event('change'));
-      expect(document.activeElement).toBe(selector(doc));
+      role.focus(); role.click();
+      expect(document.activeElement).toBe(selector(doc, value));
     }
     await press('refresh-all');
     expect(service.review).not.toHaveBeenCalled();
@@ -284,7 +339,7 @@ describe.each(['Campaign', 'Panta'])('%s packet document identity', entry => {
     expect(root.textContent).toContain(first.fileVersionId);
     expect(root.textContent).toMatch(/conflict|disagree|does not match|changed/i);
     await press('refresh-all');
-    expect(selector(first).value).toBe('cv'); expect(selector(second).value).toBe('other');
+    expect(selectedRole(first)).toBe('cv'); expect(selectedRole(second)).toBe('other');
     await press('start');
     expect(service.review).toHaveBeenCalledExactlyOnceWith(scope, [asMember(first), asMember(second, 'other')]);
   });
@@ -301,7 +356,7 @@ describe.each(['Campaign', 'Panta'])('%s packet document identity', entry => {
     expect(nameOf(button('remove-' + first.fileVersionId))).toContain(first.fileVersionId);
     expect(root.textContent?.includes('No saved PDF or Word documents were found.')).toBe(reason === 'missing');
     await press('refresh-all');
-    expect(selector(first).value).toBe('cover_letter');
+    expect(selectedRole(first)).toBe('cover_letter');
     expect(service.review).not.toHaveBeenCalled();
   });
 
@@ -321,12 +376,12 @@ describe.each(['Campaign', 'Panta'])('%s packet document identity', entry => {
       expect(button('more-documents')).toBeTruthy(); await press('more-documents');
       expect(service.documents).toHaveBeenLastCalledWith(cursor);
     }
-    expect(selector(second).value).toBe('cv');
-    if (mode === 'recover') expect(selector(first).value).toBe('other');
+    expect(selectedRole(second)).toBe('cv');
+    if (mode === 'recover') expect(selectedRole(first)).toBe('other');
     else {
       expect(button('start').getAttribute('aria-disabled')).toBe('true');
       await press('remove-' + first.fileVersionId);
-      expect(selector(second).value).toBe('cv');
+      expect(selectedRole(second)).toBe('cv');
       if (mode === 'conflict') {
         expect(checkbox(first)?.disabled ?? true).toBe(true);
         await press('refresh-all'); expect(checkbox(first).checked).toBe(false);
@@ -506,7 +561,7 @@ describe.each(['Campaign', 'Panta'])('%s packet document identity', entry => {
         expect(service.save).not.toHaveBeenCalled();
         expect(root.textContent).toMatch(/does not match/i);
         await press('refresh-all');
-        expect(selector(first).value).toBe('cv');
+        expect(selectedRole(first)).toBe('cv');
       }
       await press('save');
       expect(service.save).toHaveBeenCalledExactlyOnceWith(record(401).operation);
@@ -698,12 +753,12 @@ describe.each(['Campaign', 'Panta'])('%s packet document identity', entry => {
 
   it('retires detached commands and ignores detached role changes on the previous render', async () => {
     const { service } = await open([record(721)]);
-    chooseVersion(first); const stale = selector(first), openOld = button('open-' + id(721));
+    chooseVersion(first); const stale = selector(first, 'other'), openOld = button('open-' + id(721));
     await press('refresh-all');
-    stale.value = 'other'; stale.dispatchEvent(new Event('change'));
+    stale.click(); stale.checked = true; stale.dispatchEvent(new Event('change'));
     openOld.click(); await flush();
     expect(service.present).not.toHaveBeenCalled();
-    expect(selector(first).value).toBe('cv');
+    expect(selectedRole(first)).toBe('cv');
     const start = button('start'); controller.dispose(); start.click();
     expect(service.review).not.toHaveBeenCalled();
   });
@@ -712,12 +767,13 @@ describe.each(['Campaign', 'Panta'])('%s packet document identity', entry => {
     const { service } = await open([record(701)]);
     chooseVersion(first);
     if (key === 'save') await press('start');
-    const stale = key === 'role' ? selector(first) : key === 'doc' ? checkbox(first) :
+    const stale = key === 'role' ? selector(first, 'other') : key === 'doc' ? checkbox(first) :
       button(key === 'open' ? 'open-' + id(701) : key);
     await press('refresh-all');
     root.querySelector('.campaign-document-packet')!.append(stale);
     if (key === 'role') {
-      stale.value = 'other';
+      stale.click();
+      stale.checked = true;
       stale.dispatchEvent(new Event('change'));
     } else stale.click();
     stale.remove(); await flush();
@@ -725,7 +781,7 @@ describe.each(['Campaign', 'Panta'])('%s packet document identity', entry => {
     expect(service.present).not.toHaveBeenCalled();
     expect(service.save).not.toHaveBeenCalled();
     expect(checkbox(first).checked).toBe(true);
-    expect(selector(first).value).toBe('cv');
+    expect(selectedRole(first)).toBe('cv');
   });
 
   it('keeps checked members separate at the exact 32-file limit', async () => {
@@ -790,7 +846,7 @@ describe.each(['Campaign', 'Panta'])('%s packet document identity', entry => {
     await open(); chooseVersion(second);
     const page = document.documentElement, view = window.innerHeight;
     const box = checkbox(second), role = selector(second);
-    const name = box.labels![0], label = role.labels[0];
+    const name = box.labels![0], label = roleGroup(second).querySelector('legend')!;
     const rangeRect = Object.getOwnPropertyDescriptor(Range.prototype, 'getBoundingClientRect');
     const rect = (top: number, height: number) => () => new DOMRect(30, top + 900 - page.scrollTop, 390, height);
     Object.defineProperty(window, 'innerHeight', { configurable: true, value: 480 });

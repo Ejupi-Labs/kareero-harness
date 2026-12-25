@@ -55,16 +55,15 @@ describe('reviewing the sources of the original packet CV', () => {
     'reads ordered original source occurrences from %s and returns to the same Word comparison', async (path, inspection) => {
       const f = mount(inspection);
       const chosen = () => f.root.querySelector<HTMLInputElement>(`[data-packet-focus="doc-${f.other.fileVersionId}"]`)!;
-      const role = () => f.root.querySelector<HTMLSelectElement>(`[data-packet-focus="role-${f.other.fileVersionId}"]`)!;
+      const role = () => f.root.querySelector<HTMLInputElement>(`[data-packet-focus="role-${f.other.fileVersionId}-cover_letter"]`)!;
       await f.open(path, async () => {
         await vi.waitFor(() => expect(chosen()?.disabled).toBe(false));
         chosen().click();
-        role().value = 'cover_letter';
-        role().dispatchEvent(new Event('change', { bubbles: true }));
+        role().click();
       });
       const letter = chosen(), letterRole = role();
       expect(letter.checked).toBe(true);
-      expect(letterRole.value).toBe('cover_letter');
+      expect(letterRole.checked).toBe(true);
       expect(f.commands().map(([name]) => name)).toEqual([packetRead]);
       if (inspection) {
         await f.press('Check inspection record');
@@ -116,7 +115,7 @@ describe('reviewing the sources of the original packet CV', () => {
       expect(chosen()).toBe(letter);
       expect(role()).toBe(letterRole);
       expect(letter.checked).toBe(true);
-      expect(letterRole.value).toBe('cover_letter');
+      expect(letterRole.checked).toBe(true);
       expect(f.root.textContent).toContain('Text matches');
       if (inspection) expect(f.root.textContent).toContain('Setup available');
       expect(f.call.mock.calls.slice(calls)).toEqual([[packetRead, { input: f.confirmed.reference }]]);

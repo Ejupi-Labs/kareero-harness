@@ -37,18 +37,47 @@ def card(saved=False):
     ]
 
 
-def library():
-    return [
+def library(*, selected=True):
+    caption = f'{FILE.filename} · DOCX Version {VERSION}'
+    tree = [
         row('library', None, 'section'), row('heading', 'library', 'heading', 'Saved documents'),
-        row('file', 'library', 'section'), row('caption', 'file', 'paragraph', f'{FILE.filename} · DOCX Version {VERSION}'),
-        row('choice', 'file', 'check box', f'{FILE.filename} · DOCX Version {VERSION}', labels=('caption',)),
-        row('label', 'file', 'label', 'Use as'),
-        row('role', 'file', 'combo box', f'Use as {FILE.filename} · DOCX Version {VERSION}', labels=('label', 'caption')),
+        row('file', 'library', 'section'), row('caption', 'file', 'paragraph', caption),
+        row('choice', 'file', 'check box', caption, labels=('caption',)),
     ]
+    tree[3]['label_for_ids'] = ('choice',)
+    if selected:
+        tree[4]['states'].add('CHECKED')
+        tree[3]['label_for_ids'] += ('role',)
+        tree.extend([
+            row('label', 'role', 'label', 'Use as'),
+            row('role', 'file', 'grouping', f'Use as {caption}', labels=('label', 'caption')),
+            row('prompt', 'role', 'paragraph', 'Choose a role'),
+        ])
+        tree[5]['label_for_ids'] = ('role',)
+        for position, (key, name) in enumerate((
+            ('cv', 'CV'), ('cover', 'Cover letter'), ('other', 'Other document'),
+        )):
+            label = row(key + '-label', 'role', 'label', name)
+            label['label_for_ids'] = (key,)
+            radio = row(key, 'role', 'radio button', name, labels=(key + '-label',))
+            radio['position'] = 2 * position + 2
+            label['position'] = radio['position'] + 1
+            tree.extend((radio, label))
+    return tree
 
 
-def wrapped_library():
-    tree = library()
+def redraw(tree, prefix='redrawn-'):
+    for item in tree:
+        item['id'] = prefix + item['id']
+        for key in ('parent', 'actual_parent'):
+            if item[key] is not None:
+                item[key] = prefix + item[key]
+        for key in ('label_ids', 'label_for_ids'):
+            item[key] = tuple(prefix + value for value in item[key])
+
+
+def wrapped_library(*, selected=True):
+    tree = library(selected=selected)
     caption = tree[3]
     caption.update(role='label', native_role='label', name='')
     tree[3:3] = [row('label-row', 'file', 'section')]
@@ -178,25 +207,24 @@ class PacketWindow(unittest.TestCase):
         self.assertEqual((choice['id'], role['id']), ('choice', 'role'))
         tree.insert(4, row('caption-text', 'caption', 'text', f'{FILE.filename} · DOCX Version {VERSION}'))
         self.assertEqual(actor.library_choice(tree, FILE)[0]['id'], 'choice')
-        tree = library()
-        tree.pop()
+        tree = library(selected=False)
         self.assertIsNone(actor.library_choice(tree, FILE)[1])
         for fault in ('missing label', 'empty labels', 'ambiguous labels', 'wrong version',
                       'additional selection', 'wrong role branch'):
             with self.subTest(fault=fault):
                 tree = library()
                 if fault == 'missing label':
-                    tree[-1]['label_ids'] = ('label',)
+                    actor.cv.index_nodes(tree)['role']['label_ids'] = ('caption',)
                 if fault == 'empty labels':
-                    tree[-1]['label_ids'] = ()
+                    actor.cv.index_nodes(tree)['role']['label_ids'] = ()
                 if fault == 'ambiguous labels':
-                    tree[-1]['label_ids'] = ('label', 'caption', 'label')
+                    actor.cv.index_nodes(tree)['role']['label_ids'] = ('label', 'caption', 'label')
                 if fault == 'wrong version':
                     tree[3]['name'] = tree[3]['name'].replace(VERSION, PACKET)
                 if fault == 'additional selection':
                     tree.append(row('wrong', 'library', 'check box', 'Another CV', states=actor.cv.AVAILABLE | {'CHECKED'}))
                 if fault == 'wrong role branch':
-                    tree[-1]['parent'] = None
+                    actor.cv.index_nodes(tree)['role']['parent'] = None
                 with self.assertRaises(actor.CopyFailure):
                     actor.library_choice(tree, FILE)
 
@@ -310,7 +338,8 @@ class PacketWindow(unittest.TestCase):
                     tree.append(row('other', 'library', 'check box', 'Other file',
                                     states=actor.cv.AVAILABLE | {'CHECKED'}))
                 if fault == 'foreign role':
-                    tree[-1]['parent'] = tree[-1]['actual_parent'] = None
+                    role = actor.cv.index_nodes(tree)['role']
+                    role['parent'] = role['actual_parent'] = None
                 with self.assertRaisesRegex(actor.CopyFailure, '^word-copy-library-' + phase + '$'):
                     actor.library_choice(tree, FILE)
 
@@ -338,10 +367,8 @@ class PacketWindow(unittest.TestCase):
         for selected in (False, True):
             for conflict in ('wrong target', 'extra target', 'foreign label', 'duplicate target'):
                 with self.subTest(selected=selected, conflict=conflict):
-                    snapshots = [wrapped_library() for _ in range(3 if selected else 2)]
+                    snapshots = [wrapped_library(selected=step == 2) for step in range(3 if selected else 2)]
                     for step, tree in enumerate(snapshots):
-                        if step < 2:
-                            tree.pop()
                         index = actor.cv.index_nodes(tree)
                         index['caption']['label_for_ids'] = ('choice',) if step < 2 else ('choice', 'role')
                         if step:
@@ -370,51 +397,39 @@ class PacketWindow(unittest.TestCase):
                     command.assert_not_called()
                     review.assert_not_called()
 
-    def test_space_reproves_the_same_wrapped_caption_for_its_role_after_redraw(self):
-        for fault in ('none', 'replacement before space', 'displaced caption', 'focus left', 'replacement before down'):
+    def test_checkbox_space_reproves_the_same_wrapped_caption_before_cv_space(self):
+        for fault in ('none', 'replacement before space', 'displaced caption', 'focus left', 'replacement before cv'):
             with self.subTest(fault=fault):
-                snapshots = [wrapped_library() for _ in range(5)]
+                snapshots = [wrapped_library(selected=step >= 2) for step in range(5)]
                 for step, tree in enumerate(snapshots):
-                    if step < 2:
-                        tree.pop()
                     index = actor.cv.index_nodes(tree)
                     if step:
-                        index['choice' if step < 3 else 'role']['states'].add('FOCUSED')
-                    if step >= 2:
-                        index['choice']['states'].add('CHECKED')
-                        index['role']['text'] = 'CV' if step == 4 else 'Choose a role'
+                        index['choice' if step < 3 else 'cv']['states'].add('FOCUSED')
+                    if step == 4:
+                        index['cv']['states'].add('CHECKED')
                     if fault == 'displaced caption' and step == 2:
                         index['label-row']['position'] = 1
                     if fault == 'focus left' and step == 2:
                         index['choice']['states'].remove('FOCUSED')
-                        index['role']['states'].add('FOCUSED')
-                    if step >= 2 or (step == 1 and fault == 'replacement before space'):
-                        prefix = 'replacement-' if step == 3 and fault == 'replacement before down' else 'redrawn-'
-                        for item in tree:
-                            item['id'] = prefix + item['id']
-                            for key in ('parent', 'actual_parent'):
-                                if item[key] is not None:
-                                    item[key] = prefix + item[key]
-                            item['label_ids'] = tuple(prefix + value for value in item['label_ids'])
+                        index['cv']['states'].add('FOCUSED')
+                    if step == 1 and fault == 'replacement before space':
+                        redraw(tree)
+                    if step >= 2:
+                        redraw(tree, 'replacement-' if step == 3 and fault == 'replacement before cv' else 'redrawn-')
                 journey = Mock()
                 journey.snapshot.side_effect = [(tree, (0, 0, 100, 100)) for tree in snapshots]
-                with (patch.object(actor, 'command') as command,
-                      patch.object(actor, 'activate_pre_packet') as review):
+                with patch.object(actor, 'activate_pre_packet') as review:
                     if fault == 'none':
                         actor.pick_document(journey, FILE)
-                        command.assert_called_once_with('xdotool', 'key', '--clearmodifiers', 'Down',
-                                                        reason='campaign-input')
                         review.assert_called_once()
+                        spaces = 2
                     else:
-                        phase = 'role' if fault == 'replacement before down' else 'selection'
+                        phase = 'role' if fault == 'replacement before cv' else 'selection'
                         with self.assertRaisesRegex(actor.CopyFailure, '^word-copy-library-' + phase + '$'):
                             actor.pick_document(journey, FILE)
-                        command.assert_not_called()
                         review.assert_not_called()
-                if fault == 'replacement before space':
-                    journey.key.assert_not_called()
-                else:
-                    journey.key.assert_called_once_with('space')
+                        spaces = 0 if fault == 'replacement before space' else 1
+                self.assertEqual([call.args for call in journey.key.call_args_list], [('space',)] * spaces)
 
     def test_role_in_a_sibling_file_row_cannot_borrow_the_wrapped_caption(self):
         tree = wrapped_library()
@@ -424,51 +439,53 @@ class PacketWindow(unittest.TestCase):
         sibling = row('sibling', 'rows', 'section')
         sibling['position'] = 1
         tree.insert(-2, sibling)
-        for key in ('label', 'role'):
-            index[key]['parent'] = index[key]['actual_parent'] = 'sibling'
+        index['role']['parent'] = index['role']['actual_parent'] = 'sibling'
         with self.assertRaisesRegex(actor.CopyFailure, '^word-copy-library-role$'):
             actor.library_choice(tree, FILE)
 
-    def test_down_requires_the_focused_placeholder_and_confirms_cv_on_the_same_role(self):
-        def stage(focus, checked=False, value=None, role_id='role'):
-            tree = library()
-            tree[3]['native_role'] = tree[3]['role'] = 'label'
-            if checked:
-                tree[4]['states'].add('CHECKED')
-                tree[6]['id'] = role_id
-                tree[6]['text'] = value or ''
-            else:
-                tree.pop()
+    def test_cv_space_requires_the_bound_radio_and_guards_review(self):
+        def stage(focus, *, selected=False, cv_checked=False):
+            tree = library(selected=selected)
+            index = actor.cv.index_nodes(tree)
+            index['caption'].update(role='label', native_role='label')
             if focus:
-                next(item for item in tree if item['id'] == focus)['states'].add('FOCUSED')
+                index[focus]['states'].add('FOCUSED')
+            if cv_checked:
+                index['cv']['states'].add('CHECKED')
             return tree
 
-        for fault in ('none', 'remount-loading', 'redrawn', 'missing-placeholder', 'changed-role', 'focus-left', 'conflicting-cv'):
+        for fault in ('none', 'remount-loading', 'redrawn', 'preselected', 'crossed radio label', 'missing radio label',
+                      'missing inverse', 'foreign radio', 'duplicate radio', 'focus before space', 'changed-role', 'focus after space',
+                      'conflicting-cv', 'review lost evidence'):
             with self.subTest(fault=fault):
-                initial = stage(None)
-                targeted = stage('choice')
-                checked = stage('choice', True, 'Choose a role')
-                before = stage('role', True, '' if fault == 'missing-placeholder' else 'Choose a role')
-                role_id = 'new-role' if fault in ('redrawn', 'changed-role') else 'role'
-                after = stage('choice' if fault == 'focus-left' else role_id, True, 'CV', role_id=role_id)
-                if fault == 'redrawn':
-                    # The product deliberately replaces the panel. Every relationship is re-proved.
-                    for item in after:
-                        item['id'] = 'redrawn-' + item['id']
-                        for key in ('parent', 'actual_parent'):
-                            if item[key] is not None:
-                                item[key] = 'redrawn-' + item[key]
-                        item['label_ids'] = tuple('redrawn-' + value for value in item['label_ids'])
+                before = stage('cover' if fault == 'focus before space' else 'cv', selected=True)
+                pre = actor.cv.index_nodes(before)
+                if fault == 'preselected':
+                    pre['cover']['states'].add('CHECKED')
+                if fault == 'crossed radio label':
+                    pre['cv']['label_ids'] = ('cover-label',)
+                if fault == 'missing radio label':
+                    pre['cv']['label_ids'] = ()
+                if fault == 'missing inverse':
+                    pre['cv-label']['label_for_ids'] = ()
+                if fault == 'foreign radio':
+                    pre['cover']['actual_parent'] = 'file'
+                if fault == 'duplicate radio':
+                    before.append(dict(pre['cover'], id='duplicate'))
+                after = stage('choice' if fault == 'focus after space' else 'cv', selected=True, cv_checked=True)
+                post = actor.cv.index_nodes(after)
                 if fault == 'changed-role':
-                    after[-1]['position'] = 1
+                    post['role']['position'] = 1
                 if fault == 'conflicting-cv':
-                    after[-1]['selection'] = {'Other document'}
-                loading = [row('loading-library', None, 'section'),
-                           row('loading-heading', 'loading-library', 'heading', 'Saved documents'),
-                           row('loading-confirmation', 'loading-library', 'paragraph',
-                               'Loading saved documents and reviews…')]
-                snapshots = [initial, targeted, checked, before, after]
+                    post['cover']['states'].add('CHECKED')
+                if fault == 'redrawn':
+                    redraw(after)
+                snapshots = [stage(None), stage('choice'), stage('choice', selected=True), before, after]
                 if fault == 'remount-loading':
+                    loading = [row('loading-library', None, 'section'),
+                               row('loading-heading', 'loading-library', 'heading', 'Saved documents'),
+                               row('loading-confirmation', 'loading-library', 'paragraph',
+                                   'Loading saved documents and reviews…')]
                     snapshots[:0] = [loading, loading]
                 journey = Mock()
                 journey.word_choice_inverse_labels = False
@@ -478,26 +495,31 @@ class PacketWindow(unittest.TestCase):
                     self.assertIs(journey.word_choice_inverse_labels, True)
                     return next(observed), (0, 0, 100, 100)
 
-                def review_while_opted_in(*args):
+                def review_while_opted_in(_, __, selector):
                     self.assertIs(journey.word_choice_inverse_labels, True)
+                    review_tree = stage('cv', selected=True, cv_checked=True)
+                    if fault == 'review lost evidence':
+                        review_tree.append(row('unrelated', 'library', 'label', 'Conflicting option label'))
+                        review_tree[-1]['label_for_ids'] = ('cv',)
+                    selector(review_tree)
 
                 journey.snapshot.side_effect = read
+                early = {'preselected', 'crossed radio label', 'missing radio label', 'missing inverse', 'foreign radio',
+                         'duplicate radio', 'focus before space'}
                 with (patch.object(actor, 'command') as command,
                       patch.object(actor, 'activate_pre_packet', side_effect=review_while_opted_in) as review):
                     if fault in ('none', 'remount-loading', 'redrawn'):
                         actor.pick_document(journey, FILE)
                         review.assert_called_once()
                     else:
-                        phase = 'role' if fault == 'missing-placeholder' else 'cv'
+                        phase = 'role' if fault in early or fault == 'review lost evidence' else 'cv'
                         with self.assertRaisesRegex(actor.CopyFailure, '^word-copy-library-' + phase + '$'):
                             actor.pick_document(journey, FILE)
-                        review.assert_not_called()
-                    if fault == 'missing-placeholder':
-                        command.assert_not_called()
-                    else:
-                        command.assert_called_once_with('xdotool', 'key', '--clearmodifiers', 'Down',
-                                                        reason='campaign-input')
-                    self.assertEqual([call.args for call in journey.key.call_args_list], [('space',)])
+                        if fault != 'review lost evidence':
+                            review.assert_not_called()
+                    command.assert_not_called()
+                    spaces = 1 if fault in early else 2
+                    self.assertEqual([call.args for call in journey.key.call_args_list], [('space',)] * spaces)
                 self.assertIs(journey.word_choice_inverse_labels, False)
 
     def test_cancel_is_verified_before_the_only_explicit_copy(self):
