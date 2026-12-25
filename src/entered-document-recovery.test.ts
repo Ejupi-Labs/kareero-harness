@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mountApp } from './main';
 import { createAgentAdapter, type AgentSnapshot } from './local-agent-session';
 import { createManualListings, type ManualListing } from './local-manual-listings';
