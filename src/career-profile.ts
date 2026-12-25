@@ -3,6 +3,7 @@ import { captureDocumentScroll } from './document-recovery-feedback';
 import { createApplicantEnrollment, createApplicantReturn, createApplicantReview, hasRecognizableApplicantName, type ApplicantReviewPresentation, type NamedEnrollmentResult } from './native-applicant-review';
 import { createProfileAdapter, validateFact, type ConfirmationIntent, type ConfirmationResult, type Fact, type FactKind, type ProfileAdapter } from './local-profile-facts';
 import { newGoalId } from './local-goals';
+import { revealWorkspaceControl } from './workspace-focus';
 
 type Draft = { kind: FactKind; contribution: string; source: string; origin: 'manual' | 'suggestion'; factId: string | null; expectedRevision: string | null };
 type Attempt = { input: ConfirmationIntent; inflight: number; allSettled: boolean; retryAllowed: boolean; retriesUsed: number; eligible: boolean; checking: boolean; waiting: boolean; discardPrompt: boolean; repairField: string | null; message: string; timer?: ReturnType<typeof setTimeout> };
@@ -664,7 +665,55 @@ export function createCareerProfile(options: Options) {
     if (action==='check') { void check(); return; }
     if (action==='retry-save' && attempt?.eligible) { void dispatch(true); }
   }
-  function focusIn() { if (!restoring) focusVersion++; }
+  let factTab: KeyboardEvent | undefined;
+  let factReveal: AbortController | undefined;
+
+  function factKeyboard(event: KeyboardEvent) {
+    interruptFactReveal();
+    if (view !== 'editor' || event.defaultPrevented || event.isComposing ||
+        event.key !== 'Tab' || event.altKey || event.ctrlKey || event.metaKey) return;
+    factTab = event;
+    // A Tab that did not move focus must not authorize later programmatic focus.
+    container?.ownerDocument.defaultView?.requestAnimationFrame(() => {
+      if (factTab === event) factTab = undefined;
+    });
+  }
+
+  function interruptFactReveal() {
+    factTab = undefined;
+    factReveal?.abort();
+    factReveal = undefined;
+  }
+
+  function focusIn(event: FocusEvent) {
+    if (!restoring) focusVersion++;
+    const tab = factTab;
+    interruptFactReveal();
+    const target = event.target;
+    if (!tab || tab.defaultPrevented || restoring || view !== 'editor' ||
+        !(target instanceof HTMLElement) || !container?.contains(target) ||
+        !target.matches('#profile-form :is(#profile-kind, #profile-contribution, #profile-source)')) return;
+    const context = target.closest<HTMLElement>('.field');
+    const doc = target.ownerDocument, win = doc.defaultView;
+    if (!win || !context) return;
+    const position = captureDocumentScroll(doc);
+    const top = win.scrollY, left = win.scrollX;
+    const reveal = new AbortController();
+    factReveal = reveal;
+    const options = { capture: true, signal: reveal.signal };
+    for (const type of ['pointerdown', 'wheel', 'touchmove', 'scroll', 'input', 'keydown'])
+      doc.addEventListener(type, interruptFactReveal, options);
+    win.addEventListener('blur', interruptFactReveal, options);
+    win.requestAnimationFrame(() => {
+      if (reveal.signal.aborted) return;
+      interruptFactReveal();
+      if (view === 'editor' && container?.contains(target) && doc.activeElement === target &&
+          !doc.hidden && doc.getSelection()?.isCollapsed !== false &&
+          position.unchanged() && win.scrollY === top && win.scrollX === left) {
+        revealWorkspaceControl(target, context);
+      }
+    });
+  }
   return {
     readFact: adapter.get,
     mount(el: HTMLElement) {
@@ -674,6 +723,8 @@ export function createCareerProfile(options: Options) {
       el.addEventListener('submit', onSubmit);
       el.addEventListener('click', onClick);
       el.addEventListener('keydown', preventRepeatedReturnCheck);
+      el.addEventListener('keydown', factKeyboard);
+      el.addEventListener('pointerdown', interruptFactReveal);
       el.ownerDocument.addEventListener('focusin', focusIn, true);
       el.ownerDocument.addEventListener('visibilitychange', resumeReturn);
       el.ownerDocument.defaultView?.addEventListener('pageshow', resumeReturn);
@@ -687,6 +738,7 @@ export function createCareerProfile(options: Options) {
       if (view === 'applicant-return') container?.querySelector('[aria-labelledby="applicant-return-heading"]')?.remove();
       if (applicantView()) view = 'list';
       retireReturn();
+      interruptFactReveal();
       if (!container) return;
       const el = container;
       el.removeEventListener('input', onInput);
@@ -694,6 +746,8 @@ export function createCareerProfile(options: Options) {
       el.removeEventListener('submit', onSubmit);
       el.removeEventListener('click', onClick);
       el.removeEventListener('keydown', preventRepeatedReturnCheck);
+      el.removeEventListener('keydown', factKeyboard);
+      el.removeEventListener('pointerdown', interruptFactReveal);
       el.ownerDocument.removeEventListener('focusin', focusIn, true);
       el.ownerDocument.removeEventListener('visibilitychange', resumeReturn);
       el.ownerDocument.defaultView?.removeEventListener('pageshow', resumeReturn);
