@@ -868,7 +868,7 @@ class KeyboardEvidence(unittest.TestCase):
     def test_initial_session_waits_until_empty_today_and_the_create_action_are_live(self):
         settled = self.empty_today_rows()
         app = self.fresh_start([settled[:2], self.checking_today_rows(), settled, settled])
-        with patch.object(workspace.time, 'monotonic', side_effect=[0, 0, 1, 2]), \
+        with patch.object(workspace.time, 'monotonic', return_value=0), \
              patch.object(workspace.time, 'sleep'), \
              patch.object(workspace, 'check_today', wraps=workspace.check_today) as today:
             workspace.Window.ready_ordinary(app, empty_today=True)
@@ -880,6 +880,62 @@ class KeyboardEvidence(unittest.TestCase):
         ])
         today.assert_called_once_with(settled, (0, 0, 100, 100), 42)
         self.assertEqual(app.campaign_ancestry, workspace.campaign_ancestry(settled))
+
+    def test_initial_owned_document_and_heading_may_mount_before_the_first_exact_cue(self):
+        for fault in ('direct empty', 'checking then empty', 'heading replaced', 'lost observed cue'):
+            with self.subTest(fault=fault):
+                settled = self.empty_today_rows()
+                document = settled[:3]
+                heading_without_cue = settled[:-1]
+                next_rows = self.checking_today_rows() if fault == 'checking then empty' else self.empty_today_rows()
+                if fault == 'heading replaced':
+                    next_rows[4]['id'] = 'another-heading'
+                if fault == 'lost observed cue':
+                    snapshots = [self.checking_today_rows(), heading_without_cue, settled, settled]
+                    expected_reads = 2
+                else:
+                    snapshots = [document, heading_without_cue, next_rows, settled]
+                    expected_reads = 3 if fault == 'heading replaced' else 4
+                    if fault == 'checking then empty':
+                        snapshots.append(settled)
+                        expected_reads += 1
+                app = self.fresh_start(snapshots)
+                with patch.object(workspace.time, 'monotonic', return_value=0), patch.object(workspace.time, 'sleep'):
+                    if fault in ('heading replaced', 'lost observed cue'):
+                        with self.assertRaisesRegex(cv.WindowFailure, '^campaign-tree$'):
+                            workspace.Window.ready_ordinary(app, empty_today=True)
+                    else:
+                        workspace.Window.ready_ordinary(app, empty_today=True)
+                self.assertEqual(app.snapshot.call_count, expected_reads)
+
+    def test_initial_workspace_refuses_expiration_at_each_read_and_at_admission(self):
+        for deadline_at, expected_reads in (('passive', 1), ('full', 2), ('admission', 2)):
+            with self.subTest(deadline_at=deadline_at):
+                settled = self.empty_today_rows()
+                app = self.fresh_start([settled, settled])
+                now = 0
+
+                def snapshot(**kwargs):
+                    nonlocal now
+                    if deadline_at == ('passive' if kwargs.get('empty_readiness') else 'full'):
+                        now = 35
+                    return settled, (0, 0, 100, 100)
+
+                def check_today(*args):
+                    nonlocal now
+                    verified = original_check(*args)
+                    if deadline_at == 'admission':
+                        now = 35
+                    return verified
+
+                app.snapshot.side_effect = snapshot
+                original_check = workspace.check_today
+                with (patch.object(workspace.time, 'monotonic', side_effect=lambda: now),
+                      patch.object(workspace, 'check_today', side_effect=check_today),
+                      self.assertRaisesRegex(cv.WindowFailure, '^campaign-readiness$')):
+                    workspace.Window.ready_ordinary(app, empty_today=True)
+                self.assertEqual(app.snapshot.call_count, expected_reads)
+                self.assertIsNone(getattr(app, 'campaign_document_ancestry', None))
 
     def test_initial_session_cannot_accept_missing_disabled_or_duplicate_controls(self):
         for change in (lambda rows: rows.pop(),
@@ -893,7 +949,7 @@ class KeyboardEvidence(unittest.TestCase):
                 rows = self.empty_today_rows()
                 change(rows)
                 app = self.fresh_start([settled, rows, settled])
-                with patch.object(workspace.time, 'monotonic', side_effect=[0, 0, 1]), \
+                with patch.object(workspace.time, 'monotonic', return_value=0), \
                      patch.object(workspace.time, 'sleep'), self.assertRaises(cv.WindowFailure):
                     workspace.Window.ready_ordinary(app, empty_today=True)
                 self.assertEqual(app.snapshot.call_count, 2)
@@ -908,7 +964,7 @@ class KeyboardEvidence(unittest.TestCase):
                         if item[key] == changed:
                             item[key] = 'replacement'
                 app = self.fresh_start([first, second])
-                with patch.object(workspace.time, 'monotonic', side_effect=[0, 0, 1]), \
+                with patch.object(workspace.time, 'monotonic', return_value=0), \
                      patch.object(workspace.time, 'sleep'), \
                      self.assertRaisesRegex(cv.WindowFailure, '^campaign-tree$'):
                     workspace.Window.ready_ordinary(app, empty_today=True)
@@ -917,7 +973,7 @@ class KeyboardEvidence(unittest.TestCase):
     def test_initial_session_refuses_loss_of_foreground_or_competing_focus(self):
         app = self.fresh_start([self.checking_today_rows(), self.empty_today_rows()])
         app.foreground.side_effect = [True, False]
-        with patch.object(workspace.time, 'monotonic', side_effect=[0, 0, 1]), \
+        with patch.object(workspace.time, 'monotonic', return_value=0), \
              patch.object(workspace.time, 'sleep'), \
              self.assertRaisesRegex(cv.WindowFailure, '^window-identity$'):
             workspace.Window.ready_ordinary(app, empty_today=True)
@@ -927,12 +983,13 @@ class KeyboardEvidence(unittest.TestCase):
         competing = self.empty_today_rows()
         competing[6]['states'].add('FOCUSED')
         app = self.fresh_start([settled, competing])
-        with patch.object(workspace.time, 'monotonic', side_effect=[0, 0]), \
+        with patch.object(workspace.time, 'monotonic', return_value=0), \
              self.assertRaisesRegex(cv.WindowFailure, '^campaign-tree$'):
             workspace.Window.ready_ordinary(app, empty_today=True)
 
     def test_initial_session_refuses_conflicting_cues_before_a_full_inventory(self):
-        for fault in ('duplicate', 'pending-and-empty', 'foreign', 'unavailable'):
+        for fault in ('duplicate', 'pending-and-empty', 'foreign', 'unavailable', 'empty-and-unavailable',
+                      'empty-and-populated', 'empty-and-draft'):
             with self.subTest(fault=fault):
                 rows = self.empty_today_rows()
                 if fault == 'foreign':
@@ -940,11 +997,16 @@ class KeyboardEvidence(unittest.TestCase):
                 elif fault == 'unavailable':
                     rows[-1]['name'] = 'Can’t check saved goals right now.'
                 else:
-                    rows.append(dict(rows[-1], id='extra-cue', position=4,
-                                     name='Checking saved goals…' if fault == 'pending-and-empty'
-                                     else 'No saved goals yet.'))
+                    competing = {
+                        'pending-and-empty': 'Checking saved goals…',
+                        'empty-and-unavailable': 'Can’t check saved goals right now. Your saved work has not been changed.',
+                        'empty-and-populated': 'Most recent goal · January 2, 2026',
+                        'empty-and-draft': 'Resume draft',
+                    }
+                    rows.append(dict(rows[-1], id='extra-cue', position=4, name=competing.get(fault, 'No saved goals yet.'),
+                                     role='push button' if fault == 'empty-and-draft' else 'paragraph'))
                 app = self.fresh_start([rows])
-                with patch.object(workspace.time, 'monotonic', side_effect=[0, 0]), \
+                with patch.object(workspace.time, 'monotonic', return_value=0), \
                      self.assertRaisesRegex(cv.WindowFailure, '^campaign-tree$'):
                     workspace.Window.ready_ordinary(app, empty_today=True)
                 app.snapshot.assert_called_once_with(today=True, empty_readiness=True)
@@ -963,7 +1025,7 @@ class KeyboardEvidence(unittest.TestCase):
                 settled = self.empty_today_rows()
                 replacement = self.replacement_today_document()
                 app = self.fresh_start([settled, settled] + [settled] * acquisition + [replacement] * (3 - acquisition))
-                with patch.object(workspace.time, 'monotonic', side_effect=[0, 0]):
+                with patch.object(workspace.time, 'monotonic', return_value=0):
                     workspace.Window.ready_ordinary(app, empty_today=True)
                 app.active = Mock()
                 journey = cv.Journey(app, Mock())
@@ -972,10 +1034,71 @@ class KeyboardEvidence(unittest.TestCase):
                     journey.activate('Create a goal')
                 command.assert_not_called()
 
+    def test_initial_create_rechecks_same_available_action_and_empty_proof_before_each_key(self):
+        for at in ('first observation', 'before first Tab', 'after first Tab', 'before Return'):
+            for fault in ('missing', 'disabled', 'replaced', 'clipped', 'populated', 'draft', 'unavailable'):
+                with self.subTest(at=at, fault=fault):
+                    settled, unfocused, invalid = (self.empty_today_rows() for _ in range(3))
+                    unfocused[5]['states'].discard('FOCUSED')
+                    unfocused[6]['states'].add('FOCUSED')
+                    if at in ('first observation', 'before first Tab'):
+                        invalid[5]['states'].discard('FOCUSED')
+                        invalid[6]['states'].add('FOCUSED')
+                    if fault == 'missing':
+                        invalid.pop(5)
+                    elif fault == 'disabled':
+                        invalid[5]['states'].discard('ENABLED')
+                    elif fault == 'replaced':
+                        invalid[5]['id'] = 'another-create'
+                    elif fault == 'clipped':
+                        invalid[5]['rect'] = (150, 150, 20, 20)
+                    elif fault == 'unavailable':
+                        invalid.append(dict(invalid[-1], id='unavailable', position=4,
+                                            name='Can’t check saved goals right now.'))
+                    elif fault == 'draft':
+                        invalid.append(dict(invalid[-1], id='draft', position=4,
+                                            role='push button', name='Resume draft'))
+                    elif fault == 'populated':
+                        invalid.append(dict(invalid[-1], id='open-goal', position=4, role='push button',
+                                            name='Open goal, Earlier synthetic goal, Most recent goal'))
+                    stages = {
+                        'first observation': [],
+                        'before first Tab': [unfocused],
+                        'after first Tab': [unfocused, unfocused],
+                        'before Return': [settled, settled],
+                    }
+                    app = self.fresh_start([settled, settled, *stages[at], invalid, settled, settled])
+                    with patch.object(workspace.time, 'monotonic', return_value=0):
+                        workspace.Window.ready_ordinary(app, empty_today=True)
+                    app.active = Mock()
+                    journey = cv.Journey(app, Mock())
+                    with (patch.object(cv, 'command', return_value='42') as command,
+                          patch.object(cv.time, 'sleep'),
+                          self.assertRaises(cv.WindowFailure)):
+                        journey.activate('Create a goal')
+                    keys = [entry.args[-1] for entry in command.call_args_list if entry.args[:2] == ('xdotool', 'key')]
+                    self.assertEqual(keys, ['Tab'] if at == 'after first Tab' else [])
+                    self.assertIsNotNone(journey.starting_document_path)
+
+    def test_initial_create_can_tab_to_the_admitted_action_before_return(self):
+        settled, unfocused = self.empty_today_rows(), self.empty_today_rows()
+        unfocused[5]['states'].discard('FOCUSED')
+        unfocused[6]['states'].add('FOCUSED')
+        app = self.fresh_start([settled, settled, unfocused, unfocused, settled, settled])
+        with patch.object(workspace.time, 'monotonic', return_value=0):
+            workspace.Window.ready_ordinary(app, empty_today=True)
+        app.active = Mock()
+        journey = cv.Journey(app, Mock())
+        with patch.object(cv, 'command', return_value='42') as command, patch.object(cv.time, 'sleep'):
+            journey.activate('Create a goal')
+        self.assertEqual([entry.args[-1] for entry in command.call_args_list if entry.args[:2] == ('xdotool', 'key')],
+                         ['Tab', 'Return'])
+        self.assertIsNone(journey.starting_document_path)
+
     def test_create_releases_the_starting_document_only_after_return_and_later_sessions_have_no_pin(self):
         settled, replacement = self.empty_today_rows(), self.replacement_today_document()
         app = self.fresh_start([settled] * 5 + [replacement])
-        with patch.object(workspace.time, 'monotonic', side_effect=[0, 0]):
+        with patch.object(workspace.time, 'monotonic', return_value=0):
             workspace.Window.ready_ordinary(app, empty_today=True)
         app.active = Mock()
         journey = cv.Journey(app, Mock())
@@ -987,7 +1110,7 @@ class KeyboardEvidence(unittest.TestCase):
         self.assertEqual(journey.snapshot()[0], replacement)
 
         later = self.fresh_start([settled, replacement])
-        with patch.object(workspace.time, 'monotonic', side_effect=[0, 0]):
+        with patch.object(workspace.time, 'monotonic', return_value=0):
             workspace.Window.ready_ordinary(later)
         self.assertEqual(cv.Journey(later, Mock()).snapshot()[0], replacement)
 
