@@ -1395,12 +1395,15 @@ class Journey:
                 raise WindowFailure(reason('document')) from None
             require(path == self.starting_document_path, reason('document'))
         if self.word_choice_inverse_labels:
-            # The actionable frame projection excludes other application
-            # branches. An inverse from one of those branches cannot vanish.
+            # The actionable frame projection cannot hide a competing
+            # label or description claim from another application branch.
+            relation_fields = ('label_for_ids', 'description_for_ids', 'description_ids')
             projected_ids = {row['id'] for row in projected}
-            require(all(isinstance(row.get('label_for_ids'), tuple) for row in rows), reason('projection'))
-            require(not any(row['id'] not in projected_ids and projected_ids.intersection(row['label_for_ids'])
-                            for row in rows), reason('projection'))
+            require(all(isinstance(row.get(field), tuple) for row in rows for field in relation_fields),
+                    reason('projection'))
+            require(not any(projected_ids.intersection(row[field])
+                            for row in rows if row['id'] not in projected_ids for field in relation_fields),
+                    reason('projection'))
         self.ancestry = current
         return projected, view
 
