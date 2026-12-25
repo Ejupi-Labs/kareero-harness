@@ -440,6 +440,8 @@ export function createCampaignPacket(options: Options) {
         const roles = doc.createElement('fieldset');
         roles.className = 'packet-file-roles';
         const legend = doc.createElement('legend');
+        legend.id = prefix + 'use-' + id;
+        roles.setAttribute('aria-labelledby', legend.id);
         legend.textContent = 'Use as';
         const suffix = doc.createElement('span'); suffix.className = 'visually-hidden';
         suffix.textContent = ' ' + caption;
