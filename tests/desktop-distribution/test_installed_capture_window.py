@@ -609,7 +609,8 @@ class CapturedAttachmentControls(unittest.TestCase):
                       patch.object(capture, "reviewed_word_session", return_value=nullcontext(observer)),
                       patch.object(capture.time, "monotonic", side_effect=lambda: now),
                       patch.object(capture, "read_reviewed_folder") as folder,
-                      self.assertRaisesRegex(ReaderFailure, "^" + reason + "$")):
+                      self.assertRaisesRegex(ReaderFailure if fault == "reader exits before Tab" else CheckFailure,
+                                             "^" + reason + "$")):
                     capture.save_reviewed_word_files(driver, other, SECOND, ORIGINAL, FILES, mark)
                 self.assertEqual(dispatched, ["Tab"] if fault == "deadline before Return" else [])
                 folder.assert_not_called()
