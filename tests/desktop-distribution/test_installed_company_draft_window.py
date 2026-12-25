@@ -630,58 +630,115 @@ class CompanyDraftWindowTests(unittest.TestCase):
                     inventory.assert_not_called()
                 self.assertIs(app._word_draft_exact_inventory, False)
 
-    def test_save_probe_does_not_read_an_unrelated_introduction(self):
-        app, desktop, display, _, _, new_node = self.native_tree()
+    def test_save_reads_only_required_counts_before_one_full_inventory(self):
+        for condition in ('busy count', 'leaf counts', 'settled count', 'first full count'):
+            with self.subTest(condition=condition):
+                app, desktop, display, _, _, new_node = self.native_tree()
 
-        def accessible(role, name='', *children):
-            item = new_node(*children)
-            item.getRoleName.return_value = role
-            item.name = name
-            item.getState.return_value.contains.side_effect = lambda state: state in ('visible', 'enabled', 'sensitive')
-            return item
+                def accessible(role, name='', *children):
+                    item = new_node(*children)
+                    item.getRoleName.return_value = role
+                    item.name = name
+                    item.getState.return_value.contains.side_effect = lambda state: state in ('visible', 'enabled', 'sensitive')
+                    return item
 
-        company_name = driver.company_heading(driver.ORIGINAL)
-        raw_text = 'First line  \n  second line'
-        reading = accessible('paragraph')
-        reading.queryText.return_value.characterCount = len(raw_text)
-        reading.queryText.return_value.getText.return_value = raw_text
-        edit = accessible('push button', 'Edit note')
-        confirmation = accessible('status', driver.NOTE_SAVED)
-        note = accessible('landmark', driver.NOTE_REGION, accessible('heading', driver.NOTE_REGION),
-                          accessible('paragraph', company_name), accessible('paragraph', driver.NOTE_PRIVACY),
-                          reading, edit, confirmation)
-        progress = accessible('status')
-        introduction = accessible('section', '', accessible('paragraph', 'Changing text'))
-        introduction.getChildAtIndex.side_effect = RuntimeError('unrelated introduction changed')
-        company = accessible('landmark', driver.COMPANY_REGION, accessible('heading', company_name),
-                             introduction, note, progress)
-        root = accessible('application', '', company)
-        display.getChildAtIndex.side_effect = [root]
-        desktop.pyatspi.STATE_VISIBLE = 'visible'
-        desktop.pyatspi.STATE_BUSY = 'busy'
-        desktop.pyatspi.STATE_EDITABLE = 'editable'
-        desktop.pyatspi.STATE_ENABLED = 'enabled'
-        desktop.pyatspi.STATE_SENSITIVE = 'sensitive'
-        desktop.normalize = lambda value: ' '.join(value.split())
-        desktop.get_text = lambda item, **kwargs: desktop.normalize(raw_text if item is reading else item.name)
-        desktop._writing_value = lambda item: item.queryText().getText(0, -1)
-        field = accessible('entry', 'Your private note')
-        pinned = {(0,): root, (0, 0): company, (0, 0, 0): company.getChildAtIndex(0),
-                  (0, 0, 2): note, (0, 0, 3): progress}
-        binding = driver.NoteSaveRoute((company, (0, 0)), (note, (0, 0, 2)), (field, (0, 0, 2, 3)),
-                                       pinned, (0, 0, 3), ((0, 0, 2, 1), (0, 0, 2, 2)), raw_text)
-        with (patch.dict(sys.modules, {'installed_applicant_window': desktop}),
-              patch.object(driver, 'snapshot', side_effect=driver._UnscopedTreeFailure('read')) as full,
-              patch.object(driver.time, 'monotonic', return_value=100),
-              self.assertRaises(driver._UnscopedTreeFailure) as failure):
-            driver.await_note_save(app, (company_name, driver.NOTE_REGION), binding, 115, raw_text)
-        self.assertEqual(failure.exception.invariant, 'read')
-        full.assert_called_once_with(app)
-        introduction.getChildAtIndex.assert_not_called()
-        app.key.assert_not_called()
+                company_name = driver.company_heading(driver.ORIGINAL)
+                raw_text = 'First line  \n  second line'
+                reading = accessible('static')
+                reading.queryText.return_value.characterCount = len(raw_text)
+                reading.queryText.return_value.getText.return_value = raw_text
+                edit = accessible('push button', 'Edit note')
+                confirmation_text = accessible('static', driver.NOTE_SAVED)
+                confirmation = accessible('status', '', confirmation_text)
+                note_title = accessible('heading', driver.NOTE_REGION)
+                note = accessible('landmark', driver.NOTE_REGION, note_title,
+                                  accessible('paragraph', company_name), accessible('paragraph', driver.NOTE_PRIVACY),
+                                  reading, edit, confirmation)
+                progress = accessible('status')
+                introduction = accessible('section', '', accessible('paragraph', 'Changing text'))
+                introduction.getChildAtIndex.side_effect = RuntimeError('unrelated introduction changed')
+                company = accessible('landmark', driver.COMPANY_REGION, accessible('heading', company_name),
+                                     introduction, note, progress)
+                root = accessible('application', '', company)
+                display.getChildAtIndex.side_effect = lambda _: root
+                desktop.pyatspi.STATE_VISIBLE = 'visible'
+                desktop.pyatspi.STATE_BUSY = 'busy'
+                desktop.pyatspi.STATE_EDITABLE = 'editable'
+                desktop.pyatspi.STATE_ENABLED = 'enabled'
+                desktop.pyatspi.STATE_SENSITIVE = 'sensitive'
+                desktop.normalize = lambda value: ' '.join(value.split())
+                desktop.get_text = lambda item, **kwargs: desktop.normalize(raw_text if item is reading else item.name)
+                desktop._writing_value = lambda item: item.queryText().getText(0, -1)
+                field = accessible('entry', 'Your private note')
+                pinned = {(0,): root, (0, 0): company, (0, 0, 0): company.getChildAtIndex(0),
+                          (0, 0, 2): note, (0, 0, 2, 0): note_title, (0, 0, 3): progress}
+                binding = driver.NoteSaveRoute((company, (0, 0)), (note, (0, 0, 2)), (field, (0, 0, 2, 3)),
+                                               pinned, (0, 0, 3), ((0, 0, 2, 1), (0, 0, 2, 2)), raw_text)
+                def describe(item, *, strict=False):
+                    self.assertTrue(strict)
+                    return row((), item.getRoleName(), item.name, desktop.get_text(item))
+
+                desktop.describe.side_effect = describe
+                settled_children = note.childCount
+                note_child = note.getChildAtIndex.side_effect
+                if condition == 'busy count':
+                    note.childCount = -1
+                    note.getState.return_value.contains.side_effect = lambda state: state in ('visible', 'busy')
+
+                    def busy_child(index):
+                        self.assertEqual(index, 0)
+                        return note_title
+
+                    note.getChildAtIndex.side_effect = busy_child
+                elif condition == 'leaf counts':
+                    for leaf in (reading, edit, confirmation_text):
+                        leaf.childCount = -1
+                elif condition == 'settled count':
+                    note.childCount = -1
+
+                def settle(_):
+                    note.childCount = settled_children
+                    note.getChildAtIndex.side_effect = note_child
+                    note.getState.return_value.contains.side_effect = lambda state: state == 'visible'
+
+                snapshot = driver.snapshot
+
+                def complete(app):
+                    introduction.getChildAtIndex.assert_not_called()
+                    for leaf in (reading, edit, confirmation_text):
+                        leaf.childCount = 0
+                    if condition == 'first full count':
+                        reading.childCount = -1
+                    # The full inventory must read even the unrelated introduction.
+                    introduction.getChildAtIndex.side_effect = (accessible('paragraph', 'Stable text'),) * 2
+                    return snapshot(app)
+
+                reason = {'settled count': 'passive-tree-child-count', 'first full count': 'tree-inventory'}.get(condition)
+                with (patch.dict(sys.modules, {'installed_applicant_window': desktop}),
+                      patch.object(driver, 'snapshot', side_effect=complete) as full,
+                      patch.object(driver.time, 'monotonic', return_value=100),
+                      patch.object(driver.time, 'sleep', side_effect=settle) as sleep):
+                    app.key('Return')
+
+                    def observe():
+                        driver.note_step('save-result', lambda: driver.await_note_save(
+                            app, (company_name, driver.NOTE_REGION), binding, 115, raw_text))
+
+                    if reason:
+                        with self.assertRaisesRegex(CheckFailure, f'^company-draft-private-note-save-result-{reason}$'):
+                            observe()
+                    else:
+                        observe()
+                if condition == 'settled count':
+                    full.assert_not_called()
+                    introduction.getChildAtIndex.assert_not_called()
+                else:
+                    full.assert_called_once_with(app)
+                self.assertEqual(sleep.call_count, int(condition == 'busy count'))
+                app.key.assert_called_once_with('Return')
 
     def test_save_probe_distinguishes_the_first_passive_inventory_refusal_without_input(self):
-        for fault in ('pinned-object', 'child-count', 'busy-heading', 'pinned-slot'):
+        for fault in ('pinned-object', 'child-count', 'busy-heading', 'substituted busy heading', 'pinned-slot'):
             with self.subTest(fault=fault):
                 app, desktop, display, _, _, new_node = self.native_tree()
 
@@ -704,7 +761,8 @@ class CompanyDraftWindowTests(unittest.TestCase):
                 desktop.pyatspi.STATE_BUSY = 'busy'
                 desktop.normalize = lambda value: ' '.join(value.split())
                 desktop.get_text = lambda item, **kwargs: item.name
-                pinned = {(0,): root, (0, 0): company, (0, 0, 0): title, (0, 0, 1): note, (0, 0, 2): progress}
+                pinned = {(0,): root, (0, 0): company, (0, 0, 0): title, (0, 0, 1): note,
+                          (0, 0, 1, 0): note_title, (0, 0, 2): progress}
                 if fault == 'pinned-object':
                     company.getChildAtIndex.side_effect = [title, note, accessible('status')]
                 elif fault == 'child-count':
@@ -712,11 +770,15 @@ class CompanyDraftWindowTests(unittest.TestCase):
                 elif fault == 'busy-heading':
                     note.getState.return_value.contains.side_effect = lambda state: state in ('visible', 'busy')
                     note_title.getRoleName.return_value = 'paragraph'
+                elif fault == 'substituted busy heading':
+                    note.getState.return_value.contains.side_effect = lambda state: state in ('visible', 'busy')
+                    note.getChildAtIndex.side_effect = [accessible('heading', driver.NOTE_REGION)]
                 elif fault == 'pinned-slot':
                     company.childCount = 2
                 route = driver.NoteSaveRoute((company, (0, 0)), (note, (0, 0, 1)), ('editor', (0, 0, 1, 1)),
                                              pinned, (0, 0, 2), (), driver.NOTE)
-                reason = 'company-draft-private-note-save-result-passive-tree-' + fault
+                invariant = 'pinned-object' if fault == 'substituted busy heading' else fault
+                reason = 'company-draft-private-note-save-result-passive-tree-' + invariant
                 with (patch.dict(sys.modules, {'installed_applicant_window': desktop}),
                       patch.object(driver, 'snapshot') as full,
                       patch.object(driver.time, 'monotonic', return_value=100),
