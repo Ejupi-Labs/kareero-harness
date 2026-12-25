@@ -3085,6 +3085,12 @@ class LiveInspect(unittest.TestCase):
             with self.subTest(fault=fault):
                 self.exercise_inspect_append(fault=fault)
 
+    def test_confirmed_append_cannot_erase_a_wrong_pending_read(self):
+        for fault in ('transient returned identity', 'transient refusal', 'transient earlier identity',
+                      'unrelated pending child'):
+            with self.subTest(fault=fault):
+                self.exercise_inspect_append(fault=fault)
+
     def exercise_inspect_append(self, *, expanded=False, fault=None):
         fixture = self.saved()
         readiness = cv.LiveInspectArrival.inspect_readiness
@@ -3096,12 +3102,21 @@ class LiveInspect(unittest.TestCase):
         complete_pending = False
         in_readiness = False
         changes = 0
+        last_child_name = None
+
+        def substitute_at(child, position):
+            substitute = ArrivalNode(child.role, child.name, states=child.states)
+            substitute.parent, substitute.registration = child.parent, child.registration
+            substitute.get_index_in_parent = lambda: position
+            return substitute
 
         def key(_):
             nonlocal pending
             self.back(fixture)
             cue = 'Checking the saved file… ' if fault != 'earlier refusal' else 'Unconfirmed · '
             pending = self.outcome(fixture, f'{cue}{cv.FILENAME} · Version {self.version}')
+            if fault == 'unrelated pending child':
+                ArrivalNode('paragraph', 'Unrelated pending child', fixture.panel)
 
         def observe_readiness(arrival, file):
             nonlocal in_readiness, complete_pending
@@ -3123,10 +3138,21 @@ class LiveInspect(unittest.TestCase):
             return inspect(arrival, file, title, before=before, **kwargs)
 
         def get(position):
-            nonlocal changes
+            nonlocal changes, last_child_name
+            if last_child_name is not None:
+                # The next acquisition is healthy. Only the returned edge in
+                # the interrupted read exposes this original contradiction.
+                pending.name = last_child_name
+                last_child_name = None
             child = get_child(position)
             if not in_readiness or changes or (not complete_pending and fault != 'missing pending proof'):
                 return child
+            if fault == 'transient refusal' and position != 1:
+                return child
+            if fault == 'transient earlier identity' and position == 0:
+                replacement = substitute_at(child, position)
+                replacement.role, replacement.name = 'paragraph', 'Temporary projected evidence'
+                return replacement
             changes += 1
             if fault == 'file children':
                 ArrivalNode('paragraph', 'Unrelated file child', fixture.editor)
@@ -3163,6 +3189,11 @@ class LiveInspect(unittest.TestCase):
                 fixture.panel.children[-2:] = [details, compare]
             elif fault == 'duplicate Compare':
                 ArrivalNode(compare.role, compare.name, fixture.panel, states=cv.AVAILABLE)
+            elif fault == 'transient returned identity':
+                return substitute_at(child, position)
+            elif fault == 'transient refusal':
+                last_child_name = pending.name
+                pending.name = f'Unconfirmed · {cv.FILENAME} · Version {self.version}'
             return child
 
         fixture.journey.key.side_effect = key
@@ -3177,14 +3208,21 @@ class LiveInspect(unittest.TestCase):
 
         fixture.journey.key.assert_called_once_with('Return')
         self.assertEqual(len(set(deadlines)), 1)
-        self.assertEqual(changes, int(fault != 'earlier refusal'))
+        if fault in ('unrelated pending child', 'transient earlier identity'):
+            # A strict prefix read can stop before the native append.
+            self.assertLessEqual(changes, 1)
+        else:
+            self.assertEqual(changes, int(fault != 'earlier refusal'))
         if fault is None:
             self.assertEqual(attempts, [False, True, True])
             self.assertEqual(full, [3, 3])
             self.assertEqual([call.args[0] for call in fixture.journey.mark.call_args_list],
                              ['live-file-confirmed', 'live-original-text-compared'])
         else:
-            self.assertEqual(len(attempts), 1 if fault in ('missing pending proof', 'earlier refusal') else 2)
+            if fault == 'unrelated pending child':
+                self.assertIn(len(attempts), (1, 2))
+            else:
+                self.assertEqual(len(attempts), 1 if fault in ('missing pending proof', 'earlier refusal') else 2)
             self.assertEqual(full, [])
             fixture.journey.activate.assert_not_called()
             fixture.journey.mark.assert_not_called()
