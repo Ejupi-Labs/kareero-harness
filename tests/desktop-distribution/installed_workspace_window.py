@@ -317,6 +317,74 @@ def check_today(rows, viewport, owner):
     return verified
 
 
+TODAY_CHECKING = 'Checking saved goals…'
+TODAY_EMPTY = 'No saved goals yet.'
+TODAY_STATE_ROLES = ('paragraph', 'label', 'static', 'text', 'section-text', 'status', 'status bar')
+TODAY_CONFLICTING_ACTIONS = {
+    'Try checking again', 'Find an earlier goal', 'Hide earlier goals',
+    'Resume draft', 'Resume and check draft', 'Discard draft', 'Open goal',
+}
+TODAY_CONFLICTING_PREFIXES = (
+    'Can’t check saved goals right now.', 'No recent goal was returned', 'Most recent goal',
+    'Last confirmed in this session', 'Confirmed goal', 'Your draft is held while this app is open.',
+    'Saving this goal…', 'This draft conflicts with a saved goal.', 'The save still needs checking.',
+)
+
+
+def today_binding(rows, control):
+    index = {row['id']: row for row in rows}
+    binding = []
+    node = control
+    while node is not None:
+        binding.append(tuple(node[key] for key in ('id', 'pid', 'native_role', 'parent', 'actual_parent', 'position')))
+        node = index[node['parent']] if node['parent'] is not None else None
+    return tuple(binding)
+
+
+def inspect_initial_today(projected, document):
+    reason = 'campaign-tree'
+    visible = [row for row in projected if 'VISIBLE' in row['states']]
+    require(not any(
+        any(value.startswith(TODAY_CONFLICTING_PREFIXES) for value in (row['name'], row['text']))
+        or row['role'] in BUTTON_ROLES and (row['name'] in TODAY_CONFLICTING_ACTIONS
+                                            or row['name'].startswith('Open goal, '))
+        or row['role'] == 'heading' and exact(row, 'Create a goal')
+        or 'EDITABLE' in row['states']
+        for row in visible
+    ), reason)
+    headings = [row for row in visible if row['role'] == 'heading' and 'Today' in (row['name'], row['text'])]
+    cues = [(row, text) for row in visible
+            for text in {row['name'], row['text']} if text in (TODAY_CHECKING, TODAY_EMPTY)]
+    require(len(headings) <= 1 and len(cues) <= 1, reason)
+    if document is None:
+        require(not headings and not cues, reason)
+        return None, None, None
+    page = next(row for row in projected if row['id'] == document[0][0])
+    local = scoped_rows(projected, page, reason)
+    heading = headings[0] if headings else None
+    if heading is not None:
+        require(heading in local and exact(heading, 'Today'), reason)
+    if not cues:
+        return heading, None, None
+    cue, status = cues[0]
+    require(heading is not None and cue in local and cue['role'] in TODAY_STATE_ROLES and exact(cue, status), reason)
+    return heading, cue, status
+
+
+def verify_initial_empty_today(projected, viewport, owner, document):
+    heading, cue, status = inspect_initial_today(projected, document)
+    require(status == TODAY_EMPTY, 'campaign-tree')
+    page = next(row for row in projected if row['id'] == document[0][0])
+    local = scoped_rows(projected, page, 'campaign-tree')
+    verified = check_today(projected, viewport, owner)
+    require({'VISIBLE', 'SHOWING'} <= page['states'] and 'EDITABLE' not in page['states']
+            and all(row in local for row in verified), 'campaign-tree')
+    title, nav, create, empty = verified
+    require(title == heading and empty == cue, 'campaign-tree')
+    bindings = tuple((today_binding(projected, row), row.get('label_ids', ())) for row in (title, nav, create, empty))
+    return create, bindings
+
+
 def command(*args, reason):
     try:
         reply = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, check=True, timeout=5)
@@ -619,6 +687,7 @@ class Window:
         self.window = self.title = None
         self.campaign_ancestry = None
         self.campaign_document_ancestry = None
+        self.campaign_initial_today = None
         self.closed = False
 
     def installed(self):
@@ -745,9 +814,8 @@ class Window:
 
     def ready_empty_campaign_today(self):
         deadline = time.monotonic() + 35
-        pinned_frame = pinned_document = None
-        checking = 'Checking saved goals…'
-        empty = 'No saved goals yet.'
+        pinned_frame = pinned_document = pinned_heading = None
+        observed_cue = False
         while time.monotonic() < deadline:
             owned = self.owned_windows()
             require(pinned_frame is None or bool(owned), 'window-identity')
@@ -764,6 +832,7 @@ class Window:
                         if error.reason == 'window-identity':
                             raise
                         raise WindowFailure('campaign-tree') from None
+                    require(time.monotonic() < deadline, 'campaign-readiness')
                     if rows:
                         projected = campaign_window_rows(rows, self.process.pid)
                         frame = campaign_ancestry(projected)
@@ -771,39 +840,33 @@ class Window:
                         pinned_frame = frame
                         document = campaign_document_path(projected)
                         require(pinned_document is None or pinned_document == document, 'campaign-tree')
-                        if document is not None:
-                            pinned_document = document
-                            page = next(row for row in projected if row['id'] == document[0][0])
-                            local = scoped_rows(projected, page, 'campaign-tree')
-                            cues = [(row, text) for row in projected if 'VISIBLE' in row['states']
-                                    for text in {row['name'], row['text']} if text in (checking, empty)]
-                            require(len(cues) == 1 and cues[0][0] in local, 'campaign-tree')
-                            require(len([row for row in local if row['role'] == 'heading'
-                                         and 'Today' in (row['name'], row['text']) and 'VISIBLE' in row['states']]) == 1,
-                                    'campaign-tree')
-                            if cues[0][1] == empty:
-                                try:
-                                    complete, viewport = self.snapshot(today=True, interactive=True)
-                                except WindowFailure as error:
-                                    if error.reason == 'window-identity':
-                                        raise
-                                    raise WindowFailure('campaign-tree') from None
-                                complete = campaign_window_rows(complete, self.process.pid)
-                                require(campaign_ancestry(complete) == pinned_frame
-                                        and campaign_document_path(complete) == pinned_document, 'campaign-tree')
-                                check_campaign_start_focus(complete)
-                                verified = check_today(complete, viewport, self.process.pid)
-                                page = next(row for row in complete if row['id'] == document[0][0])
-                                local = scoped_rows(complete, page, 'campaign-tree')
-                                settled_cues = [(row, text) for row in complete if 'VISIBLE' in row['states']
-                                                for text in {row['name'], row['text']} if text in (checking, empty)]
-                                require(len(settled_cues) == 1 and settled_cues[0][1] == empty
-                                        and settled_cues[0][0] in local and all(row in local for row in verified)
-                                        and {'VISIBLE', 'SHOWING'} <= page['states']
-                                        and 'EDITABLE' not in page['states'], 'campaign-tree')
-                                self.campaign_ancestry = pinned_frame
-                                self.campaign_document_ancestry = pinned_document
-                                return
+                        pinned_document = document
+                        heading, cue, status = inspect_initial_today(projected, document)
+                        heading_binding = today_binding(projected, heading) if heading else None
+                        require(pinned_heading is None or pinned_heading == heading_binding, 'campaign-tree')
+                        pinned_heading = heading_binding
+                        require(not observed_cue or status is not None, 'campaign-tree')
+                        observed_cue = status is not None
+                        if status == TODAY_EMPTY:
+                            try:
+                                complete, viewport = self.snapshot(today=True, interactive=True)
+                            except WindowFailure as error:
+                                if error.reason == 'window-identity':
+                                    raise
+                                raise WindowFailure('campaign-tree') from None
+                            require(time.monotonic() < deadline, 'campaign-readiness')
+                            complete = campaign_window_rows(complete, self.process.pid)
+                            require(campaign_ancestry(complete) == pinned_frame
+                                    and campaign_document_path(complete) == pinned_document, 'campaign-tree')
+                            check_campaign_start_focus(complete)
+                            _, bindings = verify_initial_empty_today(complete, viewport, self.process.pid, document)
+                            require(bindings[0][0] == pinned_heading
+                                    and bindings[-1][0] == today_binding(projected, cue), 'campaign-tree')
+                            require(time.monotonic() < deadline, 'campaign-readiness')
+                            self.campaign_ancestry = pinned_frame
+                            self.campaign_document_ancestry = pinned_document
+                            self.campaign_initial_today = bindings
+                            return
                     else:
                         require(pinned_frame is None, 'campaign-tree')
             time.sleep(.15)

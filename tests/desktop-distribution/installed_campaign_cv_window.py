@@ -8,7 +8,7 @@ import time
 from installed_workspace_window import (WindowFailure, belongs, command, in_view, campaign_window_rows,
                                         campaign_ancestry, campaign_document_path, BUTTON_ROLES,
                                         CAMPAIGN_DOCUMENT_CHECKS, CAMPAIGN_SHORTLIST_CHECKS, MAX_NODES,
-                                        POST_DRAFT_TREE_REASONS)
+                                        POST_DRAFT_TREE_REASONS, verify_initial_empty_today)
 from installed_campaign_cv_records import GOAL, ROLE, FACTS, SOURCE_URL
 
 VALUES = {'text', 'static', 'label', 'paragraph', 'section-text', 'heading', 'description term', 'term', 'definition'}
@@ -1305,8 +1305,39 @@ class Journey:
             time.sleep(.06)
         raise campaign_failure(reason)
 
+    def activate_initial_goal(self, initial, reason, reverse):
+        def read():
+            tree, view = self.snapshot()
+            control, bindings = verify_initial_empty_today(tree, view, self.app.process.pid,
+                                                           self.starting_document_path)
+            require(bindings == initial, 'campaign-tree')
+            focus = focus_leaf(tree)
+            return focus is not None and focus['id'] == control['id']
+
+        read()
+        deadline = time.monotonic() + 40
+        for _ in range(90):
+            require(time.monotonic() < deadline, reason)
+            if read():
+                require(read(), reason)
+                require(time.monotonic() < deadline, reason)
+                self.key('Return')
+                self.starting_document_path = None
+                self.app.campaign_document_ancestry = None
+                self.app.campaign_initial_today = None
+                return
+            require(time.monotonic() < deadline, reason)
+            self.key('shift+Tab' if reverse else 'Tab')
+            time.sleep(.06)
+        raise campaign_failure(reason)
+
     def activate(self, name, reason='campaign-control', *, selector=None, reverse=False, witness=None, verified=False,
                  retain=False, focus_reason=None, preserve=(), arrival=None):
+        initial = getattr(self.app, 'campaign_initial_today', None)
+        if name == 'Create a goal' and initial is not None:
+            require(selector is None and witness is None and not retain and arrival is None, 'campaign-input')
+            self.activate_initial_goal(initial, reason, reverse)
+            return
         selector = selector or (lambda tree: named_buttons(tree, name))
         if retain:
             find = selector
