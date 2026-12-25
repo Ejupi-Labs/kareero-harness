@@ -31,29 +31,34 @@ DIAGNOSTICS = {"identity", "session", "owner", "tree", "tree-forward", "tree-fin
                "parent-unavailable", "return-changed"}
 FIRST_FACT_READER_FAILURES = {stage + "-" + diagnostic for stage in DIAGNOSTIC_STAGES for diagnostic in DIAGNOSTICS}
 
+REVIEWED_DIAGNOSTICS = DIAGNOSTICS | {
+    "process-generation", "process-account", "handle-process", "handle-generation",
+    "handle-bus", "handle-path", "handle-repeated", "role-missing", "reverse-position",
+    "handle-serialized",
+}
 REVIEWED_READER_BOUNDARIES = frozenset(("reviewed-word-pre-tab", "reviewed-word-pre-return"))
 REVIEWED_READER_FAILURES = {
     boundary + "-" + detail
     for boundary in REVIEWED_READER_BOUNDARIES
     for detail in ("client", "foreground", "keyboard", "inventory", "disagreement", "cleanup",
-                   *("reader-" + fault for fault in DIAGNOSTICS))
+                   *("reader-" + fault for fault in REVIEWED_DIAGNOSTICS))
 }
 
 
-def failure_message(error):
+def failure_message(error, *, reviewed=False):
     # Never serialize a native exception, its arguments, accessible names,
     # object IDs, or source text. Only this fixed diagnostic vocabulary leaves
     # a failed child's private file.
     if isinstance(error, ValueError) and len(error.args) == 1 and isinstance(error.args[0], str):
         name = error.args[0]
-        if name.startswith("reader-") and name[7:] in DIAGNOSTICS:
+        if name.startswith("reader-") and name[7:] in (REVIEWED_DIAGNOSTICS if reviewed else DIAGNOSTICS):
             return ("reader-fault:" + name[7:]).encode("ascii")
     return b"reader-fault:unclassified"
 
 
 def diagnostic_reason(window, category, payload):
     if category in REVIEWED_READER_BOUNDARIES:
-        fault = next((name for name in DIAGNOSTICS if payload == ("reader-fault:" + name).encode("ascii")),
+        fault = next((name for name in REVIEWED_DIAGNOSTICS if payload == ("reader-fault:" + name).encode("ascii")),
                      "unclassified")
         return category + "-reader-" + fault
     stage = getattr(window, "_form_diagnostic", None)
@@ -119,24 +124,29 @@ def decode_rows(raw, *, reviewed=False):
         row["states"] = set(row["states"])
         if reviewed:
             handle = row["native"]
-            if not isinstance(handle, list) or not valid_native_handle(handle):
-                raise ValueError("reader-identity")
+            if not isinstance(handle, list) or native_handle_fault(handle) is not None:
+                raise ValueError("reader-handle-serialized")
             row["native"] = tuple(handle)
             if row["native"] in native_keys:
-                raise ValueError("reader-duplicate")
+                raise ValueError("reader-handle-repeated")
             native_keys.add(row["native"])
     tree_index(rows)
     return rows
 
 
-def valid_native_handle(handle):
+def native_handle_fault(handle):
     if len(handle) != 4:
-        return False
+        return "handle-serialized"
     pid, generation, bus, path = handle
-    return (type(pid) is int and pid > 1
-            and isinstance(generation, str) and generation.isascii() and generation.isdecimal()
-            and isinstance(bus, str) and len(bus) <= 64 and re.fullmatch(r":[0-9]+\.[0-9]+", bus) is not None
-            and isinstance(path, str) and len(path) <= 512 and re.fullmatch(r"(?:/[A-Za-z0-9_]+)+", path) is not None)
+    if type(pid) is not int or pid <= 1:
+        return "handle-process"
+    if not isinstance(generation, str) or not generation.isascii() or not generation.isdecimal():
+        return "handle-generation"
+    if not isinstance(bus, str) or len(bus) > 64 or re.fullmatch(r":[0-9]+\.[0-9]+", bus) is None:
+        return "handle-bus"
+    if not isinstance(path, str) or len(path) > 512 or re.fullmatch(r"(?:/[A-Za-z0-9_]+)+", path) is None:
+        return "handle-path"
+    return None
 
 
 def valid_client(rect):
@@ -287,8 +297,12 @@ def read_once(window, require, category, *, deadline=None, defer=False, reviewed
                     output.seek(0)
                     try:
                         rows = decode_rows(output.read(MAX_REPLY + 1), reviewed=reviewed_client is not None)
-                    except (ValueError, TypeError):
-                        failure = diagnostic_reason(window, category, b"reader-fault:decode")
+                    except (ValueError, TypeError) as error:
+                        payload = (failure_message(error, reviewed=True)
+                                   if reviewed_client is not None and error.args in (
+                                       ("reader-handle-serialized",), ("reader-handle-repeated",))
+                                   else b"reader-fault:decode")
+                        failure = diagnostic_reason(window, category, payload)
             except subprocess.TimeoutExpired:
                 failure = diagnostic_reason(window, category, b"reader-fault:timeout")
             except (OSError, subprocess.SubprocessError, ValueError, TypeError):
@@ -340,10 +354,12 @@ def owned(pid, owner):
     return False
 
 
-def original_process(pid, generation):
+def original_process(pid, generation, *, reviewed=False):
     uid, _, actual = proc_identity(pid)
-    if uid == 0 or uid != os.geteuid() or actual != generation:
-        raise ValueError("reader-identity")
+    if uid == 0 or uid != os.geteuid():
+        raise ValueError("reader-process-account" if reviewed else "reader-identity")
+    if actual != generation:
+        raise ValueError("reader-process-generation" if reviewed else "reader-identity")
     # The observer inherits the same private graphical and accessibility bus.
     raw = (Path("/proc") / str(pid) / "environ").read_bytes()
     environment = dict(pair.split(b"=", 1) for pair in raw.split(b"\0") if b"=" in pair)
@@ -402,8 +418,8 @@ def read_form(pid, generation, *, reviewed_client=None):
     from gi.repository import GLib
 
     errors = (GLib.Error, RuntimeError, AttributeError, NotImplementedError, ValueError, OSError)
-    original_process(pid, generation)
     reviewed = reviewed_client is not None
+    original_process(pid, generation, reviewed=reviewed)
     if reviewed and not valid_client(reviewed_client):
         raise ValueError("reader-rectangle")
     records = []
@@ -416,17 +432,35 @@ def read_form(pid, generation, *, reviewed_client=None):
     visited = 0
 
     def check_node(node):
-        node_pid = node.get_process_id()
+        node_pid = reviewed_value(node.get_process_id, "handle-process") if reviewed else node.get_process_id()
+        if reviewed and (type(node_pid) is not int or node_pid <= 1):
+            raise ValueError("reader-handle-process")
         if node_pid not in observed:
             if not owned(node_pid, pid):
                 raise ValueError("reader-owner")
             observed[node_pid] = proc_identity(node_pid)
 
+    def reviewed_value(read, fault):
+        try:
+            return read()
+        except errors:
+            raise ValueError("reader-" + fault) from None
+
     def native_handle(node):
-        owner = node.get_process_id()
-        handle = (owner, observed[owner][2], node.app.bus_name, node.path)
-        if not valid_native_handle(handle):
-            raise ValueError("reader-identity")
+        owner = reviewed_value(node.get_process_id, "handle-process")
+        if type(owner) is not int or owner <= 1 or owner not in observed:
+            raise ValueError("reader-handle-process")
+        generation = observed[owner][2]
+        if not isinstance(generation, str) or not generation.isascii() or not generation.isdecimal():
+            raise ValueError("reader-handle-generation")
+        bus = reviewed_value(lambda: node.app.bus_name, "handle-bus")
+        if not isinstance(bus, str) or len(bus) > 64 or re.fullmatch(r":[0-9]+\.[0-9]+", bus) is None:
+            raise ValueError("reader-handle-bus")
+        path = reviewed_value(lambda: node.path, "handle-path")
+        handle = (owner, generation, bus, path)
+        fault = native_handle_fault(handle)
+        if fault is not None:
+            raise ValueError("reader-" + fault)
         return handle
 
     def normalize(value):
@@ -554,7 +588,7 @@ def read_form(pid, generation, *, reviewed_client=None):
                     raise ValueError("reader-parent-unavailable")
                 if proc_identity(process) != observed[process] or not owned(process, pid):
                     raise ValueError("reader-owner")
-                original_process(pid, generation)
+                original_process(pid, generation, reviewed=reviewed)
                 raise ValueError("reader-local-parent")
             try:
                 bridge.observe(node, parent, native_parent, position)
@@ -579,8 +613,12 @@ def read_form(pid, generation, *, reviewed_client=None):
                       text=text(node, required=complete_text), states=states, rect=rect)
         if reviewed:
             key = native_handle(node)
-            if key in native_keys or not native_role or (parent is not None and node.get_index_in_parent() != position):
-                raise ValueError("reader-identity")
+            if key in native_keys:
+                raise ValueError("reader-handle-repeated")
+            if not native_role:
+                raise ValueError("reader-role-missing")
+            if parent is not None and reviewed_value(node.get_index_in_parent, "reverse-position") != position:
+                raise ValueError("reader-reverse-position")
             native_keys.add(key)
             record["native"] = key
         records.append(record)
@@ -630,7 +668,10 @@ def read_form(pid, generation, *, reviewed_client=None):
         check_node(node)
         node.clear_cache()
         current_states = flags(node)
-        if (node.getRoleName() != native_role or node.get_parent() != native_parent
+        current_role = node.getRoleName()
+        if reviewed and not current_role:
+            raise ValueError("reader-role-missing")
+        if (current_role != native_role or node.get_parent() != native_parent
                 or node.childCount != child_count
                 or set(current_states) & KEYBOARD_STATES != set(record["states"]) & KEYBOARD_STATES
                 or parent is not None and parent.getChildAtIndex(position) != node):
@@ -642,9 +683,10 @@ def read_form(pid, generation, *, reviewed_client=None):
                              or native_role in ("entry", "text") and "FOCUSABLE" in states)
             if (current_states != record["states"] or native_handle(node) != record["native"]
                     or normalize(node.name) != record["name"] or text(node, required=complete_text) != record["text"]
-                    or geometry(node, required=required_geometry) != record["rect"]
-                    or parent is not None and node.get_index_in_parent() != position):
+                    or geometry(node, required=required_geometry) != record["rect"]):
                 raise ValueError("reader-tree-final")
+            if parent is not None and reviewed_value(node.get_index_in_parent, "reverse-position") != position:
+                raise ValueError("reader-reverse-position")
         if record["labelled_by"]:
             if (current_states != record["states"] or normalize(node.name) != record["name"]
                     or text(node, required="EDITABLE" in current_states) != record["text"]
@@ -662,7 +704,7 @@ def read_form(pid, generation, *, reviewed_client=None):
     for node_pid, identity in observed.items():
         if proc_identity(node_pid) != identity or not owned(node_pid, pid):
             raise ValueError("reader-owner")
-    original_process(pid, generation)
+    original_process(pid, generation, reviewed=reviewed)
     return records
 
 
@@ -689,7 +731,7 @@ def main():
         sys.stdout.buffer.write(payload)
         return 0
     except Exception as error:
-        sys.stdout.buffer.write(failure_message(error))
+        sys.stdout.buffer.write(failure_message(error, reviewed=client is not None))
         return 1
 
 
