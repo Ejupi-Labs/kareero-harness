@@ -3952,11 +3952,14 @@ it.each(['roomy', 'compact', 'copied while waiting'] as const)(
         document.dispatchEvent(new Event('scroll'));
         document.dispatchEvent(new Event('copy'));
       }
-      pending.deliver(entry.result(entry.row));
+      pending.deliver(entry.result(entry.row, entry.before));
       await flush();
       const confirmation = receipt.querySelector<HTMLElement>('[role=group]')!;
       const compare = button(receipt, 'Compare saved text')!;
       const definitionList = receipt.querySelector('dl')!;
+      expect(confirmation?.textContent).toContain('File confirmed');
+      expect(compare).toBeDefined();
+      expect(definitionList).not.toBeNull();
       expect(button(receipt, 'Back')).toBe(action);
       expect(compare.getAttribute('aria-label')).toContain(entry.row.document!.fileVersionId);
       expect(confirmation.compareDocumentPosition(compare) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
