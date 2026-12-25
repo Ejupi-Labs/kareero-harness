@@ -12,6 +12,7 @@ export interface PrivateExperiencePort {
 
 type View = 'closed' | 'reading' | 'editing' | 'remove' | 'check' | 'reload';
 type Action = 'open' | 'save' | 'remove' | 'check';
+let nextNoteIdentity = 0;
 
 function paragraph(text: string, className = '') {
   const element = document.createElement('p');
@@ -54,6 +55,9 @@ export function mountPrivateExperience(options: {
   title.textContent = 'Private note';
   const employerLabel = paragraph(employer, 'private-experience-employer');
   const privacy = paragraph('Only you see this note. Saving it has no effect on searches.');
+  const noteIdentity = 'private-note-' + ++nextNoteIdentity;
+  employerLabel.id = noteIdentity + '-employer';
+  privacy.id = noteIdentity + '-privacy';
   const status = paragraph('', 'private-experience-status');
   status.setAttribute('role', 'status');
   status.setAttribute('aria-atomic', 'true');
@@ -72,6 +76,7 @@ export function mountPrivateExperience(options: {
   const activationControls = new Set<EventTarget>();
   ordinary?.protectActivation(activationControls, lifetime.signal);
   let disposed = false;
+  let editorIdentity = 0;
 
   function dispose() {
     disposed = true;
@@ -162,6 +167,9 @@ export function mountPrivateExperience(options: {
       const label = document.createElement('label');
       label.textContent = 'Your private note';
       const input = document.createElement('textarea');
+      input.id = noteIdentity + '-field-' + ++editorIdentity;
+      label.htmlFor = input.id;
+      input.setAttribute('aria-describedby', employerLabel.id + ' ' + privacy.id);
       input.value = draft ?? '';
       input.rows = 5;
       input.autocomplete = 'off';

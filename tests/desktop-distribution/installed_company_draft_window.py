@@ -23,6 +23,10 @@ REASONS = frozenset('company-draft-' + stage for stage in (
     'documents', 'window', 'tree', 'control', 'focus', 'goal', 'company', 'note',
     'prepare', 'choice', 'review', 'save', 'history', 'peer',
 ))
+NOTE_STEPS = ('open', 'add', 'editing', 'text-input', 'readback', 'save')
+NOTE_REFUSALS = frozenset(f'company-draft-private-note-{step}-{fault}'
+    for step in NOTE_STEPS for fault in ('control', 'focus', 'text', 'unconfirmed'))
+NOTE_PRIVACY = 'Only you see this note. Saving it has no effect on searches.'
 TREE_SURFACES = ('today', 'goal-detail', 'followed-companies', 'company-detail', 'private-reason')
 TREE_INVARIANTS = ('desktop', 'roots', 'node', 'owner', 'nodes', 'depth', 'inventory', 'read')
 TREE_REFUSALS = {
@@ -88,6 +92,17 @@ def named_region(tree, heading, stage):
 
 
 def scope(tree, heading, stage):
+    if isinstance(heading, tuple):
+        company, _ = heading
+        company_branch = scope(tree, company, stage)
+        name = 'Private note for ' + company
+        region = only((row for row in tree if row['role'] in NAMED_REGIONS and row['name'] == name
+                       and 'VISIBLE' in row['states']), stage)
+        need(region in company_branch, stage)
+        branch = [row for row in company_branch if inside(row, region['path'])]
+        only((row for row in branch if row['role'] == 'heading' and values(row) == {'Private note'}
+              and 'VISIBLE' in row['states']), stage)
+        return branch
     if heading == GOAL or heading in (company_heading(ORIGINAL), company_heading(PEER)):
         region = named_region(tree, heading, stage)
         need('BUSY' not in region['states'], stage)
@@ -106,6 +121,11 @@ def scoped_control(tree, heading, label, roles=BUTTONS):
     selected = only((row for row in branch if row['role'] in roles and row['name'] == label
                      and 'VISIBLE' in row['states']), 'control')
     need(ENABLED <= selected['states'], 'control')
+    if isinstance(heading, tuple) and roles == ENTRIES:
+        company, _ = heading
+        description = company + ' ' + NOTE_PRIVACY
+        need('EDITABLE' in selected['states'] and selected.get('description') in (
+            description, description + ' ' + description), 'control')
     return selected
 
 
@@ -199,6 +219,8 @@ def capture_tree(app, *, visit, surface, readiness_deadline=None):
             if node.getState().contains(desktop.pyatspi.STATE_BUSY):
                 row['states'].add('BUSY')
         row.update(path=path, identity=node)
+        if not readiness and row['role'] in ENTRIES and row['name'] == 'Your private note':
+            row['description'] = desktop.relations(node, desktop.pyatspi.RELATION_DESCRIBED_BY, writing=True)
         if not readiness and row['role'] in SELECTS:
             label = desktop.relations(node, desktop.pyatspi.RELATION_LABELLED_BY, writing=scoped_tree)
             if label:
@@ -267,7 +289,7 @@ def wait(app, inspect, stage, *, visit=None, surface=None):
 
 def evidence(app, heading, stage, *words, visit=None, surface=None):
     def inspect(tree):
-        if not any(row['role'] == 'heading' and heading in values(row) and 'VISIBLE' in row['states'] for row in tree):
+        if not isinstance(heading, tuple) and not any(row['role'] == 'heading' and heading in values(row) and 'VISIBLE' in row['states'] for row in tree):
             return None
         branch = scope(tree, heading, stage)
         return branch if all(present(branch, word) for word in words) else None
@@ -285,7 +307,7 @@ def keyboard(app):
 
 def focus(app, heading, label, roles=BUTTONS, *, visit=None, surface=None):
     def lookup(tree):
-        if heading and not any(row['role'] == 'heading' and heading in values(row)
+        if heading and not isinstance(heading, tuple) and not any(row['role'] == 'heading' and heading in values(row)
                                and 'VISIBLE' in row['states'] for row in tree):
             return None
         branch = scope(tree, heading, 'control') if heading else tree
@@ -301,6 +323,9 @@ def focus(app, heading, label, roles=BUTTONS, *, visit=None, surface=None):
         current = scoped_control(tree, heading, label, roles)
         need(current['identity'] == before['identity'], 'focus')
         if 'FOCUSED' in current['states']:
+            if isinstance(heading, tuple):
+                need(all(row is current or row['role'] not in BUTTONS + ENTRIES
+                         or 'FOCUSED' not in row['states'] for row in tree), 'focus')
             app.visible(current)
             keyboard(app)
             return current, tree
@@ -403,26 +428,70 @@ def open_goal(app, *, visit):
     return open_company(app, ORIGINAL, visit=visit)
 
 
+def note_step(step, action):
+    try:
+        return action()
+    except CheckFailure as error:
+        fault = str(error).removeprefix('company-draft-')
+        if fault in ('control', 'focus', 'text', 'unconfirmed'):
+            raise CheckFailure(f'company-draft-private-note-{step}-{fault}') from None
+        raise
+
+
+def write_note_text(app, text):
+    import installed_applicant_window as desktop
+
+    keyboard(app)
+    desktop.input_command('xdotool', 'type', '--clearmodifiers', '--delay', '12', text,
+                          reason='company-draft-text')
+
+
+def checked_note_text(app, panel, field, text):
+    current = scoped_control(snapshot(app), panel, 'Your private note', ENTRIES)
+    need(current['identity'] == field['identity'] and 'FOCUSED' in current['states'], 'focus')
+    app.visible(current)
+    keyboard(app)
+    need(current['text'] == text, 'text')
+
+
+def save_verified_note(app, panel, field, text):
+    _, tree = focus(app, panel, 'Save note')
+    current = scoped_control(tree, panel, 'Your private note', ENTRIES)
+    need(current['identity'] == field['identity'] and current['text'] == text, 'text')
+    app.key('Return')
+
+
 def private_save(app, company):
-    press(app, company, 'Open private note')
-    evidence(app, 'Private note', 'note', 'No private note saved.')
-    press(app, 'Private note', 'Add note')
-    type_into(app, 'Private note', 'Your private note', NOTE)
-    press(app, 'Private note', 'Save note')
-    evidence(app, 'Private note', 'note', NOTE, 'Private note saved.')
+    panel = (company, 'Private note')
+    note_step('open', lambda: press(app, panel, 'Open private note'))
+    note_step('open', lambda: evidence(app, panel, 'control', 'No private note saved.'))
+    note_step('add', lambda: press(app, panel, 'Add note'))
+    field, _ = note_step('editing', lambda: focus(app, panel, 'Your private note', ENTRIES))
+    note_step('editing', lambda: need(field['text'] == '', 'text'))
+    note_step('text-input', lambda: write_note_text(app, NOTE))
+    note_step('readback', lambda: checked_note_text(app, panel, field, NOTE))
+    note_step('save', lambda: save_verified_note(app, panel, field, NOTE))
+    note_step('save', lambda: evidence(app, panel, 'unconfirmed', NOTE, 'Private note saved.'))
 
 
 def discard_private_edit(app, company):
-    press(app, 'Private note', 'Edit note')
-    type_into(app, 'Private note', 'Your private note', UNSAVED, replace=True)
+    panel = (company, 'Private note')
+    press(app, panel, 'Edit note')
+    field, _ = focus(app, panel, 'Your private note', ENTRIES)
+    need(field['text'] == NOTE, 'note')
+    app.key('ctrl+a')
+    current, _ = focus(app, panel, 'Your private note', ENTRIES)
+    need(current['identity'] == field['identity'], 'focus')
+    write_note_text(app, UNSAVED)
+    checked_note_text(app, panel, field, UNSAVED)
     press(app, company, 'Prepare an open application')
-    evidence(app, 'Private note', 'note', 'Discard your unsaved note changes?')
-    press(app, 'Private note', 'Keep editing')
-    field, _ = focus(app, 'Private note', 'Your private note', ENTRIES)
+    evidence(app, panel, 'note', 'Discard your unsaved note changes?')
+    press(app, panel, 'Keep editing')
+    field, _ = focus(app, panel, 'Your private note', ENTRIES)
     need(field['text'] == UNSAVED, 'note')
-    press(app, 'Private note', 'Cancel')
-    press(app, 'Private note', 'Discard changes')
-    evidence(app, 'Private note', 'note', NOTE)
+    press(app, panel, 'Cancel')
+    press(app, panel, 'Discard changes')
+    evidence(app, panel, 'note', NOTE)
 
 
 def choose_cv(app, documents, target, *, initial):
@@ -512,10 +581,11 @@ def read_drafts(app, documents, observe):
     observe(READ_STEPS[0])
     inspect_history(app, company, documents)
     observe(READ_STEPS[1])
-    press(app, company, 'Open private note')
-    evidence(app, 'Private note', 'note', NOTE)
+    panel = (company, 'Private note')
+    press(app, panel, 'Open private note')
+    evidence(app, panel, 'note', NOTE)
     observe(READ_STEPS[2])
-    press(app, 'Private note', 'Close private note')
+    press(app, panel, 'Close private note')
     press(app, company, 'Go back to the list')
     app._word_draft_company = None
     peer = open_company(app, PEER)
@@ -524,6 +594,7 @@ def read_drafts(app, documents, observe):
     branch = evidence(app, 'Open application', 'peer', 'No drafts saved for this company and goal.')
     need(not any(present(branch, value) for value in INTRODUCTIONS), 'peer')
     press(app, 'Saved drafts', 'Back to company')
-    press(app, peer, 'Open private note')
-    evidence(app, 'Private note', 'peer', 'No private note saved.')
+    peer_note = (peer, 'Private note')
+    press(app, peer_note, 'Open private note')
+    evidence(app, peer_note, 'peer', 'No private note saved.')
     observe(READ_STEPS[3])

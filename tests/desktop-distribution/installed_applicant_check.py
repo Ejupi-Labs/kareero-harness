@@ -113,9 +113,9 @@ def required_evidence(route):
 def reasons(route):
     if route == DRAFT_ROUTE:
         from installed_company_draft_check import ACTOR_REASONS
-        from installed_company_draft_window import REASONS as WINDOW_REASONS, TREE_REFUSALS
+        from installed_company_draft_window import REASONS as WINDOW_REASONS, NOTE_REFUSALS, TREE_REFUSALS
 
-        return REASONS | ACTOR_REASONS | WINDOW_REASONS | TREE_REFUSALS.keys()
+        return REASONS | ACTOR_REASONS | WINDOW_REASONS | NOTE_REFUSALS | TREE_REFUSALS.keys()
     return REASONS | WRITING_FORM_REFUSALS
 
 
@@ -160,7 +160,12 @@ def valid_receipt(receipt, route, pins, returncode):
         if outcome != "FAIL" or tuple(events) != at_review or set(evidence) != originals:
             return None
     if route == DRAFT_ROUTE:
-        from installed_company_draft_window import TREE_REFUSALS
+        from installed_company_draft_window import NOTE_REFUSALS, TREE_REFUSALS
+
+        if reason in NOTE_REFUSALS and (outcome != "FAIL"
+                or tuple(events) != expected[:expected.index("company-identified") + 1]
+                or set(evidence) != {"enrollment", "genesis", "originals"}):
+            return None
 
         launch = TREE_REFUSALS.get(reason)
         if launch:
