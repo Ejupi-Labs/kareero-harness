@@ -2815,7 +2815,7 @@ class LiveInspect(unittest.TestCase):
         def observe_result(arrival, file, title, *, before=False):
             if not before:
                 read_times.append(cv.time.monotonic())
-                raise cv.WindowFailure('campaign-draft-original-inspect-arrival-section')
+                arrival.need(False, 'section')
             return inspect(arrival, file, title, before=before)
 
         def key(_):
@@ -2862,10 +2862,21 @@ class LiveInspect(unittest.TestCase):
                 journey = Mock()
                 journey.read.side_effect = lambda value, *, reason: cv.require(value == seen.pop(0), reason)
                 workspace = Mock(root='/synthetic/workspace')
-                workspace.snapshot.side_effect = ['baseline'] * 5 + ['settled']
-                workspace.setup.return_value = ('generation', 'settled')
+                workspace.snapshot.return_value = 'baseline'
+
+                def confirm_setup(previous, document):
+                    self.assertEqual(previous, 'baseline')
+                    self.assertIs(document, file)
+                    self.assertEqual(journey.activate.call_args.args[0],
+                                     cv.action_label('Confirm setup', self.version))
+                    workspace.snapshot.return_value = 'settled'
+                    return 'generation', 'settled'
+
+                workspace.setup.side_effect = confirm_setup
                 if fault == 'none':
                     self.assertEqual(cv.setup_record(journey, workspace, file), 'generation')
+                    workspace.setup.assert_called_once_with('baseline', file)
+                    self.assertEqual(workspace.snapshot.call_count, 7)
                     self.assertEqual(seen, [])
                     self.assertEqual([entry.args[0] for entry in journey.activate.call_args_list],
                                      [cv.action_label(action, self.version) for action in
