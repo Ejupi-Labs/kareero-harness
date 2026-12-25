@@ -1471,6 +1471,71 @@ describe('inspecting local saved vacancies from the current session', () => {
       expect(campaign).not.toHaveBeenCalled();
     });
 
+  it.each([false, true])('describes the exact selected Browser namesake locally (other: %s)', async other => {
+    const otherReceipt = secondManualId;
+    const otherDigest = 'd'.repeat(64);
+    const namesake = { ...browser, id: 'browser:' + otherReceipt + ':' + operationId + ':' + otherDigest };
+    const selected = other ? namesake : browser;
+    const receipt = other ? otherReceipt : requestId;
+    const unselected = other ? requestId : otherReceipt;
+    const state: AgentSnapshot = {
+      ...empty(), revision: 3, context: { note: 'Keep my field work.', selectedVacancyId: selected.id, selectedVacancy: selected },
+      vacancies: [browser, namesake],
+      packet: { vacancyId: selected.id, version: 1, operationId: secondManualId, facts: [] },
+    };
+    const native = vi.fn<Call>(async name => {
+      if (name === 'get_goal_agent_session') return state;
+      throw new Error('Viewing the document choices should not update a selection');
+    });
+    const view = setup(native, offline);
+    await view.open();
+    const documents = view.root.querySelector('#agent-materials')!.parentElement!;
+    const assessment = view.root.querySelector('.agent-selected-work')!;
+    for (const [label, region] of [
+      ['Check saved assessment', assessment],
+      ['Open listing assessment', assessment],
+      ['Prepare or reopen CV and letter', documents],
+    ] as const) {
+      const control = view.button(label);
+      const ids = control.getAttribute('aria-describedby')?.split(/\s+/).filter(Boolean) ?? [];
+      expect(ids.length).toBeGreaterThan(0);
+      const descriptions = ids.map(id => document.getElementById(id));
+      expect(descriptions.every(node => node && region.contains(node) && !node.closest('[hidden]'))).toBe(true);
+      const wording = descriptions.map(node => node?.textContent).join(' ');
+      expect(wording).toContain(selected.title);
+      expect(wording).toContain('Reference ' + receipt);
+      expect(wording).not.toContain(unselected);
+      expect(wording).not.toContain(operationId);
+      expect(wording).not.toContain(other ? otherDigest : listing.payloadSha256);
+      if (region === documents) expect(wording).toContain('Selected reviewed version 1');
+    }
+    expect(native.mock.calls.map(([name]) => name)).toEqual(['get_goal_agent_session']);
+
+    const oldAction = view.button('Prepare or reopen CV and letter');
+    const next = other ? browser : namesake;
+    native.mockImplementation(async command => {
+      if (command === 'update_goal_agent_session') return {
+        ...state, revision: 4, context: { ...state.context, selectedVacancyId: next.id, selectedVacancy: next },
+        packet: null,
+      };
+      throw new Error('The previous packet action must not read another listing');
+    });
+    const row = [...view.root.querySelectorAll('.agent-vacancy')]
+      .find(node => node.textContent?.includes(unselected))!;
+    const use = [...row.querySelectorAll('button')].find(node => node.textContent === 'Use ' + next.title)!;
+    use.click();
+    await flush();
+    expect(view.button('Prepare or reopen CV and letter')).not.toBe(oldAction);
+    oldAction.click();
+    await flush();
+    expect(native.mock.calls.map(([name]) => name)).toEqual(['get_goal_agent_session', 'update_goal_agent_session']);
+    expect(native.mock.calls[1][1]).toMatchObject({ input: {
+      goalId, requestId, expectedRevision: 3, action: { kind: 'record_vacancy_search', vacancyId: next.id },
+    } });
+    expect(view.root.querySelector('#agent-materials')?.parentElement?.textContent)
+      .toContain('Choose a reviewed version for ' + next.title);
+  });
+
   async function opened(rows: AgentSnapshot['vacancies'] = [browser, manualVacancy]) {
     const forGoal = vi.fn(async (_id: string) => [listing]);
     const pending = vi.fn(async () => null);

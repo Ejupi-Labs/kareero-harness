@@ -157,6 +157,20 @@ function mount(peer: ReturnType<typeof capturedApplicationPeer>) {
   return { root, close, panel, openGoal, directRow, agentRow, materials };
 }
 
+function selectedBrowserDescription(control: HTMLElement, region: HTMLElement, item: BrowserListing, other: BrowserListing) {
+  const ids = control.getAttribute('aria-describedby')?.split(/\s+/).filter(Boolean) ?? [];
+  expect(ids.length).toBeGreaterThan(0);
+  const local = ids.map(id => document.getElementById(id));
+  expect(local.every(node => node && region.contains(node) && visible(node))).toBe(true);
+  const description = local.map(node => node?.textContent).join(' ');
+  expect(description).toContain(item.payload.title);
+  expect(description).toContain('Reference ' + item.commitReceiptId);
+  expect(description).not.toContain(other.commitReceiptId);
+  expect(description).not.toContain(item.operationId);
+  expect(description).not.toContain(item.payloadSha256);
+  return description;
+}
+
 function capturedEvidence(panel: HTMLElement, forGoal: Goal, item: BrowserListing) {
   for (const value of [forGoal.title, item.payload.title, item.payload.employer!, item.commitReceiptId,
     item.payload.source.originalUrl, item.payload.excerpt!]) expect(panel.textContent).toContain(value);
@@ -420,6 +434,13 @@ describe('returning to the same captured application from either view', () => {
     expect(peer.requestsBy('get_goal_agent_session')).toEqual([{ input: { goalId: goal.id } }]);
     expect(peer.session().context.selectedVacancyId).toBe(scope.vacancyId);
     expect(peer.session().packet).toBeNull();
+    const assessment = agent.root.querySelector<HTMLElement>('.agent-selected-work')!;
+    const checkAssessment = button(assessment, 'Check saved assessment');
+    const openAssessment = button(assessment, 'Open listing assessment');
+    expect(selectedBrowserDescription(checkAssessment, assessment, listing, namesake)).toBe(
+      selectedBrowserDescription(openAssessment, assessment, listing, namesake));
+    expect(selectedBrowserDescription(button(agent.materials(), resume), agent.materials(), listing, namesake))
+      .toContain('Choose a reviewed version');
     expect([...agent.materials().querySelectorAll('button')].map(control => control.textContent)).toEqual([resume, 'Review campaign documents']);
     await press(button(agent.materials(), resume));
     capturedEvidence(agent.panel(), goal, listing);
@@ -461,6 +482,8 @@ describe('returning to the same captured application from either view', () => {
     expect(document.activeElement).toBe(button(agent.materials(), resume));
     expect(peer.session().packet).toBeNull();
     expect(agent.materials().textContent).not.toContain('Selected reviewed version');
+    expect(selectedBrowserDescription(button(agent.materials(), resume), agent.materials(), listing, namesake))
+      .toContain('Choose a reviewed version');
     agent.close();
 
     const reopened = mount(peer);
