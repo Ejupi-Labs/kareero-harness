@@ -144,13 +144,14 @@ def _writing_value(node):
     return text.getText(0, count) if 0 <= count <= 14000 else None
 
 
-def describe(node, *, writing=False):
+def describe(node, *, writing=False, strict=False):
+    strict_read = writing or strict
     state = node.getState()
     role = node.getRoleName()
     if role == "section" and node.childCount == 0:
         role = "section-text"
     result = {"name": normalize(node.name or ""), "role": role,
-              "text": get_text(node, writing=writing),
+              "text": get_text(node, writing=strict_read),
               "states": {name for name in STATES if state.contains(getattr(pyatspi, "STATE_" + name))}}
     if writing and (role in BUTTONS + CHECKBOXES
                     or role in ENTRIES and {"EDITABLE", "FOCUSABLE"} & result["states"]
@@ -159,7 +160,7 @@ def describe(node, *, writing=False):
         if role in ENTRIES and "EDITABLE" in result["states"]:
             result["value"] = _writing_value(node)
     elif not writing and not result["name"] and result["role"] in WRITING_CONTROLS:
-        result["name"] = relations(node, pyatspi.RELATION_LABELLED_BY)
+        result["name"] = relations(node, pyatspi.RELATION_LABELLED_BY, writing=strict_read)
     if result["role"] in VISIBLE_TEXT_ROLES or "FOCUSED" in result["states"]:
         try:
             rect = node.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
@@ -169,14 +170,14 @@ def describe(node, *, writing=False):
                 raise
             result["rect"] = None
         except ACCESS_ERRORS:
-            if writing:
+            if strict_read:
                 raise
             result["rect"] = None
         try:
             result["description"] = normalize((node.description or "") + " " +
-                                              relations(node, pyatspi.RELATION_DESCRIBED_BY, writing=writing))
+                                              relations(node, pyatspi.RELATION_DESCRIBED_BY, writing=strict_read))
         except ACCESS_ERRORS:
-            if writing:
+            if strict_read:
                 raise
             result["description"] = ""
     return result

@@ -33,7 +33,7 @@ class CompanyDraftWindowTests(unittest.TestCase):
         desktop = SimpleNamespace(
             pyatspi=SimpleNamespace(Registry=SimpleNamespace(getDesktop=Mock(return_value=display))),
             belongs=lambda observed, expected: observed == expected,
-            describe=Mock(side_effect=lambda item: row((), 'section')),
+            describe=Mock(side_effect=lambda item, *, strict=False: row((), 'section')),
             ACCESS_ERRORS=(RuntimeError,),
         )
         app = Mock()

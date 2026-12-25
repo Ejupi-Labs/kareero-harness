@@ -23,6 +23,14 @@ REASONS = frozenset('company-draft-' + stage for stage in (
     'documents', 'window', 'tree', 'control', 'focus', 'goal', 'company', 'note',
     'prepare', 'choice', 'review', 'save', 'history', 'peer',
 ))
+TREE_SURFACES = ('today', 'goal-detail', 'followed-companies', 'company-detail', 'private-reason')
+TREE_INVARIANTS = ('desktop', 'roots', 'node', 'owner', 'nodes', 'depth', 'inventory', 'read')
+TREE_REFUSALS = {
+    f'company-draft-tree-{visit}-{surface}-{invariant}': launch
+    for visit, launch in (('writer', 'writing-window'), ('reader', 'reader-window'))
+    for surface in TREE_SURFACES
+    for invariant in TREE_INVARIANTS
+}
 BUTTONS = ('push button', 'button')
 ENTRIES = ('entry', 'text', 'paragraph')
 SELECTS = ('combo box',)
@@ -105,23 +113,51 @@ def history_matches(tree, documents):
     return True
 
 
-def snapshot(app):
+def snapshot(app, *, visit=None, surface=None):
     import installed_applicant_window as desktop
+
+    scoped_tree = visit is not None or surface is not None
+    need(not scoped_tree or (visit in ('writer', 'reader') and surface in TREE_SURFACES), 'tree')
+
+    def check_tree(condition, invariant):
+        reason = f'company-draft-tree-{visit}-{surface}-{invariant}' if scoped_tree else 'company-draft-tree'
+        require(condition, reason)
 
     app.active()
     need(app.client()[2:] == (960, 700), 'window')
     records = []
     pid = app.process.pid
 
+    visited = set()
+
+    def inventory(node, count):
+        children = [node.getChildAtIndex(index) for index in range(count)]
+        if scoped_tree:
+            check_tree(all(child is not None for child in children), 'node')
+            check_tree(len(set(children)) == count, 'inventory')
+        return children
+
+    def inventory_unchanged(node, children):
+        check_tree(node.childCount == len(children), 'inventory')
+        if scoped_tree:
+            check_tree(inventory(node, len(children)) == children, 'inventory')
+
     def walk(node, path):
-        need(node is not None and len(records) < 1600 and len(path) <= 48, 'tree')
+        check_tree(node is not None, 'node')
+        check_tree(len(records) < 1600, 'nodes')
+        check_tree(len(path) <= 48, 'depth')
+        if scoped_tree:
+            check_tree(node not in visited, 'inventory')
+            visited.add(node)
         node.clear_cache()
-        need(desktop.belongs(node.get_process_id(), pid), 'tree')
+        check_tree(desktop.belongs(node.get_process_id(), pid), 'owner')
         count = node.childCount
-        row = desktop.describe(node)
+        check_tree(type(count) is int and count >= 0, 'inventory')
+        check_tree(count < 1600 - len(records), 'nodes')
+        row = desktop.describe(node, strict=True) if scoped_tree else desktop.describe(node)
         row.update(path=path, identity=node)
         if row['role'] in SELECTS:
-            label = desktop.relations(node, desktop.pyatspi.RELATION_LABELLED_BY)
+            label = desktop.relations(node, desktop.pyatspi.RELATION_LABELLED_BY, writing=scoped_tree)
             if label:
                 row['name'] = label
             row['selected'] = set()
@@ -132,31 +168,38 @@ def snapshot(app):
                 for index in range(size):
                     child = selection.getSelectedChild(index)
                     row['selected'].add(desktop.normalize(child.name or desktop.get_text(child)))
-            except desktop.ACCESS_ERRORS:
+            except NotImplementedError:
                 pass
+            except desktop.ACCESS_ERRORS:
+                if scoped_tree:
+                    raise
         if row['role'] in OPTIONS and node.getState().contains(desktop.pyatspi.STATE_SELECTED):
             row['states'].add('SELECTED')
         records.append(row)
-        need(0 <= count <= 1600 - len(records), 'tree')
-        children = [node.getChildAtIndex(index) for index in range(count)]
+        children = inventory(node, count)
         start = len(records)
         for index, child in enumerate(children):
             walk(child, (*path, index))
         if row['role'] in SELECTS:
             row['selected'].update(option['name'] for option in records[start:]
                                    if option['role'] in OPTIONS and 'SELECTED' in option['states'])
-        need(node.childCount == count, 'tree')
+        if scoped_tree:
+            node.clear_cache()
+            check_tree(desktop.belongs(node.get_process_id(), pid), 'owner')
+        inventory_unchanged(node, children)
 
     try:
         display = desktop.pyatspi.Registry.getDesktop(0)
+        check_tree(display is not None, 'desktop')
         count = display.childCount
-        need(0 < count <= 64, 'tree')
-        roots = [child for index in range(count) if (child := display.getChildAtIndex(index)) is not None
-                 and desktop.belongs(child.get_process_id(), pid)]
-        walk(only(roots, 'tree'), (0,))
-        need(display.childCount == count, 'tree')
+        check_tree(type(count) is int and 0 <= count <= 64, 'desktop')
+        children = inventory(display, count)
+        roots = [child for child in children if child is not None and desktop.belongs(child.get_process_id(), pid)]
+        check_tree(len(roots) == 1, 'roots')
+        walk(roots[0], (0,))
+        inventory_unchanged(display, children)
     except desktop.ACCESS_ERRORS:
-        raise CheckFailure('company-draft-tree') from None
+        check_tree(False, 'read')
     app.active()
     bound = getattr(app, '_word_draft_company', None)
     if bound is not None:
@@ -164,10 +207,10 @@ def snapshot(app):
     return records
 
 
-def wait(app, inspect, stage):
+def wait(app, inspect, stage, *, visit=None, surface=None):
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline:
-        tree = snapshot(app)
+        tree = snapshot(app, visit=visit, surface=surface)
         result = inspect(tree)
         need(time.monotonic() < deadline, stage)
         if result is not None:
@@ -176,14 +219,14 @@ def wait(app, inspect, stage):
     raise CheckFailure('company-draft-' + stage)
 
 
-def evidence(app, heading, stage, *words):
+def evidence(app, heading, stage, *words, visit=None, surface=None):
     def inspect(tree):
         if not any(row['role'] == 'heading' and heading in values(row) and 'VISIBLE' in row['states'] for row in tree):
             return None
         branch = scope(tree, heading, stage)
         return branch if all(present(branch, word) for word in words) else None
 
-    return wait(app, inspect, stage)
+    return wait(app, inspect, stage, visit=visit, surface=surface)
 
 
 def keyboard(app):
@@ -194,7 +237,7 @@ def keyboard(app):
     need(focused.isdecimal() and int(focused) == int(app.window, 16), 'focus')
 
 
-def focus(app, heading, label, roles=BUTTONS):
+def focus(app, heading, label, roles=BUTTONS, *, visit=None, surface=None):
     def lookup(tree):
         if heading and not any(row['role'] == 'heading' and heading in values(row)
                                and 'VISIBLE' in row['states'] for row in tree):
@@ -204,11 +247,11 @@ def focus(app, heading, label, roles=BUTTONS):
             return None
         return scoped_control(tree, heading, label, roles)
 
-    before = wait(app, lookup, 'control')
+    before = wait(app, lookup, 'control', visit=visit, surface=surface)
     deadline = time.monotonic() + 24
     for _ in range(60):
         need(time.monotonic() < deadline, 'focus')
-        tree = snapshot(app)
+        tree = snapshot(app, visit=visit, surface=surface)
         current = scoped_control(tree, heading, label, roles)
         need(current['identity'] == before['identity'], 'focus')
         if 'FOCUSED' in current['states']:
@@ -221,8 +264,8 @@ def focus(app, heading, label, roles=BUTTONS):
     raise CheckFailure('company-draft-focus')
 
 
-def press(app, heading, label):
-    focus(app, heading, label)
+def press(app, heading, label, *, visit=None, surface=None):
+    focus(app, heading, label, visit=visit, surface=surface)
     app.key('Return')
 
 
@@ -246,7 +289,7 @@ def company_heading(domain):
     return f'{COMPANY} · {identity_label(domain)}'
 
 
-def open_company(app, domain):
+def open_company(app, domain, *, visit=None):
     heading = company_heading(domain)
     def selected_label(tree):
         shelf = scope(tree, 'Followed companies', 'company')
@@ -261,17 +304,19 @@ def open_company(app, domain):
                 found[candidate] = rows[0]['name']
         return found.get(domain) if len(found) == 2 else None
 
-    label = wait(app, selected_label, 'company')
-    press(app, 'Followed companies', label)
-    evidence(app, heading, 'company', identity_label(domain), 'Original source confirmed.')
+    shelf_surface = 'followed-companies' if visit else None
+    label = wait(app, selected_label, 'company', visit=visit, surface=shelf_surface)
+    press(app, 'Followed companies', label, visit=visit, surface=shelf_surface)
+    evidence(app, heading, 'company', identity_label(domain), 'Original source confirmed.',
+             visit=visit, surface='company-detail' if visit else None)
     app._word_draft_company = heading
     return heading
 
 
-def open_goal(app):
-    press(app, 'Today', f'Open goal, {GOAL}, Most recent goal')
-    press(app, GOAL, 'Followed companies')
-    return open_company(app, ORIGINAL)
+def open_goal(app, *, visit):
+    press(app, 'Today', f'Open goal, {GOAL}, Most recent goal', visit=visit, surface='today')
+    press(app, GOAL, 'Followed companies', visit=visit, surface='goal-detail')
+    return open_company(app, ORIGINAL, visit=visit)
 
 
 def private_save(app, company):
@@ -359,8 +404,8 @@ def inspect_history(app, company, documents):
 
 def write_drafts(app, documents, observe):
     validate_documents(documents)
-    company = open_goal(app)
-    evidence(app, company, 'company', REASON)
+    company = open_goal(app, visit='writer')
+    evidence(app, company, 'company', REASON, visit='writer', surface='private-reason')
     observe(WRITE_STEPS[0])
     private_save(app, company)
     observe(WRITE_STEPS[1])
@@ -378,8 +423,8 @@ def write_drafts(app, documents, observe):
 
 def read_drafts(app, documents, observe):
     validate_documents(documents)
-    company = open_goal(app)
-    evidence(app, company, 'company', REASON)
+    company = open_goal(app, visit='reader')
+    evidence(app, company, 'company', REASON, visit='reader', surface='private-reason')
     observe(READ_STEPS[0])
     inspect_history(app, company, documents)
     observe(READ_STEPS[1])
