@@ -3,6 +3,7 @@
 
 import argparse
 from contextlib import contextmanager, closing
+from enum import Enum
 import hashlib
 import json
 import os
@@ -326,11 +327,35 @@ FIREFOX_PREOPEN = frozenset(
     | {f"firefox-permission-preopen-{phase}-application-name" for phase in ("first", "second")}
     | {"firefox-permission-preopen-popup-" + detail for detail in FIREFOX_POPUP_GEOMETRY_DETAILS}
 )
+class QuitChoiceStage(Enum):
+    FIRST = "first"
+    SECOND = "second"
+
+
+class QuitChoiceReason(Enum):
+    MISSING = "missing"
+    ADDITIONAL = "additional"
+    NAMES = "names"
+    ORDER = "order"
+    ANCESTRY = "ancestry"
+    VISIBILITY = "visibility"
+    ENABLED = "enabled"
+    POSITION = "position"
+    INVENTORY = "inventory"
+    FOCUS = "focus"
+    FOCUSABLE = "focusable"
+
+
+def firefox_quit_choice_refusal(stage: QuitChoiceStage, reason: QuitChoiceReason) -> str:
+    return f"firefox-close-choice-{stage.value}-{reason.value}"
+
+
 FIREFOX_CLOSE_ACTOR_DETAILS = (
     "generation", "window-focus", "tree-acquisition", "application-registration", "frame-caption",
     "application-name", "viewport", "native-topology", "tab-inventory", "tab-selection",
 )
 FIREFOX_CLOSE_ACTOR_REFUSALS = frozenset({
+    *(firefox_quit_choice_refusal(stage, reason) for stage in QuitChoiceStage for reason in QuitChoiceReason),
     "firefox-close-before-reactivation",
     *(f"firefox-close-before-panel-{detail}" for detail in
       ("permission", "identity", "surface", "fixture", "receipt", "dismissal", "reappearance")),
@@ -371,7 +396,7 @@ FIREFOX_FAILURES = {
     "firefox-permission-unread-incomplete", "firefox-permission-evidence", "firefox-permission-conflict",
     "firefox-focus", "firefox-destination", "firefox-duplicate-send", "firefox-unconfirmed-send",
     "firefox-close", "firefox-close-browser", "firefox-close-panel", "firefox-close-question",
-    "firefox-close-choices", "firefox-close-input", "firefox-close-deadline", "firefox-close-exit",
+    "firefox-close-input", "firefox-close-deadline", "firefox-close-exit",
     "firefox-retirement",
 }
 

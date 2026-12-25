@@ -24,6 +24,7 @@ from installed_inbox_check import (CheckFailure, FIREFOX_EMPTY_NATIVE_REASONS, F
                                    FIREFOX_PERMISSION_MENU_REFUSALS,
                                    FIREFOX_POPUP_GEOMETRY_DETAILS,
                                    FIREFOX_PREOPEN, FIREFOX_PREOPEN_NATIVE_DETAILS, FIREFOX_RETURN_MENU, FIREFOX_STEPS,
+                                   QuitChoiceReason, QuitChoiceStage, firefox_quit_choice_refusal,
                                    paired_diagnostic_reason, require)
 
 
@@ -44,7 +45,6 @@ QUIT_QUESTIONS = {
 CLOSE_BROWSER = "firefox-close-browser"
 CLOSE_PANEL = "firefox-close-panel"
 CLOSE_QUESTION = "firefox-close-question"
-CLOSE_CHOICES = "firefox-close-choices"
 CLOSE_INPUT = "firefox-close-input"
 CLOSE_DEADLINE = "firefox-close-deadline"
 CLOSE_EXIT = "firefox-close-exit"
@@ -3118,7 +3118,7 @@ def quit_direct(child, parent):
     return child["path"][:-1] == parent["path"] and picker_descendant(child, parent)
 
 
-def quit_prompt(rows, frame, tree, pid):
+def quit_prompt(rows, frame, tree, pid, *, stage=QuitChoiceStage.FIRST):
     """Retain the exact native prompt to compare immediately before answering."""
     chrome = native(rows)
     require(not any(row["role"] in {"file chooser", "popup menu", "alert"}
@@ -3160,12 +3160,22 @@ def quit_prompt(rows, frame, tree, pid):
     require(question["role"] == "section" and question["text"] == panel["name"] and
             picker_descendant(question, panel) and quit_contains(question, panel), CLOSE_QUESTION)
 
+    def choice(condition, reason):
+        require(condition, firefox_quit_choice_refusal(stage, reason))
+
     controls = [row for row in branch if row["role"] in BUTTONS]
-    require(tuple(row["name"] for row in controls) == expected
-            and all(picker_descendant(row, panel) and quit_contains(row, panel)
-                    and ENABLED <= row["states"] and row["path"] > question["path"] for row in controls)
-            and {path for path, identity, _ in owned if identity[2] in PERMISSION_INTERACTIVE_ROLES}
-            == {row["path"] for row in controls}, CLOSE_CHOICES)
+    choice(len(controls) >= len(expected), QuitChoiceReason.MISSING)
+    choice(len(controls) <= len(expected), QuitChoiceReason.ADDITIONAL)
+    names = tuple(row["name"] for row in controls)
+    choice(set(names) == set(expected), QuitChoiceReason.NAMES)
+    choice(names == expected, QuitChoiceReason.ORDER)
+    for row in controls:
+        choice(picker_descendant(row, panel), QuitChoiceReason.ANCESTRY)
+        choice(quit_contains(row, panel), QuitChoiceReason.VISIBILITY)
+        choice(ENABLED <= row["states"], QuitChoiceReason.ENABLED)
+        choice(row["path"] > question["path"], QuitChoiceReason.POSITION)
+    choice({path for path, identity, _ in owned if identity[2] in PERMISSION_INTERACTIVE_ROLES}
+           == {row["path"] for row in controls}, QuitChoiceReason.INVENTORY)
     if nested:
         body_and_message = {row["path"]: row for row in branch if row["role"] == "section"}
         message = body_and_message.get(question["path"][:-1])
@@ -3175,7 +3185,8 @@ def quit_prompt(rows, frame, tree, pid):
                 and quit_contains(question, message) and quit_contains(message, body)
                 and quit_contains(body, panel) and all(quit_direct(row, panel) for row in controls), CLOSE_QUESTION)
     focused = [row for row in rows if "FOCUSED" in row["states"]]
-    require(focused == [controls[-1]] and "FOCUSABLE" in controls[-1]["states"], CLOSE_CHOICES)
+    choice(focused == [controls[-1]], QuitChoiceReason.FOCUS)
+    choice("FOCUSABLE" in controls[-1]["states"], QuitChoiceReason.FOCUSABLE)
     return (frame.get("client_rect", frame["rect"]),
             tuple((native_identity(row), row["role"], row["name"], row["text"], row["rect"],
                    frozenset(row["states"])) for row in (outer, *branch)))
@@ -5130,7 +5141,8 @@ class FirefoxSession:
                     rows, frame, tree = self.closing_surface(after_request=True)
                 except FirefoxTreeIncomplete:
                     raise CheckFailure(CLOSE_TREE_LOST) from None
-                require(quit_prompt(rows, frame, tree, self.process.pid) == prompt, CLOSE_QUESTION)
+                require(quit_prompt(rows, frame, tree, self.process.pid, stage=QuitChoiceStage.SECOND) == prompt,
+                        CLOSE_QUESTION)
                 require(time.monotonic() < deadline, CLOSE_DEADLINE)
                 if self.process.poll() is None:
                     self.close_key("Return")
