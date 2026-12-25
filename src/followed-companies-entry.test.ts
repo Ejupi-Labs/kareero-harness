@@ -3149,6 +3149,16 @@ it.each(['hidden and returned', 'a same-name company'] as const)(
       await vi.waitFor(() => expect(root.querySelector('.private-experience')?.getAttribute('aria-label')).toContain('Hospitality'));
       pressPrivateNote('Open private note');
       await vi.waitFor(() => expect(root.textContent).toContain('Hospitality note'));
+      pressPrivateNote('Edit note');
+      const field = root.querySelector<HTMLTextAreaElement>('.private-experience textarea')!;
+      expect(document.activeElement).toBe(field);
+      expect(field.value).toBe('Hospitality note');
+      expect(field.labels?.[0].htmlFor).toBe(field.id);
+      expect(field.getAttribute('aria-describedby')?.split(/\s+/)
+        .map(id => document.getElementById(id)?.textContent)).toEqual([
+        'Alder Works · alder.example · Hospitality',
+        'Only you see this note. Saving it has no effect on searches.',
+      ]);
     }
     response.resolve({ status: 'ready', editor: id(406), text: 'Private old rail note' });
     await new Promise(resolve => setTimeout(resolve, 0));
