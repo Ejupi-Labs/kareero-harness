@@ -224,8 +224,11 @@ export function mountApplicationPacket(
   }
   function exact(review: Reviewed, canRead = captured) {
     const part = el('section');
-    const navigation = canRead ? el('div', undefined, 'packet-document-actions') : undefined;
-    if (navigation) part.append(navigation);
+    const navigation = canRead ? el('div') : undefined;
+    if (navigation) {
+      navigation.className = 'packet-document-actions';
+      part.append(navigation);
+    }
     if (!captured) part.append(source(review.source));
     const details = el('details');
     details.append(el('summary', 'Evidence used in this version'));
