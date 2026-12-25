@@ -3922,6 +3922,69 @@ it.each(contexts.flatMap(source => (['history', 'material_receipt', 'draft_recei
     expect(action.parentElement!.textContent).not.toMatch(/File confirmed|Unconfirmed|Checking the saved file/u);
   });
 
+it.each(['roomy', 'compact', 'copied while waiting'] as const)(
+  'keeps the original confirmation, comparison and readable file facts together in a %s receipt', async mode => {
+    const entry = await setup({ source: 'Campaign', kind: 'history' }, 'omitted');
+    const pending = delayed();
+    entry.binding.mockReturnValueOnce(pending.response);
+    await entry.open();
+    const action = entry.active()!;
+    const receipt = action.parentElement!;
+    const scroll = document.documentElement;
+    const start = scroll.scrollTop;
+    const height = window.innerHeight;
+    const originalGeometry = HTMLElement.prototype.getBoundingClientRect;
+    const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (!receipt.contains(this)) return originalGeometry.call(this);
+      if (this === action) return new DOMRect(30, height - 108 - scroll.scrollTop, 160, 30);
+      if (this.matches('[role=group]')) return new DOMRect(30, height - 70 - scroll.scrollTop, 240, 40);
+      if (this.textContent === 'Compare saved text')
+        return new DOMRect(30, height + (mode === 'compact' ? height : -15) - scroll.scrollTop, 160, 40);
+      return originalGeometry.call(this);
+    });
+    try {
+      scroll.scrollTop = 0;
+      await click(action);
+      expect(button(receipt, 'Back')).toBe(action);
+      expect(button(receipt, 'Compare saved text')).toBeUndefined();
+      if (mode === 'copied while waiting') {
+        scroll.scrollTop = 17;
+        document.dispatchEvent(new Event('scroll'));
+        document.dispatchEvent(new Event('copy'));
+      }
+      pending.deliver(entry.result(entry.row));
+      await flush();
+      const confirmation = receipt.querySelector<HTMLElement>('[role=group]')!;
+      const compare = button(receipt, 'Compare saved text')!;
+      const definitionList = receipt.querySelector('dl')!;
+      expect(button(receipt, 'Back')).toBe(action);
+      expect(compare.getAttribute('aria-label')).toContain(entry.row.document!.fileVersionId);
+      expect(confirmation.compareDocumentPosition(compare) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(compare.compareDocumentPosition(definitionList) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      const pairs = [...definitionList.children].map(row => [...row.children].map(cell => [cell.tagName, cell.textContent]));
+      expect(pairs[0]).toEqual([['DT', 'Size'], ['DD', entry.row.document!.byteLength + ' bytes']]);
+      expect(pairs[1]).toEqual([['DT', 'SHA-256'], ['DD', entry.row.document!.contentDigest]]);
+      expect(pairs.every(pair => pair.length === 2 && pair[0][0] === 'DT' && pair[1][0] === 'DD')).toBe(true);
+      expect(definitionList.querySelector('[tabindex], button, a')).toBeNull();
+      if (mode === 'copied while waiting') {
+        expect(document.activeElement).toBe(action);
+        expect(scroll.scrollTop).toBe(17);
+      } else {
+        expect(document.activeElement).toBe(confirmation);
+        expect(confirmation.getBoundingClientRect().bottom + 9).toBeLessThanOrEqual(height);
+        if (mode === 'roomy') {
+          expect(action.getBoundingClientRect().top).toBeGreaterThanOrEqual(9);
+          expect(compare.getBoundingClientRect().bottom + 9).toBeLessThanOrEqual(height);
+        } else expect(scroll.scrollTop).toBe(0);
+      }
+      expect(entry.binding).toHaveBeenCalledTimes(1);
+      expect(entry.call.mock.calls.filter(([name]) => name === compareCommand)).toHaveLength(0);
+    } finally {
+      bounds.mockRestore();
+      scroll.scrollTop = start;
+    }
+  });
+
 it.each(paths.flatMap(path => ['key', 'focus return', 'press', 'wheel', 'scroll return', 'edit', 'copy',
     'blur', 'selection return', 'pointer motion'].map(edge => ({ ...path, edge }))))(
   'keeps the later $edge in $source $kind even at the original position', async path => {

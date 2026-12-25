@@ -3417,6 +3417,73 @@ class LiveInspect(unittest.TestCase):
                 fixture.journey.key.assert_called_once_with('Return')
                 fixture.journey.mark.assert_called_once_with('live-file-confirmed')
 
+    def test_first_inspect_positions_from_current_receipt_and_requires_progress(self):
+        for case in ('already visible', 'below', 'above', 'no progress', 'changed pair', 'expired before movement'):
+            with self.subTest(case=case):
+                fixture = self.saved()
+                leaves = []
+                movement = []
+
+                def key(_):
+                    self.back(fixture)
+                    _, _, details = self.confirmed(fixture)
+                    leaves.extend(self.native_pairs(details, wrapped=True))
+
+                def snapshot():
+                    rows = fixture.projection()
+                    if leaves:
+                        pair = leaves[-2:]
+                        value = next(row for row in rows if row['id'] is pair[-1])
+                        term = next(row for row in rows if row['id'] is pair[0])
+                        if case != 'already visible' and (not movement or case == 'no progress'):
+                            # Keep the term in the viewport. The entire pair
+                            # only qualifies after the original value comes in.
+                            term['rect'] = (10, 70, 25, 16) if case != 'above' else (10, 10, 25, 16)
+                            value['rect'] = (40, 92, 40, 16) if case != 'above' else (40, -8, 40, 16)
+                        if movement and case == 'changed pair':
+                            value['name'] += ' changed'
+                    return rows, (0, 0, 100, 100)
+
+                def scroll(*args, **_):
+                    self.assertEqual(args[:2], ('xdotool', 'mousemove'))
+                    self.assertEqual(args[-1], '4' if case == 'above' else '5')
+                    self.assertLess(int(args[-2]), 36)
+                    movement.append(args[-1])
+                    self.assertLessEqual(len(movement), 2)
+
+                fixture.journey.key.side_effect = key
+                fixture.journey.snapshot.side_effect = snapshot
+                with self.clock() as tick, patch.object(cv, 'command', side_effect=scroll) as command:
+                    fixture.journey.owned_keyboard = Mock(
+                        side_effect=lambda: tick.__setitem__(0, 15) if case == 'expired before movement' else None)
+                    if case in ('already visible', 'below', 'above'):
+                        self.run_live(fixture)
+                        self.assertEqual(movement, [] if case == 'already visible' else ['4' if case == 'above' else '5'])
+                        self.assertEqual(fixture.journey.activate.call_count, 2)
+                    else:
+                        reason = 'campaign-draft-original-inspect-position'
+                        if case == 'expired before movement':
+                            reason += '-timeout'
+                        with self.assertRaisesRegex(cv.WindowFailure, '^' + reason + '$'):
+                            self.run_live(fixture)
+                        fixture.journey.activate.assert_not_called()
+                        fixture.journey.mark.assert_not_called()
+                        if case == 'expired before movement':
+                            command.assert_not_called()
+                fixture.journey.key.assert_called_once_with('Return')
+
+    def test_ordinary_scan_keeps_its_original_initial_movement(self):
+        fixture = self.saved()
+        fixture.journey.after_draft = 'save'
+        fixture.journey.owned_keyboard = Mock()
+        item = fixture.projection()[-1]
+        first = ([dict(item, rect=(5, 110, 30, 20))], (0, 0, 100, 100))
+        fixture.journey.snapshot.side_effect = [([dict(item, rect=(5, 20, 30, 20))], first[1])]
+        with self.clock(), patch.object(cv, 'command') as command:
+            fixture.journey.scan(lambda rows: [rows], 'campaign-file', first=first, arrival=15)
+        self.assertEqual(command.call_args.args[-2:], ('36', '4'))
+        fixture.journey.key.assert_not_called()
+
     def test_broken_read_and_interrupted_scan_are_terminal_with_recovery_queued(self):
         for stage, failure_read in (('read', 3), ('position', 4)):
             with self.subTest(stage=stage):
