@@ -59,24 +59,28 @@ export function mountOpenApplication(options: Options) {
   const canAct = () => current() && !doc.hidden && doc.hasFocus() &&
     !root.closest('[hidden], [inert], [aria-hidden="true"]');
 
+  const companyContext = `<p class="supporting open-application-context">${escapeHtml(goal)} · ${escapeHtml(identity)}</p>`;
   root.innerHTML = `
     <h3 id="open-application-heading" tabindex="-1">Open application</h3>
-    <p class="supporting open-application-context">${escapeHtml(goal)} · ${escapeHtml(identity)}</p>
     <div data-open-stage="home">
+      ${companyContext}
       <div class="actions">${buttonMarkup('prepare', 'Prepare an open application')}${buttonMarkup('history', 'Saved drafts')}</div>
     </div>
-    <div data-open-stage="editing" hidden>
-      <h4 tabindex="-1">Write your introduction</h4>
-      ${options.showSource(source)}
+    <section data-open-stage="editing" aria-labelledby="open-application-editing" hidden>
+      <h4 id="open-application-editing" tabindex="-1">Write your introduction</h4>
+      ${companyContext}
+      <div role="region" aria-label="Official application instructions">${options.showSource(source)}</div>
       <label for="open-application-cv">Your CV</label>
-      <select id="open-application-cv"><option value="">Choose a CV version</option></select>
+      <select id="open-application-cv" size="4"><option value="" selected>Choose a CV version</option></select>
+      <p class="supporting open-application-selected-cv" data-open-cv-caption hidden></p>
       <label for="open-application-introduction">Your introduction</label>
       <textarea id="open-application-introduction" rows="5" aria-describedby="open-application-introduction-help"></textarea>
       <p class="supporting" id="open-application-introduction-help">Write why you are interested and what you could offer.</p>
       <div class="actions">${buttonMarkup('review', 'Review draft', true)}${buttonMarkup('edit-back', 'Back to company')}</div>
-    </div>
-    <div data-open-stage="review" hidden>
-      <h4 tabindex="-1">Review your draft</h4>
+    </section>
+    <section data-open-stage="review" aria-labelledby="open-application-review" hidden>
+      <h4 id="open-application-review" tabindex="-1">Review your draft</h4>
+      ${companyContext}
       <dl class="company-source-facts">
         <div><dt>CV</dt><dd data-open-selected></dd></div>
         <div><dt>Destination</dt><dd data-open-destination></dd></div>
@@ -84,15 +88,19 @@ export function mountOpenApplication(options: Options) {
       <p class="company-exact-text open-application-introduction" data-open-text></p>
       <p class="supporting">This saves a private draft on this device. Nothing will be sent. An earlier app version may be unable to open this company’s shelf after the first draft.</p>
       <div class="actions">${buttonMarkup('save', 'Save draft', true)}${buttonMarkup('review-back', 'Back to editing')}</div>
-    </div>
-    <div data-open-stage="result" hidden><h4 tabindex="-1">Draft result</h4>
+    </section>
+    <section data-open-stage="result" aria-labelledby="open-application-result" hidden>
+      <h4 id="open-application-result" tabindex="-1">Draft result</h4>
+      ${companyContext}
       <p data-open-result-detail></p>
       <div class="actions">${buttonMarkup('check', 'Check saved draft', true)}${buttonMarkup('result-back', 'Back to company')}</div>
-    </div>
-    <div data-open-stage="history" hidden><h4 tabindex="-1">Saved drafts</h4>
+    </section>
+    <section data-open-stage="history" aria-labelledby="open-application-history" hidden>
+      <h4 id="open-application-history" tabindex="-1">Saved drafts</h4>
+      ${companyContext}
       <ol data-open-history></ol>
       <div class="actions">${buttonMarkup('more', 'Load earlier drafts')}${buttonMarkup('history-back', 'Back to company')}</div>
-    </div>
+    </section>
     <section data-open-discard hidden aria-labelledby="open-discard-heading"><h4 id="open-discard-heading" tabindex="-1">Leave this draft?</h4>
       <p data-open-discard-copy></p>
       <div class="actions">${buttonMarkup('keep', 'Keep working')}${buttonMarkup('discard', 'Discard local changes')}</div>
@@ -112,7 +120,19 @@ export function mountOpenApplication(options: Options) {
     }, { signal });
   };
   const buttonAllowed = (name: string, enabled: boolean) => button(name).setAttribute('aria-disabled', String(!enabled));
-  const selectCv = () => review?.documents.find(file => file.fileVersionId === select.value);
+  const offeredOptions = new Map<HTMLOptionElement, Readonly<OpenApplicationCv>>();
+  function selectCv() {
+    const option = select.selectedOptions[0];
+    const file = option && offeredOptions.get(option);
+    return file && select.selectedOptions.length === 1 && option.value === file.fileVersionId &&
+      option.textContent === documentLabel(file) ? file : undefined;
+  }
+  function showFileChoice() {
+    const caption = find('[data-open-cv-caption]');
+    const file = selectCv();
+    caption.hidden = !file;
+    caption.textContent = file ? documentLabel(file) : '';
+  }
   const say = (text: string) => { status.textContent = text; };
 
   function update() {
@@ -132,6 +152,7 @@ export function mountOpenApplication(options: Options) {
     stage = next;
     for (const section of root.querySelectorAll<HTMLElement>('[data-open-stage]')) {
       section.hidden = section.dataset.openStage !== next;
+      if (!section.hidden) section.append(status);
     }
     update();
     if (target && canAct()) target.focus();
@@ -168,7 +189,9 @@ export function mountOpenApplication(options: Options) {
     reviewedIntent = undefined;
     introduction.value = '';
     introduction.removeAttribute('aria-invalid');
-    select.replaceChildren(new Option('Choose a CV version', ''));
+    offeredOptions.clear();
+    select.replaceChildren(new Option('Choose a CV version', '', true, true));
+    showFileChoice();
     select.removeAttribute('aria-invalid');
   }
 
@@ -202,7 +225,13 @@ export function mountOpenApplication(options: Options) {
       return;
     }
     review = result;
-    for (const file of result.documents) select.add(new Option(documentLabel(file), file.fileVersionId));
+    for (const file of result.documents) {
+      const option = new Option(documentLabel(file), file.fileVersionId);
+      offeredOptions.set(option, Object.freeze({ ...file }));
+      select.add(option);
+    }
+    select.selectedIndex = 0;
+    showFileChoice();
     say('');
     moveAfter(lease, 'editing', visibleHeading('editing'));
   });
@@ -231,7 +260,10 @@ export function mountOpenApplication(options: Options) {
   });
 
   introduction.addEventListener('input', () => introduction.removeAttribute('aria-invalid'), { signal });
-  select.addEventListener('change', () => select.removeAttribute('aria-invalid'), { signal });
+  select.addEventListener('change', () => {
+    select.removeAttribute('aria-invalid');
+    showFileChoice();
+  }, { signal });
 
   async function settle(action: 'save' | 'check', trigger: HTMLButtonElement) {
     if (busy || discard || !review) return;
@@ -279,8 +311,14 @@ export function mountOpenApplication(options: Options) {
   command('check', trigger => { void settle('check', trigger); });
   command('review-back', () => {
     if (discard) return;
+    const retained = !!reviewedIntent && reviewedIntent.fileVersionId === selectCv()?.fileVersionId;
     reviewedIntent = undefined;
-    show('editing', button('review'));
+    if (!retained) {
+      select.selectedIndex = 0;
+      say('Choose the exact CV version for your draft.');
+    }
+    showFileChoice();
+    show('editing', retained ? button('review') : select);
   });
   command('edit-back', () => { if (mayLeave()) visitHome('prepare'); });
   command('result-back', () => { if (mayLeave()) visitHome('history'); });

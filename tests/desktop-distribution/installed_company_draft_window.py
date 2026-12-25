@@ -69,7 +69,7 @@ ORIGINAL_SOURCE_CONFIRMED = 'Original source confirmed.'
 COMPANY_DETAIL_UNAVAILABLE = 'The saved company evidence is unavailable.'
 BUTTONS = ('push button', 'button')
 ENTRIES = ('entry', 'text', 'paragraph')
-SELECTS = ('combo box',)
+SELECTS = ('combo box', 'list box')
 OPTIONS = ('menu item', 'list item', 'option', 'radio menu item', 'check menu item')
 VISIBLE = {'VISIBLE', 'SHOWING'}
 ENABLED = {'VISIBLE', 'ENABLED', 'SENSITIVE'}
@@ -126,16 +126,13 @@ def named_region(tree, heading, stage, *, label=None):
 
 def scope(tree, heading, stage):
     if isinstance(heading, tuple):
-        company, _ = heading
+        company, name = heading
         company_branch = scope(tree, company, stage)
-        name = NOTE_REGION
-        region = only((row for row in tree if row['role'] in NAMED_REGIONS and row['name'] == name
-                       and 'VISIBLE' in row['states']), stage)
+        region = named_region(tree, name, stage)
         need(region in company_branch, stage)
         branch = [row for row in company_branch if inside(row, region['path'])]
-        only((row for row in branch if row['role'] == 'heading' and values(row) == {NOTE_REGION}
-              and 'VISIBLE' in row['states']), stage)
-        need(present(branch, company), stage)
+        if name == NOTE_REGION:
+            need(present(branch, company), stage)
         return branch
     if heading in (GOAL, SHELF_HEADING, company_heading(ORIGINAL), company_heading(PEER)):
         label = COMPANY_REGION if heading in (company_heading(ORIGINAL), company_heading(PEER)) else heading
@@ -156,7 +153,7 @@ def scoped_control(tree, heading, label, roles=BUTTONS):
     selected = only((row for row in branch if row['role'] in roles and row['name'] == label
                      and 'VISIBLE' in row['states']), 'control')
     need(ENABLED <= selected['states'], 'control')
-    if isinstance(heading, tuple) and roles == ENTRIES:
+    if isinstance(heading, tuple) and heading[1] == NOTE_REGION and roles == ENTRIES:
         company, _ = heading
         description = company + ' ' + NOTE_PRIVACY
         need('EDITABLE' in selected['states'] and selected.get('description') == description, 'control')
@@ -177,8 +174,9 @@ def option_distance(options, document, current):
     return labels.index(target) - labels.index(current)
 
 
-def history_matches(tree, documents):
-    branch = scope(tree, 'Saved drafts', 'history')
+def history_matches(tree, documents, company=None):
+    heading = (company, 'Saved drafts') if company else 'Saved drafts'
+    branch = scope(tree, heading, 'history')
     items = [row for row in branch if row['role'] == 'list item' and 'VISIBLE' in row['states']]
     need(len(items) == 2 and not any(inside(row, items[0]['path']) for row in items[1:]), 'history')
     for item, rev, doc, words in zip(items, (2, 1), reversed(documents), reversed(INTRODUCTIONS)):
@@ -349,6 +347,9 @@ def capture_tree(app, *, visit, surface, readiness_deadline=None, note_route=Non
             row['description'] = ' '.join(
                 desktop.get_text(target, writing=True) or desktop.normalize(target.name or '') for target in targets
             )
+        if (not readiness and row['role'] in ENTRIES and row['name'] == 'Your introduction'
+                and 'EDITABLE' in row['states']):
+            row['raw_introduction'] = raw_note_value(desktop, node)
         if not readiness and row['role'] in SELECTS:
             label = desktop.relations(node, desktop.pyatspi.RELATION_LABELLED_BY, writing=scoped_tree)
             if label:
@@ -364,10 +365,13 @@ def capture_tree(app, *, visit, surface, readiness_deadline=None, note_route=Non
             except NotImplementedError:
                 pass
             except desktop.ACCESS_ERRORS:
-                if scoped_tree:
+                if scoped_tree or row['role'] == 'list box':
                     raise
-        if not readiness and row['role'] in OPTIONS and node.getState().contains(desktop.pyatspi.STATE_SELECTED):
-            row['states'].add('SELECTED')
+        if not readiness and row['role'] in OPTIONS:
+            if not row['name']:
+                row['name'] = row['text']
+            if node.getState().contains(desktop.pyatspi.STATE_SELECTED):
+                row['states'].add('SELECTED')
         records.append(row)
         if readiness and busy and name in (SHELF_HEADING, COMPANY_REGION, NOTE_REGION):
             # All three surfaces keep their heading as the first child.
@@ -889,65 +893,96 @@ def edit_and_discard_note(app, company):
     opened_note_evidence(app, panel, 'note', NOTE)
 
 
-def choose_cv(app, documents, target, *, initial):
-    heading = 'Write your introduction'
+def choose_cv(app, documents, target, *, initial, company=None):
+    heading = (company or company_heading(ORIGINAL), 'Write your introduction')
     control, tree = focus(app, heading, 'Your CV', SELECTS)
-    options = [row for row in tree if inside(row, control['path']) and row['role'] in OPTIONS]
-    expected_labels = {'Choose a CV version', *(document_label(item) for item in documents)}
-    need(set(row['name'] for row in options) == expected_labels and len(options) == 3, 'choice')
-    current = only(control['selected'], 'choice')
-    need(current == initial, 'choice')
-    distance = option_distance(options, target, current)
+
+    def verify(tree, expected):
+        chooser = scoped_control(tree, heading, 'Your CV', SELECTS)
+        need(chooser['identity'] == control['identity'] and chooser['path'] == control['path']
+             and chooser['role'] == 'list box' and 'FOCUSED' in chooser['states'], 'choice')
+        options = [row for row in tree if inside(row, chooser['path']) and row['role'] in OPTIONS]
+        labels = [row['name'] for row in options]
+        need(len(labels) == len(set(labels)) == 3 and labels[0] == 'Choose a CV version'
+             and set(labels[1:]) == {document_label(item) for item in documents}
+             and all('VISIBLE' in row['states'] and row.get('identity') is not None for row in options)
+             and chooser['selected'] == {expected}, 'choice')
+        return options
+
+    options = verify(tree, initial)
+    identities = [(row['path'], row['identity'], row['name']) for row in options]
+    distance = option_distance(options, target, initial)
     labels = [row['name'] for row in options]
     direction = 1 if distance > 0 else -1
     for step in range(abs(distance)):
         app.key('Down' if distance > 0 else 'Up')
-        expected = labels[labels.index(current) + direction * (step + 1)]
+        expected = labels[labels.index(initial) + direction * (step + 1)]
+
         def selected(tree):
-            latest = scoped_control(tree, heading, 'Your CV', SELECTS)
-            need('FOCUSED' in latest['states'], 'focus')
-            return latest if latest['selected'] == {expected} else None
+            chooser = scoped_control(tree, heading, 'Your CV', SELECTS)
+            need(chooser['identity'] == control['identity'] and chooser['path'] == control['path']
+                 and 'FOCUSED' in chooser['states'], 'choice')
+            current = [row for row in tree if inside(row, chooser['path']) and row['role'] in OPTIONS]
+            need([(row['path'], row.get('identity'), row['name']) for row in current] == identities
+                 and all('VISIBLE' in row['states'] for row in current), 'choice')
+            return True if chooser['selected'] == {expected} else None
+
         wait(app, selected, 'choice')
-        focus(app, heading, 'Your CV', SELECTS)
+        _, tree = focus(app, heading, 'Your CV', SELECTS)
+        need([(row['path'], row['identity'], row['name']) for row in verify(tree, expected)] == identities,
+             'choice')
+
+
+def has_private_material(branch):
+    return any(private in value for row in branch if 'VISIBLE' in row['states']
+               for value in (*values(row), row.get('raw_introduction') or '')
+               for private in (NOTE, UNSAVED, REASON))
 
 
 def save_introduction(app, company, documents, target, words, revision):
-    editor, review = 'Write your introduction', 'Review your draft'
+    editor, review = (company, 'Write your introduction'), (company, 'Review your draft')
     press(app, company, 'Prepare an open application')
     branch = evidence(app, editor, 'prepare', 'Official application instructions', 'Observed',
                       'Nov 14, 2023', INSTRUCTIONS, DESTINATION)
-    need(not any(present(branch, value) for value in (NOTE, UNSAVED, REASON)), 'prepare')
+    source = named_region(branch, 'Official application instructions', 'prepare')
+    source_rows = [row for row in branch if inside(row, source['path'])]
+    need(all(present(source_rows, word) for word in ('Observed', 'Nov 14, 2023', INSTRUCTIONS, DESTINATION))
+         and present(branch, f'{GOAL} · {company}')
+         and not has_private_material(branch), 'prepare')
     field, _ = focus(app, editor, 'Your introduction', ENTRIES)
-    need(field['text'] == '', 'prepare')
-    choose_cv(app, documents, target, initial='Choose a CV version')
+    need(field.get('raw_introduction') == '', 'prepare')
+    choose_cv(app, documents, target, initial='Choose a CV version', company=company)
     type_into(app, editor, 'Your introduction', words)
     press(app, editor, 'Review draft')
 
     def reviewed():
         branch = evidence(app, review, 'review', words, document_label(target), DESTINATION)
-        need(not any(present(branch, value) for value in (NOTE, UNSAVED, REASON)), 'review')
+        need(not has_private_material(branch), 'review')
 
     reviewed()
     if revision == 1:
         press(app, review, 'Back to editing')
         field, _ = focus(app, editor, 'Your introduction', ENTRIES)
-        need(field['text'] == words, 'review')
-        choose_cv(app, documents, target, initial=document_label(target))
+        need(field.get('raw_introduction') == words, 'review')
+        choose_cv(app, documents, target, initial=document_label(target), company=company)
         press(app, editor, 'Review draft')
         reviewed()
     press(app, review, 'Save draft')
-    evidence(app, 'Open application', 'save', 'Saved on this device. Nothing sent.', 'Draft result')
-    result = scope(snapshot(app), 'Draft result', 'save')
+    result_heading = (company, 'Draft result')
+    result = evidence(app, result_heading, 'save', 'Saved on this device. Nothing sent.')
+    need(not has_private_material(result), 'save')
     need(any(value.startswith(f'Revision {revision} · ') and value.endswith(' UTC')
              for row in result for value in values(row)), 'save')
-    press(app, 'Draft result', 'Back to company')
+    press(app, result_heading, 'Back to company')
 
 
 def inspect_history(app, company, documents):
     press(app, company, 'Saved drafts')
-    evidence(app, 'Saved drafts', 'history', *INTRODUCTIONS)
-    history_matches(snapshot(app), documents)
-    press(app, 'Saved drafts', 'Back to company')
+    history = (company, 'Saved drafts')
+    branch = evidence(app, history, 'history', *INTRODUCTIONS)
+    need(not has_private_material(branch), 'history')
+    history_matches(snapshot(app), documents, company)
+    press(app, history, 'Back to company')
 
 
 def write_drafts(app, documents, observe):
@@ -988,9 +1023,10 @@ def read_drafts(app, documents, observe):
         peer = open_company(app, PEER)
         evidence(app, peer, 'peer', 'Application channel unknown')
         press(app, peer, 'Saved drafts')
-        branch = evidence(app, 'Open application', 'peer', 'No drafts saved for this company and goal.')
-        need(not any(present(branch, value) for value in INTRODUCTIONS), 'peer')
-        press(app, 'Saved drafts', 'Back to company')
+        history = (peer, 'Saved drafts')
+        branch = evidence(app, history, 'peer', 'No drafts saved for this company and goal.')
+        need(not has_private_material(branch) and not any(present(branch, value) for value in INTRODUCTIONS), 'peer')
+        press(app, history, 'Back to company')
         peer_note = (peer, 'Private note')
         press(app, peer_note, 'Open private note')
         opened_note_evidence(app, peer_note, 'peer', 'No private note saved.')
