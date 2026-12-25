@@ -43,27 +43,44 @@ export function mountApplicationPacket(
   let pending: Operation | null = null, checkedAbsent = false;
   let notice = '', storageWarning = '', marker: string | null = null;
   let confirmation: HTMLElement | null = null;
+  let departureFrom: HTMLButtonElement | null = null;
   let originalSelection: Saved | undefined;
   let cancelFeedback: (() => void) | undefined;
   let conflict: string | null = null;
   const activationLifetime = new AbortController();
   if (captured) {
-    let heldSaveKey: string | undefined;
+    let heldActivation: string | undefined;
+    let tab: KeyboardEvent | undefined;
     const { signal } = activationLifetime;
     doc.addEventListener('keydown', event => {
-      if (event.key !== 'Enter' && event.key !== ' ') return;
-      if (heldSaveKey === event.key && event.repeat) {
+      const inPacket = event.target instanceof Node && host.contains(event.target);
+      tab = inPacket && event.key === 'Tab' && !event.altKey && !event.ctrlKey && !event.metaKey && !event.isComposing
+        ? event : undefined;
+      if (!inPacket || (event.key !== 'Enter' && event.key !== ' ')) return;
+      if (heldActivation === event.key && event.repeat) {
         event.preventDefault();
         event.stopImmediatePropagation();
       } else if (!event.repeat && event.target instanceof HTMLButtonElement
-        && host.contains(event.target) && event.target.hasAttribute('data-packet-review-save')) {
-        heldSaveKey = event.key;
+        && event.target.matches(
+          '[data-packet-review-save], [data-packet-back], [data-packet-decision]')) {
+        heldActivation = event.key;
       }
     }, { capture: true, signal });
     doc.addEventListener('keyup', event => {
-      if (heldSaveKey === event.key) heldSaveKey = undefined;
+      if (heldActivation === event.key) heldActivation = undefined;
+      if (event.key === 'Tab') tab = undefined;
     }, { capture: true, signal });
-    doc.defaultView?.addEventListener('blur', () => { heldSaveKey = undefined; }, { signal });
+    doc.defaultView?.addEventListener('blur', () => { heldActivation = undefined; tab = undefined; }, { signal });
+    doc.addEventListener('pointerdown', () => { tab = undefined; }, { capture: true, signal });
+    host.addEventListener('focusin', event => {
+      const key = tab;
+      tab = undefined;
+      const control = event.target;
+      if (!key || key.defaultPrevented || !(control instanceof HTMLButtonElement) ||
+          !control.matches('[data-packet-review-control], [data-packet-review-save], [data-packet-decision]')) return;
+      if (doc.activeElement === control && doc.getSelection()?.isCollapsed !== false)
+        revealWorkspaceControl(control, control.closest('.packet-confirm'));
+    }, { signal });
   }
 
   function warnPersistence() {
@@ -105,12 +122,12 @@ export function mountApplicationPacket(
     if (text !== undefined) node.textContent = text;
     return node;
   }
-  function button(label: string, run: () => void, primary = false) {
+  function button(label: string, run: () => void, primary = false, duringRead = false) {
     const b = el('button', label);
     b.type = 'button';
     b.className = primary ? 'button button-primary' : 'button button-secondary';
     b.onclick = () => {
-      if (alive && host.contains(b) && b.getAttribute('aria-disabled') !== 'true' && (!busy || run === back)) run();
+      if (alive && host.contains(b) && b.getAttribute('aria-disabled') !== 'true' && (!busy || duringRead)) run();
     };
     return b;
   }
@@ -331,26 +348,27 @@ export function mountApplicationPacket(
         );
       panel.append(group);
     });
-    panel.append(
-      button('Review CV and cover letter', () => {
-        const input = structuredClone(draft);
-        void action('review', () => api.preview(input), result => {
-          if (captured) validateCapturedPreview(context, result);
-          if (result.questions.length) {
-            announce(result.questions.join(' '));
-            return;
-          }
-          preview = result;
-          notice = '';
-          draw(true);
-        });
-      }, true),
-    );
+    const reviewControl = button('Review CV and cover letter', () => {
+      const input = structuredClone(draft);
+      void action('review', () => api.preview(input), result => {
+        if (captured) validateCapturedPreview(context, result);
+        if (result.questions.length) {
+          announce(result.questions.join(' '));
+          return;
+        }
+        preview = result;
+        notice = '';
+        draw(true);
+      });
+    }, true);
+    if (captured) reviewControl.setAttribute('data-packet-review-control', '');
+    panel.append(reviewControl);
   }
   function edited() {
     changed = true;
     confirmation?.remove();
     confirmation = null;
+    departureFrom = null;
   }
   const progress = {
     load: 'Loading the listing and saved versions…',
@@ -523,28 +541,59 @@ export function mountApplicationPacket(
     [...host.querySelectorAll<HTMLElement>('[data-packet-focus]')]
       .find(el => el.dataset.packetFocus === key)?.focus();
   }
-  function protectDraft(from: HTMLButtonElement, choice: string, run: () => void) {
+  function requestBack(from: HTMLButtonElement) {
+    if (!alive || !host.isConnected || !from.isConnected) return;
+    if (!captured || pending || !changed) {
+      back();
+      return;
+    }
+    if (departureFrom === from && confirmation?.isConnected) return;
+    protectDraft(from, 'go back', back, true);
+  }
+  function protectDraft(from: HTMLButtonElement, choice: string, run: () => void, departure = false) {
     confirmation?.remove();
+    confirmation = null;
+    departureFrom = null;
     if (!changed) {
       run();
       return;
     }
     const group = el('div');
     group.className = 'packet-confirm';
+    const current = () => confirmation === group && host.contains(group) && from.isConnected;
     const close = () => {
+      if (!current()) return false;
       group.remove();
       confirmation = null;
-      from.focus();
+      departureFrom = null;
+      from.focus(departure ? { preventScroll: true } : undefined);
+      return true;
     };
-    const keep = button('Keep editing', close);
-    group.append(
-      el('p', 'Your edits have not been saved. Changing versions will discard them.'),
-      keep,
-      button('Discard edits and ' + choice, () => { close(); run(); }),
-    );
-    from.after(group);
+    const keep = button('Keep editing', () => {
+      if (close() && departure && doc.activeElement === from && doc.getSelection()?.isCollapsed !== false)
+        revealWorkspaceControl(from);
+    }, false, departure);
+    const discard = button('Discard edits and ' + choice, () => { if (close()) run(); }, false, departure);
+    const warning = departure
+      ? 'Going back to ' + (host.contains(from) ? 'the listing' : 'the agent session') + ' will discard your unsaved edits.'
+      : 'Your edits have not been saved. Changing versions will discard them.';
+    group.append(el('p', warning), keep, discard);
+    if (departure) {
+      departureFrom = from;
+      keep.setAttribute('data-packet-decision', '');
+      discard.setAttribute('data-packet-decision', '');
+      for (const control of [keep, discard]) control.addEventListener('keydown', event => {
+        if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault();
+      });
+    }
+    if (host.contains(from)) from.after(group);
+    else host.querySelector('.packet-editor')?.append(group);
     confirmation = group;
-    keep.focus();
+    if (departure) {
+      keep.focus({ preventScroll: true });
+      if (doc.activeElement === keep && doc.getSelection()?.isCollapsed !== false)
+        revealWorkspaceControl(keep, group);
+    } else keep.focus();
   }
   function historyPanel() {
     const history = el('section');
@@ -656,6 +705,7 @@ export function mountApplicationPacket(
     if (!alive) return;
     cancelFeedback?.();
     confirmation = null;
+    departureFrom = null;
     const panel = el('section');
     panel.className = captured ? 'packet-editor captured-packet' : 'packet-editor';
     const heading = el('h2', 'Application packet');
@@ -709,7 +759,7 @@ export function mountApplicationPacket(
       }));
     } else if (!choosing) editor(panel);
     if (context && !pending && context.history.length) panel.append(historyPanel());
-    const backButton = button('Back to listing', back);
+    const backButton = button('Back to listing', () => requestBack(backButton), false, true);
     backButton.setAttribute('data-packet-back', '');
     panel.append(backButton);
     host.replaceChildren(panel);
@@ -727,8 +777,11 @@ export function mountApplicationPacket(
   draw();
   load();
   return {
+    requestBack,
     dispose() {
       alive = false;
+      confirmation?.remove();
+      confirmation = departureFrom = null;
       activationLifetime.abort();
       cancelFeedback?.();
       visit?.stop();

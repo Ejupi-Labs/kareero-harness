@@ -848,7 +848,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     panel.append(child);
     content.replaceChildren(panel);
     const backControl = panel.querySelector<HTMLButtonElement>('[data-action="back-agent-tool"]')!;
-    backControl.addEventListener('click', () => back());
+    let returnFromTool = () => back();
+    backControl.addEventListener('click', () => returnFromTool());
     backControl.focus();
     if (tool.kind === 'panta') return mountVacancySearch(child, from.goal.id, options.vacancyAdapter, {
       initial: 'brief',
@@ -857,12 +858,14 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       },
     }, undefined, page.entry);
     const scope = { goalId: from.goal.id, vacancyId: tool.vacancyId };
-    return tool.kind === 'assessment' ? mountVacancyAssessment(child, scope, () => back())
-      : mountApplicationPacket(child, scope, () => back(), undefined, item => {
-        if (item.operation.goalId === scope.goalId && item.operation.vacancyId === scope.vacancyId) {
-          back({ kind: 'use_reviewed_packet', vacancyId: scope.vacancyId, packetOperationId: item.operation.operationId });
-        }
-      }, tool.captured);
+    if (tool.kind === 'assessment') return mountVacancyAssessment(child, scope, () => back());
+    const packet = mountApplicationPacket(child, scope, () => back(), undefined, item => {
+      if (item.operation.goalId === scope.goalId && item.operation.vacancyId === scope.vacancyId) {
+        back({ kind: 'use_reviewed_packet', vacancyId: scope.vacancyId, packetOperationId: item.operation.operationId });
+      }
+    }, tool.captured);
+    returnFromTool = () => packet.requestBack(backControl);
+    return packet;
   }
 
   function openSettings(kind: SettingsRoute['kind'] = 'settings') {
