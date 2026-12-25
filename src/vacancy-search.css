@@ -52,7 +52,13 @@
 .packet-review-feedback { display: grid; }
 .packet-review-feedback > * { grid-area: 1 / 1; margin: 0; }
 .packet-review-feedback > [aria-hidden=true] { visibility: hidden; }
-.captured-packet button[aria-disabled=true] { color: var(--muted); cursor: default; }
+.captured-packet button[aria-disabled=true] {
+  color: var(--muted);
+  background: var(--soft);
+  border-color: var(--border);
+  cursor: default;
+  filter: none;
+}
 @media (forced-colors: active) {
   .captured-packet button[aria-disabled=true] { color: GrayText; }
 }
