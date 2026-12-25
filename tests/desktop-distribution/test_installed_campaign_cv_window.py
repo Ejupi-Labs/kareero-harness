@@ -2950,6 +2950,131 @@ class LiveInspect(unittest.TestCase):
                 self.assertEqual(reads[0], reads[1])
                 fixture.journey.key.assert_called_once_with('Return')
 
+    def expanded_controls(self, fixture):
+        version = self.version
+        ArrivalNode('push button', cv.action_label('View saved pages', version), fixture.panel, states=cv.AVAILABLE)
+        draft = ArrivalNode('section', parent=fixture.panel)
+        ArrivalNode('push button', cv.action_label('Open current CV draft', version), draft, states=cv.AVAILABLE)
+        ArrivalNode('paragraph', 'Continue editing the latest saved draft for this opportunity.', draft)
+        ArrivalNode('push button', cv.action_label('Compare with current draft', version), draft, states=cv.AVAILABLE)
+
+    def test_inspect_reads_a_full_section_only_after_the_expanded_receipt_confirms(self):
+        for staged in (False, True):
+            with self.subTest(staged=staged):
+                fixture = self.saved()
+                ticks, reads, changes, pending = [0.0], [], [], []
+                inspect = cv.LiveInspectArrival.inspect_file
+
+                def observe_result(arrival, file, title, *, before=False, **kwargs):
+                    if not before:
+                        reads.append(ticks[0])
+                    return inspect(arrival, file, title, before=before, **kwargs)
+
+                def show_pending():
+                    pending.append(self.outcome(
+                        fixture, f'Checking the saved file… {cv.FILENAME} · Version {self.version}'))
+
+                def show_confirmation():
+                    self.expanded_controls(fixture)
+                    result = self.confirmed(fixture, pending=pending[0] if pending else None)
+                    if staged:
+                        _, compare, details = result
+                        fixture.panel.children.remove(compare)
+                        fixture.panel.children.remove(details)
+                        changes.append((.70, lambda: fixture.panel.children.extend((compare, details))))
+
+                def key(_):
+                    if staged:
+                        changes.extend(((.20, lambda: self.back(fixture)), (.35, show_pending),
+                                        (.50, show_confirmation)))
+                    else:
+                        self.back(fixture)
+                        show_confirmation()
+
+                def advance(duration):
+                    ticks[0] += duration
+                    while changes and ticks[0] >= changes[0][0]:
+                        changes.pop(0)[1]()
+
+                fixture.journey.key.side_effect = key
+                with (patch.object(cv.time, 'monotonic', side_effect=lambda: ticks[0]),
+                      patch.object(cv.time, 'sleep', side_effect=advance),
+                      patch.object(cv.LiveInspectArrival, 'inspect_file', observe_result)):
+                    self.run_live(fixture)
+                self.assertEqual(len(reads), 2)
+                self.assertGreaterEqual(reads[0], .70 if staged else cv.SAVE_QUIET)
+                fixture.journey.key.assert_called_once_with('Return')
+                self.assertEqual(fixture.listener.deregister.call_count, len(cv.ARRIVAL_EVENTS))
+                self.assertEqual([call.args[0] for call in fixture.journey.mark.call_args_list],
+                                 ['live-file-confirmed', 'live-original-text-compared'])
+
+    def test_pending_inspect_refuses_lost_registration_reversion_or_timeout_before_any_full_read(self):
+        for fault in ('registration', 'reverted', 'timeout'):
+            with self.subTest(fault=fault):
+                fixture = self.saved()
+                ticks, reads = [0.0], []
+                inspect = cv.LiveInspectArrival.inspect_file
+
+                def observe_result(arrival, file, title, *, before=False, **kwargs):
+                    if not before:
+                        reads.append(ticks[0])
+                    return inspect(arrival, file, title, before=before, **kwargs)
+
+                def key(_):
+                    self.back(fixture)
+                    self.outcome(fixture, f'Checking the saved file… {cv.FILENAME} · Version {self.version}')
+
+                def advance(duration):
+                    ticks[0] += duration
+                    if ticks[0] >= .30:
+                        if fault == 'registration':
+                            fixture.doc.registration = ArrivalNode('application')
+                        elif fault == 'reverted':
+                            fixture.activation.name = cv.action_label('Inspect exported CV', self.version)
+
+                fixture.journey.key.side_effect = key
+                with (patch.object(cv.time, 'monotonic', side_effect=lambda: ticks[0]),
+                      patch.object(cv.time, 'sleep', side_effect=advance),
+                      patch.object(cv.LiveInspectArrival, 'inspect_file', observe_result),
+                      self.assertRaisesRegex(cv.WindowFailure, '^campaign-draft-original-inspect-arrival-')):
+                    self.run_live(fixture)
+                self.assertEqual(reads, [])
+                fixture.journey.key.assert_called_once_with('Return')
+                fixture.journey.activate.assert_not_called()
+                fixture.journey.mark.assert_not_called()
+                self.assertEqual(fixture.listener.deregister.call_count, len(cv.ARRIVAL_EVENTS))
+
+    def test_inspect_stops_on_a_changed_control_before_the_second_complete_section(self):
+        fixture = self.saved()
+        reads = []
+        inspect = cv.LiveInspectArrival.inspect_file
+        confirmed = []
+
+        def observe_result(arrival, file, title, *, before=False, **kwargs):
+            result = inspect(arrival, file, title, before=before, **kwargs)
+            if not before:
+                reads.append(result)
+                if len(reads) == 1:
+                    compare = confirmed[0]
+                    replacement = ArrivalNode(compare.role, compare.name, states=cv.AVAILABLE)
+                    replacement.parent, replacement.registration = fixture.panel, compare.registration
+                    fixture.panel.children[fixture.panel.children.index(compare)] = replacement
+            return result
+
+        def key(_):
+            self.back(fixture)
+            _, compare, _ = self.confirmed(fixture)
+            confirmed.append(compare)
+
+        fixture.journey.key.side_effect = key
+        with (self.clock(), patch.object(cv.LiveInspectArrival, 'inspect_file', observe_result),
+              self.assertRaisesRegex(cv.WindowFailure, '^campaign-draft-original-inspect-arrival-second-section$')):
+            self.run_live(fixture)
+        self.assertEqual(len(reads), 2)
+        fixture.journey.key.assert_called_once_with('Return')
+        fixture.journey.activate.assert_not_called()
+        fixture.journey.mark.assert_not_called()
+
     def test_coalesced_inspect_never_restarts_a_failed_first_native_result_read(self):
         fixture = self.saved()
         read_times = []
@@ -2968,7 +3093,7 @@ class LiveInspect(unittest.TestCase):
 
         fixture.journey.key.side_effect = key
         with (self.clock(), patch.object(cv.LiveInspectArrival, 'inspect_file', observe_result),
-              self.assertRaisesRegex(cv.WindowFailure, '^campaign-draft-original-inspect-arrival-section$')):
+              self.assertRaisesRegex(cv.WindowFailure, '^campaign-draft-original-inspect-arrival-first-section$')):
             self.run_live(fixture)
         self.assertEqual(len(read_times), 1)
         self.assertGreaterEqual(read_times[0], cv.SAVE_QUIET)
