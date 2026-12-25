@@ -116,7 +116,9 @@ def read_cached_roots(*roots, reviewed_client=None):
             patch.object(reader, 'owned', return_value=True), \
             patch.object(reader, 'proc_identity', return_value=(1000, 1, '42')):
         result = reader.read_form(42, 'generation', reviewed_client=reviewed_client)
-        original.assert_has_calls([call(42, 'generation'), call(42, 'generation')])
+        expected = (call(42, 'generation', reviewed=True) if reviewed_client is not None
+                    else call(42, 'generation'))
+        original.assert_has_calls([expected, expected])
     return reader.decode_rows(json.dumps(result).encode(), reviewed=reviewed_client is not None)
 
 

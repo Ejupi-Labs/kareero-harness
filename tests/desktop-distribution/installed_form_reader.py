@@ -419,7 +419,14 @@ def read_form(pid, generation, *, reviewed_client=None):
 
     errors = (GLib.Error, RuntimeError, AttributeError, NotImplementedError, ValueError, OSError)
     reviewed = reviewed_client is not None
-    original_process(pid, generation, reviewed=reviewed)
+
+    def check_original_process():
+        if reviewed:
+            original_process(pid, generation, reviewed=True)
+        else:
+            original_process(pid, generation)
+
+    check_original_process()
     if reviewed and not valid_client(reviewed_client):
         raise ValueError("reader-rectangle")
     records = []
@@ -588,7 +595,7 @@ def read_form(pid, generation, *, reviewed_client=None):
                     raise ValueError("reader-parent-unavailable")
                 if proc_identity(process) != observed[process] or not owned(process, pid):
                     raise ValueError("reader-owner")
-                original_process(pid, generation, reviewed=reviewed)
+                check_original_process()
                 raise ValueError("reader-local-parent")
             try:
                 bridge.observe(node, parent, native_parent, position)
@@ -704,7 +711,7 @@ def read_form(pid, generation, *, reviewed_client=None):
     for node_pid, identity in observed.items():
         if proc_identity(node_pid) != identity or not owned(node_pid, pid):
             raise ValueError("reader-owner")
-    original_process(pid, generation, reviewed=reviewed)
+    check_original_process()
     return records
 
 
