@@ -320,6 +320,10 @@ export function createCampaignPacket(options: Options) {
     if (review) {
       const blocked = held(review);
       const card = doc.createElement('section'); const title = doc.createElement('h2'); title.tabIndex = -1; title.dataset.packetFocus = 'review'; title.textContent = review.state === 'saved' ? 'Saved packet' : 'Review your packet'; card.append(title);
+      if (review.state === 'reviewed') {
+        title.id = prefix + 'review-title';
+        card.setAttribute('aria-labelledby', title.id);
+      }
       if (review.binding.localPreparation === 'edited_cv') {
         const scope = doc.createElement('p');
         scope.textContent = 'Local preparation only. This packet includes a CV with changes to its wording or sections. You can save and read the packet here. Sending is unavailable.';
@@ -684,9 +688,9 @@ export function createCampaignPacket(options: Options) {
     const owns = reading?.checkpoint();
     const timeout = setTimeout(() => {
       if (disposed || epoch !== generation) return;
-      // An expired read loses ownership. The original Review or Save can
-      // still return its receipt unless another action has superseded it.
-      if (checking || recovery === 'refresh-all') generation++;
+      // An expired review must be recovered by deliberately opening its record.
+      // An original Save can still confirm its own result.
+      if (checking || recovery === 'refresh-all' || recovery === 'refresh') generation++;
       working = checking = false;
       const current = !!owns?.();
       say(timeoutMessage, current);

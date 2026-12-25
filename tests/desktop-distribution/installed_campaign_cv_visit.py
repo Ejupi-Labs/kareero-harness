@@ -63,7 +63,7 @@ WORD_CHOOSER_REASONS = frozenset('word-folder-' + stage for stage in (
 WORD_CHOOSER_ACTOR = frozenset(('word-copy-packet', 'word-copy-reader', 'word-copy-panel', 'word-copy-result')) | WORD_CHOOSER_REASONS
 WORD_REASONS = {
     'campaign-file-bound': frozenset(('word-copy-packet-records', 'word-copy-original', 'word-copy-library',
-                                     'word-copy-review', 'word-copy-save', 'word-copy-packet')),
+                                     'word-copy-review', 'word-copy-review-unconfirmed', 'word-copy-save', 'word-copy-packet')),
     'word-copy-packet-bound': WORD_CHOOSER_ACTOR | {'word-copy-cancel-records'},
     'word-copy-cancelled': WORD_CHOOSER_ACTOR | {'word-copy-save-records'},
     'word-copy-saved-verified': {'word-copy-first-exit', 'word-copy-cold-source'},

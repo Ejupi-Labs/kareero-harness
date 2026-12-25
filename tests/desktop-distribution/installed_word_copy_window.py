@@ -19,7 +19,7 @@ LIBRARY_REASONS = frozenset('word-copy-library-' + phase for phase in (
     'role-labels', 'role-options', 'role-option-label', 'role-initial', 'role-pinned', 'role-focus',
 ))
 REASONS = frozenset('word-copy-' + phase for phase in (
-    'original', 'library', 'review', 'save', 'packet', 'reader', 'panel', 'result', 'restart',
+    'original', 'library', 'review', 'review-unconfirmed', 'save', 'packet', 'reader', 'panel', 'result', 'restart',
 )) | PRE_PACKET_REASONS | LIBRARY_REASONS
 ID = re.compile(cv.ID)
 DIGEST = re.compile(r'[0-9a-f]{64}')
@@ -29,6 +29,8 @@ TEXT = cv.VALUES | {'list item', 'status', 'status bar'}
 COPY = 'Save a Word copy…'
 DETAILS = 'File and review details'
 LIBRARY_LOADING = 'Loading saved documents and reviews…'
+REVIEW_PREPARING = 'Preparing the review…'
+REVIEW_UNCONFIRMED = 'The review is not confirmed. Refresh saved reviews before continuing.'
 ROLE_GROUPS = {'grouping', 'panel', 'section'}
 RADIO = 'radio button'
 DOCUMENT_ROLES = ('CV', 'Cover letter', 'Other document')
@@ -510,6 +512,8 @@ def pick_document_with_inverse_labels(journey, document):
 
     def review(tree):
         require(selected(tree) is not None, 'library-cv')
+        require(not has(tree, 'Review your packet', {'heading'}) and not has(tree, REVIEW_PREPARING)
+                and not has(tree, REVIEW_UNCONFIRMED), 'review')
         return guarded_button(tree, 'Saved documents', 'Review selected documents', 'review-documents', optional=True)
 
     activate_pre_packet(journey, 'review-documents', review)
@@ -526,7 +530,17 @@ def packet_card(tree, document, identity, saved, packet_id=None, *, optional_sav
     title = 'Saved packet' if saved else 'Review your packet'
     if not has(tree, title, {'heading'}):
         return None
-    _, scope = section(tree, title, phase)
+    heading, scope = section(tree, title, phase)
+    index = cv.index_nodes(tree)
+    owner = index[heading['parent']]
+    if not saved:
+        require(owner['native_role'] in cv.REGION_ROLES and owner['name'] == title
+                and owner.get('label_ids') == (heading['id'],)
+                and heading['actual_parent'] == owner['id']
+                and heading['native_role'] == 'heading' and heading['pid'] == owner['pid']
+                and VISIBLE <= owner['states'], phase)
+        require([row['id'] for row in tree if row['native_role'] in cv.REGION_ROLES
+                 and row['name'] == title and VISIBLE <= row['states']] == [owner['id']], phase)
     pattern = re.compile(r'Packet version (' + cv.ID + ')')
     ids = {match[1] for row in scope if row['role'] in TEXT and VISIBLE <= row['states']
            for value in cv.values(row) if (match := pattern.fullmatch(value))}
@@ -537,11 +551,27 @@ def packet_card(tree, document, identity, saved, packet_id=None, *, optional_sav
     authority, tenant, posting = identity
     leaf(tree, f'Verified source: {authority} · {tenant} · Posting reference: {posting}', phase, scope)
     name = f'{document.filename} · CV · Version {document.version} · {document.digest}'
-    member = leaf(tree, name, phase, scope)
-    item = member if member['role'] == 'list item' else cv.nearest_item(tree, member)
-    parent = cv.index_nodes(tree).get(item['parent'])
-    require(parent is not None and parent in scope and parent['role'] == 'list' and
-            [row['id'] for row in scope if row['role'] == 'list item' and row['parent'] == parent['id']] == [item['id']], phase)
+    if saved:
+        member = leaf(tree, name, phase, scope)
+        item = member if member['role'] == 'list item' else cv.nearest_item(tree, member)
+        parent = index.get(item['parent'])
+        require(parent is not None and parent in scope and parent['role'] == 'list' and
+                [row['id'] for row in scope if row['role'] == 'list item' and row['parent'] == parent['id']] == [item['id']], phase)
+    else:
+        members = unique((row for row in scope if row['native_role'] == 'list'), phase)
+        item = unique((row for row in scope if row['native_role'] == 'list item'), phase)
+        require(members['parent'] == members['actual_parent'] == owner['id']
+                and item['parent'] == item['actual_parent'] == members['id']
+                and members['pid'] == item['pid'] == owner['pid']
+                and all(VISIBLE <= row['states'] for row in (members, item)), phase)
+        item_rows = [item, *cv.children(tree, item)]
+        member = leaf(tree, name, phase, item_rows)
+        exact = [row for row in scope if name in cv.values(row)]
+        lineage = cv.ancestors(index, member)
+        require(all(row == member or row['id'] in lineage for row in exact)
+                and not any(cv.values(row) - {name} for row in item_rows if row['role'] in TEXT)
+                and all(row['pid'] == owner['pid'] and row['actual_parent'] == row['parent']
+                        for row in item_rows), phase)
     label = cv.action_label('Read saved CV', document.version) if saved else 'Save this packet'
     if optional_save and not saved:
         matches = cv.named_buttons(scope, label)
@@ -551,7 +581,21 @@ def packet_card(tree, document, identity, saved, packet_id=None, *, optional_sav
         action = button(scope, label, phase)
     if saved:
         require(action in cv.children(tree, item), phase)
+    elif action is not None:
+        require(action['parent'] == action['actual_parent'] == owner['id']
+                and action['pid'] == owner['pid'], phase)
     return Card(found, action)
+
+
+def reviewed_packet_arrival(tree, document, identity):
+    preparing = has(tree, REVIEW_PREPARING)
+    unconfirmed = has(tree, REVIEW_UNCONFIRMED)
+    if preparing or unconfirmed:
+        require(not (preparing and unconfirmed) and not has(tree, 'Review your packet', {'heading'})
+                and not has(tree, 'Save this packet', set(cv.BUTTON_ROLES)), 'review')
+        require(not unconfirmed, 'review-unconfirmed')
+        return None
+    return packet_card(tree, document, identity, False, optional_save=True)
 
 
 def save_packet(journey, file):
@@ -568,7 +612,7 @@ def save_packet(journey, file):
     activate_pre_packet(journey, 'preparation-back', lambda tree:
         guarded_button(tree, 'Prepare a document', 'Back to packet', 'preparation-back', optional=True), reverse=True)
     pick_document(journey, document)
-    _, _, reviewed = wait(journey, lambda tree: packet_card(tree, document, identity, False, optional_save=True), 'review')
+    _, _, reviewed = wait(journey, lambda tree: reviewed_packet_arrival(tree, document, identity), 'review')
 
     def save(tree):
         card = packet_card(tree, document, identity, False, reviewed.packet_id, optional_save=True)
