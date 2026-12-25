@@ -5416,3 +5416,62 @@ it('does not withdraw a later prepared inspection setup when an earlier original
   expect(view.host.querySelector('[data-cv-focus="heading"]')).toBeNull();
   expect(button(view.host, openCurrentDraft)).toBeTruthy();
 });
+
+it('opens a fresh required-passage review only after explicitly reading the exact saved version', async () => {
+  const operationId = fixtureId(983), passageCommand = 'saved_campaign_cv_passages';
+  let compared: ReturnType<typeof matchingText>;
+  const entry = inspectionReceipt('Campaign', 'draft_receipt', async (name, args) => {
+    if (name === compareCommand) return compared;
+    expect(name).toBe(passageCommand);
+    const input = args?.input as { action: string };
+    if (input.action === 'read') return { ...compared, state: 'read', confirmation: null };
+    expect(input.action).toBe('prepare');
+    return { ...compared, state: 'prepared', operationId, previous: null };
+  });
+  compared = matchingText(entry.row, entry.file.binding);
+  const { host, receipt, call, reference } = entry;
+
+  await click(receipt.action);
+  expect(button(host, 'Read my confirmed passages')).toBeUndefined();
+  await click(button(host, 'Compare saved text'));
+  expect(call.mock.calls.filter(([name]) => name === passageCommand)).toEqual([]);
+  expect(button(host, 'Confirm required passages for this version')).toBeUndefined();
+  const opener = button(host, 'Read my confirmed passages')!;
+  expect(opener.getAttribute('aria-label')).toContain(entry.row.document!.fileVersionId);
+  await click(opener);
+  expect(call.mock.calls.at(-1)).toEqual([passageCommand, { input: { action: 'read', reference } }]);
+  expect(host.textContent).toContain('No required passages have been confirmed');
+  await click(button(host, 'Confirm required passages for this version'));
+  expect(call.mock.calls.at(-1)).toEqual([passageCommand, { input: { action: 'prepare', reference } }]);
+  const review = host.querySelector<HTMLElement>('[data-saved-cv-required-passages]')!;
+  expect(review.contains(document.activeElement)).toBe(true);
+  expect(review.textContent).toContain(entry.row.document!.fileVersionId);
+  expect(review.querySelectorAll('input').length).toBeGreaterThan(0);
+  expect(review.querySelector('input:checked')).toBeNull();
+  expect(button(review, 'Save required passages')).toBeUndefined();
+  expect(call.mock.calls.filter(([name]) => name === passageCommand)).toHaveLength(2);
+});
+
+it.each(['wrong version', 'changed words', 'incompatible workspace'] as const)(
+  'keeps temporary reading available when the required-passage read has %s', async fault => {
+    const passageCommand = 'saved_campaign_cv_passages';
+    let compared: ReturnType<typeof matchingText>;
+    const entry = inspectionReceipt('Panta', 'history', async (name) => {
+      if (name === compareCommand) return compared;
+      expect(name).toBe(passageCommand);
+      if (fault === 'incompatible workspace') return { state: 'unconfirmed', reason: 'inspection_unavailable' };
+      const readback = structuredClone(compared);
+      if (fault === 'wrong version') readback.binding.fileVersionId = fixtureId(984);
+      else readback.paragraphs[1].text += ' changed';
+      return { ...readback, state: 'read', confirmation: null };
+    });
+    compared = matchingText(entry.row, entry.file.binding);
+    await click(entry.receipt.action);
+    await click(button(entry.host, 'Compare saved text'));
+    await click(button(entry.host, 'Read my confirmed passages'));
+    expect(button(entry.host, 'Confirm required passages for this version')).toBeUndefined();
+    expect(entry.host.textContent).not.toContain('No required passages have been confirmed');
+    await click(button(entry.host, 'Check name and contact details'));
+    expect(entry.host.querySelector('[data-saved-cv-passage-review]')).toBeTruthy();
+    expect(entry.call.mock.calls.filter(([name]) => name === passageCommand)).toHaveLength(1);
+  });
