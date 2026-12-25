@@ -334,9 +334,21 @@ export function createCampaignPacket(options: Options) {
       const source = doc.createElement('p'); source.textContent = `Opportunity: ${review.binding.source.listingTitle}`; card.append(source);
       const identity = review.binding.eligibility.vacancySourceIdentity; const reference = doc.createElement('p'); reference.textContent = `Verified source: ${identity.authority} · ${identity.tenant} · Posting reference: ${identity.postingId}`; card.append(reference);
       const list = doc.createElement('ul');
+      if (review.state === 'reviewed') {
+        list.className = 'packet-review-members';
+        list.setAttribute('role', 'list');
+      }
       for (const [index, member] of review.binding.members.entries()) {
         const item = doc.createElement('li');
-        item.textContent = `${member.filename} · ${member.role === 'cv' ? 'CV' : member.role === 'cover_letter' ? 'Cover letter' : 'Other document'} · Version ${member.fileVersionId} · ${member.contentDigest}`;
+        const caption = `${member.filename} · ${member.role === 'cv' ? 'CV' : member.role === 'cover_letter' ? 'Cover letter' : 'Other document'} · Version ${member.fileVersionId} · ${member.contentDigest}`;
+        if (review.state === 'reviewed') {
+          item.setAttribute('role', 'listitem');
+          const text = doc.createElement('p');
+          text.textContent = caption;
+          item.append(text);
+        } else {
+          item.textContent = caption;
+        }
         if (options.savedCv && context.campaignId && review.state === 'saved' && review.binding.campaignId === context.campaignId && member.role === 'cv') {
           const saved = structuredClone(review);
           const slot = doc.createElement('div'); slot.className = 'packet-saved-cv';

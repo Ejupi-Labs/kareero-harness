@@ -568,8 +568,12 @@ def packet_card(tree, document, identity, saved, packet_id=None, *, optional_sav
         member = leaf(tree, name, phase, item_rows)
         exact = [row for row in scope if name in cv.values(row)]
         lineage = cv.ancestors(index, member)
+        list_rows = cv.children(tree, members)
+        item_ids = {row['id'] for row in item_rows}
         require(all(row == member or row['id'] in lineage for row in exact)
-                and not any(cv.values(row) - {name} for row in item_rows if row['role'] in TEXT)
+                and not cv.values(members)
+                and {row['id'] for row in list_rows} == item_ids
+                and not any(cv.values(row) - {name} for row in item_rows)
                 and all(row['pid'] == owner['pid'] and row['actual_parent'] == row['parent']
                         for row in item_rows), phase)
     label = cv.action_label('Read saved CV', document.version) if saved else 'Save this packet'
