@@ -289,6 +289,7 @@ describe('leaving a captured application with unsaved edits', () => {
     const oldDiscard = button(panel, 'Discard edits and go back');
     expect(document.activeElement).toBe(keep);
     expect(view.panel()).toBe(panel);
+    expect(keep.parentElement?.textContent).toContain(entry === 'Direct' ? 'back to the listing' : 'back to the agent session');
     assertEditing(panel, draft1);
 
     await press(keep);
@@ -310,6 +311,7 @@ describe('leaving a captured application with unsaved edits', () => {
     if (entry === 'Agent') {
       const other = button(view.root, label === 'Back to listing' ? 'Back to agent session' : 'Back to listing');
       await press(other);
+      expect(button(panel, 'Keep editing').parentElement?.textContent).toContain('back to the agent session');
       replaced.click();
       expect(view.panel()).toBe(panel);
       await press(button(panel, 'Keep editing'));
@@ -379,6 +381,85 @@ describe('leaving a captured application with unsaved edits', () => {
       expect(document.activeElement).toBe(next);
       assertEditing(view.panel(), draft1);
     } finally { rect.mockRestore(); scroll.mockRestore(); }
+  });
+
+  it.each(['late native scroll', 'later pointer'] as const)('rechecks the Review outline after %s', async mode => {
+    const { view } = await opened('Direct');
+    enterFirstDraft(view);
+    const previous = checkbox(factFields(view.panel(), facts[1].contribution), 'I confirm my revised wording matches this fact');
+    const reviewAction = button(view.panel(), review);
+    previous.focus();
+    const viewport = window.visualViewport;
+    const bottom = (viewport?.offsetTop ?? 0) + (viewport?.height ?? window.innerHeight);
+    const page = document.scrollingElement ?? document.documentElement;
+    const before = page.scrollTop;
+    const windowScroll = Object.getOwnPropertyDescriptor(window, 'scrollY');
+    const frames: FrameRequestCallback[] = [];
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => frames.push(callback));
+    const rect = vi.spyOn(reviewAction, 'getBoundingClientRect')
+      .mockImplementation(() => new DOMRect(30, bottom - 14 - (page.scrollTop - before), 180, 44));
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    Object.defineProperty(window, 'scrollY', { configurable: true, get: () => page.scrollTop });
+    try {
+      previous.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+      reviewAction.focus();
+      for (const callback of frames.splice(0)) callback(16);
+      page.scrollTop = before + 16; // WebKit's delayed default scroll still leaves the lower ring clipped.
+      document.dispatchEvent(new Event('scroll'));
+      if (mode === 'later pointer') reviewAction.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
+      for (const callback of frames.splice(0)) callback(32);
+      if (mode === 'late native scroll')
+        expect(scroll).toHaveBeenLastCalledWith({ top: before + 40, behavior: 'instant' });
+      else expect(scroll).not.toHaveBeenCalled();
+      expect(document.activeElement).toBe(reviewAction);
+      assertEditing(view.panel(), draft1);
+    } finally {
+      if (windowScroll) Object.defineProperty(window, 'scrollY', windowScroll);
+      else Reflect.deleteProperty(window, 'scrollY');
+      page.scrollTop = before;
+      raf.mockRestore();
+      rect.mockRestore();
+      scroll.mockRestore();
+    }
+  });
+
+  it.each([
+    ['Direct', 'Back to listing'], ['Agent', 'Back to listing'], ['Agent', 'Back to agent session'],
+  ] as const)('requires fresh Return across the %s %s decision and its cancel', async (entry, label) => {
+    const { peer, view } = await opened(entry);
+    enterFirstDraft(view);
+    const back = button(view.root, label);
+    const key = (node: HTMLElement, type: string, repeat = false) => node.dispatchEvent(new KeyboardEvent(type, {
+      key: 'Enter', code: 'Enter', bubbles: true, cancelable: true, repeat,
+    }));
+    back.focus();
+    expect(key(back, 'keydown')).toBe(true);
+    back.click(); // jsdom requires explicit activation after a native-equivalent key event.
+    const keep = button(view.panel(), 'Keep editing');
+    const discard = button(view.panel(), 'Discard edits and go back');
+    expect(document.activeElement).toBe(keep);
+    expect(key(keep, 'keydown', true)).toBe(false);
+    expect(key(discard, 'keydown', true)).toBe(false);
+    key(keep, 'keyup');
+
+    expect(key(keep, 'keydown')).toBe(true);
+    keep.click();
+    expect(document.activeElement).toBe(back);
+    expect(key(back, 'keydown', true)).toBe(false);
+    expect(buttons(view.panel(), 'Keep editing')).toHaveLength(0);
+    key(back, 'keyup');
+    expect(key(back, 'keydown')).toBe(true);
+    back.click();
+    const freshDiscard = button(view.panel(), 'Discard edits and go back');
+    freshDiscard.focus();
+    expect(key(freshDiscard, 'keydown', true)).toBe(false);
+    key(freshDiscard, 'keyup');
+    expect(key(freshDiscard, 'keydown')).toBe(true);
+    freshDiscard.click();
+    key(freshDiscard, 'keyup');
+    await settle();
+    expect(view.root.querySelector(panelSelector)).toBeNull();
+    expect(peer.requestsBy('save_application_packet')).toEqual([]);
   });
 
   it.each(['Direct', 'Agent'] as const)('leaves a pending %s Save immediately with the exact recovery marker', async entry => {
