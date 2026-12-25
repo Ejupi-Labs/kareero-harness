@@ -110,6 +110,43 @@ describe('keeping the active Career profile answer in view', () => {
     } finally { view.scroll.mockRestore(); view.restoreViewport(); }
   });
 
+  it.each(['queued focus scroll', 'partial native reveal', 'complete native reveal', 'reader wheel', 'pointer press'] as const)(
+    'measures the current answer without displacing user intent after %s', async mode => {
+      const view = await editor();
+      const page = document.scrollingElement ?? document.documentElement;
+      const before = page.scrollTop;
+      let offset = before;
+      const position = vi.spyOn(window, 'scrollY', 'get').mockImplementation(() => offset);
+      try {
+        const input = view.contribution;
+        let y = 520;
+        vi.spyOn(input, 'getBoundingClientRect').mockImplementation(() => new DOMRect(30, y, 400, 242));
+        vi.spyOn(input.closest<HTMLElement>('.field')!, 'getBoundingClientRect')
+          .mockImplementation(() => new DOMRect(30, y - 100, 400, 342));
+        view.kind.focus();
+        await vi.advanceTimersByTimeAsync(50);
+        tab(view.kind, input);
+        if (mode === 'reader wheel') input.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 111 }));
+        if (mode === 'pointer press') input.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
+        const move = mode === 'queued focus scroll' ? 0 : mode === 'complete native reveal' ? 352 : 111;
+        page.scrollTop = offset = before + move;
+        y -= move;
+        document.dispatchEvent(new Event('scroll'));
+        await vi.advanceTimersByTimeAsync(70);
+        if (mode === 'queued focus scroll' || mode === 'partial native reveal') {
+          expect(view.scroll).toHaveBeenCalledExactlyOnceWith({ top: before + 292, behavior: 'instant' });
+        } else expect(view.scroll).not.toHaveBeenCalled();
+        expect(document.activeElement).toBe(input);
+        expect(view.profile.confirm).not.toHaveBeenCalled();
+      } finally {
+        page.scrollTop = before;
+        position.mockRestore();
+        view.scroll.mockRestore();
+        view.restoreViewport();
+      }
+    },
+  );
+
   it.each(['already visible', 'pointer', 'focus transfer', 'unmount', 'scroll'] as const)(
     'leaves reading and selection alone on %s', async mode => {
       const view = await editor();
