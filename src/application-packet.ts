@@ -20,6 +20,9 @@ import {
   type CapturedPacketEntry,
 } from './captured-packet';
 import { followPacketVisit, updatePacketStatus } from './application-packet-visit';
+import { revealWorkspaceControl } from './workspace-focus';
+
+let nextPacketLabel = 0;
 
 export function mountApplicationPacket(
   host: HTMLElement,
@@ -101,24 +104,40 @@ export function mountApplicationPacket(
     narrativeApproved: false,
     facts: [],
   });
+  function question(text: string, input: HTMLInputElement | HTMLTextAreaElement, checkbox = false) {
+    const caption = el('label', text);
+    if (!captured) {
+      if (checkbox) {
+        caption.className = 'vacancy-check';
+        caption.prepend(input);
+      } else caption.append(input);
+      return caption;
+    }
+    input.id = 'application-packet-control-' + ++nextPacketLabel;
+    caption.htmlFor = input.id;
+    const row = el('div');
+    row.className = checkbox ? 'packet-question vacancy-check' : 'packet-question';
+    row.dataset.focusContext = '';
+    if (checkbox) row.append(input, caption);
+    else row.append(caption, input);
+    input.addEventListener('focus', () => {
+      if (alive && host.contains(row) && input.matches(':focus-visible')) revealWorkspaceControl(input, row);
+    });
+    return row;
+  }
   function field(label: string, value: string, set: (v: string) => void, max: number, multi = true) {
-    const l = el('label', label);
     const input = multi ? el('textarea') : el('input');
     input.value = value;
     input.maxLength = max;
     input.oninput = () => { edited(); set(input.value); };
-    l.append(input);
-    return l;
+    return question(label, input);
   }
   function tick(label: string, value: boolean, set: (b: boolean) => void) {
-    const l = el('label');
-    l.className = 'vacancy-check';
     const input = el('input');
     input.type = 'checkbox';
     input.checked = value;
     input.onchange = () => { edited(); set(input.checked); };
-    l.append(input, doc.createTextNode(label));
-    return { l, input };
+    return { l: question(label, input, true), input };
   }
   function source(s: EvidenceSource) {
     const part = el('section');
