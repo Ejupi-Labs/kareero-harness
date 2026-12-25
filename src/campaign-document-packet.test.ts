@@ -269,7 +269,7 @@ describe.each(['Campaign', 'Panta'])('%s packet document identity', entry => {
       expect(group.hasAttribute('aria-labelledby')).toBe(false);
       expect(group.hasAttribute('aria-label')).toBe(false);
       expect(group.getAttribute('aria-describedby')).toBe(caption.id);
-      expect(document.getElementById(group.getAttribute('aria-describedby')!)).toBe(caption);
+      expect(group.ownerDocument.getElementById(group.getAttribute('aria-describedby')!)).toBe(caption);
       expect(group.textContent).toContain('Choose a role');
       expect(nameOf(group)).toBe('Use as ' + nameOf(checkbox(document)));
       const radios = [...group.querySelectorAll<HTMLInputElement>('input[type="radio"]')];
