@@ -251,8 +251,54 @@ def scoped_after(tree, heading, reason):
     return title, result
 
 
-def detail_pairs(tree, heading, pairs, reason):
-    _, rows = scoped_after(tree, heading, reason)
+def native_detail_pairs(tree, title, rows, pairs, version, reason):
+    receipt, _ = saved_receipt_scope(tree, version, reason)
+    index = index_nodes(tree)
+    owner = unique([row for row in rows if row['native_role'] == 'description list'], reason)
+
+    def native_children(parent):
+        direct = [row for row in rows if row['parent'] == parent['id']]
+        require(parent['child_count'] == len(direct)
+                and all(row['actual_parent'] == parent['id'] and row['position'] == position
+                        and row['pid'] == receipt['pid'] and row['role'] == row['native_role']
+                        and visible_readonly(row) for position, row in enumerate(direct)), reason)
+        return direct
+
+    for row in (title, owner):
+        path = ancestors(index, row)
+        require(receipt['id'] in path, reason)
+        for node in [row, *(index[key] for key in path[:path.index(receipt['id'])])]:
+            parent = index[node['parent']]
+            require(node['actual_parent'] == parent['id'] and node['pid'] == receipt['pid']
+                    and node['role'] == node['native_role'] and visible_readonly(node)
+                    and 0 <= node['position'] < parent['child_count'], reason)
+
+    direct = native_children(owner)
+    output = []
+    offset = 0
+    for label, expected in pairs:
+        require(offset < len(direct), reason)
+        if direct[offset]['native_role'] == 'description term':
+            pair = direct[offset:offset + 2]
+            offset += 2
+        else:
+            require(direct[offset]['native_role'] in LAYOUT_ROLES, reason)
+            pair = native_children(direct[offset])
+            offset += 1
+        require([node['native_role'] for node in pair] == ['description term', 'description value']
+                and values(pair[0]) == {label} and values(pair[1]) == {expected}, reason)
+        output.append(pair)
+    inventory = [row for row in rows if row['native_role'] in ('description term', 'description value')]
+    require(offset == len(direct) and inventory == [row for pair in output for row in pair], reason)
+    return output
+
+
+def detail_pairs(tree, heading, pairs, reason, *, version):
+    title, rows = scoped_after(tree, heading, reason)
+    # Native values belong only to the two definition lists in the bound receipt.
+    if any(row['native_role'] == 'description value' for row in rows):
+        require(heading in ('Confirmed file details', 'Text sources'), reason)
+        return native_detail_pairs(tree, title, rows, pairs, version, reason)
     names = {name for name, _ in pairs}
     terms = [row for row in rows if row['role'] in VALUES and len(values(row)) == 1 and next(iter(values(row))) in names]
     index = index_nodes(tree)
@@ -2332,7 +2378,7 @@ def file_detail_groups(tree, file, comparing=False):
                 ('Save-time lineage', 'Saved from a reviewed CV draft'), ('Draft', lineage['draftId']),
                 ('Saved revision and export claim', lineage['revisionId']), ('Original review', lineage['root']['operationId']),
                 ('Original review digest', lineage['root']['reviewDigest']), ('Exported review digest', lineage['exportedReview']['reviewDigest'])]
-    return [[status], [control], *detail_pairs(tree, 'Confirmed file details', expected, reason)]
+    return [[status], [control], *detail_pairs(tree, 'Confirmed file details', expected, reason, version=version)]
 
 
 def inspect_reason(stage):
@@ -2447,7 +2493,8 @@ def comparison_groups(tree, file, inputs):
     pairs = []
     for number, fact in enumerate(inputs.facts, 1):
         pairs.extend([(f'Profile fact {number}', fact['id']), ('Fact revision', fact['revision'])])
-    return [*groups, [status], [heading], *passages, *detail_pairs(tree, 'Text sources', pairs, reason)]
+    return [*groups, [status], [heading], *passages,
+            *detail_pairs(tree, 'Text sources', pairs, reason, version=file.document.version)]
 
 
 
