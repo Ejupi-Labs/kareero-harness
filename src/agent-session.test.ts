@@ -298,6 +298,87 @@ describe('direct saved-search arrival in the goal session', () => {
     },
   );
 
+  it.each(['unchanged', 'changed matches'] as const)('keeps a focused saved result jump through a passive poll with %s', async mode => {
+    vi.useFakeTimers();
+    const polling = deferred();
+    const running: AgentTurn = {
+      id: requestId, goalId, modelId: model.id, instruction: 'Find a job',
+      contextScope: { includeSessionNote: false, includeSelectedVacancy: false },
+      status: 'running', modelCalls: 1, toolCalls: 0,
+      entries: [{ id: 'instruction', kind: 'instruction', text: 'Find a job', createdAt: at }],
+    };
+    const original = { ...empty(), revision: 1, vacancies: [manualVacancy], turns: [running] };
+    const native = vi.fn<Call>().mockResolvedValueOnce(original).mockReturnValueOnce(polling.promise);
+    const screen = session(native, { openSavedSearch: true });
+    screen.mount();
+    await flush();
+    const jump = screen.button('View 1 saved result');
+    expect(jump).toBeDefined();
+    jump.focus();
+    jump.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(screen.button('View 1 saved result')).toBe(jump);
+    expect(document.activeElement).toBe(jump);
+    expect(jump.getAttribute('aria-disabled')).toBe('true');
+    jump.click();
+    expect(document.activeElement).toBe(jump);
+    polling.resolve(mode === 'unchanged' ? original : { ...original, revision: 2, vacancies: [vacancy] });
+    await flush();
+    const confirmed = screen.button('View 1 saved result');
+    expect(document.activeElement).toBe(confirmed);
+    expect(confirmed.hasAttribute('aria-disabled')).toBe(false);
+    if (mode === 'unchanged') expect(confirmed).toBe(jump);
+    else {
+      expect(confirmed).not.toBe(jump);
+      jump.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+      expect(document.activeElement).toBe(confirmed);
+    }
+    confirmed.click();
+    expect(document.activeElement?.textContent).toBe(mode === 'unchanged' ? manualVacancy.title : vacancy.title);
+    expect(native.mock.calls.map(([name]) => name)).toEqual(['get_goal_agent_session', 'get_goal_agent_session']);
+  });
+
+  it('collapses the reserved shortcut slot after a confirmed empty direct read', async () => {
+    const reading = deferred();
+    const screen = session(vi.fn<Call>().mockReturnValueOnce(reading.promise), { openSavedSearch: true });
+    screen.mount();
+    const input = terms(screen.host);
+    const slot = screen.host.querySelector<HTMLElement>('.agent-saved-jump');
+    expect(slot?.hidden).toBe(false);
+    reading.resolve(empty());
+    await flush();
+    expect(slot?.hidden).toBe(true);
+    expect(document.activeElement).toBe(input);
+  });
+
+  it('withdraws the saved result jump during inspection and restores it on Back after a refresh', async () => {
+    const current = { ...empty(), revision: 1, vacancies: [manualVacancy] };
+    const native = vi.fn<Call>()
+      .mockResolvedValueOnce(current).mockResolvedValueOnce(manualEvidence).mockResolvedValueOnce(current);
+    const screen = session(native, { openSavedSearch: true });
+    screen.mount();
+    await flush();
+    const jump = screen.button('View 1 saved result');
+    expect(jump).toBeDefined();
+    jump.click();
+    screen.button('View saved listing').click();
+    await flush();
+    const detail = document.activeElement;
+    expect(screen.button('View 1 saved result')).toBeUndefined();
+    jump.click();
+    expect(document.activeElement).toBe(detail);
+    screen.button('Check session').click();
+    await flush();
+    expect(screen.button('View 1 saved result')).toBeUndefined();
+    screen.button('Back to saved results').click();
+    expect(document.activeElement).toBe(screen.button('View saved listing'));
+    expect(screen.button('View 1 saved result')).toBeDefined();
+    screen.button('View 1 saved result').click();
+    expect(document.activeElement?.textContent).toBe(manualVacancy.title);
+    expect(native.mock.calls.map(([name]) => name))
+      .toEqual(['get_goal_agent_session', 'get_goal_manual_listing', 'get_goal_agent_session']);
+  });
+
   it('keeps entered terms reachable after a failed first read and does not take focus back from a later successful check', async () => {
     const reading = deferred(), checked = deferred();
     const native = vi.fn<Call>().mockReturnValueOnce(reading.promise).mockReturnValueOnce(checked.promise);
