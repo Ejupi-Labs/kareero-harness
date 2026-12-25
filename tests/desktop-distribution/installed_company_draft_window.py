@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 import re
 import time
+from typing import NamedTuple
 
 from installed_applicant_check import CheckFailure, require
 
@@ -29,6 +30,13 @@ NOTE_PRIVACY = 'Only you see this note. Saving it has no effect on searches.'
 NOTE_SAVING = 'Saving private note…'
 NOTE_SAVED = 'Private note saved.'
 NOTE_STATUSES = ('status', 'status bar')
+NOTE_OUTCOMES = frozenset((
+    NOTE_SAVED, 'Private note removed.',
+    'The private note changed. Read the current note before making another change.',
+    'The note could not be saved. Check its length and use plain text.',
+    'The change is not confirmed. Check the current note.',
+    'The private note is unavailable.',
+))
 TREE_SURFACES = ('today', 'goal-detail', 'followed-companies', 'company-detail', 'private-reason')
 TREE_INVARIANTS = ('desktop', 'roots', 'node', 'owner', 'nodes', 'depth', 'inventory', 'read')
 NOTE_FAULTS = ('control', 'focus', 'text', 'unconfirmed')
@@ -37,6 +45,7 @@ NOTE_REFUSALS = (
     frozenset(f'company-draft-private-note-{step}-{fault}'
               for step in NOTE_STEPS for fault in (*NOTE_FAULTS, *NOTE_TREE_FAULTS))
     | frozenset(f'company-draft-private-note-save-result-{fault}' for fault in ('unconfirmed', *NOTE_TREE_FAULTS))
+    | frozenset(f'company-draft-private-note-save-result-passive-{fault}' for fault in NOTE_TREE_FAULTS)
 )
 TREE_REFUSALS = {
     f'company-draft-tree-{visit}-{surface}-{invariant}': launch
@@ -181,8 +190,8 @@ def snapshot(app, *, visit=None, surface=None):
     return capture_tree(app, visit=visit, surface=surface)
 
 
-def destination_tree(app, *, visit, surface, deadline):
-    return capture_tree(app, visit=visit, surface=surface, readiness_deadline=deadline)
+def destination_tree(app, *, visit, surface, deadline, note_route=None):
+    return capture_tree(app, visit=visit, surface=surface, readiness_deadline=deadline, note_route=note_route)
 
 
 def raw_note_value(desktop, node):
@@ -208,11 +217,11 @@ def exact_inventory(app):
         app._word_draft_exact_inventory = previous
 
 
-def capture_tree(app, *, visit, surface, readiness_deadline=None):
+def capture_tree(app, *, visit, surface, readiness_deadline=None, note_route=None):
     import installed_applicant_window as desktop
 
     readiness = readiness_deadline is not None
-    save_observation = readiness and surface == 'private-note-save'
+    save_observation = note_route is not None
     saved_text = getattr(app, '_word_draft_note_result', None)
     save_inventory = not readiness and isinstance(saved_text, str)
     scoped_tree = visit is not None or surface is not None and not readiness
@@ -254,6 +263,8 @@ def capture_tree(app, *, visit, surface, readiness_deadline=None):
             visited.add(node)
         node.clear_cache()
         check_tree(desktop.belongs(node.get_process_id(), pid), 'owner')
+        if save_observation and path in note_route.pinned:
+            check_tree(node == note_route.pinned[path], 'inventory')
         count = node.childCount
         check_tree(type(count) is int and count >= 0, 'inventory')
         check_tree(count < 1600 - len(records), 'nodes')
@@ -265,7 +276,8 @@ def capture_tree(app, *, visit, surface, readiness_deadline=None):
             name = desktop.normalize(node.name or '') if role in (*NAMED_REGIONS, 'heading') or reading_region else ''
             destination = role in NAMED_REGIONS and name in (OPENING_GOAL, GOAL, SHELF_HEADING, COMPANY_REGION, NOTE_REGION)
             busy = destination and state.contains(desktop.pyatspi.STATE_BUSY)
-            reading_region = reading_region or destination and not busy
+            reading_region = (path == note_route.note[1] or reading_region) if save_observation else (
+                reading_region or destination and not busy)
             text = desktop.get_text(node, writing=True) if role == 'heading' or (reading_region and role in TEXT_CUES) else ''
             row = {
                 'role': role, 'name': name, 'text': text,
@@ -273,20 +285,26 @@ def capture_tree(app, *, visit, surface, readiness_deadline=None):
             }
             if busy:
                 row['states'].add('BUSY')
+            if save_observation and role in BUTTONS:
+                row['states'].update(flag for flag in ('ENABLED', 'SENSITIVE')
+                                     if state.contains(getattr(desktop.pyatspi, 'STATE_' + flag)))
         else:
             row = desktop.describe(node, strict=True) if scoped_tree or save_inventory else desktop.describe(node)
             if row['role'] in NAMED_REGIONS and row['name'] in (OPENING_GOAL, GOAL, SHELF_HEADING, COMPANY_REGION, NOTE_REGION):
                 if node.getState().contains(desktop.pyatspi.STATE_BUSY):
                     row['states'].add('BUSY')
         row.update(path=path, identity=node)
-        if (save_observation or save_inventory) and row['role'] in NAMED_REGIONS and row['name'] == NOTE_REGION:
+        if save_observation:
+            in_note = inside(row, note_route.note[1])
+        elif save_inventory and row['role'] in NAMED_REGIONS and row['name'] == NOTE_REGION:
             in_note = True
         if save_observation and in_note and role in ENTRIES and name == 'Your private note':
             if state.contains(desktop.pyatspi.STATE_EDITABLE):
                 row['states'].add('EDITABLE')
                 row['raw_note'] = raw_note_value(desktop, node)
-        if (save_inventory and in_note and row['role'] in TEXT_CUES and row['role'] not in NOTE_STATUSES
-                and saved_text in values(row)):
+        expected_note = note_route.text if save_observation else saved_text
+        if ((save_observation or save_inventory) and in_note and row['role'] in TEXT_CUES
+                and row['role'] not in NOTE_STATUSES and desktop.normalize(expected_note) in values(row)):
             row['raw_note'] = raw_note_value(desktop, node)
         if not readiness and row['role'] in ENTRIES and row['name'] == 'Your private note':
             if 'EDITABLE' in row['states']:
@@ -336,6 +354,18 @@ def capture_tree(app, *, visit, surface, readiness_deadline=None):
             check_tree(child.getRoleName() == 'heading', 'inventory')
             walk(child, (*path, 0), True, in_note)
             return
+        if save_observation and not reading_region:
+            positions = {target[len(path)] for target in note_route.pinned
+                         if len(target) > len(path) and target[:len(path)] == path}
+            check_tree(all(index < count for index in positions), 'inventory')
+            # Only note-related live regions are relevant beside the pinned route.
+            status_parent = path in (note_route.company[1], note_route.progress[:-1])
+            for index in range(count) if status_parent else sorted(positions):
+                child = node.getChildAtIndex(index)
+                check_tree(child is not None, 'node')
+                if index in positions or child.getRoleName() in NOTE_STATUSES:
+                    walk(child, (*path, index), index not in positions or (*path, index) == note_route.progress)
+            return
         if readiness and role in (*BUTTONS, *ENTRIES, *OPTIONS, *SELECTS, 'heading', 'static'):
             return
         children = inventory(node, count)
@@ -360,9 +390,10 @@ def capture_tree(app, *, visit, surface, readiness_deadline=None):
         roots = [child for child in children if child is not None and desktop.belongs(child.get_process_id(), pid)]
         check_tree(len(roots) == 1, 'roots')
         walk(roots[0], (0,))
-        if readiness:
-            display.clear_cache()
-        inventory_unchanged(display, children)
+        if not save_observation:
+            if readiness:
+                display.clear_cache()
+            inventory_unchanged(display, children)
     except desktop.ACCESS_ERRORS:
         check_tree(False, 'read')
     app.active()
@@ -637,14 +668,37 @@ def note_binding(tree, panel, stage):
     return company, note
 
 
+class NoteSaveRoute(NamedTuple):
+    company: tuple
+    note: tuple
+    editor: tuple
+    pinned: dict
+    progress: tuple
+    description_paths: tuple
+    text: str
+
+
+def note_save_route(tree, panel, current, text):
+    stage = 'control'
+    company, note = note_binding(tree, panel, stage)
+    need('BUSY' not in note['states'], stage)
+    heading = only((row for row in tree if row['role'] == 'heading' and panel[0] in values(row)
+                    and 'VISIBLE' in row['states']), stage)
+    progress = (*note['path'][:-1], note['path'][-1] + 1)
+    pinned = {row['path']: native_binding(row, stage)[0] for row in tree
+              if inside(note, row['path']) or inside(heading, row['path'])
+              or row['path'] == progress and row['role'] in NOTE_STATUSES}
+    description_paths = tuple(row['path'] for row in tree if row['identity'] in current['note_description_targets'])
+    return NoteSaveRoute(native_binding(company, stage), native_binding(note, stage),
+                         native_binding(current, stage), pinned, progress, description_paths, text)
+
+
 def save_verified_note(app, panel, field, text):
     with exact_inventory(app):
         _, tree = focus(app, panel, 'Save note')
     current = scoped_control(tree, panel, 'Your private note', ENTRIES)
     need(current['identity'] == field['identity'] and current.get('raw_note') == text, 'text')
-    company, note = note_binding(tree, panel, 'control')
-    need('BUSY' not in note['states'], 'control')
-    binding = tuple(native_binding(row, 'control') for row in (company, note, current))
+    binding = note_save_route(tree, panel, current, text)
     deadline = time.monotonic() + 15
     app.key('Return')
     return binding, deadline
@@ -663,32 +717,40 @@ def observed_note_status(tree, statuses):
 def note_save_observation(tree, panel, binding, text):
     stage = 'unconfirmed'
     company, note = note_binding(tree, panel, stage)
-    need((native_binding(company, stage), native_binding(note, stage)) == binding[:2], stage)
+    need((native_binding(company, stage), native_binding(note, stage)) == (binding.company, binding.note), stage)
+    observed = {row['path']: row.get('identity') for row in tree}
+    need(all(path in observed and observed[path] == identity for path, identity in binding.pinned.items()), stage)
     local = [row for row in tree if inside(row, note['path'])]
     statuses = [row for row in tree if row['role'] in NOTE_STATUSES and 'VISIBLE' in row['states']
                 and inside(row, company['path'])]
     announcements = observed_note_status(tree, statuses)
     own = [(row, words) for row, words in announcements if row in local]
     outside = [(row, words) for row, words in announcements if row not in local]
-    need(not any(NOTE_SAVED in words for _, words in outside), stage)
-    progress = [(row, words) for row, words in outside if NOTE_SAVING in words]
+    need(not any(NOTE_OUTCOMES & words for _, words in outside), stage)
+    progress = [(row, words) for row, words in outside if row['path'] == binding.progress or NOTE_SAVING in words]
     if 'BUSY' in note['states']:
-        progress_path = (*note['path'][:-1], note['path'][-1] + 1)
         need(not own and len(progress) <= 1 and
-             all(row['path'] == progress_path and words == {NOTE_SAVING} for row, words in progress), stage)
+             all(row['path'] == binding.progress and words == {NOTE_SAVING} for row, words in progress), stage)
         return None
 
     need(not progress and present(local, panel[0]) and present(local, NOTE_PRIVACY), stage)
-    editors = [row for row in local if row['role'] in ENTRIES and row['name'] == 'Your private note'
-               and 'VISIBLE' in row['states']]
+    editors = [row for row in local if row['role'] in ENTRIES and row['name'] == 'Your private note']
+    edits = [row for row in local if row['role'] in BUTTONS and row['name'] == 'Edit note'
+             and 'VISIBLE' in row['states']]
     if editors:
         editor = only(editors, stage)
-        need(not own and native_binding(editor, stage) == binding[2] and 'EDITABLE' in editor['states']
-             and editor.get('raw_note') == text, stage)
+        need(not own and not edits and native_binding(editor, stage) == binding.editor
+             and {'VISIBLE', 'EDITABLE'} <= editor['states'] and editor.get('raw_note') == text, stage)
         return None
     status, words = only(own, stage)
     need(words == {NOTE_SAVED}, stage)
-    return native_binding(status, stage)
+    reading = only((row for row in local if row['role'] in TEXT_CUES and row['role'] not in NOTE_STATUSES
+                    and 'VISIBLE' in row['states'] and row.get('raw_note') == text
+                    and not any(inside(row, path) for path in binding.description_paths)
+                    and not any(inside(row, item['path']) for item in statuses)), stage)
+    edit = only(edits, stage)
+    need(ENABLED <= edit['states'], stage)
+    return tuple(native_binding(row, stage) for row in (status, reading, edit))
 
 
 @contextmanager
@@ -704,26 +766,31 @@ def exact_note_result(app, text):
 
 def await_note_save(app, panel, binding, deadline, text):
     stage = 'unconfirmed'
-    status = None
+    result = None
     while time.monotonic() < deadline:
-        tree = destination_tree(app, visit=None, surface='private-note-save', deadline=deadline)
+        try:
+            tree = destination_tree(app, visit=None, surface='private-note-save', deadline=deadline, note_route=binding)
+        except _UnscopedTreeFailure as failure:
+            if failure.invariant not in TREE_INVARIANTS:
+                raise
+            raise CheckFailure(f'company-draft-passive-tree-{failure.invariant}') from None
         need(time.monotonic() < deadline, stage)
-        status = note_save_observation(tree, panel, binding, text)
-        if status is not None:
+        result = note_save_observation(tree, panel, binding, text)
+        if result is not None:
             break
         time.sleep(.10)
-    need(status is not None and time.monotonic() < deadline, stage)
+    need(result is not None and time.monotonic() < deadline, stage)
 
     with exact_note_result(app, text):
         tree = snapshot(app)
-    need(time.monotonic() < deadline and note_save_observation(tree, panel, binding, text) == status, stage)
-    local = scope(tree, panel, stage)
-    status_row = only((row for row in local if (row.get('identity'), row['path']) == status), stage)
-    only((row for row in local if row['role'] in TEXT_CUES and row['role'] not in NOTE_STATUSES
-          and 'VISIBLE' in row['states'] and not inside(row, status_row['path']) and row.get('raw_note') == text), stage)
-    edit = only((row for row in local if row['role'] in BUTTONS and row['name'] == 'Edit note'
-                 and 'VISIBLE' in row['states']), stage)
-    need(ENABLED <= edit['states'] and time.monotonic() < deadline, stage)
+    try:
+        confirmed = note_save_observation(tree, panel, binding, text)
+    except CheckFailure as failure:
+        if str(failure) != 'company-draft-unconfirmed':
+            raise
+        raise _UnscopedTreeFailure('inventory') from None
+    if confirmed != result or time.monotonic() >= deadline:
+        raise _UnscopedTreeFailure('inventory')
 
 
 def opened_note_evidence(app, panel, stage, *words):

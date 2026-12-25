@@ -47,12 +47,16 @@ class RouteReceiptTests(unittest.TestCase):
                        observations=list(expected[:end]),
                        viewports=[{'width': 960, 'height': 700}] * 2,
                        evidence={key: 'e' * 64 for key in ('enrollment', 'genesis', 'originals')})
-        self.assertEqual(check.valid_receipt(receipt, route, pins, 0), receipt)
+        for fault in ('unconfirmed', 'passive-tree-inventory', 'passive-tree-read', 'tree-read', 'tree-inventory'):
+            with self.subTest(fault=fault):
+                bounded = {**receipt, 'reason': f'company-draft-private-note-save-result-{fault}'}
+                self.assertEqual(check.valid_receipt(bounded, route, pins, 0), bounded)
         for observations in (expected[:end - 1], expected[:end + 1], expected[:expected.index('reader-window') + 1]):
             changed = {**receipt, 'observations': list(observations)}
             self.assertIsNone(check.valid_receipt(changed, route, pins, 0))
-        changed = {**receipt, 'reason': 'company-draft-private-note-save-result-native-address'}
-        self.assertIsNone(check.valid_receipt(changed, route, pins, 0))
+        for fault in ('native-address', 'passive-tree-native-address'):
+            changed = {**receipt, 'reason': f'company-draft-private-note-save-result-{fault}'}
+            self.assertIsNone(check.valid_receipt(changed, route, pins, 0))
 
     def test_initial_note_tree_reasons_are_closed_and_bound_to_the_failed_writer_prefix(self):
         route = check.DRAFT_ROUTE

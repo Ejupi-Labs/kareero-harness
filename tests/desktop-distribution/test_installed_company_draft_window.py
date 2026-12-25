@@ -579,10 +579,11 @@ class CompanyDraftWindowTests(unittest.TestCase):
                 inspected = iter(probes)
                 current_time = 100
 
-                def passive(_, *, visit, surface, deadline):
+                def passive(_, *, visit, surface, deadline, note_route):
                     nonlocal current_time
                     app.key.assert_called_once_with('Return')
                     self.assertEqual(deadline, 115)
+                    self.assertEqual(note_route.progress, (0, 2))
                     observed = next(inspected)
                     if fault == 'passive inventory failure':
                         raise driver._UnscopedTreeFailure('inventory')
@@ -662,10 +663,13 @@ class CompanyDraftWindowTests(unittest.TestCase):
         desktop.pyatspi.STATE_ENABLED = 'enabled'
         desktop.pyatspi.STATE_SENSITIVE = 'sensitive'
         desktop.normalize = lambda value: ' '.join(value.split())
-        desktop.get_text = lambda item, **kwargs: desktop.normalize(item.name)
+        desktop.get_text = lambda item, **kwargs: desktop.normalize(raw_text if item is reading else item.name)
         desktop._writing_value = lambda item: item.queryText().getText(0, -1)
         field = accessible('entry', 'Your private note')
-        binding = ((company, (0, 0)), (note, (0, 0, 2)), (field, (0, 0, 2, 3)))
+        pinned = {(0,): root, (0, 0): company, (0, 0, 0): company.getChildAtIndex(0),
+                  (0, 0, 2): note, (0, 0, 3): progress}
+        binding = driver.NoteSaveRoute((company, (0, 0)), (note, (0, 0, 2)), (field, (0, 0, 2, 3)),
+                                       pinned, (0, 0, 3), ((0, 0, 2, 1), (0, 0, 2, 2)), raw_text)
         with (patch.dict(sys.modules, {'installed_applicant_window': desktop}),
               patch.object(driver, 'snapshot', side_effect=driver._UnscopedTreeFailure('read')) as full,
               patch.object(driver.time, 'monotonic', return_value=100),
