@@ -84,7 +84,7 @@ class VisitControls(unittest.TestCase):
 
         self.assertEqual(len(PRE_PACKET_REASONS), 12)
         self.assertEqual(LIBRARY_REASONS, {'word-copy-library-' + phase for phase in
-                                         ('heading', 'file', 'checkbox', 'selection', 'role', 'cv')})
+                                         ('heading', 'file', 'caption', 'checkbox', 'selection', 'role', 'cv')})
         for word_copy in (False, True):
             mode = 'word-copy' if word_copy else None
             pins = SimpleNamespace(variant=mode, fields=lambda: {'syntheticPin': 'a' * 64})

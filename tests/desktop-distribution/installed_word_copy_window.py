@@ -13,7 +13,7 @@ PRE_PACKET_REASONS = frozenset(f'word-copy-{stage}-{detail}'
     for stage in ('draft-back', 'preparation-back', 'review-documents', 'save-packet')
     for detail in ('unreached', 'unavailable', 'lost'))
 LIBRARY_REASONS = frozenset('word-copy-library-' + phase for phase in (
-    'heading', 'file', 'checkbox', 'selection', 'role', 'cv',
+    'heading', 'file', 'caption', 'checkbox', 'selection', 'role', 'cv',
 ))
 REASONS = frozenset('word-copy-' + phase for phase in (
     'original', 'library', 'review', 'save', 'packet', 'reader', 'panel', 'result', 'restart',
@@ -187,29 +187,64 @@ def guarded_button(tree, heading, label, phase, *, optional=False):
     return button(scope, label, phase)
 
 
+def caption_words(row):
+    return {' '.join(value.split()) for value in cv.values(row) if value.strip()}
+
+
 def library_choice(tree, document):
     heading, scope = section(tree, 'Saved documents', 'library-heading')
-    caption = f'{document.filename} · DOCX Version {document.version}'
-    file = leaf(tree, caption, 'library-file', scope)
+    filename = ' '.join(f'{document.filename} · DOCX'.split())
+    version = f'Version {document.version}'
+    caption = f'{filename} {version}'
     index = cv.index_nodes(tree)
-    caption_ids = {row['id'] for row in scope if cv.values(row) == {caption} and
-                   (row == file or row['id'] in cv.ancestors(index, file))}
+    readable = [row for row in scope if row['role'] in cv.VALUES]
+    require(any(caption_words(row) & {caption, version} for row in readable), 'library-file')
+
     checkboxes = [row for row in scope if row['native_role'] in cv.CHECKBOXES and VISIBLE <= row['states']]
-    choice = unique((row for row in checkboxes if caption_ids.intersection(row['label_ids'])), 'library-checkbox')
-    require(choice['name'] == caption and len(choice['label_ids']) == 1, 'library-checkbox')
+    choice = unique((row for row in checkboxes if ' '.join(row['name'].split()) == caption), 'library-checkbox')
+    require(len(choice['label_ids']) == 1, 'library-checkbox')
+    caption_id = choice['label_ids'][0]
+    target = index.get(caption_id)
+    row_id = choice['parent']
+    require(target in readable and row_id != heading['parent'] and
+            target['parent'] == target['actual_parent'] == row_id == choice['actual_parent'] and
+            target['pid'] == choice['pid'] and
+            all(caption_id not in row['label_ids'] for row in checkboxes if row != choice), 'library-checkbox')
+
+    parts = [row for row in cv.children(tree, target) if cv.values(row)]
+    projection = [caption_words(row) for row in parts]
+    target_words = caption_words(target)
+    intact = target_words in (set(), {caption}) and projection == [{caption}]
+    intact = intact or (target_words == {caption} and not parts)
+    split = target_words in (set(), {caption}) and projection == [{filename}, {version}]
+    require(intact or split, 'library-caption')
+    target_ancestors = cv.ancestors(index, target)
+    for row in (target, *parts):
+        ancestors = cv.ancestors(index, row)
+        local_path = [row, *(index[key] for key in ancestors[:ancestors.index(row_id)])]
+        require(row['role'] in cv.VALUES and all(
+            node['pid'] == target['pid'] and VISIBLE <= node['states'] and
+            not {'EDITABLE', 'DEFUNCT'} & node['states'] and node['parent'] == node['actual_parent']
+            for node in local_path
+        ) and not any('EDITABLE' in index[key]['states'] for key in ancestors), 'library-caption')
+    require(not any(
+        row != target and row['id'] not in target_ancestors and
+        caption_id not in cv.ancestors(index, row) and caption_words(row) in ({caption}, {version})
+        and VISIBLE <= row['states'] for row in readable
+    ), 'library-caption')
     require(not any('CHECKED' in row['states'] for row in checkboxes if row != choice), 'library-selection')
     roles = [row for row in tree if row['native_role'] in cv.SELECTS and VISIBLE <= row['states']
-             and (row in scope or caption_ids.intersection(row['label_ids']) or
-                  row['name'] == f'Use as {caption}')]
+             and (row in scope or caption_id in row['label_ids'] or
+                  ' '.join(row['name'].split()) == f'Use as {caption}')]
     if not roles:
         return choice, None
     role = unique(roles, 'library-role')
     labels = set(role['label_ids'])
-    require(role in scope and role['name'] == f'Use as {caption}'
-            and len(role['label_ids']) == len(labels) == 2 and len(labels & caption_ids) == 1, 'library-role')
-    label = index.get(next(iter(labels - caption_ids)))
+    require(role in scope and ' '.join(role['name'].split()) == f'Use as {caption}'
+            and len(role['label_ids']) == len(labels) == 2 and caption_id in labels, 'library-role')
+    label = index.get(next(iter(labels - {caption_id})))
     require(label in scope and cv.values(label) == {'Use as'} and VISIBLE <= label['states'], 'library-role')
-    common = set(cv.ancestors(index, choice)) & set(cv.ancestors(index, role)) & set(cv.ancestors(index, label))
+    common = set(target_ancestors) & set(cv.ancestors(index, role)) & set(cv.ancestors(index, label))
     require(any(heading['parent'] in cv.ancestors(index, index[node]) for node in common), 'library-role')
     return choice, role
 
@@ -249,9 +284,17 @@ def pick_document(journey, document):
     initial, _ = bound
     require('CHECKED' not in initial['states'], 'library-selection')
 
+    def same_choice(current):
+        return all(current[key] == initial[key] for key in ('id', 'parent', 'actual_parent', 'label_ids'))
+
+    def current_library_choice(tree):
+        heading, _ = section(tree, 'Saved documents', 'library-heading')
+        require(cv.form_context(tree, heading, 'Saved documents') == library_context, 'library-heading')
+        return library_choice(tree, document)
+
     def unchecked(tree):
-        current, role = library_choice(tree, document)
-        require(current['id'] == initial['id'] and role is None and
+        current, role = current_library_choice(tree)
+        require(same_choice(current) and role is None and
                 'CHECKED' not in current['states'], 'library-selection')
         return [current]
 
@@ -263,8 +306,9 @@ def pick_document(journey, document):
             cv.AVAILABLE <= current['states'] and in_view(current, view), 'library-selection')
     journey.key('space')
 
-    def after_choice(tree):
-        checkbox, role = library_choice(tree, document)
+    def after_choice(tree, *, redraw=False):
+        checkbox, role = current_library_choice(tree)
+        require(redraw or same_choice(checkbox), 'library-selection')
         if 'CHECKED' not in checkbox['states']:
             return None
         return checkbox, role
@@ -298,7 +342,7 @@ def pick_document(journey, document):
     command('xdotool', 'key', '--clearmodifiers', 'Down', reason='campaign-input')
 
     def selected(tree, check_focus=False):
-        bound = after_choice(tree)
+        bound = after_choice(tree, redraw=True)
         require(bound is not None and bound[1] is not None, 'library-cv')
         current = bound[1]
         # The packet may redraw on role change. Prove the same library,
