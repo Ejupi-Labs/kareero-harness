@@ -304,6 +304,52 @@ class PacketWindow(unittest.TestCase):
                     with self.assertRaises(actor.CopyFailure):
                         actor.library_choice(tree, FILE)
 
+    def test_opt_in_snapshot_validates_description_relations_before_discarding_foreign_rows(self):
+        for fault in (None, 'foreign description for', 'foreign described by', 'foreign label for',
+                      'missing description for inventory', 'missing described by inventory',
+                      'missing label for inventory'):
+            with self.subTest(fault=fault):
+                tree = wrapped_library()
+                tree[0].update(parent='document', actual_parent='document')
+                prefix = [
+                    dict(row('application', None, 'application', 'Kareero'), pid=42),
+                    dict(row('frame', 'application', 'frame', 'Kareero'), pid=42),
+                    row('document', 'frame', 'document web'),
+                ]
+                outside = row('outside', 'application', 'label', 'Other file caption')
+                if fault == 'foreign description for':
+                    outside['description_for_ids'] = ('role',)
+                elif fault == 'foreign described by':
+                    outside.update(role='grouping', native_role='grouping', description_ids=('caption',))
+                elif fault == 'foreign label for':
+                    outside['label_for_ids'] = ('role',)
+                elif fault == 'missing description for inventory':
+                    outside.pop('description_for_ids')
+                elif fault == 'missing described by inventory':
+                    outside.pop('description_ids')
+                elif fault == 'missing label for inventory':
+                    outside.pop('label_for_ids')
+                projected = [*prefix, *tree]
+                rows = [*projected, outside]
+                view = (0, 0, 100, 100)
+                app = SimpleNamespace(process=SimpleNamespace(pid=42), snapshot=Mock(return_value=(rows, view)))
+                journey = actor.cv.Journey(app, Mock())
+                journey.after_draft = True
+                journey.word_choice_inverse_labels = True
+                if fault is None:
+                    self.assertEqual(journey.snapshot(), (projected, view))
+                    self.assertEqual(actor.library_choice(projected, FILE)[1]['id'], 'role')
+                else:
+                    with self.assertRaisesRegex(actor.cv.WindowFailure, '^campaign-draft-tree-projection$'):
+                        journey.snapshot()
+                app.snapshot.assert_called_once_with(today=True, interactive=True,
+                                                     interactive_diagnostics=True, inverse_labels=True)
+
+                app.snapshot.reset_mock()
+                ordinary = actor.cv.Journey(app, Mock())
+                self.assertEqual(ordinary.snapshot(), (projected, view))
+                app.snapshot.assert_called_once_with(today=True, interactive=True)
+
     def test_legend_projection_can_split_visible_prefix_and_exact_local_suffix_without_renaming_group(self):
         for fault in ('none', 'reversed', 'crossed parent', 'wrong suffix', 'wrong native group name'):
             with self.subTest(fault=fault):
