@@ -26,6 +26,7 @@ from installed_inbox_check import (CheckFailure, FIREFOX_EMPTY_NATIVE_REASONS, F
                                    FIREFOX_PREOPEN, FIREFOX_PREOPEN_NATIVE_DETAILS, FIREFOX_RETURN_MENU, FIREFOX_STEPS,
                                    QuitChoiceReason, QuitChoiceStage, firefox_quit_choice_refusal,
                                    QuitPermissionReason, QuitPermissionStage, firefox_quit_permission_refusal,
+                                   QuitNoticeScope, QuitNoticeEvidence, firefox_quit_notice_refusal,
                                    paired_diagnostic_reason, require)
 
 
@@ -2084,6 +2085,45 @@ def close_notification_inventory(rows, tree, reason):
             [((path, address, owner), visible) for path, (address, owner, role), visible in tree.nodes
              if role == "notification"], reason)
     return notifications
+
+
+def quit_notice_evidence(rows, chrome, tree, notice, owner):
+    # The complete inventory is already held. A row absent from either
+    # representation cannot describe an inactive notification.
+    branch = [row for row in chrome if row is notice or descends(row, notice)]
+    path = notice["path"]
+    structured = {(slot, address, pid, role, visible)
+                  for slot, (address, pid, role), visible in tree.nodes if slot[:len(path)] == path}
+    projected = {(row["path"], row.get("native_path"), row.get("owner"), row["role"], VISIBLE <= row["states"])
+                 for row in branch}
+    if (not branch or len(projected) != len(branch) or projected != structured
+            or any(row.get("owner") != owner or not row.get("native_path") or "DEFUNCT" in row["states"] or
+                   row is not notice and not picker_descendant(row, notice) for row in branch)
+            or any(picker_descendant(row, notice) and row not in branch for row in rows)):
+        return QuitNoticeEvidence.AMBIGUOUS
+
+    marks = set().union(*(row.get("permission_marks", ()) for row in branch))
+    if "contradictory" in marks:
+        return QuitNoticeEvidence.AMBIGUOUS
+    wording = set().union(*(caption_values(row) | {row["description"]} for row in branch))
+    if marks or wording.intersection((*PERMISSION_LABELS, *PERMISSION_ITEMS, *PERMISSION_ACTIONS,
+                                     PERMISSION_CAPTION, PERMISSION_CAPTION_SUFFIX)):
+        return QuitNoticeEvidence.PERMISSION
+
+    interactive = any(permission_interactive(row) or "ACTIVE" in row["states"] for row in branch)
+    if (not interactive and len(branch) == 1 and notice.get("empty_native") is True
+            and notice.get("permission_marks_complete") is True):
+        try:
+            prove_empty_notification(rows, chrome, notice)
+        except CheckFailure:
+            pass
+        else:
+            return QuitNoticeEvidence.INACTIVE_EMPTY
+    if interactive or any(VISIBLE <= row["states"] for row in branch):
+        return QuitNoticeEvidence.ACTIVE
+    if any(word.replace("\ufffc", "").strip() for word in wording):
+        return QuitNoticeEvidence.RETAINED
+    return QuitNoticeEvidence.AMBIGUOUS
 
 
 def require_no_retired_permission_branch(tree, prior, empty, reason):
@@ -5017,7 +5057,12 @@ class FirefoxSession:
             known.add(original.identity[1:])
         if len(notices) == 1 and original is None:
             require(native_identity(notices[0])[1:] in known, refusal("identity"))
-        require(all(native_identity(notice)[1:] in known for notice in notices), competing(QuitPermissionReason.NOTIFICATION))
+        unknown = [notice for notice in notices if native_identity(notice)[1:] not in known]
+        if unknown:
+            scope = QuitNoticeScope.SOLE if len(notices) == 1 else QuitNoticeScope.ADDITIONAL
+            evidence = {quit_notice_evidence(rows, chrome, tree, notice, self.process.pid) for notice in unknown}
+            category = next(iter(evidence)) if len(evidence) == 1 else QuitNoticeEvidence.AMBIGUOUS
+            raise CheckFailure(firefox_quit_notice_refusal(stage, scope, category))
         if not notices:
             clear_fragments(chrome)
             require_no_retired_permission_branch(tree, prior, None, refusal("departure"))

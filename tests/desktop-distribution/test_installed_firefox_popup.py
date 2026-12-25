@@ -7011,6 +7011,48 @@ class FirefoxPopupControls(unittest.TestCase):
                 self.assertEqual(session.snapshot.call_count, len(prefix) + 1)
                 session.process.wait.assert_not_called()
 
+    def test_unrecognized_notice_classifies_only_the_current_owned_inventory_and_never_acts(self):
+        for fault in ("inactive-empty", "active", "permission", "retained", "ambiguous", "foreign"):
+            for additional in (False, True):
+                with self.subTest(fault=fault, additional=additional):
+                    session, clean, empty, _, _ = self.completed_permission_close(blank=True)
+                    frame = clean[1]
+                    original = next(item for item in empty if item["role"] == "notification")
+                    notice = dict(original, path=(0, 0, 3 if additional else 2), native_path="/unrecognized")
+                    parent = (*notice["ancestors"], ("notification", notice["name"]))
+                    nested = []
+                    if fault == "active":
+                        nested.append(dict(row("", "button", ancestors=parent, visible=False, focused=True),
+                                           path=(*notice["path"], 0), native_path="/active", owner=PID))
+                    elif fault == "permission":
+                        nested.append(dict(row("Allow", "button", ancestors=parent, visible=False),
+                                           path=(*notice["path"], 0), native_path="/choice", owner=PID))
+                    elif fault == "retained":
+                        nested.append(dict(row("Other content", ancestors=parent, visible=False),
+                                           path=(*notice["path"], 0), native_path="/content", owner=PID))
+                    elif fault == "ambiguous":
+                        notice["empty_native"] = False
+                        notice["states"] = set()
+                    elif fault == "foreign":
+                        nested.append(dict(row("Other content", ancestors=parent, visible=False),
+                                           path=(*notice["path"], 0), native_path="/foreign", owner=PID + 1))
+                    if nested:
+                        notice["states"] = set()
+                        notice["empty_native"] = False
+                    observed = [*clean, *([original] if additional else []), notice, *nested]
+                    self.extension_structure(observed)
+                    # Pass the same already matched data as close_panel, without
+                    # simulating a second snapshot or another key.
+                    context = firefox.permission_context(observed, PID)
+                    tree = firefox.native_menu_tree(observed, context, PID, "test-fixture")
+                    scope = "additional" if additional else "sole"
+                    category = "ambiguous" if fault == "foreign" else fault
+                    session.snapshot = Mock(side_effect=AssertionError("used a second observation"))
+                    with self.failure(f"firefox-close-permission-before-dismissal-notification-{scope}-{category}"):
+                        session.prequit_permission_clear(observed, frame, tree, firefox.QuitPermissionStage.BEFORE_DISMISSAL)
+                    session.snapshot.assert_not_called()
+                    session.key.assert_not_called()
+
     def test_other_competing_permission_branches_preserve_the_observation_phase(self):
         for stage, detail in (
             (stage, detail) for stage in firefox.QuitPermissionStage
@@ -7034,7 +7076,8 @@ class FirefoxPopupControls(unittest.TestCase):
                 with (patch.object(firefox, "close_notification_inventory", return_value=notices),
                       patch.object(firefox, "disputed_permission_window", return_value=detail == "window"),
                       patch.object(firefox, "permission_offer", return_value=(disputed, None)),
-                      self.failure(f"firefox-close-permission-{stage.value}-{detail}")):
+                      self.failure(f"firefox-close-permission-{stage.value}-" +
+                                   ("notification-sole-ambiguous" if detail == "notification" else detail))):
                     session.prequit_permission_clear(rows, frame, tree, stage)
                 session.key.assert_not_called()
 

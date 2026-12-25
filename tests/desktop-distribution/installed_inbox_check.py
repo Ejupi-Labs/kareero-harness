@@ -368,12 +368,31 @@ def firefox_quit_permission_refusal(stage: QuitPermissionStage, reason: QuitPerm
     return f"firefox-close-permission-{stage.value}-{reason.value}"
 
 
+class QuitNoticeScope(Enum):
+    SOLE = "sole"
+    ADDITIONAL = "additional"
+
+
+class QuitNoticeEvidence(Enum):
+    ACTIVE = "active"
+    PERMISSION = "permission"
+    RETAINED = "retained"
+    INACTIVE_EMPTY = "inactive-empty"
+    AMBIGUOUS = "ambiguous"
+
+
+def firefox_quit_notice_refusal(stage: QuitPermissionStage, scope: QuitNoticeScope, evidence: QuitNoticeEvidence) -> str:
+    return f"firefox-close-permission-{stage.value}-notification-{scope.value}-{evidence.value}"
+
+
 FIREFOX_CLOSE_ACTOR_DETAILS = (
     "generation", "window-focus", "tree-acquisition", "application-registration", "frame-caption",
     "application-name", "viewport", "native-topology", "tab-inventory", "tab-selection",
 )
 FIREFOX_CLOSE_ACTOR_REFUSALS = frozenset({
     *(firefox_quit_permission_refusal(stage, reason) for stage in QuitPermissionStage for reason in QuitPermissionReason),
+    *(firefox_quit_notice_refusal(stage, scope, evidence) for stage in QuitPermissionStage
+      for scope in QuitNoticeScope for evidence in QuitNoticeEvidence),
     *(firefox_quit_choice_refusal(stage, reason) for stage in QuitChoiceStage for reason in QuitChoiceReason),
     "firefox-close-before-reactivation",
     *(f"firefox-close-before-panel-{detail}" for detail in

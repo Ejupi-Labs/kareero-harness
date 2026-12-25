@@ -55,6 +55,12 @@ class InstalledInboxReceiptTests(unittest.TestCase):
         phased = {f'firefox-close-permission-{phase}-{detail}'
                   for phase in ('before-dismissal', 'after-dismissal', 'final')
                   for detail in ('window', 'notification', 'fragment', 'structural-mark', 'retained-offer')}
+        notices = {f'firefox-close-permission-{phase}-notification-{scope}-{kind}'
+                   for phase in ('before-dismissal', 'after-dismissal', 'final')
+                   for scope in ('sole', 'additional')
+                   for kind in ('active', 'permission', 'retained', 'inactive-empty', 'ambiguous')}
+        self.assertEqual({reason for reason in check.FIREFOX_CLOSE_ACTOR_REFUSALS if '-notification-' in reason}, notices)
+        phased |= notices
         self.assertTrue(phased <= check.FIREFOX_CLOSE_ACTOR_REFUSALS)
         for reason in sorted(check.FIREFOX_CLOSE_ACTOR_REFUSALS):
             if not reason.startswith('firefox-close-before-panel-') and reason not in phased:
