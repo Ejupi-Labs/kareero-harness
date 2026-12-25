@@ -41,7 +41,10 @@ TREE_SURFACES = ('today', 'goal-detail', 'followed-companies', 'company-detail',
 TREE_INVARIANTS = ('desktop', 'roots', 'node', 'owner', 'nodes', 'depth', 'inventory', 'read')
 NOTE_FAULTS = ('control', 'focus', 'text', 'unconfirmed')
 NOTE_TREE_FAULTS = tuple(f'tree-{invariant}' for invariant in TREE_INVARIANTS)
-PASSIVE_NOTE_INVARIANTS = (*TREE_INVARIANTS, 'pinned-object', 'child-count', 'busy-heading', 'pinned-slot')
+PASSIVE_NOTE_READ_PHASES = ('desktop-root', 'retained-route', 'adjacent-status', 'retained-busy-heading',
+                            'local-status', 'local-note-body')
+PASSIVE_NOTE_INVARIANTS = (*TREE_INVARIANTS, 'pinned-object', 'child-count', 'busy-heading', 'pinned-slot',
+                           *(f'read-{phase}' for phase in PASSIVE_NOTE_READ_PHASES))
 PASSIVE_NOTE_FAULTS = tuple(f'passive-tree-{invariant}' for invariant in PASSIVE_NOTE_INVARIANTS)
 NOTE_REFUSALS = (
     frozenset(f'company-draft-private-note-{step}-{fault}'
@@ -262,7 +265,19 @@ def capture_tree(app, *, visit, surface, readiness_deadline=None, note_route=Non
         check_tree(count < remaining, 'nodes')
         return count
 
-    def walk(node, path, reading_region=False, in_note=False):
+    read_phase = 'desktop-root'
+
+    def walk(node, path, reading_region=False, in_note=False, *, busy_heading=False, status_content=False):
+        nonlocal read_phase
+        local_phase = 'retained-route'
+        if save_observation:
+            if busy_heading:
+                local_phase = 'retained-busy-heading'
+            elif status_content or reading_region and not in_note:
+                local_phase = 'local-status'
+            elif in_note and path not in note_route.pinned:
+                local_phase = 'local-note-body'
+        read_phase = local_phase
         check_tree(node is not None, 'node')
         remaining = 1600 - len(records)
         check_tree(remaining > 0, 'nodes')
@@ -280,6 +295,8 @@ def capture_tree(app, *, visit, surface, readiness_deadline=None, note_route=Non
             stage = 'unconfirmed' if save_observation else 'goal' if surface == 'goal-detail' else 'company'
             need(time.monotonic() < readiness_deadline, stage)
             role = node.getRoleName()
+            if save_observation and role in NOTE_STATUSES and (reading_region or path == note_route.progress):
+                local_phase = read_phase = 'local-status'
             state = node.getState()
             name = desktop.normalize(node.name or '') if role in (*NAMED_REGIONS, 'heading') or reading_region else ''
             destination = role in NAMED_REGIONS and name in (OPENING_GOAL, GOAL, SHELF_HEADING, COMPANY_REGION, NOTE_REGION)
@@ -362,15 +379,19 @@ def capture_tree(app, *, visit, surface, readiness_deadline=None, note_route=Non
                 if save_observation:
                     count = required_child_count(node, remaining)
                 check_tree(count > 0, 'node')
+            if save_observation:
+                read_phase = 'retained-busy-heading'
             child = node.getChildAtIndex(0)
             check_tree(child is not None, 'node')
             check_tree(desktop.belongs(child.get_process_id(), pid), 'owner')
             check_tree(child.getRoleName() == 'heading', 'busy-heading' if save_observation else 'inventory')
-            walk(child, heading_path, True, in_note)
+            walk(child, heading_path, True, in_note, busy_heading=True)
             return
         if save_observation and role in (*BUTTONS, *ENTRIES, *OPTIONS, *SELECTS, 'heading', 'static'):
             return
         if save_observation:
+            if reading_region and path == note_route.note[1]:
+                local_phase = read_phase = 'local-note-body'
             count = required_child_count(node, remaining)
         if save_observation and not reading_region:
             positions = {target[len(path)] for target in note_route.pinned
@@ -379,6 +400,7 @@ def capture_tree(app, *, visit, surface, readiness_deadline=None, note_route=Non
             # Only note-related live regions are relevant beside the pinned route.
             status_parent = path in (note_route.company[1], note_route.progress[:-1])
             for index in range(count) if status_parent else sorted(positions):
+                read_phase = 'retained-route' if index in positions else 'adjacent-status'
                 child = node.getChildAtIndex(index)
                 check_tree(child is not None, 'node')
                 if index in positions or child.getRoleName() in NOTE_STATUSES:
@@ -389,7 +411,7 @@ def capture_tree(app, *, visit, surface, readiness_deadline=None, note_route=Non
         children = inventory(node, count)
         start = len(records)
         for index, child in enumerate(children):
-            walk(child, (*path, index), reading_region, in_note)
+            walk(child, (*path, index), reading_region, in_note, status_content=local_phase == 'local-status')
         if not readiness and row['role'] in SELECTS:
             row['selected'].update(option['name'] for option in records[start:]
                                    if option['role'] in OPTIONS and 'SELECTED' in option['states'])
@@ -413,7 +435,7 @@ def capture_tree(app, *, visit, surface, readiness_deadline=None, note_route=Non
                 display.clear_cache()
             inventory_unchanged(display, children)
     except desktop.ACCESS_ERRORS:
-        check_tree(False, 'read')
+        check_tree(False, f'read-{read_phase}' if save_observation else 'read')
     app.active()
     bound = getattr(app, '_word_draft_company', None)
     if not readiness and not save_inventory and bound is not None:
