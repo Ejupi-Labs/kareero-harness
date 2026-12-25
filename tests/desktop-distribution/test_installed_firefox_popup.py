@@ -6377,7 +6377,7 @@ class FirefoxPopupControls(unittest.TestCase):
                 with patch.object(firefox.time, "monotonic", return_value=100):
                     session.close()
                 self.assertEqual(calls.mock_calls[:4], [
-                    call.surface(), call.surface(), call.key("ctrl+q", "firefox-close-input"), call.wait(timeout=2)])
+                    call.surface(), call.surface(bind_tabs=True), call.key("ctrl+q", "firefox-close-input"), call.wait(timeout=2)])
                 if exits:
                     self.assertEqual(len(calls.mock_calls), 4)
                 else:
@@ -6511,7 +6511,7 @@ class FirefoxPopupControls(unittest.TestCase):
                 (tab["path"], tab["native_path"], PID, "page tab", True),
                 ((index, 0, 1), "/hidden-tab", PID, "page tab", False),
             )
-            return [app, frame, tab]
+            return self.current_close_tabs([app, frame, tab])
 
         original = rows_at(1)
         context = firefox.permission_context(original, PID)
@@ -6521,16 +6521,13 @@ class FirefoxPopupControls(unittest.TestCase):
         return session, rows_at
 
     def without_selected_fixture(self, rows, *, remove=False):
-        _, frame, tab = rows
+        _, frame, tab, hidden_tab = rows
         tab["states"].remove("SELECTED")
         root, _, hidden = frame["native_tree"]
-        hidden_tab = dict(row("Another tab", "page tab", ancestors=tab["ancestors"], visible=False),
-                          path=hidden[0], native_path=hidden[1], owner=PID)
         if remove:
             hidden_tab["path"] = tab["path"]
             frame["native_tree"] = (root, (hidden_tab["path"], *hidden[1:]))
             rows.remove(tab)
-        rows.append(hidden_tab)
         return rows
 
     def test_close_never_requests_exit_without_a_selected_fixture(self):
@@ -6557,7 +6554,9 @@ class FirefoxPopupControls(unittest.TestCase):
                     if reason is None:
                         session.close()
                     else:
-                        with self.failure(reason):
+                        expected = ("firefox-close-after-tab-retirement-timeout"
+                                    if remove and reason == "firefox-close-after-tab-selection" else reason)
+                        with self.failure(expected):
                             session.close()
                     self.assertEqual(session.snapshot.call_count, 3)
                     session.key.assert_called_once_with("ctrl+q", "firefox-close-input")
@@ -6565,7 +6564,7 @@ class FirefoxPopupControls(unittest.TestCase):
                     self.assertEqual("firefox-closed" in session.observations, reason is None)
 
     def retiring_tab_rows(self, rows, survivors):
-        _, frame, tab = rows
+        _, frame, tab, other = rows
         root, selected, hidden = frame["native_tree"]
         nodes = [root]
         if "selected" in survivors:
@@ -6574,16 +6573,16 @@ class FirefoxPopupControls(unittest.TestCase):
             rows.remove(tab)
         if "hidden" in survivors:
             path = (*frame["path"], len(nodes) - 1)
-            rows.append(dict(row("Another tab", "page tab", ancestors=tab["ancestors"], visible=False),
-                             path=path, native_path=hidden[1], owner=PID))
+            other["path"] = path
             nodes.append((path, *hidden[1:]))
+        else:
+            rows.remove(other)
         frame["native_tree"] = tuple(nodes)
         return rows
 
     def test_close_waits_for_retiring_tabs_with_or_without_the_original_selection(self):
         for survivors in (("selected",), ("hidden",), ()):
-            timeout_reason = ("firefox-close-after-tab-inventory" if "selected" in survivors
-                              else "firefox-close-after-tab-selection")
+            timeout_reason = "firefox-close-after-tab-retirement-timeout"
             for outcome, reason in ((0, None), (1, "firefox-close-exit"),
                                     (firefox.subprocess.TimeoutExpired("Firefox", 20),
                                      timeout_reason),
@@ -6607,6 +6606,7 @@ class FirefoxPopupControls(unittest.TestCase):
 
     def current_close_tabs(self, rows, *, visible=False):
         frame, selected = rows[1:3]
+        rows = rows[:3]
         hidden_path, address, owner, role, _ = frame["native_tree"][2]
         other = dict(row("Another tab", role, ancestors=selected["ancestors"], visible=visible),
                      path=hidden_path, native_path=address, owner=owner)
@@ -6718,8 +6718,9 @@ class FirefoxPopupControls(unittest.TestCase):
                         samples.append(question(False))
                     samples.append(question(True))
                 session.snapshot = Mock(side_effect=samples)
-                reason = "before" if phase == "before" else "after"
-                with self.failure(f"firefox-close-{reason}-tab-inventory"):
+                reason = {"before": "before-tab-inventory", "first-question": "after-tab-reduced-question",
+                          "second-question": "after-tab-second-inventory"}[phase]
+                with self.failure(f"firefox-close-{reason}"):
                     session.close()
                 if phase == "before":
                     session.key.assert_not_called()
@@ -6729,9 +6730,9 @@ class FirefoxPopupControls(unittest.TestCase):
                 self.assertEqual(session.snapshot.call_count, len(samples))
 
     def test_close_rejects_unproved_retained_rows_or_new_surfaces_during_retirement(self):
-        for change, reason in (("visibility", "after-tab-inventory"), ("missing-row", "after-tab-inventory"),
-                               ("foreign-row", "after-native-topology"), ("replacement", "after-tab-inventory"),
-                               ("hidden-extra", "after-tab-inventory"), ("hidden-dialog", "question"),
+        for change, reason in (("visibility", "after-tab-visibility"), ("missing-row", "after-tab-row"),
+                               ("foreign-row", "after-native-topology"), ("replacement", "after-tab-set"),
+                               ("hidden-extra", "after-tab-set"), ("hidden-dialog", "question"),
                                ("clipped-dialog", "question"), ("pending", "question")):
             with self.subTest(change=change):
                 session, rows_at = self.closing_actor()
@@ -6768,9 +6769,9 @@ class FirefoxPopupControls(unittest.TestCase):
                 self.assertEqual(session.snapshot.call_count, 3)
 
     def test_close_lost_selection_never_accepts_replacement_or_other_native_input(self):
-        for change, reason in (("substitute", "tab-inventory"), ("extra-hidden", "tab-inventory"),
+        for change, reason in (("substitute", "tab-set"), ("extra-hidden", "tab-set"),
                                ("other-selected", "tab-selection"), ("hidden-selected", "tab-selection"),
-                               ("unread-hidden", "tab-selection"), ("hidden-original", "tab-selection"),
+                               ("unread-hidden", "tab-row"), ("hidden-original", "tab-selection"),
                                ("title", "tab-selection"),
                                ("dialog", "question"), ("pending", "question")):
             with self.subTest(change=change):
@@ -6850,7 +6851,8 @@ class FirefoxPopupControls(unittest.TestCase):
                            "viewport", "native-topology", "tab-inventory", "tab-selection"):
                 with self.subTest(phase=phase, change=change):
                     session, rows_at = self.closing_actor()
-                    app, frame, tab = rows = rows_at(0)
+                    rows = rows_at(0)
+                    app, frame, tab = rows[:3]
                     if change == "application-name":
                         app["raw_application_name"] += " "
                     elif change == "application-registration":
@@ -6866,7 +6868,8 @@ class FirefoxPopupControls(unittest.TestCase):
                     else:
                         tab["name"] += " replacement"
                     session.snapshot = Mock(side_effect=[rows_at(0), rows_at(0), rows] if after_request else [rows])
-                    with self.failure(f"firefox-close-{phase}-{change}"):
+                    detail = "tab-set" if after_request and change == "tab-inventory" else change
+                    with self.failure(f"firefox-close-{phase}-{detail}"):
                         session.close()
                     with self.failure("firefox-close-browser"):
                         session.close()
@@ -6938,7 +6941,8 @@ class FirefoxPopupControls(unittest.TestCase):
     def test_close_refuses_replaced_hidden_or_selected_tab_identities(self):
         for entry in (1, 2):
             session, rows_at = self.closing_actor()
-            _, frame, tab = rows = rows_at(0)
+            rows = rows_at(0)
+            _, frame, tab = rows[:3]
             entries = list(frame["native_tree"])
             path, address, owner, role, visible = entries[entry]
             entries[entry] = (path, address + "-replacement", owner, role, visible)
