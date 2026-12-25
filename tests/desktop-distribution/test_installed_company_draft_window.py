@@ -243,7 +243,7 @@ class CompanyDraftWindowTests(unittest.TestCase):
     def test_note_controls_are_bound_to_the_exact_nested_company_region(self):
         company = driver.company_heading(driver.ORIGINAL)
         scope = (company, 'Private note')
-        for fault in ('none', 'foreign', 'duplicate', 'disabled', 'readonly', 'wrong description'):
+        for fault in ('none', 'foreign', 'duplicate', 'disabled', 'readonly', 'wrong description', 'wrong target', 'detached target'):
             with self.subTest(fault=fault):
                 tree = [
                     row((0,), 'landmark', company), row((0, 0), 'heading', company),
@@ -252,7 +252,11 @@ class CompanyDraftWindowTests(unittest.TestCase):
                     row((0, 1, 1), 'entry', 'Your private note'),
                     row((1, 0), 'push button', 'Save note'),
                 ]
+                tree += [row((0, 1, 2), 'paragraph', company), row((0, 1, 3), 'paragraph', driver.NOTE_PRIVACY)]
+                for index, item in enumerate(tree):
+                    item['identity'] = index
                 field = tree[4]
+                field.update(note_description_targets=[6, 7], raw_note='')
                 field['states'].add('EDITABLE')
                 field['description'] = company + ' Only you see this note. Saving it has no effect on searches.'
                 if fault == 'foreign':
@@ -265,6 +269,10 @@ class CompanyDraftWindowTests(unittest.TestCase):
                     field['states'].remove('EDITABLE')
                 elif fault == 'wrong description':
                     field['description'] = driver.company_heading(driver.PEER)
+                elif fault == 'wrong target':
+                    field['note_description_targets'] = [7, 6]
+                elif fault == 'detached target':
+                    tree[7]['path'] = (1, 4)
                 if fault == 'none':
                     self.assertIs(driver.scoped_control(tree, scope, 'Your private note', driver.ENTRIES), field)
                 else:
@@ -274,20 +282,36 @@ class CompanyDraftWindowTests(unittest.TestCase):
                     driver.scoped_control(tree, scope, 'Save note')
 
     def test_save_note_refuses_a_replaced_or_changed_field_before_return(self):
-        for fault in ('replaced', 'changed'):
+        for fault in ('replaced', 'changed', 'whitespace', 'unreadable'):
             with self.subTest(fault=fault):
                 app = Mock()
-                original = {'identity': 'field', 'text': driver.NOTE}
+                original = {'identity': 'field', 'text': driver.NOTE, 'raw_note': driver.NOTE}
                 current = dict(original)
                 if fault == 'replaced':
                     current['identity'] = 'another field'
+                elif fault == 'changed':
+                    current.update(text='changed', raw_note='changed')
                 else:
-                    current['text'] = 'changed'
+                    current['raw_note'] = driver.NOTE + ' ' if fault == 'whitespace' else None
                 with (patch.object(driver, 'focus', return_value=({}, [])),
                       patch.object(driver, 'scoped_control', return_value=current)):
                     with self.assertRaises(CheckFailure):
                         driver.save_verified_note(app, (driver.company_heading(driver.ORIGINAL), 'Private note'),
                                                   original, driver.NOTE)
+                app.key.assert_not_called()
+
+    def test_unavailable_or_nonempty_raw_note_stops_before_typing(self):
+        for raw in (None, ' '):
+            with self.subTest(raw=raw):
+                app = Mock()
+                with (patch.object(driver, 'press') as press,
+                      patch.object(driver, 'evidence'),
+                      patch.object(driver, 'focus', return_value=({'text': '', 'raw_note': raw}, [])),
+                      patch.object(driver, 'write_note_text') as write):
+                    with self.assertRaisesRegex(CheckFailure, '^company-draft-private-note-editing-text$'):
+                        driver.private_save(app, driver.company_heading(driver.ORIGINAL))
+                write.assert_not_called()
+                self.assertEqual([call.args[-1] for call in press.call_args_list], ['Open private note', 'Add note'])
                 app.key.assert_not_called()
 
     def test_both_company_cues_include_the_verified_path(self):
