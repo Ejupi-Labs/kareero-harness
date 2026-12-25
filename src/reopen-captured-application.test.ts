@@ -212,6 +212,34 @@ function assertDocuments(panel: HTMLElement, saved: Saved) {
   expect(panel.textContent).toContain(factsInFile[1].source);
   expect(panel.textContent).not.toContain(facts[2].source);
 }
+async function readBothDocuments(panel: HTMLElement, saved: Saved) {
+  const evidence = [...panel.querySelectorAll('details')].find(item =>
+    item.querySelector('summary')?.textContent === 'Evidence used in this version')!;
+  expect(evidence).toBeDefined();
+  evidence.open = true;
+  const evidenceText = evidence.textContent;
+  const originalText = panel.textContent;
+  const titles = ['CV', 'Cover letter'] as const;
+  const headings = titles.map(name => {
+    const matches = [...panel.querySelectorAll('h3')].filter(node => node.textContent === name);
+    expect(matches).toHaveLength(1);
+    return matches[0];
+  });
+  const targets = ['Read CV', 'Read cover letter'].map(label => button(panel, label));
+  for (const target of targets) {
+    expect(target.type).toBe('button');
+    expect(target.compareDocumentPosition(headings[0]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  }
+  for (const [index, target] of targets.entries()) {
+    await press(target);
+    expect(document.activeElement).toBe(headings[index]);
+    expect(evidence.open).toBe(true);
+    expect(evidence.textContent).toBe(evidenceText);
+    expect(panel.textContent).toBe(originalText);
+    assertDocuments(panel, saved);
+  }
+  return targets;
+}
 function assertEditing(panel: HTMLElement, draft: PacketDraft) {
   expect(field(panel, 'Name (optional)').value).toBe(draft.name);
   expect(field(panel, 'Contact details (optional)').value).toBe(draft.contact);
@@ -624,10 +652,15 @@ describe('returning to the same captured application from either view', () => {
     enterFirstDraft(direct);
     await press(button(direct.panel(), review));
     assertDocuments(direct.panel(), version1);
+    const reviewReads = await readBothDocuments(direct.panel(), version1);
     expect(packetCalls()).toEqual([contextRequest, previewRequest(draft1)]);
     expect(peer.saved()).toEqual([]);
     await press(button(direct.panel(), save));
     assertSaved(direct, version1);
+    const savedFocus = document.activeElement;
+    reviewReads.forEach(control => control.click());
+    expect(document.activeElement).toBe(savedFocus);
+    await readBothDocuments(direct.panel(), version1);
     expect(peer.saved()).toEqual([version1]);
     expect(packetCalls()).toEqual([contextRequest, previewRequest(draft1), saveRequest(version1)]);
     expect(peer.session()).toEqual(originalSession);
@@ -698,6 +731,7 @@ describe('returning to the same captured application from either view', () => {
     assertEditing(agent.panel(), draft2);
     await press(button(agent.panel(), review));
     assertDocuments(agent.panel(), version2);
+    await readBothDocuments(agent.panel(), version2);
     expect(peer.saved()).toEqual([version1]);
     expect(peer.requestsBy('update_goal_agent_session')).toEqual([selection]);
     await press(button(agent.panel(), save));
@@ -724,9 +758,14 @@ describe('returning to the same captured application from either view', () => {
     expect(packetCalls()).toEqual([...afterAgentSave, contextRequest]);
     await press(historyRow(reopened.panel(), version2));
     assertSaved(reopened, version2);
+    const latestReads = await readBothDocuments(reopened.panel(), version2);
     expect(reopened.panel().textContent).not.toContain(motivation1);
     await press(historyRow(reopened.panel(), version1));
     assertSaved(reopened, version1);
+    const earlierFocus = document.activeElement;
+    latestReads.forEach(control => control.click());
+    expect(document.activeElement).toBe(earlierFocus);
+    await readBothDocuments(reopened.panel(), version1);
     expect(reopened.panel().textContent).not.toContain(motivation2);
     expect(version2.reviewed.documents.cv).toEqual(version1.reviewed.documents.cv);
     const withoutMotivation = (saved: Saved, words: string) => saved.reviewed.documents.letter.filter(part => part.text !== words);

@@ -588,6 +588,41 @@ describe('Saving an approved Browser review in place', () => {
     expect(f.button('Export Word documents')).toBeDefined();
   });
 
+  it('keeps held Read activation local and retires both jumps while Save is unresolved', async () => {
+    const reply = deferred();
+    const { f, action, receipt } = await reviewedVisit('direct', () => reply.promise);
+    const readCv = f.button('Read CV')!;
+    const readLetter = f.button('Read cover letter')!;
+    expect(readCv).toBeDefined();
+    expect(readLetter).toBeDefined();
+    const key = (node: HTMLElement, type: string, repeat = false) => node.dispatchEvent(new KeyboardEvent(type, {
+      key: 'Enter', code: 'Enter', bubbles: true, cancelable: true, repeat,
+    }));
+    readCv.focus();
+    expect(key(readCv, 'keydown')).toBe(true);
+    readCv.click();
+    expect(document.activeElement?.textContent).toBe('CV');
+    action.focus();
+    expect(key(action, 'keydown', true)).toBe(false);
+    expect(f.inputs('save_application_packet')).toEqual([]);
+    key(action, 'keyup');
+    expect(key(action, 'keydown')).toBe(true);
+    action.click();
+    key(action, 'keyup');
+    readCv.click();
+    readLetter.click();
+    expect(document.activeElement).toBe(action);
+    expect(f.inputs('save_application_packet')).toEqual([receipt.operation]);
+    expect(f.inputs('check_application_packet_save')).toEqual([]);
+    reply.resolve(receipt);
+    await wait();
+    const settledFocus = document.activeElement;
+    readLetter.click();
+    expect(document.activeElement).toBe(settledFocus);
+    expect(f.button('Read cover letter')).toBeDefined();
+    expect(f.inputs('export_application_packet')).toEqual([]);
+  });
+
   it('blocks a held Return from invoking Check across a settled uncertain save', async () => {
     const reply = deferred();
     const { f, action } = await reviewedVisit('agent', async () => {
