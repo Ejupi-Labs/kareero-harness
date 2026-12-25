@@ -1191,8 +1191,8 @@ class LiveInspectArrival(DraftArrival):
 
     def confirm_inspect_append(self, file, file_count, receipt, count, prefix, outcome):
         detail = 'readiness'
-        self.need(prefix is not None and outcome is not None and self.appended_children is None
-                  and 2 <= count - len(prefix) <= 5, detail)
+        self.need(prefix is not None and len(prefix) == 2 and outcome is not None
+                  and self.appended_children is None and 2 <= count - len(prefix) <= 5, detail)
         self.verify_projection_owner()
         self.need(self.native_count(file, detail) == file_count
                   and self.native_child(file, self.receipt['position'], file_count, detail) == receipt, detail)
@@ -1282,11 +1282,6 @@ class LiveInspectArrival(DraftArrival):
         confirmed = file_confirmation(self.version)
         for position in range(count):
             child = self.native_child(receipt, position, count, detail, observe_count=remember_count)
-            if observed_count != count:
-                self.need(self.pending_children is not None and len(self.pending_children) == count, detail)
-                self.confirm_inspect_append(file, file_count, receipt, observed_count,
-                                            self.pending_children, self.outcome_binding)
-                return None
             self.need(child not in seen, detail)
             seen.add(child)
             role, name = child.getRoleName(), child.name or ''
@@ -1308,6 +1303,17 @@ class LiveInspectArrival(DraftArrival):
                 self.need(compare is None and name == comparison
                           and self.has_states(state, AVAILABLE - {'SHOWING'}), 'conflict')
                 compare = (child, position)
+            if observed_count != count:
+                # The child returned at the count change and the whole partial
+                # sequence are evidence from this read. A reread cannot erase
+                # a substitution or refusal already observed in that prefix.
+                prior = self.pending_children
+                self.need(prior is not None and len(children) <= len(prior) == count == 2, detail)
+                for index, (observed, expected) in enumerate(zip(children, prior)):
+                    self.need(observed == expected or (index == 1 and observed == (*expected[:2], confirmed)),
+                              detail)
+                self.confirm_inspect_append(file, file_count, receipt, observed_count, prior, self.outcome_binding)
+                return None
         self.need(action is not None, detail)
         phase = 0 if action[2] == self.chosen['name'] else 1
         self.need(phase or (outcome is None and compare is None), 'conflict')
@@ -1315,6 +1321,10 @@ class LiveInspectArrival(DraftArrival):
             phase = 2 if outcome[2] == pending else 3
             self.need(action[1] < outcome[1] and
                       (self.outcome_binding is None or self.outcome_binding == outcome[:2]), detail)
+            if phase == 2:
+                # Stock pending exposes only the retained Back and its result
+                # group. The result paragraph is inside that group.
+                self.need(count == 2 and action[1] == 0 and outcome[1] == 1, detail)
         if compare is not None:
             self.need(phase == 3 and outcome[1] < compare[1], 'conflict')
         self.need(phase >= self.readiness_phase, detail)
