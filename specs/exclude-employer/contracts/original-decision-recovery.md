@@ -17,7 +17,7 @@ This is the native persistence part of [the original operation contract](employe
 
 - In the native employer exclusion module, define typed private operations and bounded stored facts. Use the existing SQLite dependency and existing policy types. Test real transactions on isolated local fixtures. Expose no new command, permission, renderer path or worker capability.
 - Exercise the controlled cases below through the actual persistence methods. Include a second connection, a fresh process with a new live entry, read-only reopening, loss of a reply and an interrupted transaction. Compare the database and sidecars before and after each passive read. Keep tests independent of real applicants, accounts and providers.
-- Feed complete, ordered applicant-wide and exact-goal intervals from a single snapshot to the existing proposal comparison. Cover its 256-interval bound without truncation. Run the existing authority and proposal tests and confirm that ordinary access stays unavailable. Review the exact implementation and its negative cases independently.
+- Feed complete, ordered applicant-wide and exact-goal intervals from a single snapshot to the existing proposal comparison. Preserve complete coverage through its 256-interval bound and [verify the floor for longer histories](reinstatement-at-capacity.md). Run the existing authority and proposal tests and confirm that ordinary access stays unavailable. Review the exact implementation and its negative cases independently.
 
 | Case | Required observation |
 | --- | --- |
@@ -27,6 +27,6 @@ This is the native persistence part of [the original operation contract](employe
 | A decision closes, the reply is lost and a successor opens | Check identifies the original closure. Replaying the closure or attempting a new closure against the old decision leaves the successor intact. The original decision date does not change. |
 | Goal and applicant scopes overlap | Closing either one leaves the other effective. An earlier proposal stays stale after both close, including after a fresh process. A fresh proposal sees the same policy revision and the full applicable history. |
 | Two applicants, two goals and verified namesakes share a domain | Records stay with the original owner, employer and scope. A different goal can see an applicable applicant-wide original only for the same applicant. A fresh verification of an alias preserves the original evidence. |
-| Invalid context, stale review, damaged history, incompatible store or excessive applicable history | Refuse or hold the affected operation. Preserve the original storage and unrelated data. Never present an incomplete history as a clear policy. |
+| Invalid context, stale review, damaged history, incompatible store or unproved coverage | Refuse or hold the affected operation. Preserve the original storage and unrelated data. Never present an incomplete history as a clear policy. See [reinstatement at capacity](reinstatement-at-capacity.md) for longer valid histories. |
 
 These observations cover the storage component of AC-06, AC-07, AC-08 and AC-10. Preserve the [integration gates](../quickstart.md#independent-gates) for actual enrollment and filesystem custody, note editing, delivery accounting, installed recovery and old-client behavior.
