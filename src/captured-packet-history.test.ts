@@ -101,8 +101,13 @@ function fixture() {
   const used = vi.fn<(item: Saved) => void>();
   const back = vi.fn();
   let visit: ReturnType<typeof mountApplicationPacket>;
-  const mount = () => {
-    visit = mountApplicationPacket(host, scope, () => { back(); visit.dispose(); }, packetAdapter(calls), used, { origin: 'goal', listing: capture });
+  const mount = (origin?: 'direct' | 'agent') => {
+    const entry = origin === 'agent' ? { origin: 'agent' as const, vacancy: {
+      id: scope.vacancyId, provider: 'Browser' as const, title: capture.payload.title,
+      employer: capture.payload.employer, observedAt: capturedAt,
+    }, packet: null } : { origin: 'goal' as const, listing: capture };
+    visit = mountApplicationPacket(host, scope, () => { back(); visit.dispose(); },
+      packetAdapter(calls), origin === 'direct' ? undefined : used, entry);
     return visit;
   };
   const button = (label: string | RegExp) => [...host.querySelectorAll('button')].find((b) =>
@@ -117,7 +122,11 @@ function fixture() {
   // lets the rejection cases exercise native replies before the presentation changes.
   const openVersion = (n: number) => click(new RegExp(`^Open (?:saved )?version ${n}(?:\\s|$)`));
   const fields = (label: string) => [...host.querySelectorAll('label')].filter((l) => l.textContent === label)
-    .map((l) => l.querySelector<HTMLInputElement | HTMLTextAreaElement>('input,textarea')!);
+    .map((label) => {
+      const control = label.control;
+      expect(control instanceof HTMLInputElement || control instanceof HTMLTextAreaElement).toBe(true);
+      return control as HTMLInputElement | HTMLTextAreaElement;
+    });
   const inputs = (command: string) => calls.mock.calls.filter(([name]) => name === command).map(([, args]) => args.input);
   return {
     calls, host, used, back, mount, button, click, openVersion, fields, inputs,
@@ -577,6 +586,251 @@ describe('Visit ownership while a captured packet is loading', () => {
     expect(localStorage.getItem(marker)).toBeNull();
     expect(f.host.textContent).toContain(newer.reviewed.documents.letter[0].text);
     expect(f.inputs('save_application_packet')).toEqual([]);
+  });
+});
+
+describe('Saving an approved Browser review in place', () => {
+  async function reviewedVisit(origin: 'direct' | 'agent', settlement: (saved: Saved) => unknown) {
+    const f = fixture();
+    f.mount(origin);
+    await wait();
+    await f.openVersion(2);
+    await f.click('Revise this version');
+    let receipt!: Saved;
+    f.preview(draft => {
+      receipt = { ...next, reviewed: review(draft, current, history.facts) };
+      return { reviewed: receipt.reviewed, operation: receipt.operation, questions: [] };
+    });
+    await f.click('Review CV and cover letter');
+    f.save(() => settlement(receipt));
+    const action = f.button('Save reviewed version')!;
+    const editor = f.host.querySelector('.packet-editor')!;
+    const wording = [...editor.querySelectorAll('p')].find(p => p.textContent === latest.reviewed.draft.narrative)!;
+    expect(wording).toBeDefined();
+    return { f, action, editor, wording, receipt };
+  }
+
+  it.each([
+    ['direct', 'immediate'], ['direct', 'delayed'], ['agent', 'immediate'], ['agent', 'delayed'],
+  ] as const)('saves once from the same %s review with a %s response', async (origin, timing) => {
+    const reply = deferred();
+    const { f, action, editor, wording, receipt } = await reviewedVisit(origin,
+      saved => timing === 'delayed' ? reply.promise : saved);
+    const status = editor.querySelector('[role=status]')!;
+    action.focus();
+    action.click();
+    expect(f.host.querySelector('.packet-editor')).toBe(editor);
+    expect(document.activeElement).toBe(action);
+    expect(wording.isConnected).toBe(true);
+    expect(status.textContent).toBe('Saving the reviewed CV and letter…');
+    expect(f.host.querySelectorAll('[role=status]')).toHaveLength(1);
+    expect(f.button('Check this save')).toBeUndefined();
+    expect(localStorage.getItem(marker)).toBe(JSON.stringify(receipt.operation));
+    action.click();
+    f.button('Return to editing')?.click();
+    expect(f.inputs('save_application_packet')).toEqual([receipt.operation]);
+    if (timing === 'delayed') reply.resolve(receipt);
+    await wait();
+    expect(f.host.textContent).toContain(receipt.savedAt);
+    expect(f.host.textContent).toContain(wording.textContent);
+    expect(f.button('Export Word documents')).toBeDefined();
+    expect(f.button('Check this save')).toBeUndefined();
+    expect(f.inputs('check_application_packet_save')).toEqual([]);
+    expect(localStorage.getItem(marker)).toBeNull();
+    expect(f.used).not.toHaveBeenCalled();
+  });
+
+  it.each(['lost', 'wrong receipt', 'focus and selection', 'newer marker'] as const)(
+    'keeps one deliberate recovery after %s', async outcome => {
+      const reply = deferred();
+      const { f, action, wording, receipt } = await reviewedVisit('direct', async () => {
+        const answer = await reply.promise;
+        if (outcome === 'lost') throw new Error('Save reply unavailable');
+        return answer;
+      });
+      const back = f.button('Back to listing')!;
+      action.focus();
+      action.click();
+      expect(f.button('Check this save')).toBeUndefined();
+      if (outcome === 'focus and selection') {
+        back.focus();
+        const range = document.createRange();
+        range.selectNodeContents(wording);
+        document.getSelection()!.removeAllRanges();
+        document.getSelection()!.addRange(range);
+        expect(document.getSelection()?.toString()).toBe(wording.textContent);
+        document.dispatchEvent(new Event('selectionchange'));
+      }
+      const later = operation(4);
+      if (outcome === 'newer marker') localStorage.setItem(marker, JSON.stringify(later));
+      reply.resolve(outcome === 'wrong receipt' ? { ...receipt, operation: later } : receipt);
+      await wait();
+      expect(f.button('Check this save')).toBeDefined();
+      expect(f.button('Retry the same save')).toBeUndefined();
+      expect(f.button('Export Word documents')).toBeUndefined();
+      expect(f.inputs('save_application_packet')).toEqual([receipt.operation]);
+      expect(f.inputs('check_application_packet_save')).toEqual([]);
+      expect(localStorage.getItem(marker)).toBe(JSON.stringify(outcome === 'newer marker' ? later : receipt.operation));
+      if (outcome === 'focus and selection') {
+        expect(document.activeElement).toBe(back);
+        expect(document.getSelection()?.toString()).toBe(wording.textContent);
+        document.getSelection()?.removeAllRanges();
+      }
+      f.button('Save reviewed version')?.click();
+      f.button('Return to editing')?.click();
+      expect(f.inputs('save_application_packet')).toEqual([receipt.operation]);
+      expect(f.fields('Why are you applying?')).toHaveLength(0);
+      if (outcome !== 'newer marker') {
+        f.check(() => receipt);
+        await f.click('Check this save');
+        expect(f.inputs('check_application_packet_save')).toEqual([receipt.operation]);
+        expect(f.inputs('save_application_packet')).toEqual([receipt.operation]);
+        expect(f.button('Export Word documents')).toBeDefined();
+      }
+    },
+  );
+
+  it.each([
+    ['direct', 'pointer'], ['direct', 'Space'], ['agent', 'pointer'], ['agent', 'Space'],
+  ] as const)('does not retarget a pending %s Save to Check on %s release', async (origin, input) => {
+    const reply = deferred();
+    const { f, action, receipt } = await reviewedVisit(origin, () => reply.promise);
+    action.focus();
+    action.click();
+    expect(f.button('Check this save')).toBeUndefined();
+    const press = (type: string) => input === 'pointer'
+      ? new MouseEvent(type, { bubbles: true, cancelable: true, button: 0 })
+      : new KeyboardEvent(type, { bubbles: true, cancelable: true, key: ' ', code: 'Space' });
+    action.dispatchEvent(press(input === 'pointer' ? 'pointerdown' : 'keydown'));
+    reply.resolve(receipt);
+    await wait();
+    const check = f.button('Check this save')!;
+    expect(check).toBeDefined();
+    expect(document.activeElement).toBe(action);
+    action.dispatchEvent(press(input === 'pointer' ? 'pointerup' : 'keyup'));
+    // jsdom does not synthesize the native click on release. Deliver it to
+    // the original pressed node even if it is now marked aria-disabled.
+    action.click();
+    expect(f.inputs('check_application_packet_save')).toEqual([]);
+    expect(f.inputs('save_application_packet')).toEqual([receipt.operation]);
+    expect(localStorage.getItem(marker)).toBe(JSON.stringify(receipt.operation));
+    f.check(() => receipt);
+    check.focus();
+    check.dispatchEvent(press(input === 'pointer' ? 'pointerdown' : 'keydown'));
+    check.dispatchEvent(press(input === 'pointer' ? 'pointerup' : 'keyup'));
+    check.click();
+    await wait();
+    expect(f.inputs('check_application_packet_save')).toEqual([receipt.operation]);
+    expect(f.inputs('save_application_packet')).toEqual([receipt.operation]);
+    expect(f.button('Export Word documents')).toBeDefined();
+  });
+
+  it.each(['before', 'during'] as const)('leaves text selected %s a reading jump in place', async when => {
+    const { f, editor, wording } = await reviewedVisit('direct', saved => saved);
+    const jump = f.button('Read CV')!;
+    const title = [...editor.querySelectorAll('h3')].find(item => item.textContent === 'CV')!;
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    const bounds = vi.spyOn(title, 'getBoundingClientRect').mockReturnValue(
+      new DOMRect(10, window.innerHeight + 20, 200, 50),
+    );
+    const selection = document.getSelection()!;
+    const selectWording = () => {
+      const range = document.createRange();
+      range.selectNodeContents(wording);
+      selection.removeAllRanges();
+      selection.addRange(range);
+    };
+    const focusTitle = title.focus.bind(title);
+    const focus = vi.spyOn(title, 'focus');
+    try {
+      jump.focus();
+      if (when === 'before') selectWording();
+      else {
+        // jsdom collapses the selection after both focus events. Finish the real
+        // focus first, then select the passage before control returns to Read.
+        focus.mockImplementationOnce(options => {
+          focusTitle(options);
+          selectWording();
+        });
+      }
+      jump.click();
+      expect(selection.toString()).toBe(wording.textContent);
+      expect(document.activeElement).toBe(when === 'before' ? jump : title);
+      expect(scroll).not.toHaveBeenCalled();
+      expect(f.inputs('save_application_packet')).toEqual([]);
+      selection.removeAllRanges();
+      jump.click();
+      expect(document.activeElement).toBe(title);
+      expect(scroll).toHaveBeenCalledOnce();
+    } finally {
+      selection.removeAllRanges();
+      focus.mockRestore();
+      scroll.mockRestore();
+      bounds.mockRestore();
+    }
+  });
+
+  it('keeps held Read activation local and retires both jumps while Save is unresolved', async () => {
+    const reply = deferred();
+    const { f, action, receipt } = await reviewedVisit('direct', () => reply.promise);
+    const readCv = f.button('Read CV')!;
+    const readLetter = f.button('Read cover letter')!;
+    expect(readCv).toBeDefined();
+    expect(readLetter).toBeDefined();
+    const key = (node: HTMLElement, type: string, repeat = false) => node.dispatchEvent(new KeyboardEvent(type, {
+      key: 'Enter', code: 'Enter', bubbles: true, cancelable: true, repeat,
+    }));
+    readCv.focus();
+    expect(key(readCv, 'keydown')).toBe(true);
+    readCv.click();
+    expect(document.activeElement?.textContent).toBe('CV');
+    action.focus();
+    expect(key(action, 'keydown', true)).toBe(false);
+    expect(f.inputs('save_application_packet')).toEqual([]);
+    key(action, 'keyup');
+    expect(key(action, 'keydown')).toBe(true);
+    action.click();
+    key(action, 'keyup');
+    readCv.click();
+    readLetter.click();
+    expect(document.activeElement).toBe(action);
+    expect(f.inputs('save_application_packet')).toEqual([receipt.operation]);
+    expect(f.inputs('check_application_packet_save')).toEqual([]);
+    reply.resolve(receipt);
+    await wait();
+    const settledFocus = document.activeElement;
+    readLetter.click();
+    expect(document.activeElement).toBe(settledFocus);
+    expect(f.button('Read cover letter')).toBeDefined();
+    expect(f.inputs('export_application_packet')).toEqual([]);
+  });
+
+  it('blocks a held Return from invoking Check across a settled uncertain save', async () => {
+    const reply = deferred();
+    const { f, action } = await reviewedVisit('agent', async () => {
+      await reply.promise;
+      throw new Error('Save reply unavailable');
+    });
+    const returnKey = (type: string, repeat = false) => new KeyboardEvent(type, {
+      key: 'Enter', code: 'Enter', repeat, bubbles: true, cancelable: true,
+    });
+    action.focus();
+    expect(action.dispatchEvent(returnKey('keydown'))).toBe(true);
+    action.click(); // jsdom does not implement native Enter activation.
+    reply.resolve(null);
+    await wait();
+    const check = f.button('Check this save')!;
+    expect(check).toBeDefined();
+    check.focus();
+    expect(check.dispatchEvent(returnKey('keydown', true))).toBe(false);
+    expect(f.inputs('check_application_packet_save')).toEqual([]);
+    check.dispatchEvent(returnKey('keyup'));
+    expect(check.dispatchEvent(returnKey('keydown'))).toBe(true);
+    check.click();
+    check.dispatchEvent(returnKey('keyup'));
+    await wait();
+    expect(f.inputs('check_application_packet_save')).toHaveLength(1);
+    expect(f.inputs('save_application_packet')).toHaveLength(1);
   });
 });
 

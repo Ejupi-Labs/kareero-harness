@@ -47,7 +47,25 @@
 .packet-editor :is(input,textarea,summary):focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
 .packet-editor [role=status]:empty { display: none; }
 .captured-packet { overflow-wrap: anywhere; }
-.captured-packet > [role=status] { color: var(--ink); font-weight: 600; }
+.packet-document-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-block: .75rem; }
+.packet-editor .packet-document-actions > .button { margin: 0; max-inline-size: 100%; }
+.packet-document-heading { margin-block: .75rem .5rem; }
+.packet-document-heading:focus { outline: 3px solid var(--focus); outline-offset: 3px; }
+.captured-packet > [role=status],
+.packet-review-feedback { color: var(--ink); font-weight: 600; }
+.packet-review-feedback { display: grid; }
+.packet-review-feedback > * { grid-area: 1 / 1; margin: 0; }
+.packet-review-feedback > [aria-hidden=true] { visibility: hidden; }
+.captured-packet button[aria-disabled=true] {
+  color: var(--muted);
+  background: var(--soft);
+  border-color: var(--border);
+  cursor: default;
+  filter: none;
+}
+@media (forced-colors: active) {
+  .captured-packet button[aria-disabled=true] { color: GrayText; }
+}
 .packet-listing { margin-block: 1rem; padding-block-end: .9rem; border-block-end: 1px solid var(--border); }
 .packet-listing :is(p, h3) { margin-block: .2rem; }
 .packet-listing h3 { font-size: 1.25rem; line-height: 1.3; }

@@ -56,11 +56,30 @@ function action(container: ParentNode, selector: string) {
   return target!;
 }
 function field(panel: ParentNode, name: string) {
-  const labels = [...panel.querySelectorAll<HTMLLabelElement>('label')].filter(label => label.textContent?.trim() === name);
+  const labels = [...panel.querySelectorAll('label')].filter(label => label.textContent?.trim() === name);
   expect(labels, `Field ${name}`).toHaveLength(1);
-  const control = labels[0].querySelector<HTMLInputElement | HTMLTextAreaElement>('input, textarea');
-  expect(control).not.toBeNull();
-  return control!;
+  const control = labels[0].control;
+  expect(control instanceof HTMLInputElement || control instanceof HTMLTextAreaElement).toBe(true);
+  return control as HTMLInputElement | HTMLTextAreaElement;
+}
+function questionLabel(control: HTMLInputElement | HTMLTextAreaElement, question: string) {
+  expect(control.labels).toHaveLength(1);
+  const label = control.labels![0];
+  expect(visible(label)).toBe(true);
+  expect(label.textContent).toBe(question);
+  expect(label.control).toBe(control);
+  expect(label.htmlFor).toBe(control.id);
+  expect(label.htmlFor).not.toBe('');
+  expect(label.parentElement).toBe(control.parentElement);
+  expect(label.contains(control)).toBe(false);
+  expect(control.hasAttribute('aria-label')).toBe(false);
+  expect(control.hasAttribute('aria-labelledby')).toBe(false);
+  expect([...document.querySelectorAll('[id]')].filter(node => node.id === control.id)).toEqual([control]);
+  const pair = control.closest('[data-focus-context]');
+  expect(pair).not.toBeNull();
+  expect(label.closest('[data-focus-context]')).toBe(pair);
+  expect([...pair!.querySelectorAll('input, textarea, select, button')]).toEqual([control]);
+  return label;
 }
 function setText(panel: ParentNode, name: string, value: string) {
   const control = field(panel, name);
@@ -150,6 +169,20 @@ function mount(peer: ReturnType<typeof capturedApplicationPeer>) {
   return { root, close, panel, openGoal, directRow, agentRow, materials };
 }
 
+function selectedBrowserDescription(control: HTMLElement, region: HTMLElement, item: BrowserListing, other: BrowserListing) {
+  const ids = control.getAttribute('aria-describedby')?.split(/\s+/).filter(Boolean) ?? [];
+  expect(ids.length).toBeGreaterThan(0);
+  const local = ids.map(id => document.getElementById(id));
+  expect(local.every(node => node && region.contains(node) && visible(node))).toBe(true);
+  const description = local.map(node => node?.textContent).join(' ');
+  expect(description).toContain(item.payload.title);
+  expect(description).toContain('Reference ' + item.commitReceiptId);
+  expect(description).not.toContain(other.commitReceiptId);
+  expect(description).not.toContain(item.operationId);
+  expect(description).not.toContain(item.payloadSha256);
+  return description;
+}
+
 function capturedEvidence(panel: HTMLElement, forGoal: Goal, item: BrowserListing) {
   for (const value of [forGoal.title, item.payload.title, item.payload.employer, item.commitReceiptId,
     item.payload.source.originalUrl, item.payload.excerpt]) if (value !== null) expect(panel.textContent).toContain(value);
@@ -190,6 +223,36 @@ function assertDocuments(panel: HTMLElement, saved: Saved) {
   expect(panel.textContent).toContain(factsInFile[0].source);
   expect(panel.textContent).toContain(factsInFile[1].source);
   expect(panel.textContent).not.toContain(facts[2].source);
+}
+async function readBothDocuments(panel: HTMLElement, saved: Saved) {
+  const evidence = [...panel.querySelectorAll('details')].find(item =>
+    item.querySelector('summary')?.textContent === 'Evidence used in this version')!;
+  expect(evidence).toBeDefined();
+  evidence.open = true;
+  const evidenceText = evidence.textContent;
+  const originalText = panel.textContent;
+  const titles = ['CV', 'Cover letter'] as const;
+  const headings = titles.map(name => {
+    const matches = [...panel.querySelectorAll('h3')].filter(node => node.textContent === name);
+    expect(matches).toHaveLength(1);
+    return matches[0];
+  });
+  const targets = ['Read CV', 'Read cover letter'].map(label => button(panel, label));
+  expect(panel.querySelectorAll('.packet-document-actions')).toHaveLength(1);
+  expect([...panel.querySelectorAll('.packet-document-actions > button')]).toEqual(targets);
+  for (const target of targets) {
+    expect(target.type).toBe('button');
+    expect(target.compareDocumentPosition(headings[0]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  }
+  for (const [index, target] of targets.entries()) {
+    await press(target);
+    expect(document.activeElement).toBe(headings[index]);
+    expect(evidence.open).toBe(true);
+    expect(evidence.textContent).toBe(evidenceText);
+    expect(panel.textContent).toBe(originalText);
+    assertDocuments(panel, saved);
+  }
+  return targets;
 }
 function assertEditing(panel: HTMLElement, draft: PacketDraft) {
   expect(field(panel, 'Name (optional)').value).toBe(draft.name);
@@ -638,7 +701,343 @@ function expectPendingCapture(view: ReturnType<typeof mount>, entry: Entry) {
   return panel;
 }
 
+describe('leaving a captured application with unsaved edits', () => {
+  const marker = 'application-packet-pending.' + scope.goalId + '.' + scope.vacancyId;
+
+  async function opened(entry: 'Direct' | 'Agent', peer = capturedApplicationPeer()) {
+    installPeer(peer);
+    const view = mount(peer);
+    await view.openGoal();
+    if (entry === 'Direct') {
+      await press(button(view.directRow(listing), resume));
+    } else {
+      await press(button(view.root, 'Open agent session'));
+      await press(button(view.agentRow(listing), 'Use ' + listing.payload.title));
+      await press(button(view.materials(), resume));
+    }
+    return { peer, view };
+  }
+
+  it.each([
+    ['Direct', 'Back to listing'], ['Agent', 'Back to listing'], ['Agent', 'Back to agent session'],
+  ] as const)('keeps or deliberately discards exact edits from %s via %s', async (entry, label) => {
+    const { peer, view } = await opened(entry);
+    enterFirstDraft(view);
+    const panel = view.panel();
+    const motivation = field(panel, 'Why are you applying?');
+    const back = button(view.root, label);
+    await press(back);
+    const keep = button(panel, 'Keep editing');
+    const oldDiscard = button(panel, 'Discard edits and go back');
+    expect(document.activeElement).toBe(keep);
+    expect(view.panel()).toBe(panel);
+    expect(keep.parentElement?.textContent).toContain(entry === 'Direct' ? 'back to the listing' : 'back to the agent session');
+    assertEditing(panel, draft1);
+
+    await press(keep);
+    expect(document.activeElement).toBe(back);
+    expect(field(panel, 'Why are you applying?')).toBe(motivation);
+    assertEditing(panel, draft1);
+    oldDiscard.click();
+    expect(view.panel()).toBe(panel);
+
+    await press(back);
+    const editedDiscard = button(panel, 'Discard edits and go back');
+    setText(panel, 'Why are you applying?', 'Later unconfirmed motivation');
+    editedDiscard.click();
+    expect(view.panel()).toBe(panel);
+    expect(motivation.value).toBe('Later unconfirmed motivation');
+
+    await press(back);
+    const replaced = button(panel, 'Discard edits and go back');
+    if (entry === 'Agent') {
+      const other = button(view.root, label === 'Back to listing' ? 'Back to agent session' : 'Back to listing');
+      await press(other);
+      expect(button(panel, 'Keep editing').parentElement?.textContent).toContain('back to the agent session');
+      replaced.click();
+      expect(view.panel()).toBe(panel);
+      await press(button(panel, 'Keep editing'));
+      expect(document.activeElement).toBe(other);
+      await press(other);
+    }
+    await press(button(panel, 'Discard edits and go back'));
+    expect(view.root.querySelector(panelSelector)).toBeNull();
+    expect(document.activeElement).toBe(button(entry === 'Direct' ? view.directRow(listing) : view.materials(), resume));
+    expect(peer.requestsBy('save_application_packet')).toEqual([]);
+    expect(peer.requestsBy('preview_application_packet')).toEqual([]);
+    expect(peer.requestsBy('update_goal_agent_session')).toHaveLength(entry === 'Agent' ? 1 : 0);
+    expect(localStorage.getItem(marker)).toBeNull();
+  });
+
+  it.each(['Direct', 'Agent'] as const)('keeps the Back decision usable across a late %s preview', async entry => {
+    const peer = capturedApplicationPeer();
+    const call = peer.native.getMockImplementation()!;
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    peer.native.mockImplementation(async (name, args) => {
+      const result = await call(name, args);
+      if (name === 'preview_application_packet') await pending;
+      return result;
+    });
+    const { view } = await opened(entry, peer);
+    enterFirstDraft(view);
+    await press(button(view.panel(), review));
+    const panel = view.panel();
+    const back = button(view.root, entry === 'Agent' ? 'Back to agent session' : 'Back to listing');
+    await press(back);
+    const keep = button(panel, 'Keep editing');
+    expect(document.activeElement).toBe(keep);
+    release();
+    await settle();
+    expect(view.panel()).toBe(panel);
+    expect(button(panel, 'Keep editing')).toBe(keep);
+    expect(document.activeElement).toBe(keep);
+    expect(buttons(panel, save)).toHaveLength(0);
+    await press(keep);
+    expect(document.activeElement).toBe(back);
+    assertEditing(panel, draft1);
+    expect(peer.requestsBy('save_application_packet')).toEqual([]);
+    await press(button(panel, review));
+    const reviewed = view.panel();
+    expect(button(reviewed, save)).toBeDefined();
+    await press(button(view.root, back.textContent!));
+    expect(view.panel()).toBe(reviewed);
+    expect(button(reviewed, save)).toBeDefined();
+    await press(button(reviewed, 'Keep editing'));
+    expect(view.panel()).toBe(reviewed);
+  });
+
+  it('reveals the lower Review outline on keyboard entry without moving the editor focus', async () => {
+    const { view } = await opened('Direct');
+    enterFirstDraft(view);
+    const last = checkbox(factFields(view.panel(), facts[1].contribution), 'I confirm my revised wording matches this fact');
+    const next = button(view.panel(), review);
+    last.focus();
+    const bottom = (window.visualViewport?.offsetTop ?? 0) + (window.visualViewport?.height ?? window.innerHeight);
+    const rect = vi.spyOn(next, 'getBoundingClientRect').mockReturnValue(new DOMRect(30, bottom - 30, 180, 34));
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    try {
+      last.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+      next.focus(); // jsdom does not move focus as the native Tab default action.
+      await vi.waitFor(() => expect(scroll).toHaveBeenCalledExactlyOnceWith({ top: window.scrollY + 14, behavior: 'instant' }));
+      expect(document.activeElement).toBe(next);
+      assertEditing(view.panel(), draft1);
+    } finally { rect.mockRestore(); scroll.mockRestore(); }
+  });
+
+  it.each(['late native scroll', 'later pointer'] as const)('rechecks the Review outline after %s', async mode => {
+    const { view } = await opened('Direct');
+    enterFirstDraft(view);
+    const previous = checkbox(factFields(view.panel(), facts[1].contribution), 'I confirm my revised wording matches this fact');
+    const reviewAction = button(view.panel(), review);
+    previous.focus();
+    const viewport = window.visualViewport;
+    const bottom = (viewport?.offsetTop ?? 0) + (viewport?.height ?? window.innerHeight);
+    const page = document.scrollingElement ?? document.documentElement;
+    const before = page.scrollTop;
+    const windowScroll = Object.getOwnPropertyDescriptor(window, 'scrollY');
+    const frames: FrameRequestCallback[] = [];
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => frames.push(callback));
+    const rect = vi.spyOn(reviewAction, 'getBoundingClientRect')
+      .mockImplementation(() => new DOMRect(30, bottom - 14 - (page.scrollTop - before), 180, 44));
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    Object.defineProperty(window, 'scrollY', { configurable: true, get: () => page.scrollTop });
+    try {
+      previous.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+      reviewAction.focus();
+      for (const callback of frames.splice(0)) callback(16);
+      page.scrollTop = before + 16; // WebKit's delayed default scroll still leaves the lower ring clipped.
+      document.dispatchEvent(new Event('scroll'));
+      if (mode === 'later pointer') reviewAction.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
+      for (const callback of frames.splice(0)) callback(32);
+      if (mode === 'late native scroll')
+        expect(scroll).toHaveBeenLastCalledWith({ top: before + 40, behavior: 'instant' });
+      else expect(scroll).not.toHaveBeenCalled();
+      expect(document.activeElement).toBe(reviewAction);
+      assertEditing(view.panel(), draft1);
+    } finally {
+      if (windowScroll) Object.defineProperty(window, 'scrollY', windowScroll);
+      else Reflect.deleteProperty(window, 'scrollY');
+      page.scrollTop = before;
+      raf.mockRestore();
+      rect.mockRestore();
+      scroll.mockRestore();
+    }
+  });
+
+  it.each([
+    ['Direct', 'Back to listing'], ['Agent', 'Back to listing'], ['Agent', 'Back to agent session'],
+  ] as const)('requires fresh Return across the %s %s decision and its cancel', async (entry, label) => {
+    const { peer, view } = await opened(entry);
+    enterFirstDraft(view);
+    const back = button(view.root, label);
+    const key = (node: HTMLElement, type: string, repeat = false) => node.dispatchEvent(new KeyboardEvent(type, {
+      key: 'Enter', code: 'Enter', bubbles: true, cancelable: true, repeat,
+    }));
+    back.focus();
+    expect(key(back, 'keydown')).toBe(true);
+    back.click(); // jsdom requires explicit activation after a native-equivalent key event.
+    const keep = button(view.panel(), 'Keep editing');
+    const discard = button(view.panel(), 'Discard edits and go back');
+    expect(document.activeElement).toBe(keep);
+    expect(key(keep, 'keydown', true)).toBe(false);
+    expect(key(discard, 'keydown', true)).toBe(false);
+    key(keep, 'keyup');
+
+    expect(key(keep, 'keydown')).toBe(true);
+    keep.click();
+    expect(document.activeElement).toBe(back);
+    expect(key(back, 'keydown', true)).toBe(false);
+    expect(buttons(view.panel(), 'Keep editing')).toHaveLength(0);
+    key(back, 'keyup');
+    expect(key(back, 'keydown')).toBe(true);
+    back.click();
+    const freshDiscard = button(view.panel(), 'Discard edits and go back');
+    freshDiscard.focus();
+    expect(key(freshDiscard, 'keydown', true)).toBe(false);
+    key(freshDiscard, 'keyup');
+    expect(key(freshDiscard, 'keydown')).toBe(true);
+    freshDiscard.click();
+    key(freshDiscard, 'keyup');
+    await settle();
+    expect(view.root.querySelector(panelSelector)).toBeNull();
+    expect(peer.requestsBy('save_application_packet')).toEqual([]);
+  });
+
+  it.each(['Direct', 'Agent'] as const)('leaves a pending %s Save immediately with the exact recovery marker', async entry => {
+    const peer = capturedApplicationPeer();
+    const call = peer.native.getMockImplementation()!;
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    peer.native.mockImplementation(async (name, args) => {
+      const result = await call(name, args);
+      if (name === 'save_application_packet') await pending;
+      return result;
+    });
+    const { view } = await opened(entry, peer);
+    enterFirstDraft(view);
+    await press(button(view.panel(), review));
+    await press(button(view.panel(), save));
+    expect(localStorage.getItem(marker)).toBe(JSON.stringify(version1.operation));
+    await press(button(view.root, entry === 'Agent' ? 'Back to agent session' : 'Back to listing'));
+    expect(view.root.querySelector(panelSelector)).toBeNull();
+    release();
+    await settle();
+    expect(localStorage.getItem(marker)).toBe(JSON.stringify(version1.operation));
+    await press(button(entry === 'Direct' ? view.directRow(listing) : view.materials(), resume));
+    expect(button(view.panel(), 'Check this save')).toBeDefined();
+    expect(peer.requestsBy('save_application_packet')).toEqual([{ input: version1.operation }]);
+    expect(peer.requestsBy('check_application_packet_save')).toEqual([]);
+  });
+});
+
 describe('returning to the same captured application from either view', () => {
+  it.each(['Direct', 'Agent'] as const)('keeps each native question paired with only its own answer in %s', async entry => {
+    const peer = capturedApplicationPeer();
+    const [first, second, ...remaining] = structuredClone(facts);
+    first.contribution = 'Practice notes, notes from the water survey.';
+    const native = peer.native.getMockImplementation()!;
+    peer.native.mockImplementation(async (command, args) => {
+      const result = await native(command, args);
+      return command === 'get_packet_context' ? { ...(result as object), facts: [first, second, ...remaining] } : result;
+    });
+    installPeer(peer);
+    const view = mount(peer);
+    await view.openGoal();
+    if (entry === 'Direct') {
+      expect(view.directRow(namesake).textContent).toContain(namesake.commitReceiptId);
+      await press(button(view.directRow(listing), resume));
+    } else {
+      await press(button(view.root, 'Open agent session'));
+      expect(view.agentRow(namesake).textContent).toContain(namesake.commitReceiptId);
+      await press(button(view.agentRow(listing), 'Use ' + listing.payload.title));
+      await press(button(view.materials(), resume));
+    }
+    const panel = view.panel;
+    capturedEvidence(panel(), goal, listing);
+    expect(panel().textContent).not.toContain(namesake.payload.excerpt!);
+    const basic = ['Name (optional)', 'Contact details (optional)', 'Why are you applying?',
+      'I approve this motivation for the letter'];
+    const wording = ['CV wording', 'Cover letter wording', 'I confirm my revised wording matches this fact'];
+    const includes = [first, second, ...remaining].map(fact => 'Include ' + fact.contribution);
+    const initial = [...basic, ...includes];
+    function assertQuestions(visibleFacts: typeof facts) {
+      const questions = [...initial, ...visibleFacts.flatMap(() => wording)];
+      const controls = [...panel().querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input, textarea')];
+      expect(controls).toHaveLength(questions.length);
+      expect(controls.every(control => control.tabIndex === 0)).toBe(true);
+      controls.forEach((control, index) => questionLabel(control, questions[index]));
+      expect(new Set(controls.map(control => control.id)).size).toBe(controls.length);
+    }
+    assertQuestions([]);
+    const projectedClicks: EventTarget[] = [];
+    view.root.addEventListener('click', event => {
+      if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) {
+        projectedClicks.push(event.target);
+      }
+    });
+    for (const [question, answer] of [[basic[0], 'Synthetic applicant'], [basic[1], 'Contact details (optional)'],
+                                      [basic[2], 'Why are you applying? Why are you applying?']] as const) {
+      const control = field(panel(), question);
+      const before = projectedClicks.length;
+      questionLabel(control, question).click();
+      expect(projectedClicks.slice(before)).toEqual([control]);
+      setText(panel(), question, answer);
+      questionLabel(control, question);
+    }
+    questionLabel(checkbox(panel(), basic[3]), basic[3]).click();
+    expect(checkbox(panel(), basic[3]).checked).toBe(true);
+    for (const [index, fact] of [first, second].entries()) {
+      const control = checkbox(panel(), includes[index]);
+      control.focus();
+      questionLabel(control, includes[index]).click();
+      const current = checkbox(panel(), includes[index]);
+      expect(document.activeElement).toBe(current);
+      expect(current.checked).toBe(true);
+      assertQuestions([first, second].slice(0, index + 1));
+      const fields = factFields(panel(), fact.contribution);
+      expect(field(fields, wording[0]).value).toBe(fact.contribution);
+      expect(field(fields, wording[1]).value).toBe(fact.contribution);
+      setText(fields, wording[0], 'CV wording appears in this local answer.');
+      setText(fields, wording[1], 'Cover letter wording appears in this local answer.');
+      questionLabel(checkbox(fields, wording[2]), wording[2]).click();
+      expect(checkbox(fields, wording[2]).checked).toBe(true);
+    }
+    const firstFields = factFields(panel(), first.contribution);
+    const secondFields = factFields(panel(), second.contribution);
+    field(firstFields, wording[0]).focus();
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    const bottom = window.visualViewport?.height ?? window.innerHeight;
+    const wrapped = field(secondFields, wording[1]);
+    const pair = wrapped.closest<HTMLElement>('[data-focus-context]')!;
+    vi.spyOn(wrapped, 'getBoundingClientRect').mockReturnValue(new DOMRect(30, bottom - 25, 16, 16));
+    vi.spyOn(pair, 'getBoundingClientRect').mockReturnValue(new DOMRect(20, bottom - 44, 310, 110));
+    const top = window.scrollY;
+    wrapped.focus();
+    await settle();
+    expect(document.activeElement).toBe(wrapped);
+    expect(scroll).toHaveBeenCalledWith({ top: top + 76, behavior: 'instant' });
+    setText(secondFields, wording[1], 'Changed cover letter wording.');
+    expect(checkbox(firstFields, wording[2]).checked).toBe(true);
+    expect(checkbox(secondFields, wording[2]).checked).toBe(false);
+    expect(checkbox(panel(), basic[3]).checked).toBe(true);
+    expect(field(firstFields, wording[1]).value).toBe('Cover letter wording appears in this local answer.');
+    setText(panel(), basic[2], 'A separate change to the motivation.');
+    expect(checkbox(panel(), basic[3]).checked).toBe(false);
+    expect(checkbox(firstFields, wording[2]).checked).toBe(true);
+    expect(field(panel(), basic[0]).value).toBe('Synthetic applicant');
+    expect(field(panel(), basic[1]).value).toBe('Contact details (optional)');
+    expect(field(secondFields, wording[1]).value).toBe('Changed cover letter wording.');
+    expect(checkbox(panel(), includes[2]).checked).toBe(false);
+    assertQuestions([first, second]);
+    capturedEvidence(panel(), goal, listing);
+    expect(peer.requestsBy('get_packet_context')).toEqual([{ input: scope }]);
+    expect(peer.requestsBy('preview_application_packet')).toEqual([]);
+    expect(peer.requestsBy('save_application_packet')).toEqual([]);
+    expect(peer.saved()).toEqual([]);
+    expect(peer.unexpected).toEqual([]);
+  });
+
   it('saves in Direct, inspects and deliberately selects in Agent, revises only motivation and reopens both frozen versions in fresh Direct', async () => {
     const peer = capturedApplicationPeer();
     const external = installPeer(peer);
@@ -667,10 +1066,15 @@ describe('returning to the same captured application from either view', () => {
     enterFirstDraft(direct);
     await press(button(direct.panel(), review));
     assertDocuments(direct.panel(), version1);
+    const reviewReads = await readBothDocuments(direct.panel(), version1);
     expect(packetCalls()).toEqual([contextRequest, previewRequest(draft1)]);
     expect(peer.saved()).toEqual([]);
     await press(button(direct.panel(), save));
     assertSaved(direct, version1);
+    const savedFocus = document.activeElement;
+    reviewReads.forEach(control => control.click());
+    expect(document.activeElement).toBe(savedFocus);
+    await readBothDocuments(direct.panel(), version1);
     expect(peer.saved()).toEqual([version1]);
     expect(packetCalls()).toEqual([contextRequest, previewRequest(draft1), saveRequest(version1)]);
     expect(peer.session()).toEqual(originalSession);
@@ -707,6 +1111,13 @@ describe('returning to the same captured application from either view', () => {
     expect(peer.requestsBy('get_goal_agent_session')).toEqual([{ input: { goalId: goal.id } }]);
     expect(peer.session().context.selectedVacancyId).toBe(scope.vacancyId);
     expect(peer.session().packet).toBeNull();
+    const assessment = agent.root.querySelector<HTMLElement>('.agent-selected-work')!;
+    const checkAssessment = button(assessment, 'Check saved assessment');
+    const openAssessment = button(assessment, 'Open listing assessment');
+    expect(selectedBrowserDescription(checkAssessment, assessment, listing, namesake)).toBe(
+      selectedBrowserDescription(openAssessment, assessment, listing, namesake));
+    expect(selectedBrowserDescription(button(agent.materials(), resume), agent.materials(), listing, namesake))
+      .toContain('Choose a reviewed version');
     expect([...agent.materials().querySelectorAll('button')].map(control => control.textContent)).toEqual([resume, 'Review campaign documents']);
     await press(button(agent.materials(), resume));
     capturedEvidence(agent.panel(), goal, listing);
@@ -718,12 +1129,23 @@ describe('returning to the same captured application from either view', () => {
     expect(peer.requestsBy('update_goal_agent_session')).toEqual([selection]);
     await press(button(agent.panel(), 'Revise this version'));
     assertEditing(agent.panel(), draft1);
+    for (const question of ['Name (optional)', 'Contact details (optional)', 'Why are you applying?',
+      'I approve this motivation for the letter', ...facts.map(fact => 'Include ' + fact.contribution)]) {
+      questionLabel(field(agent.panel(), question), question);
+    }
+    for (const fact of draft1.facts.map(saved => facts.find(current => current.id === saved.id)!)) {
+      const section = factFields(agent.panel(), fact.contribution);
+      for (const question of ['CV wording', 'Cover letter wording', 'I confirm my revised wording matches this fact']) {
+        questionLabel(field(section, question), question);
+      }
+    }
     setText(agent.panel(), 'Why are you applying?', motivation2);
     assertEditing(agent.panel(), { ...draft2, narrativeApproved: false });
     tick(agent.panel(), 'I approve this motivation for the letter');
     assertEditing(agent.panel(), draft2);
     await press(button(agent.panel(), review));
     assertDocuments(agent.panel(), version2);
+    await readBothDocuments(agent.panel(), version2);
     expect(peer.saved()).toEqual([version1]);
     expect(peer.requestsBy('update_goal_agent_session')).toEqual([selection]);
     await press(button(agent.panel(), save));
@@ -738,6 +1160,8 @@ describe('returning to the same captured application from either view', () => {
     expect(document.activeElement).toBe(button(agent.materials(), resume));
     expect(peer.session().packet).toBeNull();
     expect(agent.materials().textContent).not.toContain('Selected reviewed version');
+    expect(selectedBrowserDescription(button(agent.materials(), resume), agent.materials(), listing, namesake))
+      .toContain('Choose a reviewed version');
     agent.close();
 
     const reopened = mount(peer);
@@ -748,9 +1172,14 @@ describe('returning to the same captured application from either view', () => {
     expect(packetCalls()).toEqual([...afterAgentSave, contextRequest]);
     await press(historyRow(reopened.panel(), version2));
     assertSaved(reopened, version2);
+    const latestReads = await readBothDocuments(reopened.panel(), version2);
     expect(reopened.panel().textContent).not.toContain(motivation1);
     await press(historyRow(reopened.panel(), version1));
     assertSaved(reopened, version1);
+    const earlierFocus = document.activeElement;
+    latestReads.forEach(control => control.click());
+    expect(document.activeElement).toBe(earlierFocus);
+    await readBothDocuments(reopened.panel(), version1);
     expect(reopened.panel().textContent).not.toContain(motivation2);
     expect(version2.reviewed.documents.cv).toEqual(version1.reviewed.documents.cv);
     const withoutMotivation = (saved: Saved, words: string) => saved.reviewed.documents.letter.filter(part => part.text !== words);

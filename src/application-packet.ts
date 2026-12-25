@@ -24,7 +24,7 @@ import {
   type CapturedPacketEntry,
 } from './captured-packet';
 import { followPacketVisit, updatePacketStatus } from './application-packet-visit';
-import { focusWorkspaceControl } from './workspace-focus';
+import { focusWorkspaceControl, revealWorkspaceControl } from './workspace-focus';
 
 let nextPacketLabel = 0;
 
@@ -35,6 +35,7 @@ export function mountApplicationPacket(
   api: PacketApi = packetAdapter(),
   useInSession?: (item: Saved) => void,
   entry?: CapturedPacketEntry,
+  outerBack?: HTMLButtonElement,
 ) {
   const doc = host.ownerDocument;
   const captured = scope.vacancyId.startsWith('browser:');
@@ -46,9 +47,76 @@ export function mountApplicationPacket(
   let pending: Operation | null = null, checkedAbsent = false;
   let notice = '', storageWarning = '', marker: string | null = null;
   let confirmation: HTMLElement | null = null;
+  let departureFrom: HTMLButtonElement | null = null;
   let originalSelection: Saved | undefined;
   let cancelFeedback: (() => void) | undefined;
   let conflict: string | null = null;
+  const activationLifetime = new AbortController();
+  if (captured) {
+    let heldActivation: string | undefined;
+    let tab: KeyboardEvent | undefined;
+    let movement = 0;
+    const { signal } = activationLifetime;
+    const win = doc.defaultView!;
+    const interrupt = () => { movement++; tab = undefined; };
+    doc.addEventListener('keydown', event => {
+      interrupt();
+      const inPacket = event.target instanceof Node && host.contains(event.target);
+      const onOuterBack = !!outerBack?.isConnected && event.target === outerBack;
+      tab = inPacket && event.key === 'Tab' && !event.altKey && !event.ctrlKey && !event.metaKey && !event.isComposing
+        ? event : undefined;
+      if ((!inPacket && !onOuterBack) || (event.key !== 'Enter' && event.key !== ' ')) return;
+      if (heldActivation === event.key && event.repeat) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      } else if (!event.repeat && (onOuterBack || event.target instanceof HTMLButtonElement && event.target.matches(
+        '[data-packet-review-save], [data-packet-back], [data-packet-decision], [data-packet-read-document]'))) {
+        heldActivation = event.key;
+      }
+    }, { capture: true, signal });
+    doc.addEventListener('keyup', event => {
+      if (heldActivation === event.key) heldActivation = undefined;
+      if (event.key === 'Tab') tab = undefined;
+    }, { capture: true, signal });
+    win.addEventListener('blur', () => { heldActivation = undefined; interrupt(); }, { signal });
+    for (const event of ['pointerdown', 'wheel', 'touchstart', 'touchmove', 'input', 'copy'])
+      doc.addEventListener(event, interrupt, { capture: true, passive: true, signal });
+    doc.addEventListener('selectionchange', () => {
+      if (doc.getSelection()?.isCollapsed === false) interrupt();
+    }, { signal });
+    doc.addEventListener('focusin', event => {
+      const key = tab;
+      interrupt();
+      const control = event.target;
+      if (!key || key.defaultPrevented || !(control instanceof HTMLButtonElement) || !host.contains(control) ||
+          !control.matches('[data-packet-review-control], [data-packet-review-save], [data-packet-decision]')) return;
+      const owner = movement;
+      const current = () => !signal.aborted && owner === movement && !doc.hidden && host.contains(control)
+        && doc.activeElement === control && doc.getSelection()?.isCollapsed !== false;
+      const geometry = () => {
+        const rect = control.getBoundingClientRect();
+        const top = win.visualViewport?.offsetTop ?? 0;
+        return { rect, top, bottom: top + (win.visualViewport?.height ?? win.innerHeight), x: win.scrollX, y: win.scrollY };
+      };
+      const followsFocus = (previous: ReturnType<typeof geometry>, next: ReturnType<typeof geometry>) => {
+        const shift = next.y - previous.y;
+        return previous.x === next.x && previous.top === next.top && previous.bottom === next.bottom
+          && Math.abs(previous.rect.height - next.rect.height) <= 1
+          && Math.abs(previous.rect.top - next.rect.top - shift) <= 1
+          && (shift === 0 || (shift > 0 ? previous.rect.bottom + 10 > previous.bottom : previous.rect.top - 10 < previous.top));
+      };
+      const start = geometry();
+      // The WebKit default Tab scroll can arrive after the first frame.
+      win.requestAnimationFrame(() => {
+        if (!current()) return;
+        const first = geometry();
+        if (!followsFocus(start, first)) return;
+        win.requestAnimationFrame(() => {
+          if (current() && followsFocus(first, geometry())) revealWorkspaceControl(control, control.closest('.packet-confirm'));
+        });
+      });
+    }, { capture: true, signal });
+  }
 
   function warnPersistence() {
     storageWarning = 'This device could not keep the save reference. Check the saved versions before starting again.';
@@ -156,7 +224,7 @@ export function mountApplicationPacket(
   }
   function announce(text: string) {
     notice = text;
-    const status = host.querySelector<HTMLElement>('.packet-editor > [role=status]');
+    const status = host.querySelector<HTMLElement>('.packet-editor [role=status]');
     cancelFeedback?.();
     if (status) cancelFeedback = updatePacketStatus(status, [notice, storageWarning].filter(Boolean).join(' '));
   }
@@ -165,12 +233,12 @@ export function mountApplicationPacket(
     if (text !== undefined) node.textContent = text;
     return node;
   }
-  function button(label: string, run: () => void, primary = false) {
+  function button(label: string, run: () => void, primary = false, duringRead = false) {
     const b = el('button', label);
     b.type = 'button';
     b.className = primary ? 'button button-primary' : 'button button-secondary';
     b.onclick = () => {
-      if (alive && host.contains(b) && (!busy || run === back)) run();
+      if (alive && host.contains(b) && b.getAttribute('aria-disabled') !== 'true' && (!busy || duringRead)) run();
     };
     return b;
   }
@@ -183,37 +251,25 @@ export function mountApplicationPacket(
     narrativeApproved: false,
     facts: [],
   });
-  function labelText(label: HTMLLabelElement, input: HTMLInputElement | HTMLTextAreaElement, text: string) {
-    if (!localListing) return doc.createTextNode(text);
-    // The accessible name refers only to the visible question, independently
-    // of the current text value, and focus can reveal the whole question.
-    const caption = el('span', text);
-    caption.id = 'application-packet-label-' + ++nextPacketLabel;
-    input.id = caption.id + '-control';
-    input.setAttribute('aria-labelledby', caption.id);
-    label.htmlFor = input.id;
-    label.dataset.focusContext = '';
-    return caption;
-  }
   function question(text: string, input: HTMLInputElement | HTMLTextAreaElement, checkbox = false) {
-    const label = el('label');
-    if (!manual) {
+    const caption = el('label', text);
+    if (!localListing) {
       if (checkbox) {
-        label.className = 'vacancy-check';
-        label.append(input, labelText(label, input, text));
-      } else label.append(labelText(label, input, text), input);
-      return label;
+        caption.className = 'vacancy-check';
+        caption.prepend(input);
+      } else caption.append(input);
+      return caption;
     }
-    // A native label has no editable text inside it, while the focus context
-    // includes the entire question and control.
-    input.id = 'manual-packet-control-' + ++nextPacketLabel;
-    label.htmlFor = input.id;
-    label.textContent = text;
+    input.id = 'application-packet-control-' + ++nextPacketLabel;
+    caption.htmlFor = input.id;
     const row = el('div');
     row.className = checkbox ? 'packet-question vacancy-check' : 'packet-question';
     row.dataset.focusContext = '';
-    if (checkbox) row.append(input, label);
-    else row.append(label, input);
+    if (checkbox) row.append(input, caption);
+    else row.append(caption, input);
+    input.addEventListener('focus', () => {
+      if (captured && alive && host.contains(row) && input.matches(':focus-visible')) revealWorkspaceControl(input, row);
+    });
     return row;
   }
   function field(label: string, value: string, set: (v: string) => void, max: number, multi = true) {
@@ -246,22 +302,40 @@ export function mountApplicationPacket(
     );
     return part;
   }
-  function exact(review: Reviewed) {
+  function exact(review: Reviewed, canRead = captured) {
     const part = el('section');
+    const navigation = canRead ? el('div') : undefined;
+    if (navigation) {
+      navigation.className = 'packet-document-actions';
+      part.append(navigation);
+    }
     if (!captured) part.append(source(review.source));
     const details = el('details');
     details.append(el('summary', 'Evidence used in this version'));
     for (const f of review.facts)
       details.append(el('p', f.contribution + ' — ' + f.source + ' · confirmed ' + f.confirmedAt));
     part.append(details);
-    for (const [name, paragraphs] of [
-      ['CV', review.documents.cv],
-      ['Cover letter', review.documents.letter],
+    for (const [name, label, paragraphs] of [
+      ['CV', 'Read CV', review.documents.cv],
+      ['Cover letter', 'Read cover letter', review.documents.letter],
     ] as const) {
       const section = el('section');
-      section.append(el('h3', name));
+      const heading = el('h3', name);
+      section.append(heading);
       for (const p of paragraphs) section.append(el(p.style === 'body' ? 'p' : 'h4', p.text));
       part.append(section);
+      if (navigation) {
+        heading.tabIndex = -1;
+        heading.classList.add('packet-document-heading');
+        const read = button(label, () => {
+          const canJump = () => alive && !pending && host.contains(heading) && doc.getSelection()?.isCollapsed !== false;
+          if (!canJump()) return;
+          heading.focus({ preventScroll: true });
+          if (doc.activeElement === heading && canJump()) revealWorkspaceControl(heading, section.querySelector('p'));
+        });
+        read.setAttribute('data-packet-read-document', '');
+        navigation.append(read);
+      }
     }
     return part;
   }
@@ -439,6 +513,7 @@ export function mountApplicationPacket(
         draw(true);
       });
     }, true);
+    if (captured) review.setAttribute('data-packet-review-control', '');
     const wordingGroups = new Map<FactWording, NonNullable<ReturnType<typeof wordingGroup>>>();
     function syncWordings() {
       for (const [fact, item] of wordingGroups) {
@@ -477,6 +552,7 @@ export function mountApplicationPacket(
     changed = true;
     confirmation?.remove();
     confirmation = null;
+    departureFrom = null;
   }
   const progress = {
     load: 'Loading the listing and saved versions…',
@@ -494,10 +570,13 @@ export function mountApplicationPacket(
     read: () => Promise<T>,
     finish: (value: T) => void,
     retry = false,
+    settleInPlace?: () => void,
   ) {
     if (busy || !here()) return;
     busy = true;
-    host.setAttribute('aria-busy', 'true');
+    // In-place Save protects the commands individually. Its status must
+    // remain live outside any aria-busy subtree.
+    if (!settleInPlace) host.setAttribute('aria-busy', 'true');
     announce(progress[kind]);
     visit = followPacketVisit(host);
     const manualRead = manual && (kind === 'load' || kind === 'check' || kind === 'close' || kind === 'reload');
@@ -570,6 +649,7 @@ export function mountApplicationPacket(
       if (alive) {
         busy = false;
         host.removeAttribute('aria-busy');
+        settleInPlace?.();
       }
     }
   }
@@ -633,7 +713,7 @@ export function mountApplicationPacket(
     }
     showVersion(value, 'Version ' + value.version + ' saved on this device.');
   }
-  function save(op: Operation, retry = false) {
+  function save(op: Operation, retry = false, reviewButton?: HTMLButtonElement) {
     if (recovery) {
       if (retry) {
         if (!checkedAbsent || !stillCurrent(op)) {
@@ -669,8 +749,26 @@ export function mountApplicationPacket(
       announce('Another save needs checking. Return to this listing to check it.');
       return;
     }
-    draw(true);
-    void action('save', () => api.save(op), value => accept(value, op), retry);
+    if (!reviewButton) {
+      draw(true);
+      void action('save', () => api.save(op), value => accept(value, op), retry);
+      return;
+    }
+    // Preserve the approved documents and the occupied Save control during
+    // recording. A pending result requires a different deliberate action.
+    for (const control of host.querySelectorAll<HTMLButtonElement>('.packet-editor button')) {
+      if (!control.hasAttribute('data-packet-back')) control.setAttribute('aria-disabled', 'true');
+    }
+    void action('save', () => api.save(op), value => accept(value, op), retry, () => {
+      if (pending !== op || !host.contains(reviewButton)) return;
+      reviewButton.removeAttribute('data-packet-review-save');
+      const next = unreadable
+        ? button('Read save status again', open, true)
+        : button('Check this save', () => { if (pending === op) check(op); }, true);
+      reviewButton.after(next);
+      for (const control of host.querySelectorAll<HTMLButtonElement>('.packet-editor button[aria-disabled=true]'))
+        control.tabIndex = -1;
+    });
   }
   function check(op: Operation) {
     checkedAbsent = false;
@@ -768,28 +866,59 @@ export function mountApplicationPacket(
     [...host.querySelectorAll<HTMLElement>('[data-packet-focus]')]
       .find(el => el.dataset.packetFocus === key)?.focus();
   }
-  function protectDraft(from: HTMLButtonElement, choice: string, run: () => void) {
+  function requestBack(from: HTMLButtonElement) {
+    if (!alive || !host.isConnected || !from.isConnected) return;
+    if (!captured || pending || !changed) {
+      back();
+      return;
+    }
+    if (departureFrom === from && confirmation?.isConnected) return;
+    protectDraft(from, 'go back', back, true);
+  }
+  function protectDraft(from: HTMLButtonElement, choice: string, run: () => void, departure = false) {
     confirmation?.remove();
+    confirmation = null;
+    departureFrom = null;
     if (!changed) {
       run();
       return;
     }
     const group = el('div');
     group.className = 'packet-confirm';
+    const current = () => confirmation === group && host.contains(group) && from.isConnected;
     const close = () => {
+      if (!current()) return false;
       group.remove();
       confirmation = null;
-      from.focus();
+      departureFrom = null;
+      from.focus(departure ? { preventScroll: true } : undefined);
+      return true;
     };
-    const keep = button('Keep editing', close);
-    group.append(
-      el('p', 'Your edits have not been saved. Changing versions will discard them.'),
-      keep,
-      button('Discard edits and ' + choice, () => { close(); run(); }),
-    );
-    from.after(group);
+    const keep = button('Keep editing', () => {
+      if (close() && departure && doc.activeElement === from && doc.getSelection()?.isCollapsed !== false)
+        revealWorkspaceControl(from);
+    }, false, departure);
+    const discard = button('Discard edits and ' + choice, () => { if (close()) run(); }, false, departure);
+    const warning = departure
+      ? 'Going back to ' + (entry?.origin === 'agent' ? 'the agent session' : 'the listing') + ' will discard your unsaved edits.'
+      : 'Your edits have not been saved. Changing versions will discard them.';
+    group.append(el('p', warning), keep, discard);
+    if (departure) {
+      departureFrom = from;
+      keep.setAttribute('data-packet-decision', '');
+      discard.setAttribute('data-packet-decision', '');
+      for (const control of [keep, discard]) control.addEventListener('keydown', event => {
+        if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault();
+      });
+    }
+    if (host.contains(from)) from.after(group);
+    else host.querySelector('.packet-editor')?.append(group);
     confirmation = group;
-    keep.focus();
+    if (departure) {
+      keep.focus({ preventScroll: true });
+      if (doc.activeElement === keep && doc.getSelection()?.isCollapsed !== false)
+        revealWorkspaceControl(keep, group);
+    } else keep.focus();
   }
   function historyPanel() {
     const history = el('section');
@@ -920,6 +1049,7 @@ export function mountApplicationPacket(
     if (!alive) return;
     cancelFeedback?.();
     confirmation = null;
+    departureFrom = null;
     const panel = el('section');
     panel.className = captured ? 'packet-editor captured-packet' : 'packet-editor';
     const heading = el('h2', 'Application packet');
@@ -974,24 +1104,32 @@ export function mountApplicationPacket(
         }
         panel.append(actions);
       }
-      if (preview) panel.append(exact(preview.reviewed));
+      if (preview) panel.append(exact(preview.reviewed, false));
     } else if (saved) {
       savedView(panel, saved);
     } else if (preview?.operation) {
       const op = preview.operation;
-      panel.append(
-        el('h3', 'Review both documents'),
-        exact(preview.reviewed),
-        button('Save reviewed version', () => save(op), true),
-        button('Return to editing', () => {
-          preview = null;
-          notice = '';
-          draw(true);
-        }),
-      );
+      const saveButton = button('Save reviewed version', () => save(op, false, captured ? saveButton : undefined), true);
+      panel.append(el('h3', 'Review both documents'), exact(preview.reviewed));
+      if (captured) {
+        saveButton.setAttribute('data-packet-review-save', '');
+        const feedback = el('div');
+        feedback.className = 'packet-review-feedback';
+        const space = el('span', [progress.save, storageWarning].filter(Boolean).join(' '));
+        space.setAttribute('aria-hidden', 'true');
+        feedback.append(space, message);
+        panel.append(feedback);
+      }
+      panel.append(saveButton, button('Return to editing', () => {
+        preview = null;
+        notice = '';
+        draw(true);
+      }));
     } else if (!choosing) editor(panel);
     if (context && !pending && !unreadable && !needsFreshReview && context.history.length) panel.append(historyPanel());
-    panel.append(button('Back to listing', back));
+    const backButton = button('Back to listing', () => requestBack(backButton), false, true);
+    backButton.setAttribute('data-packet-back', '');
+    panel.append(backButton);
     host.replaceChildren(panel);
     if (focus && !preserveFocus) {
       // Saving replaces the review at its bottom with the pending heading.
@@ -1017,8 +1155,12 @@ export function mountApplicationPacket(
   }
   open();
   return {
+    requestBack,
     dispose() {
       alive = false;
+      confirmation?.remove();
+      confirmation = departureFrom = null;
+      activationLifetime.abort();
       cancelFeedback?.();
       visit?.stop();
       host.removeAttribute('aria-busy');
