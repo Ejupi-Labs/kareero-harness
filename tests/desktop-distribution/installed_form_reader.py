@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 import re
 import resource
+import secrets
+import select
 import signal
 import subprocess
 import sys
@@ -97,7 +99,7 @@ def tree_index(rows):
     return index
 
 
-def decode_rows(raw, *, reviewed=False):
+def decode_rows(raw, *, reviewed=False, live=False):
     if not raw or len(raw) > MAX_REPLY:
         raise ValueError("reader-size")
     def unique_keys(pairs):
@@ -106,6 +108,7 @@ def decode_rows(raw, *, reviewed=False):
             raise ValueError("reader-duplicate")
         return result
 
+    reviewed = reviewed or live
     rows = json.loads(raw, object_pairs_hook=unique_keys)
     if not isinstance(rows, list) or not 1 <= len(rows) <= MAX_NODES:
         raise ValueError("reader-rows")
@@ -129,7 +132,13 @@ def decode_rows(raw, *, reviewed=False):
             handle = row["native"]
             if not isinstance(handle, list):
                 raise ValueError("reader-handle-serialized")
-            if len(handle) == 8 and handle[4] == BRIDGE_TAG:
+            if live:
+                if (len(handle) != 4 or type(handle[0]) is not int or handle[0] <= 1
+                        or not isinstance(handle[1], str) or not re.fullmatch(r"[0-9]{1,24}", handle[1])
+                        or any(not isinstance(token, str) or not re.fullmatch(r"[0-9a-f]{32}", token)
+                               for token in handle[2:])):
+                    raise ValueError("reader-handle-serialized")
+            elif len(handle) == 8 and handle[4] == BRIDGE_TAG:
                 if (bridge_row is not None or not inert_locator(handle[:4])
                         or type(handle[7]) is not int or handle[7] != 0
                         or any(not isinstance(anchor, list) or native_handle_fault(anchor) is not None
@@ -140,7 +149,7 @@ def decode_rows(raw, *, reviewed=False):
             elif native_handle_fault(handle) is not None:
                 raise ValueError("reader-handle-serialized")
             row["native"] = tuple(handle)
-            key = row["native"][:4]
+            key = row["native"][2] if live else row["native"][:4]
             if key in native_keys:
                 raise ValueError("reader-handle-repeated")
             native_keys.add(key)
@@ -201,7 +210,7 @@ def valid_client(rect):
             and rect[2] > 0 and rect[3] > 0)
 
 
-def reviewed_word_snapshot(window, reason):
+def reviewed_word_snapshot(window, reason, *, session=None):
     from installed_desktop_window import input_command
     from installed_inbox_check import CheckFailure, require
 
@@ -238,6 +247,12 @@ def reviewed_word_snapshot(window, reason):
 
     deadline = time.monotonic() + 15
     client = witness()
+    if session is not None:
+        rows = session.request(reason, client, deadline)
+        require(witness() == client, reason + "-client")
+        require(time.monotonic() < deadline, reason + "-reader-timeout")
+        session.witness = witness
+        return rows, client
     first = None
     deferred = False
     for attempt in range(3):
@@ -267,6 +282,165 @@ def reviewed_word_snapshot(window, reason):
         require(witness() == client, reason + "-client")
     raise CheckFailure(reason + "-disagreement")
 
+
+
+class LiveReferences:
+    """Strong native references, unique within this single reader connection."""
+
+    def __init__(self):
+        self.objects = []
+        self.tokens = set()
+        self.bridge = None
+        self.applications = {}
+
+    def reference(self, proxy, owner):
+        if proxy is None or proxy != proxy:
+            raise ValueError("reader-identity")
+        matches = [(identity, token) for held, identity, token in self.objects if held == proxy]
+        if len(matches) > 1 or matches and matches[0][0] != owner:
+            raise ValueError("reader-identity")
+        if matches:
+            return matches[0][1]
+        if len(self.objects) >= 2 * MAX_NODES + 4:
+            raise ValueError("reader-size")
+        token = secrets.token_hex(16)
+        if token in self.tokens:
+            raise ValueError("reader-identity")
+        self.tokens.add(token)
+        self.objects.append((proxy, owner, token))
+        return token
+
+
+LIVE_STEPS = ("reviewed-word-pre-tab", "reviewed-word-pre-return")
+
+
+class ReviewedWordReader:
+    def __init__(self, window):
+        self.window = window
+        self.subject = window.process.pid, window.generation, window.window
+        self.child = None
+        self.step = 0
+        self.buffer = bytearray()
+        self.initial = None
+        self.deadline = None
+        self.category = LIVE_STEPS[0]
+
+    def snapshot(self, reason):
+        self.category = reason
+        return reviewed_word_snapshot(self.window, reason, session=self)
+
+    def remaining(self):
+        delay = self.deadline - time.monotonic()
+        if delay <= 0:
+            raise subprocess.TimeoutExpired("reviewed reader", 0)
+        return delay
+
+    def recv(self):
+        while b"\n" not in self.buffer:
+            ready, _, _ = select.select([self.child.stdout], [], [], self.remaining())
+            if not ready:
+                raise subprocess.TimeoutExpired("reviewed reader", 0)
+            chunk = os.read(self.child.stdout.fileno(), min(65536, MAX_REPLY + 1 - len(self.buffer)))
+            if not chunk:
+                raise ValueError("reader-transport")
+            self.buffer.extend(chunk)
+            if len(self.buffer) > MAX_REPLY:
+                raise ValueError("reader-size")
+        line, _, self.buffer = self.buffer.partition(b"\n")
+        return bytes(line)
+
+    def request(self, reason, client, deadline):
+        from installed_inbox_check import require
+
+        self.deadline = deadline
+        require(self.step < len(LIVE_STEPS) and reason == LIVE_STEPS[self.step], reason + "-reader-transport")
+        require((self.window.process.pid, self.window.generation, self.window.window) == self.subject,
+                reason + "-foreground")
+        try:
+            if self.child is None:
+                self.child = subprocess.Popen(
+                    ["/usr/bin/python3", "-EsB", str(Path(__file__).resolve()),
+                     str(self.subject[0]), self.subject[1], "reviewed-live", *map(str, client)],
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                    start_new_session=True, bufsize=0)
+                self.client = client
+            require(client == self.client, reason + "-client")
+            require(self.child.poll() is None and not self.buffer, reason + "-reader-transport")
+            self.remaining()
+            challenge = secrets.token_hex(16)
+            prefix = (reason + " " + challenge + " ").encode()
+            self.child.stdin.write(prefix[:-1] + b"\n")
+            reply = self.recv()
+            if reply.startswith(b"reader-fault:"):
+                require(False, diagnostic_reason(self.window, reason, reply))
+            if not reply.startswith(prefix) or self.buffer:
+                raise ValueError("reader-transport")
+            rows = decode_rows(reply[len(prefix):], live=True)
+            verify_reviewed_document(rows, tree_index(rows), self.subject[0], client, live=True)
+            stable = tuple((row["native"], row["id"], row["parent"], row["depth"], row["role"], row["name"],
+                            row["labelled_by"], row["text"], row["states"] - {"FOCUSED", "SHOWING"}) for row in rows)
+            # The consumer compares the reviewed content and controls after Tab.
+            # Keep the entire forward identity graph fixed even outside that content.
+            if self.initial is not None:
+                require(stable == self.initial, reason + "-disagreement")
+            self.initial = stable
+            self.step += 1
+            return rows
+        except subprocess.TimeoutExpired:
+            require(False, reason + "-reader-timeout")
+        except ValueError as error:
+            require(False, diagnostic_reason(self.window, reason, failure_message(error, reviewed=True)))
+        except (OSError, subprocess.SubprocessError):
+            require(False, reason + "-reader-transport")
+
+    def before_tab(self):
+        from installed_inbox_check import require
+
+        reason = LIVE_STEPS[0]
+        require(time.monotonic() < self.deadline, reason + "-reader-timeout")
+        require(self.step == 1 and self.child.poll() is None and not self.buffer, reason + "-reader-transport")
+        try:
+            unsolicited, _, _ = select.select([self.child.stdout], [], [], 0)
+        except (OSError, ValueError):
+            require(False, reason + "-reader-transport")
+        require(not unsolicited, reason + "-reader-transport")
+
+    def finish(self):
+        from installed_inbox_check import require
+
+        reason = LIVE_STEPS[1]
+        require(self.step == 2 and self.child is not None, reason + "-cleanup")
+        try:
+            self.child.stdin.close()
+            ready, _, _ = select.select([self.child.stdout], [], [], self.remaining())
+            if not ready:
+                raise subprocess.TimeoutExpired("reviewed reader", 0)
+            require(not os.read(self.child.stdout.fileno(), 1) and not self.buffer, reason + "-cleanup")
+            require(self.child.wait(timeout=self.remaining()) == 0 and group_gone(self.child.pid),
+                    reason + "-cleanup")
+            require(self.witness() == self.client, reason + "-client")
+            self.remaining()
+            return self.deadline
+        except subprocess.TimeoutExpired:
+            require(False, reason + "-reader-timeout")
+        except (OSError, subprocess.SubprocessError):
+            require(False, reason + "-cleanup")
+
+
+@contextmanager
+def reviewed_word_session(window):
+    from installed_inbox_check import require
+
+    session = ReviewedWordReader(window)
+    try:
+        yield session
+    finally:
+        if session.child is not None:
+            clean = retire(session.child)
+            for stream in (session.child.stdin, session.child.stdout):
+                if not stream.closed:
+                    stream.close()
+            require(clean, session.category + "-cleanup")
 
 def group_gone(pid):
     try:
@@ -415,11 +589,15 @@ def original_process(pid, generation, *, reviewed=False):
             raise ValueError("reader-session")
 
 
-def verify_reviewed_document(rows, index, pid, client):
+def verify_reviewed_document(rows, index, pid, client, *, live=False):
     def parent_ids(row):
         while row["parent"] is not None:
             row = index[row["parent"]]
             yield row["id"]
+
+    def application_binding(row):
+        handle = row["native"]
+        return (*handle[:2], handle[3]) if live else handle[:3]
 
     roots = [row for row in rows if row["parent"] is None]
     frames = [row for row in rows if row["role"] == "frame"]
@@ -428,15 +606,17 @@ def verify_reviewed_document(rows, index, pid, client):
         raise ValueError("reader-tree")
     root, frame, document = roots[0], frames[0], documents[0]
     if (root["role"] != "application" or root["native"][0] != pid
-            or frame["native"][:3] != root["native"][:3]
+            or application_binding(frame) != application_binding(root)
             or frame["name"] != "Kareero" or root["id"] not in parent_ids(frame)
             or document["role"] != "document web" or frame["id"] not in parent_ids(document)
             or any(not {"VISIBLE", "SHOWING"} <= set(row["states"]) for row in (frame, document))):
         raise ValueError("reader-owner")
-    if any(row["native"][:3] != document["native"][:3] for row in rows
+    if any(application_binding(row) != application_binding(document) for row in rows
            if document["id"] in parent_ids(row)):
         raise ValueError("reader-owner")
 
+    if live and not valid_client(frame["rect"]):
+        raise ValueError("reader-rectangle")
     x, y, width, height = client
     left, top, w, h = frame["rect"]
     # GTK can include native decorations around the X11 client area.
@@ -459,7 +639,7 @@ def verify_reviewed_document(rows, index, pid, client):
         raise ValueError("reader-rectangle")
 
 
-def read_form(pid, generation, *, reviewed_client=None):
+def read_form(pid, generation, *, reviewed_client=None, references=None):
     import pyatspi as at
     from gi.repository import GLib
 
@@ -507,6 +687,17 @@ def read_form(pid, generation, *, reviewed_client=None):
         generation = observed[owner][2]
         if not isinstance(generation, str) or not generation.isascii() or not generation.isdecimal():
             raise ValueError("reader-handle-generation")
+        if references is not None:
+            app = reviewed_value(node.get_application, "identity")
+            if app is None:
+                raise ValueError("reader-identity")
+            check_node(app)
+            app_pid = reviewed_value(app.get_process_id, "handle-process")
+            app_token = references.reference(app, observed[app_pid])
+            token = references.reference(node, observed[owner])
+            if references.applications.setdefault(token, app_token) != app_token:
+                raise ValueError("reader-identity")
+            return owner, generation, token, app_token
         bus = reviewed_value(lambda: node.app.bus_name, "handle-bus")
         if not unique_bus(bus) and not (allow_inert and bounded_locator(bus)):
             raise ValueError("reader-handle-bus")
@@ -670,7 +861,7 @@ def read_form(pid, generation, *, reviewed_client=None):
             inert = (native_role == "filler" and parent is not None and position == 0
                      and child_count == 1 and not BRIDGE_INTERACTIVE.intersection(states))
             key = native_handle(node, allow_inert=inert)
-            if inert_locator(key):
+            if references is None and inert_locator(key):
                 if bridge_candidate is not None:
                     raise ValueError("reader-handle-bus")
                 bridge_candidate = (node, record)
@@ -758,6 +949,11 @@ def read_form(pid, generation, *, reviewed_client=None):
         bridge.verify(tree_nodes)
     except errors:
         raise ValueError("reader-bridge-final") from None
+    if references is not None:
+        edge = tuple(native_handle(obj) for obj in bridge.edge) if bridge.edge is not None else ()
+        if references.bridge is not None and edge != references.bridge:
+            raise ValueError("reader-bridge-final")
+        references.bridge = edge
     if bridge_candidate is not None:
         node, record = bridge_candidate
         if bridge.edge is None or bridge.edge[1] is not node:
@@ -772,13 +968,40 @@ def read_form(pid, generation, *, reviewed_client=None):
         raise ValueError("reader-tree-final")
     index = tree_index(records)
     if reviewed:
-        verify_reviewed_document(records, index, pid, reviewed_client)
+        if references is None:
+            verify_reviewed_document(records, index, pid, reviewed_client)
+        else:
+            verify_reviewed_document(records, index, pid, reviewed_client, live=True)
     for node_pid, identity in observed.items():
         if proc_identity(node_pid) != identity or not owned(node_pid, pid):
             raise ValueError("reader-owner")
     check_original_process()
     return records
 
+
+
+def serve_reviewed_word(pid, generation, client):
+    references = LiveReferences()
+    try:
+        for step in LIVE_STEPS:
+            prefix = (step + " ").encode()
+            request = sys.stdin.buffer.readline(len(prefix) + 34)
+            if not re.fullmatch(re.escape(prefix) + rb"[0-9a-f]{32}\n", request):
+                raise ValueError("reader-transport")
+            rows = read_form(pid, generation, reviewed_client=client, references=references)
+            payload = json.dumps(rows, ensure_ascii=False).encode()
+            reply = request[:-1] + b" " + payload + b"\n"
+            if len(reply) > MAX_REPLY:
+                raise ValueError("reader-size")
+            decode_rows(payload, live=True)
+            sys.stdout.buffer.write(reply)
+            sys.stdout.buffer.flush()
+        if sys.stdin.buffer.read(1):
+            raise ValueError("reader-transport")
+        return 0
+    except Exception as error:
+        sys.stdout.buffer.write(failure_message(error, reviewed=True) + b"\n")
+        return 1
 
 def main():
     # An unlinked private file is the only output channel; the child also
@@ -789,11 +1012,13 @@ def main():
         return 1
     client = None
     if len(arguments) == 7:
-        if arguments[2] != "reviewed-word" or not all(re.fullmatch(r"-?[0-9]{1,7}", value) for value in arguments[3:]):
+        if arguments[2] not in ("reviewed-word", "reviewed-live") or not all(re.fullmatch(r"-?[0-9]{1,7}", value) for value in arguments[3:]):
             return 1
         client = tuple(map(int, arguments[3:]))
         if not valid_client(client):
             return 1
+    if client is not None and arguments[2] == "reviewed-live":
+        return serve_reviewed_word(int(arguments[0]), arguments[1], client)
     try:
         payload = json.dumps(read_form(int(arguments[0]), arguments[1], reviewed_client=client),
                              ensure_ascii=False).encode()

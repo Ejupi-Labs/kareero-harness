@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from installed_form_reader import form_observation, reviewed_word_snapshot
+from installed_form_reader import form_observation, reviewed_word_session
 from installed_first_fact import empty_application, first_fact as exercise_first_fact, observe_document_pair
 from installed_packet_question import CONTRIBUTION_DETAILS, owns_keyboard
 import re
@@ -888,12 +888,12 @@ def reviewed_native(rows, reason):
     return handles
 
 
-def reviewed_save_proof(window, subject, chosen, other, original, expected_files, *, on_save):
+def reviewed_save_proof(window, subject, chosen, other, original, expected_files, *, on_save, observer):
     origin_reason = "reviewed-word-origin"
     digest_reason = "reviewed-word-digest-focus"
     save_reason = "reviewed-word-save-focus"
     boundary = "reviewed-word-pre-return" if on_save else "reviewed-word-pre-tab"
-    rows, observed_client = reviewed_word_snapshot(window, boundary)
+    rows, observed_client = observer.snapshot(boundary)
     viewport = reviewed_word_viewport(window, subject, boundary)
     require(viewport == observed_client, boundary + "-client")
     saves = [row for row in rows if REVIEWED_SAVE in text_values(row) and "VISIBLE" in row["states"]]
@@ -911,7 +911,7 @@ def reviewed_save_proof(window, subject, chosen, other, original, expected_files
             and {"FOCUSED", "FOCUSABLE", "VISIBLE", "ENABLED", "SENSITIVE"} <= target["states"]
             and in_view(target, viewport), reason)
     return (reviewed_native(origin, origin_reason), reviewed_native(digests, digest_reason),
-            reviewed_native((save,), save_reason))
+            reviewed_native((save,), save_reason), viewport)
 
 
 def raw_reviewed_folder(window, expected):
@@ -1006,12 +1006,20 @@ def read_reviewed_folder(window, other, original):
 
 def save_reviewed_word_files(window, first, second, original, expected_files, mark):
     subject = reviewed_word_subject(window)
-    before = reviewed_save_proof(window, subject, second, first, original, expected_files, on_save=False)
-    reviewed_word_key(window, "Tab", "reviewed-word-tab", "reviewed-word-pre-tab")
-    after = reviewed_save_proof(window, subject, second, first, original, expected_files, on_save=True)
-    for retained, current, reason in zip(before, after, (
-            "reviewed-word-origin", "reviewed-word-digest-focus", "reviewed-word-save-focus")):
-        require(retained == current, reason)
+    with reviewed_word_session(window) as observer:
+        before = reviewed_save_proof(window, subject, second, first, original, expected_files,
+                                     on_save=False, observer=observer)
+        observer.before_tab()
+        reviewed_word_key(window, "Tab", "reviewed-word-tab", "reviewed-word-pre-tab")
+        after = reviewed_save_proof(window, subject, second, first, original, expected_files,
+                                    on_save=True, observer=observer)
+        for retained, current, reason in zip(before, after, (
+                "reviewed-word-origin", "reviewed-word-digest-focus", "reviewed-word-save-focus")):
+            require(retained == current, reason)
+        deadline = observer.finish()
+    require(reviewed_word_viewport(window, subject, "reviewed-word-pre-return") == after[3],
+            "reviewed-word-pre-return-client")
+    require(time.monotonic() < deadline, "reviewed-word-pre-return-reader-timeout")
     reviewed_word_key(window, "Return", "reviewed-word-save", "reviewed-word-pre-return")
     mark("reviewed-word-save-activated")
     folder = read_reviewed_folder(window, first, original)

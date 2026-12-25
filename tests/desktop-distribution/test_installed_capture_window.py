@@ -1,6 +1,7 @@
 """Pure controls for the additional installed captured-document journey."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
+import time
 import importlib.util
 from pathlib import Path
 import sys
@@ -15,6 +16,11 @@ from test_installed_inbox_window import (
     CheckFailure, FIRST, SECOND, controls, record, require, window as inbox_window,
 )
 
+
+
+def mock_session(snapshot):
+    observer = types.SimpleNamespace(snapshot=snapshot, before_tab=lambda: None, finish=lambda: time.monotonic() + 15)
+    return lambda _: nullcontext(observer)
 
 def load_window():
     driver = types.ModuleType("installed_desktop_window")
@@ -413,7 +419,7 @@ class CapturedAttachmentControls(unittest.TestCase):
                      driver.client.return_value),
                 ])
                 with patch.dict(sys.modules, {"installed_desktop_window": desktop}), patch.multiple(
-                        capture, reviewed_word_snapshot=snapshot, read_reviewed_folder=Mock()):
+                        capture, reviewed_word_session=mock_session(snapshot), read_reviewed_folder=Mock()):
                     with self.assertRaisesRegex(CheckFailure, "^reviewed-word-" + reason + "$"):
                         capture.save_reviewed_word_files(driver, other, SECOND, ORIGINAL, FILES, mark)
                     capture.read_reviewed_folder.assert_not_called()
@@ -475,7 +481,7 @@ class CapturedAttachmentControls(unittest.TestCase):
             snapshot = Mock(side_effect=[(strict_reviewed_rows(before, structural_focus=True), driver.client.return_value),
                                          (strict_reviewed_rows(after, structural_focus=True), driver.client.return_value)])
             with self.subTest(agrees=agrees), patch.dict(sys.modules, {"installed_desktop_window": desktop}), patch.multiple(capture,
-                    reviewed_word_snapshot=snapshot,
+                    reviewed_word_session=mock_session(snapshot),
                     read_reviewed_folder=Mock(side_effect=None if agrees else CheckFailure("reviewed-word-folder"),
                                               return_value=found)):
                 visit = Mock()
@@ -524,8 +530,9 @@ class CapturedAttachmentControls(unittest.TestCase):
                     events.append("retire")
                     if fault in ("failed exit", "hanging reader", "stray child"):
                         raise ReaderFailure(refusal)
+                    return time.monotonic() + 15
 
-                live = types.SimpleNamespace(snapshot=snapshot, finish=retire)
+                live = types.SimpleNamespace(snapshot=snapshot, before_tab=lambda: None, finish=retire)
 
                 @contextmanager
                 def session(window):
@@ -539,7 +546,7 @@ class CapturedAttachmentControls(unittest.TestCase):
                 driver.key.side_effect = lambda name, _: events.append(name)
                 with (patch.dict(sys.modules, {"installed_desktop_window": desktop}),
                       patch.object(capture, "reviewed_word_session", side_effect=session, create=True) as launch,
-                      patch.object(capture, "reviewed_word_snapshot", side_effect=observations) as legacy,
+                      patch.object(reader, "read_once", side_effect=observations) as legacy,
                       patch.object(capture, "read_reviewed_folder", return_value="verified folder") as folder):
                     if fault == "none":
                         self.assertEqual(capture.save_reviewed_word_files(driver, other, SECOND, ORIGINAL, FILES, mark),
@@ -581,7 +588,7 @@ class CapturedAttachmentControls(unittest.TestCase):
                 driver.client.return_value = (0, 0, 960, 700)
                 mark = Mock()
 
-                def receive(_window, stage):
+                def receive(stage):
                     if stage == boundary:
                         raise CheckFailure(refusal)
                     self.assertTrue(after_tab)
@@ -589,7 +596,7 @@ class CapturedAttachmentControls(unittest.TestCase):
                     return strict_reviewed_rows(before, structural_focus=True), driver.client.return_value
 
                 with (patch.dict(sys.modules, {"installed_desktop_window": desktop}),
-                      patch.object(capture, "reviewed_word_snapshot", side_effect=receive),
+                      patch.object(capture, "reviewed_word_session", side_effect=mock_session(receive)),
                       self.assertRaisesRegex(CheckFailure, "^" + refusal + "$")):
                     capture.save_reviewed_word_files(driver, other, SECOND, ORIGINAL, FILES, mark)
                 self.assertEqual(driver.key.call_args_list, [call("Tab", "reviewed-word-tab")] if after_tab else [])
@@ -618,7 +625,8 @@ class CapturedAttachmentControls(unittest.TestCase):
 
                 desktop.input_command = command
                 with (patch.dict(sys.modules, {"installed_desktop_window": desktop}),
-                      patch.object(reader, "read_once", side_effect=[
+                      patch.object(reader.ReviewedWordReader, "before_tab"),
+                      patch.object(reader.ReviewedWordReader, "request", side_effect=[
                           strict_reviewed_rows(before), strict_reviewed_rows(after)]) as read,
                       patch.object(capture, "read_reviewed_folder") as folder):
                     with self.assertRaisesRegex(ReaderFailure, "^" + boundary + "-inventory$"):
@@ -630,7 +638,7 @@ class CapturedAttachmentControls(unittest.TestCase):
                 else:
                     driver.key.assert_called_once_with("Tab", "reviewed-word-tab")
                     read.assert_called_once()
-                    self.assertEqual(read.call_args.args[2], "reviewed-word-pre-tab")
+                    self.assertEqual(read.call_args.args[0], "reviewed-word-pre-tab")
                 mark.assert_not_called()
 
     def test_attachment_comparison_associates_ordered_full_words_and_bytes_with_each_name(self):

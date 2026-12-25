@@ -59,6 +59,63 @@ class LiveReferenceControls(unittest.TestCase):
                     session.reference(Proxy(native), (42, "replaced"))
 
 
+    def test_retained_transport_refuses_malformed_out_of_order_or_repeated_frames(self):
+        from installed_inbox_check import CheckFailure
+
+        window = SimpleNamespace(process=SimpleNamespace(pid=42), generation="123", window="0x29")
+        client = (0, 0, 960, 700)
+        for command, payload, extra in (
+            (reader.LIVE_STEPS[1], b"[]", b""),
+            (reader.LIVE_STEPS[0], b"[]", b""),
+            (reader.LIVE_STEPS[0], b"not-json", b""),
+            (reader.LIVE_STEPS[0], b"[]", b"unsolicited"),
+        ):
+            with self.subTest(command=command, payload=payload, extra=extra):
+                session = reader.ReviewedWordReader(window)
+                instance = Mock()
+                instance.poll.return_value = None
+
+                def receive():
+                    session.buffer.extend(extra)
+                    challenge = b"b" * 32 if payload == b"[]" and not extra else b"a" * 32
+                    return command.encode() + b" " + challenge + b" " + payload
+
+                with (patch.object(reader.subprocess, "Popen", return_value=instance) as launch,
+                      patch.object(reader.secrets, "token_hex", return_value="a" * 32),
+                      patch.object(reader.time, "monotonic", return_value=0),
+                      patch.object(session, "recv", side_effect=receive),
+                      self.assertRaisesRegex(CheckFailure, "^reviewed-word-pre-tab-reader-")):
+                    session.request(reader.LIVE_STEPS[0], client, 15)
+                launch.assert_called_once()
+                self.assertEqual(session.step, 0)
+
+    def test_retirement_requires_eof_zero_exit_and_no_process_group(self):
+        from installed_inbox_check import CheckFailure
+
+        for fault in ("none", "surplus", "failed-exit", "stray-child", "blocked-eof"):
+            with self.subTest(fault=fault):
+                subject = SimpleNamespace(process=SimpleNamespace(pid=42), generation="123", window="0x29")
+                session = reader.ReviewedWordReader(subject)
+                session.step = 2
+                session.child = Mock()
+                session.child.wait.return_value = int(fault == "failed-exit")
+                session.deadline = 15
+                session.client = (0, 0, 960, 700)
+                session.witness = Mock(return_value=session.client)
+                with (patch.object(reader.time, "monotonic", return_value=0),
+                      patch.object(reader.select, "select", return_value=([] if fault == "blocked-eof" else [object()], [], [])),
+                      patch.object(reader.os, "read", return_value=b"x" if fault == "surplus" else b""),
+                      patch.object(reader, "group_gone", return_value=fault != "stray-child")):
+                    if fault == "none":
+                        self.assertEqual(session.finish(), 15)
+                        session.witness.assert_called_once()
+                    else:
+                        with self.assertRaisesRegex(CheckFailure, "^reviewed-word-pre-return-"):
+                            session.finish()
+                        session.witness.assert_not_called()
+                session.child.stdin.close.assert_called_once()
+
+
 class CachedNode:
     """Simulate a bus proxy retaining properties from an editor that was just replaced."""
 
