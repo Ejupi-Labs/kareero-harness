@@ -240,6 +240,39 @@ class CompanyDraftWindowTests(unittest.TestCase):
                                                     visit=visit, surface='private-reason')
                     app.key.assert_called_once_with('Return')
 
+    def test_note_controls_are_bound_to_the_exact_nested_company_region(self):
+        company = driver.company_heading(driver.ORIGINAL)
+        scope = (company, 'Private note')
+        for fault in ('none', 'foreign', 'duplicate', 'disabled', 'readonly', 'wrong description'):
+            with self.subTest(fault=fault):
+                tree = [
+                    row((0,), 'landmark', company), row((0, 0), 'heading', company),
+                    row((0, 1), 'landmark', 'Private note for ' + company),
+                    row((0, 1, 0), 'heading', 'Private note'),
+                    row((0, 1, 1), 'entry', 'Your private note'),
+                    row((1, 0), 'push button', 'Save note'),
+                ]
+                field = tree[4]
+                field['states'].add('EDITABLE')
+                field['description'] = company + ' Only you see this note. Saving it has no effect on searches.'
+                if fault == 'foreign':
+                    tree[2]['path'] = (1, 1)
+                elif fault == 'duplicate':
+                    tree.append(dict(tree[2], path=(0, 2)))
+                elif fault == 'disabled':
+                    field['states'].remove('ENABLED')
+                elif fault == 'readonly':
+                    field['states'].remove('EDITABLE')
+                elif fault == 'wrong description':
+                    field['description'] = driver.company_heading(driver.PEER)
+                if fault == 'none':
+                    self.assertIs(driver.scoped_control(tree, scope, 'Your private note', driver.ENTRIES), field)
+                else:
+                    with self.assertRaises(CheckFailure):
+                        driver.scoped_control(tree, scope, 'Your private note', driver.ENTRIES)
+                with self.assertRaises(CheckFailure):
+                    driver.scoped_control(tree, scope, 'Save note')
+
     def test_both_company_cues_include_the_verified_path(self):
         for domain in ("alder.example", "other-alder.example"):
             self.assertEqual(driver.identity_label(domain), domain + " · /works")

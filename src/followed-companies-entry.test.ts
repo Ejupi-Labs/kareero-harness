@@ -3178,7 +3178,19 @@ it('keeps the original ordinary Check when a save settles after hiding', async (
   pressPrivateNote('Open private note');
   await vi.waitFor(() => expect(companyButton('Add note')).toBeTruthy());
   pressPrivateNote('Add note');
-  companyField<HTMLTextAreaElement>('Your private note', text);
+  const field = companyField<HTMLTextAreaElement>('Your private note', text);
+  const region = field.closest('section')!;
+  expect(field.id).toBeTruthy();
+  expect(field.labels).toHaveLength(1);
+  expect(field.labels![0].htmlFor).toBe(field.id);
+  const descriptions = field.getAttribute('aria-describedby')!.split(/\s+/)
+    .map(id => document.getElementById(id));
+  expect(descriptions.map(node => node?.textContent)).toEqual([
+    'Alder Works · alder.example · Rail',
+    'Only you see this note. Saving it has no effect on searches.',
+  ]);
+  expect(descriptions.every(node => region.contains(node))).toBe(true);
+  expect(field.outerHTML).not.toContain(text);
   pressPrivateNote('Save note');
   await vi.waitFor(() => expect(requests()).toHaveLength(2));
   const laterFocus = companyButton('Go back to the list');
@@ -3303,6 +3315,12 @@ it('keeps the ordinary company note separate when preparing and saving an introd
   const noteField = root.querySelector<HTMLTextAreaElement>('.private-experience textarea');
   expect(noteField?.value).toBe(edit);
   expect(document.activeElement).toBe(noteField);
+  expect(noteField?.labels?.[0].htmlFor).toBe(noteField?.id);
+  expect(noteField?.getAttribute('aria-describedby')?.split(/\s+/)
+    .map(id => document.getElementById(id)?.textContent)).toEqual([
+    'Alder Works · alder.example · Rail',
+    'Only you see this note. Saving it has no effect on searches.',
+  ]);
   pressPrivateNote('Cancel');
   pressPrivateNote('Discard changes');
   clickCompany('Prepare an open application');
