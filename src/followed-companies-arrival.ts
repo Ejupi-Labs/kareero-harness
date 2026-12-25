@@ -49,6 +49,18 @@ export function mountFollowedCompaniesArrival(host: HTMLElement, owned: boolean,
   let awaitingBack: number | undefined;
   let reservedStatus = false;
   let pendingAnswer: string | undefined;
+  const shelf = heading.closest('.followed-companies');
+  function publishReadiness() {
+    // Let this input finish moving focus or retiring the old opener before
+    // publishing the committed subtree to readers.
+    queueMicrotask(() => {
+      if (!signal.aborted && settled && !heldKey && !waitingForRelease && !press &&
+          awaitingBack === undefined && pendingAnswer === undefined && !previousStatus &&
+          !opener?.control.isConnected) {
+        shelf?.removeAttribute('aria-busy');
+      }
+    });
+  }
   // Reserve the naturally wrapped terminal line before a possible press. The
   // transient measure has no ID, live role, selectable text or accessible entry.
   function reserveStatusHeight() {
@@ -77,7 +89,7 @@ export function mountFollowedCompaniesArrival(host: HTMLElement, owned: boolean,
     }
   }
   const retire = () => { owned = false; waitingForRelease = false; };
-  const loseWindow = () => { retire(); heldKey = undefined; blockedKeys.clear(); finishPress(); };
+  const loseWindow = () => { retire(); heldKey = undefined; blockedKeys.clear(); finishPress(); publishReadiness(); };
   const owns = () => owned && !signal.aborted && !doc.hidden && heading.isConnected &&
     doc.activeElement === initialFocus && doc.hasFocus() &&
     doc.getSelection()?.isCollapsed !== false && stillReading() && view.scrollY === initialScroll;
@@ -118,6 +130,7 @@ export function mountFollowedCompaniesArrival(host: HTMLElement, owned: boolean,
       waitingForRelease = false;
       queueMicrotask(focusAnswer);
     }
+    publishReadiness();
   }
   doc.addEventListener('keydown', onKeyDown, { capture: true, signal });
   doc.addEventListener('keyup', onKeyUp, { capture: true, signal });
@@ -127,6 +140,7 @@ export function mountFollowedCompaniesArrival(host: HTMLElement, owned: boolean,
     if (awaitingBack !== undefined && doc.activeElement !== back) finishPress();
     else if (press?.awaitingFooter && !footer?.contains(doc.activeElement)) finishPress();
     else removeDepartedOpener();
+    publishReadiness();
   }, { signal });
   back.addEventListener('focusout', () => { if (press) press.preserveVisible = false; }, { signal });
   opener?.control.addEventListener('focusout', event => {
@@ -180,6 +194,7 @@ export function mountFollowedCompaniesArrival(host: HTMLElement, owned: boolean,
       pendingAnswer = undefined;
       publishUnowned(message);
     }
+    publishReadiness();
     const viewportTop = view.visualViewport?.offsetTop ?? 0;
     const viewportBottom = viewportTop + (view.visualViewport?.height ?? view.innerHeight);
     if (before && before.height > 0 && before.bottom > viewportTop && before.top < viewportBottom && anchor?.isConnected) {
@@ -337,6 +352,7 @@ export function mountFollowedCompaniesArrival(host: HTMLElement, owned: boolean,
         displacedAnswer = undefined;
       }
     }
+    publishReadiness();
   }
   function publishUnowned(message: string) {
     answer.setAttribute('aria-live', 'polite');
@@ -416,6 +432,7 @@ export function mountFollowedCompaniesArrival(host: HTMLElement, owned: boolean,
         if (press && !press.awaitingFooter) pendingAnswer = message;
         else { releaseStatusHeight(); publishUnowned(message); }
       }
+      publishReadiness();
     },
     dispose() { retire(); listeners.abort(); cancelReleaseFrame(); press = undefined; awaitingBack = undefined; pendingAnswer = undefined; displacedAnswer?.remove(); opener?.wrapper.remove(); },
   };

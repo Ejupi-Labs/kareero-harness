@@ -3062,7 +3062,7 @@ it('opens an ordinary private note on Direct only by choice and checks the exact
   });
   await openCompanyDetail(call, railCompany, false);
   await vi.waitFor(() => expect(companyButton('Open private note')).toBeTruthy());
-  expect(root.querySelector('.private-experience')?.getAttribute('aria-label')).toContain('Alder Works · alder.example · Rail');
+  expect(root.querySelector('.private-experience-employer')?.textContent).toBe('Alder Works · alder.example · Rail');
   expect(root.querySelector('[data-company-exclusion-action]')).toBeNull();
   const requests = () => call.mock.calls.filter(([name]) => name === 'visit_company_note');
   expect(requests()).toEqual([]);
@@ -3165,6 +3165,8 @@ it('publishes the company shelf and details only after the current keyboard arri
   expect(document.activeElement).toBe(back);
   expect(detail.textContent).toContain(railCompany.officialDomain);
   expect(detail.textContent).toContain('Original source confirmed.');
+  expect(detail.querySelector('[data-company-note]')?.textContent)
+    .toBe('Saved details for Alder Works · alder.example · Rail.');
   expect(call.mock.calls.filter(([name]) => name === 'visit_company_note')).toHaveLength(0);
 
   pressPrivateNote('Open private note');
@@ -3209,7 +3211,7 @@ it.each(['hidden and returned', 'a same-name company'] as const)(
     } else {
       companyButton('Go back to the list').click();
       root.querySelector<HTMLButtonElement>(`[data-company-row="${hotel.company}"]`)!.click();
-      await vi.waitFor(() => expect(root.querySelector('.private-experience')?.getAttribute('aria-label')).toContain('Hospitality'));
+      await vi.waitFor(() => expect(root.querySelector('.private-experience-employer')?.textContent).toContain('Hospitality'));
       pressPrivateNote('Open private note');
       await vi.waitFor(() => expect(root.textContent).toContain('Hospitality note'));
       pressPrivateNote('Edit note');

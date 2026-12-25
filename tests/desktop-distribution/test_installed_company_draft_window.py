@@ -58,8 +58,8 @@ class CompanyDraftWindowTests(unittest.TestCase):
                 root.getState.return_value.contains.return_value = False
                 display.getChildAtIndex.side_effect = [root]
                 names = {
-                    root: ('landmark', company), title: ('heading', company),
-                    note: ('landmark', 'Private note for ' + company), heading: ('heading', 'Private note'),
+                    root: ('landmark', driver.COMPANY_REGION), title: ('heading', company),
+                    note: ('landmark', driver.NOTE_REGION), heading: ('heading', 'Private note'),
                     employer: ('paragraph', company), privacy: ('paragraph', driver.NOTE_PRIVACY),
                     field: ('entry', 'Your private note'), child: ('section', ''),
                 }
@@ -200,7 +200,7 @@ class CompanyDraftWindowTests(unittest.TestCase):
         app = Mock()
         field = {'raw_note': ''}
         with (patch.object(driver, 'press') as press,
-              patch.object(driver, 'evidence') as evidence,
+              patch.object(driver, 'opened_note_evidence') as evidence,
               patch.object(driver, 'focus', return_value=(field, [])),
               patch.object(driver, 'write_note_text') as write,
               patch.object(driver, 'checked_note_text') as readback,
@@ -330,20 +330,25 @@ class CompanyDraftWindowTests(unittest.TestCase):
                     shelf = [row((0, 0), 'heading', 'Followed companies'),
                              row((0, 1), 'paragraph', driver.GOAL),
                              row((0, 2), 'push button', heading),
-                             row((0, 3), 'push button', peer)]
+                             row((0, 3), 'push button', peer),
+                             row((0, 4), 'paragraph', driver.SHELF_READY),
+                             row((0,), 'landmark', driver.SHELF_HEADING)]
                     shelf[2]['states'].add('FOCUSED')
                     shelf[2]['identity'] = 'original'
-                    pending = [row((0,), 'landmark', heading), row((0, 0), 'heading', heading)]
+                    pending = [row((0,), 'landmark', driver.COMPANY_REGION), row((0, 0), 'heading', heading)]
                     pending[0]['states'].add('BUSY')
-                    ready = [row((0,), 'landmark', heading), row((0, 0), 'heading', heading),
+                    ready = [row((0,), 'landmark', driver.COMPANY_REGION), row((0, 0), 'heading', heading),
                              row((0, 1), 'paragraph', driver.identity_label(driver.ORIGINAL)),
                              row((0, 2), 'paragraph', 'Original source confirmed.'),
                              row((0, 3), 'paragraph', driver.REASON)]
                     if fault == 'namesake readiness':
-                        ready[0]['name'] = ready[1]['name'] = peer
+                        ready[1]['name'] = peer
                     probes = iter((pending, ready))
 
                     def probe(*args, **kwargs):
+                        if kwargs['surface'] == 'followed-companies':
+                            app.key.assert_not_called()
+                            return shelf
                         self.assertEqual([call.args for call in app.key.call_args_list], [('Return',)])
                         return next(probes)
 
@@ -381,8 +386,8 @@ class CompanyDraftWindowTests(unittest.TestCase):
         for fault in ('none', 'foreign', 'duplicate', 'disabled', 'readonly', 'wrong description', 'wrong target', 'detached target'):
             with self.subTest(fault=fault):
                 tree = [
-                    row((0,), 'landmark', company), row((0, 0), 'heading', company),
-                    row((0, 1), 'landmark', 'Private note for ' + company),
+                    row((0,), 'landmark', driver.COMPANY_REGION), row((0, 0), 'heading', company),
+                    row((0, 1), 'landmark', driver.NOTE_REGION),
                     row((0, 1, 0), 'heading', 'Private note'),
                     row((0, 1, 1), 'entry', 'Your private note'),
                     row((1, 0), 'push button', 'Save note'),
@@ -440,7 +445,7 @@ class CompanyDraftWindowTests(unittest.TestCase):
             with self.subTest(raw=raw):
                 app = Mock()
                 with (patch.object(driver, 'press') as press,
-                      patch.object(driver, 'evidence'),
+                      patch.object(driver, 'opened_note_evidence'),
                       patch.object(driver, 'focus', return_value=({'text': '', 'raw_note': raw}, [])),
                       patch.object(driver, 'write_note_text') as write):
                     with self.assertRaisesRegex(CheckFailure, '^company-draft-private-note-editing-text$'):

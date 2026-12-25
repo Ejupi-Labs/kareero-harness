@@ -513,7 +513,7 @@ export function mountFollowedCompanies(
 
   function openCompany(company: CompanySummary, outcome?: string) {
     const { active, signal } = begin(`
-      <section class="company-pane" aria-labelledby="company-detail-heading" aria-busy="true">
+      <section class="company-pane" aria-label="Saved company details" aria-busy="true">
         <h2 id="company-detail-heading" tabindex="-1" aria-label="${escapeHtml(companyIdentity(company))}">${escapeHtml(company.name)}</h2>
         <p class="company-row-identity">${companyLabel(company)}</p>
         ${outcome ? `<p class="success">${escapeHtml(outcome)}</p>` : ''}
@@ -900,8 +900,8 @@ export function mountFollowedCompanies(
     void readDetail().then(value => {
       if (!active()) return;
       if (value) showDetail(value);
-      else note.textContent = 'The saved company evidence is unavailable.';
       note.closest('.company-pane')?.removeAttribute('aria-busy');
+      note.textContent = value ? `Saved details for ${identity}.` : 'The saved company evidence is unavailable.';
     });
   }
 

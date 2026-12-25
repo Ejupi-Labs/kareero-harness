@@ -50,7 +50,7 @@ export function mountPrivateExperience(options: {
   const doc = root.ownerDocument;
   const section = document.createElement('section');
   section.className = 'private-experience';
-  section.setAttribute('aria-label', 'Private note for ' + employer);
+  section.setAttribute('aria-label', ordinary ? 'Private note' : 'Private note for ' + employer);
   const title = document.createElement('h3');
   title.textContent = 'Private note';
   const employerLabel = paragraph(employer, 'private-experience-employer');
@@ -123,6 +123,7 @@ export function mountPrivateExperience(options: {
     panel.replaceChildren();
     activationControls.clear();
     panel.setAttribute('aria-busy', active ? 'true' : 'false');
+    if (ordinary) section.setAttribute('aria-busy', active ? 'true' : 'false');
     const actions = document.createElement('div');
     actions.className = 'private-experience-actions';
     function action(label: string, activate: () => void, primary = false) {
@@ -272,6 +273,7 @@ export function mountPrivateExperience(options: {
     status.textContent = '';
     // Keep the initiating element in place while the native request is held.
     panel.setAttribute('aria-busy', 'true');
+    if (ordinary) section.setAttribute('aria-busy', 'true');
     for (const element of panel.querySelectorAll<HTMLButtonElement | HTMLTextAreaElement>('button,textarea')) {
       if (!ordinary) element.disabled = true;
       else if (element instanceof HTMLTextAreaElement) element.readOnly = true;

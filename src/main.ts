@@ -563,7 +563,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       return;
     }
     if (route.kind === 'followed-companies') {
-      const shelf = `<section class="detail followed-companies" aria-labelledby="followed-companies-heading" data-focus-context>
+      const shelf = `<section class="detail followed-companies" aria-labelledby="followed-companies-heading" aria-busy="${route.status === companyOpeningStatus}" data-focus-context>
         <h1 id="followed-companies-heading" tabindex="-1" data-focus="followed-companies-heading">Followed companies</h1>
         <p id="followed-companies-goal" class="followed-companies-goal">${escapeHtml(route.goal.title)}</p>
         <div id="followed-companies-answer" role="status" aria-live="off" aria-atomic="true"><p id="followed-companies-status" class="followed-companies-status">${escapeHtml(route.status)}</p></div>
@@ -994,6 +994,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         companyWorkspace.dispose();
         companyWorkspace = undefined;
         page.status = heldStatus;
+        content.querySelector('.followed-companies')?.removeAttribute('aria-busy');
         const answer = content.querySelector<HTMLElement>('#followed-companies-answer');
         const status = content.querySelector<HTMLElement>('#followed-companies-status');
         answer?.setAttribute('role', 'status');
@@ -1013,12 +1014,12 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         if (!currentCompanyVisit()) return;
         if (!result) { showStatus(heldStatus); return; }
         if (result.status === 'unavailable') { showStatus(companyRecordsUnavailable); return; }
-        showStatus(result.status === 'available' ? 'Choose a company to view its saved evidence.'
-          : 'You can follow a company for this goal.');
         const workspace = content.querySelector<HTMLElement>('[data-followed-companies-workspace]');
         if (workspace && currentCompanyVisit()) {
           companyWorkspace = mountFollowedCompanies(workspace, result, native, page.goal.title, currentCompanyVisit,
             options.employerExclusion?.forSavedCompany(child), openApplication, companyNote);
+          showStatus(result.status === 'available' ? 'Choose a company to view its saved evidence.'
+            : 'You can follow a company for this goal.');
         }
       }, () => showStatus(heldStatus));
     });
