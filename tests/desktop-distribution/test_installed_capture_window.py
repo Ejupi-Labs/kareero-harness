@@ -515,6 +515,53 @@ class CapturedAttachmentControls(unittest.TestCase):
         self.assertIn(("paragraph", FILES[0][2]), leaves)
         self.assertIn(("paragraph", FILES[1][2]), leaves)
 
+    def landmark_receipt_plan_fixture(self, role="landmark"):
+        rows, receipt, _, _, _ = self.scoped_reviewed_folder_rows("Saving the two Word files on this device…")
+        receipt["role"] = role
+        save = next(row for row in rows if row["name"] == "Word files saved")
+        save.update(name=capture.REVIEWED_SAVE, id=max(row["id"] for row in rows) + 1)
+        operation = next(row for row in rows if row["name"].startswith("Saved operation"))
+        summaries = [row for row in rows if row["name"] == "SHA-256"]
+        proof = ((operation["native"],), tuple(row["native"] for row in summaries), (save["native"],), None)
+        return rows, receipt, save, proof
+
+    def test_reviewed_folder_landmark_is_the_unique_original_save_carrier_at_both_boundaries(self):
+        before, carrier, _, proof = self.landmark_receipt_plan_fixture()
+        route, anchors = capture.folder_receipt_plan(before, proof)
+        self.assertEqual(dict(anchors)[route],
+                         (carrier["native"][:2], "landmark", "Word file save result", None))
+        after, receipt, _, _, field = self.scoped_reviewed_folder_rows()
+        receipt["role"] = "landmark"
+        observed = capture.reviewed_folder_receipt_projection(after, None, self.folder_other, ORIGINAL)
+        self.assertIs(observed, field)
+
+    def test_reviewed_folder_mixed_role_carriers_are_refused_before_return_and_after_save(self):
+        for other_role in ("landmark", "panel", "grouping"):
+            with self.subTest(other_role=other_role):
+                before, carrier, _, proof = self.landmark_receipt_plan_fixture("section")
+                before.append(dict(carrier, role=other_role, id=max(row["id"] for row in before) + 1,
+                                   native=(*carrier["native"][:3], "/org/a11y/atspi/accessible/other_carrier")))
+                with self.assertRaisesRegex(CheckFailure, "^reviewed-word-origin$"):
+                    capture.folder_receipt_plan(before, proof)
+                after, receipt, _, _, _ = self.scoped_reviewed_folder_rows()
+                after.append(dict(receipt, role=other_role, id=max(row["id"] for row in after) + 1,
+                                  native=(*receipt["native"][:3], "/org/a11y/atspi/accessible/other_carrier")))
+                with self.assertRaisesRegex(CheckFailure, "^reviewed-word-folder-binding$"):
+                    capture.reviewed_folder_receipt_projection(after, None, self.folder_other, ORIGINAL)
+
+    def test_reviewed_folder_landmark_cannot_borrow_a_save_from_its_sibling(self):
+        before, carrier, save, proof = self.landmark_receipt_plan_fixture()
+        capture.folder_receipt_plan(before, proof)
+        save.update(parent=carrier["parent"], actual_parent=carrier["parent"], depth=carrier["depth"])
+        with self.assertRaisesRegex(CheckFailure, "^reviewed-word-origin$"):
+            capture.folder_receipt_plan(before, proof)
+        after, receipt, _, _, _ = self.scoped_reviewed_folder_rows()
+        receipt["role"] = "landmark"
+        save = next(row for row in after if row["name"] == "Word files saved")
+        save.update(parent=receipt["parent"], actual_parent=receipt["parent"], depth=receipt["depth"])
+        with self.assertRaisesRegex(CheckFailure, "^reviewed-word-folder-field$"):
+            capture.reviewed_folder_receipt_projection(after, None, self.folder_other, ORIGINAL)
+
     def test_reviewed_folder_receipt_reports_the_first_specific_failed_gate(self):
         for fault in ("status", "binding", "field", "literal-text"):
             with self.subTest(fault=fault):

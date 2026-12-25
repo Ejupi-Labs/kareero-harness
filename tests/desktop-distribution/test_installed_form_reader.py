@@ -349,7 +349,7 @@ def live_embedded_view(*, original_application):
     return view
 
 
-def read_live_view(view, references):
+def read_live_view(view, references, **options):
     desktop = SimpleNamespace(childCount=1, getChildAtIndex=lambda _: view.root, clear_cache=lambda: None)
     view.root.parent = desktop
     at = SimpleNamespace(Registry=SimpleNamespace(getDesktop=lambda _: desktop), RELATION_LABELLED_BY='labelled-by',
@@ -359,7 +359,7 @@ def read_live_view(view, references):
           patch.object(reader, 'original_process') as original,
           patch.object(reader, 'owned', side_effect=lambda pid, root: root == 42 and pid in (42, 84)),
           patch.object(reader, 'proc_identity', side_effect=lambda pid: (1000, 1, str(pid)))):
-        rows = reader.read_form(42, '42', reviewed_client=view.client, references=references)
+        rows = reader.read_form(42, '42', reviewed_client=view.client, references=references, **options)
         original.assert_has_calls([call(42, '42', reviewed=True)] * 2)
     return reader.decode_rows(json.dumps(rows).encode(), live=True)
 
@@ -383,6 +383,43 @@ class ReviewedWordReaderTests(unittest.TestCase):
                     self.assertEqual(row['native'][:2], (84, '84'))
                     self.assertEqual(row['native'][3], forward['native'][3])
                 self.assertEqual(forward['native'][3] == root_token, original_application)
+
+    def test_scoped_landmark_reproves_observable_binding_and_keeps_identity_within_its_own_reader(self):
+        view = live_embedded_view(original_application=True)
+        path = (0, 0, 0, 0, 0, 0, 0)
+        name = "Word file save result"
+
+        def carrier(role="landmark", title=name):
+            node = EmbeddedNode(role, 84, name=title, children=[view.field], states={"VISIBLE", "SHOWING"})
+            node.parent = view.document
+            node.application = view.root
+            view.document.children = [node]
+            return node
+
+        original = carrier()
+        scope = path, {path: ((84, "84"), "landmark", name, None)}
+        references = reader.LiveReferences()
+        bindings = {}
+        first = read_live_view(view, references, receipt_scope=scope, receipt_identity=bindings)
+        self.assertEqual(read_live_view(view, references, receipt_scope=scope, receipt_identity=bindings), first)
+        for fault in ("role", "name", "replacement", "position"):
+            with self.subTest(fault=fault):
+                if fault == "role":
+                    carrier(role="section")
+                elif fault == "name":
+                    carrier(title="Another result")
+                elif fault == "replacement":
+                    carrier()
+                else:
+                    view.document.children = []
+                closed_reason = "^reader-identity$" if fault == "replacement" else "^reader-tree-final$"
+                with self.assertRaisesRegex(ValueError, closed_reason):
+                    read_live_view(view, references, receipt_scope=scope, receipt_identity=bindings)
+        view.document.children = [original]
+        view.field.parent = original
+        fresh = read_live_view(view, reader.LiveReferences(), receipt_scope=scope, receipt_identity={})
+        self.assertEqual([(row["role"], row["name"], row["native"][:2]) for row in first],
+                         [(row["role"], row["name"], row["native"][:2]) for row in fresh])
 
     def test_scoped_read_only_folder_field_rechecks_literal_text_and_its_label(self):
         view = live_embedded_view(original_application=True)
