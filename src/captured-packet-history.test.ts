@@ -665,7 +665,15 @@ describe('Saving an approved Browser review in place', () => {
       if (outcome === 'newer marker') localStorage.setItem(marker, JSON.stringify(later));
       reply.resolve(outcome === 'wrong receipt' ? { ...receipt, operation: later } : receipt);
       await wait();
-      expect(f.button('Check this save')).toBeDefined();
+      if (outcome === 'newer marker') {
+        expect(f.button('Check this save')).toBeUndefined();
+        expect(f.button('Read save status again')).toBeDefined();
+        expect(f.host.textContent).toContain(receipt.reviewed.draft.narrative);
+        expect(f.host.textContent).toContain('The saved request has changed');
+      } else {
+        expect(f.button('Check this save')).toBeDefined();
+        expect(f.button('Read save status again')).toBeUndefined();
+      }
       expect(f.button('Retry the same save')).toBeUndefined();
       expect(f.button('Export Word documents')).toBeUndefined();
       expect(f.inputs('save_application_packet')).toEqual([receipt.operation]);
@@ -680,7 +688,25 @@ describe('Saving an approved Browser review in place', () => {
       f.button('Return to editing')?.click();
       expect(f.inputs('save_application_packet')).toEqual([receipt.operation]);
       expect(f.fields('Why are you applying?')).toHaveLength(0);
-      if (outcome !== 'newer marker') {
+      if (outcome === 'newer marker') {
+        await f.click('Read save status again');
+        expect(f.host.textContent).not.toContain(receipt.reviewed.draft.narrative);
+        expect(f.button('Retry the same save')).toBeUndefined();
+        expect(f.button('Export Word documents')).toBeUndefined();
+        expect(f.inputs('check_application_packet_save')).toEqual([]);
+        expect(f.inputs('save_application_packet')).toEqual([receipt.operation]);
+        expect(localStorage.getItem(marker)).toBe(JSON.stringify(later));
+        // A crossed reply to the replacement cannot confirm or clear either operation.
+        f.check(() => receipt);
+        await f.click('Check this save');
+        expect(f.inputs('check_application_packet_save')).toEqual([later]);
+        expect(f.inputs('save_application_packet')).toEqual([receipt.operation]);
+        expect(f.button('Check this save')).toBeDefined();
+        expect(f.button('Retry the same save')).toBeUndefined();
+        expect(f.button('Export Word documents')).toBeUndefined();
+        expect(f.host.textContent).not.toContain(receipt.reviewed.draft.narrative);
+        expect(localStorage.getItem(marker)).toBe(JSON.stringify(later));
+      } else {
         f.check(() => receipt);
         await f.click('Check this save');
         expect(f.inputs('check_application_packet_save')).toEqual([receipt.operation]);
