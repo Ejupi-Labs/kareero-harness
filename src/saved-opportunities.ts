@@ -39,7 +39,7 @@ export function savedGroup(doc: Document, name: string) {
   toggle.addEventListener('click', () => {
     if (!group.isConnected) return;
     if (!body.hidden && body.contains(doc.activeElement)) focusWithoutMovingReadingPosition(toggle);
-    setExpanded(body.hidden);
+    setExpanded(Boolean(body.hidden));
   });
   group.append(toggle, status, body);
 
