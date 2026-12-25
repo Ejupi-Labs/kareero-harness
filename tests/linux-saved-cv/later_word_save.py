@@ -503,7 +503,6 @@ def guard_first(run, case, route, requested, journey):
             report['laterSaveOriginalLockChecks'] += 1
             watch_events(movement, case, {first.LEDGER: first.WRITES, first.JOURNAL: first.SIDECAR})
             winner.reply()
-            winner.materials('HELD')
             winner.paused('reservation-confirmed', digest_binding)
             require(first.reserved_owner(case.root / ORIGINAL, committed[ORIGINAL]) is None, 'RESERVATION_LOCK')
             case.unchanged(committed)

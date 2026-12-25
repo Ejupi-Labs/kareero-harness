@@ -71,12 +71,13 @@ class PublicationReceiptTests(unittest.TestCase):
         doubled = {key: value * 2 for key, value in self.inspection.items()
                    if key.startswith(("publishedSave", "inspection"))}
         self.reservation = {**self.inspection, **doubled, "schema": "linux-saved-cv-v6",
-                         "reservationCases": 4, "reservationActors": 14, "reservationWriterActors": 6,
+                         "reservationCases": 4, "reservationActors": 16, "reservationWriterActors": 6,
                          "reservationWriterBaselines": 2, "reservationWriterFirstRefusals": 2,
                          "reservationWriterGuardFirstBlocks": 2, "reservationWriterAfterRelease": 2,
                          "reservationPeerRefusals": 2, "reservationConfirmed": 2,
                          "reservationColdReads": 4, "reservationEmptyReads": 4, "reservationOriginalLockChecks": 4,
-                         "reservationUnpublishedRows": 2}
+                         "reservationUnpublishedRows": 2, "reservationPassageConfirmations": 4,
+                         "reservationPassageReopens": 2, "reservationPassageColdReads": 4}
         additional = {key: value * 3 for key, value in self.reservation.items()
                       if key.startswith(("publishedSave", "inspection"))}
         self.later = {**self.reservation, **additional, "schema": "linux-saved-cv-v7",
@@ -295,7 +296,7 @@ class PublicationReceiptTests(unittest.TestCase):
 
     def test_raw_current_receipt_fits_the_existing_bound_and_refuses_extra_or_duplicate_data(self):
         raw = json.dumps(self.complete, sort_keys=True, separators=(",", ":")).encode("ascii") + b"\n"
-        self.assertEqual(len(raw), 3162)
+        self.assertEqual(len(raw), 3260)
         padded = raw + b" " * (4096 - len(raw))
         self.assertEqual(self.publish(padded), (0, self.receipt))
         self.assertEqual(self.publish(padded + b" ")[1]["refusal"], "REPORT")
