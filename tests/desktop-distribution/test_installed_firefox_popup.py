@@ -6100,6 +6100,7 @@ class FirefoxPopupControls(unittest.TestCase):
                 with (patch.multiple(firefox.pyatspi, create=True,
                                      Registry=Mock(getDesktop=Mock(return_value=desktop)), DESKTOP_COORDS=0, **constants),
                       patch.object(firefox, "belongs", side_effect=lambda candidate, expected: candidate == expected),
+                      patch.object(firefox, "normalize", side_effect=lambda text: " ".join(text.split())),
                       patch.object(firefox, "get_text", return_value="")):
                     rows = firefox.firefox_tree(PID, read_shutdown_tabs=True)
                 acquired, = (item for item in rows if item["role"] == "check box")
