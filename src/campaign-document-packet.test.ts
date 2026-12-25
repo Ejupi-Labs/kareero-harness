@@ -266,7 +266,11 @@ describe.each(['Campaign', 'Panta'])('%s packet document identity', entry => {
       const suffix = legend.querySelector('.visually-hidden');
       expect(suffix?.textContent?.trim()).toBe(caption.textContent);
       expect(suffix?.closest('[hidden], [aria-hidden="true"]')).toBeNull();
-      expect(group.hasAttribute('aria-labelledby')).toBe(false);
+      expect(legend.id).not.toBe('');
+      expect(legend.id).not.toBe(caption.id);
+      expect(group.getAttribute('aria-labelledby')).toBe(legend.id);
+      expect(group.ownerDocument.getElementById(legend.id)).toBe(legend);
+      expect(root.querySelectorAll('[id="' + legend.id + '"]')).toHaveLength(1);
       expect(group.hasAttribute('aria-label')).toBe(false);
       expect(group.getAttribute('aria-describedby')).toBe(caption.id);
       expect(group.ownerDocument.getElementById(group.getAttribute('aria-describedby')!)).toBe(caption);
