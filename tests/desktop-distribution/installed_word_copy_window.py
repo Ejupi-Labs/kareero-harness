@@ -236,7 +236,13 @@ def library_choice(tree, document):
     roles = [row for row in tree if row['native_role'] in cv.SELECTS and VISIBLE <= row['states']
              and (row in scope or caption_id in row['label_ids'] or
                   ' '.join(row['name'].split()) == f'Use as {caption}')]
+    caption_inverse = tuple(target.get('label_for_ids', ()))
+    require(not any(
+        row != target and choice['id'] in row.get('label_for_ids', ())
+        for row in tree
+    ), 'library-checkbox')
     if not roles:
+        require(not caption_inverse or caption_inverse == (choice['id'],), 'library-checkbox')
         return choice, None
     role = unique(roles, 'library-role')
     labels = set(role['label_ids'])
@@ -247,7 +253,6 @@ def library_choice(tree, document):
     label = index.get(next(iter(labels - {caption_id})))
     require(label in scope and cv.values(label) == {'Use as'} and VISIBLE <= label['states'], 'library-role')
     label_inverse = tuple(label.get('label_for_ids', ()))
-    caption_inverse = tuple(target.get('label_for_ids', ()))
     if partial or label_inverse:
         require(label_inverse == (role['id'],), 'library-role')
     if partial or caption_inverse:
