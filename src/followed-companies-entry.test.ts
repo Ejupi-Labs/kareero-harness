@@ -1978,7 +1978,8 @@ it('keeps company detail busy until the original evidence and reason are ready',
   });
   await openCompanyDetail(call);
   const region = root.querySelector('section.company-pane');
-  expect(region?.getAttribute('aria-labelledby')).toBe('company-detail-heading');
+  expect(region?.getAttribute('aria-label')).toBe('Saved company details');
+  expect(region?.hasAttribute('aria-labelledby')).toBe(false);
   expect(region?.getAttribute('aria-busy')).toBe('true');
   expect(region?.querySelector('[data-company-reason]')).toBeNull();
   expectCompanyIdentity(region?.querySelector('h2') ?? null, railCompany);

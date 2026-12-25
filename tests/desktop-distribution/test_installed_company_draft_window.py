@@ -244,6 +244,52 @@ class CompanyDraftWindowTests(unittest.TestCase):
                         with self.assertRaises(CheckFailure):
                             driver.scoped_control(tree, driver.GOAL, 'Followed companies')
 
+    def test_shelf_position_can_change_only_after_the_original_verified_opener_retires(self):
+        for fault in ('none', 'new shelf', 'wrong opener', 'unrelated deletion', 'opener remains', 'replaced parent'):
+            with self.subTest(fault=fault):
+                app = Mock()
+                opener = dict(row((0, 0), 'landmark', driver.GOAL), identity='original opener')
+                button = dict(row((0, 0, 0), 'push button', 'Followed companies'), identity='original button')
+                shelf = dict(row((0, 1), 'landmark', driver.SHELF_HEADING), identity='same shelf')
+                parent = dict(row((0,), 'section'), identity='shelf parent')
+                pending = [parent, opener, button, dict(shelf, states=shelf['states'] | {'BUSY'}),
+                           row((0, 1, 0), 'heading', driver.SHELF_HEADING)]
+                if fault == 'wrong opener':
+                    button['identity'] = 'another button'
+                final = [dict(shelf, path=(0, 0)), row((0, 0, 0), 'heading', driver.SHELF_HEADING),
+                         row((0, 0, 1), 'paragraph', driver.GOAL), row((0, 0, 2), 'paragraph', driver.SHELF_READY),
+                         dict(parent, identity='replacement parent') if fault == 'replaced parent' else parent]
+                if fault == 'new shelf':
+                    final[0]['identity'] = 'replacement shelf'
+                if fault == 'unrelated deletion':
+                    pending.append(dict(row((0, 2), 'section'), identity='unrelated sibling'))
+                if fault == 'opener remains':
+                    final.append(dict(opener, path=(0, 2)))
+                with (patch.object(driver, 'destination_tree', side_effect=[pending, final]),
+                      patch.object(driver.time, 'sleep')):
+                    if fault == 'none':
+                        self.assertEqual(driver.await_destination(app, driver.SHELF_HEADING, visit='writer',
+                            surface='followed-companies', opener=('original opener', 'original button')),
+                            ('same shelf', (0, 0)))
+                    else:
+                        with self.assertRaises(CheckFailure):
+                            driver.await_destination(app, driver.SHELF_HEADING, visit='writer',
+                                surface='followed-companies', opener=('original opener', 'original button'))
+                app.key.assert_not_called()
+
+    def test_unscoped_exact_note_and_peer_reads_refuse_same_count_substitution(self):
+        for owner in (7, 8):
+            with self.subTest(replacement_owner=owner):
+                app, desktop, _, root, leaf, node = self.native_tree()
+                replacement = node(owner=owner)
+                root.getChildAtIndex.side_effect = [leaf, replacement]
+                with (patch.dict(sys.modules, {'installed_applicant_window': desktop}),
+                      driver.exact_inventory(app),
+                      self.assertRaisesRegex(CheckFailure, '^company-draft-tree$')):
+                    driver.snapshot(app)
+                self.assertIs(app._word_draft_exact_inventory, False)
+                app.key.assert_not_called()
+
     def test_shelf_readiness_precedes_the_first_full_inventory_and_a_failure_is_terminal(self):
         for visit in ('writer', 'reader'):
             with self.subTest(visit=visit):
@@ -283,6 +329,8 @@ class CompanyDraftWindowTests(unittest.TestCase):
                     today[-1].update(identity='today-action')
                     today[-1]['states'].add('FOCUSED')
                     goal[2].update(identity='company-shelf-action')
+                    goal[0]['identity'] = 'original goal'
+                    goal[2]['identity'] = 'original companies action'
                     goal[2]['states'].add('FOCUSED')
                     captures = iter((today, today, goal, goal))
                     destination = [pending, goal]
@@ -311,7 +359,8 @@ class CompanyDraftWindowTests(unittest.TestCase):
                           patch.object(driver, 'open_company', return_value='verified company') as company):
                         if fault == 'none':
                             self.assertEqual(driver.open_goal(app, visit=visit), 'verified company')
-                            company.assert_called_once_with(app, driver.ORIGINAL, visit=visit)
+                            company.assert_called_once_with(app, driver.ORIGINAL, visit=visit,
+                                                            opener=('original goal', 'original companies action'))
                         else:
                             with self.assertRaises(CheckFailure):
                                 driver.open_goal(app, visit=visit)

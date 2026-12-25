@@ -1,5 +1,6 @@
 """Drive the ordinary installed company note and open-application panels."""
 
+from contextlib import contextmanager
 import re
 import time
 
@@ -190,11 +191,22 @@ def raw_note_value(desktop, node):
     return None
 
 
+@contextmanager
+def exact_inventory(app):
+    previous = getattr(app, '_word_draft_exact_inventory', False) is True
+    app._word_draft_exact_inventory = True
+    try:
+        yield
+    finally:
+        app._word_draft_exact_inventory = previous
+
+
 def capture_tree(app, *, visit, surface, readiness_deadline=None):
     import installed_applicant_window as desktop
 
     readiness = readiness_deadline is not None
     scoped_tree = visit is not None or surface is not None and not readiness
+    strict_inventory = scoped_tree or not readiness and getattr(app, '_word_draft_exact_inventory', False) is True
     need(not scoped_tree or (visit in ('writer', 'reader') and surface in TREE_SURFACES), 'tree')
 
     def check_tree(condition, invariant):
@@ -213,21 +225,21 @@ def capture_tree(app, *, visit, surface, readiness_deadline=None):
 
     def inventory(node, count):
         children = [node.getChildAtIndex(index) for index in range(count)]
-        if scoped_tree:
+        if strict_inventory:
             check_tree(all(child is not None for child in children), 'node')
             check_tree(len(set(children)) == count, 'inventory')
         return children
 
     def inventory_unchanged(node, children):
         check_tree(node.childCount == len(children), 'inventory')
-        if scoped_tree:
+        if strict_inventory:
             check_tree(inventory(node, len(children)) == children, 'inventory')
 
     def walk(node, path, reading_region=False):
         check_tree(node is not None, 'node')
         check_tree(len(records) < 1600, 'nodes')
         check_tree(len(path) <= 48, 'depth')
-        if scoped_tree:
+        if strict_inventory:
             check_tree(node not in visited, 'inventory')
             visited.add(node)
         node.clear_cache()
@@ -314,7 +326,7 @@ def capture_tree(app, *, visit, surface, readiness_deadline=None):
             row['selected'].update(option['name'] for option in records[start:]
                                    if option['role'] in OPTIONS and 'SELECTED' in option['states'])
         if not readiness:
-            if scoped_tree:
+            if strict_inventory:
                 node.clear_cache()
                 check_tree(desktop.belongs(node.get_process_id(), pid), 'owner')
             inventory_unchanged(node, children)
@@ -425,11 +437,19 @@ def company_heading(domain):
     return f'{COMPANY} · {identity_label(domain)}'
 
 
-def await_destination(app, heading, *, visit, surface, deadline=None):
+def shelf_siblings(tree, region):
+    path = region['path']
+    siblings = sorted((row for row in tree if row['path'][:-1] == path[:-1]), key=lambda row: row['path'])
+    return tuple((row.get('identity'), row['path'][-1]) for row in siblings)
+
+
+def await_destination(app, heading, *, visit, surface, deadline=None, opener=None):
     stage = 'goal' if surface == 'goal-detail' else 'control' if surface == 'private-note' else 'company'
     if deadline is None:
         deadline = time.monotonic() + 15
     ready_path = None
+    prior_siblings = None
+    prior_parent = None
     while time.monotonic() < deadline:
         tree = destination_tree(app, visit=visit, surface=surface, deadline=deadline)
         need(time.monotonic() < deadline, stage)
@@ -448,7 +468,32 @@ def await_destination(app, heading, *, visit, surface, deadline=None):
             region = named_region(tree, expected, stage, label=label)
         if stage != 'goal':
             identity = (region.get('identity'), region['path'])
-            need(ready_path is None or ready_path == identity, stage)
+            if surface == 'followed-companies':
+                siblings = shelf_siblings(tree, region)
+                parent = next((row.get('identity') for row in tree if row['path'] == region['path'][:-1]), None)
+                if ready_path is not None and identity != ready_path:
+                    old_path = ready_path[1]
+                    previous_index = old_path[-1] - 1
+                    need(opener is not None and 'BUSY' not in region['states']
+                         and identity[0] is not None and identity[0] == ready_path[0]
+                         and identity[1] == (*old_path[:-1], previous_index)
+                         and parent is not None and parent == prior_parent
+                         and prior_siblings is not None and (opener[0], previous_index) in prior_siblings
+                         and all(row.get('identity') not in opener for row in tree), stage)
+                    expected = tuple((obj, index - (index > previous_index))
+                                     for obj, index in prior_siblings if index != previous_index)
+                    need(expected == siblings, stage)
+                elif prior_siblings is not None:
+                    need(prior_siblings == siblings, stage)
+                if (ready_path is None and opener is not None and 'BUSY' in region['states']
+                        and any(obj == opener[0] for obj, _ in siblings)):
+                    previous = (*identity[1][:-1], identity[1][-1] - 1)
+                    need((opener[0], previous[-1]) in siblings and any(
+                        row.get('identity') == opener[1] and inside(row, previous) for row in tree
+                    ), stage)
+                prior_siblings, prior_parent = siblings, parent
+            else:
+                need(ready_path is None or ready_path == identity, stage)
             ready_path = identity
         local = [row for row in tree if inside(row, region['path'])]
         if surface == 'followed-companies':
@@ -457,7 +502,8 @@ def await_destination(app, heading, *, visit, surface, deadline=None):
                 'You can follow a company for this goal.', 'No followed companies for this goal.',
             )), stage)
             if 'BUSY' not in region['states']:
-                need(present(local, GOAL) and present(local, SHELF_READY), stage)
+                need(present(local, GOAL) and present(local, SHELF_READY)
+                     and (opener is None or all(row.get('identity') not in opener for row in tree)), stage)
                 return ready_path
         elif surface == 'company-detail':
             need(not present(local, COMPANY_DETAIL_UNAVAILABLE), stage)
@@ -479,7 +525,7 @@ def await_destination(app, heading, *, visit, surface, deadline=None):
     raise CheckFailure('company-draft-' + stage)
 
 
-def open_company(app, domain, *, visit=None):
+def open_company(app, domain, *, visit=None, opener=None):
     heading = company_heading(domain)
     def selected_label(tree):
         shelf = scope(tree, 'Followed companies', 'company')
@@ -496,7 +542,8 @@ def open_company(app, domain, *, visit=None):
 
     shelf_surface = 'followed-companies' if visit else None
     deadline = time.monotonic() + 15
-    shelf_anchor = await_destination(app, SHELF_HEADING, visit=visit, surface='followed-companies', deadline=deadline)
+    shelf_anchor = await_destination(app, SHELF_HEADING, visit=visit, surface='followed-companies',
+                                     deadline=deadline, opener=opener)
     tree = snapshot(app, visit=visit, surface=shelf_surface)
     shelf = named_region(tree, SHELF_HEADING, 'company')
     need((shelf.get('identity'), shelf['path']) == shelf_anchor
@@ -518,8 +565,12 @@ def open_company(app, domain, *, visit=None):
 def open_goal(app, *, visit):
     press(app, 'Today', f'Open goal, {GOAL}, Most recent goal', visit=visit, surface='today')
     await_destination(app, GOAL, visit=visit, surface='goal-detail')
-    press(app, GOAL, 'Followed companies', visit=visit, surface='goal-detail')
-    return open_company(app, ORIGINAL, visit=visit)
+    control, tree = focus(app, GOAL, 'Followed companies', visit=visit, surface='goal-detail')
+    original = named_region(tree, GOAL, 'goal')
+    opener = (original.get('identity'), control.get('identity'))
+    need(all(item is not None for item in opener) and opener[0] != opener[1], 'goal')
+    app.key('Return')
+    return open_company(app, ORIGINAL, visit=visit, opener=opener)
 
 
 def note_step(step, action):
@@ -562,7 +613,8 @@ def save_verified_note(app, panel, field, text):
 def opened_note_evidence(app, panel, stage, *words):
     deadline = time.monotonic() + 15
     anchor = await_destination(app, panel, visit=None, surface='private-note', deadline=deadline)
-    branch = scope(snapshot(app), panel, stage)
+    with exact_inventory(app):
+        branch = scope(snapshot(app), panel, stage)
     region = named_region(branch, NOTE_REGION, stage)
     need(time.monotonic() < deadline and (region.get('identity'), region['path']) == anchor
          and 'BUSY' not in region['states'] and all(present(branch, word) for word in words), stage)
@@ -677,10 +729,11 @@ def write_drafts(app, documents, observe):
     company = open_goal(app, visit='writer')
     evidence(app, company, 'company', REASON, visit='writer', surface='private-reason')
     observe(WRITE_STEPS[0])
-    private_save(app, company)
-    observe(WRITE_STEPS[1])
-    discard_private_edit(app, company)
-    observe(WRITE_STEPS[2])
+    with exact_inventory(app):
+        private_save(app, company)
+        observe(WRITE_STEPS[1])
+        discard_private_edit(app, company)
+        observe(WRITE_STEPS[2])
     save_introduction(app, company, documents, documents[0], INTRODUCTIONS[0], 1)
     observe(WRITE_STEPS[3])
     press(app, company, 'Read saved company evidence')
@@ -698,20 +751,21 @@ def read_drafts(app, documents, observe):
     observe(READ_STEPS[0])
     inspect_history(app, company, documents)
     observe(READ_STEPS[1])
-    panel = (company, 'Private note')
-    press(app, panel, 'Open private note')
-    opened_note_evidence(app, panel, 'note', NOTE)
-    observe(READ_STEPS[2])
-    press(app, panel, 'Close private note')
-    press(app, company, 'Go back to the list')
-    app._word_draft_company = None
-    peer = open_company(app, PEER)
-    evidence(app, peer, 'peer', 'Application channel unknown')
-    press(app, peer, 'Saved drafts')
-    branch = evidence(app, 'Open application', 'peer', 'No drafts saved for this company and goal.')
-    need(not any(present(branch, value) for value in INTRODUCTIONS), 'peer')
-    press(app, 'Saved drafts', 'Back to company')
-    peer_note = (peer, 'Private note')
-    press(app, peer_note, 'Open private note')
-    opened_note_evidence(app, peer_note, 'peer', 'No private note saved.')
-    observe(READ_STEPS[3])
+    with exact_inventory(app):
+        panel = (company, 'Private note')
+        press(app, panel, 'Open private note')
+        opened_note_evidence(app, panel, 'note', NOTE)
+        observe(READ_STEPS[2])
+        press(app, panel, 'Close private note')
+        press(app, company, 'Go back to the list')
+        app._word_draft_company = None
+        peer = open_company(app, PEER)
+        evidence(app, peer, 'peer', 'Application channel unknown')
+        press(app, peer, 'Saved drafts')
+        branch = evidence(app, 'Open application', 'peer', 'No drafts saved for this company and goal.')
+        need(not any(present(branch, value) for value in INTRODUCTIONS), 'peer')
+        press(app, 'Saved drafts', 'Back to company')
+        peer_note = (peer, 'Private note')
+        press(app, peer_note, 'Open private note')
+        opened_note_evidence(app, peer_note, 'peer', 'No private note saved.')
+        observe(READ_STEPS[3])
