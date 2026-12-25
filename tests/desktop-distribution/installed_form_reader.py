@@ -416,6 +416,8 @@ class ReviewedWordReader:
                 self.settling -= 1
             if not self.settling:
                 self.step += 1
+                if reason == LIVE_STEPS[1]:
+                    self.receipt_rows = rows
             return rows
         except subprocess.TimeoutExpired:
             require(False, reason + "-reader-timeout")
@@ -728,7 +730,8 @@ def verify_live_embedding(rows, index, edge, owner):
     if any((row["native"][:2], row["native"][3]) != (pane[:2], pane[3]) for row in embedded):
         raise ValueError("reader-owner-crossing-binding")
 
-def read_form(pid, generation, *, reviewed_client=None, references=None):
+def read_form(pid, generation, *, reviewed_client=None, references=None, receipt_scope=None,
+              receipt_identity=None):
     import pyatspi as at
     from gi.repository import GLib
 
@@ -753,6 +756,9 @@ def read_form(pid, generation, *, reviewed_client=None, references=None):
     links = []
     form_rows = []
     visited = 0
+    scoped_nodes = {}
+    receipt_path, anchored = receipt_scope if receipt_scope is not None else ((), {})
+    scope_prefixes = {path[:length] for path in anchored for length in range(1, len(path) + 1)}
 
     def owner_error(detail):
         return ValueError("reader-owner-" + detail if references is not None else "reader-owner")
@@ -900,7 +906,7 @@ def read_form(pid, generation, *, reviewed_client=None, references=None):
             raise ValueError("reader-rectangle")
         return rect
 
-    def walk(node, parent, position, depth):
+    def walk(node, parent, position, depth, path=()):
         nonlocal bridge_candidate
         nonlocal visited
         visited += 1
@@ -960,6 +966,16 @@ def read_form(pid, generation, *, reviewed_client=None, references=None):
         record = dict(id=len(records), parent=None if parent is None else tree_nodes[parent], depth=depth,
                       name=name, labelled_by="", role=role,
                       text=text(node, required=complete_text), states=states, rect=rect)
+        if receipt_scope is not None:
+            scoped_nodes[path] = node
+            if path in anchored:
+                owner_prefix, expected_role, expected_name, expected_text = anchored[path]
+                node_pid = node.get_process_id()
+                if ((node_pid, observed[node_pid][2]) != owner_prefix
+                        or role != expected_role
+                        or expected_name is not None and name != expected_name
+                        or expected_text is not None and record["text"] != expected_text):
+                    raise ValueError("reader-tree-final")
         if reviewed:
             inert = (native_role == "filler" and parent is not None and position == 0
                      and child_count == 1 and not BRIDGE_INTERACTIVE.intersection(states))
@@ -982,7 +998,10 @@ def read_form(pid, generation, *, reviewed_client=None, references=None):
         if form_field:
             form_rows.append((node, record))
         for index in range(child_count):
-            walk(node.getChildAtIndex(index), node, index, depth + 1)
+            child_path = (*path, index)
+            if (receipt_scope is None or child_path in scope_prefixes
+                    or child_path[:len(receipt_path)] == receipt_path):
+                walk(node.getChildAtIndex(index), node, index, depth + 1, child_path)
 
     desktop = at.Registry.getDesktop(0)
     def owned_roots():
@@ -1004,11 +1023,18 @@ def read_form(pid, generation, *, reviewed_client=None, references=None):
         raise owner_error("roots")
     try:
         for index, root in enumerate(roots):
-            walk(root, None, index, 0)
+            walk(root, None, index, 0, (index,))
     except ValueError as error:
         if error.args == ("reader-tree",):
             raise ValueError("reader-tree-forward") from None
         raise
+    if receipt_scope is not None and not anchored.keys() <= scoped_nodes.keys():
+        raise ValueError("reader-tree-final")
+    if receipt_identity is not None:
+        identities = {path: records[tree_nodes[scoped_nodes[path]]]["native"] for path in anchored}
+        if receipt_identity and receipt_identity != identities:
+            raise ValueError("reader-identity")
+        receipt_identity.update(identities)
     for node, record in form_rows:
         check_node(node)
         node.clear_cache()
@@ -1119,6 +1145,115 @@ def serve_reviewed_word(pid, generation, client):
         sys.stdout.buffer.write(failure_message(error, reviewed=True) + b"\n")
         return 1
 
+def folder_receipt_read(window, viewport, plan, other, original, deadline):
+    from installed_inbox_check import require
+
+    reason = "reviewed-word-folder"
+    window.active()
+    child = None
+    data = json.dumps({
+        "plan": plan,
+        "other": {field: getattr(other, field) for field in ("posting_id", "url", "receipt_id", "operation_id", "digest")},
+        "operation": original.packet_operation,
+        "deadline": deadline,
+    }, ensure_ascii=True).encode("ascii")
+    require(len(data) <= MAX_REPLY and time.monotonic() < deadline, reason)
+    try:
+        with tempfile.TemporaryFile() as instructions, tempfile.TemporaryFile() as output:
+            instructions.write(data)
+            instructions.seek(0)
+            child = subprocess.Popen(
+                ["/usr/bin/python3", "-EsB", str(Path(__file__).resolve()), str(window.process.pid),
+                 window.generation, "reviewed-folder", *map(str, viewport)],
+                stdin=instructions, stdout=output, stderr=subprocess.DEVNULL, start_new_session=True,
+            )
+            remaining = deadline - time.monotonic()
+            require(remaining > 0 and child.wait(timeout=remaining) == 0 and group_gone(child.pid), reason)
+            output.seek(0)
+            payload = output.read(MAX_REPLY + 1)
+            require(len(payload) <= MAX_REPLY, reason)
+            value = json.loads(payload)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        require(False, reason)
+    finally:
+        if child is not None:
+            require(retire(child), reason)
+    window.active()
+    require(time.monotonic() < deadline, reason)
+    return value
+
+
+def serve_reviewed_folder(pid, generation, client):
+    from types import SimpleNamespace
+    import pyatspi as at
+    from installed_capture_window import REVIEWED_FOLDER, reviewed_folder_receipt_projection
+    from installed_desktop_window import text_values
+
+    request = json.loads(sys.stdin.buffer.read(MAX_REPLY + 1))
+    receipt_path, anchored = request["plan"]
+    scope = (tuple(receipt_path), {
+        tuple(path): (tuple(owner), role, name, text) for path, (owner, role, name, text) in anchored
+    })
+    other = SimpleNamespace(**request["other"])
+    original = SimpleNamespace(packet_operation=request["operation"])
+    deadline = request["deadline"]
+    references = LiveReferences()
+    identities = {}
+
+    def live_node(row):
+        matches = [node for node, owner, token in references.objects
+                   if token == row["native"][2] and owner[2] == row["native"][1]]
+        if len(matches) != 1 or matches[0].get_process_id() != row["native"][0]:
+            raise ValueError("reader-identity")
+        return matches[0]
+
+    while time.monotonic() < deadline:
+        rows = read_form(pid, generation, reviewed_client=client, references=references,
+                         receipt_scope=scope, receipt_identity=identities)
+        rows = decode_rows(json.dumps(rows, ensure_ascii=False).encode(), live=True)
+        field = reviewed_folder_receipt_projection(rows, client, other, original)
+        if field is None:
+            # Only the verified original pending state can cause a scoped re-observation.
+            time.sleep(min(.08, max(0, deadline - time.monotonic())))
+            continue
+        label, = (row for row in rows if row["role"] == "heading"
+                  and REVIEWED_FOLDER in text_values(row) and "VISIBLE" in row["states"])
+        node, target = live_node(field), live_node(label)
+        parent = node.get_parent()
+        for _ in range(2):
+            node.clear_cache()
+            target.clear_cache()
+            relations = [item for item in node.getRelationSet() if item.getRelationType() == at.RELATION_LABELLED_BY]
+            field_state = node.getState()
+            label_state = target.getState()
+            field_index, label_index = node.get_index_in_parent(), target.get_index_in_parent()
+            if (time.monotonic() >= deadline or parent is None
+                    or node.get_parent() != parent or target.get_parent() != parent
+                    or label_index < 0 or field_index != label_index + 1
+                    or parent.getChildAtIndex(label_index) != target or parent.getChildAtIndex(field_index) != node
+                    or node.getRoleName() != field["role"] or target.getRoleName() != "heading"
+                    or len(relations) != 1 or relations[0].getNTargets() != 1
+                    or relations[0].getTarget(0) != target or field_state.contains(at.STATE_EDITABLE)
+                    or not all(field_state.contains(flag) for flag in
+                               (at.STATE_VISIBLE, at.STATE_SHOWING, at.STATE_FOCUSABLE,
+                                at.STATE_ENABLED, at.STATE_SENSITIVE))
+                    or not all(label_state.contains(flag) for flag in (at.STATE_VISIBLE, at.STATE_SHOWING))
+                    or proc_identity(node.get_process_id())[2] != field["native"][1]
+                    or proc_identity(target.get_process_id())[2] != label["native"][1]):
+                raise ValueError("reader-label")
+            interface = node.queryText()
+            count = interface.characterCount
+            if (type(count) is not int or count != len(field["text"]) or not 0 < count <= 1024
+                    or interface.getText(0, count) != field["text"] or interface.characterCount != count):
+                raise ValueError("reader-text")
+        original_process(pid, generation, reviewed=True)
+        if time.monotonic() >= deadline:
+            raise ValueError("reader-timeout")
+        sys.stdout.buffer.write(json.dumps(field["text"], ensure_ascii=True).encode("ascii"))
+        return 0
+    raise ValueError("reader-timeout")
+
+
 def main():
     # An unlinked private file is the only output channel; the child also
     # enforces the maximum size before writing or emitting anything.
@@ -1128,7 +1263,7 @@ def main():
         return 1
     client = None
     if len(arguments) == 7:
-        if arguments[2] not in ("reviewed-word", "reviewed-live") or not all(re.fullmatch(r"-?[0-9]{1,7}", value) for value in arguments[3:]):
+        if arguments[2] not in ("reviewed-word", "reviewed-live", "reviewed-folder") or not all(re.fullmatch(r"-?[0-9]{1,7}", value) for value in arguments[3:]):
             return 1
         client = tuple(map(int, arguments[3:]))
         if not valid_client(client):
@@ -1136,6 +1271,8 @@ def main():
     if client is not None and arguments[2] == "reviewed-live":
         return serve_reviewed_word(int(arguments[0]), arguments[1], client)
     try:
+        if client is not None and arguments[2] == "reviewed-folder":
+            return serve_reviewed_folder(int(arguments[0]), arguments[1], client)
         payload = json.dumps(read_form(int(arguments[0]), arguments[1], reviewed_client=client),
                              ensure_ascii=False).encode()
         if len(payload) > MAX_REPLY:

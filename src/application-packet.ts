@@ -1350,6 +1350,9 @@ export function mountApplicationPacket(
     const decisions = el('div');
     decisions.className = 'actions';
     const resultControls = el('div');
+    const receipt = el('section');
+    receipt.className = 'packet-word-copy-receipt';
+    receipt.setAttribute('aria-label', 'Word file save result');
     const explanation = el('p', 'Saving creates a new local copy in Kareero’s application data. Nothing is sent.');
     explanation.id = 'packet-word-copy-explanation-' + ++nextPacketLabel;
     const outcome = el('p');
@@ -1459,10 +1462,10 @@ export function mountApplicationPacket(
         state = 'saved';
         folderText.defaultValue = folder;
         resultControls.append(copy);
-        local.append(location);
+        receipt.append(location);
         saveCopy.textContent = 'Word files saved';
         report('Saved CV.docx and Cover letter.docx in a new local folder.');
-        if (revealResult) revealWorkspaceControl(saveCopy, resultControls);
+        if (revealResult) revealWorkspaceControl(saveCopy, receipt);
         else keepLaterFocus?.();
       } catch {
         if (!owner.owns() || continuationSequence !== sequence) return;
@@ -1510,7 +1513,7 @@ export function mountApplicationPacket(
     const copy = button('Copy folder path', () => void copyFolder());
     saveCopy.addEventListener('focus', () => {
       if (state === 'saved' && doc.getSelection()?.isCollapsed !== false)
-        revealWorkspaceControl(saveCopy, resultControls);
+        revealWorkspaceControl(saveCopy, receipt);
     });
     copy.addEventListener('focus', () => {
       if (doc.getSelection()?.isCollapsed !== false) revealWorkspaceControl(copy, outcome);
@@ -1519,7 +1522,8 @@ export function mountApplicationPacket(
       if (doc.getSelection()?.isCollapsed !== false) revealWorkspaceControl(folderText, folderLabel);
     });
     resultControls.append(saveCopy, outcome);
-    local.append(explanation, resultControls);
+    receipt.append(resultControls);
+    local.append(explanation, receipt);
     actions.append(local, decisions);
     const next = continueToGmail && button('Continue to Gmail in Agent', () => {
       if (attachmentEffect || state === 'reading') return;

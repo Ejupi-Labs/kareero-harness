@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from installed_form_reader import form_observation, rectangle_contains, reviewed_word_session
+from installed_form_reader import (folder_receipt_read, form_observation, rectangle_contains,
+                                   reviewed_word_session, tree_index)
 from installed_first_fact import empty_application, first_fact as exercise_first_fact, observe_document_pair
 from installed_packet_question import CONTRIBUTION_DETAILS, owns_keyboard
 import re
@@ -929,94 +930,125 @@ def reviewed_save_proof(window, subject, chosen, other, original, expected_files
             reviewed_native((save,), save_reason), viewport)
 
 
-def raw_reviewed_folder(window, expected):
-    # The ordinary snapshot normalizes whitespace. Read the bounded complete
-    # value from the live native text object before accepting the projection.
-    import installed_desktop_window as desktop
+WORD_FILE_RECEIPT = "Word file save result"
+WORD_FILE_PENDING = {"Checking the two reviewed Word files…", "Saving the two Word files on this device…"}
 
-    reason = "reviewed-word-folder"
-    deadline = time.monotonic() + 5
-    owner = window.process.pid
+
+def receipt_descendants(rows, parent):
+    descendants = {parent["id"]}
     found = []
-    visited = 0
-    at = desktop.pyatspi
-
-    def walk(node, depth):
-        nonlocal visited
-        visited += 1
-        require(node is not None and depth <= 50 and visited <= 2200
-                and time.monotonic() < deadline and desktop.belongs(node.get_process_id(), owner), reason)
-        node.clear_cache()
-        role = node.getRoleName()
-        state = node.getState()
-        if role in ENTRIES and state.contains(at.STATE_VISIBLE):
-            relations = [item for item in node.getRelationSet()
-                         if item.getRelationType() == at.RELATION_LABELLED_BY]
-            targets = [relation.getTarget(index) for relation in relations
-                       for index in range(min(relation.getNTargets(), 8))]
-            labels = [label for label in targets if label is not None and label.getRoleName() == "heading"
-                      and label.getState().contains(at.STATE_VISIBLE) and label.getState().contains(at.STATE_SHOWING)
-                      and {value for value in (label.name, desktop.get_text(label)) if value} == {REVIEWED_FOLDER}]
-            if labels or node.name == REVIEWED_FOLDER:
-                require(len(relations) == len(targets) == len(labels) == 1 and
-                        relations[0].getNTargets() == 1 and desktop.belongs(labels[0].get_process_id(), owner)
-                        and state.contains(at.STATE_SHOWING) and state.contains(at.STATE_FOCUSABLE)
-                        and not state.contains(at.STATE_EDITABLE), reason)
-                text = node.queryText()
-                count = text.characterCount
-                require(type(count) is int and 0 < count <= 1024, reason)
-                first = text.getText(0, count)
-                require(type(first) is str and len(first) == count and first == expected, reason)
-                require(text.characterCount == count and text.getText(0, count) == first, reason)
-                found.append(first)
-        count = node.childCount
-        require(type(count) is int and 0 <= count <= 2200 - visited, reason)
-        for index in range(count):
-            walk(node.getChildAtIndex(index), depth + 1)
-        require(node.childCount == count, reason)
-
-    window.active()
-    try:
-        display = at.Registry.getDesktop(0)
-        count = display.childCount
-        require(type(count) is int and 0 < count <= 64, reason)
-        roots = [root for index in range(count) if (root := display.getChildAtIndex(index)) is not None
-                 and desktop.belongs(root.get_process_id(), owner)]
-        require(len(roots) == 1 and roots[0].get_process_id() == owner, reason)
-        walk(roots[0], 0)
-        require(display.childCount == count, reason)
-    except desktop.ACCESS_ERRORS:
-        require(False, reason)
-    window.active()
-    require(len(found) == 1 and time.monotonic() < deadline, reason)
-    return found[0]
+    for row in rows:
+        if row["parent"] in descendants:
+            descendants.add(row["id"])
+            found.append(row)
+    return found
 
 
-def read_reviewed_folder(window, other, original):
+def reviewed_folder_path(path):
+    return (isinstance(path, str) and 0 < len(path) <= 1024 and path.startswith("/")
+            and not any(ord(char) < 32 or 127 <= ord(char) <= 159
+                        or char in "\u061c\u200e\u200f\u2028\u2029\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
+                        for char in path)
+            and all(part not in ("", ".", "..") for part in path[1:].split("/"))
+            and re.search(r"/application-exports/packet-[A-Za-z0-9]+/Version 1\Z", path) is not None)
+
+
+def reviewed_folder_receipt_projection(rows, viewport, other, original):
     reason = "reviewed-word-folder"
+    visible = [row for row in rows if "VISIBLE" in row["states"]]
+    require(not foreign_receipt_visible(rows, other), reason)
 
-    def review(rows):
-        visible = {value for row in rows if "VISIBLE" in row["states"] for value in text_values(row)}
-        require(not foreign_receipt_visible(rows, other) and "Review Word attachments" in visible
-                and "Saved operation · " + original.packet_operation in visible, reason)
-        require(not any(value.startswith(("Kareero could not confirm the export.",
-                                          "The reviewed Word files changed",
-                                          "The files may already exist.")) for value in visible), reason)
-        return REVIEWED_RESULT in visible
+    def one(name, roles=()):
+        candidates = [row for row in visible if (not roles or row["role"] in roles)
+                      and name in text_values(row)]
+        require(len(candidates) == 1, reason)
+        return candidates[0]
 
-    window.wait(review, reason)
-    found = []
+    receipt = one(WORD_FILE_RECEIPT, ("section", "panel", "grouping"))
+    owned = receipt_descendants(rows, receipt)
+    origin = [one("Review Word attachments", ("heading",)),
+              one("Saved operation · " + original.packet_operation, ("paragraph",)),
+              *(one(name, ("heading",)) for name in ATTACHMENT_NAMES)]
+    require(all(row["native"][:2] == receipt["native"][:2] for row in origin), reason)
+    parents = tree_index(rows)
+    origin_ids = {row["id"] for row in origin}
+    branch = receipt
+    while branch["parent"] is not None:
+        branch = parents[branch["parent"]]
+        if origin_ids <= {row["id"] for row in receipt_descendants(rows, branch)}:
+            break
+    require(origin_ids <= {row["id"] for row in receipt_descendants(rows, branch)}
+            and branch["role"] not in ("application", "frame", "document web", "scroll pane"), reason)
+    require(not any(row_text(row).startswith(("Kareero could not confirm the export.",
+                                               "The reviewed Word files changed",
+                                               "The files may already exist.")) for row in visible), reason)
+    statuses = [row for row in owned if row in visible and row["role"] in
+                ("status", "status bar", "paragraph", "section-text", "text", "static", "section") and
+                row_text(row) in WORD_FILE_PENDING | {REVIEWED_RESULT}]
+    # A status and its text child may expose the same exact message.
+    roots = [row for row in statuses if not any(row in receipt_descendants(rows, other_row)
+                                              for other_row in statuses if row is not other_row)]
+    require(len(roots) == 1 and all(row_text(row) == row_text(roots[0]) for row in statuses), reason)
+    if row_text(roots[0]) in WORD_FILE_PENDING:
+        require(not any(REVIEWED_FOLDER in text_values(row) for row in visible)
+                and not any("Copy folder path" in text_values(row) for row in visible), reason)
+        return None
 
-    def collect(rows, viewport):
-        require(review(rows), reason)
-        field = reviewed_folder_projection(rows, viewport, allow_clipped=True)
-        if field is not None:
-            found.append(raw_reviewed_folder(window, field["text"]))
+    label = one(REVIEWED_FOLDER, ("heading",))
+    field = one(REVIEWED_FOLDER, ENTRIES)
+    copy = one("Copy folder path", BUTTONS)
+    save = one("Word files saved", BUTTONS)
+    require(all(row in owned and row["native"][:2] == receipt["native"][:2]
+                for row in (label, field, copy, save, *statuses))
+            and label["parent"] == field["parent"] and field["labelled_by"] == REVIEWED_FOLDER
+            and ("label_ids" not in field or field["label_ids"] == (label["id"],))
+            and all(row.get("actual_parent", row["parent"]) == row["parent"]
+                    for row in (label, field, copy, save, *statuses))
+            and {"VISIBLE", "SHOWING", "FOCUSABLE", "ENABLED", "SENSITIVE"} <= field["states"]
+            and "EDITABLE" not in field["states"] and in_view(label, viewport) and in_view(field, viewport)
+            and reviewed_folder_path(field["text"]), reason)
+    return field
 
-    window.scan(collect, lambda: bool(found), reason)
-    rows = window.snapshot()
-    require(review(rows) and reviewed_folder_projection(rows, window.client())["text"] == found[0], reason)
-    return found[0]
+
+def folder_receipt_plan(rows, proof):
+    reason = "reviewed-word-folder"
+    children = {}
+    paths = {}
+    index = tree_index(rows)
+    for row in sorted(rows, key=lambda row: row["id"]):
+        siblings = children.setdefault(row["parent"], [])
+        paths[row["id"]] = (*paths.get(row["parent"], ()), len(siblings))
+        siblings.append(row)
+    regions = [row for row in rows if row["name"] == WORD_FILE_RECEIPT
+               and row["role"] in ("section", "panel", "grouping") and "VISIBLE" in row["states"]]
+    require(len(regions) == 1, reason)
+    region = regions[0]
+    anchors = set((*proof[0], *proof[1]))
+    selected = [row for row in rows if row["native"] in anchors]
+    require(len(selected) == len(anchors), reason)
+    save = next((row for row in rows if row["native"] == proof[2][0]), None)
+    require(save is not None and save in receipt_descendants(rows, region), reason)
+    expected = {}
+    for row in [region, save, *selected]:
+        pin_text = row in selected or row is region
+        while row is not None:
+            expected.setdefault(paths[row["id"]], (row["native"][:2], row["role"],
+                                row["name"] if pin_text else None,
+                                row["text"] if pin_text and row is not region else None))
+            row = index[row["parent"]] if row["parent"] is not None else None
+            pin_text = False
+    return paths[region["id"]], tuple(expected.items())
+
+
+def read_reviewed_folder(window, other, original, *, plan=None, subject=None, viewport=None):
+    reason = "reviewed-word-folder"
+    require(plan is not None and subject is not None and viewport is not None, reason)
+    deadline = time.monotonic() + 15
+    require(reviewed_word_viewport(window, subject, "reviewed-word-pre-return") == viewport, reason)
+    result = folder_receipt_read(window, viewport, plan, other, original, deadline)
+    require(reviewed_word_viewport(window, subject, "reviewed-word-pre-return") == viewport
+            and time.monotonic() < deadline and reviewed_folder_path(result), reason)
+    return result
 
 
 def save_reviewed_word_files(window, first, second, original, expected_files, mark):
@@ -1031,6 +1063,8 @@ def save_reviewed_word_files(window, first, second, original, expected_files, ma
         for retained, current, reason in zip(before, after, (
                 "reviewed-word-origin", "reviewed-word-digest-focus", "reviewed-word-save-focus")):
             require(retained == current, reason)
+        receipt_rows = getattr(observer, "receipt_rows", None)
+        plan = folder_receipt_plan(receipt_rows, after) if receipt_rows is not None else None
         deadline = observer.finish()
     require(reviewed_word_viewport(window, subject, "reviewed-word-pre-return") == after[3],
             "reviewed-word-pre-return-client")
@@ -1040,7 +1074,7 @@ def save_reviewed_word_files(window, first, second, original, expected_files, ma
     reviewed_word_key(window, "Return", "reviewed-word-save", "reviewed-word-pre-return", subject,
                       before_dispatch=before_return)
     mark("reviewed-word-save-activated")
-    folder = read_reviewed_folder(window, first, original)
+    folder = read_reviewed_folder(window, first, original, plan=plan, subject=subject, viewport=after[3])
     mark("reviewed-word-folder-confirmed")
     return folder
 

@@ -384,6 +384,39 @@ class ReviewedWordReaderTests(unittest.TestCase):
                     self.assertEqual(row['native'][3], forward['native'][3])
                 self.assertEqual(forward['native'][3] == root_token, original_application)
 
+    def test_receipt_only_acquisition_retains_the_original_bridge_and_refuses_a_bad_receipt_parent(self):
+        view = live_embedded_view(original_application=True)
+        receipt = EmbeddedNode('section', 84, name='Word file save result', children=[view.field])
+        unrelated = EmbeddedNode('section', 84, name='Unrelated')
+        receipt.application = unrelated.application = view.root
+        view.document.children = [receipt, unrelated]
+        receipt.parent = view.document
+        unrelated.parent = receipt
+        # The complete pre-Save proof supplies these ordered, owner-bound paths.
+        path = (0, 0, 0, 0, 0, 0, 0)
+        scope = path, {path: ((84, '84'), 'section', receipt.actual_name, '')}
+        desktop = SimpleNamespace(childCount=1, getChildAtIndex=lambda _: view.root, clear_cache=lambda: None)
+        view.root.parent = desktop
+        at = SimpleNamespace(Registry=SimpleNamespace(getDesktop=lambda _: desktop), RELATION_LABELLED_BY='labelled-by',
+                             DESKTOP_COORDS='desktop',
+                             **{'STATE_' + flag: flag for flag in reader.STATES | {'ACTIVE', 'DEFUNCT'}})
+        gi = SimpleNamespace(GLib=SimpleNamespace(Error=RuntimeError))
+        with (patch.dict(sys.modules, {'pyatspi': at, 'gi': SimpleNamespace(repository=gi), 'gi.repository': gi}),
+              patch.object(reader, 'original_process'),
+              patch.object(reader, 'owned', side_effect=lambda pid, root: root == 42 and pid in (42, 84)),
+              patch.object(reader, 'proc_identity', side_effect=lambda pid: (1000, 1, str(pid)))):
+            def scoped():
+                return reader.read_form(42, '42', reviewed_client=view.client,
+                                        references=reader.LiveReferences(), receipt_scope=scope)
+            rows = scoped()
+            self.assertIn(receipt.actual_name, [row['name'] for row in rows])
+            self.assertNotIn(unrelated.actual_name, [row['name'] for row in rows])
+            with self.assertRaisesRegex(ValueError, '^reader-local-parent$'):
+                reader.read_form(42, '42', reviewed_client=view.client, references=reader.LiveReferences())
+            view.field.parent = unrelated
+            with self.assertRaisesRegex(ValueError, '^reader-local-parent$'):
+                scoped()
+
     def test_scrolled_live_review_keeps_the_original_embedding_and_contained_focus(self):
         for fault in (None, 'showing counterpart', 'nonlive', 'unbridged document', 'wrong document role',
                       'sibling focus', 'unscrolled', 'outside client', 'short bottom', 'short width',
