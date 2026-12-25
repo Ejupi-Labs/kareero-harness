@@ -195,7 +195,8 @@ describe.each(['Campaign', 'Panta'])('%s packet document identity', entry => {
     item.operation.packetVersionId = id(n);
     return item;
   }
-  async function open(packets: PacketReceipt[] = [], handoff?: (packet: PacketReceipt) => void, library = versions) {
+  async function open(packets: PacketReceipt[] = [], handoff?: (packet: PacketReceipt) => void, library = versions,
+    deadlineMs?: number) {
     const service: CampaignPacketService = {
       documents: vi.fn().mockResolvedValue(page(library)), list: vi.fn().mockResolvedValue(rows(packets)),
       review: vi.fn().mockImplementation(async (_, members) => available(record(401, members, 'reviewed'))),
@@ -203,11 +204,109 @@ describe.each(['Campaign', 'Panta'])('%s packet document identity', entry => {
       check: vi.fn().mockResolvedValue({ outcome: 'unavailable' }),
     };
     const announce = vi.fn();
-    controller = createCampaignPacket({ context: scope, service, announce, onBack: vi.fn(),
+    controller = createCampaignPacket({ context: scope, service, announce, onBack: vi.fn(), deadlineMs,
       ...(entry === 'Campaign' ? { onReviewDelivery: handoff } : { onReviewEmail: handoff }) });
     controller.mount(root); await flush();
     return { service, announce };
   }
+
+  function exactReview(packet: PacketReceipt) {
+    const heading = button('review');
+    expect(heading.tagName).toBe('H2');
+    expect(heading.textContent).toBe('Review your packet');
+    expect(heading.id).not.toBe('');
+    const card = heading.closest<HTMLElement>('section')!;
+    expect(card.getAttribute('aria-labelledby')).toBe(heading.id);
+    expect(card.textContent).toContain('Packet version ' + packet.operation.packetVersionId);
+    expect(card.textContent).toContain('Opportunity: Synthetic opportunity');
+    expect(card.textContent).toContain('Verified source: greenhouse · synthetic · Posting reference: 42');
+    expect([...card.querySelectorAll('ul > li')].map(item => item.textContent)).toEqual([
+      `${second.filename} · CV · Version ${second.fileVersionId} · ${second.contentDigest}`,
+    ]);
+    expect(card.contains(button('save'))).toBe(true);
+    return heading;
+  }
+
+  it.each(['immediate', 'delayed'])('names the exact %s review and preserves the reader’s focus', async timing => {
+    const { service, announce } = await open();
+    const reviewed = record(402, [asMember(second)], 'reviewed');
+    const reply = deferred<ReturnType<typeof available<PacketReceipt>>>();
+    vi.mocked(service.review).mockReturnValueOnce(timing === 'delayed' ? reply.waiting : Promise.resolve(available(reviewed)));
+    chooseVersion(second);
+    announce.mockClear();
+    await press('start');
+    if (timing === 'delayed') {
+      expect(root.textContent).toContain('Preparing the review…');
+      expect(announce.mock.calls.filter(([message]) => message === 'Preparing the review…')).toHaveLength(1);
+      expect(root.querySelector('[data-packet-focus="save"]')).toBeNull();
+      button('back').focus();
+      reply.complete(available(reviewed));
+      await flush();
+    }
+
+    const heading = exactReview(reviewed);
+    expect(document.activeElement).toBe(timing === 'immediate' ? heading : button('back'));
+    expect(service.review).toHaveBeenCalledExactlyOnceWith(scope, [asMember(second)]);
+    expect(service.save).not.toHaveBeenCalled();
+    expect(service.check).not.toHaveBeenCalled();
+  });
+
+  it('requires deliberate recovery even if the exact expired review replies before Refresh', async () => {
+    vi.useFakeTimers();
+    const { service, announce } = await open([], undefined, versions, 20);
+    const reviewed = record(403, [asMember(second)], 'reviewed');
+    const reply = deferred<ReturnType<typeof available<PacketReceipt>>>();
+    vi.mocked(service.review).mockReturnValueOnce(reply.waiting);
+    chooseVersion(second);
+    await press('start');
+    await vi.advanceTimersByTimeAsync(20);
+    expect(root.textContent).toContain('The review is not confirmed.');
+    expect(button('refresh').textContent).toBe('Refresh saved reviews');
+    expect(announce.mock.calls.filter(([message]) => message.includes('review is not confirmed'))).toHaveLength(1);
+
+    reply.complete(available(reviewed));
+    await flush();
+    expect(root.textContent).toContain('The review is not confirmed.');
+    expect(root.querySelector('[data-packet-focus="save"]')).toBeNull();
+    expect(checkbox(first).checked).toBe(false);
+    expect(checkbox(second).checked).toBe(true);
+    expect(selectedRole(second)).toBe('cv');
+    expect(service.list).toHaveBeenCalledTimes(1);
+    expect(service.present).not.toHaveBeenCalled();
+
+    vi.mocked(service.list).mockResolvedValue(rows([reviewed]));
+    vi.mocked(service.present).mockResolvedValue(available(reviewed));
+    await press('refresh');
+    expect(root.querySelector('[data-packet-focus="save"]')).toBeNull();
+    await press('open-' + id(403));
+    exactReview(reviewed);
+    expect(service.present).toHaveBeenCalledExactlyOnceWith(reviewed.operation);
+    expect(service.review).toHaveBeenCalledExactlyOnceWith(scope, [asMember(second)]);
+    expect(service.save).not.toHaveBeenCalled();
+    expect(service.check).not.toHaveBeenCalled();
+  });
+
+  it.each(['unavailable', 'same-name replacement', 'different role'])(
+    'keeps the original selection and no usable Save for a %s review reply', async outcome => {
+      const { service } = await open();
+      const reviewed = record(404, [asMember(outcome === 'same-name replacement' ? first : second,
+        outcome === 'different role' ? 'cover_letter' : 'cv')], 'reviewed');
+      vi.mocked(service.review).mockResolvedValueOnce(outcome === 'unavailable'
+        ? { outcome: 'unavailable' } : available(reviewed));
+      chooseVersion(second);
+      await press('start');
+      expect(root.textContent).toContain('The review is not confirmed.');
+      expect(button('refresh').textContent).toBe('Refresh saved reviews');
+      expect(checkbox(first).checked).toBe(false);
+      expect(checkbox(second).checked).toBe(true);
+      expect(selectedRole(second)).toBe('cv');
+      expect(root.querySelector('[data-packet-focus="save"]')).toBeNull();
+      expect(service.review).toHaveBeenCalledExactlyOnceWith(scope, [asMember(second)]);
+      expect(service.present).not.toHaveBeenCalled();
+      expect(service.save).not.toHaveBeenCalled();
+      expect(service.check).not.toHaveBeenCalled();
+    },
+  );
 
   it('activates only the exact checkbox from its visible version label', async () => {
     const { service } = await open();

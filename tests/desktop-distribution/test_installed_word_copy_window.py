@@ -26,8 +26,10 @@ def row(key, parent, role, value='', *, states=None, labels=(), descriptions=())
 
 
 def card(saved=False):
-    return [
-        row('card', None, 'section'), row('title', 'card', 'heading', 'Saved packet' if saved else 'Review your packet'),
+    tree = [
+        row('card', None, 'section' if saved else 'landmark', '' if saved else 'Review your packet',
+            labels=() if saved else ('title',)),
+        row('title', 'card', 'heading', 'Saved packet' if saved else 'Review your packet'),
         row('id', 'card', 'paragraph', f'Packet version {PACKET}'),
         row('job', 'card', 'paragraph', f'Opportunity: {actor.cv.ROLE}'),
         row('source', 'card', 'paragraph', SOURCE),
@@ -36,6 +38,10 @@ def card(saved=False):
         row('action', 'member' if saved else 'card', 'push button',
             f'Read saved CV · {FILE.filename} · Version {FILE.version}' if saved else 'Save this packet'),
     ]
+    for position, item in enumerate(tree[1:]):
+        if item['parent'] == 'card':
+            item['position'] = position
+    return tree
 
 
 def library(*, selected=True):
@@ -203,6 +209,76 @@ class PacketWindow(unittest.TestCase):
                     tree[-1]['parent'] = None
                 with self.assertRaises(actor.CopyFailure):
                     actor.packet_card(tree, FILE, IDENTITY, False, PACKET)
+
+    def test_native_review_card_can_project_the_member_in_its_own_text_child(self):
+        for item_exposes_name in (False, True):
+            with self.subTest(item_exposes_name=item_exposes_name):
+                tree = card()
+                member = tree[-2]
+                leaf = row('member-text', 'member', 'text', member['name'])
+                if not item_exposes_name:
+                    member['name'] = ''
+                tree.insert(-1, leaf)
+                result = actor.packet_card(tree, FILE, IDENTITY, False, PACKET)
+                self.assertEqual((result.packet_id, result.action['id']), (PACKET, 'action'))
+
+    def test_native_review_refuses_conflicting_scope_and_member_projections(self):
+        for fault in ('unnamed card', 'borrowed heading', 'duplicated card', 'duplicate list',
+                      'conflicting member text', 'detached text', 'foreign member text',
+                      'foreign source', 'wrong role'):
+            with self.subTest(fault=fault):
+                tree = card()
+                region, heading, _, _, source, members, member, _ = tree
+                exact = member['name']
+                if fault == 'unnamed card':
+                    region.update(name='', label_ids=())
+                elif fault == 'borrowed heading':
+                    region['label_ids'] = ('foreign-title',)
+                    tree.append(row('foreign-title', None, 'heading', heading['name'], states={'FOCUSABLE'}))
+                elif fault == 'duplicated card':
+                    another = card()
+                    redraw(another, 'other-')
+                    tree.extend(another)
+                elif fault == 'duplicate list':
+                    tree.append(row('another-list', 'card', 'list'))
+                elif fault == 'conflicting member text':
+                    member['text'] = exact.replace(' · CV · ', ' · Cover letter · ')
+                elif fault == 'detached text':
+                    member['name'] = ''
+                    leaf = row('text', 'member', 'text', exact)
+                    leaf['actual_parent'] = 'card'
+                    tree.insert(-1, leaf)
+                elif fault == 'foreign member text':
+                    member['name'] = ''
+                    tree.insert(-1, row('detached', members['id'], 'text', exact))
+                elif fault == 'foreign source':
+                    source['name'] = SOURCE.replace('reference: 42', 'reference: 43')
+                else:
+                    member['name'] = exact.replace(' · CV · ', ' · Other document · ')
+                with self.assertRaises(actor.CopyFailure):
+                    actor.packet_card(tree, FILE, IDENTITY, False, PACKET)
+
+    def test_explicit_unconfirmed_review_stops_before_starting_save(self):
+        file = SimpleNamespace(document=FILE, lineage={'opportunity': {'observation': {
+            'authority': IDENTITY[0], 'tenant': IDENTITY[1], 'postingId': IDENTITY[2],
+        }}})
+        journey = Mock()
+        tree = [
+            row('packet', None, 'section'),
+            row('status', 'packet', 'status', 'The review is not confirmed. Refresh saved reviews before continuing.'),
+            row('refresh', 'packet', 'push button', 'Refresh saved reviews'),
+        ]
+        journey.snapshot.return_value = (tree, (0, 0, 100, 100))
+        clock = [0]
+        with (patch.object(actor, 'activate_pre_packet') as activate,
+              patch.object(actor, 'pick_document'),
+              patch.object(actor.time, 'monotonic', side_effect=lambda: clock[0]),
+              patch.object(actor.time, 'sleep', side_effect=lambda _: clock.__setitem__(0, 16))):
+            with self.assertRaisesRegex(actor.CopyFailure, '^word-copy-review-unconfirmed$'):
+                actor.save_packet(journey, file)
+        self.assertEqual([call.args[1] for call in activate.call_args_list],
+                         ['draft-back', 'preparation-back'])
+        journey.key.assert_not_called()
 
     def test_library_selection_requires_exact_label_relationships_and_no_other_choice(self):
         tree = library()
