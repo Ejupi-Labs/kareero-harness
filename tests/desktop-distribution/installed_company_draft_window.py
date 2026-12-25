@@ -65,6 +65,9 @@ SHELF_HEADING = 'Followed companies'
 SHELF_READY = 'Choose a company to view its saved evidence.'
 COMPANY_REGION = 'Saved company details'
 NOTE_REGION = 'Private note'
+APPLICATION_HEADING = 'Open application'
+INTRODUCTION_HEADING = 'Write your introduction'
+PREPARING = 'Checking the official invitation and your CVs…'
 ORIGINAL_SOURCE_CONFIRMED = 'Original source confirmed.'
 COMPANY_DETAIL_UNAVAILABLE = 'The saved company evidence is unavailable.'
 BUTTONS = ('push button', 'button')
@@ -193,8 +196,71 @@ def snapshot(app, *, visit=None, surface=None):
     return capture_tree(app, visit=visit, surface=surface)
 
 
-def destination_tree(app, *, visit, surface, deadline, note_route=None):
+def destination_tree(app, *, visit, surface, deadline, note_route=None, prepare_route=None):
+    if prepare_route is not None:
+        return prepare_cues(app, prepare_route, deadline)
     return capture_tree(app, visit=visit, surface=surface, readiness_deadline=deadline, note_route=note_route)
+
+
+def prepare_cues(app, pinned, deadline):
+    import installed_applicant_window as desktop
+
+    app.active()
+    need(app.client()[2:] == (960, 700), 'window')
+    records = []
+    pid = app.process.pid
+    stage = 'prepare'
+    application = next(path for path, row in pinned.items() if APPLICATION_HEADING in values(row))
+    parent = application[:-1]
+
+    def count(node, limit):
+        size = node.childCount
+        need(type(size) is int and 0 <= size <= limit, stage)
+        return size
+
+    def walk(node, path, status_depth=0):
+        need(node is not None and time.monotonic() < deadline and len(records) < 160, stage)
+        node.clear_cache()
+        need(desktop.belongs(node.get_process_id(), pid), stage)
+        original = pinned.get(path)
+        if original is not None:
+            need(node == original['identity'], stage)
+        role = node.getRoleName()
+        name = desktop.normalize(node.name or '') if role in (*NAMED_REGIONS, 'heading', *NOTE_STATUSES) else ''
+        visible = node.getState().contains(desktop.pyatspi.STATE_VISIBLE)
+        text = desktop.get_text(node, writing=True) if visible and (role in ('heading', *NOTE_STATUSES) or status_depth and role in TEXT_CUES) else ''
+        records.append(dict(path=path, identity=node, role=role, name=name, text=text,
+                            states={'VISIBLE'} if visible else set()))
+        route = {target[len(path)] for target in pinned if len(target) > len(path) and target[:len(path)] == path}
+        # Only the application and its active stage can contain the status.
+        stage_container = len(path) == len(parent) + 1 and path[:-1] == parent
+        if visible and path == parent:
+            route.update(range(count(node, 64)))
+        elif visible and stage_container and role in (*NAMED_REGIONS, 'panel', 'filler'):
+            size = count(node, 64)
+            if size:
+                # The renderer mounts the heading first and appends the local status.
+                route.add(size - 1)
+                if name == INTRODUCTION_HEADING:
+                    route.add(0)
+        in_status = visible and (role in NOTE_STATUSES or status_depth)
+        if in_status and not (name or text) and status_depth < 2:
+            route.update(range(count(node, 8)))
+        for index in sorted(route):
+            walk(node.getChildAtIndex(index), (*path, index), status_depth + 1 if in_status else 0)
+
+    try:
+        display = desktop.pyatspi.Registry.getDesktop(0)
+        need(display is not None, stage)
+        roots = [display.getChildAtIndex(index) for index in range(count(display, 64))]
+        need(all(root is not None for root in roots), stage)
+        root = only((root for root in roots if desktop.belongs(root.get_process_id(), pid)), stage)
+        walk(root, (0,))
+    except desktop.ACCESS_ERRORS:
+        raise CheckFailure('company-draft-prepare') from None
+    app.active()
+    need(time.monotonic() < deadline, stage)
+    return records
 
 
 def raw_note_value(desktop, node):
@@ -893,6 +959,18 @@ def edit_and_discard_note(app, company):
     opened_note_evidence(app, panel, 'note', NOTE)
 
 
+def cv_options(tree, heading, documents, expected):
+    chooser = scoped_control(tree, heading, 'Your CV', SELECTS)
+    need(chooser['role'] == 'list box', 'choice')
+    options = [row for row in tree if inside(row, chooser['path']) and row['role'] in OPTIONS]
+    labels = [row['name'] for row in options]
+    need(len(labels) == len(set(labels)) == 3 and labels[0] == 'Choose a CV version'
+         and set(labels[1:]) == {document_label(item) for item in documents}
+         and all('VISIBLE' in row['states'] and row.get('identity') is not None for row in options)
+         and chooser['selected'] == {expected}, 'choice')
+    return options
+
+
 def choose_cv(app, documents, target, *, initial, company=None):
     heading = (company or company_heading(ORIGINAL), 'Write your introduction')
     control, tree = focus(app, heading, 'Your CV', SELECTS)
@@ -901,13 +979,7 @@ def choose_cv(app, documents, target, *, initial, company=None):
         chooser = scoped_control(tree, heading, 'Your CV', SELECTS)
         need(chooser['identity'] == control['identity'] and chooser['path'] == control['path']
              and chooser['role'] == 'list box' and 'FOCUSED' in chooser['states'], 'choice')
-        options = [row for row in tree if inside(row, chooser['path']) and row['role'] in OPTIONS]
-        labels = [row['name'] for row in options]
-        need(len(labels) == len(set(labels)) == 3 and labels[0] == 'Choose a CV version'
-             and set(labels[1:]) == {document_label(item) for item in documents}
-             and all('VISIBLE' in row['states'] and row.get('identity') is not None for row in options)
-             and chooser['selected'] == {expected}, 'choice')
-        return options
+        return cv_options(tree, heading, documents, expected)
 
     options = verify(tree, initial)
     identities = [(row['path'], row['identity'], row['name']) for row in options]
@@ -939,18 +1011,87 @@ def has_private_material(branch):
                for private in (NOTE, UNSAVED, REASON))
 
 
-def save_introduction(app, company, documents, target, words, revision):
-    editor, review = (company, 'Write your introduction'), (company, 'Review your draft')
-    press(app, company, 'Prepare an open application')
-    branch = evidence(app, editor, 'prepare', 'Official application instructions', 'Observed',
-                      'Nov 14, 2023', INSTRUCTIONS, DESTINATION)
-    source = named_region(branch, 'Official application instructions', 'prepare')
+def prepare_introduction(app, company, documents):
+    stage = 'prepare'
+    with exact_inventory(app):
+        action, before = focus(app, company, 'Prepare an open application')
+    region = named_region(before, company, stage, label=COMPANY_REGION)
+    company_rows = scope(before, company, stage)
+    company_anchor = only((row for row in company_rows if row['role'] == 'heading'
+                           and company in values(row) and 'VISIBLE' in row['states']), stage)
+    application = only((row for row in company_rows if row['role'] == 'heading'
+                        and APPLICATION_HEADING in values(row) and 'VISIBLE' in row['states']), stage)
+    need(inside(action, application['path'][:-1]), stage)
+    pinned = {row['path']: row for row in before if any(inside(anchor, row['path'])
+                                                       for anchor in (company_anchor, application))}
+
+    def status_values(tree, status):
+        return {word for row in tree if inside(row, status['path']) and 'VISIBLE' in row['states']
+                and row['role'] in TEXT_CUES for word in values(row)}
+
+    def statuses(tree):
+        return [row for row in tree if inside(row, parent)
+                and row['role'] in NOTE_STATUSES and 'VISIBLE' in row['states']]
+
+    def headings(tree):
+        current = named_region(tree, company, stage, label=COMPANY_REGION)
+        need(native_binding(current, stage) == native_binding(region, stage), stage)
+        for anchor in (company_anchor, application):
+            matched = only((row for row in tree if row['role'] == 'heading'
+                            and values(row) & values(anchor) and 'VISIBLE' in row['states']), stage)
+            need(native_binding(matched, stage) == native_binding(anchor, stage), stage)
+
+    parent = application['path'][:-1]
+    deadline = time.monotonic() + 15
+    app.key('Return')
+    while time.monotonic() < deadline:
+        cues = destination_tree(app, visit=None, surface='prepare', deadline=deadline, prepare_route=pinned)
+        headings(cues)
+        local = statuses(cues)
+        pending = [row for row in local if status_values(cues, row) == {PREPARING}]
+        need(time.monotonic() < deadline, stage)
+        if present(cues, INTRODUCTION_HEADING):
+            ready = named_region(cues, INTRODUCTION_HEADING, stage)
+            ready_heading = only((row for row in cues if inside(row, ready['path'])
+                                  and row['role'] == 'heading' and INTRODUCTION_HEADING in values(row)
+                                  and 'VISIBLE' in row['states']), stage)
+            need(inside(ready, parent) and all(inside(row, ready['path']) for row in local)
+                 and len(local) <= 1 and all(not status_values(cues, row) for row in local), stage)
+            break
+        need(len(local) == len(pending) == 1, stage)
+        time.sleep(.10)
+    else:
+        raise CheckFailure('company-draft-prepare')
+
+    with exact_inventory(app):
+        tree = snapshot(app)
+    need(time.monotonic() < deadline, stage)
+    headings(tree)
+    current = named_region(tree, INTRODUCTION_HEADING, stage)
+    need(native_binding(current, stage) == native_binding(ready, stage), stage)
+    branch = scope(tree, (company, INTRODUCTION_HEADING), stage)
+    heading = only((row for row in branch if row['role'] == 'heading'
+                    and INTRODUCTION_HEADING in values(row) and 'VISIBLE' in row['states']), stage)
+    need(native_binding(heading, stage) == native_binding(ready_heading, stage), stage)
+    settled = statuses(tree)
+    need(len(settled) <= 1 and all(inside(row, current['path']) and not status_values(tree, row)
+                                  for row in settled), stage)
+    need(not any(inside(row, parent) and row['role'] in NAMED_REGIONS and 'VISIBLE' in row['states']
+                 and row['name'] in ('Review your draft', 'Draft result', 'Saved drafts') for row in tree), stage)
+    source = named_region(branch, 'Official application instructions', stage)
     source_rows = [row for row in branch if inside(row, source['path'])]
     need(all(present(source_rows, word) for word in ('Observed', 'Nov 14, 2023', INSTRUCTIONS, DESTINATION))
-         and present(branch, f'{GOAL} · {company}')
-         and not has_private_material(branch), 'prepare')
-    field, _ = focus(app, editor, 'Your introduction', ENTRIES)
-    need(field.get('raw_introduction') == '', 'prepare')
+         and present(branch, f'{GOAL} · {company}') and not has_private_material(branch), stage)
+    editor = (company, INTRODUCTION_HEADING)
+    field = scoped_control(tree, editor, 'Your introduction', ENTRIES)
+    need('EDITABLE' in field['states'] and field.get('raw_introduction') == '', stage)
+    cv_options(tree, editor, documents, 'Choose a CV version')
+    need(time.monotonic() < deadline, stage)
+
+
+def save_introduction(app, company, documents, target, words, revision):
+    editor, review = (company, 'Write your introduction'), (company, 'Review your draft')
+    prepare_introduction(app, company, documents)
     choose_cv(app, documents, target, initial='Choose a CV version', company=company)
     type_into(app, editor, 'Your introduction', words)
     press(app, editor, 'Review draft')
