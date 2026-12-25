@@ -294,7 +294,7 @@ class EmbeddedTodayTraversal(unittest.TestCase):
         self.pane.add('section', name='No saved goals yet.', flags=VISIBLE)
         flags = set(desktop.STATES) | {'DEFUNCT', 'ACTIVE', 'CHECKED', 'SELECTED'}
         self.at = SimpleNamespace(Registry=SimpleNamespace(getDesktop=lambda index: self.desktop), DESKTOP_COORDS=0,
-                                  RELATION_LABELLED_BY=1, RELATION_DESCRIBED_BY=2, RELATION_LABEL_FOR=3,
+                                  RELATION_LABELLED_BY=1, RELATION_DESCRIBED_BY=2, RELATION_LABEL_FOR=3, RELATION_DESCRIPTION_FOR=4,
                                   **{'STATE_' + flag: flag for flag in flags})
 
     def rows(self, today=True, interactive=False, stage=False, *, inverse_labels=None):
@@ -308,17 +308,25 @@ class EmbeddedTodayTraversal(unittest.TestCase):
 
     def test_ordinary_interactive_tree_does_not_read_inverse_labels(self):
         del self.at.RELATION_LABEL_FOR
+        del self.at.RELATION_DESCRIPTION_FOR
         rows = self.rows(interactive=True)
         self.assertTrue(rows)
-        self.assertTrue(all('label_ids' in row and 'label_for_ids' not in row for row in rows))
+        self.assertTrue(all('label_ids' in row and 'label_for_ids' not in row
+                            and 'description_for_ids' not in row for row in rows))
 
     def test_opted_in_inverse_inventory_distinguishes_empty_from_unavailable(self):
         rows = self.rows(interactive=True, inverse_labels=True)
         self.assertTrue(rows)
-        self.assertTrue(all(row['label_for_ids'] == () for row in rows))
-        del self.at.RELATION_LABEL_FOR
-        with self.assertRaises(desktop.WindowFailure):
-            self.rows(interactive=True, inverse_labels=True)
+        self.assertTrue(all(row['label_for_ids'] == () and row['description_for_ids'] == () for row in rows))
+        for relation in ('RELATION_LABEL_FOR', 'RELATION_DESCRIPTION_FOR'):
+            with self.subTest(relation=relation):
+                value = getattr(self.at, relation)
+                delattr(self.at, relation)
+                try:
+                    with self.assertRaises(desktop.WindowFailure):
+                        self.rows(interactive=True, inverse_labels=True)
+                finally:
+                    setattr(self.at, relation, value)
 
     def test_incomplete_draft_attributes_keep_the_first_unreadable_field_private(self):
         def lost(*args):

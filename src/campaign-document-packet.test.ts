@@ -167,7 +167,8 @@ const selectedRole = (d: SavedDocument) => roleGroup(d).querySelector<HTMLInputE
 const keyOf = (element: Element | null) => element?.getAttribute('data-packet-focus');
 const nameOf = (control: HTMLElement) => (control.getAttribute('aria-label') ??
   control.getAttribute('aria-labelledby')?.split(/\s+/).map(key => document.getElementById(key)?.textContent).join(' ') ??
-  root.querySelector(`label[for="${control.id}"]`)?.textContent ?? '').replace(/\s+/g, ' ').trim();
+  (control instanceof HTMLFieldSetElement ? control.querySelector(':scope > legend')?.textContent
+    : root.querySelector(`label[for="${control.id}"]`)?.textContent) ?? '').replace(/\s+/g, ' ').trim();
 const chooseVersion = (d: SavedDocument, role = 'cv') => {
   const box = checkbox(d); box.focus(); box.click();
   const option = selector(d, role); option.focus(); option.click();
@@ -260,8 +261,15 @@ describe.each(['Campaign', 'Panta'])('%s packet document identity', entry => {
       const group = groups[index];
       const legend = group.querySelector('legend')!;
       const caption = checkbox(document).labels![0];
-      expect(legend.textContent).toBe('Use as');
-      expect(group.getAttribute('aria-labelledby')).toBe(legend.id + ' ' + caption.id);
+      expect(group.querySelectorAll(':scope > legend')).toHaveLength(1);
+      expect(legend.firstChild?.textContent?.trim()).toBe('Use as');
+      const suffix = legend.querySelector('.visually-hidden');
+      expect(suffix?.textContent?.trim()).toBe(caption.textContent);
+      expect(suffix?.closest('[hidden], [aria-hidden="true"]')).toBeNull();
+      expect(group.hasAttribute('aria-labelledby')).toBe(false);
+      expect(group.hasAttribute('aria-label')).toBe(false);
+      expect(group.getAttribute('aria-describedby')).toBe(caption.id);
+      expect(document.getElementById(group.getAttribute('aria-describedby')!)).toBe(caption);
       expect(group.textContent).toContain('Choose a role');
       expect(nameOf(group)).toBe('Use as ' + nameOf(checkbox(document)));
       const radios = [...group.querySelectorAll<HTMLInputElement>('input[type="radio"]')];

@@ -21,7 +21,8 @@ def row(key, parent, role, value='', *, states=None, labels=(), descriptions=())
     return {'id': key, 'parent': parent, 'actual_parent': parent, 'role': role, 'native_role': role,
             'name': value, 'text': '', 'description': '', 'rect': (5, 5, 90, 20),
             'states': set(actor.cv.AVAILABLE if states is None else states),
-            'label_ids': labels, 'label_for_ids': (), 'description_ids': descriptions, 'pid': 43, 'position': 0}
+            'label_ids': labels, 'label_for_ids': (), 'description_ids': descriptions,
+            'description_for_ids': (), 'pid': 43, 'position': 0}
 
 
 def card(saved=False):
@@ -47,10 +48,10 @@ def library(*, selected=True):
     tree[3]['label_for_ids'] = ('choice',)
     if selected:
         tree[4]['states'].add('CHECKED')
-        tree[3]['label_for_ids'] += ('role',)
+        tree[3]['description_for_ids'] = ('role',)
         tree.extend([
-            row('role', 'file', 'grouping', f'Use as {caption}', labels=('label', 'caption')),
-            row('label', 'role', 'label', 'Use as'),
+            row('role', 'file', 'grouping', f'Use as {caption}', labels=('label',), descriptions=('caption',)),
+            row('label', 'role', 'label', f'Use as {caption}'),
             row('prompt', 'role', 'paragraph', 'Choose a role'),
         ])
         tree[6]['label_for_ids'] = ('role',)
@@ -74,7 +75,7 @@ def redraw(tree, prefix='redrawn-'):
         for key in ('parent', 'actual_parent'):
             if item[key] is not None:
                 item[key] = prefix + item[key]
-        for key in ('label_ids', 'label_for_ids'):
+        for key in ('label_ids', 'label_for_ids', 'description_ids', 'description_for_ids'):
             item[key] = tuple(prefix + value for value in item[key])
 
 
@@ -263,22 +264,45 @@ class PacketWindow(unittest.TestCase):
         journey.snapshot.assert_called_once()
         journey.key.assert_not_called()
 
-    def test_partial_forward_projection_needs_exact_local_inverses(self):
-        tree = library()
-        index = {item['id']: item for item in tree}
-        index['role']['label_ids'] = ('label',)
-        index['label']['label_for_ids'] = ('role',)
-        index['caption']['label_for_ids'] = ('choice', 'role')
-        self.assertEqual(actor.library_choice(tree, FILE)[1]['id'], 'role')
-        for target, wrong in [('label', ()), ('label', ('other', 'role')),
-                              ('caption', ('role',)), ('caption', ('choice', 'role', 'role')),
-                              ('caption', ('choice', 'foreign'))]:
-            with self.subTest(target=target, wrong=wrong):
-                original = index[target]['label_for_ids']
-                index[target]['label_for_ids'] = wrong
-                with self.assertRaises(actor.CopyFailure):
-                    actor.library_choice(tree, FILE)
-                index[target]['label_for_ids'] = original
+    def test_one_exact_legend_and_reciprocal_description_belong_to_the_original_file(self):
+        for fault in ('none', 'legend-only', 'wrong legend owner', 'missing legend inverse', 'multi-label',
+                      'missing description', 'sibling description', 'duplicate description', 'foreign description owner',
+                      'missing inverse inventory', 'empty description inverse', 'wrong description inverse',
+                      'competing outside caption', 'verified empty outside inverse'):
+            with self.subTest(fault=fault):
+                tree = library()
+                index = actor.cv.index_nodes(tree)
+                other = row('external-caption', None, 'label', 'Another version')
+                tree.append(other)
+                if fault == 'legend-only':
+                    index['label']['name'] = 'Use as'
+                elif fault == 'wrong legend owner':
+                    index['label']['pid'] = 77
+                elif fault == 'missing legend inverse':
+                    index['label']['label_for_ids'] = ()
+                elif fault == 'multi-label':
+                    index['role']['label_ids'] = ('label', 'caption')
+                elif fault == 'missing description':
+                    index['role']['description_ids'] = ()
+                elif fault == 'sibling description':
+                    index['role']['description_ids'] = ('external-caption',)
+                elif fault == 'duplicate description':
+                    index['role']['description_ids'] = ('caption', 'caption')
+                elif fault == 'foreign description owner':
+                    index['caption']['pid'] = 77
+                elif fault == 'missing inverse inventory':
+                    other.pop('description_for_ids')
+                elif fault == 'empty description inverse':
+                    index['caption']['description_for_ids'] = ()
+                elif fault == 'wrong description inverse':
+                    index['caption']['description_for_ids'] = ('choice',)
+                elif fault == 'competing outside caption':
+                    other['description_for_ids'] = ('role',)
+                if fault in ('none', 'verified empty outside inverse'):
+                    self.assertIs(actor.library_choice(tree, FILE)[1], index['role'])
+                else:
+                    with self.assertRaises(actor.CopyFailure):
+                        actor.library_choice(tree, FILE)
 
     def test_wrapped_version_is_proved_inside_its_current_label_relationship(self):
         tree = wrapped_library()
@@ -372,7 +396,7 @@ class PacketWindow(unittest.TestCase):
                     snapshots = [wrapped_library(selected=step == 2) for step in range(3 if selected else 2)]
                     for step, tree in enumerate(snapshots):
                         index = actor.cv.index_nodes(tree)
-                        index['caption']['label_for_ids'] = ('choice',) if step < 2 else ('choice', 'role')
+                        index['caption']['label_for_ids'] = ('choice',)
                         if step:
                             index['choice']['states'].add('FOCUSED')
                         if step == 2:
@@ -389,7 +413,7 @@ class PacketWindow(unittest.TestCase):
                     journey = Mock()
                     journey.snapshot.side_effect = [(tree, (0, 0, 100, 100)) for tree in snapshots]
                     with (patch.object(actor, 'activate_pre_packet') as review,
-                          self.assertRaisesRegex(actor.CopyFailure, '^word-copy-library-(checkbox|role-labels)$')):
+                          self.assertRaisesRegex(actor.CopyFailure, '^word-copy-library-checkbox$')):
                         actor.pick_document(journey, FILE)
                     if selected:
                         journey.key.assert_called_once_with('space')
@@ -479,6 +503,7 @@ class PacketWindow(unittest.TestCase):
 
         phases = {
             'wrong group name': 'role-group-caption', 'wrong legend inverse': 'role-labels',
+            'lost caption description': 'role-labels',
             'extra checkbox label': 'checkbox',
             'preselected': 'role-initial', 'crossed radio label': 'role-option-label',
             'missing radio label': 'role-option-label', 'missing inverse': 'role-option-label',
