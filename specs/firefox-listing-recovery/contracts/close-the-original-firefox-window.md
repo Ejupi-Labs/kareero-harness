@@ -129,6 +129,14 @@ At each existing pre-quit observation distinguish a competing window or focus, a
 
 Keep the one grant and handoff, the exact receipt and original owner, the sole permitted dismissal and the existing permission and question checks. A failed gate must stop without an additional key or retry. Include controls for every branch and phase, a valid original surface, a conflicting notification or detached fragment and a rejected receipt with a wrong prefix or unknown value. Completion still requires actual normal Firefox exit, retirement, unpairing and unchanged records.
 
+## Recognize what prevented dismissal after a completed transfer
+
+An installed Firefox visit retained the original permission grant, transferred once, returned to the correct goal and verified the original records after reopening. The pre-dismissal observation then found a notification outside the two previously qualified identities. The refusal cannot tell whether there was another active prompt, an empty surface or a retained structure. None grants permission to dismiss or quit.
+
+When that exact check would refuse, classify only the notification evidence already held in the complete matched native and structured inventory. Distinguish a visible or actionable notice, permission-related content, other retained content, a strictly evidenced inactive empty surface, and incomplete or ambiguous evidence. Keep an unexpected sole identity separate from an additional notice when the distinction is proven. Use a short closed vocabulary linked to the existing observation phase. Do not retain text, addresses, identities, counts, coordinates, names or page data. Never infer a permission grant, dismissal or browser exit from any of these categories.
+
+Preserve the other refusal stages, the previous receipt vocabulary, the single grant and handoff, the exact old and new goal checks and existing quit warning. Do not re-read the desktop, move the pointer, change the profile, add time, retry a transfer or send a key on a refused observation. Test missing or inconsistent ownership, hidden content and active descendants, stale notices, the known blank and ordinary departure, and the absence of further input after refusal. A fresh ordinary paired visit must keep the original stop rule.
+
 ## Leave the existing shortcut warning unchanged
 
 The [following installed visit](https://github.com/Ejupi-Labs/kareero-harness/actions/runs/51788251152/job/160103330748) reopened the original listing, confirmed its receipt and stopped on the first interactive inventory of the native quit question. The preceding button and question checks passed. This does not identify the additional row or show that a confirmation was sent. Firefox can include a checked preference for warning the person when they next use the quit shortcut.
