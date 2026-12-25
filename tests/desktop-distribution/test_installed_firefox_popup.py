@@ -6750,7 +6750,9 @@ class FirefoxPopupControls(unittest.TestCase):
                     other["native_path"] = "/replacement"
                     frame["native_tree"] = (root, (hidden[0], "/replacement", *hidden[2:]))
                 elif change == "hidden-extra":
-                    frame["native_tree"] += (((0, 0, 1), "/extra", PID, "page tab", False),)
+                    extra = dict(other, path=(0, 0, 1), native_path="/extra")
+                    rows.append(extra)
+                    frame["native_tree"] += ((extra["path"], extra["native_path"], PID, "page tab", False),)
                 elif change == "hidden-dialog":
                     frame["native_tree"] += (((0, 0, 1), "/dialog", PID, "dialog", False),)
                 else:
@@ -6784,7 +6786,9 @@ class FirefoxPopupControls(unittest.TestCase):
                     other["native_path"] = "/replacement"
                     frame["native_tree"] = (root, original, (hidden[0], other["native_path"], *hidden[2:]))
                 elif change == "extra-hidden":
-                    frame["native_tree"] += (((0, 0, 2), "/extra", PID, "page tab", False),)
+                    extra = dict(other, path=(0, 0, 2), native_path="/extra")
+                    rows.append(extra)
+                    frame["native_tree"] += ((extra["path"], extra["native_path"], PID, "page tab", False),)
                 elif change in ("other-selected", "hidden-selected"):
                     visible = change == "other-selected"
                     other["states"].add("SELECTED")
@@ -6864,7 +6868,9 @@ class FirefoxPopupControls(unittest.TestCase):
                     elif change == "native-topology":
                         frame["native_tree"] = frame["native_tree"][1:]
                     elif change == "tab-inventory":
-                        frame["native_tree"] += (((0, 0, 2), "/extra-tab", PID, "page tab", False),)
+                        extra = dict(rows[3], path=(0, 0, 2), native_path="/extra-tab")
+                        rows.append(extra)
+                        frame["native_tree"] += ((extra["path"], extra["native_path"], PID, "page tab", False),)
                     else:
                         tab["name"] += " replacement"
                     session.snapshot = Mock(side_effect=[rows_at(0), rows_at(0), rows] if after_request else [rows])
@@ -6942,13 +6948,13 @@ class FirefoxPopupControls(unittest.TestCase):
         for entry in (1, 2):
             session, rows_at = self.closing_actor()
             rows = rows_at(0)
-            _, frame, tab = rows[:3]
+            frame = rows[1]
             entries = list(frame["native_tree"])
             path, address, owner, role, visible = entries[entry]
             entries[entry] = (path, address + "-replacement", owner, role, visible)
             frame["native_tree"] = tuple(entries)
-            if entry == 1:
-                tab["native_path"] = entries[entry][1]
+            replacement = next(item for item in rows if item["path"] == path)
+            replacement["native_path"] = entries[entry][1]
             session.snapshot = Mock(return_value=rows)
             reason = "tab-selection" if entry == 1 else "tab-inventory"
             with self.failure("firefox-close-before-" + reason):
