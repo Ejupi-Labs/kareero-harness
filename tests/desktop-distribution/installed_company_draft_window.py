@@ -1033,6 +1033,12 @@ def prepare_introduction(app, company, documents):
         return [row for row in tree if inside(row, parent)
                 and row['role'] in NOTE_STATUSES and 'VISIBLE' in row['states']]
 
+    def reject_competing_stages(tree):
+        need(not any(inside(row, parent) and 'VISIBLE' in row['states']
+                     and row['role'] in NAMED_REGIONS
+                     and row['name'] in ('Review your draft', 'Draft result', 'Saved drafts', 'Leave this draft?')
+                     for row in tree), stage)
+
     def headings(tree):
         current = named_region(tree, company, stage, label=COMPANY_REGION)
         need(native_binding(current, stage) == native_binding(region, stage), stage)
@@ -1047,6 +1053,7 @@ def prepare_introduction(app, company, documents):
     while time.monotonic() < deadline:
         cues = destination_tree(app, visit=None, surface='prepare', deadline=deadline, prepare_route=pinned)
         headings(cues)
+        reject_competing_stages(cues)
         local = statuses(cues)
         pending = [row for row in local if status_values(cues, row) == {PREPARING}]
         need(time.monotonic() < deadline, stage)
@@ -1076,8 +1083,9 @@ def prepare_introduction(app, company, documents):
     settled = statuses(tree)
     need(len(settled) <= 1 and all(inside(row, current['path']) and not status_values(tree, row)
                                   for row in settled), stage)
-    need(not any(inside(row, parent) and row['role'] in NAMED_REGIONS and 'VISIBLE' in row['states']
-                 and row['name'] in ('Review your draft', 'Draft result', 'Saved drafts') for row in tree), stage)
+    reject_competing_stages(tree)
+    need(not any(inside(row, parent) and 'VISIBLE' in row['states'] and row['role'] in BUTTONS
+                 and 'Prepare an open application' in values(row) for row in tree), stage)
     source = named_region(branch, 'Official application instructions', stage)
     source_rows = [row for row in branch if inside(row, source['path'])]
     need(all(present(source_rows, word) for word in ('Observed', 'Nov 14, 2023', INSTRUCTIONS, DESTINATION))
