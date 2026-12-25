@@ -6219,6 +6219,25 @@ class FirefoxPopupControls(unittest.TestCase):
                     self.assertEqual(session.closing_surface.call_count, 4)
                     session.process.wait.assert_not_called()
 
+    def acquisition_selected_tab(self, frame, index):
+        tab = dict(row(firefox.TITLE, "page tab", ancestors=(*frame["ancestors"], ("frame", frame["name"]))),
+                   path=(*frame["path"], index), native_path="/synthetic/selected_tab", owner=PID)
+        tab["states"].add("SELECTED")
+        return tab
+
+    def before_acquired_quit(self, session):
+        # The tab already exists before the native quit dialog opens.
+        rows, frame, _, _ = self.quit_rows()
+        app = rows[0]
+        tab = self.acquisition_selected_tab(frame, 0)
+        rows = [app, frame, tab]
+        selected = (tab["native_path"], tab["owner"], tab["role"])
+        tree = firefox.NativeMenuTree(self.quit_tree(rows, frame).nodes, selected)
+        session.preopen_tree = tree
+        # These tests mock closing_surface, including the final pre-quit join.
+        session.quit_tab_states = {selected: frozenset(tab["states"] & {"VISIBLE", "SHOWING", "SELECTED"})}
+        return rows, frame, tree
+
     def acquire_quit_with_extra_content(self, nested, role, *, visible, editable):
         fixture, frame, _, buttons = self.quit_rows(nested)
         warning = self.quit_warning(fixture, buttons)
@@ -6232,9 +6251,7 @@ class FirefoxPopupControls(unittest.TestCase):
             extra["states"].update({"EDITABLE", "FOCUSABLE"})
         panel = next(item for item in fixture if item["path"] == warning["path"][:-1])
         panel["states"].add("FOCUSABLE")
-        tab = dict(row(firefox.TITLE, "page tab", ancestors=(*frame["ancestors"], ("frame", frame["name"]))),
-                   path=(*frame["path"], 1), native_path="/synthetic/selected_tab", owner=PID)
-        tab["states"].add("SELECTED")
+        tab = self.acquisition_selected_tab(frame, 1)
         fixture.extend((extra, tab))
         nodes = {}
         for item in reversed(sorted(fixture, key=lambda item: item["path"])):
@@ -6270,9 +6287,8 @@ class FirefoxPopupControls(unittest.TestCase):
             for visible in (False, True):
                 with self.subTest(nested=nested, visible=visible):
                     session = self.closing_session()
-                    early = session.closing_surface.return_value
+                    early = self.before_acquired_quit(session)
                     genuine = self.acquire_quit_with_extra_content(nested, "text", visible=visible, editable=False)
-                    session.preopen_tree = genuine[2]
                     session.closing_surface.side_effect = [early, early, genuine, genuine]
                     session.close()
                     self.assertEqual(session.key.call_args_list, [
@@ -6287,10 +6303,9 @@ class FirefoxPopupControls(unittest.TestCase):
                     for role in ("text", "password text"):
                         with self.subTest(nested=nested, stage=stage, visible=visible, role=role):
                             session = self.closing_session()
-                            early = session.closing_surface.return_value
+                            early = self.before_acquired_quit(session)
                             genuine = self.acquire_quit_with_extra_content(nested, "text", visible=visible, editable=False)
                             invalid = self.acquire_quit_with_extra_content(nested, role, visible=visible, editable=True)
-                            session.preopen_tree = genuine[2]
                             # Supply a spare sample to expose an unintended pre-Return reread or acceptance.
                             session.closing_surface.side_effect = [early, early,
                                 *([genuine] if stage == "second" else []), invalid, invalid]
