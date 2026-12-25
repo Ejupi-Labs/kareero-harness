@@ -55,11 +55,30 @@ function action(container: ParentNode, selector: string) {
   return target!;
 }
 function field(panel: ParentNode, name: string) {
-  const labels = [...panel.querySelectorAll<HTMLLabelElement>('label')].filter(label => label.textContent?.trim() === name);
+  const labels = [...panel.querySelectorAll('label')].filter(label => label.textContent?.trim() === name);
   expect(labels, `Field ${name}`).toHaveLength(1);
-  const control = labels[0].querySelector<HTMLInputElement | HTMLTextAreaElement>('input, textarea');
-  expect(control).not.toBeNull();
-  return control!;
+  const control = labels[0].control;
+  expect(control instanceof HTMLInputElement || control instanceof HTMLTextAreaElement).toBe(true);
+  return control as HTMLInputElement | HTMLTextAreaElement;
+}
+function questionLabel(control: HTMLInputElement | HTMLTextAreaElement, question: string) {
+  expect(control.labels).toHaveLength(1);
+  const label = control.labels![0];
+  expect(visible(label)).toBe(true);
+  expect(label.textContent).toBe(question);
+  expect(label.control).toBe(control);
+  expect(label.htmlFor).toBe(control.id);
+  expect(label.htmlFor).not.toBe('');
+  expect(label.parentElement).toBe(control.parentElement);
+  expect(label.contains(control)).toBe(false);
+  expect(control.hasAttribute('aria-label')).toBe(false);
+  expect(control.hasAttribute('aria-labelledby')).toBe(false);
+  expect([...document.querySelectorAll('[id]')].filter(node => node.id === control.id)).toEqual([control]);
+  const pair = control.closest('[data-focus-context]');
+  expect(pair).not.toBeNull();
+  expect(label.closest('[data-focus-context]')).toBe(pair);
+  expect([...pair!.querySelectorAll('input, textarea, select, button')]).toEqual([control]);
+  return label;
 }
 function setText(panel: ParentNode, name: string, value: string) {
   const control = field(panel, name);
@@ -227,6 +246,112 @@ const previewRequest = (draft: PacketDraft) => ['preview_application_packet', { 
 const saveRequest = (saved: Saved) => ['save_application_packet', { input: saved.operation }];
 
 describe('returning to the same captured application from either view', () => {
+  it.each(['Direct', 'Agent'] as const)('keeps each native question paired with only its own answer in %s', async entry => {
+    const peer = capturedApplicationPeer();
+    const [first, second, ...remaining] = structuredClone(facts);
+    first.contribution = 'Practice notes, notes from the water survey.';
+    const native = peer.native.getMockImplementation()!;
+    peer.native.mockImplementation(async (command, args) => {
+      const result = await native(command, args);
+      return command === 'get_packet_context' ? { ...(result as object), facts: [first, second, ...remaining] } : result;
+    });
+    installPeer(peer);
+    const view = mount(peer);
+    await view.openGoal();
+    if (entry === 'Direct') {
+      expect(view.directRow(namesake).textContent).toContain(namesake.commitReceiptId);
+      await press(button(view.directRow(listing), resume));
+    } else {
+      await press(button(view.root, 'Open agent session'));
+      expect(view.agentRow(namesake).textContent).toContain(namesake.commitReceiptId);
+      await press(button(view.agentRow(listing), 'Use ' + listing.payload.title));
+      await press(button(view.materials(), resume));
+    }
+    const panel = view.panel;
+    capturedEvidence(panel(), goal, listing);
+    expect(panel().textContent).not.toContain(namesake.payload.excerpt!);
+    const basic = ['Name (optional)', 'Contact details (optional)', 'Why are you applying?',
+      'I approve this motivation for the letter'];
+    const wording = ['CV wording', 'Cover letter wording', 'I confirm my revised wording matches this fact'];
+    const includes = [first, second, ...remaining].map(fact => 'Include ' + fact.contribution);
+    const initial = [...basic, ...includes];
+    function assertQuestions(visibleFacts: typeof facts) {
+      const questions = [...initial, ...visibleFacts.flatMap(() => wording)];
+      const controls = [...panel().querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input, textarea')];
+      expect(controls).toHaveLength(questions.length);
+      expect(controls.every(control => control.tabIndex === 0)).toBe(true);
+      controls.forEach((control, index) => questionLabel(control, questions[index]));
+      expect(new Set(controls.map(control => control.id)).size).toBe(controls.length);
+    }
+    assertQuestions([]);
+    const projectedClicks: EventTarget[] = [];
+    view.root.addEventListener('click', event => {
+      if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) {
+        projectedClicks.push(event.target);
+      }
+    });
+    for (const [question, answer] of [[basic[0], 'Synthetic applicant'], [basic[1], 'Contact details (optional)'],
+                                      [basic[2], 'Why are you applying? Why are you applying?']] as const) {
+      const control = field(panel(), question);
+      const before = projectedClicks.length;
+      questionLabel(control, question).click();
+      expect(projectedClicks.slice(before)).toEqual([control]);
+      setText(panel(), question, answer);
+      questionLabel(control, question);
+    }
+    questionLabel(checkbox(panel(), basic[3]), basic[3]).click();
+    expect(checkbox(panel(), basic[3]).checked).toBe(true);
+    for (const [index, fact] of [first, second].entries()) {
+      const control = checkbox(panel(), includes[index]);
+      control.focus();
+      questionLabel(control, includes[index]).click();
+      const current = checkbox(panel(), includes[index]);
+      expect(document.activeElement).toBe(current);
+      expect(current.checked).toBe(true);
+      assertQuestions([first, second].slice(0, index + 1));
+      const fields = factFields(panel(), fact.contribution);
+      expect(field(fields, wording[0]).value).toBe(fact.contribution);
+      expect(field(fields, wording[1]).value).toBe(fact.contribution);
+      setText(fields, wording[0], 'CV wording appears in this local answer.');
+      setText(fields, wording[1], 'Cover letter wording appears in this local answer.');
+      questionLabel(checkbox(fields, wording[2]), wording[2]).click();
+      expect(checkbox(fields, wording[2]).checked).toBe(true);
+    }
+    const firstFields = factFields(panel(), first.contribution);
+    const secondFields = factFields(panel(), second.contribution);
+    field(firstFields, wording[0]).focus();
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    const bottom = window.visualViewport?.height ?? window.innerHeight;
+    const wrapped = field(secondFields, wording[1]);
+    const pair = wrapped.closest<HTMLElement>('[data-focus-context]')!;
+    vi.spyOn(wrapped, 'getBoundingClientRect').mockReturnValue(new DOMRect(30, bottom - 25, 16, 16));
+    vi.spyOn(pair, 'getBoundingClientRect').mockReturnValue(new DOMRect(20, bottom - 44, 310, 110));
+    const top = window.scrollY;
+    wrapped.focus();
+    await settle();
+    expect(document.activeElement).toBe(wrapped);
+    expect(scroll).toHaveBeenCalledWith({ top: top + 76, behavior: 'instant' });
+    setText(secondFields, wording[1], 'Changed cover letter wording.');
+    expect(checkbox(firstFields, wording[2]).checked).toBe(true);
+    expect(checkbox(secondFields, wording[2]).checked).toBe(false);
+    expect(checkbox(panel(), basic[3]).checked).toBe(true);
+    expect(field(firstFields, wording[1]).value).toBe('Cover letter wording appears in this local answer.');
+    setText(panel(), basic[2], 'A separate change to the motivation.');
+    expect(checkbox(panel(), basic[3]).checked).toBe(false);
+    expect(checkbox(firstFields, wording[2]).checked).toBe(true);
+    expect(field(panel(), basic[0]).value).toBe('Synthetic applicant');
+    expect(field(panel(), basic[1]).value).toBe('Contact details (optional)');
+    expect(field(secondFields, wording[1]).value).toBe('Changed cover letter wording.');
+    expect(checkbox(panel(), includes[2]).checked).toBe(false);
+    assertQuestions([first, second]);
+    capturedEvidence(panel(), goal, listing);
+    expect(peer.requestsBy('get_packet_context')).toEqual([{ input: scope }]);
+    expect(peer.requestsBy('preview_application_packet')).toEqual([]);
+    expect(peer.requestsBy('save_application_packet')).toEqual([]);
+    expect(peer.saved()).toEqual([]);
+    expect(peer.unexpected).toEqual([]);
+  });
+
   it('saves in Direct, inspects and deliberately selects in Agent, revises only motivation and reopens both frozen versions in fresh Direct', async () => {
     const peer = capturedApplicationPeer();
     const external = installPeer(peer);
@@ -306,6 +431,16 @@ describe('returning to the same captured application from either view', () => {
     expect(peer.requestsBy('update_goal_agent_session')).toEqual([selection]);
     await press(button(agent.panel(), 'Revise this version'));
     assertEditing(agent.panel(), draft1);
+    for (const question of ['Name (optional)', 'Contact details (optional)', 'Why are you applying?',
+      'I approve this motivation for the letter', ...facts.map(fact => 'Include ' + fact.contribution)]) {
+      questionLabel(field(agent.panel(), question), question);
+    }
+    for (const fact of draft1.facts.map(saved => facts.find(current => current.id === saved.id)!)) {
+      const section = factFields(agent.panel(), fact.contribution);
+      for (const question of ['CV wording', 'Cover letter wording', 'I confirm my revised wording matches this fact']) {
+        questionLabel(field(section, question), question);
+      }
+    }
     setText(agent.panel(), 'Why are you applying?', motivation2);
     assertEditing(agent.panel(), { ...draft2, narrativeApproved: false });
     tick(agent.panel(), 'I approve this motivation for the letter');

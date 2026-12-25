@@ -117,7 +117,11 @@ function fixture() {
   // lets the rejection cases exercise native replies before the presentation changes.
   const openVersion = (n: number) => click(new RegExp(`^Open (?:saved )?version ${n}(?:\\s|$)`));
   const fields = (label: string) => [...host.querySelectorAll('label')].filter((l) => l.textContent === label)
-    .map((l) => l.querySelector<HTMLInputElement | HTMLTextAreaElement>('input,textarea')!);
+    .map((label) => {
+      const control = label.control;
+      expect(control instanceof HTMLInputElement || control instanceof HTMLTextAreaElement).toBe(true);
+      return control as HTMLInputElement | HTMLTextAreaElement;
+    });
   const inputs = (command: string) => calls.mock.calls.filter(([name]) => name === command).map(([, args]) => args.input);
   return {
     calls, host, used, back, mount, button, click, openVersion, fields, inputs,
