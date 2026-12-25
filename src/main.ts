@@ -863,7 +863,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       if (item.operation.goalId === scope.goalId && item.operation.vacancyId === scope.vacancyId) {
         back({ kind: 'use_reviewed_packet', vacancyId: scope.vacancyId, packetOperationId: item.operation.operationId });
       }
-    }, tool.captured);
+    }, tool.captured, backControl);
     returnFromTool = () => packet.requestBack(backControl);
     return packet;
   }
