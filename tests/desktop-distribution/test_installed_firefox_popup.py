@@ -6808,7 +6808,12 @@ class FirefoxPopupControls(unittest.TestCase):
 
     def test_close_refusals_are_fixed_receipt_codes(self):
         self.assertLessEqual({"firefox-close-" + code for code in (
-            "browser", "panel", "question", "choices", "input", "deadline", "exit")}, FIREFOX_FAILURES)
+            "browser", "panel", "question", "input", "deadline", "exit")}, FIREFOX_FAILURES)
+        self.assertNotIn("firefox-close-choices", FIREFOX_FAILURES)
+        for stage in ("first", "second"):
+            self.assertLessEqual({f"firefox-close-choice-{stage}-{detail}" for detail in (
+                "missing", "additional", "names", "order", "ancestry", "visibility",
+                "enabled", "position", "inventory", "focus", "focusable")}, FIREFOX_FAILURES)
 
     def test_incomplete_retirement_is_a_failure(self):
         session = firefox.FirefoxSession(Path("firefox"), Path("listing.xpi"))
