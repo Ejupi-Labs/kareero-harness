@@ -519,7 +519,9 @@ describe('Saving an approved Browser review in place', () => {
         back.focus();
         const range = document.createRange();
         range.selectNodeContents(wording);
+        document.getSelection()!.removeAllRanges();
         document.getSelection()!.addRange(range);
+        expect(document.getSelection()?.toString()).toBe(wording.textContent);
         document.dispatchEvent(new Event('selectionchange'));
       }
       const later = operation(4);
