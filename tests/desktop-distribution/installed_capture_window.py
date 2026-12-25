@@ -817,7 +817,7 @@ def reviewed_word_subject(window):
 
 
 def reviewed_word_viewport(window, subject, boundary):
-    from installed_desktop_window import CheckFailure, input_command
+    from installed_desktop_window import CheckFailure
 
     foreground = boundary + "-foreground"
     require(reviewed_word_subject(window) == subject, foreground)
@@ -830,21 +830,31 @@ def reviewed_word_viewport(window, subject, boundary):
         viewport = window.client()
     except (CheckFailure, OSError, TypeError, ValueError):
         raise CheckFailure(boundary + "-client") from None
-    keyboard = boundary + "-keyboard"
-    try:
-        focused = input_command("xdotool", "getwindowfocus", reason=keyboard).strip()
-    except (CheckFailure, OSError, TypeError, ValueError):
-        raise CheckFailure(keyboard) from None
-    require(reviewed_word_subject(window) == subject, foreground)
-    require(focused.isascii() and focused.isdecimal() and int(focused) == expected, keyboard)
+    reviewed_word_keyboard(window, subject, boundary, expected)
     return viewport
 
 
-def reviewed_word_key(window, key, reason, boundary):
+def reviewed_word_keyboard(window, subject, boundary, expected):
+    from installed_desktop_window import CheckFailure, input_command
+
+    reason = boundary + "-keyboard"
+    try:
+        focused = input_command("xdotool", "getwindowfocus", reason=reason).strip()
+    except (CheckFailure, OSError, TypeError, ValueError):
+        raise CheckFailure(reason) from None
+    require(reviewed_word_subject(window) == subject, boundary + "-foreground")
+    require(focused.isascii() and focused.isdecimal() and int(focused) == expected, reason)
+
+
+def reviewed_word_key(window, key, reason, boundary, subject, *, before_dispatch):
     from installed_desktop_window import CheckFailure
 
+    def guard():
+        reviewed_word_keyboard(window, subject, boundary, int(subject[2], 16))
+        before_dispatch()
+
     try:
-        window.key(key, reason)
+        window.key(key, reason, before_dispatch=guard)
     except CheckFailure as error:
         if str(error) == "window-identity":
             raise CheckFailure(boundary + "-foreground") from None
@@ -1009,8 +1019,8 @@ def save_reviewed_word_files(window, first, second, original, expected_files, ma
     with reviewed_word_session(window) as observer:
         before = reviewed_save_proof(window, subject, second, first, original, expected_files,
                                      on_save=False, observer=observer)
-        observer.before_tab()
-        reviewed_word_key(window, "Tab", "reviewed-word-tab", "reviewed-word-pre-tab")
+        reviewed_word_key(window, "Tab", "reviewed-word-tab", "reviewed-word-pre-tab", subject,
+                          before_dispatch=observer.before_tab)
         after = reviewed_save_proof(window, subject, second, first, original, expected_files,
                                     on_save=True, observer=observer)
         for retained, current, reason in zip(before, after, (
@@ -1019,8 +1029,11 @@ def save_reviewed_word_files(window, first, second, original, expected_files, ma
         deadline = observer.finish()
     require(reviewed_word_viewport(window, subject, "reviewed-word-pre-return") == after[3],
             "reviewed-word-pre-return-client")
-    require(time.monotonic() < deadline, "reviewed-word-pre-return-reader-timeout")
-    reviewed_word_key(window, "Return", "reviewed-word-save", "reviewed-word-pre-return")
+    def before_return():
+        require(time.monotonic() < deadline, "reviewed-word-pre-return-reader-timeout")
+
+    reviewed_word_key(window, "Return", "reviewed-word-save", "reviewed-word-pre-return", subject,
+                      before_dispatch=before_return)
     mark("reviewed-word-save-activated")
     folder = read_reviewed_folder(window, first, original)
     mark("reviewed-word-folder-confirmed")

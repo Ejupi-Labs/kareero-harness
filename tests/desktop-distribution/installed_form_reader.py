@@ -248,9 +248,17 @@ def reviewed_word_snapshot(window, reason, *, session=None):
     deadline = time.monotonic() + 15
     client = witness()
     if session is not None:
-        rows = session.request(reason, client, deadline)
-        require(witness() == client, reason + "-client")
-        require(time.monotonic() < deadline, reason + "-reader-timeout")
+        def fresh():
+            require(time.monotonic() < deadline, reason + "-reader-timeout")
+            rows = session.request(reason, client, deadline)
+            require(witness() == client, reason + "-client")
+            require(time.monotonic() < deadline, reason + "-reader-timeout")
+            return rows
+
+        rows = fresh()
+        if rows is None:
+            rows = fresh()
+            require(rows is not None and fresh() == rows, reason + "-disagreement")
         session.witness = witness
         return rows, client
     first = None
@@ -322,6 +330,7 @@ class ReviewedWordReader:
         self.step = 0
         self.buffer = bytearray()
         self.initial = None
+        self.settling = 0
         self.deadline = None
         self.category = LIVE_STEPS[0]
 
@@ -375,7 +384,12 @@ class ReviewedWordReader:
                 require(False, diagnostic_reason(self.window, reason, reply))
             if not reply.startswith(prefix) or self.buffer:
                 raise ValueError("reader-transport")
-            rows = decode_rows(reply[len(prefix):], live=True)
+            payload = reply[len(prefix):]
+            if payload == b"local-parent":
+                require(not self.settling, reason + "-reader-local-parent")
+                self.settling = 2
+                return None
+            rows = decode_rows(payload, live=True)
             verify_reviewed_document(rows, tree_index(rows), self.subject[0], client, live=True)
             stable = tuple((row["native"], row["id"], row["parent"], row["depth"], row["role"], row["name"],
                             row["labelled_by"], row["text"], row["states"] - {"FOCUSED", "SHOWING"}) for row in rows)
@@ -384,7 +398,10 @@ class ReviewedWordReader:
             if self.initial is not None:
                 require(stable == self.initial, reason + "-disagreement")
             self.initial = stable
-            self.step += 1
+            if self.settling:
+                self.settling -= 1
+            if not self.settling:
+                self.step += 1
             return rows
         except subprocess.TimeoutExpired:
             require(False, reason + "-reader-timeout")
@@ -606,6 +623,7 @@ def verify_reviewed_document(rows, index, pid, client, *, live=False):
         raise ValueError("reader-tree")
     root, frame, document = roots[0], frames[0], documents[0]
     if (root["role"] != "application" or root["native"][0] != pid
+            or live and root["native"][2] != root["native"][3]
             or application_binding(frame) != application_binding(root)
             or frame["name"] != "Kareero" or root["id"] not in parent_ids(frame)
             or document["role"] != "document web" or frame["id"] not in parent_ids(document)
@@ -693,6 +711,8 @@ def read_form(pid, generation, *, reviewed_client=None, references=None):
                 raise ValueError("reader-identity")
             check_node(app)
             app_pid = reviewed_value(app.get_process_id, "handle-process")
+            if app_pid != owner or (node in roots and app != node):
+                raise ValueError("reader-owner")
             app_token = references.reference(app, observed[app_pid])
             token = references.reference(node, observed[owner])
             if references.applications.setdefault(token, app_token) != app_token:
@@ -983,19 +1003,31 @@ def read_form(pid, generation, *, reviewed_client=None, references=None):
 def serve_reviewed_word(pid, generation, client):
     references = LiveReferences()
     try:
-        for step in LIVE_STEPS:
+        def observe(step, allow_transient=False):
             prefix = (step + " ").encode()
             request = sys.stdin.buffer.readline(len(prefix) + 34)
             if not re.fullmatch(re.escape(prefix) + rb"[0-9a-f]{32}\n", request):
                 raise ValueError("reader-transport")
-            rows = read_form(pid, generation, reviewed_client=client, references=references)
-            payload = json.dumps(rows, ensure_ascii=False).encode()
+            try:
+                rows = read_form(pid, generation, reviewed_client=client, references=references)
+            except ValueError as error:
+                if not allow_transient or error.args != ("reader-local-parent",):
+                    raise
+                payload = b"local-parent"
+            else:
+                payload = json.dumps(rows, ensure_ascii=False).encode()
+                decode_rows(payload, live=True)
             reply = request[:-1] + b" " + payload + b"\n"
             if len(reply) > MAX_REPLY:
                 raise ValueError("reader-size")
-            decode_rows(payload, live=True)
             sys.stdout.buffer.write(reply)
             sys.stdout.buffer.flush()
+            return payload == b"local-parent"
+
+        for step in LIVE_STEPS:
+            if observe(step, allow_transient=True):
+                observe(step)
+                observe(step)
         if sys.stdin.buffer.read(1):
             raise ValueError("reader-transport")
         return 0

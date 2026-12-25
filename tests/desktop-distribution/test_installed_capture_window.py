@@ -8,7 +8,7 @@ import sys
 import tempfile
 import types
 import unittest
-from unittest.mock import Mock, call, patch
+from unittest.mock import ANY, Mock, call, patch
 
 import installed_form_reader as reader
 from installed_inbox_check import CheckFailure as ReaderFailure, SEARCH_STEPS
@@ -423,7 +423,7 @@ class CapturedAttachmentControls(unittest.TestCase):
                     with self.assertRaisesRegex(CheckFailure, "^reviewed-word-" + reason + "$"):
                         capture.save_reviewed_word_files(driver, other, SECOND, ORIGINAL, FILES, mark)
                     capture.read_reviewed_folder.assert_not_called()
-                self.assertEqual(driver.key.call_args_list, [call("Tab", "reviewed-word-tab")] if after_tab else [])
+                self.assertEqual(driver.key.call_args_list, [call("Tab", "reviewed-word-tab", before_dispatch=ANY)] if after_tab else [])
                 self.assertEqual(snapshot.call_count, 2 if after_tab else 1)
                 mark.assert_not_called()
 
@@ -494,7 +494,7 @@ class CapturedAttachmentControls(unittest.TestCase):
                         capture.save_reviewed_word_files(driver, other, SECOND, ORIGINAL, FILES, mark)
                 self.assertEqual([entry[0] for entry in visit.mock_calls], ["snapshot", "key", "snapshot", "key"])
                 self.assertEqual(driver.key.call_args_list,
-                                 [call("Tab", "reviewed-word-tab"), call("Return", "reviewed-word-save")])
+                                 [call("Tab", "reviewed-word-tab", before_dispatch=ANY), call("Return", "reviewed-word-save", before_dispatch=ANY)])
                 driver.focus.assert_not_called()
                 driver.disclose.assert_not_called()
                 driver.observe.assert_not_called()
@@ -543,7 +543,7 @@ class CapturedAttachmentControls(unittest.TestCase):
                     finally:
                         events.append("exit")
 
-                driver.key.side_effect = lambda name, _: events.append(name)
+                driver.key.side_effect = lambda name, _, **kwargs: events.append(name)
                 with (patch.dict(sys.modules, {"installed_desktop_window": desktop}),
                       patch.object(capture, "reviewed_word_session", side_effect=session, create=True) as launch,
                       patch.object(reader, "read_once", side_effect=observations) as legacy,
@@ -646,7 +646,7 @@ class CapturedAttachmentControls(unittest.TestCase):
                       patch.object(capture, "reviewed_word_session", side_effect=mock_session(receive)),
                       self.assertRaisesRegex(CheckFailure, "^" + refusal + "$")):
                     capture.save_reviewed_word_files(driver, other, SECOND, ORIGINAL, FILES, mark)
-                self.assertEqual(driver.key.call_args_list, [call("Tab", "reviewed-word-tab")] if after_tab else [])
+                self.assertEqual(driver.key.call_args_list, [call("Tab", "reviewed-word-tab", before_dispatch=ANY)] if after_tab else [])
                 mark.assert_not_called()
 
     def test_an_untitled_owned_window_stops_input_at_either_reviewed_export_boundary(self):
@@ -683,7 +683,7 @@ class CapturedAttachmentControls(unittest.TestCase):
                     driver.key.assert_not_called()
                     read.assert_not_called()
                 else:
-                    driver.key.assert_called_once_with("Tab", "reviewed-word-tab")
+                    driver.key.assert_called_once_with("Tab", "reviewed-word-tab", before_dispatch=ANY)
                     read.assert_called_once()
                     self.assertEqual(read.call_args.args[0], "reviewed-word-pre-tab")
                 mark.assert_not_called()
