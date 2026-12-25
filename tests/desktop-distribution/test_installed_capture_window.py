@@ -8,7 +8,8 @@ import types
 import unittest
 from unittest.mock import Mock, call, patch
 
-from installed_inbox_check import SEARCH_STEPS
+import installed_form_reader as reader
+from installed_inbox_check import CheckFailure as ReaderFailure, SEARCH_STEPS
 from test_installed_inbox_window import (
     CheckFailure, FIRST, SECOND, controls, record, require, window as inbox_window,
 )
@@ -520,6 +521,44 @@ class CapturedAttachmentControls(unittest.TestCase):
                       self.assertRaisesRegex(CheckFailure, "^" + refusal + "$")):
                     capture.save_reviewed_word_files(driver, other, SECOND, ORIGINAL, FILES, mark)
                 self.assertEqual(driver.key.call_args_list, [call("Tab", "reviewed-word-tab")] if after_tab else [])
+                mark.assert_not_called()
+
+    def test_an_untitled_owned_window_stops_input_at_either_reviewed_export_boundary(self):
+        desktop = types.ModuleType("installed_desktop_window")
+        desktop.CheckFailure = ReaderFailure
+        other = types.SimpleNamespace(**(vars(FIRST) | {"digest": "c" * 64}))
+        before, _, _ = reviewed_save_tree("digest")
+        after, _, _ = reviewed_save_tree("save")
+        for boundary in ("reviewed-word-pre-tab", "reviewed-word-pre-return"):
+            with self.subTest(boundary=boundary):
+                driver = Mock(window="0x29", generation="original", process=types.SimpleNamespace(pid=17))
+                driver.client.return_value = (0, 0, 960, 700)
+                mark = Mock()
+
+                def command(tool, option, *, reason):
+                    if (tool, option) == ("xdotool", "getwindowfocus"):
+                        return "41"
+                    self.assertEqual((tool, option), ("wmctrl", "-lp"))
+                    listing = "0x29 0 17 synthetic Kareero"
+                    if reason == boundary + "-inventory":
+                        listing += "\n0x2a 0 17 synthetic"
+                    return listing
+
+                desktop.input_command = command
+                with (patch.dict(sys.modules, {"installed_desktop_window": desktop}),
+                      patch.object(reader, "read_once", side_effect=[
+                          strict_reviewed_rows(before), strict_reviewed_rows(after)]) as read,
+                      patch.object(capture, "read_reviewed_folder") as folder):
+                    with self.assertRaisesRegex(ReaderFailure, "^" + boundary + "-inventory$"):
+                        capture.save_reviewed_word_files(driver, other, SECOND, ORIGINAL, FILES, mark)
+                    folder.assert_not_called()
+                if boundary == "reviewed-word-pre-tab":
+                    driver.key.assert_not_called()
+                    read.assert_not_called()
+                else:
+                    driver.key.assert_called_once_with("Tab", "reviewed-word-tab")
+                    read.assert_called_once()
+                    self.assertEqual(read.call_args.args[2], "reviewed-word-pre-tab")
                 mark.assert_not_called()
 
     def test_attachment_comparison_associates_ordered_full_words_and_bytes_with_each_name(self):
