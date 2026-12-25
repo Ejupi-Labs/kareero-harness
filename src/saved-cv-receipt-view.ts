@@ -34,15 +34,27 @@ const reasons = {
 
 // Keep the full outline and the result in view. For a taller result, expose
 // the action and its first lines together. Never move a later interaction.
-export function revealSavedCvControl(action: HTMLElement, result = action, focused = action) {
+export function revealSavedCvControl(action: HTMLElement, result = action, focused = action, next?: HTMLElement) {
   const doc = action.ownerDocument;
   const height = doc.defaultView?.innerHeight;
   if (!height || !doc.hasFocus() || doc.activeElement !== focused || !doc.getSelection()?.isCollapsed) return;
   const rect = action.getBoundingClientRect();
   if (!rect.height) return;
   const feedback = result.getBoundingClientRect();
-  const top = Math.min(rect.top, feedback.top) - 9;
-  const bottom = Math.max(feedback.bottom, rect.bottom) + 9;
+  let top = Math.min(rect.top, feedback.top) - 9;
+  let bottom = Math.max(feedback.bottom, rect.bottom) + 9;
+  if (next) {
+    const nextRect = next.getBoundingClientRect();
+    const combinedTop = Math.min(top, nextRect.top - 9);
+    const combinedBottom = Math.max(bottom, nextRect.bottom + 9);
+    if (nextRect.height > 0 && combinedBottom - combinedTop <= height) {
+      top = combinedTop;
+      bottom = combinedBottom;
+    } else if (bottom - top > height) {
+      revealSavedCvControl(result, result, focused);
+      return;
+    }
+  }
   const scroll = doc.scrollingElement ?? doc.documentElement;
   if (bottom - top > height) {
     scroll.scrollTop += feedback.top < rect.top ? Math.ceil(rect.bottom + 9 - height) : Math.floor(rect.top - 9);
@@ -943,6 +955,7 @@ export function savedCvReceiptControl(doc: Document, selection: Selection, curre
     status.textContent = result.state === 'confirmed' ? confirmed : unconfirmed(reasons[result.reason]);
     if (result.state === 'confirmed') {
       details = fileDetails(doc, result.binding);
+      panel.append(compare);
       if (readSavedPages && selection.currentDraftBinding()) {
         viewPages.onclick = async event => {
           if (event.defaultPrevented || !active() || pagesVisit || !selection.canCompare()) return;
@@ -957,7 +970,7 @@ export function savedCvReceiptControl(doc: Document, selection: Selection, curre
         panel.append(viewPages, pagesFeedback);
       }
       if (openCurrentDraft && selection.currentDraftBinding()) panel.append(draftBlock);
-      panel.append(compare, details);
+      panel.append(details);
       if (selection.canInspect()) {
         inspectionRecordControl = inspectionRecord(doc, selection, file, () => active() && !readingChanges, pointer,
           () => requiredPassages?.update());
@@ -967,7 +980,8 @@ export function savedCvReceiptControl(doc: Document, selection: Selection, curre
     if (!handoff) { restoreReader(); return; }
     outcome.style.minHeight = '';
     outcome.focus({ preventScroll: true });
-    if (active() && position.unchanged()) revealSavedCvControl(action, outcome, outcome);
+    if (active() && position.unchanged())
+      revealSavedCvControl(action, outcome, outcome, result.state === 'confirmed' ? compare : undefined);
   };
 
   compare.onclick = async event => {

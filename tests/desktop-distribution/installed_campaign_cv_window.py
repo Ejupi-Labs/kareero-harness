@@ -1605,7 +1605,62 @@ class Journey:
 
         self.wait(checked, 'campaign-input')
 
+    def scan_inspect_receipt(self, groups, reason, first, deadline):
+        timeout = arrival_reason('inspect', 'position-timeout')
+        tree, view = first
+        first_focus = focus_leaf(tree)
+        require(first_focus is not None, reason)
+        focus_id = first_focus['id']
+        initial_view = view
+        expected = None
+        seen = set()
+        previous = None
+
+        def distance(group):
+            rects = [row['rect'] for row in group]
+            require(all(rect and min(rect[2:]) > 0 for rect in rects), reason)
+            left, top, width, height = view
+            require(all(left <= rect[0] and rect[0] + rect[2] <= left + width for rect in rects), reason)
+            start = min(rect[1] for rect in rects)
+            end = max(rect[1] + rect[3] for rect in rects)
+            require(end - start <= height, reason)
+            return max(top - start, 0), max(end - top - height, 0)
+
+        for _ in range(25):
+            require(time.monotonic() < deadline, timeout)
+            actual = groups(tree)
+            require(time.monotonic() < deadline, timeout)
+            focused = focus_leaf(tree)
+            require(view == initial_view and focused is not None and focused['id'] == focus_id, reason)
+            identity = tuple(tuple((row['id'], row['role'], row['parent'], row['actual_parent'],
+                                    row['position'], values(row)) for row in group) for group in actual)
+            if expected is None:
+                expected = identity
+            require(identity == expected, reason)
+            seen.update(i for i, group in enumerate(actual) if all(in_view(row, view) for row in group))
+            if len(seen) == len(actual):
+                return
+            if previous is not None:
+                moved, old_distance = previous
+                require(moved in seen or sum(distance(actual[moved])) < old_distance, reason)
+
+            target = next(i for i in range(len(actual)) if i not in seen)
+            above, below = distance(actual[target])
+            require(above or below, reason)
+            previous = target, above + below
+            left, top, _, height = view
+            self.owned_keyboard()
+            with draft_refusal(reason):
+                require(time.monotonic() < deadline, timeout)
+                command('xdotool', 'mousemove', str(left + 8), str(top + height // 2),
+                        'click', '--repeat', '1', '4' if above else '5', reason='campaign-input')
+            time.sleep(.15)
+            tree, view = self.arrival_snapshot(deadline, 'inspect', positioning=True)
+        raise campaign_failure(reason)
+
     def scan(self, groups, reason, *, settle_last=False, preserve=(), first=None, arrival=None):
+        if self.after_draft == 'inspect' and reason == inspect_reason('position') and first is not None and arrival is not None:
+            return self.scan_inspect_receipt(groups, reason, first, arrival)
         initial = (self.wait(lambda tree, view: groups(tree), reason, preserve=preserve)
                    if first is None else groups(first[0]))
         expected = tuple(tuple((row['id'], row['role'], values(row)) for row in group) for group in initial)

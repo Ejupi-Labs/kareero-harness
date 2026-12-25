@@ -266,6 +266,10 @@ input[readonly], textarea[readonly] { background: var(--soft); }
 }
 .saved-cv-supporting-details dt { font-weight: 600; }
 .saved-cv-supporting-details dd { margin: 0; min-inline-size: 0; }
+[data-saved-cv-inspection] > .saved-cv-supporting-details { inline-size: 100%; min-inline-size: 0; }
+[data-saved-cv-inspection] > .saved-cv-supporting-details :is(dt, dd) { min-inline-size: 0; overflow-wrap: anywhere; }
+[data-saved-cv-inspection] > .saved-cv-supporting-details dd { flex: 1 1 27ch; }
+
 [data-saved-cv-inspection] {
   display: grid;
   justify-items: start;
