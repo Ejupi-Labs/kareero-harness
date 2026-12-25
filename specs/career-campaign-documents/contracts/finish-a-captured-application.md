@@ -6,6 +6,16 @@ I saved one of two openings with the same title from the browser. I want to fini
 
 This extends [return to the captured application](resume-captured-application.md). Reuse the Browser inbox, goal session, shared application editor, saved versions, receipt check and paired Word export. Keep the recovered application readable without choosing it for the session. Preserve the existing separate Campaign action. A local file or a Browser observation conveys no delivery authority.
 
+## Keep the right application open when changing paths
+
+I can have a manually entered opening and two saved Browser captures with the same title in the same goal. I need to resume the exact one I selected. If I change my mind while writing or checking a save, the other drafts and the existing versions must remain available.
+
+- Use the existing [entered listing save contract](../../prepare-an-entered-listing/contracts/recover-document-save.md) only for the exact manual listing and its operation. Retain the native manual closure checks and publication guarantees. Never close or replay a Browser operation through a manual path. Reject a different receipt, operation, posting, goal, source or packet even when the visible titles match.
+- Both Direct and Agent display the selected Browser identity and retain it across review, saving, history and return. Protect edits through both Back routes. Keep editing restores the requesting control with answers and approvals intact. Explicit discard leaves only this unsaved visit. A delayed response must not replace anyone's newer work or steal focus.
+- Keep the reviewed pair in place for one Save. Preserve reading position, evidence and approvals while pending. A lost response leaves a separate, deliberate Check for this attempt. Manual retry requires the documented negative check. Reopening an existing version may not resave, adopt, send or begin another operation.
+- Keep both document shortcuts and the explicit Word export in the reopened version. Verify that both files contain the corresponding reviewed words. No mail continuation, attachment selection or employer contact follows from reading or exporting a file.
+- Exercise interrupted manual recovery, two same-title captures, Keep editing and discard from Direct and Agent, an uncertain response followed by Check, and both saved versions on restart. Compare the selected identifiers, text, file contents and untouched neighbors. Check keyboard, pointer, spoken feedback and the original focus targets at ordinary and compact enlarged sizes. Record only the paths actually exercised.
+
 ## Identify my job
 
 - Keep the goal and exact Browser entry throughout. Use the existing vacancy identity formed from the commit receipt, capture operation and payload digest. Confirm the full retained observation from Direct. In Agent confirm the selected Browser identity, title, observed time and optional employer against the reviewed observation. Compare each available field. Never search by title, address or recency. Opening, recovery and return must not change the selected vacancy or version.
