@@ -3893,19 +3893,31 @@ it.each(contexts.flatMap(source => (['history', 'material_receipt', 'draft_recei
       await owner.open(); host = owner.host;
     }
     const action = button(host, inspect)!;
-    expect(action.parentElement!.querySelector('[role=group]')).toBeNull();
+    const receipt = action.parentElement!;
+    const originalAction = (label: string) => {
+      expect(receipt.isConnected).toBe(true);
+      expect(receipt.firstElementChild).toBe(action);
+      expect(button(receipt, label)).toBe(action);
+      expect(action.disabled).toBe(false);
+      expect(action.getAttribute('aria-label')).toContain(omitted.document!.fileVersionId);
+    };
+    originalAction(inspect);
+    expect(receipt.querySelector('[role=group]')).toBeNull();
     await click(action);
     expect(document.activeElement).toBe(action);
-    expect(button(host, 'Back')).toBe(action);
+    originalAction('Back');
     expect(action.parentElement!.textContent).toContain('Checking the saved file');
     pending.deliver(verified ? result(omitted, before) : { state: 'unconfirmed', reason: 'evidence_unavailable' });
     await flush();
+    originalAction('Back');
     const outcome = namedResult(action, verified);
+    expect(outcome.previousElementSibling).toBe(action);
+    expect(!!button(receipt, 'Compare saved text')).toBe(verified);
     expect(outcome.textContent).toContain(omitted.document!.filename);
     expect(outcome.textContent).toContain(omitted.document!.fileVersionId);
     await click(action);
     expect(document.activeElement).toBe(action);
-    expect(button(host, inspect)).toBe(action);
+    originalAction(inspect);
     expect(outcome.isConnected).toBe(false);
     expect(action.parentElement!.textContent).not.toMatch(/File confirmed|Unconfirmed|Checking the saved file/u);
   });
