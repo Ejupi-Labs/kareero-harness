@@ -259,6 +259,155 @@ const getRequest = (saved: Saved) => ['get_application_packet', { input: {
 const previewRequest = (draft: PacketDraft) => ['preview_application_packet', { input: draft }];
 const saveRequest = (saved: Saved) => ['save_application_packet', { input: saved.operation }];
 
+describe('leaving a captured application with unsaved edits', () => {
+  const marker = 'application-packet-pending.' + scope.goalId + '.' + scope.vacancyId;
+
+  async function opened(entry: 'Direct' | 'Agent', peer = capturedApplicationPeer()) {
+    installPeer(peer);
+    const view = mount(peer);
+    await view.openGoal();
+    if (entry === 'Direct') {
+      await press(button(view.directRow(listing), resume));
+    } else {
+      await press(button(view.root, 'Open agent session'));
+      await press(button(view.agentRow(listing), 'Use ' + listing.payload.title));
+      await press(button(view.materials(), resume));
+    }
+    return { peer, view };
+  }
+
+  it.each([
+    ['Direct', 'Back to listing'], ['Agent', 'Back to listing'], ['Agent', 'Back to agent session'],
+  ] as const)('keeps or deliberately discards exact edits from %s via %s', async (entry, label) => {
+    const { peer, view } = await opened(entry);
+    enterFirstDraft(view);
+    const panel = view.panel();
+    const motivation = field(panel, 'Why are you applying?');
+    const back = button(view.root, label);
+    await press(back);
+    const keep = button(panel, 'Keep editing');
+    const oldDiscard = button(panel, 'Discard edits and go back');
+    expect(document.activeElement).toBe(keep);
+    expect(view.panel()).toBe(panel);
+    assertEditing(panel, draft1);
+
+    await press(keep);
+    expect(document.activeElement).toBe(back);
+    expect(field(panel, 'Why are you applying?')).toBe(motivation);
+    assertEditing(panel, draft1);
+    oldDiscard.click();
+    expect(view.panel()).toBe(panel);
+
+    await press(back);
+    const editedDiscard = button(panel, 'Discard edits and go back');
+    setText(panel, 'Why are you applying?', 'Later unconfirmed motivation');
+    editedDiscard.click();
+    expect(view.panel()).toBe(panel);
+    expect(motivation.value).toBe('Later unconfirmed motivation');
+
+    await press(back);
+    const replaced = button(panel, 'Discard edits and go back');
+    if (entry === 'Agent') {
+      const other = button(view.root, label === 'Back to listing' ? 'Back to agent session' : 'Back to listing');
+      await press(other);
+      replaced.click();
+      expect(view.panel()).toBe(panel);
+      await press(button(panel, 'Keep editing'));
+      expect(document.activeElement).toBe(other);
+      await press(other);
+    }
+    await press(button(panel, 'Discard edits and go back'));
+    expect(view.root.querySelector(panelSelector)).toBeNull();
+    expect(document.activeElement).toBe(button(entry === 'Direct' ? view.directRow(listing) : view.materials(), resume));
+    expect(peer.requestsBy('save_application_packet')).toEqual([]);
+    expect(peer.requestsBy('preview_application_packet')).toEqual([]);
+    expect(peer.requestsBy('update_goal_agent_session')).toHaveLength(entry === 'Agent' ? 1 : 0);
+    expect(localStorage.getItem(marker)).toBeNull();
+  });
+
+  it.each(['Direct', 'Agent'] as const)('keeps the Back decision usable across a late %s preview', async entry => {
+    const peer = capturedApplicationPeer();
+    const call = peer.native.getMockImplementation()!;
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    peer.native.mockImplementation(async (name, args) => {
+      const result = await call(name, args);
+      if (name === 'preview_application_packet') await pending;
+      return result;
+    });
+    const { view } = await opened(entry, peer);
+    enterFirstDraft(view);
+    await press(button(view.panel(), review));
+    const panel = view.panel();
+    const back = button(view.root, entry === 'Agent' ? 'Back to agent session' : 'Back to listing');
+    await press(back);
+    const keep = button(panel, 'Keep editing');
+    expect(document.activeElement).toBe(keep);
+    release();
+    await settle();
+    expect(view.panel()).toBe(panel);
+    expect(button(panel, 'Keep editing')).toBe(keep);
+    expect(document.activeElement).toBe(keep);
+    expect(buttons(panel, save)).toHaveLength(0);
+    await press(keep);
+    expect(document.activeElement).toBe(back);
+    assertEditing(panel, draft1);
+    expect(peer.requestsBy('save_application_packet')).toEqual([]);
+    await press(button(panel, review));
+    const reviewed = view.panel();
+    expect(button(reviewed, save)).toBeDefined();
+    await press(button(view.root, back.textContent!));
+    expect(view.panel()).toBe(reviewed);
+    expect(button(reviewed, save)).toBeDefined();
+    await press(button(reviewed, 'Keep editing'));
+    expect(view.panel()).toBe(reviewed);
+  });
+
+  it('reveals the lower Review outline on keyboard entry without moving the editor focus', async () => {
+    const { view } = await opened('Direct');
+    enterFirstDraft(view);
+    const last = checkbox(factFields(view.panel(), facts[1].contribution), 'I confirm my revised wording matches this fact');
+    const next = button(view.panel(), review);
+    last.focus();
+    const bottom = (window.visualViewport?.offsetTop ?? 0) + (window.visualViewport?.height ?? window.innerHeight);
+    const rect = vi.spyOn(next, 'getBoundingClientRect').mockReturnValue(new DOMRect(30, bottom - 30, 180, 34));
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    try {
+      last.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+      next.focus(); // jsdom does not move focus as the native Tab default action.
+      await vi.waitFor(() => expect(scroll).toHaveBeenCalledExactlyOnceWith({ top: window.scrollY + 14, behavior: 'instant' }));
+      expect(document.activeElement).toBe(next);
+      assertEditing(view.panel(), draft1);
+    } finally { rect.mockRestore(); scroll.mockRestore(); }
+  });
+
+  it.each(['Direct', 'Agent'] as const)('leaves a pending %s Save immediately with the exact recovery marker', async entry => {
+    const peer = capturedApplicationPeer();
+    const call = peer.native.getMockImplementation()!;
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    peer.native.mockImplementation(async (name, args) => {
+      const result = await call(name, args);
+      if (name === 'save_application_packet') await pending;
+      return result;
+    });
+    const { view } = await opened(entry, peer);
+    enterFirstDraft(view);
+    await press(button(view.panel(), review));
+    await press(button(view.panel(), save));
+    expect(localStorage.getItem(marker)).toBe(JSON.stringify(version1.operation));
+    await press(button(view.root, entry === 'Agent' ? 'Back to agent session' : 'Back to listing'));
+    expect(view.root.querySelector(panelSelector)).toBeNull();
+    release();
+    await settle();
+    expect(localStorage.getItem(marker)).toBe(JSON.stringify(version1.operation));
+    await press(button(entry === 'Direct' ? view.directRow(listing) : view.materials(), resume));
+    expect(button(view.panel(), 'Check this save')).toBeDefined();
+    expect(peer.requestsBy('save_application_packet')).toEqual([{ input: version1.operation }]);
+    expect(peer.requestsBy('check_application_packet_save')).toEqual([]);
+  });
+});
+
 describe('returning to the same captured application from either view', () => {
   it.each(['Direct', 'Agent'] as const)('keeps each native question paired with only its own answer in %s', async entry => {
     const peer = capturedApplicationPeer();
