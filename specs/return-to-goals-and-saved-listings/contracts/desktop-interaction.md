@@ -243,6 +243,16 @@ The visible outcome summarizes the new part of **Saved results**. Use an appropr
 
 Keep loading distinct from the final heading. A very short read should not wait for speech. Give a genuinely delayed read its visible waiting state, and replace it once when ready. Preserve the actual text and direction of a previous selection. A selected earlier message is identified as earlier and cannot masquerade as the active result. Retain all [retry rules](#try-the-failed-search-again), including uncertainty, held input and out-and-back reading.
 
+## Hear whether a saved source is open
+
+When reaching a saved source by keyboard, the person needs its name, count or load state and whether its records are open. In a Linux WebKit visit after linking an entered listing to its original goal, the focused native summary exposed the correct name and count. The accessibility binding reported an unknown role and no expansion state. Orca spoke the name and count only. This observation covers the closed control on that installation.
+
+Use one native button per source with the existing accessible name and a clear open or closed indicator. Connect it to exactly its own rows using a unique document ID and `aria-controls`. Keep `aria-expanded`, body visibility and the indicator synchronized from the initial render through every activation and restoration. A normal click, Return or Space must toggle once. Do not introduce another Tab stop, a custom key handler or a nested control. Preserve the full focus outline, flex wrapping and compact reading order. Keep the count readable and its status announcement available outside the hidden content.
+
+Closing a source removes its contents from the Tab sequence and accessibility navigation while retaining the loaded rows. A delayed or failed read in one source cannot change which sources are open or move focus away from a different control. Retain all current bounds on opening a listing, reading more, retrying and returning to the same originating goal. Restoring any combination of the three sources cannot synthesize clicks, start another read, steal focus or carry a selection to a different goal.
+
+Check the three controls independently and together in mounted journeys. Check their unique targets, retained content, first and last Tab stops, failure recovery and deferred results while open and closed. Reopen Agent, saved search and document history with different combinations and check the same source states, original goal and entry focus on return. Compare ordinary and compact WebKit layouts with normal and doubled text, light and dark. On an installed build, hear the actual control and state, verify hidden and revealed rows, and exercise both keyboard and pointer input. Report missing reader or platform evidence separately.
+
 ## Continue from the goal heading
 
 A person with a long goal description or many expanded listings can reach the session, a local search or an earlier document without traversing those listings. Keep the three original source groups, their counts, individual retry, order and manual entry. A failed or slow source must not hide the routes.
