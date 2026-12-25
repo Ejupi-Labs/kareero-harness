@@ -123,6 +123,10 @@ fn only_the_optional_linux_cv_commands_receive_their_own_main_window_permissions
             "setup_saved_campaign_cv_inspection",
         ),
         (
+            "allow-saved-campaign-cv-passages",
+            "saved_campaign_cv_passages",
+        ),
+        (
             "allow-move-saved-materials-entry",
             "move_saved_materials_entry",
         ),

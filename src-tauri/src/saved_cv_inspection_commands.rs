@@ -395,3 +395,7 @@ pub(crate) async fn setup_saved_campaign_cv_inspection<R: Runtime>(
 #[cfg(test)]
 #[path = "saved_cv_inspection_command_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "saved_cv_passage_command_tests.rs"]
+mod passage_tests;
