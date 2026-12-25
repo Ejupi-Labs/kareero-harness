@@ -647,6 +647,7 @@ export function mountApplicationPacket(
         announce('The listing or saved versions could not be verified. Load the packet again or go back.');
       } else if (kind === 'open' || kind === 'revise') {
         announce('Kareero could not verify this version. Your work is still here. Try again or go back.');
+        if (manual && kind === 'open') offerManualHistoryLoad();
       } else if (kind === 'review' && refused && visit.current()) {
         announce('The listing or a fact changed. Refresh the evidence and check your wording before reviewing again.');
         offerRefresh();
@@ -951,10 +952,18 @@ export function mountApplicationPacket(
         () => protectDraft(open, 'open version ' + item.version, () => {
           void action('open', () => api.get(scope, item.operationId), value => {
             if (!value) {
-              announce('This version could not be found. Try again or choose another saved version.');
+              announce(manual
+                ? 'This version could not be found. Load the packet again or go back to the listing.'
+                : 'This version could not be found. Try again or choose another saved version.');
+              if (manual) offerManualHistoryLoad();
               return;
             }
             if (captured) validateCapturedVersion(context, value, { row: item });
+            if (manual && (value.version !== item.version || value.savedAt !== item.savedAt)) {
+              announce('Kareero could not verify this version. Your work is still here. Load the packet again or go back.');
+              offerManualHistoryLoad();
+              return;
+            }
             showVersion(value);
           });
         }),
@@ -1090,7 +1099,9 @@ export function mountApplicationPacket(
     if (freshReviewReason && !pending && !unreadable) {
       panel.append(button('Load packet', () => void reloadManualReview()));
     } else if (!context && !saved && (!recovery || (!pending && !unreadable))) {
-      panel.append(button('Load packet', load));
+      const loadButton = button('Load packet', load);
+      if (manual) loadButton.classList.add('manual-history-load');
+      panel.append(loadButton);
     } else if (unreadable) {
       panel.append(button('Read save status again', open, true));
       if (preview) panel.append(exact(preview.reviewed));
@@ -1154,14 +1165,118 @@ export function mountApplicationPacket(
       else heading.focus();
     }
   }
-  function load() {
-    void action('load', loadContext, current => {
-      if (manual && recovery?.read() !== null) {
-        unreadable = true;
-        notice = 'Another save needs checking. Read the save status again for this listing.';
-        draw(true);
+  function offerManualHistoryLoad() {
+    const panel = host.querySelector<HTMLElement>('.packet-editor');
+    const back = panel?.querySelector('[data-packet-back]');
+    if (!back || panel?.querySelector('.manual-history-load')) return;
+    const retry = button('Load packet', load);
+    retry.classList.add('manual-history-load');
+    back.before(retry);
+  }
+
+  async function loadManualHistory() {
+    const panel = host.querySelector<HTMLElement>('.packet-editor');
+    const back = panel?.querySelector<HTMLElement>('[data-packet-back]');
+    if (!panel || !back || !recovery || busy) return;
+    const currentPanel = panel;
+    let departed = false;
+    function inspect(records: MutationRecord[]) {
+      for (const record of records) {
+        if (record.type === 'attributes' && (record.target as Element).contains(currentPanel) &&
+            (record.attributeName !== 'aria-hidden' || record.oldValue === 'true' ||
+             (record.target as Element).getAttribute('aria-hidden') === 'true') ||
+            [...record.removedNodes].some(node => node.contains(currentPanel))) departed = true;
+      }
+    }
+    const owner = new MutationObserver(inspect);
+    const visibility = () => { if (doc.hidden) departed = true; };
+    const owns = () => {
+      inspect(owner.takeRecords());
+      return !departed && here() && !doc.hidden && host.firstElementChild === currentPanel
+        && !currentPanel.closest('[hidden], [inert], [aria-hidden="true"]');
+    };
+    const retireLoad = () => {
+      const control = currentPanel.querySelector<HTMLButtonElement>('.manual-history-load');
+      if (!control) return;
+      if (doc.activeElement === control) {
+        control.setAttribute('aria-disabled', 'true');
+        control.addEventListener('blur', () => control.remove(), { once: true });
+      } else control.remove();
+    };
+    const admit = () => {
+      if (!owns()) return false;
+      const slot = recovery.read();
+      if (slot === null) return true;
+      pending = slot === 'unreadable' ? null : slot;
+      unreadable = slot === 'unreadable';
+      for (const control of currentPanel.querySelectorAll('button:not([data-packet-back])'))
+        control.setAttribute('aria-disabled', 'true');
+      retireLoad();
+      announce(unreadable
+        ? 'Another save needs checking. Read the save status again for this listing.'
+        : 'Check the previous save to find out whether your documents were saved.');
+      back.before(slot === 'unreadable'
+        ? button('Read save status again', open, true, true)
+        : button('Check this save', () => check(slot), true, true));
+      return false;
+    };
+    if (!admit()) return;
+    owner.observe(doc.documentElement, {
+      subtree: true, childList: true, attributes: true, attributeOldValue: true,
+      attributeFilter: ['hidden', 'inert', 'aria-hidden'],
+    });
+    doc.addEventListener('visibilitychange', visibility);
+    busy = true;
+    host.setAttribute('aria-busy', 'true');
+    announce(progress.load);
+    try {
+      const current = await loadContext();
+      if (!admit()) return;
+      const history = currentPanel.querySelector<HTMLElement>('.packet-history');
+      const changedHistory = JSON.stringify(context?.history) !== JSON.stringify(current.history);
+      if (history && changedHistory && (history.contains(doc.activeElement) ||
+          Array.from({ length: doc.getSelection()?.rangeCount ?? 0 }, (_, i) =>
+            doc.getSelection()!.getRangeAt(i)).some(range => !range.collapsed && range.intersectsNode(history)))) {
+        announce('Saved versions changed while you were reading. Load the packet again when you are ready.');
         return;
       }
+
+      const initial = !context;
+      context = current;
+      if (initial) {
+        draft = blank(current);
+        const existing = new Set(currentPanel.children);
+        editor(currentPanel);
+        if (doc.activeElement !== back && !readingPacket())
+          back.before(...[...currentPanel.children].filter(node => !existing.has(node)));
+      }
+      if (changedHistory) {
+        const next = current.history.length ? historyPanel() : null;
+        if (history && next) history.replaceWith(next);
+        else if (history) history.remove();
+        else if (next) {
+          if (doc.activeElement === back || readingPacket()) currentPanel.append(next);
+          else back.before(next);
+        }
+      }
+      retireLoad();
+      announce('');
+    } catch {
+      if (admit()) announce('The listing or saved versions could not be verified. Load the packet again or go back.');
+    } finally {
+      owner.disconnect();
+      doc.removeEventListener('visibilitychange', visibility);
+      busy = false;
+      if (alive) host.removeAttribute('aria-busy');
+    }
+  }
+
+  function load() {
+    if (manual) {
+      void loadManualHistory();
+      return;
+    }
+    void action('load', loadContext, current => {
       context = current;
       draft = blank(current);
       choosing = captured && current.history.length > 0;

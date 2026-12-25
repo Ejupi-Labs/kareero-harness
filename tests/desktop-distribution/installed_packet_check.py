@@ -65,6 +65,7 @@ FAILURES = {
     "packet-evidence-disclosure", "packet-evidence-scan", "packet-evidence-contribution",
     "packet-evidence-source", "packet-save-action", "packet-save-ready", "packet-save-timestamp",
     "reopen-packet-control", "reopen-packet-history", "reopen-packet-version", "reopen-packet-open",
+    "reopen-packet-history-unverified", "reopen-packet-history-pending",
     "reopen-packet-ready", "reopen-packet-timestamp", "reopen-packet-receipt-mismatch",
     "packet-export-action", "packet-export-scan", "packet-export-confirmation",
     "packet-export-cv", "packet-export-letter",
@@ -274,7 +275,7 @@ def prove_route(args, pins, receipt):
             receipt["viewports"].append(second.viewport)
             observed.append("second-window")
             try:
-                require(second.reopen_and_export() == REOPEN, "export-unavailable")
+                require(second.reopen_and_export(saved.packet_time) == REOPEN, "export-unavailable")
             finally:
                 observed.extend(second.observations)
             require(second.listing_ref == saved.listing_id

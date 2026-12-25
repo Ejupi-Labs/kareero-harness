@@ -824,7 +824,7 @@ class Window:
         self.return_focus(packet)
         self.mark("packet-returned")
 
-    def reopen_and_export(self):
+    def reopen_and_export(self, expected_packet_time):
         goal = re.compile(re.escape("Open goal, " + GOAL + ", ") + r"(?:Most recent goal|Last confirmed in this session)")
         self.click(goal, "goal-save")
         self.expect("Open agent session", reason="goal-save")
@@ -861,16 +861,39 @@ class Window:
 
         packet = self.manual_action("Prepare application packet", "reopen-packet-control")
         self.click(packet, "reopen-packet-control")
-        history = re.compile("Open version 1 · (" + STAMP + ")")
-        row = self.expect(history, reason="reopen-packet-history")
-        all_versions = controls(self.snapshot(), re.compile(r"Open version [0-9]+ · .+"), BUTTONS)
-        require(len(all_versions) == 1, "reopen-packet-version")
-        saved_time = history.fullmatch(row["name"]).group(1)
-        self.click(row["name"], "reopen-packet-open")
+        require(re.fullmatch(STAMP, expected_packet_time) is not None, "reopen-packet-receipt-mismatch")
+        label = "Open version 1 · " + expected_packet_time
+
+        def exact_history(rows):
+            headings = [row for row in rows if row["role"] == "heading"
+                        and text_values(row) == {"Application packet"} and "VISIBLE" in row["states"]]
+            state = opening_failure(rows)
+            if state in ("packet-open-pending", "packet-open-unreadable"):
+                require(False, "reopen-packet-history-pending")
+            if state in ("packet-open-unverified", "packet-open-moved"):
+                require(False, "reopen-packet-history-unverified")
+            if state == "packet-open-loading":
+                return False
+            versions = [row for row in rows if row["role"] in BUTTONS and "VISIBLE" in row["states"]
+                        and any(re.fullmatch(r"Open version [0-9]+ · .+", text) for text in text_values(row))]
+            if not versions:
+                return False
+            require(len(versions) == len(headings) == 1, "reopen-packet-version")
+            require(versions[0]["name"] == label and text_values(versions[0]) == {label},
+                    "reopen-packet-receipt-mismatch")
+            return bool(controls(rows, label, BUTTONS))
+
+        self.wait(exact_history, "reopen-packet-history")
+        self.focus(label, BUTTONS, "reopen-packet-open")
+        rows = self.snapshot()
+        require(exact_history(rows), "reopen-packet-open")
+        chosen = unique_control(rows, label, BUTTONS, "reopen-packet-open")
+        require("FOCUSED" in chosen["states"] and in_view(chosen, self.client()), "reopen-packet-open")
+        self.key("Return", "reopen-packet-open")
         self.expect("Export Word documents", reason="reopen-packet-ready")
         self.read_packet()
         self.saved_packet_time = self.read_timestamp("packet", "reopen-packet-timestamp")
-        require(self.saved_packet_time == saved_time, "reopen-packet-receipt-mismatch")
+        require(self.saved_packet_time == expected_packet_time, "reopen-packet-receipt-mismatch")
         self.mark("original-packet-reopened")
         self.no_delivery()
         self.mark("delivery-controls-absent")
