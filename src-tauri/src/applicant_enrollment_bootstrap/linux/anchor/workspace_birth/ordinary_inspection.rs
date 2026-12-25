@@ -1,4 +1,7 @@
 //! Existing-only original custody and the one explicitly reserved inspection child.
+#[path = "ordinary_passages.rs"]
+pub(crate) mod passages;
+
 use super::*;
 use crate::campaign_materials::draft_order::saved_binding::{Lookup, OriginalObservation};
 use crate::saved_cv_inspection::{
@@ -898,8 +901,7 @@ pub(crate) fn setup(
 #[path = "ordinary_inspection_access_tests.rs"]
 mod access_tests;
 
-#[cfg(test)]
-fn observe_qualification_child(
+fn observe_custody_child(
     held: &Held,
     inspection: &Inspection,
     passive: bool,
@@ -914,7 +916,7 @@ fn observe_qualification_child(
     )?;
     held.account.parents.continuity.observe(&child, false)?;
     held.account.parents.continuity.observe(&provision, true)?;
-    // The test custody writer alone owns the allowed journal/ledger transition.
+    // The active custody writer alone owns the allowed journal/ledger transition.
     held.account.parents.continuity.observe(&ledger, passive)?;
     if passive {
         *held.child_entries.borrow_mut() = Some(Names::new(&child, None)?);
@@ -925,8 +927,7 @@ fn observe_qualification_child(
     held.current()
 }
 
-#[cfg(test)]
-fn release_qualification(held: Held, source: &OriginalObservation) -> Result<(), Unconfirmed> {
+fn release_custody(held: Held, source: &OriginalObservation) -> Result<(), Unconfirmed> {
     let verified = &held.verified;
     let records = (
         held.records.origin_bytes.clone(),
@@ -977,7 +978,7 @@ pub(crate) fn qualify_first_reservation(
     let Lifecycle::SetupSettled(setup, inspection) = &held.verified.lifecycle else {
         return Refused;
     };
-    if observe_qualification_child(&held, inspection, false).is_err() {
+    if observe_custody_child(&held, inspection, false).is_err() {
         return Refused;
     }
     let result = {
@@ -997,7 +998,7 @@ pub(crate) fn qualify_first_reservation(
             boundary,
         )
     };
-    if release_qualification(held, &source).is_ok() {
+    if release_custody(held, &source).is_ok() {
         result
     } else {
         Uncertain
@@ -1016,7 +1017,7 @@ pub(crate) fn read_first_reservation(
         return None;
     };
     // A cold observer has no authorized writer. Preserve the exact ledger bytes.
-    observe_qualification_child(&held, inspection, true).ok()?;
+    observe_custody_child(&held, inspection, true).ok()?;
     let value = {
         let guard = || held.current();
         let owner = held.owner(&guard);
@@ -1031,6 +1032,6 @@ pub(crate) fn read_first_reservation(
         )
         .ok()?
     };
-    release_qualification(held, &source).ok()?;
+    release_custody(held, &source).ok()?;
     Some(value)
 }

@@ -1,0 +1,230 @@
+//! Confirm role positions only while the original saved version and private
+//! inspection workspace are held together. A record never starts an inspection.
+use super::*;
+use crate::{
+    campaign_materials::draft_order::{
+        original_export::reservation_guard::OriginalHoldError,
+        saved_binding::required_passages::MatchedPassages,
+    },
+    saved_cv_inspection::native_custody::{
+        PassageAppend, PassageClaim, PassageConfirmation, PassagePositions,
+        append_required_passages, read_required_passages,
+    },
+};
+
+pub(crate) struct Reading {
+    pub record: Record,
+    pub matched: MatchedPassages,
+    pub confirmation: Option<PassageConfirmation>,
+}
+
+/// The view receives neither the account commitment nor the physical witnesses.
+pub(crate) struct Offer {
+    seal: ParentSeal,
+    claim: PassageClaim,
+    predecessor: Option<Uuid>,
+}
+
+impl Reading {
+    pub(crate) fn offer(&self) -> Offer {
+        Offer {
+            seal: self.record.seal.clone(),
+            claim: self.matched.claim.clone(),
+            predecessor: self.confirmation.as_ref().map(|value| value.operation),
+        }
+    }
+}
+
+fn compare(
+    held: &Held,
+    source: &OriginalObservation,
+    generation: Uuid,
+) -> Result<MatchedPassages, Failure> {
+    let owner = &held.verified.binding;
+    // Use the immutable birth of the account's workspace. The publication
+    // endpoint can grow later and is checked separately on every read.
+    let identity = serde_json::to_vec(&(
+        "required-passages-workspace-owner-v1",
+        owner.account_uid,
+        owner.operation_id,
+        owner.scope,
+        &owner.birth_digest,
+        generation,
+    ))
+    .map_err(|_| Failure::Workspace)?;
+    source
+        .required_passages(sha256(&identity))
+        .map_err(|_| Failure::OriginalSave)
+}
+
+pub(crate) fn read(
+    root: &Path,
+    lookup: &Lookup,
+    operation: Option<Uuid>,
+    live: &dyn Fn() -> bool,
+) -> Result<Reading, Failure> {
+    if !live() {
+        return Err(Failure::Workspace);
+    }
+    let held = Held::open(root, false).map_err(|_| Failure::Workspace)?;
+    let Lifecycle::SetupSettled(setup, inspection) = &held.verified.lifecycle else {
+        return Err(Failure::Inspection);
+    };
+    let source = held.read_source(lookup)?;
+    observe_child(&held).map_err(|_| Failure::Inspection)?;
+    let intact = || live() && held.source_physical(&source).is_ok();
+    let evidence = verify_child(
+        &held.records.workspace,
+        &held.verified.lifecycle,
+        source.version(),
+        root,
+        &intact,
+        &|lock| held.account.parents.continuity.observe(lock, true).is_ok(),
+    )
+    .map_err(|_| Failure::Inspection)?;
+    if evidence.status() != Status::Uninspected {
+        return Err(Failure::Inspection);
+    }
+    let parent = || held.current();
+    let owner = held.owner(&parent);
+    // Opening the retained export here proves that a modern, original claim
+    // exists. No writer transaction is requested by a read or a preparation.
+    source
+        .prepare_first_reservation(&owner)
+        .map_err(|_| Failure::OriginalSave)?;
+    let matched = compare(&held, &source, setup.generation)?;
+    let confirmation = read_required_passages(
+        &owner,
+        (&child_witnesses(inspection), setup.generation),
+        &matched.claim,
+        operation,
+        &intact,
+    )
+    .map_err(|_| Failure::Inspection)?;
+    if confirmation
+        .as_ref()
+        .is_some_and(|entry| !matched.accepts(&entry.positions))
+        || operation.is_some_and(|id| {
+            confirmation
+                .as_ref()
+                .is_none_or(|entry| entry.operation != id)
+        })
+    {
+        return Err(Failure::Inspection);
+    }
+    let record = held.release(source, evidence)?;
+    if !live() {
+        return Err(Failure::Workspace);
+    }
+    Ok(Reading {
+        record,
+        matched,
+        confirmation,
+    })
+}
+
+fn append(
+    held: &Held,
+    source: &OriginalObservation,
+    expected: &Offer,
+    operation: Uuid,
+    positions: PassagePositions,
+    consent: &dyn Consent,
+) -> Result<PassageConfirmation, Failure> {
+    let Lifecycle::SetupSettled(setup, inspection) = &held.verified.lifecycle else {
+        return Err(Failure::Inspection);
+    };
+    observe_custody_child(held, inspection, false).map_err(|_| Failure::Inspection)?;
+    let parent = || held.current();
+    let owner = held.owner(&parent);
+    let proof = source
+        .prepare_first_reservation(&owner)
+        .map_err(|_| Failure::OriginalSave)?;
+    let matched = compare(held, source, setup.generation)?;
+    if matched.claim != expected.claim || !matched.accepts(&positions) {
+        return Err(Failure::OriginalSave);
+    }
+    let mut request = Some((operation, expected.predecessor, positions));
+    let mut response = PassageAppend::Uncertain;
+    consent
+        .reserve(&mut || {
+            require(consent.current())?;
+            held.source_current(source, true)?;
+            // Drain the earlier passive watches with the new originals already
+            // held. Never re-open a second database handle under writer exclusion.
+            require(expected.seal.current())?;
+            let intact = || consent.current() && source.physical_current(&owner).is_ok();
+            response = append_required_passages(
+                &owner,
+                (&child_witnesses(inspection), setup.generation),
+                &matched.claim,
+                request.take().ok_or(Unconfirmed)?,
+                &intact,
+                |live, commit| match proof.with_unchanged_materials(
+                    &owner,
+                    source.version().binding(),
+                    live,
+                    commit,
+                ) {
+                    Ok(outcome) => outcome,
+                    Err(OriginalHoldError::Refused) => PassageAppend::Refused,
+                    Err(OriginalHoldError::Uncertain) => PassageAppend::Uncertain,
+                },
+            );
+            Ok(())
+        })
+        .map_err(|_| Failure::Inspection)?;
+    match response {
+        PassageAppend::Confirmed(result) => Ok(result),
+        PassageAppend::Refused | PassageAppend::Uncertain => Err(Failure::Inspection),
+    }
+}
+
+pub(crate) fn save(
+    root: &Path,
+    lookup: &Lookup,
+    expected: &Offer,
+    operation: Uuid,
+    positions: PassagePositions,
+    consent: &dyn Consent,
+) -> Result<Reading, Failure> {
+    if !consent.current() || !expected.seal.current() {
+        return Err(Failure::Workspace);
+    }
+    let held = Held::open(root, false).map_err(|_| Failure::Workspace)?;
+    let original = &expected.seal.identity;
+    if original.workspace != held.verified.binding
+        || original.endpoint != held.verified.endpoint
+        || original.lifecycle != held.verified.lifecycle
+    {
+        return Err(Failure::Workspace);
+    }
+    let source = held.read_source(lookup)?;
+    if source.version().binding() != &expected.seal.binding {
+        return Err(Failure::OriginalSave);
+    }
+    let result = append(
+        &held,
+        &source,
+        expected,
+        operation,
+        positions.clone(),
+        consent,
+    );
+    release_custody(held, &source).map_err(|_| Failure::Inspection)?;
+    let committed = result?;
+    // Only the exact submitted operation can certify a successful reply.
+    // A competing correction is never silently adopted as ours.
+    let returned = read(root, lookup, Some(operation), &|| consent.current())?;
+    if returned.record.seal != expected.seal
+        || returned.record.binding != expected.seal.binding
+        || returned.matched.claim != expected.claim
+        || committed.operation != operation
+        || committed.positions != positions
+        || committed.predecessor != expected.predecessor
+        || returned.confirmation.as_ref() != Some(&committed)
+    {
+        return Err(Failure::Inspection);
+    }
+    Ok(returned)
+}
