@@ -3091,6 +3091,66 @@ class LiveInspect(unittest.TestCase):
             with self.subTest(fault=fault):
                 self.exercise_inspect_append(fault=fault)
 
+    def test_confirmed_inspect_cannot_revert_to_pending_during_a_native_append(self):
+        fixture = self.saved()
+        pending_name = f'Checking the saved file… {cv.FILENAME} · Version {self.version}'
+        confirmed_name = cv.file_confirmation(self.version)
+        readiness = cv.LiveInspectArrival.inspect_readiness
+        inspect = cv.LiveInspectArrival.inspect_file
+        get_child = fixture.panel.getChildAtIndex
+        outcome = None
+        observed_phases, full_reads = [], []
+        reading = False
+        appended = False
+        reverted = False
+
+        def key(_):
+            nonlocal outcome
+            self.back(fixture)
+            outcome = self.outcome(fixture, pending_name)
+
+        def observe_readiness(arrival, file):
+            nonlocal reading
+            reading = True
+            try:
+                ready = readiness(arrival, file)
+                observed_phases.append(arrival.readiness_phase)
+                if observed_phases == [2]:
+                    outcome.name = outcome.children[0].name = confirmed_name
+                return ready
+            finally:
+                reading = False
+
+        def get(position):
+            nonlocal appended, reverted
+            if reverted:
+                outcome.name = outcome.children[0].name = confirmed_name
+                reverted = False
+            child = get_child(position)
+            if reading and observed_phases == [2, 3] and position == 1 and not appended:
+                self.confirmed(fixture, pending=outcome)
+                outcome.name = outcome.children[0].name = pending_name
+                appended = reverted = True
+            return child
+
+        def observe_full(arrival, file, title, *, before=False, **kwargs):
+            if not before:
+                full_reads.append(file)
+            return inspect(arrival, file, title, before=before, **kwargs)
+
+        fixture.journey.key.side_effect = key
+        with (self.clock(), patch.object(fixture.panel, 'getChildAtIndex', side_effect=get),
+              patch.object(cv.LiveInspectArrival, 'inspect_readiness', observe_readiness),
+              patch.object(cv.LiveInspectArrival, 'inspect_file', observe_full),
+              self.assertRaisesRegex(cv.WindowFailure, '^campaign-draft-original-inspect-arrival-')):
+            self.run_live(fixture)
+        self.assertTrue(appended)
+        self.assertEqual(observed_phases, [2, 3])
+        self.assertEqual(full_reads, [])
+        fixture.journey.key.assert_called_once_with('Return')
+        fixture.journey.activate.assert_not_called()
+        fixture.journey.mark.assert_not_called()
+
     def exercise_inspect_append(self, *, expanded=False, fault=None):
         fixture = self.saved()
         readiness = cv.LiveInspectArrival.inspect_readiness
