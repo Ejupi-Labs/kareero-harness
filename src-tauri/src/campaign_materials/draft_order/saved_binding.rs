@@ -1,4 +1,8 @@
 //! Passive file identification and comparison with the retained review.
+
+#[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
+#[path = "saved_binding/required_passages.rs"]
+pub(crate) mod required_passages;
 use super::{
     ExportReceipt, HistoricalSavedCv, HistoryAnchor, METADATA_LIMIT, Operation, SavedCvEntry,
     historical_file::read_saved_cv, read_historical_saved_cv, valid_id, validate_operation,

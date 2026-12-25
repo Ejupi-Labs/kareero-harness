@@ -629,7 +629,7 @@ pub(crate) mod tests {
         VerifiedSavedVersion::from_custody(fixture, bytes, bytes).unwrap()
     }
 
-    fn review() -> RetainedReview {
+    pub(crate) fn review() -> RetainedReview {
         let paragraph = |i: usize| Paragraph {
             style: if i == 0 { Style::Title } else { Style::Body },
             text: LINES[i].into(),
