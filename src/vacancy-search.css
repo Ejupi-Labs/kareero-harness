@@ -47,6 +47,9 @@
 .packet-editor :is(input,textarea,summary):focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
 .packet-editor [role=status]:empty { display: none; }
 .captured-packet { overflow-wrap: anywhere; }
+.packet-document-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-block: .75rem; }
+.packet-editor .packet-document-actions > .button { margin: 0; max-inline-size: 100%; }
+.packet-document-heading:focus { outline: 3px solid var(--focus); outline-offset: 3px; }
 .captured-packet > [role=status],
 .packet-review-feedback { color: var(--ink); font-weight: 600; }
 .packet-review-feedback { display: grid; }

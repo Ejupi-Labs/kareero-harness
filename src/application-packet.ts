@@ -67,7 +67,7 @@ export function mountApplicationPacket(
         event.preventDefault();
         event.stopImmediatePropagation();
       } else if (!event.repeat && (onOuterBack || event.target instanceof HTMLButtonElement && event.target.matches(
-        '[data-packet-review-save], [data-packet-back], [data-packet-decision]'))) {
+        '[data-packet-review-save], [data-packet-back], [data-packet-decision], [data-packet-read-document]'))) {
         heldActivation = event.key;
       }
     }, { capture: true, signal });
@@ -222,22 +222,36 @@ export function mountApplicationPacket(
     );
     return part;
   }
-  function exact(review: Reviewed) {
+  function exact(review: Reviewed, canRead = captured) {
     const part = el('section');
+    const navigation = canRead ? el('div', undefined, 'packet-document-actions') : undefined;
+    if (navigation) part.append(navigation);
     if (!captured) part.append(source(review.source));
     const details = el('details');
     details.append(el('summary', 'Evidence used in this version'));
     for (const f of review.facts)
       details.append(el('p', f.contribution + ' — ' + f.source + ' · confirmed ' + f.confirmedAt));
     part.append(details);
-    for (const [name, paragraphs] of [
-      ['CV', review.documents.cv],
-      ['Cover letter', review.documents.letter],
+    for (const [name, label, paragraphs] of [
+      ['CV', 'Read CV', review.documents.cv],
+      ['Cover letter', 'Read cover letter', review.documents.letter],
     ] as const) {
       const section = el('section');
-      section.append(el('h3', name));
+      const heading = el('h3', name);
+      section.append(heading);
       for (const p of paragraphs) section.append(el(p.style === 'body' ? 'p' : 'h4', p.text));
       part.append(section);
+      if (navigation) {
+        heading.tabIndex = -1;
+        heading.classList.add('packet-document-heading');
+        const read = button(label, () => {
+          if (pending || !host.contains(heading)) return;
+          heading.focus({ preventScroll: true });
+          if (doc.activeElement === heading) revealWorkspaceControl(heading, section.querySelector('p'));
+        });
+        read.setAttribute('data-packet-read-document', '');
+        navigation.append(read);
+      }
     }
     return part;
   }
@@ -768,7 +782,7 @@ export function mountApplicationPacket(
         }
         panel.append(actions);
       }
-      if (preview) panel.append(exact(preview.reviewed));
+      if (preview) panel.append(exact(preview.reviewed, false));
     } else if (saved) {
       savedView(panel, saved);
     } else if (preview?.operation) {
