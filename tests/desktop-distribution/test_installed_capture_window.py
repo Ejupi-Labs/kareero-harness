@@ -502,6 +502,42 @@ class CapturedAttachmentControls(unittest.TestCase):
                 self.assertEqual(mark.call_args_list, [call("reviewed-word-save-activated"),
                     *([call("reviewed-word-folder-confirmed")] if agrees else [])])
 
+    def test_scrolled_review_checks_each_original_boundary_control_independently(self):
+        client = (0, 0, 960, 700)
+        other = types.SimpleNamespace(**(vars(FIRST) | {"digest": "c" * 64}))
+        for focused in ("digest", "save"):
+            for fault in (None, "not showing", "clipped", "disabled"):
+                with self.subTest(focused=focused, fault=fault):
+                    rows, digest, save = reviewed_save_tree(focused)
+                    target = digest if focused == "digest" else save
+                    rows = strict_reviewed_rows(rows, structural_focus=True)
+                    document = next(row for row in rows if row["role"] == "document web")
+                    document["states"] = {"VISIBLE", "ENABLED", "SENSITIVE", "FOCUSED", "FOCUSABLE"}
+                    document["rect"] = (0, -900, 960, 1600)
+                    boundary = next(row for row in rows if row["native"] == target["native"])
+                    boundary["states"] = set(boundary["states"])
+                    if fault == "not showing":
+                        boundary["states"].discard("SHOWING")
+                    elif fault == "clipped":
+                        boundary["rect"] = (0, 695, 120, 20)
+                    elif fault == "disabled":
+                        boundary["states"].discard("ENABLED")
+                    observer = types.SimpleNamespace(snapshot=Mock(return_value=(rows, client)))
+                    driver = Mock()
+                    with patch.object(capture, "reviewed_word_viewport", return_value=client):
+                        def proof():
+                            return capture.reviewed_save_proof(driver, object(), SECOND, other, ORIGINAL, FILES,
+                                                               on_save=focused == "save", observer=observer)
+
+                        if fault is None:
+                            self.assertEqual(proof()[-1], client)
+                        else:
+                            with self.assertRaises(CheckFailure):
+                                proof()
+                    observer.snapshot.assert_called_once_with(
+                        "reviewed-word-pre-tab" if focused == "digest" else "reviewed-word-pre-return")
+                    driver.key.assert_not_called()
+
     def test_reviewed_export_retains_one_observer_through_tab_and_requires_retirement_before_return(self):
         desktop = types.ModuleType("installed_desktop_window")
         desktop.CheckFailure = CheckFailure

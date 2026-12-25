@@ -384,6 +384,66 @@ class ReviewedWordReaderTests(unittest.TestCase):
                     self.assertEqual(row['native'][3], forward['native'][3])
                 self.assertEqual(forward['native'][3] == root_token, original_application)
 
+    def test_scrolled_live_review_keeps_the_original_embedding_and_contained_focus(self):
+        for fault in (None, 'showing counterpart', 'nonlive', 'unbridged document', 'wrong document role',
+                      'sibling focus', 'unscrolled', 'outside client', 'short bottom', 'short width',
+                      'clipped focused leaf', 'hidden focused leaf', 'disabled focused leaf', 'unshowing frame', 'VISIBLE', 'ENABLED', 'SENSITIVE',
+                      'FOCUSED', 'FOCUSABLE'):
+            with self.subTest(fault=fault):
+                view = live_embedded_view(original_application=True)
+                references = reader.LiveReferences()
+                view.client = (0, 0, 850, 690)
+                view.document.actual_states = {'VISIBLE', 'ENABLED', 'SENSITIVE', 'FOCUSED', 'FOCUSABLE'}
+                view.field.actual_states |= {'VISIBLE', 'SHOWING', 'ENABLED', 'SENSITIVE', 'FOCUSED', 'FOCUSABLE'}
+                view.field.actual_name = 'SHA-256'
+
+                def geometry(node, x, y, width, height):
+                    node.queryComponent = lambda: SimpleNamespace(getExtents=lambda _: SimpleNamespace(
+                        x=x, y=y, width=width, height=height))
+
+                geometry(view.frame, *view.client)
+                geometry(view.document, 0, -1765, 850, 2455)
+                geometry(view.field, 20, 491, 810, 23)
+                if fault == 'showing counterpart':
+                    view.document.actual_states.add('SHOWING')
+                elif fault == 'unbridged document':
+                    view.frame.children = [view.document]
+                    view.document.parent = view.frame
+                elif fault == 'wrong document role':
+                    view.document.role = 'document frame'
+                elif fault == 'sibling focus':
+                    view.host.actual_states.add('FOCUSED')
+                    view.document.actual_states.remove('FOCUSED')
+                elif fault == 'unscrolled':
+                    geometry(view.document, *view.client)
+                elif fault == 'outside client':
+                    geometry(view.document, 0, -1765, 850, 1500)
+                elif fault == 'short bottom':
+                    geometry(view.document, 0, -1765, 850, 2454)
+                elif fault == 'short width':
+                    geometry(view.document, 1, -1765, 849, 2455)
+                elif fault == 'clipped focused leaf':
+                    geometry(view.field, 20, 680, 810, 23)
+                elif fault == 'hidden focused leaf':
+                    view.field.actual_states.remove('SHOWING')
+                elif fault == 'disabled focused leaf':
+                    view.field.actual_states.remove('ENABLED')
+                elif fault == 'unshowing frame':
+                    view.frame.actual_states.remove('SHOWING')
+                elif fault in view.document.actual_states:
+                    view.document.actual_states.remove(fault)
+
+                if fault in (None, 'showing counterpart'):
+                    first = read_live_view(view, references)
+                    self.assertEqual(read_live_view(view, references), first)
+                elif fault == 'nonlive':
+                    view.forward.app = SimpleNamespace(bus_name='fixture.socket')
+                    with self.assertRaises((ValueError, RuntimeError)):
+                        read_cached_roots(view.root, reviewed_client=view.client)
+                else:
+                    with self.assertRaises((ValueError, RuntimeError)):
+                        read_live_view(view, references)
+
     def test_live_embedded_witness_refuses_mixed_missing_and_unproved_application_bindings(self):
         expected = {
             'same-process impostor': 'owner-desktop-app', 'crossed descendant': 'owner-crossing-binding',
