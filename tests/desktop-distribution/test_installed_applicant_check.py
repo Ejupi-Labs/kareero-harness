@@ -22,6 +22,21 @@ def result(route):
 
 
 class RouteReceiptTests(unittest.TestCase):
+    def test_private_note_refusals_only_belong_to_the_unconfirmed_writer_note(self):
+        route = check.DRAFT_ROUTE
+        pins = {**PINS, 'fixtureSha256': 'f' * 64}
+        expected = check.required_observations(route)
+        end = expected.index('company-identified') + 1
+        receipt = check.new_receipt(route, pins)
+        receipt.update(outcome='FAIL', reason='company-draft-private-note-readback-text',
+                       observations=list(expected[:end]),
+                       viewports=[{'width': 960, 'height': 700}] * 2,
+                       evidence={key: 'e' * 64 for key in ('enrollment', 'genesis', 'originals')})
+        self.assertEqual(check.valid_receipt(receipt, route, pins, 0), receipt)
+        for observations in (expected[:end - 1], expected[:end + 1], expected[:expected.index('reader-window') + 1]):
+            changed = {**receipt, 'observations': list(observations)}
+            self.assertIsNone(check.valid_receipt(changed, route, pins, 0))
+
     def test_company_tree_refusal_requires_the_matching_launch_prefix(self):
         route = check.DRAFT_ROUTE
         pins = {**PINS, 'fixtureSha256': 'f' * 64}

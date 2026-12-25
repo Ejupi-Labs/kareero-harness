@@ -273,6 +273,23 @@ class CompanyDraftWindowTests(unittest.TestCase):
                 with self.assertRaises(CheckFailure):
                     driver.scoped_control(tree, scope, 'Save note')
 
+    def test_save_note_refuses_a_replaced_or_changed_field_before_return(self):
+        for fault in ('replaced', 'changed'):
+            with self.subTest(fault=fault):
+                app = Mock()
+                original = {'identity': 'field', 'text': driver.NOTE}
+                current = dict(original)
+                if fault == 'replaced':
+                    current['identity'] = 'another field'
+                else:
+                    current['text'] = 'changed'
+                with (patch.object(driver, 'focus', return_value=({}, [])),
+                      patch.object(driver, 'scoped_control', return_value=current)):
+                    with self.assertRaises(CheckFailure):
+                        driver.save_verified_note(app, (driver.company_heading(driver.ORIGINAL), 'Private note'),
+                                                  original, driver.NOTE)
+                app.key.assert_not_called()
+
     def test_both_company_cues_include_the_verified_path(self):
         for domain in ("alder.example", "other-alder.example"):
             self.assertEqual(driver.identity_label(domain), domain + " · /works")
