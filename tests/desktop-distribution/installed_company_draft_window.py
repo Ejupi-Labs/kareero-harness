@@ -256,9 +256,16 @@ def capture_tree(app, *, visit, surface, readiness_deadline=None, note_route=Non
         if strict_inventory:
             check_tree(inventory(node, len(children)) == children, 'inventory')
 
+    def required_child_count(node, remaining):
+        count = node.childCount
+        check_tree(type(count) is int and count >= 0, 'child-count' if save_observation else 'inventory')
+        check_tree(count < remaining, 'nodes')
+        return count
+
     def walk(node, path, reading_region=False, in_note=False):
         check_tree(node is not None, 'node')
-        check_tree(len(records) < 1600, 'nodes')
+        remaining = 1600 - len(records)
+        check_tree(remaining > 0, 'nodes')
         check_tree(len(path) <= 48, 'depth')
         if strict_inventory:
             check_tree(node not in visited, 'inventory')
@@ -267,9 +274,8 @@ def capture_tree(app, *, visit, surface, readiness_deadline=None, note_route=Non
         check_tree(desktop.belongs(node.get_process_id(), pid), 'owner')
         if save_observation and path in note_route.pinned:
             check_tree(node == note_route.pinned[path], 'pinned-object')
-        count = node.childCount
-        check_tree(type(count) is int and count >= 0, 'child-count' if save_observation else 'inventory')
-        check_tree(count < 1600 - len(records), 'nodes')
+        if not save_observation:
+            count = required_child_count(node, remaining)
         if readiness:
             stage = 'unconfirmed' if save_observation else 'goal' if surface == 'goal-detail' else 'company'
             need(time.monotonic() < readiness_deadline, stage)
@@ -349,13 +355,23 @@ def capture_tree(app, *, visit, surface, readiness_deadline=None, note_route=Non
         if readiness and busy and name in (SHELF_HEADING, COMPANY_REGION, NOTE_REGION):
             # All three surfaces keep their heading as the first child.
             # The changing body is deliberately outside this passive read.
-            check_tree(count > 0, 'node')
+            heading_path = (*path, 0)
+            if save_observation and path == note_route.note[1]:
+                check_tree(heading_path in note_route.pinned, 'pinned-slot')
+            else:
+                if save_observation:
+                    count = required_child_count(node, remaining)
+                check_tree(count > 0, 'node')
             child = node.getChildAtIndex(0)
             check_tree(child is not None, 'node')
             check_tree(desktop.belongs(child.get_process_id(), pid), 'owner')
             check_tree(child.getRoleName() == 'heading', 'busy-heading' if save_observation else 'inventory')
-            walk(child, (*path, 0), True, in_note)
+            walk(child, heading_path, True, in_note)
             return
+        if save_observation and role in (*BUTTONS, *ENTRIES, *OPTIONS, *SELECTS, 'heading', 'static'):
+            return
+        if save_observation:
+            count = required_child_count(node, remaining)
         if save_observation and not reading_region:
             positions = {target[len(path)] for target in note_route.pinned
                          if len(target) > len(path) and target[:len(path)] == path}
@@ -686,9 +702,12 @@ def note_save_route(tree, panel, current, text):
     need('BUSY' not in note['states'], stage)
     heading = only((row for row in tree if row['role'] == 'heading' and panel[0] in values(row)
                     and 'VISIBLE' in row['states']), stage)
+    note_heading_path = (*note['path'], 0)
+    note_heading = only((row for row in tree if row['path'] == note_heading_path and row['role'] == 'heading'
+                         and NOTE_REGION in values(row) and 'VISIBLE' in row['states']), stage)
     progress = (*note['path'][:-1], note['path'][-1] + 1)
     pinned = {row['path']: native_binding(row, stage)[0] for row in tree
-              if inside(note, row['path']) or inside(heading, row['path'])
+              if inside(note_heading, row['path']) or inside(heading, row['path'])
               or row['path'] == progress and row['role'] in NOTE_STATUSES}
     description_paths = tuple(row['path'] for row in tree if row['identity'] in current['note_description_targets'])
     return NoteSaveRoute(native_binding(company, stage), native_binding(note, stage),
