@@ -15,7 +15,7 @@ let nextReview = 0;
 
 export function mountRequiredPassages(doc: Document, selection: Selection, paragraphs: Paragraphs,
   current: () => boolean, reveal: (element: HTMLElement) => void, availableHere: () => boolean,
-  textSurface: HTMLElement, clearTemporaryReview: () => void) {
+  textSurface: HTMLElement, clearTemporaryReview: () => void, pendingChanged: (busy: boolean) => void) {
   function element<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string) {
     const node = doc.createElement(tag);
     if (text !== undefined) node.textContent = text;
@@ -51,7 +51,7 @@ export function mountRequiredPassages(doc: Document, selection: Selection, parag
     control.className = 'button button-secondary';
     control.setAttribute('aria-describedby', status.id);
     let beganEnabled = true;
-    const available = () => active() && !request && control.getAttribute('aria-disabled') !== 'true';
+    const available = () => active() && block.contains(control) && !request && control.getAttribute('aria-disabled') !== 'true';
     control.addEventListener('pointerdown', event => { if (event.button === 0) beganEnabled = available(); });
     control.addEventListener('pointercancel', () => { beganEnabled = true; });
     control.addEventListener('keydown', event => {
@@ -87,8 +87,10 @@ export function mountRequiredPassages(doc: Document, selection: Selection, parag
   });
   for (const control of [read, prepare, check]) control.addEventListener('blur', () => queueMicrotask(update));
 
+  const busy = () => !!request || !!offer;
   function update() {
     if (retired) return;
+    pendingChanged(busy());
     const pending = !!selection.pendingPassageId();
     const available = selection.canReadPassages() && availableHere();
     hide(read, !!offer || pending || !available);
@@ -159,8 +161,7 @@ export function mountRequiredPassages(doc: Document, selection: Selection, parag
       : 'This record belongs to this private workspace. Page inspection is a separate step.');
     const result = element('section');
     result.append(title, element('p', file), attribution, detail, selectedWords(record.positions));
-    if (focusResult || !content.contains(doc.activeElement)) content.replaceChildren(result);
-    else content.append(result);
+    content.replaceChildren(result);
     if (focusResult) focus(title);
   }
 
@@ -198,8 +199,10 @@ export function mountRequiredPassages(doc: Document, selection: Selection, parag
         content.replaceChildren(form);
         focus(trigger);
       });
-      const save = button('Save required passages', source => void perform(source,
-        { action: 'confirm', operationId: prepared.operationId, positions }));
+      const save = button('Save required passages', source => {
+        if (offer !== prepared || content.firstElementChild !== summary) return;
+        void perform(source, { action: 'confirm', operationId: prepared.operationId, positions });
+      });
       summary.append(summaryHeading, element('p', file), element('p',
         'This record belongs to this private workspace. Page inspection is a separate step.'));
       if (prepared.previous) summary.append(element('p', 'Saving adds a revision for this version.'));
@@ -223,9 +226,21 @@ export function mountRequiredPassages(doc: Document, selection: Selection, parag
       element('p', 'Choose one name passage and at least one passage for contact details and essential text. You can give a paragraph more than one role.'),
       ...selectionRows.map(row => row.group), buttons);
     updateReview();
-    if (focusResult || !content.contains(doc.activeElement)) content.replaceChildren(form);
-    else content.append(form);
+    content.replaceChildren(form);
     if (focusResult) focus(title);
+  }
+
+  function leavePreviousResult() {
+    return new Promise<void>(resolve => {
+      const finish = () => {
+        content.removeEventListener('focusout', moved);
+        lifetime.signal.removeEventListener('abort', finish);
+        resolve();
+      };
+      const moved = () => queueMicrotask(() => { if (!content.contains(doc.activeElement)) finish(); });
+      lifetime.signal.addEventListener('abort', finish, { once: true });
+      content.addEventListener('focusout', moved);
+    });
   }
 
   async function perform(trigger: HTMLButtonElement, action: Action) {
@@ -240,18 +255,30 @@ export function mountRequiredPassages(doc: Document, selection: Selection, parag
     status.textContent = action.action === 'confirm' ? 'Saving required passages…' : 'Checking required passages…';
     const result = await selection.requiredPassages(action, paragraphs, active, controller.signal)
       .catch((): PassageReply => ({ state: 'unconfirmed', reason: 'inspection_unavailable' }));
-    if (!active()) return;
-    const held = reading.waitForRelease(undefined, undefined, false);
-    if (held) await held.released;
-    if (!active()) return;
-    const handoff = ownsFocus() && !held && !changeInReading();
+    // A recheck can finish while the person is reading the previous source.
+    // Keep that node until they leave, then replace the result in one step.
+    let deferred = false;
+    while (active() && request === controller) {
+      const held = reading.waitForRelease(undefined, undefined, false);
+      if (held) {
+        deferred = true;
+        await held.released;
+      } else if (content.contains(doc.activeElement) && !ownsFocus()) {
+        deferred = true;
+        status.textContent = 'The earlier result is still shown. Leave this section to see the new check.';
+        await leavePreviousResult();
+      } else break;
+    }
+    if (request !== controller) return;
     request = undefined;
+    if (!active()) { update(); return; }
+    const handoff = ownsFocus() && !deferred && !changeInReading();
     if (action.action === 'read') verified = result.state === 'read';
     if (result.state === 'read') {
       latest = result.confirmation;
       status.textContent = latest ? 'Required passages found for this version.' : 'No required passages have been confirmed for this version.';
       if (latest) showConfirmation(latest, handoff);
-      else if (!content.contains(doc.activeElement)) content.replaceChildren();
+      else content.replaceChildren();
     } else if (result.state === 'prepared') {
       offer = result;
       status.textContent = '';
@@ -266,7 +293,7 @@ export function mountRequiredPassages(doc: Document, selection: Selection, parag
     } else if (action.action === 'cancel') {
       offer = undefined;
       status.textContent = result.state === 'cancelled' ? 'Required passage choices cancelled.' : 'The cancellation could not be checked. Read the saved passages to continue.';
-      if (handoff || !content.contains(doc.activeElement)) content.replaceChildren();
+      content.replaceChildren();
       if (result.state !== 'cancelled') verified = false;
       update();
       if (handoff) focus(result.state === 'cancelled' ? prepare : read);
@@ -276,6 +303,11 @@ export function mountRequiredPassages(doc: Document, selection: Selection, parag
         verified = false;
         if (!selection.pendingPassageId()) selection.discardPassageOffer();
         content.querySelectorAll('button').forEach(button => button.setAttribute('aria-disabled', 'true'));
+      }
+      if (action.action === 'read' || action.action === 'prepare') {
+        latest = null;
+        verified = false;
+        content.replaceChildren();
       }
       status.textContent = selection.pendingPassageId()
         ? 'The save could not be confirmed. Choose Check saved passages to check this exact save.'
@@ -290,9 +322,10 @@ export function mountRequiredPassages(doc: Document, selection: Selection, parag
     retired = true;
     request?.abort();
     lifetime.abort();
+    pendingChanged(false);
     reading.dispose();
     selection.discardPassageOffer();
   }
   update();
-  return { block, dispose, update };
+  return { block, dispose, update, pending: busy };
 }

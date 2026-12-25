@@ -389,14 +389,15 @@ function inspectionRecord(doc: Document, selection: Selection, file: string, own
   for (const button of [setup, confirm, cancel]) button.addEventListener('blur', () => {
     if (!wanted(button)) button.remove();
   });
+  let passagePending = false;
   function controls() {
-    disable(check, busy() || phase === 'prepared');
+    disable(check, busy() || phase === 'prepared' || passagePending);
     for (const button of [setup, confirm, cancel]) {
       const visible = wanted(button);
       if (visible) {
         if (button.parentElement !== actions) actions.append(button);
         button.tabIndex = 0;
-        disable(button, busy());
+        disable(button, busy() || passagePending);
       } else {
         disable(button, true);
         // A later wheel or reading action may leave focus on a now-retired
@@ -486,7 +487,12 @@ function inspectionRecord(doc: Document, selection: Selection, file: string, own
         return setupMessage(answer);
       });
   }
-  return { block, pending: () => !!waiting || busy(), close() { retired = true; waiting?.abort(); waiting = undefined; confirmationId = undefined; block.remove(); } };
+  function passageBusy(value: boolean) {
+    if (retired || passagePending === value) return;
+    passagePending = value;
+    controls();
+  }
+  return { block, passageBusy, pending: () => !!waiting || busy() || phase === 'prepared', close() { retired = true; waiting?.abort(); waiting = undefined; confirmationId = undefined; block.remove(); } };
 }
 
 // The disclosure stays in the source view. Back uses the same keyboard
@@ -649,7 +655,7 @@ export function savedCvReceiptControl(doc: Document, selection: Selection, curre
     if (selection.canInspect()) {
       requiredPassages = mountRequiredPassages(doc, selection, result.paragraphs,
         valid, target => revealSavedCvControl(target), () => !inspectionRecordControl?.pending(),
-        content, () => closePassages?.());
+        content, () => closePassages?.(), busy => inspectionRecordControl?.passageBusy(busy));
       opener.after(requiredPassages.block);
     }
   }
@@ -788,7 +794,7 @@ export function savedCvReceiptControl(doc: Document, selection: Selection, curre
       revealSavedCvControl(changes);
       return;
     }
-    if (inspectionRecordControl?.pending() || !canOpenCurrentDraft() || !selection.draftReady()) {
+    if (requiredPassages?.pending() || inspectionRecordControl?.pending() || !canOpenCurrentDraft() || !selection.draftReady()) {
       draftFeedback.setAttribute('role', 'status');
       draftFeedback.textContent = 'Another check or setup is active. Finish that decision or wait for the read, then compare again.';
       return;
@@ -854,7 +860,7 @@ export function savedCvReceiptControl(doc: Document, selection: Selection, curre
         !selection.currentDraftBinding()) return;
     // The file result already receives focus. Announce draft feedback only after a separate choice.
     draftFeedback.setAttribute('role', 'status');
-    if (inspectionRecordControl?.pending() || !canOpenCurrentDraft() || !selection.draftReady()) {
+    if (requiredPassages?.pending() || inspectionRecordControl?.pending() || !canOpenCurrentDraft() || !selection.draftReady()) {
       draftFeedback.textContent = 'The current CV draft could not be opened while another check or setup is active. Finish that decision or wait for the read, then choose again.';
       return;
     }

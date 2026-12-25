@@ -42,7 +42,7 @@ export type PassageReply =
   | { state: 'cancelled'; operationId: string }
   | InspectionUnconfirmed;
 type PassageProof = { operationId: string; previous: PassageConfirmation | null };
-type PassageAttempt = PassageProof & { reference: Reference; positions: PassagePositions };
+type PassageAttempt = PassageProof & { reference: Reference; binding: SavedBinding; positions: PassagePositions };
 
 export type InspectionUnavailable = 'reference_unavailable' | 'workspace_unavailable' | 'original_save_unavailable' | 'inspection_unavailable';
 type InspectionUnconfirmed = { state: 'unconfirmed'; reason: InspectionUnavailable };
@@ -271,8 +271,7 @@ function validConfirmation(value: unknown, paragraphs: ComparedParagraph[]): val
 function confirmsAttempt(confirmation: PassageConfirmation, attempt: PassageAttempt) {
   return confirmation.operation === attempt.operationId && exact(confirmation.positions, attempt.positions) &&
     confirmation.revision === (attempt.previous?.revision ?? 0) + 1 &&
-    confirmation.predecessor === (attempt.previous?.operation ?? null) &&
-    confirmation.confirmedAtMs >= (attempt.previous?.confirmedAtMs ?? 0);
+    confirmation.predecessor === (attempt.previous?.operation ?? null);
 }
 
 // One owner per mounted material workspace or goal History. Retain the review
@@ -381,7 +380,9 @@ export class SavedCvReceipts {
     let passageWaiting: AbortSignal | undefined, releasePassage: (() => void) | undefined;
     const pendingPassage = () => {
       const waiting = this.pendingPassages.get(id);
-      return waiting && exact(waiting.reference, input) ? waiting : undefined;
+      // History and the original receipt can both return to the same file.
+      // Keep the submitted reference for the exact check, including its goal.
+      return waiting && proof && exact(waiting.binding, proof.binding) ? waiting : undefined;
     };
     const passageAvailable = (original: Proof | undefined, owned: () => boolean) =>
       inspectionCurrent(original, owned) && !inspecting && !consent && !inspectionSetups.has(inspectionWindow()!);
@@ -404,6 +405,7 @@ export class SavedCvReceipts {
     const currentDraftBinding = () => entry === 'history' && !!proof && proof.revision === record.revision &&
       current() && proof.binding.lineage.kind === 'draft' ? structuredClone(proof.binding) : undefined;
     const draftReady = () => !!currentDraftBinding() && !inspecting && !consent &&
+      !passageOffer && !(passageWaiting && !passageWaiting.aborted) &&
       !(comparing && !comparing.aborted) && !(typeof window !== 'undefined' && inspectionSetups.has(window));
     return {
       document: record.document,
@@ -501,13 +503,14 @@ export class SavedCvReceipts {
           let attempt = pending;
           if (action.action === 'read') passageRead = undefined;
           if (action.action === 'confirm') {
-            attempt = { ...offer!, reference: input, positions: structuredClone(action.positions) };
+            attempt = { ...offer!, reference: input, binding: original.binding, positions: structuredClone(action.positions) };
             this.pendingPassages.set(id, attempt);
             passageOffer = undefined;
           }
           if (action.action === 'cancel') passageOffer = undefined;
           if (action.action === 'cancel' || action.action === 'confirm') releasePassage?.();
-          const response = await this.request(passageCommand, { ...action, reference: input }, signal,
+          const reference = action.action === 'check' ? pending!.reference : input;
+          const response = await this.request(passageCommand, { ...action, reference }, signal,
             action.action === 'prepare' ? discardPrepared : undefined);
           if (!active()) {
             if (action.action === 'prepare') discardPrepared(response);
