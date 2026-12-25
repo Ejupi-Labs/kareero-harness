@@ -46,6 +46,25 @@ export function mountApplicationPacket(
   let originalSelection: Saved | undefined;
   let cancelFeedback: (() => void) | undefined;
   let conflict: string | null = null;
+  const activationLifetime = new AbortController();
+  if (captured) {
+    let heldSaveKey: string | undefined;
+    const { signal } = activationLifetime;
+    doc.addEventListener('keydown', event => {
+      if (event.key !== 'Enter' && event.key !== ' ') return;
+      if (heldSaveKey === event.key && event.repeat) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      } else if (!event.repeat && event.target instanceof HTMLButtonElement
+        && host.contains(event.target) && event.target.hasAttribute('data-packet-review-save')) {
+        heldSaveKey = event.key;
+      }
+    }, { capture: true, signal });
+    doc.addEventListener('keyup', event => {
+      if (heldSaveKey === event.key) heldSaveKey = undefined;
+    }, { capture: true, signal });
+    doc.defaultView?.addEventListener('blur', () => { heldSaveKey = undefined; }, { signal });
+  }
 
   function warnPersistence() {
     storageWarning = 'This device could not keep the save reference. Check the saved versions before starting again.';
@@ -77,7 +96,7 @@ export function mountApplicationPacket(
   }
   function announce(text: string) {
     notice = text;
-    const status = host.querySelector<HTMLElement>('.packet-editor > [role=status]');
+    const status = host.querySelector<HTMLElement>('.packet-editor [role=status]');
     cancelFeedback?.();
     if (status) cancelFeedback = updatePacketStatus(status, [notice, storageWarning].filter(Boolean).join(' '));
   }
@@ -91,7 +110,7 @@ export function mountApplicationPacket(
     b.type = 'button';
     b.className = primary ? 'button button-primary' : 'button button-secondary';
     b.onclick = () => {
-      if (alive && host.contains(b) && (!busy || run === back)) run();
+      if (alive && host.contains(b) && b.getAttribute('aria-disabled') !== 'true' && (!busy || run === back)) run();
     };
     return b;
   }
@@ -346,10 +365,13 @@ export function mountApplicationPacket(
     kind: keyof typeof progress,
     read: () => Promise<T>,
     finish: (value: T) => void,
+    settleInPlace?: () => void,
   ) {
     if (busy || !alive) return;
     busy = true;
-    host.setAttribute('aria-busy', 'true');
+    // In-place Save protects the commands individually. Its status must
+    // remain live outside any aria-busy subtree.
+    if (!settleInPlace) host.setAttribute('aria-busy', 'true');
     announce(progress[kind]);
     visit = followPacketVisit(host);
     try {
@@ -393,6 +415,7 @@ export function mountApplicationPacket(
         visit = undefined;
         busy = false;
         host.removeAttribute('aria-busy');
+        settleInPlace?.();
       }
     }
   }
@@ -438,13 +461,33 @@ export function mountApplicationPacket(
     context = { ...context, history };
     showVersion(value);
   }
-  function save(op: Operation) {
+  function save(op: Operation, reviewButton?: HTMLButtonElement) {
     if (!remember(op)) {
       announce('Another save needs checking. Return to this listing to check it.');
       return;
     }
-    draw(true);
-    void action('save', () => api.save(op), value => accept(value, op));
+    if (!reviewButton) {
+      draw(true);
+      void action('save', () => api.save(op), value => accept(value, op));
+      return;
+    }
+    // Keep the approved review and focus in place until the receipt can be
+    // judged. The same controls stay retired if the outcome needs checking.
+    for (const control of host.querySelectorAll<HTMLButtonElement>('.packet-editor button')) {
+      if (control.hasAttribute('data-packet-back')) continue;
+      control.setAttribute('aria-disabled', 'true');
+    }
+    void action('save', () => api.save(op), value => accept(value, op), () => {
+      if (pending !== op || !host.contains(reviewButton)) return;
+      reviewButton.removeAttribute('data-packet-review-save');
+      reviewButton.removeAttribute('aria-disabled');
+      reviewButton.textContent = 'Check this save';
+      reviewButton.onclick = () => {
+        if (alive && !busy && pending === op && host.contains(reviewButton)) check(op);
+      };
+      for (const control of host.querySelectorAll<HTMLButtonElement>('.packet-editor button[aria-disabled=true]'))
+        control.tabIndex = -1;
+    });
   }
   function check(op: Operation) {
     checkedAbsent = false;
@@ -647,19 +690,27 @@ export function mountApplicationPacket(
       savedView(panel, saved);
     } else if (preview?.operation) {
       const op = preview.operation;
-      panel.append(
-        el('h3', 'Review both documents'),
-        exact(preview.reviewed),
-        button('Save reviewed version', () => save(op), true),
-        button('Return to editing', () => {
-          preview = null;
-          notice = '';
-          draw(true);
-        }),
-      );
+      const saveButton = button('Save reviewed version', () => save(op, captured ? saveButton : undefined), true);
+      panel.append(el('h3', 'Review both documents'), exact(preview.reviewed));
+      if (captured) {
+        saveButton.setAttribute('data-packet-review-save', '');
+        const feedback = el('div');
+        feedback.className = 'packet-review-feedback';
+        const space = el('span', [progress.save, storageWarning].filter(Boolean).join(' '));
+        space.setAttribute('aria-hidden', 'true');
+        feedback.append(space, message);
+        panel.append(feedback);
+      }
+      panel.append(saveButton, button('Return to editing', () => {
+        preview = null;
+        notice = '';
+        draw(true);
+      }));
     } else if (!choosing) editor(panel);
     if (context && !pending && context.history.length) panel.append(historyPanel());
-    panel.append(button('Back to listing', back));
+    const backButton = button('Back to listing', back);
+    backButton.setAttribute('data-packet-back', '');
+    panel.append(backButton);
     host.replaceChildren(panel);
     if (focus) heading.focus();
   }
@@ -677,6 +728,7 @@ export function mountApplicationPacket(
   return {
     dispose() {
       alive = false;
+      activationLifetime.abort();
       cancelFeedback?.();
       visit?.stop();
       host.removeAttribute('aria-busy');
