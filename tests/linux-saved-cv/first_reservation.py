@@ -281,8 +281,12 @@ def verify_writer_result(case, before, earlier_rows):
 
 
 def ledger(case, inventory, generation, binding=None, proof=None):
-    with observe.reader(case.root / LEDGER, 0x4b434943) as db:
-        require(db.execute('PRAGMA user_version').fetchone() == (1,))
+    publication.verify_inspection_provision(case, inventory, generation)
+    path = case.root / LEDGER
+    require(0 < path.stat().st_size <= publication.INSPECTION_LEDGER_LIMIT)
+    with observe.reader(path, 0x4b434943) as db:
+        publication.verify_inspection_schema(db)
+        publication.verify_empty_inspection_passages(db, generation)
         singleton = observe.rows(db, 'SELECT singleton,generation,reservations,first_operation FROM inspection_profile', 1)
         rows = observe.rows(db, 'SELECT * FROM inspection_reservations ORDER BY ordinal', 1)
         if binding is None:
