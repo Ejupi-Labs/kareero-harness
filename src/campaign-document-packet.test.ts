@@ -772,6 +772,7 @@ describe.each(['Campaign', 'Panta'])('%s packet document identity', entry => {
     await press('refresh-all');
     root.querySelector('.campaign-document-packet')!.append(stale);
     if (key === 'role') {
+      if (!(stale instanceof HTMLInputElement) || stale.type !== 'radio') throw new Error('Expected the retired radio');
       stale.click();
       stale.checked = true;
       stale.dispatchEvent(new Event('change'));
