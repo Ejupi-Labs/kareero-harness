@@ -707,26 +707,30 @@ export function createCareerProfile(options: Options) {
     for (const type of ['pointerdown', 'wheel', 'touchstart', 'touchmove', 'input', 'keydown'])
       doc.addEventListener(type, interruptFactReveal, options);
     win.addEventListener('blur', interruptFactReveal, options);
-    win.requestAnimationFrame(() => {
-      if (reveal.signal.aborted) return;
-      const settled = target.getBoundingClientRect();
-      const shift = page.scrollTop - top;
-      // Only accept a native movement that carries this field toward the
-      // visible area. A separate scroll or a layout replacement wins.
+    // In WebKit the native Tab scroll can start between the first two
+    // animation frames. Check both intervals before placing the outline.
+    const followedFocus = (previous: DOMRect, offset: number, current: DOMRect) => {
+      const shift = page.scrollTop - offset;
       const min = win.visualViewport?.offsetTop ?? 0;
       const max = min + (win.visualViewport?.height ?? win.innerHeight);
-      if (page.scrollLeft !== left || Math.abs(first.top - settled.top - shift) > 1 ||
-          (shift > 0 && first.bottom <= max) || (shift < 0 && first.top >= min)) {
+      return page.scrollLeft === left && Math.abs(previous.top - current.top - shift) <= 1 &&
+        (shift === 0 || (shift > 0 ? previous.bottom > max && current.bottom > min
+                                   : previous.top < min && current.top < max));
+    };
+    win.requestAnimationFrame(() => {
+      if (reveal.signal.aborted) return;
+      const middle = target.getBoundingClientRect();
+      if (!followedFocus(first, top, middle)) {
         interruptFactReveal();
         return;
       }
-      const position = captureDocumentScroll(doc);
+      const offset = page.scrollTop;
       win.requestAnimationFrame(() => {
         if (reveal.signal.aborted) return;
         interruptFactReveal();
         if (view === 'editor' && container?.contains(target) && doc.activeElement === target &&
-            !doc.hidden && doc.getSelection()?.isCollapsed !== false && position.unchanged() &&
-            context.contains(target) && target.isConnected) {
+            !doc.hidden && doc.getSelection()?.isCollapsed !== false && target.isConnected &&
+            context.contains(target) && followedFocus(middle, offset, target.getBoundingClientRect())) {
           revealWorkspaceControl(target, context);
         }
       });
