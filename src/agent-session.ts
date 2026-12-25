@@ -1114,13 +1114,17 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     return item.provider === 'Browser' || item.id.startsWith('browser:') ? 'From your browser' : item.provider;
   }
 
+  function browserReference(item: AgentVacancy) {
+    return item.id.startsWith('browser:') ? item.id.split(':')[1] : undefined;
+  }
+
   function savedResult(item: AgentVacancy, selected: boolean) {
     const record = el('article', undefined, 'agent-vacancy');
     record.dataset.focusContext = '';
     const listingId = manualListingId(item.id);
     const browser = item.provider === 'Browser' || item.id.startsWith('browser:');
     const source = vacancySource(item);
-    const reference = listingId ?? (browser ? item.id.split(':')[1] : item.id);
+    const reference = listingId ?? browserReference(item) ?? item.id;
     const heading = el('div', undefined, 'agent-vacancy-identity');
     const when = el('time', listingId || browser ? savedTime(item.observedAt) : item.observedAt);
     when.title = item.observedAt;
@@ -1466,6 +1470,8 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     identity.id = 'agent-assessment-identity';
     identity.append(el('strong', choice.title), el('p',
       [choice.employer, vacancySource(choice), savedTime(choice.observedAt)].filter(Boolean).join(' · '), 'saved-caption'));
+    const reference = browserReference(choice);
+    if (reference) identity.append(el('p', 'Reference ' + reference, 'saved-caption'));
     const assess = button('Check saved assessment', 'check-assessment',
       () => change({ kind: 'assess_vacancy', vacancyId: choice.id }), false, !usable());
     const open = button('Open listing assessment', 'open-assessment', () => options.assess(choice.id));
@@ -1516,9 +1522,10 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       parent.append(el('p', 'The selected Browser listing could not be confirmed. Check the saved session before preparing documents.', 'supporting'));
       return parent;
     }
-    parent.append(el('p', packet?.version
+    const versionChoice = el('p', packet?.version
       ? 'Selected reviewed version ' + packet.version + ' for ' + choice.title + '.'
-      : 'Choose a reviewed version for ' + choice.title + '.', 'supporting'));
+      : 'Choose a reviewed version for ' + choice.title + '.', 'supporting');
+    parent.append(versionChoice);
     if (packet) parent.append(el('p', packet.facts.length + (packet.facts.length === 1 ? ' confirmed fact' : ' confirmed facts')));
     const key = packetViewKey(state);
     const open = button(isCaptured ? 'Prepare or reopen CV and letter' : 'Open application packet', 'open-packet', () => {
@@ -1531,6 +1538,14 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
         options.packet(currentChoice.id, structuredClone({ origin: 'agent' as const, vacancy: currentChoice, packet: currentPacket }));
       } else options.packet(currentChoice.id);
     }, isCaptured, isCaptured && !usable());
+    const reference = isCaptured ? browserReference(choice) : undefined;
+    if (reference) {
+      versionChoice.id = 'agent-packet-version-choice';
+      const identifier = el('p', 'Reference ' + reference, 'saved-caption');
+      identifier.id = 'agent-packet-reference';
+      parent.append(identifier);
+      open.setAttribute('aria-describedby', versionChoice.id + ' ' + identifier.id);
+    }
     parent.append(actions(open));
     if (isCaptured && campaign) parent.append(campaign);
     return parent;
