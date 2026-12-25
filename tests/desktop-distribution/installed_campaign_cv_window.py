@@ -42,7 +42,8 @@ ORIGINAL_SAVE_REASONS = frozenset('campaign-draft-original-' + stage for stage i
     *(f'save-arrival-{detail}' for detail in SAVE_STRUCTURE_DETAILS),
 ))
 LIVE_INSPECT_REASONS = frozenset('campaign-draft-original-inspect-' + stage for stage in (
-    'control', 'focus', 'read', 'position', *(f'arrival-{detail}' for detail in ARRIVAL_DETAILS),
+    'control', 'focus', 'read', 'position', 'arrival-readiness', 'arrival-first-section', 'arrival-second-section',
+    *(f'arrival-{detail}' for detail in ARRIVAL_DETAILS),
 ))
 POST_DRAFT_REASONS = POST_DRAFT_TREE_REASONS | ORIGINAL_SAVE_REASONS
 ID = r'[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}'
@@ -1069,7 +1070,11 @@ class DraftArrival:
                     if not save:
                         schedule = None  # Inspect coalesces only before its first full read.
                 if self.stage == 'inspect':
-                    self.journey.app.active()
+                    result = self.read_inspect_when_ready()
+                    if result is not None:
+                        return result
+                    time.sleep(min(.04, max(0, self.deadline - time.monotonic())))
+                    continue
                 self.current_registration()
                 editor, file, title = self.current_file()
                 for target in notified:
@@ -1116,6 +1121,104 @@ class LiveInspectArrival(DraftArrival):
         super().__init__(journey, tree, chosen, 'inspect', receipt_version=self.version)
         self.length = f'Revision 1 · {file.document.size} bytes'
         self.opened = False
+        self.readiness_phase = 0
+        self.outcome_binding = None
+
+    @contextmanager
+    def inspect_section(self, detail):
+        try:
+            yield
+        except WindowFailure as error:
+            if str(error) != arrival_reason('inspect', 'section'):
+                raise
+            self.need(False, detail)
+
+    def verify_projection_owner(self):
+        self.journey.app.active()
+        self.current_registration()
+
+    def inspect_readiness(self, file):
+        detail = 'readiness'
+        receipt = self.receipt['id']
+        count = self.native_count(file, detail)
+        current = self.native_child(file, self.receipt['position'], count, detail)
+        self.need(current == receipt and receipt_group(current.getRoleName(), current.name, self.version)
+                  and current.getRoleName() == self.receipt['native_role']
+                  and current.name == self.receipt['name']
+                  and self.has_states(self.presented_state(current, detail), ('VISIBLE',)), detail)
+        count = self.native_count(receipt, detail)
+        action, outcome, compare = None, None, None
+        seen = set()
+        back = action_label('Back', self.version)
+        comparison = action_label('Compare saved text', self.version)
+        pending = f'Checking the saved file… {FILENAME} · Version {self.version}'
+        confirmed = file_confirmation(self.version)
+        for position in range(count):
+            child = self.native_child(receipt, position, count, detail)
+            self.need(child not in seen, detail)
+            seen.add(child)
+            role, name = child.getRoleName(), child.name or ''
+            state = self.presented_state(child, detail)
+            if child == self.chosen['id']:
+                self.need(position == self.action_path[-1][0] and role == self.action_path[-1][2]
+                          and name in (self.chosen['name'], back)
+                          and self.has_states(state, AVAILABLE - {'SHOWING'}), detail)
+                action = (child, position, name)
+            elif role in BUTTON_ROLES and name.startswith(('Back · ', 'Inspect exported CV · ')):
+                self.need(False, 'conflict')
+            elif role in SAVED_GROUP_ROLES and name.startswith(('Checking the saved file… ', 'File confirmed · ', 'Unconfirmed · ')):
+                self.need(not name.startswith('Unconfirmed · '), 'refused')
+                self.need(outcome is None and name in (pending, confirmed)
+                          and self.has_states(state, ('VISIBLE',)), 'conflict')
+                outcome = (child, position, name)
+            elif role in BUTTON_ROLES and name.startswith('Compare saved text · '):
+                self.need(compare is None and name == comparison
+                          and self.has_states(state, AVAILABLE - {'SHOWING'}), 'conflict')
+                compare = (child, position)
+        self.need(action is not None, detail)
+        phase = 0 if action[2] == self.chosen['name'] else 1
+        self.need(phase or (outcome is None and compare is None), 'conflict')
+        if outcome is not None:
+            phase = 2 if outcome[2] == pending else 3
+            self.need(action[1] < outcome[1] and
+                      (self.outcome_binding is None or self.outcome_binding == outcome[:2]), detail)
+            self.outcome_binding = outcome[:2]
+        if compare is not None:
+            self.need(phase == 3 and outcome[1] < compare[1], 'conflict')
+        self.need(phase >= self.readiness_phase, detail)
+        self.readiness_phase = phase
+        self.need(self.native_count(receipt, detail) == count, detail)
+        return None if compare is None else {'back': action[:2], 'outcome': outcome[:2], 'compare': compare}
+
+    def read_inspect_when_ready(self):
+        self.verify_projection_owner()
+        with self.inspect_section('readiness'):
+            original = self.current_file()
+            ready = self.inspect_readiness(original[1])
+            self.verify_projection_owner()
+            self.need(self.current_file() == original, 'readiness')
+        if ready is None:
+            return None
+
+        def verify(result, detail):
+            self.need(result.keys() == ready.keys() and all(
+                (path[-1][-1], path[-1][0]) == ready[kind] and fresh
+                for kind, (_, path, fresh) in result.items()), detail)
+
+        with self.inspect_section('first-section'):
+            self.budget('read-timeout')
+            first = self.inspect_file(*original[1:])
+            verify(first, 'first-section')
+        self.verify_projection_owner()
+        with self.inspect_section('second-section'):
+            self.need(self.current_file() == original, 'second-section')
+            self.budget('read-timeout')
+            second = self.inspect_file(*original[1:])
+            verify(second, 'second-section')
+            self.need(first == second, 'second-section')
+        self.verify_projection_owner()
+        self.budget('read-timeout')
+        return first
 
     def reject_reported_failure(self, editor, target):
         # Inspect has its own result group inside the exact file panel.

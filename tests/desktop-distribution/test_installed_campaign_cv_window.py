@@ -3200,9 +3200,9 @@ class LiveInspect(unittest.TestCase):
                                 fixture.panel.children.remove(duplicate)
                                 fixture.panel.children.insert(fixture.panel.children.index(compare), duplicate)
 
-                # The arrival scan ends at the next heading. The first complete
-                # file read must reject duplicates beyond the details heading.
-                refusal = {'duplicate': 'arrival-conflict$', 'late duplicate': 'read$'}.get(fault, 'arrival-')
+                # Readiness inspects all immediate receipt controls, including
+                # a competing Compare after the details heading.
+                refusal = 'arrival-conflict$' if fault in ('duplicate', 'late duplicate') else 'arrival-'
                 fixture.journey.key.side_effect = key
                 with self.clock(), self.assertRaisesRegex(cv.WindowFailure, '^campaign-draft-original-inspect-' + refusal):
                     self.run_live(fixture)

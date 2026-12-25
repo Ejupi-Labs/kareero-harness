@@ -138,7 +138,8 @@ class PostDraftReceiptDiagnostics(unittest.TestCase):
         pins = SimpleNamespace(fields=lambda: {'syntheticPin': 'a' * 64})
         at = visit.PHASES.index('campaign-file-bound') + 1
         for stage in ('control', 'focus', 'read', 'position', 'arrival-owner', 'arrival-refused',
-                      'arrival-progress-timeout'):
+                      'arrival-progress-timeout', 'arrival-readiness', 'arrival-first-section',
+                      'arrival-second-section'):
             reason = 'campaign-draft-original-inspect-' + stage
             for count in (at - 1, at, at + 1):
                 with self.subTest(stage=stage, count=count):
