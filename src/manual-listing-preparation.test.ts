@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { validEvidenceSource, createAssessmentAdapter } from './local-assessments';
 import { packetAdapter, type PacketDraft } from './local-packets';
+import type { Fact } from './local-profile-facts';
 import { mountGoalManualListings } from './manual-listings';
 import { mountApplicationPacket } from './application-packet';
 import { createManualListings } from './local-manual-listings';
@@ -380,13 +381,16 @@ describe('entered packet save recovery', () => {
     let save: () => Promise<unknown> = async () => { throw Error('lost'); };
     let close: () => Promise<unknown> = async () => ({ status: 'closed', operation });
     let contextFails = false;
+    let facts: Fact[] = [];
     const calls = vi.fn(async (command: string, args: Record<string, any>) => {
       if (command === 'get_packet_context') {
         if (contextFails) throw Error('unavailable');
-        return { postings: [choice], facts: [], history: [] };
+        return { postings: [choice], facts, history: [] };
       }
       if (command === 'preview_application_packet') {
-        review = { draft: args.input, source, reviewedAt: enteredAt, facts: [],
+        const draft: PacketDraft = args.input;
+        review = { draft, source, reviewedAt: enteredAt, facts: draft.facts.map(item =>
+          facts.find(fact => fact.id === item.id && fact.revision === item.revision)),
           documents: { cv: [], letter: [{ style: 'body', text: args.input.narrative }] } };
         return { reviewed: review, operation, questions: [] };
       }
@@ -400,16 +404,27 @@ describe('entered packet save recovery', () => {
     const click = async (label: string) => { button(host, label).click(); await settle(); };
     const has = (label: string) => [...host.querySelectorAll('button')].some(b => b.textContent === label);
     const saved = () => ({ operation, version: 1, savedAt: enteredAt, reviewed: review });
-    async function prepare() {
+    function field<T extends HTMLInputElement | HTMLTextAreaElement>(label: string) {
+      return [...host.querySelectorAll('label')].find(item => item.textContent === label)?.control as T;
+    }
+    function write(label: string, value: string) {
+      const fieldControl = field(label);
+      fieldControl.value = value;
+      fieldControl.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    async function prepare(selected?: Fact) {
       await settle();
-      const motivation = [...host.querySelectorAll('label')].find(l => l.textContent === 'Why are you applying?')!.control as HTMLTextAreaElement;
-      motivation.value = 'I want to work on water research.';
-      motivation.dispatchEvent(new Event('input', { bubbles: true }));
-      const approval = [...host.querySelectorAll('label')].find(l => l.textContent === 'I approve this motivation for the letter')!.control as HTMLInputElement;
-      approval.click();
+      write('Why are you applying?', 'I want to work on water research.');
+      field<HTMLInputElement>('I approve this motivation for the letter').click();
+      if (selected) {
+        field<HTMLInputElement>('Include ' + selected.contribution).click();
+        write('CV wording', 'My reviewed fieldwork wording.');
+        field<HTMLInputElement>('I confirm my revised wording matches this fact').click();
+      }
       await click('Review CV and cover letter');
     }
-    return { host, calls, mount, click, has, saved, prepare,
+    return { host, calls, mount, click, has, saved, prepare, field,
+      setFacts: (current: Fact[]) => { facts = current; },
       setCheck: (fn: typeof check) => { check = fn; }, setSave: (fn: typeof save) => { save = fn; },
       setClose: (fn: typeof close) => { close = fn; },
       failContext: (fail = true) => { contextFails = fail; } };
@@ -551,13 +566,73 @@ describe('entered packet save recovery', () => {
     expect(f.has('Export Word documents')).toBe(true); f.failContext(); await f.click('Revise this version');
     expect(f.has('Export Word documents')).toBe(true);
   });
+  const originalFact: Fact = {
+    id: '123e4567-e89b-42d3-a456-426614174030',
+    revision: '123e4567-e89b-42d3-a456-426614174031',
+    kind: 'project', contribution: 'Surveyed a freshwater habitat.', source: 'Practice notebook',
+    confirmedAt: '2026-12-01T10:20:30.000Z',
+  };
+  const changedFact = { ...originalFact, revision: '123e4567-e89b-42d3-a456-426614174032',
+    contribution: 'Recorded water levels at three sites.' };
+
+  it.each([
+    { code: 'stale_fact', facts: [changedFact] },
+    { code: 'stale_evidence', facts: [] },
+  ])('reads fresh facts after a definitive first $code refusal before another preview', async ({ code, facts }) => {
+    const f = fixture();
+    f.setFacts([originalFact]);
+    f.mount();
+    await f.prepare(originalFact);
+    f.setFacts(facts);
+    f.setSave(async () => { throw { code }; });
+    await f.click('Save reviewed version');
+    expect(localStorage.getItem(key)).toBeNull();
+    expect(f.calls.mock.calls.filter(([name]) => name === 'get_packet_context')).toHaveLength(2);
+    expect(f.calls.mock.calls.filter(([name]) => name === 'preview_application_packet')).toHaveLength(1);
+    expect(f.field('Why are you applying?').value).toBe('I want to work on water research.');
+    expect(f.field('Include ' + originalFact.contribution)).toBeUndefined();
+    if (facts.length) expect(f.field<HTMLInputElement>('Include ' + changedFact.contribution).checked).toBe(false);
+    await f.click('Review CV and cover letter');
+    const previews = f.calls.mock.calls.filter(([name]) => name === 'preview_application_packet');
+    expect(previews).toHaveLength(2);
+    expect(previews[1][1].input).toMatchObject({ narrative: 'I want to work on water research.', facts: [] });
+    expect(f.calls.mock.calls.filter(([name]) => name === 'save_application_packet')).toHaveLength(1);
+  });
+
+  it('blocks another preview after a definitive first expiry until an explicit context reload succeeds', async () => {
+    const f = fixture();
+    f.setFacts([originalFact]);
+    f.mount();
+    await f.prepare(originalFact);
+    f.setFacts([changedFact]);
+    f.failContext();
+    f.setSave(async () => { throw { code: 'packet_review_expired' }; });
+    await f.click('Save reviewed version');
+    expect(localStorage.getItem(key)).toBeNull();
+    expect(f.calls.mock.calls.filter(([name]) => name === 'get_packet_context')).toHaveLength(2);
+    expect(f.has('Review CV and cover letter')).toBe(false);
+    expect(f.has('Back to listing')).toBe(true);
+    expect(f.calls.mock.calls.filter(([name]) => name === 'preview_application_packet')).toHaveLength(1);
+    f.failContext(false);
+    await f.click('Load packet');
+    expect(f.calls.mock.calls.filter(([name]) => name === 'get_packet_context')).toHaveLength(3);
+    expect(f.field('Why are you applying?').value).toBe('I want to work on water research.');
+    expect(f.field<HTMLInputElement>('I approve this motivation for the letter').checked).toBe(true);
+    expect(f.field<HTMLInputElement>('Include ' + changedFact.contribution).checked).toBe(false);
+    expect(f.calls.mock.calls.filter(([name]) => name === 'preview_application_packet')).toHaveLength(1);
+    expect(f.calls.mock.calls.filter(([name]) => name === 'save_application_packet')).toHaveLength(1);
+  });
+
   it('keeps recovery when an expired retry races an outstanding first save', async () => {
     const f = fixture(); let complete!: (value: unknown) => void;
     f.setSave(() => new Promise(r => { complete = r; }));
     const first = f.mount(); await f.prepare(); button(f.host, 'Save reviewed version').click(); await settle(); first.dispose();
     f.mount(); await settle(); await f.click('Check this save');
+    const readsBeforeRetry = f.calls.mock.calls.filter(([name]) => name === 'get_packet_context').length;
     f.setSave(async () => { throw { code: 'packet_review_expired' }; }); await f.click('Retry the same save');
     expect(localStorage.getItem(key)).toBe(pending);
+    expect(f.has('Check this save')).toBe(true);
+    expect(f.calls.mock.calls.filter(([name]) => name === 'get_packet_context')).toHaveLength(readsBeforeRetry);
     complete(f.saved()); await settle();
     f.setCheck(async () => f.saved()); await f.click('Check this save');
     expect(f.has('Export Word documents')).toBe(true);
