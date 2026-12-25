@@ -22,6 +22,37 @@ def result(route):
 
 
 class RouteReceiptTests(unittest.TestCase):
+    def test_company_tree_refusal_requires_the_matching_launch_prefix(self):
+        route = check.DRAFT_ROUTE
+        pins = {**PINS, 'fixtureSha256': 'f' * 64}
+        expected = check.required_observations(route)
+        for visit, launch, evidence in (
+            ('writer', 'writing-window', ('enrollment', 'genesis', 'originals')),
+            ('reader', 'reader-window', ('enrollment', 'genesis', 'originals', 'saved')),
+        ):
+            end = expected.index(launch) + 1
+            receipt = check.new_receipt(route, pins)
+            receipt.update(outcome='FAIL', observations=list(expected[:end]),
+                           viewports=[{'width': 960, 'height': 700}] * (2 if visit == 'writer' else 3),
+                           evidence={key: 'e' * 64 for key in evidence})
+            for surface in ('today', 'goal-detail', 'followed-companies', 'company-detail', 'private-reason'):
+                reason = f'company-draft-tree-{visit}-{surface}-read'
+                bounded = {**receipt, 'reason': reason}
+                with self.subTest(reason=reason):
+                    self.assertEqual(check.valid_receipt(bounded, route, pins, 0), bounded)
+                    wrong_visit = 'writer' if visit == 'reader' else 'reader'
+                    for changed in (
+                        {**bounded, 'reason': reason.replace(visit, wrong_visit)},
+                        {**bounded, 'reason': reason + '-private'},
+                        {**bounded, 'observations': list(expected[:end + 1])},
+                        {**bounded, 'outcome': 'INCOMPLETE'},
+                        {**bounded, 'evidence': {}},
+                    ):
+                        self.assertIsNone(check.valid_receipt(changed, route, pins, 0))
+            for profile in check.ROUTES:
+                unrelated = {**result(profile), 'reason': reason}
+                self.assertIsNone(check.valid_receipt(unrelated, profile, PINS, 0))
+
     def test_only_a_retired_verified_pre_save_refusal_allows_the_separate_draft_visit(self):
         def stopped(route, reason):
             item = result(route)

@@ -1,7 +1,9 @@
 """Controls for the installed company draft driver's exact visible selection."""
 
+import sys
+from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import installed_company_draft_window as driver
 from installed_applicant_check import CheckFailure
@@ -17,6 +19,95 @@ def document(end):
 
 
 class CompanyDraftWindowTests(unittest.TestCase):
+    def native_tree(self):
+        def node(*children, owner=7):
+            item = Mock()
+            item.get_process_id.return_value = owner
+            item.childCount = len(children)
+            item.getChildAtIndex.side_effect = children.__getitem__
+            return item
+
+        leaf = node()
+        root = node(leaf)
+        display = node(root)
+        desktop = SimpleNamespace(
+            pyatspi=SimpleNamespace(Registry=SimpleNamespace(getDesktop=Mock(return_value=display))),
+            belongs=lambda observed, expected: observed == expected,
+            describe=Mock(side_effect=lambda item: row((), 'section')),
+            ACCESS_ERRORS=(RuntimeError,),
+        )
+        app = Mock()
+        app.process.pid = 7
+        app.client.return_value = (0, 0, 960, 700)
+        app._word_draft_company = None
+        return app, desktop, display, root, leaf, node
+
+    def test_goal_observation_requires_a_complete_owned_tree(self):
+        cases = {
+            'desktop': 'desktop', 'missing root child': 'node', 'multiple owned roots': 'roots',
+            'no owned root': 'roots', 'missing descendant': 'node', 'foreign descendant': 'owner',
+            'over node budget': 'nodes', 'over depth budget': 'depth', 'negative inventory': 'inventory',
+            'changed root count': 'inventory', 'changed child at same count': 'inventory',
+            'changed desktop child at same count': 'inventory',
+            'repeated child': 'inventory', 'read error in child': 'read',
+        }
+        for fault in ('none', *cases):
+            with self.subTest(fault=fault):
+                app, desktop, display, root, leaf, node = self.native_tree()
+                if fault == 'desktop':
+                    desktop.pyatspi.Registry.getDesktop.return_value = None
+                elif fault == 'missing root child':
+                    display.getChildAtIndex.side_effect = [None]
+                elif fault == 'multiple owned roots':
+                    display.childCount = 2
+                    display.getChildAtIndex.side_effect = [root, node()]
+                elif fault == 'no owned root':
+                    root.get_process_id.return_value = 8
+                elif fault == 'missing descendant':
+                    root.getChildAtIndex.side_effect = [None]
+                elif fault == 'foreign descendant':
+                    leaf.get_process_id.return_value = 8
+                elif fault == 'over node budget':
+                    root.childCount = 1600
+                elif fault == 'over depth budget':
+                    branch = leaf
+                    for _ in range(48):
+                        branch = node(branch)
+                    root.getChildAtIndex.side_effect = [branch]
+                elif fault == 'negative inventory':
+                    root.childCount = -1
+                elif fault == 'changed root count':
+                    def change_count():
+                        root.childCount = 0
+                    leaf.clear_cache.side_effect = change_count
+                elif fault == 'changed child at same count':
+                    root.getChildAtIndex.side_effect = [leaf, node()]
+                elif fault == 'changed desktop child at same count':
+                    display.getChildAtIndex.side_effect = [root, node()]
+                elif fault == 'repeated child':
+                    root.childCount = 2
+                    root.getChildAtIndex.side_effect = [leaf, leaf]
+                elif fault == 'read error in child':
+                    leaf.get_process_id.side_effect = RuntimeError('private native diagnostic')
+                with patch.dict(sys.modules, {'installed_applicant_window': desktop}):
+                    if fault == 'none':
+                        tree = driver.snapshot(app, visit='writer', surface='today')
+                        self.assertEqual([item['identity'] for item in tree], [root, leaf])
+                    else:
+                        reason = f'^company-draft-tree-writer-today-{cases[fault]}$'
+                        with self.assertRaisesRegex(CheckFailure, reason):
+                            driver.open_goal(app, visit='writer')
+                        desktop.pyatspi.Registry.getDesktop.assert_called_once_with(0)
+                app.key.assert_not_called()
+
+    def test_reader_goal_failure_is_bound_to_the_surface_being_observed(self):
+        app, desktop, display, _, _, _ = self.native_tree()
+        display.getChildAtIndex.side_effect = [None]
+        with patch.dict(sys.modules, {'installed_applicant_window': desktop}):
+            with self.assertRaisesRegex(CheckFailure, '^company-draft-tree-reader-today-node$'):
+                driver.read_drafts(app, [document(1), document(2)], Mock())
+        app.key.assert_not_called()
+
     def test_both_company_cues_include_the_verified_path(self):
         for domain in ("alder.example", "other-alder.example"):
             self.assertEqual(driver.identity_label(domain), domain + " · /works")
