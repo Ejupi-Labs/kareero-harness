@@ -553,6 +553,44 @@ describe('Save the two reviewed Word files locally', () => {
     expect(f.host.textContent).not.toContain(longFolder);
   });
 
+  it('keeps one owned Word file receipt from pending through the literal folder result', async () => {
+    const f = await opened();
+    const save = f.button(saveBoth)!;
+    const review = save.closest('.packet-editor')!;
+    const receiptSelector = 'section[aria-label="Word file save result"]';
+    const receipt = review.querySelector(receiptSelector);
+    expect(receipt).not.toBeNull();
+    expect(review.querySelectorAll(receiptSelector)).toHaveLength(1);
+    const status = receipt!.querySelector('[role=status]')!;
+    expect(status).not.toBeNull();
+    expect(receipt!.querySelector('textarea')).toBeNull();
+
+    let finish!: (value: unknown) => void;
+    f.exported(() => new Promise(resolve => { finish = resolve; }));
+    await f.press(saveBoth);
+    expect(review.querySelector(receiptSelector)).toBe(receipt);
+    expect(receipt!.querySelector('[role=status]')).toBe(status);
+    expect(status.textContent).toBe('Saving the two Word files on this device…');
+    expect(receipt!.querySelector('textarea')).toBeNull();
+
+    const literal = '/home/Résumé  and field notes/application-exports/packet-Ab12Cd34/Version 2';
+    finish({ ...request.input, attachments: valid.attachments, folder: literal });
+    await settle();
+    expect(review.querySelector(receiptSelector)).toBe(receipt);
+    expect(receipt!.querySelector('[role=status]')).toBe(status);
+    expect(status.textContent).toBe('Saved CV.docx and Cover letter.docx in a new local folder.');
+    const field = receipt!.querySelector<HTMLTextAreaElement>('textarea')!;
+    const heading = document.getElementById(field.getAttribute('aria-labelledby')!);
+    expect(heading?.tagName).toBe('H3');
+    expect(heading?.textContent).toBe('Folder path for this visit');
+    expect(receipt!.contains(heading)).toBe(true);
+    expect(receipt!.contains(f.button(copyPath))).toBe(true);
+    expect(field.readOnly).toBe(true);
+    expect(field.value).toBe(literal);
+    expect(document.activeElement).toBe(save);
+    expect(f.inputs(exportCommand)).toHaveLength(1);
+  });
+
   it('keeps a later keyboard choice while the export finishes', async () => {
     const f = await opened();
     let finish!: (value: unknown) => void;

@@ -466,6 +466,84 @@ class CapturedAttachmentControls(unittest.TestCase):
             with self.assertRaises(CheckFailure):
                 capture.reviewed_folder_projection(changed, None)
 
+    def scoped_reviewed_folder_rows(self, status=capture.REVIEWED_RESULT):
+        path = "/home/Résumé  and field notes/application-exports/packet-Ab123/Version 1"
+        rows, _, save = reviewed_save_tree("save")
+        save["name"] = "Word files saved"
+        rows = strict_reviewed_rows(rows)
+
+        def add(name, role, parent, **options):
+            node = record(name, role=role, **options)
+            node.update(id=len(rows) + 1, parent=parent["id"], actual_parent=parent["id"],
+                        depth=parent["depth"] + 1, native=(27, "42", ":1.27",
+                        f"/org/a11y/atspi/accessible/receipt_{len(rows)}"))
+            rows.append(node)
+            return node
+
+        section = add("", "section", rows[3])
+        for node in rows[4:-1]:
+            node.update(parent=section["id"], actual_parent=section["id"], depth=5)
+        receipt = add("Word file save result", "section", section)
+        result = add(status, "status bar", receipt)
+        if status != capture.REVIEWED_RESULT:
+            return rows, receipt, result, None, None
+        location = add("", "section", receipt)
+        label = add(capture.REVIEWED_FOLDER, "heading", location)
+        field = add(capture.REVIEWED_FOLDER, "entry", location, text=path,
+                    states={"VISIBLE", "SHOWING", "FOCUSABLE", "ENABLED", "SENSITIVE"})
+        field.update(labelled_by=capture.REVIEWED_FOLDER, label_ids=(label["id"],))
+        add("Copy folder path", "push button", receipt)
+        return rows, receipt, result, label, field
+
+    def test_reviewed_folder_receipt_projects_literal_unicode_and_repeated_spaces_from_original_scope(self):
+        rows, _, _, _, field = self.scoped_reviewed_folder_rows()
+        result = capture.reviewed_folder_receipt_projection(rows, None, FIRST, ORIGINAL)
+        self.assertIs(result, field)
+        self.assertEqual(result["text"], "/home/Résumé  and field notes/application-exports/packet-Ab123/Version 1")
+
+    def test_reviewed_folder_receipt_rejects_foreign_or_unowned_result_controls(self):
+        for fault in ("foreign receipt", "wrong operation", "wrong pair", "status moved", "label moved",
+                      "missing label relation", "editable", "wrong owner", "duplicate field", "expired"):
+            with self.subTest(fault=fault):
+                rows, _, status, label, field = self.scoped_reviewed_folder_rows()
+                if fault == "foreign receipt":
+                    rows.append(record("Receipt " + FIRST.receipt_id, role="paragraph"))
+                elif fault == "wrong operation":
+                    next(row for row in rows if row["name"].startswith("Saved operation"))["name"] += "-other"
+                elif fault == "wrong pair":
+                    next(row for row in rows if row["name"] == "Cover letter.docx")["name"] = "Other letter.docx"
+                elif fault == "status moved":
+                    status.update(parent=3, actual_parent=3)
+                elif fault == "label moved":
+                    label.update(parent=3, actual_parent=3)
+                elif fault == "missing label relation":
+                    field.update(labelled_by="", label_ids=())
+                elif fault == "editable":
+                    field["states"].add("EDITABLE")
+                elif fault == "wrong owner":
+                    field["native"] = (19, "42", ":1.19", field["native"][3])
+                elif fault == "duplicate field":
+                    rows.append(dict(field, id=field["id"] + 20,
+                                     native=(*field["native"][:3], "/org/a11y/atspi/accessible/duplicate")))
+                else:
+                    status["name"] = "Kareero could not confirm the export. Check the saved version again."
+                with self.assertRaises(CheckFailure):
+                    capture.reviewed_folder_receipt_projection(rows, None, FIRST, ORIGINAL)
+
+    def test_reviewed_folder_receipt_pending_does_not_confirm_or_accept_a_malformed_path(self):
+        rows, _, _, _, _ = self.scoped_reviewed_folder_rows("Saving the two Word files on this device…")
+        self.assertIsNone(capture.reviewed_folder_receipt_projection(rows, None, FIRST, ORIGINAL))
+        for path in ("relative/application-exports/packet-Ab123/Version 1",
+                     "/home/../application-exports/packet-Ab123/Version 1",
+                     "/home//application-exports/packet-Ab123/Version 1",
+                     "/home/Résumé/application-exports/packet-Ab123/Version 2",
+                     "/home/" + "a" * 1024 + "/application-exports/packet-Ab123/Version 1"):
+            with self.subTest(path=path):
+                rows, _, _, _, field = self.scoped_reviewed_folder_rows()
+                field["text"] = path
+                with self.assertRaises(CheckFailure):
+                    capture.reviewed_folder_receipt_projection(rows, None, FIRST, ORIGINAL)
+
     def test_reviewed_export_uses_one_tab_and_one_return_and_marks_confirmation_after_readback(self):
         found = "/home/synthetic/application-exports/packet-Ab123/Version 1"
         desktop = types.ModuleType("installed_desktop_window")
