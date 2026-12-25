@@ -3590,8 +3590,8 @@ it.each(['available', 'missing once'] as const)(
     const view = setup(native, undefined, { retainedInvoke: retained });
     await flush();
     view.action('open-recent').click(); await flush();
-    const groups = () => [...view.root.querySelectorAll<HTMLDetailsElement>('.saved-group')];
-    groups()[1].open = true;
+    const groups = () => [...view.root.querySelectorAll<HTMLButtonElement>('.saved-group > button')];
+    groups()[1].click();
     view.action('open-material-history').click(); await flush();
     expect(retained).toHaveBeenCalledWith('leave_saved_goal_entry', { input: { entry: goalId } });
     view.button('Back to goal').click(); await flush();
@@ -3601,7 +3601,7 @@ it.each(['available', 'missing once'] as const)(
       view.action('retry-detail').click(); await flush();
     }
     expect(document.activeElement).toBe(view.action('open-material-history'));
-    expect(groups().map(group => group.open)).toEqual([false, true, false]);
+    expect(groups().map(group => group.getAttribute('aria-expanded') === 'true')).toEqual([false, true, false]);
     expect(opens).toBe(mode === 'missing once' ? 3 : 2);
     expect(await view.listRetained()).toEqual([]);
     expect(retained).toHaveBeenLastCalledWith('list_retained_panta_collections', { input: { entry: requestId } });

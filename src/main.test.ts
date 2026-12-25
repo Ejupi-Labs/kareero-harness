@@ -1761,19 +1761,68 @@ it('starts all three saved sources independently and keeps a later selection thr
   expect(browser.mock.calls).toEqual([['get_goal_browser_listings', { goalId: id }]]);
   expect(manual.mock.calls).toEqual([['list_goal_manual_listings', { goalId: id, afterListingId: null }]]);
   expect(panta.mock.calls).toEqual([['list_goal_vacancies', { input: { goalId: id } }]]);
-  const summaries = Array.from(root.querySelectorAll('details > summary'));
-  const group = (name: string) => summaries.find(node => node.textContent?.includes(name))!;
+  const toggles = Array.from(root.querySelectorAll<HTMLButtonElement>('.saved-group > button'));
+  const group = (name: string) => toggles.find(node => node.textContent?.includes(name))!;
+  const targetIds = toggles.map(toggle => toggle.getAttribute('aria-controls'));
+  expect(toggles).toHaveLength(3);
+  expect(new Set(targetIds).size).toBe(3);
+  const controlled = (toggle: HTMLButtonElement) => {
+    const id = toggle.getAttribute('aria-controls')!;
+    const matches = [...document.querySelectorAll<HTMLElement>('[id]')].filter(node => node.id === id);
+    expect(matches).toHaveLength(1);
+    expect(matches[0]).toBe(toggle.closest('.saved-group')!.querySelector('.saved-rows'));
+    return matches[0];
+  };
+  const exposed = (area: Element) => [...area.querySelectorAll<HTMLElement>(
+    'button, a[href], input, select, textarea, [tabindex]',
+  )].filter(node => node.tabIndex >= 0 && !node.closest('[hidden]') && !node.matches(':disabled'));
+  const sources = root.querySelector('.saved-opportunities')!;
+  for (const toggle of toggles) {
+    expect(toggle).toBeInstanceOf(HTMLButtonElement);
+    expect(toggle.type).toBe('button');
+    expect(toggle.tabIndex).toBe(0);
+    expect(toggle.querySelector('button, a, input, select, textarea, [tabindex]')).toBeNull();
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(controlled(toggle).hidden).toBe(true);
+    const group = toggle.closest('.saved-group')!;
+    const status = group.querySelector('[role="status"]')!;
+    expect(status.getAttribute('aria-atomic')).toBe('true');
+    expect(controlled(toggle).contains(status)).toBe(false);
+  }
+  expect(exposed(sources).filter(node => node.closest('.saved-group'))).toEqual(toggles);
   const received = group('From your browser');
-  expect(received.textContent).toMatch(/unavailable/i);
-  expect(group('Panta search references').textContent).toContain('Checking');
+  expect(received.getAttribute('aria-label')).toBe('From your browser, Linked listings unavailable');
+  const pantaToggle = group('Panta search references');
+  expect(pantaToggle.getAttribute('aria-label')).toBe('Panta search references, Checking saved references…');
+  received.focus();
+  received.click();
+  expect(received.getAttribute('aria-expanded')).toBe('true');
+  expect(controlled(received).hidden).toBe(false);
+  expect(document.activeElement).toBe(received);
+  expect(pantaToggle.getAttribute('aria-expanded')).toBe('false');
   const entered = group('Entered manually');
-  entered.closest('details')!.open = true;
+  entered.click();
   manualRead.resolve({ listings: [{ listingId: id, goalId: id, title: 'Water research placement', employer: null,
     excerpt: null, enteredAt: goal.createdAt, url: 'https://example.org/local' }], nextAfterListingId: null });
   await flush(); await flush();
   expect(entered.textContent).toContain('1 linked');
   expect(entered.getAttribute('aria-label')).toBe('Entered manually, 1 linked');
-  const title = entered.closest('details')!.querySelector('article h3')!;
+  const manualRows = controlled(entered);
+  const article = manualRows.querySelector('article')!;
+  const manualControls = exposed(entered.closest('.saved-group')!);
+  expect(manualControls[0]).toBe(entered);
+  expect(manualRows.contains(manualControls.at(-1)!)).toBe(true);
+  entered.focus();
+  entered.click();
+  expect(entered.getAttribute('aria-expanded')).toBe('false');
+  expect(manualRows.hidden).toBe(true);
+  expect(exposed(entered.closest('.saved-group')!)).toEqual([entered]);
+  expect(manualRows.querySelector('article')).toBe(article);
+  expect(document.activeElement).toBe(entered);
+  entered.click();
+  expect(controlled(entered)).toBe(manualRows);
+  expect(manualRows.hidden).toBe(false);
+  const title = article.querySelector('h3')!;
   const range = document.createRange();
   range.selectNodeContents(title);
   const selection = document.getSelection()!;
@@ -1782,13 +1831,22 @@ it('starts all three saved sources independently and keeps a later selection thr
   selection.addRange(range);
   pantaRead.resolve({ vacancies: [] });
   await flush(); await flush();
-  expect(entered.closest('details')!.open).toBe(true);
+  expect(entered.getAttribute('aria-expanded')).toBe('true');
   expect(selection.toString()).toBe('Water research placement');
   expect(document.activeElement).toBe(byAction('open-agent'));
   const references = group('Panta search references');
   expect(references.getAttribute('aria-label')).toBe('Panta search references, None saved');
-  expect(references.closest('details')!.textContent).toContain('For assessed vacancies, see Campaign shortlist.');
-  expect(references.closest('details')!.querySelector('button')).toBeNull();
+  expect(references.getAttribute('aria-expanded')).toBe('false');
+  expect(controlled(references).hidden).toBe(true);
+  references.focus();
+  references.click();
+  expect(references.getAttribute('aria-expanded')).toBe('true');
+  expect(controlled(references).hidden).toBe(false);
+  expect(received.getAttribute('aria-expanded')).toBe('true');
+  expect(entered.getAttribute('aria-expanded')).toBe('true');
+  expect(document.activeElement).toBe(references);
+  expect(references.closest('.saved-group')!.textContent).toContain('For assessed vacancies, see Campaign shortlist.');
+  expect(references.closest('.saved-group')!.querySelector('.saved-rows button')).toBeNull();
   expect(received.textContent).toMatch(/unavailable/i);
   expect(browser).toHaveBeenCalledTimes(1);
   expect(manual).toHaveBeenCalledTimes(1);
@@ -1822,7 +1880,7 @@ describe('Reading saved opportunity results from the keyboard', () => {
       },
     }).dispose;
     await flush(); byAction('open-recent').click(); await flush(); await flush();
-    for (const group of root.querySelectorAll<HTMLDetailsElement>('.saved-group')) group.open = true;
+    for (const toggle of root.querySelectorAll<HTMLButtonElement>('.saved-group > button')) toggle.click();
     return { browser, manual, panta, shortlist, get, mutate };
   }
 
@@ -1905,18 +1963,27 @@ describe('Reading saved opportunity results from the keyboard', () => {
 
   it('remembers the last departure and exact groups across document review and a retried search return', async () => {
     const { get, mutate } = await unavailableSources();
-    const groups = () => [...root.querySelectorAll<HTMLDetailsElement>('.saved-group')];
+    const groups = () => [...root.querySelectorAll<HTMLButtonElement>('.saved-group > button')];
     const back = async () => {
       [...root.querySelectorAll('button')].find(button => button.textContent === 'Back to goal')!.click();
       await flush(); await flush();
     };
-    groups()[1].open = false;
+    const restoredClick = vi.fn();
+    const watchClick = (event: Event) => {
+      if ((event.target as Element).closest('.saved-group > button')) restoredClick();
+    };
+    root.addEventListener('click', watchClick, true);
+    groups()[1].click();
     byAction('open-material-history').click(); await flush();
     await back();
     expect(document.activeElement).toBe(byAction('open-material-history'));
-    expect(groups().map(group => group.open)).toEqual([true, false, true]);
-    groups()[0].open = false;
-    groups()[1].open = true;
+    expect(root.querySelector('h1')?.textContent).toBe(goal.title);
+    expect(groups().map(group => group.getAttribute('aria-expanded') === 'true')).toEqual([true, false, true]);
+    expect([...root.querySelectorAll<HTMLElement>('.saved-group > .saved-rows')].map(body => body.hidden))
+      .toEqual([false, true, false]);
+    expect(restoredClick).toHaveBeenCalledTimes(1);
+    groups()[0].click();
+    groups()[1].click();
     byAction('open-saved-search').click(); await flush(); await flush();
     get.mockResolvedValueOnce({ ok: false, code: 'store_unavailable' });
     await back();
@@ -1924,19 +1991,24 @@ describe('Reading saved opportunity results from the keyboard', () => {
     expect(root.querySelector('[data-action="open-saved-search"]')).toBeNull();
     byAction('retry-detail').click(); await flush(); await flush();
     expect(document.activeElement).toBe(byAction('open-saved-search'));
-    expect(groups().map(group => group.open)).toEqual([false, true, true]);
+    expect(groups().map(group => group.getAttribute('aria-expanded') === 'true')).toEqual([false, true, true]);
     byAction('open-agent').click(); await flush(); await flush();
     expect(document.activeElement).toBe(root.querySelector('.agent-heading h1'));
     await back();
     expect(document.activeElement).toBe(byAction('open-agent'));
-    expect(groups().map(group => group.open)).toEqual([false, true, true]);
+    expect(groups().map(group => group.getAttribute('aria-expanded') === 'true')).toEqual([false, true, true]);
+    expect(root.querySelector('h1')?.textContent).toBe(goal.title);
+    expect([...root.querySelectorAll<HTMLElement>('.saved-group > .saved-rows')].map(body => body.hidden))
+      .toEqual([true, false, false]);
+    expect(restoredClick).toHaveBeenCalledTimes(3);
+    root.removeEventListener('click', watchClick, true);
     expect(mutate).not.toHaveBeenCalled();
   });
 
   it.each([true, false])('keeps expansion choices on a return from Agent with a failed goal read of %s', async retry => {
     const { get, browser, manual, panta, shortlist, mutate } = await unavailableSources();
-    const groups = () => [...root.querySelectorAll<HTMLDetailsElement>('.saved-group')];
-    groups()[1].open = false;
+    const groups = () => [...root.querySelectorAll<HTMLButtonElement>('.saved-group > button')];
+    groups()[1].click();
     byAction('open-agent').click(); await flush(); await flush();
     setField('agent-saved-terms', 'water quality');
     if (retry) get.mockResolvedValueOnce({ ok: false, code: 'store_unavailable' });
@@ -1947,7 +2019,7 @@ describe('Reading saved opportunity results from the keyboard', () => {
       byAction('retry-detail').click(); await flush(); await flush();
     }
     expect(document.activeElement).toBe(byAction('open-agent'));
-    expect(groups().map(group => group.open)).toEqual([true, false, true]);
+    expect(groups().map(group => group.getAttribute('aria-expanded') === 'true')).toEqual([true, false, true]);
     for (const read of [browser, manual, panta, shortlist]) expect(read).toHaveBeenCalledTimes(2);
     expect(mutate).not.toHaveBeenCalled();
   });
@@ -1959,7 +2031,7 @@ describe('Reading saved opportunity results from the keyboard', () => {
     it.each(['above', 'below'] as const)(`shows the ${source} recovery action arriving from %s without another read`, async edge => {
       const reads = await unavailableSources();
       const area = root.querySelector<HTMLElement>(selector + ' :is(.saved-group, .campaign-shortlist)')!;
-      const retry = area.querySelector('button')!;
+      const retry = area.querySelector<HTMLButtonElement>(source === 'shortlist' ? 'button' : '.saved-rows button')!;
       const forward = edge === 'above';
       // Measured lower edge on a doubled-text desktop. A large group cannot fit as a unit.
       const bounds = (top: number, height: number) => new DOMRect(30, top, 400, height);
@@ -2023,7 +2095,7 @@ describe('Reading saved opportunity results from the keyboard', () => {
       const pending = deferred<unknown>();
       panta.mockReturnValueOnce(pending.promise);
       const shelf = root.querySelector<HTMLElement>('.panta-shelf')!;
-      const retry = shelf.querySelector('button')!;
+      const retry = shelf.querySelector<HTMLButtonElement>('.saved-rows button')!;
       retry.focus(); await flush(); retry.click();
       if (change === 'press') root.querySelector('h1')!.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true }));
       if (change === 'returned focus') { byAction('open-agent').focus(); retry.focus(); await flush(); }
@@ -2036,7 +2108,7 @@ describe('Reading saved opportunity results from the keyboard', () => {
       const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
       try {
         pending.resolve({ vacancies: [] }); await flush(); await flush();
-        expect(document.activeElement).toBe(shelf.querySelector('summary'));
+        expect(document.activeElement).toBe(shelf.querySelector('.saved-group > button'));
         window.dispatchEvent(new Event('resize')); await flush();
         expect(scroll).not.toHaveBeenCalled();
         expect(panta).toHaveBeenCalledTimes(2);
@@ -2053,7 +2125,7 @@ describe('Reading saved opportunity results from the keyboard', () => {
       const pending = deferred<unknown>();
       panta.mockReturnValueOnce(pending.promise);
       const shelf = root.querySelector<HTMLElement>('.panta-shelf')!;
-      const retry = shelf.querySelector('button')!;
+      const retry = shelf.querySelector<HTMLButtonElement>('.saved-rows button')!;
       const target = [...root.querySelectorAll('button')].find(button => button.textContent === 'Open Panta search')!;
       retry.focus(); await flush(); retry.click();
       if (situation === 'mouse focus') target.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true }));
@@ -2094,15 +2166,15 @@ describe('Reading saved opportunity results from the keyboard', () => {
     const sibling = root.querySelector<HTMLElement>('.browser-shelf .saved-group')!;
     if (mode !== 'own summary') {
       browser.mockImplementationOnce(async () => { await other.promise; throw new Error('Second browser read'); });
-      sibling.querySelector('button')!.click(); await flush();
+      sibling.querySelector<HTMLButtonElement>('.saved-rows button')!.click(); await flush();
       expect(sibling.dataset.state).toBe('checking');
     }
     const listing = { listingId: id, goalId: id, title: 'Field technician', employer: null, excerpt: null,
       enteredAt: goal.createdAt, url: 'https://example.org/field' };
     manual.mockResolvedValueOnce({ listings: [listing], nextAfterListingId: id });
     const group = root.querySelector<HTMLElement>('.manual-shelf .saved-group')!;
-    group.querySelector('button')!.click(); await flush(); await flush();
-    const more = group.querySelector('button')!;
+    group.querySelector<HTMLButtonElement>('.saved-rows button')!.click(); await flush(); await flush();
+    const more = group.querySelector<HTMLButtonElement>('.saved-rows button')!;
     expect(more.textContent).toBe('Load more linked listings');
     more.focus(); await flush();
     const page = deferred<unknown>();
@@ -2156,7 +2228,7 @@ describe('Reading saved opportunity results from the keyboard', () => {
     const pending = deferred<unknown>();
     panta.mockReturnValueOnce(pending.promise);
     const shelf = root.querySelector<HTMLElement>('.panta-shelf')!;
-    const retry = shelf.querySelector('button')!;
+    const retry = shelf.querySelector<HTMLButtonElement>('.saved-rows button')!;
     retry.focus(); await flush(); retry.click();
     window.dispatchEvent(new WheelEvent('wheel', { deltaY: 210 }));
     const selection = document.getSelection()!;
@@ -2168,7 +2240,7 @@ describe('Reading saved opportunity results from the keyboard', () => {
     try {
       pending.resolve({ vacancies: [] }); await flush(); await flush();
       expect(shelf.textContent).toContain('None saved');
-      expect(document.activeElement).toBe(shelf.querySelector('summary'));
+      expect(document.activeElement).toBe(shelf.querySelector('.saved-group > button'));
       expect(selection.toString()).toBe(goal.title);
       window.dispatchEvent(new Event('resize')); await flush();
       expect(scroll).not.toHaveBeenCalled();
