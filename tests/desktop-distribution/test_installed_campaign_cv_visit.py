@@ -69,6 +69,22 @@ class VisitControls(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 visit.validate_result(dict(receipt, reason=reason + ' private value'), pins, 1)
 
+    def test_initial_tree_reasons_are_closed_and_require_the_workspace_birth_prefix(self):
+        pins = SimpleNamespace(fields=lambda: {'syntheticPin': 'a' * 64})
+        for reason in ('campaign-startup-tree', 'campaign-input-tree', 'campaign-unknown-tree'):
+            for length in (0, 1, 2):
+                progress = visit.Progress()
+                progress.phases = list(visit.PHASES[:length])
+                progress.reason = reason
+                report = visit.result(pins, progress, passed=False)
+                if length == 1 and reason != 'campaign-unknown-tree':
+                    self.assertEqual(report['reason'], reason)
+                    visit.validate_result(report, pins, 1)
+                else:
+                    self.assertEqual(report['reason'], 'receipt')
+                    with self.assertRaises(RuntimeError):
+                        visit.validate_result(dict(report, reason=reason), pins, 1)
+
     def test_draft_entry_refusals_are_confined_to_the_selected_publication(self):
         pins = SimpleNamespace(fields=lambda: {'syntheticPin': 'a' * 64})
         review = visit.PHASES.index('campaign-publication-selected') + 1

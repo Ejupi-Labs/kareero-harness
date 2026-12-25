@@ -861,16 +861,24 @@ class KeyboardEvidence(unittest.TestCase):
             snapshot=Mock(side_effect=[(rows, (0, 0, 100, 100)) for rows in snapshots]))
         return app
 
+    def checking_today_rows(self):
+        return [dict(item, name='Checking saved goals…') if item['id'] == 'empty' else item
+                for item in self.empty_today_rows()]
+
     def test_initial_session_waits_until_empty_today_and_the_create_action_are_live(self):
         settled = self.empty_today_rows()
-        heading_only = [item for item in settled if item['id'] not in ('nav', 'empty', 'create')]
-        app = self.fresh_start([settled[:2], heading_only, settled])
+        app = self.fresh_start([settled[:2], self.checking_today_rows(), settled, settled])
         with patch.object(workspace.time, 'monotonic', side_effect=[0, 0, 1, 2]), \
              patch.object(workspace.time, 'sleep'), \
              patch.object(workspace, 'check_today', wraps=workspace.check_today) as today:
             workspace.Window.ready_ordinary(app, empty_today=True)
-        self.assertEqual(app.snapshot.call_count, 3)
-        today.assert_called_with(settled, (0, 0, 100, 100), 42)
+        self.assertEqual([entry.kwargs for entry in app.snapshot.call_args_list], [
+            {'today': True, 'empty_readiness': True},
+            {'today': True, 'empty_readiness': True},
+            {'today': True, 'empty_readiness': True},
+            {'today': True, 'interactive': True},
+        ])
+        today.assert_called_once_with(settled, (0, 0, 100, 100), 42)
         self.assertEqual(app.campaign_ancestry, workspace.campaign_ancestry(settled))
 
     def test_initial_session_cannot_accept_missing_disabled_or_duplicate_controls(self):
@@ -881,26 +889,19 @@ class KeyboardEvidence(unittest.TestCase):
                        lambda rows: rows.append(dict(rows[5], id='duplicate', position=4,
                                                      states=rows[5]['states'] - {'FOCUSED'}))):
             with self.subTest(change=change):
+                settled = self.empty_today_rows()
                 rows = self.empty_today_rows()
                 change(rows)
-                app = self.fresh_start([rows])
-                with patch.object(workspace.time, 'monotonic', side_effect=[0, 0, 36]), \
-                     patch.object(workspace.time, 'sleep'), \
-                     self.assertRaisesRegex(cv.WindowFailure, '^today-control$'):
+                app = self.fresh_start([settled, rows, settled])
+                with patch.object(workspace.time, 'monotonic', side_effect=[0, 0, 1]), \
+                     patch.object(workspace.time, 'sleep'), self.assertRaises(cv.WindowFailure):
                     workspace.Window.ready_ordinary(app, empty_today=True)
-
-        partial = self.empty_today_rows()[:-1]
-        for later in ([], self.empty_today_rows()[:2]):
-            app = self.fresh_start([partial, later])
-            with patch.object(workspace.time, 'monotonic', side_effect=[0, 0, 1]), \
-                 patch.object(workspace.time, 'sleep'), \
-                 self.assertRaisesRegex(cv.WindowFailure, '^campaign-tree$'):
-                workspace.Window.ready_ordinary(app, empty_today=True)
+                self.assertEqual(app.snapshot.call_count, 2)
 
     def test_initial_session_refuses_replaced_application_frame_or_document_while_loading(self):
         for changed in ('application', 'frame', 'document'):
             with self.subTest(changed=changed):
-                first = [item for item in self.empty_today_rows() if item['id'] != 'empty']
+                first = self.checking_today_rows()
                 second = self.empty_today_rows()
                 for item in second:
                     for key in ('id', 'parent', 'actual_parent'):
@@ -911,23 +912,42 @@ class KeyboardEvidence(unittest.TestCase):
                      patch.object(workspace.time, 'sleep'), \
                      self.assertRaisesRegex(cv.WindowFailure, '^campaign-tree$'):
                     workspace.Window.ready_ordinary(app, empty_today=True)
+                self.assertTrue(all(call.kwargs.get('empty_readiness') for call in app.snapshot.call_args_list))
 
     def test_initial_session_refuses_loss_of_foreground_or_competing_focus(self):
-        partial = self.empty_today_rows()[:-1]
-        app = self.fresh_start([partial, self.empty_today_rows()])
+        app = self.fresh_start([self.checking_today_rows(), self.empty_today_rows()])
         app.foreground.side_effect = [True, False]
         with patch.object(workspace.time, 'monotonic', side_effect=[0, 0, 1]), \
              patch.object(workspace.time, 'sleep'), \
              self.assertRaisesRegex(cv.WindowFailure, '^window-identity$'):
             workspace.Window.ready_ordinary(app, empty_today=True)
-        app.snapshot.assert_called_once_with(today=True, interactive=True)
+        app.snapshot.assert_called_once_with(today=True, empty_readiness=True)
 
         settled = self.empty_today_rows()
-        settled[6]['states'].add('FOCUSED')
-        app = self.fresh_start([settled])
+        competing = self.empty_today_rows()
+        competing[6]['states'].add('FOCUSED')
+        app = self.fresh_start([settled, competing])
         with patch.object(workspace.time, 'monotonic', side_effect=[0, 0]), \
              self.assertRaisesRegex(cv.WindowFailure, '^campaign-tree$'):
             workspace.Window.ready_ordinary(app, empty_today=True)
+
+    def test_initial_session_refuses_conflicting_cues_before_a_full_inventory(self):
+        for fault in ('duplicate', 'pending-and-empty', 'foreign', 'unavailable'):
+            with self.subTest(fault=fault):
+                rows = self.empty_today_rows()
+                if fault == 'foreign':
+                    rows[-1]['parent'] = rows[-1]['actual_parent'] = 'frame'
+                elif fault == 'unavailable':
+                    rows[-1]['name'] = 'Can’t check saved goals right now.'
+                else:
+                    rows.append(dict(rows[-1], id='extra-cue', position=4,
+                                     name='Checking saved goals…' if fault == 'pending-and-empty'
+                                     else 'No saved goals yet.'))
+                app = self.fresh_start([rows])
+                with patch.object(workspace.time, 'monotonic', side_effect=[0, 0]), \
+                     self.assertRaisesRegex(cv.WindowFailure, '^campaign-tree$'):
+                    workspace.Window.ready_ordinary(app, empty_today=True)
+                app.snapshot.assert_called_once_with(today=True, empty_readiness=True)
 
     def replacement_today_document(self):
         rows = self.empty_today_rows()
@@ -942,7 +962,7 @@ class KeyboardEvidence(unittest.TestCase):
             with self.subTest(acquisition=acquisition):
                 settled = self.empty_today_rows()
                 replacement = self.replacement_today_document()
-                app = self.fresh_start([settled] + [settled] * acquisition + [replacement] * (3 - acquisition))
+                app = self.fresh_start([settled, settled] + [settled] * acquisition + [replacement] * (3 - acquisition))
                 with patch.object(workspace.time, 'monotonic', side_effect=[0, 0]):
                     workspace.Window.ready_ordinary(app, empty_today=True)
                 app.active = Mock()
@@ -954,7 +974,7 @@ class KeyboardEvidence(unittest.TestCase):
 
     def test_create_releases_the_starting_document_only_after_return_and_later_sessions_have_no_pin(self):
         settled, replacement = self.empty_today_rows(), self.replacement_today_document()
-        app = self.fresh_start([settled] * 4 + [replacement])
+        app = self.fresh_start([settled] * 5 + [replacement])
         with patch.object(workspace.time, 'monotonic', side_effect=[0, 0]):
             workspace.Window.ready_ordinary(app, empty_today=True)
         app.active = Mock()
