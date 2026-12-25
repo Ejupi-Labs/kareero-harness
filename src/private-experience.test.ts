@@ -15,7 +15,11 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-function mount(overrides: Partial<PrivateExperiencePort> = {}, current = () => true) {
+function mount(
+  overrides: Partial<PrivateExperiencePort> = {},
+  current = () => true,
+  ordinary?: Parameters<typeof mountPrivateExperience>[0]['ordinary'],
+) {
   const root = document.createElement('div');
   document.body.append(root);
   const port = {
@@ -26,7 +30,7 @@ function mount(overrides: Partial<PrivateExperiencePort> = {}, current = () => t
     ...overrides,
   };
   const editor = mountPrivateExperience({
-    root, target: { kind: 'company', evidence: 'opaque' }, employer: 'Synthetic Rail', port, current,
+    root, target: { kind: 'company', evidence: 'opaque' }, employer: 'Synthetic Rail', port, current, ordinary,
   });
   cleanup = editor.dispose;
   return { root, port, editor };
@@ -89,6 +93,39 @@ test('requires a current owner before releasing a late reply', async () => {
   await settle();
   expect(root.textContent).not.toContain('Private text');
   expect(root.querySelector('textarea,b')).toBeNull();
+});
+
+test('retires ordinary note progress and ignores a pending save when the owner leaves', async () => {
+  let resolve!: (note: NoteResult) => void;
+  const save = vi.fn<PrivateExperiencePort['save']>(() => new Promise(done => { resolve = done; }));
+  const { root, editor } = mount({ save }, () => true, {
+    captureFocus: () => ({ owns: () => true, release: () => {} }),
+    protectActivation: () => {},
+  });
+  find('Open private note').click();
+  await settle();
+  find('Add note').click();
+  typeNote('Private text from the original owner');
+  const saveButton = find('Save note');
+  saveButton.focus();
+  saveButton.click();
+  const status = [...root.querySelectorAll('[role="status"],[aria-live="polite"]')]
+    .find(node => node.textContent === 'Saving private note…');
+  expect(status).toBeTruthy();
+  expect(editor.mayLeave()).toBe(false);
+  editor.dispose();
+  expect(status?.isConnected).toBe(false);
+  expect(status?.textContent).toBe('');
+  const successor = document.createElement('button');
+  successor.textContent = 'New company action';
+  root.append(successor);
+  successor.focus();
+  resolve(ready('second', 'Private text from the original owner'));
+  await settle();
+  expect(root.children).toHaveLength(1);
+  expect(root.textContent).toBe('New company action');
+  expect(document.activeElement).toBe(successor);
+  expect(save).toHaveBeenCalledTimes(1);
 });
 
 test('a later editor can read the winning note without giving up or resending its draft', async () => {

@@ -3232,6 +3232,89 @@ it.each(['hidden and returned', 'a same-name company'] as const)(
     if (loss === 'hidden and returned') expect(document.activeElement).toBe(companyButton('Go back to the list'));
   });
 
+it.each([
+  { outcome: 'recorded', delayed: false, status: 'Private note saved.', next: 'Edit note' },
+  { outcome: 'recorded', delayed: true, status: 'Private note saved.', next: 'Edit note' },
+  { outcome: 'invalid', delayed: true, status: 'The note could not be saved. Check its length and use plain text.', next: 'Save note' },
+  { outcome: 'conflict', delayed: true, status: 'The private note changed. Read the current note before making another change.', next: 'Read current note' },
+  { outcome: 'unavailable', delayed: true, status: 'The private note is unavailable.', next: 'Read current note' },
+  { outcome: 'lost', delayed: true, status: 'The change is not confirmed. Check the current note.', next: 'Check' },
+] as const)('announces one ordinary note outcome after $outcome (delayed: $delayed)', async ({ outcome, delayed, status, next }) => {
+  enableCompanyNotes();
+  // This is private note text, never evidence of a successful Save.
+  const text = 'Private note saved.';
+  const editor = id(414);
+  const response = deferred<unknown>();
+  const result = outcome === 'recorded' ? { status: outcome, editor: id(415) } : { status: outcome };
+  const call = vi.fn<Invoke>(async (command, args) => {
+    if (command === 'read_followed_companies_shelf') return { status: 'available', companies: [railCompany] };
+    if (command === 'read_followed_company') return beforeOfficialCheck;
+    if (command === 'visit_company_note') {
+      const input = args?.input as { action: string };
+      if (input.action === 'open-company') return { status: 'ready', editor, text: null };
+      if (input.action === 'save') return delayed ? response.promise : result;
+      if (input.action === 'check') return { status: 'ready', editor: id(416), text };
+    }
+    return nativeCompanyRoute(command);
+  });
+  const requests = () => call.mock.calls.filter(([name]) => name === 'visit_company_note');
+  const progress = () => [...root.querySelectorAll('[role="status"],[aria-live="polite"]')]
+    .filter(node => node.textContent === 'Saving private note…');
+  await openCompanyDetail(call, railCompany, false);
+  await vi.waitFor(() => expect(companyButton('Open private note')).toBeTruthy());
+  pressPrivateNote('Open private note');
+  await vi.waitFor(() => expect(companyButton('Add note')).toBeTruthy());
+  pressPrivateNote('Add note');
+  const field = companyField<HTMLTextAreaElement>('Your private note', text);
+  const region = field.closest('section')!;
+  const confirmation = region.querySelector('[role="status"]')!;
+  const save = pressPrivateNote('Save note');
+  if (delayed) {
+    await vi.waitFor(() => expect(requests()).toHaveLength(2));
+    expect(progress()).toHaveLength(1);
+    expect(progress()[0].closest('[aria-busy="true"],[hidden],[aria-hidden="true"]')).toBeNull();
+    expect(region.getAttribute('aria-busy')).toBe('true');
+    expect(save.closest('[aria-busy="true"]')).not.toBe(region);
+    expect(save.closest('[aria-busy="true"]')).not.toBeNull();
+    expect(confirmation.textContent).toBe('');
+    expect(field.value).toBe(text);
+    expect(field.readOnly).toBe(true);
+    expect(region.textContent).toContain('Alder Works · alder.example · Rail');
+    expect(region.textContent).toContain('Only you see this note.');
+    expect(document.activeElement).toBe(save);
+    save.click();
+    companyButton('Go back to the list').click();
+    expect(field.isConnected).toBe(true);
+    expect(requests()).toHaveLength(2);
+    if (outcome === 'lost') response.reject(new Error('Synthetic missing reply'));
+    else response.resolve(result);
+  }
+  await vi.waitFor(() => expect(confirmation.textContent).toBe(status));
+  expect(confirmation.isConnected).toBe(true);
+  expect(region.getAttribute('aria-busy')).not.toBe('true');
+  expect(companyButton(next).closest('[aria-busy="true"]')).toBeNull();
+  expect(progress()).toHaveLength(0);
+  expect([...root.querySelectorAll('[role="status"],[aria-live="polite"]')]
+    .filter(node => node.textContent === 'Private note saved.')).toEqual(outcome === 'recorded' ? [confirmation] : []);
+  expect(requests().slice(1)).toEqual([
+    ['visit_company_note', { input: { entry: id(3), action: 'save', location: 'company', editor, text } }],
+  ]);
+  if (outcome === 'recorded') {
+    expect(region.querySelector('textarea')).toBeNull();
+    expect(region.querySelector('.private-experience-text')?.textContent).toBe(text);
+  } else if (outcome === 'invalid') {
+    expect(region.querySelector('textarea')?.value).toBe(text);
+  } else if (outcome === 'lost') {
+    expect(region.querySelector('.private-experience-text')).toBeNull();
+    pressPrivateNote('Check');
+    await vi.waitFor(() => expect(confirmation.textContent).toBe('Private note saved.'));
+    expect(requests().at(-1)).toEqual([
+      'visit_company_note', { input: { entry: id(3), action: 'check', location: 'company', editor } },
+    ]);
+    expect(requests()).toHaveLength(3);
+  }
+});
+
 it('keeps the original ordinary Check when a save settles after hiding', async () => {
   enableCompanyNotes();
   const response = deferred<unknown>();

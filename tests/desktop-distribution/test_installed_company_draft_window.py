@@ -489,6 +489,116 @@ class CompanyDraftWindowTests(unittest.TestCase):
                                                   original, driver.NOTE)
                 app.key.assert_not_called()
 
+    def test_private_note_save_requires_one_positive_bound_observation_and_one_complete_read(self):
+        company = driver.company_heading(driver.ORIGINAL)
+        saved_text = 'Private note saved.'
+        saving_text = 'Saving private note…'
+        for fault in ('immediate', 'delayed', 'changed editor', 'substituted editor', 'replacement company',
+                      'moved note', 'same-name peer', 'competing status', 'lost reply', 'misleading note text',
+                      'unsettled', 'replaced final status', 'different final text', 'missing Edit'):
+            with self.subTest(fault=fault):
+                app = Mock()
+                app._word_draft_exact_inventory = False
+
+                def tree(state):
+                    records = [
+                        row((0,), 'landmark', driver.COMPANY_REGION),
+                        row((0, 0), 'heading', company),
+                        row((0, 1), 'landmark', driver.NOTE_REGION),
+                        row((0, 1, 0), 'heading', driver.NOTE_REGION),
+                        row((0, 1, 1), 'paragraph', company),
+                        row((0, 1, 2), 'paragraph', driver.NOTE_PRIVACY),
+                    ]
+                    if state == 'editing':
+                        field = row((0, 1, 3, 0), 'entry', 'Your private note')
+                        field.update(raw_note=driver.NOTE, description=company + ' ' + driver.NOTE_PRIVACY,
+                                     note_description_targets=((0, 1, 1), (0, 1, 2)))
+                        field['states'].add('EDITABLE')
+                        save = row((0, 1, 3, 1), 'push button', 'Save note')
+                        save['states'].add('FOCUSED')
+                        records.extend((field, save))
+                    elif state == 'busy':
+                        records[2]['states'].add('BUSY')
+                    elif state == 'confirmed':
+                        records.extend((row((0, 1, 3, 0), 'paragraph', text=driver.NOTE),
+                                        row((0, 1, 3, 1), 'push button', 'Edit note')))
+                    status = row((0, 1, 4), 'status', text=saved_text if state == 'confirmed' else '')
+                    records.append(status)
+                    if state == 'busy':
+                        records.append(row((0, 2), 'status', text=saving_text))
+                    for item in records:
+                        item['identity'] = item['path']
+                    return records
+
+                before, pending, busy, settled, final = (tree(state) for state in
+                                                        ('editing', 'editing', 'busy', 'confirmed', 'confirmed'))
+                pending[-2]['states'].discard('FOCUSED')
+                if fault == 'changed editor':
+                    pending[-3]['raw_note'] += ' changed'
+                elif fault == 'substituted editor':
+                    pending[-3]['identity'] = 'substitute'
+                elif fault == 'replacement company':
+                    settled[0]['identity'] = 'substitute'
+                elif fault == 'moved note':
+                    for item in settled[2:]:
+                        item['path'] = (0, 2, *item['path'][2:])
+                elif fault == 'same-name peer':
+                    settled[1]['name'] = driver.company_heading(driver.PEER)
+                elif fault == 'competing status':
+                    settled.append(dict(settled[-1], text=saving_text, identity='competitor', path=(0, 1, 5)))
+                elif fault == 'lost reply':
+                    settled[-1]['text'] = 'The change is not confirmed. Check the current note.'
+                elif fault == 'misleading note text':
+                    settled[-1]['text'] = ''
+                    settled[-3]['text'] = saved_text
+                elif fault == 'replaced final status':
+                    final[-1]['identity'] = 'substitute'
+                elif fault == 'different final text':
+                    final[-3]['text'] = driver.NOTE + ' changed'
+                elif fault == 'missing Edit':
+                    final.pop(-2)
+
+                probes = [pending, busy, settled] if fault == 'delayed' else (
+                    [pending] if fault in ('changed editor', 'substituted editor', 'unsettled') else [settled])
+                inspected = iter(probes)
+                current_time = 100
+
+                def passive(_, *, visit, surface, deadline):
+                    nonlocal current_time
+                    app.key.assert_called_once_with('Return')
+                    self.assertEqual(deadline, 115)
+                    observed = next(inspected)
+                    if fault == 'unsettled':
+                        current_time = 115
+                    return observed
+
+                def complete(_):
+                    app.key.assert_called_once_with('Return')
+                    self.assertIs(app._word_draft_exact_inventory, True)
+                    return final
+
+                with (patch.object(driver, 'press'), patch.object(driver, 'opened_note_evidence') as opened,
+                      patch.object(driver, 'focus', side_effect=(({'raw_note': '', 'identity': before[-3]['identity']}, before),
+                                                                 (before[-2], before))),
+                      patch.object(driver, 'write_note_text'), patch.object(driver, 'checked_note_text'),
+                      patch.object(driver, 'destination_tree', side_effect=passive) as observe,
+                      patch.object(driver, 'snapshot', side_effect=complete) as inventory,
+                      patch.object(driver.time, 'monotonic', side_effect=lambda: current_time),
+                      patch.object(driver.time, 'sleep')):
+                    if fault in ('immediate', 'delayed'):
+                        driver.private_save(app, company)
+                    else:
+                        with self.assertRaisesRegex(CheckFailure, '^company-draft-private-note-save-result-unconfirmed$'):
+                            driver.private_save(app, company)
+                app.key.assert_called_once_with('Return')
+                opened.assert_called_once()
+                self.assertEqual(observe.call_count, len(probes))
+                if fault in ('immediate', 'delayed', 'replaced final status', 'different final text', 'missing Edit'):
+                    inventory.assert_called_once_with(app)
+                else:
+                    inventory.assert_not_called()
+                self.assertIs(app._word_draft_exact_inventory, False)
+
     def test_unavailable_or_nonempty_raw_note_stops_before_typing(self):
         for raw in (None, ' '):
             with self.subTest(raw=raw):

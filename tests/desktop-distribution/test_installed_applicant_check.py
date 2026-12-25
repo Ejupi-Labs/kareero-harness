@@ -37,6 +37,23 @@ class RouteReceiptTests(unittest.TestCase):
             changed = {**receipt, 'observations': list(observations)}
             self.assertIsNone(check.valid_receipt(changed, route, pins, 0))
 
+    def test_note_save_result_refusal_is_closed_and_only_before_writer_confirmation(self):
+        route = check.DRAFT_ROUTE
+        pins = {**PINS, 'fixtureSha256': 'f' * 64}
+        expected = check.required_observations(route)
+        end = expected.index('company-identified') + 1
+        receipt = check.new_receipt(route, pins)
+        receipt.update(outcome='FAIL', reason='company-draft-private-note-save-result-unconfirmed',
+                       observations=list(expected[:end]),
+                       viewports=[{'width': 960, 'height': 700}] * 2,
+                       evidence={key: 'e' * 64 for key in ('enrollment', 'genesis', 'originals')})
+        self.assertEqual(check.valid_receipt(receipt, route, pins, 0), receipt)
+        for observations in (expected[:end - 1], expected[:end + 1], expected[:expected.index('reader-window') + 1]):
+            changed = {**receipt, 'observations': list(observations)}
+            self.assertIsNone(check.valid_receipt(changed, route, pins, 0))
+        changed = {**receipt, 'reason': 'company-draft-private-note-save-result-native-address'}
+        self.assertIsNone(check.valid_receipt(changed, route, pins, 0))
+
     def test_initial_note_tree_reasons_are_closed_and_bound_to_the_failed_writer_prefix(self):
         route = check.DRAFT_ROUTE
         pins = {**PINS, 'fixtureSha256': 'f' * 64}
