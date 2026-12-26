@@ -44,6 +44,29 @@ def card(saved=False):
     return tree
 
 
+CAPTION_SEPARATORS = (' ', '\t', '\n', '\r', '\r\n', '\u00a0', '\u202f', '\u2028', '\u2029')
+
+
+def caption_counts(tree):
+    for parent in tree:
+        children = [child for child in tree if child['parent'] == parent['id']]
+        parent['child_count'] = len(children)
+        for position, child in enumerate(children):
+            child['position'] = position
+
+
+def redundant_caption_card(before='', after=''):
+    tree = card()
+    member = tree[-2]
+    exact = member['name']
+    member['text'] = before + exact + after
+    caption = row('caption', 'member', 'paragraph')
+    caption['text'] = exact
+    tree.insert(-1, caption)
+    caption_counts(tree)
+    return tree
+
+
 def library(*, selected=True):
     caption = f'{FILE.filename} · DOCX Version {VERSION}'
     tree = [
@@ -225,6 +248,98 @@ class PacketWindow(unittest.TestCase):
                 result = actor.packet_card(tree, FILE, IDENTITY, False, PACKET)
                 self.assertEqual((result.packet_id, result.action['id']), (PACKET, 'action'))
 
+    def test_review_accepts_single_boundary_separators_on_the_owned_duplicate_caption(self):
+        for separator in CAPTION_SEPARATORS:
+            for before, after in ((separator, ''), ('', separator), (separator, '\u202f')):
+                with self.subTest(before=before, after=after):
+                    tree = redundant_caption_card(before, after)
+                    member = actor.packet_card(tree, FILE, IDENTITY, False, PACKET)
+                    self.assertEqual((member.packet_id, member.action['id']), (PACKET, 'action'))
+
+    def test_review_refuses_duplicate_caption_without_the_exact_item_and_leaf_proof(self):
+        for fault in (
+            'absent item name', 'different item name', 'absent caption', 'empty paragraph',
+            'changed paragraph name', 'decorated paragraph text', 'wrong native role', 'nonleaf paragraph',
+            'wrong item count', 'wrong paragraph count', 'hidden item', 'hidden paragraph', 'editable item',
+            'editable paragraph', 'foreign item', 'foreign paragraph', 'detached item', 'detached paragraph',
+            'hidden member sibling', 'hidden paragraph sibling',
+        ):
+            with self.subTest(fault=fault):
+                tree = redundant_caption_card('\r\n')
+                nodes = actor.cv.index_nodes(tree)
+                item, caption = nodes['member'], nodes['caption']
+                if fault == 'absent item name':
+                    item['name'] = ''
+                elif fault == 'different item name':
+                    item['name'] += ' changed'
+                elif fault == 'absent caption':
+                    tree.remove(caption)
+                    caption_counts(tree)
+                elif fault == 'empty paragraph':
+                    caption['text'] = ''
+                elif fault == 'changed paragraph name':
+                    caption['name'] = caption['text'] + ' changed'
+                elif fault == 'decorated paragraph text':
+                    caption['name'] = caption['text']
+                    caption['text'] += '\u202f'
+                elif fault == 'wrong native role':
+                    caption['native_role'] = 'section'
+                elif fault == 'nonleaf paragraph':
+                    tree.insert(-1, row('nested-leaf', 'caption', 'text', caption['text']))
+                    caption_counts(tree)
+                elif fault == 'wrong item count':
+                    item['child_count'] = 2
+                elif fault == 'wrong paragraph count':
+                    caption['child_count'] = 1
+                elif fault == 'hidden item':
+                    item['states'].remove('VISIBLE')
+                elif fault == 'hidden paragraph':
+                    caption['states'].remove('VISIBLE')
+                elif fault == 'editable item':
+                    item['states'].add('EDITABLE')
+                elif fault == 'editable paragraph':
+                    caption['states'].add('EDITABLE')
+                elif fault == 'foreign item':
+                    item['pid'] += 1
+                elif fault == 'foreign paragraph':
+                    caption['pid'] += 1
+                elif fault == 'detached item':
+                    item['actual_parent'] = 'card'
+                elif fault == 'detached paragraph':
+                    caption['actual_parent'] = 'members'
+                elif fault == 'hidden member sibling':
+                    tree.insert(-1, row('hidden-member', 'members', 'list item', item['name'], states=()))
+                    caption_counts(tree)
+                elif fault == 'hidden paragraph sibling':
+                    tree.insert(-1, row('hidden-caption', 'member', 'paragraph', caption['text'], states=()))
+                    caption_counts(tree)
+                with self.assertRaisesRegex(actor.CopyFailure, '^word-copy-review$'):
+                    actor.packet_card(tree, FILE, IDENTITY, False, PACKET)
+
+    def test_review_refuses_extra_or_interior_changes_to_duplicate_item_text(self):
+        for fault in ('double leading', 'double trailing', 'mixed separators', 'bullet', 'object',
+                      'vertical tab', 'zero-width space', 'interior space', 'interior line break',
+                      'different digest', 'duplicate caption'):
+            with self.subTest(fault=fault):
+                tree = redundant_caption_card()
+                item = actor.cv.index_nodes(tree)['member']
+                exact = item['name']
+                item['text'] = {
+                    'double leading': '  ' + exact,
+                    'double trailing': exact + '\n\n',
+                    'mixed separators': '\r\n\u00a0' + exact,
+                    'bullet': '• ' + exact,
+                    'object': '\ufffc' + exact,
+                    'vertical tab': '\v' + exact,
+                    'zero-width space': exact + '\u200b',
+                    'interior space': exact.replace(' · CV', '  · CV', 1),
+                    'interior line break': exact.replace(' · CV', '\n · CV', 1),
+                    'different digest': exact.replace(FILE.digest, 'b' * 64),
+                    'duplicate caption': exact + '\n' + exact,
+                }[fault]
+                with self.assertRaisesRegex(actor.CopyFailure, '^word-copy-review$'):
+                    actor.packet_card(tree, FILE, IDENTITY, False, PACKET)
+
     def test_native_review_refuses_conflicting_caption_names_and_text_values(self):
         for source in ('member', 'caption'):
             for exact_field, competing_field in (('name', 'text'), ('text', 'name')):
@@ -334,11 +449,14 @@ class PacketWindow(unittest.TestCase):
             if stage == 'save-packet':
                 return activate(journey, stage, selector, **kwargs)
 
-        for fault in ('decorated item', 'detached caption', 'changed list parent'):
+        for fault in ('decorated item', 'detached caption', 'changed list parent', 'changed duplicate text'):
             with self.subTest(fault=fault):
-                trees = [card() for _ in range(5)]
-                for tree in trees:
-                    tree.insert(-1, row('caption', 'member', 'paragraph', tree[-2]['name']))
+                if fault == 'changed duplicate text':
+                    trees = [redundant_caption_card('\r\n', '\u2028') for _ in range(5)]
+                else:
+                    trees = [card() for _ in range(5)]
+                    for tree in trees:
+                        tree.insert(-1, row('caption', 'member', 'paragraph', tree[-2]['name']))
                 for tree in trees[:3]:
                     tree[1]['states'].add('FOCUSED')
                 for tree in trees[3:]:
@@ -348,6 +466,8 @@ class PacketWindow(unittest.TestCase):
                     final['member']['text'] = '• ' + final['member']['name']
                 elif fault == 'detached caption':
                     final['caption']['actual_parent'] = 'card'
+                elif fault == 'changed duplicate text':
+                    final['member']['text'] += '\u2028'
                 else:
                     final['members']['actual_parent'] = 'title'
                 journey = Mock()
