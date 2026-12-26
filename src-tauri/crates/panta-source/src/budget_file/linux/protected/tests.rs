@@ -1,5 +1,6 @@
 use super::*;
-use private_sqlite::{PreparedPairResult, read_prepared_pair, write_prepared_pair};
+use crate::{RetainedSearches, ReviewedBrief};
+use private_sqlite::{PreparedPairResult, initialize_panta_history, read_panta_history};
 use std::{
     fs::{self, DirBuilder, OpenOptions},
     io::Write,
@@ -334,9 +335,13 @@ fn a_transient_write_or_competing_member_disputes_the_empty_pair() {
         assert_eq!(history.verify(), Err(UNAVAILABLE));
         assert!(!history.admit_content_writes());
         assert_eq!(
-            write_prepared_pair(pair, &history, |_| panic!(
-                "disputed history cannot reach SQLite rows"
-            )),
+            initialize_panta_history(
+                pair,
+                &history,
+                &history.binding(),
+                &uuid::Uuid::new_v4(),
+                |_| { panic!("disputed history cannot reach SQLite rows") }
+            ),
             PreparedPairResult::<()>::CheckOriginal,
         );
         contains_only_pair(&provider);
@@ -395,25 +400,34 @@ fn moving_an_ancestor_away_and_back_disputes_the_live_review_and_reader() {
     assert_eq!(cold(&profile, false).unwrap().binding(), reader.binding());
 }
 
-fn initialized() -> (TempDir, ProtectedHistory) {
+fn initialized() -> (TempDir, ProtectedHistory, uuid::Uuid) {
     let temp = tempdir().unwrap();
     let profile = temp.path();
-    let history =
-        ProtectedHistory::create(profile, review(profile, HistoryLayout::Missing)).unwrap();
-    assert_eq!(
-        write_prepared_pair(history.pair().unwrap(), &history, |rows| {
-            rows.execute("CREATE TABLE example (value INTEGER NOT NULL)", [])?;
-            rows.execute("INSERT INTO example VALUES (7)", [])?;
-            Ok(())
-        }),
-        PreparedPairResult::CommittedCandidate(()),
-    );
-    (temp, history)
+    let goal = uuid::Uuid::new_v4();
+    let mut retained = RetainedSearches::new(profile);
+    let charged = retained
+        .with_current_goal(
+            goal,
+            |_, _| Ok(()),
+            |current| {
+                let reviewed = current
+                    .review_start(
+                        ReviewedBrief::new("research", None, None, false).unwrap(),
+                        true,
+                        1,
+                    )?
+                    .unwrap();
+                current.reserve_start(reviewed.consent, 1)
+            },
+        )
+        .unwrap();
+    let history = cold(profile, true).unwrap();
+    (temp, history, charged.consent)
 }
 
 #[test]
 fn a_real_prepared_commit_leaves_the_original_inactive_journal_for_read_only_reopen() {
-    let (root, writer) = initialized();
+    let (root, writer, consent) = initialized();
     let profile = root.path();
     let provider = profile.join(PROVIDER);
     let original = writer.binding();
@@ -432,11 +446,15 @@ fn a_real_prepared_commit_leaves_the_original_inactive_journal_for_read_only_reo
         rustix::fs::fcntl_getfl(pair.journal).unwrap() & OFlags::ACCMODE,
         OFlags::RDONLY
     );
-    let value = read_prepared_pair(pair, &reader, |rows| {
-        Ok(rows.query_row("SELECT value FROM example", [], |row| row.get::<_, i64>(0))?)
+    let value = read_panta_history(pair, &reader, &original, |rows| {
+        Ok(rows.query_row(
+            "SELECT count(*) FROM attempts WHERE consent=?1 AND state='in_flight'",
+            [consent.to_string()],
+            |row| row.get::<_, i64>(0),
+        )?)
     })
     .unwrap();
-    assert_eq!(value, 7);
+    assert_eq!(value, 1);
     assert_eq!(reader.binding(), original);
     assert_eq!(fs::read(journal).unwrap(), before);
     assert!(!legacy.exists());

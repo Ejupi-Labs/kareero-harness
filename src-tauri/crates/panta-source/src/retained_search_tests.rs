@@ -164,8 +164,7 @@ fn start_next_retry_negative_selection_and_dismissal_preserve_pristine_and_legac
     assert_eq!(files(old.path()), before);
 }
 #[test]
-fn public_retained_confirmation_holds_without_creating_or_charging_the_ledger() {
-    let pristine = tempdir().unwrap();
+fn public_retained_confirmation_leaves_legacy_and_previous_retained_ledgers_unchanged() {
     let (legacy, original, _) = legacy();
     let retained = tempdir().unwrap();
     let selected = goal();
@@ -178,7 +177,6 @@ fn public_retained_confirmation_holds_without_creating_or_charging_the_ledger() 
 
     let now = START + 60_001;
     for (root, expected) in [
-        (pristine.path(), None),
         (legacy.path(), None),
         (retained.path(), Some(committed.consent)),
     ] {
@@ -532,16 +530,19 @@ fn copied_ledger_and_replaced_or_missing_private_paths_fail_closed() {
 }
 
 #[test]
-fn the_current_native_goal_guard_covers_passive_access_and_lasts_through_fixture_commit() {
+fn the_current_native_goal_guard_covers_passive_access_and_the_protected_first_debit() {
     struct Witness<'a> {
         profile: &'a Path,
         consent: Uuid,
     }
     impl Drop for Witness<'_> {
         fn drop(&mut self) {
-            let seen:bool=db(self.profile).query_row(
-                "SELECT EXISTS(SELECT 1 FROM attempts a JOIN collection_attempts x ON a.consent=x.consent WHERE a.consent=?1 AND a.state='in_flight')",
-                [self.consent.to_string()],|r|r.get(0)).unwrap();
+            let seen = protected_reader(self.profile).unwrap().unwrap().read(|rows| {
+                Ok(rows.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM attempts a JOIN collection_attempts x ON a.consent=x.consent WHERE a.consent=?1 AND a.state='in_flight')",
+                    [self.consent.to_string()], |row| row.get::<_, bool>(0),
+                )?)
+            }).unwrap();
             assert!(
                 seen,
                 "scope released before the original debit and link committed"
@@ -633,21 +634,9 @@ fn the_current_native_goal_guard_covers_passive_access_and_lasts_through_fixture
         ),
         Err(AccessError::NoCurrentReview)
     ));
-    assert_eq!(
-        searches
-            .with_current_goal(
-                selected,
-                |_, _| Ok(()),
-                |current| current.reserve_start(fresh.consent, START),
-            )
-            .unwrap_err(),
-        AccessError::LocalStateUnavailable
-    );
     assert!(files(dir.path()).is_empty());
-
-    // Exercise the held-goal lifetime and debit together on the isolated
-    // budget fixture. The public operation above cannot reach this writer.
-    searches
+    // The superseding native review remains the only first-write authority.
+    let charged = searches
         .with_current_goal(
             selected,
             |_, _| {
@@ -658,11 +647,14 @@ fn the_current_native_goal_guard_covers_passive_access_and_lasts_through_fixture
             },
             |current| {
                 assert_eq!(current.goal, fresh.goal);
-                let mut budget = Budget::open(dir.path())?;
-                commit_fixture_start(&mut budget, fresh.clone(), START)
+                current.reserve_start(fresh.consent, START)
             },
         )
         .unwrap();
+    assert_eq!(
+        charged._operation.reviewed_identity(),
+        (fresh.brief_id, &fresh.url)
+    );
     let prior = files(dir.path());
     let held = searches.with_current_goal(
         foreign,

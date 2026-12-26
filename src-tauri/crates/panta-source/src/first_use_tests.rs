@@ -143,6 +143,24 @@ async fn first_retained_confirmation_creates_one_protected_charge_and_cold_heade
             .unwrap()
             .is_empty()
     );
+    let original_shelf = cold
+        .with_current_goal(goal, |_, _| Ok(()), |current| current.pin_shelf())
+        .unwrap();
+    let foreign_profile = tempdir().unwrap();
+    let mut foreign = RetainedSearches::new(foreign_profile.path());
+    assert_eq!(
+        foreign.with_current_goal(
+            goal,
+            |_, _| Ok(()),
+            |current| {
+                current.with_original_list(&original_shelf, |_| -> Result<(), AccessError> {
+                    panic!("another profile received the original protected shelf")
+                })
+            }
+        ),
+        Err(AccessError::LocalStateUnavailable),
+    );
+    assert!(!foreign_profile.path().join(DIRECTORY).exists());
     drop(cold);
     assert_eq!(fixture::material(profile.path()), protected);
 

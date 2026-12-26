@@ -796,7 +796,7 @@ mod tests {
 }
 
 #[test]
-fn an_unqualified_retained_writer_never_creates_a_fresh_budget_or_grants_transport() {
+fn a_refused_goal_never_creates_a_fresh_budget_or_grants_transport() {
     use crate::{RetainedSearches, ReviewedBrief};
     let root = tempfile::tempdir().unwrap();
     let mut searches = RetainedSearches::new(root.path());
@@ -817,10 +817,10 @@ fn an_unqualified_retained_writer_never_creates_a_fresh_budget_or_grants_transpo
         .unwrap();
     let charge = searches.with_current_goal(
         goal,
-        |_, _| Ok(()),
+        |_, _| Err::<(), _>(AccessError::NoCurrentReview),
         |current| current.reserve_start(preview.consent, 1),
     );
-    assert!(matches!(charge, Err(AccessError::LocalStateUnavailable)));
+    assert!(matches!(charge, Err(AccessError::NoCurrentReview)));
     assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
 }
 
