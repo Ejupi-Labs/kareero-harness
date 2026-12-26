@@ -156,8 +156,11 @@ describe('direct saved-search arrival in the goal session', () => {
       savedVacancySearchTerms: 'Separate model terms', terms: 'Earlier terms',
     };
     const screen = session(native, view, readChoices);
-    const focused: Element[] = [];
-    screen.host.addEventListener('focusin', event => focused.push(event.target as Element));
+    const focused: Array<{ target: Element; blockedBy: Element | null }> = [];
+    screen.host.addEventListener('focusin', event => {
+      const target = event.target as Element;
+      focused.push({ target, blockedBy: target.closest('[hidden], [inert]') });
+    });
     const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
     const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function(this: HTMLElement) {
       if (this.id === 'agent-saved-terms') return new DOMRect(30, 18, 200, 30);
@@ -169,7 +172,7 @@ describe('direct saved-search arrival in the goal session', () => {
       screen.mount();
       const input = terms(screen.host);
       expect(document.activeElement).toBe(input);
-      expect(focused).toEqual([input]);
+      expect(focused).toEqual([{ target: input, blockedBy: null }]);
       expect(input.closest('[hidden]')).toBeNull();
       expect(input.labels?.[0].textContent).toBe('Search terms for saved vacancies');
       expect(scroll).toHaveBeenCalledWith({ top: 66, behavior: 'instant' });
@@ -183,7 +186,7 @@ describe('direct saved-search arrival in the goal session', () => {
       choices.resolve(offline); await flush();
       reading.resolve(empty()); await flush();
       expect(document.activeElement).toBe(input);
-      expect(focused).toEqual([input]);
+      expect(focused).toEqual([{ target: input, blockedBy: null }]);
       expect([input.value, input.selectionStart, input.selectionEnd, input.selectionDirection])
         .toEqual(['Local query changed', 2, 8, 'backward']);
       expect(screen.button('Search saved vacancies').hasAttribute('aria-disabled')).toBe(false);
