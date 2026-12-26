@@ -230,6 +230,24 @@ run_route company-draft kareero-company-draft 2>&1
                 draft.actor(home, PINS, draft.SEED)
             run.assert_not_called()
 
+    def test_private_note_caption_refusals_belong_only_to_the_original_writing_boundary(self):
+        route = draft.ROUTE
+        expected = list(applicant.required_observations(route))
+        end = expected.index("company-identified") + 1
+        reasons = {f"company-draft-private-note-{phase}-{detail}" for phase in ("add", "editing")
+                   for detail in ("company-heading", "company-caption", "note-heading", "employer", "privacy")}
+        reasons.add("company-draft-private-note-editing-description")
+        receipt = applicant.new_receipt(route, PINS)
+        receipt.update(outcome="FAIL", viewports=[VIEW] * 2, observations=expected[:end],
+                       evidence={key: "a" * 64 for key in ("enrollment", "genesis", "originals")})
+        for reason in sorted(reasons):
+            with self.subTest(reason=reason):
+                failed = dict(receipt, reason=reason)
+                self.assertEqual(applicant.valid_receipt(failed, route, PINS, 0), failed)
+                for changed in (dict(reason=reason + "-private"), dict(outcome="PASS"),
+                                *(dict(observations=expected[:wrong]) for wrong in (end - 1, end + 1))):
+                    self.assertIsNone(applicant.valid_receipt(failed | changed, route, PINS, 0))
+
     def test_cannot_publish_an_incomplete_restart_or_a_foreign_receipt(self):
         route = draft.ROUTE
         receipt = applicant.new_receipt(route, PINS)

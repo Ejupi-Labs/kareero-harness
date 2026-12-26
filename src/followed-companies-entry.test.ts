@@ -3503,6 +3503,69 @@ it.each([
   }
 });
 
+it.each([railCompany, hotelCompany])('keeps the selected employer and $officialDomain caption through Add note', async company => {
+  enableCompanyNotes();
+  const hotelSource = {
+    ...source, name: hotelCompany.name, officialDomain: hotelCompany.officialDomain, qualifier: hotelCompany.qualifier,
+    sourceUrl: 'https://hotel.example/work', finalUrl: 'https://hotel.example/work',
+  };
+  const hotelDetail = { ...beforeOfficialCheck, company: hotelCompany, evidence: id(27), original: hotelSource, current: hotelSource };
+  const call = vi.fn<Invoke>(async (command, args) => {
+    if (command === 'read_followed_companies_shelf') return { status: 'available', companies: [railCompany, hotelCompany] };
+    if (command === 'read_followed_company') {
+      expect((args?.input as { company: string }).company).toBe(company.company);
+      return company === railCompany ? beforeOfficialCheck : hotelDetail;
+    }
+    if (command === 'visit_company_note') return { status: 'ready', editor: id(410), text: null };
+    return nativeCompanyRoute(command);
+  });
+
+  await openCompanyDetail(call, company, false);
+  await vi.waitFor(() => expect(companyButton('Open private note')).toBeTruthy());
+  pressPrivateNote('Open private note');
+  await vi.waitFor(() => expect(companyButton('Add note')).toBeTruthy());
+  const pane = root.querySelector('.company-pane')!;
+  const heading = pane.querySelector(':scope > h2')!;
+  const caption = heading.nextElementSibling;
+  const note = pane.querySelector('.private-experience')!;
+  const noteHeading = note.querySelector(':scope > h3')!;
+  const employer = noteHeading.nextElementSibling!;
+  const privacy = employer.nextElementSibling!;
+
+  function expectOriginalPane() {
+    expect(root.querySelector('.company-pane')).toBe(pane);
+    expect([...pane.querySelectorAll(':scope > h2')]).toEqual([heading]);
+    expectCompanyIdentity(heading, company);
+    expect(heading.textContent).toBe(company.name);
+    expect([...pane.querySelectorAll(':scope > p.company-row-identity')]).toEqual([caption]);
+    expect(heading.nextElementSibling).toBe(caption);
+    expect(caption?.textContent).toBe(company.officialDomain + ' · ' + company.qualifier);
+    expect(pane.querySelector('.private-experience')).toBe(note);
+    expect(note.querySelector(':scope > h3')).toBe(noteHeading);
+    expect(noteHeading.textContent).toBe('Private note');
+    expect(noteHeading.nextElementSibling).toBe(employer);
+    expect(employer.nextElementSibling).toBe(privacy);
+    expect(employer.textContent).toBe([company.name, company.officialDomain, company.qualifier].join(' · '));
+    expect(privacy.textContent).toBe('Only you see this note. Saving it has no effect on searches.');
+  }
+
+  expectOriginalPane();
+  pressPrivateNote('Add note');
+  expectOriginalPane();
+  const fields = [...note.querySelectorAll('textarea')];
+  expect(fields).toHaveLength(1);
+  const field = fields[0];
+  expect(field.labels?.[0].textContent).toBe('Your private note');
+  expect(field.value).toBe('');
+  expect(document.activeElement).toBe(field);
+  expect(field.getAttribute('aria-describedby')?.split(/\s+/)
+    .map(reference => document.getElementById(reference))).toEqual([employer, privacy]);
+  const evidence = company === railCompany ? beforeOfficialCheck.evidence : hotelDetail.evidence;
+  expect(call.mock.calls.filter(([command]) => command === 'visit_company_note')).toEqual([
+    ['visit_company_note', { input: { entry: id(3), action: 'open-company', evidence } }],
+  ]);
+});
+
 it('keeps the original ordinary Check when a save settles after hiding', async () => {
   enableCompanyNotes();
   const response = deferred<unknown>();

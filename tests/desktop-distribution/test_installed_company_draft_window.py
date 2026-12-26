@@ -1003,6 +1003,118 @@ class CompanyDraftWindowTests(unittest.TestCase):
                 app.key.assert_called_once_with("Return")
                 self.assertFalse(app._word_draft_exact_inventory)
 
+        def pane(state, projection):
+            tree = inventory(state)
+            heading = tree[1]
+            heading.update(path=(0, 0, 0), identity="company-title")
+            if projection == "split":
+                heading["text"] = driver.COMPANY
+            elif projection == "combined":
+                heading["text"] = company
+            if projection == "split":
+                caption = row((0, 0, 1), "paragraph", text=driver.identity_label(driver.ORIGINAL))
+                caption["identity"] = "company-caption"
+                tree.append(caption)
+            wrapper = row((0, 0), "section")
+            wrapper["identity"] = "company-header"
+            tree.append(wrapper)
+            return sorted(tree, key=lambda node: node["path"])
+
+        cases = (
+            ("add", "wrong accessible name", "company-heading"),
+            ("add", "wrong name and qualifier", "company-heading"),
+            ("add", "wrong short heading", "company-heading"),
+            ("add", "short name alone", "company-heading"),
+            ("add", "wrong qualifier", "company-caption"),
+            ("add", "namesake caption", "company-caption"),
+            ("add", "missing caption", "company-caption"),
+            ("add", "duplicate caption", "company-caption"),
+            ("add", "moved caption", "company-caption"),
+            ("add", "wrong note heading", "note-heading"),
+            ("add", "wrong employer", "employer"),
+            ("add", "wrong privacy", "privacy"),
+            ("editing", "wrong accessible name", "company-heading"),
+            ("editing", "wrong qualifier", "company-caption"),
+            ("editing", "replaced caption", "company-caption"),
+            ("editing", "changed note owner", "control"),
+            ("editing", "crossed descriptions", "description"),
+            ("editing", "wrong description text", "description"),
+            ("final", "replaced caption", "company-caption"),
+        )
+        for stage, fault, code in (*cases, (None, "split", None), (None, "combined", None), (None, "name only", None)):
+            with self.subTest(stage=stage, fault=fault):
+                app = Mock()
+                app._word_draft_exact_inventory = False
+                projection = "split" if stage else fault
+                before, ready, final = (pane(state, projection) for state in ("reading", "editing", "editing"))
+                damaged = {"add": before, "editing": ready, "final": final}.get(stage)
+                if damaged is not None:
+                    heading = next(node for node in damaged if node["identity"] == "company-title")
+                    caption = next(node for node in damaged if node["identity"] == "company-caption")
+                    if fault == "wrong accessible name":
+                        heading["name"] = driver.company_heading(driver.PEER)
+                    elif fault == "wrong name and qualifier":
+                        heading["name"] = driver.company_heading(driver.PEER)
+                        caption["text"] = driver.ORIGINAL + " · /different"
+                    elif fault == "wrong short heading":
+                        heading["text"] = "Other company name"
+                    elif fault == "short name alone":
+                        heading["name"] = driver.COMPANY
+                    elif fault == "wrong qualifier":
+                        caption["text"] = driver.ORIGINAL + " · /different"
+                    elif fault == "namesake caption":
+                        caption["text"] = driver.identity_label(driver.PEER)
+                    elif fault == "missing caption":
+                        damaged.remove(caption)
+                    elif fault == "duplicate caption":
+                        damaged.append(dict(caption, path=(0, 0, 2), identity="second caption"))
+                    elif fault == "moved caption":
+                        caption["path"] = (0, 0, 2)
+                    elif fault == "replaced caption":
+                        caption["identity"] = "same-text caption replacement"
+                    elif fault == "wrong note heading":
+                        next(node for node in damaged if node["path"] == (0, 1, 0))["name"] = "Other note"
+                    elif fault == "wrong employer":
+                        next(node for node in damaged if node["path"] == (0, 1, 1))["name"] = driver.company_heading(driver.PEER)
+                    elif fault == "wrong privacy":
+                        next(node for node in damaged if node["path"] == (0, 1, 2))["name"] = "Other privacy"
+                    elif fault == "changed note owner":
+                        next(node for node in damaged if node["path"] == (0, 1))["identity"] = "replacement note region"
+                    else:
+                        field = next(node for node in damaged if node["name"] == "Your private note")
+                        if fault == "crossed descriptions":
+                            field["note_description_targets"] = tuple(reversed(field["note_description_targets"]))
+                        else:
+                            field["description"] = driver.company_heading(driver.PEER) + " " + driver.NOTE_PRIVACY
+
+                add = next(node for node in before if node["name"] == "Add note")
+                with (patch.object(driver, "press"), patch.object(driver, "opened_note_evidence"),
+                      patch.object(driver, "focus", return_value=(add, before)),
+                      patch.object(driver, "snapshot", side_effect=[ready, final]) as observe,
+                      patch.object(driver, "keyboard"),
+                      patch.object(driver.time, "monotonic", return_value=100),
+                      patch.object(driver.time, "sleep") as pause,
+                      patch.object(driver, "write_note_text") as write,
+                      patch.object(driver, "checked_note_text"),
+                      patch.object(driver, "save_verified_note", return_value=(None, 115)) as save,
+                      patch.object(driver, "await_note_save")):
+                    if code is None:
+                        driver.private_save(app, company)
+                        write.assert_called_once_with(app, driver.NOTE)
+                        save.assert_called_once()
+                    else:
+                        phase = "add" if stage == "add" else "editing"
+                        with self.assertRaisesRegex(CheckFailure, f"^company-draft-private-note-{phase}-{code}$"):
+                            driver.private_save(app, company)
+                        write.assert_not_called()
+                        save.assert_not_called()
+                    pause.assert_not_called()
+                    self.assertEqual(observe.call_count, 0 if stage == "add" else 1 if stage == "editing" else 2)
+                if stage == "add":
+                    app.key.assert_not_called()
+                else:
+                    app.key.assert_called_once_with("Return")
+
     def test_both_company_cues_include_the_verified_path(self):
         for domain in ("alder.example", "other-alder.example"):
             self.assertEqual(driver.identity_label(domain), domain + " · /works")
