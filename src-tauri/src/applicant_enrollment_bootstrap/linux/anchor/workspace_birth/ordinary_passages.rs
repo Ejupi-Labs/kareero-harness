@@ -243,6 +243,13 @@ pub(crate) struct FirstPassageReservation {
     pub requested_configuration: Hash,
 }
 
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "Only the isolated actor can request admission until publication and recovery are qualified"
+    )
+)]
 pub(crate) fn reserve_confirmed(
     root: &Path,
     lookup: &Lookup,
