@@ -119,6 +119,12 @@
   background: var(--surface);
 }
 .packet-word-copy-local > p:first-child { margin-block: 0 .55rem; }
+.packet-word-copy-receipt > button {
+  display: block;
+  inline-size: fit-content;
+  max-inline-size: 100%;
+  white-space: normal;
+}
 .packet-word-copy-local [role=status]:not(:empty) { margin-block: .35rem .65rem; }
 .packet-attachment-location { min-inline-size: 0; margin-block-start: .65rem; overflow-wrap: anywhere; }
 .packet-attachment-location h3 { margin-block: 0 .3rem; }
