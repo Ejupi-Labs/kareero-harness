@@ -138,12 +138,7 @@ async fn read_response(
             .filter(|v| v.len() <= 256)
             .map(str::to_owned)
     };
-    let request_id = short("x-request-id").filter(|s| {
-        !s.is_empty()
-            && s.len() <= 128
-            && s.bytes()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.' | b':'))
-    });
+    let request_id = short("x-request-id").filter(|s| valid_request_id(s));
     let content_type = short("content-type");
     // Preserve Retry-After even for a slow or non-JSON error body. The body of
     // an unsuccessful response contains no listing evidence and is never needed.
@@ -493,4 +488,12 @@ mod tests {
         assert!(reply.body.is_empty());
         writer.await.unwrap();
     }
+}
+
+pub(crate) fn valid_request_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.' | b':'))
 }

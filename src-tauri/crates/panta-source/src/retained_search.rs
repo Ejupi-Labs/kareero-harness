@@ -824,3 +824,11 @@ fn unqualified_retained_operations_leave_the_original_budget_untouched() {
     assert_eq!(outcome, Err(AccessError::LocalStateUnavailable));
     assert_eq!(std::fs::read(path).unwrap(), original);
 }
+
+#[cfg(test)]
+#[path = "retained_outcome_tests.rs"]
+mod retained_outcome_tests;
+
+#[cfg(test)]
+#[path = "retained_outcome.rs"]
+mod retained_outcome;
