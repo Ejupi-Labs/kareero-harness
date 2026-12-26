@@ -196,6 +196,57 @@ impl Entries {
         display: Uuid,
         reference: &RetainedRowReference,
     ) -> Result<RetainedRowStatus, Unavailable> {
+        self.keep_while_displayed(
+            caller,
+            handle,
+            display,
+            reference,
+            #[cfg(test)]
+            || (),
+            #[cfg(test)]
+            false,
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn keep_retained_row_with_fixture_barrier(
+        &self,
+        caller: &Caller,
+        handle: Uuid,
+        display: Uuid,
+        reference: &RetainedRowReference,
+        before_destination: impl FnOnce(),
+    ) -> Result<RetainedRowStatus, Unavailable> {
+        self.keep_while_displayed(
+            caller,
+            handle,
+            display,
+            reference,
+            before_destination,
+            false,
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn keep_retained_row_losing_fixture_reply(
+        &self,
+        caller: &Caller,
+        handle: Uuid,
+        display: Uuid,
+        reference: &RetainedRowReference,
+    ) -> Result<RetainedRowStatus, Unavailable> {
+        self.keep_while_displayed(caller, handle, display, reference, || (), true)
+    }
+
+    fn keep_while_displayed(
+        &self,
+        caller: &Caller,
+        handle: Uuid,
+        display: Uuid,
+        reference: &RetainedRowReference,
+        #[cfg(test)] before_destination: impl FnOnce(),
+        #[cfg(test)] lose_reply: bool,
+    ) -> Result<RetainedRowStatus, Unavailable> {
         let mut state = self.0.lock().map_err(|_| Unavailable)?;
         let entry = eligible(&state, caller, handle)?;
         let visit = state.retained.visit.as_mut().ok_or(Unavailable)?;
@@ -243,6 +294,8 @@ impl Entries {
                         // Keep this shared provider read through commit and exact
                         // readback. A competing Forget needs the exclusive guard.
                         active.verify_shelf_origin(&shown.origin)?;
+                        #[cfg(test)]
+                        before_destination();
                         started = true;
                         selected
                             .keep(&caller.profile, page, row)
@@ -250,6 +303,12 @@ impl Entries {
                     },
                 )?;
                 active.verify_shelf_origin(&shown.origin)?;
+                #[cfg(test)]
+                if lose_reply {
+                    // Both real transactions and the original read have completed.
+                    // Discard only the acknowledgment, never the independent effect.
+                    return Err(AccessError::LocalStateUnavailable);
+                }
                 Ok(outcome)
             },
         );
