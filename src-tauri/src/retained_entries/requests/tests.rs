@@ -192,6 +192,11 @@ async fn retained_native_review_confirm_and_passive_open_use_each_original_perso
                 .review(&entries, &caller, || Ok(foreign))
                 .is_err()
         );
+        assert!(
+            dismiss(reviewed.consent)
+                .dismiss(&entries, &caller)
+                .is_err()
+        );
         assert!(!provider.exists());
         let reviewed = input("synthetic engineer")
             .review(&entries, &caller, || Ok(caller.clone()))

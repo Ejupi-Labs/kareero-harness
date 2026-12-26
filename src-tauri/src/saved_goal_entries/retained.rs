@@ -129,7 +129,7 @@ impl Entries {
         handle: Uuid,
         fields: RetainedReviewFields<'_>,
     ) -> Result<Option<RetainedReview>, Unavailable> {
-        self.review_retained_with(caller, handle, fields, false, |review| Ok(review))
+        self.review_retained_with(caller, handle, fields, false, Ok)
     }
 
     pub(crate) fn review_retained_request<T>(
