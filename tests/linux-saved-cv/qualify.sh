@@ -113,13 +113,18 @@ GIT_ALTERNATE_OBJECT_DIRECTORIES="$previous/.git/objects" \
 phase=BUILD
 export RUSTUP_TOOLCHAIN=1.96.0 CARGO_TARGET_DIR="$root/src-tauri/target"
 cargo metadata --manifest-path "$root/src-tauri/Cargo.toml" --locked --no-deps --format-version 1 >"$logs/metadata.json"
+# Only this candidate library test build uses the qualification profile.
+# Cargo artifact records omit overflow checks; the explicit Cargo argument supplies that control.
 cargo test --manifest-path "$root/src-tauri/Cargo.toml" --locked --package kareero --lib --no-run \
+  --config 'profile.test.package.kareero.opt-level=1' \
+  --config 'profile.test.package.kareero.debug-assertions=true' \
+  --config 'profile.test.package.kareero.overflow-checks=true' \
   --message-format=json >"$logs/cargo.jsonl" 2>"$logs/cargo.log"
 require_source
 
 phase=ARTIFACT
 python3 -B -E -s "$verifier/select_artifact.py" "$logs/metadata.json" "$logs/cargo.jsonl" \
-  "$root/src-tauri/Cargo.toml" "$CARGO_TARGET_DIR" >"$logs/selected"
+  "$root/src-tauri/Cargo.toml" "$CARGO_TARGET_DIR" --v9-current >"$logs/selected"
 mapfile -t selection <"$logs/selected"
 [[ ${#selection[@]} == 2 && ${selection[1]} =~ ^[0-9a-f]{64}$ ]]
 artifact=${selection[0]}; executable=${selection[1]}
