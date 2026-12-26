@@ -361,50 +361,55 @@ fn with_current_goal<T>(
 }
 
 impl Binding {
-    fn check(&self, entry: &Entry) -> Result<RetainedRowStatus, Unavailable> {
+    fn with_status<T>(
+        &self,
+        entry: &Entry,
+        decide: impl FnOnce(RetainedRowStatus) -> Result<T, Unavailable>,
+    ) -> Result<T, Unavailable> {
         if self.goal != entry.goal.id || self.profile != entry.goal.profile_identity()? {
             return Err(Unavailable);
         }
         let profile = &entry.caller.profile;
         let goal = self.goal.to_string();
         match &self.target {
-            Target::Match(id) => {
-                let saved = VacancyStore::new(profile)
-                    .check_retained_vacancy_id(self.profile, &goal, id)
-                    .map_err(|_| Unavailable)?;
-                Ok(if saved {
-                    RetainedRowStatus::Saved
-                } else {
-                    RetainedRowStatus::Missing
+            Target::Match(id) => VacancyStore::new(profile)
+                .with_retained_vacancy_id(self.profile, &goal, id, |saved| {
+                    decide(if saved {
+                        RetainedRowStatus::Saved
+                    } else {
+                        RetainedRowStatus::Missing
+                    })
+                    .map_err(|_| crate::vacancies::VacancyError::store())
                 })
-            }
+                .map_err(|_| Unavailable),
             Target::Source {
                 collection,
                 consent,
                 row,
                 tuple,
-            } => {
-                let outcome = pending_source_store::check_retained_source_id(
-                    RetainedProfile {
-                        root: profile,
-                        original: self.profile,
-                    },
-                    RecoverySource {
-                        goal: &goal,
-                        read: &format!("panta-retained-first:{collection}:{consent}"),
-                        operation: &self.operation.to_string(),
-                        row,
-                        tuple,
-                    },
-                )
-                .map_err(|_| Unavailable)?;
-                Ok(match outcome {
-                    Existing::Active(_) => RetainedRowStatus::SourceKept,
-                    Existing::Removed => RetainedRowStatus::SourceRemoved,
-                    Existing::Rejected => RetainedRowStatus::SourceAlreadyKept,
-                    Existing::Missing => RetainedRowStatus::Missing,
-                })
-            }
+            } => pending_source_store::with_retained_source_id(
+                RetainedProfile {
+                    root: profile,
+                    original: self.profile,
+                },
+                RecoverySource {
+                    goal: &goal,
+                    read: &format!("panta-retained-first:{collection}:{consent}"),
+                    operation: &self.operation.to_string(),
+                    row,
+                    tuple,
+                },
+                |outcome| {
+                    decide(match outcome {
+                        Existing::Active(_) => RetainedRowStatus::SourceKept,
+                        Existing::Removed => RetainedRowStatus::SourceRemoved,
+                        Existing::Rejected => RetainedRowStatus::SourceAlreadyKept,
+                        Existing::Missing => RetainedRowStatus::Missing,
+                    })
+                    .map_err(|_| crate::vacancies::VacancyError::store())
+                },
+            )
+            .map_err(|_| Unavailable),
         }
     }
 
@@ -435,12 +440,16 @@ impl Entries {
     ) -> Result<(Uuid, RetainedRowStatus), Unavailable> {
         let mut state = self.0.lock().map_err(|_| Unavailable)?;
         let entry = eligible(&state, caller, handle)?;
-        let proposal = with_current_goal(&entry, |recovery, _| {
+        let proposal = with_current_goal(&entry, |recovery, check_goal| {
             let recovery = recovery.ok_or(Unavailable)?;
             let record = recovery.goal_record(entry.goal.id, operation)?;
-            let status = record.binding.check(&entry)?;
-            record.check(&recovery.pin_record(operation)?)?;
             returning()?;
+            check_goal()?;
+            let status = record.binding.with_status(&entry, |status| {
+                record.check(&recovery.pin_record(operation)?)?;
+                check_goal()?;
+                Ok(status)
+            })?;
             Ok(RecoveryAcknowledgement {
                 consent: Uuid::new_v4(),
                 record,
@@ -500,12 +509,15 @@ impl Entries {
             let original = recovery.goal_record(entry.goal.id, operation)?;
             proposal.record.check(&original)?;
             after_recovery_guard();
-            if original.binding.check(&entry)? != proposal.status {
-                return Err(Unavailable);
-            }
             returning()?;
             check_goal()?;
-            recovery.retire(&proposal.record)
+            original.binding.with_status(&entry, |status| {
+                if status != proposal.status {
+                    return Err(Unavailable);
+                }
+                check_goal()?;
+                recovery.retire(&proposal.record)
+            })
         })
     }
 
@@ -604,14 +616,17 @@ impl Entries {
     ) -> Result<RetainedRowStatus, Unavailable> {
         let state = self.0.lock().map_err(|_| Unavailable)?;
         let entry = eligible(&state, caller, handle)?;
-        with_current_goal(&entry, |recovery, _| {
+        with_current_goal(&entry, |recovery, check_goal| {
             let recovery = recovery.ok_or(Unavailable)?;
             let record = recovery.goal_record(entry.goal.id, operation)?;
             after_recovery_guard();
-            let outcome = record.binding.check(&entry)?;
-            record.check(&recovery.pin_record(operation)?)?;
             returning()?;
-            Ok(outcome)
+            check_goal()?;
+            record.binding.with_status(&entry, |status| {
+                record.check(&recovery.pin_record(operation)?)?;
+                check_goal()?;
+                Ok(status)
+            })
         })
     }
 }

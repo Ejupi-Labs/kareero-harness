@@ -136,3 +136,56 @@ async fn returning_callback_cannot_release_an_unlinked_check_or_review_reference
         no_more_reads(&page).await;
     }
 }
+
+#[tokio::test]
+async fn destination_decision_holds_the_actual_source_snapshot_until_it_returns() {
+    use crate::vacancy_store::retained_destination::RetainedProfile;
+    let f = Fixture::new();
+    let caller = &f.caller;
+    let page = first_page(&f, false).await;
+    let view = released(&page.owner, caller, page.entry, page.selection);
+    page.owner
+        .keep_retained_row(caller, page.entry, view.display, &view.pending)
+        .unwrap();
+    let goal = f.first.to_string();
+    let sources = pending_source_store::list(&caller.profile, &goal).unwrap();
+    let [source] = sources.as_slice() else {
+        panic!("expected exactly the original source")
+    };
+    let operation = view.pending.operation.to_string();
+    let (row, tuple) = pending_source_store::recovery_source_ids(
+        &goal,
+        &source.read_id,
+        &source.lead.listing_id,
+        &operation,
+    );
+    let meta = fs::symlink_metadata(&caller.profile).unwrap();
+    let profile = RetainedProfile {
+        root: &caller.profile,
+        original: (meta.dev(), meta.ino()),
+    };
+    pending_source_store::with_retained_source_id(
+        profile,
+        pending_source_store::RecoverySource {
+            goal: &goal,
+            read: &source.read_id,
+            operation: &operation,
+            row: &row,
+            tuple: &tuple,
+        },
+        |status| {
+            assert!(matches!(status, pending_source_store::Existing::Active(_)));
+            assert!(pending_source_store::remove(&caller.profile, &goal, &source.id).is_err());
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert!(pending_source_store::remove(&caller.profile, &goal, &source.id).unwrap());
+    assert_eq!(
+        page.owner
+            .check_retained_recovery(caller, page.entry, view.pending.operation)
+            .unwrap(),
+        RetainedRowStatus::SourceRemoved
+    );
+    no_more_reads(&page).await;
+}

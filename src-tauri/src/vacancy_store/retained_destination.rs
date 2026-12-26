@@ -90,16 +90,30 @@ fn read_bound<T>(
     binding: &StoreFile,
     read: impl FnOnce(&Connection) -> Result<T, VacancyError>,
 ) -> Result<T, VacancyError> {
+    read_bound_with_decision(root, leaf, binding, read, Ok)
+}
+
+fn read_bound_with_decision<T, U>(
+    root: &Path,
+    leaf: &str,
+    binding: &StoreFile,
+    read: impl FnOnce(&Connection) -> Result<T, VacancyError>,
+    decide: impl FnOnce(T) -> Result<U, VacancyError>,
+) -> Result<U, VacancyError> {
     let mut db = open_bound_initialized_read(binding, root, leaf)?;
     original_handle(&db)?;
     let snapshot = db.transaction()?;
     let result = read(&snapshot)?;
     check_read_snapshot(binding, root, leaf)?;
     original_handle(&snapshot)?;
+    // Keep the original read transaction through the qualified local decision.
+    let response = decide(result)?;
+    check_read_snapshot(binding, root, leaf)?;
+    original_handle(&snapshot)?;
     snapshot.commit()?;
     check_read_snapshot(binding, root, leaf)?;
     original_handle(&db)?;
-    Ok(result)
+    Ok(response)
 }
 
 pub(crate) fn read<T>(
@@ -115,6 +129,39 @@ pub(crate) fn read<T>(
                 return Err(VacancyError::store());
             }
             Some(read_bound(profile.root, leaf, &binding, read)?)
+        }
+    };
+    profile.verify()?;
+    Ok(result)
+}
+
+pub(crate) fn read_with_decision<T, U>(
+    profile: RetainedProfile<'_>,
+    leaf: &str,
+    read: impl FnOnce(&Connection) -> Result<T, VacancyError>,
+    decide: impl FnOnce(Option<T>) -> Result<U, VacancyError>,
+) -> Result<U, VacancyError> {
+    profile.verify()?;
+    let result = match bind_optional(profile.root, leaf)? {
+        None => {
+            // No SQLite read lock exists for an absent file. Qualify absence
+            // on both sides of the decision without creating a database.
+            if bind_optional(profile.root, leaf)?.is_some() {
+                return Err(VacancyError::store());
+            }
+            let result = decide(None)?;
+            if bind_optional(profile.root, leaf)?.is_some() {
+                return Err(VacancyError::store());
+            }
+            result
+        }
+        Some(binding) => {
+            if binding.witness().map_err(|_| VacancyError::store())?.0 != profile.original {
+                return Err(VacancyError::store());
+            }
+            read_bound_with_decision(profile.root, leaf, &binding, read, |result| {
+                decide(Some(result))
+            })?
         }
     };
     profile.verify()?;
@@ -283,13 +330,14 @@ impl VacancyStore {
         .unwrap_or(false))
     }
 
-    pub(crate) fn check_retained_vacancy_id(
+    pub(crate) fn with_retained_vacancy_id<T>(
         &self,
         original: (u64, u64),
         goal: &str,
         vacancy: &str,
-    ) -> Result<bool, VacancyError> {
-        Ok(read(
+        decide: impl FnOnce(bool) -> Result<T, VacancyError>,
+    ) -> Result<T, VacancyError> {
+        read_with_decision(
             RetainedProfile {
                 root: &self.dir,
                 original,
@@ -340,8 +388,8 @@ impl VacancyStore {
                 }
                 Ok(true)
             },
-        )?
-        .unwrap_or(false))
+            |found| decide(found.unwrap_or(false)),
+        )
     }
 
     fn retained_match_in(db: &Connection, goal: &str, listing: &str) -> Result<bool, VacancyError> {

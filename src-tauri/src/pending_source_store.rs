@@ -16,8 +16,8 @@ use uuid::Uuid;
 mod retained;
 #[cfg(target_os = "linux")]
 pub(crate) use retained::{
-    RecoverySource, check_retained_source, check_retained_source_id,
-    keep_retained_source_with_commit, recovery_source_ids,
+    RecoverySource, check_retained_source, keep_retained_source_with_commit, recovery_source_ids,
+    with_retained_source_id,
 };
 
 #[cfg(all(test, target_os = "linux"))]

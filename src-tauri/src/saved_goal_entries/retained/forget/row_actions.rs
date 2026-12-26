@@ -427,6 +427,9 @@ impl Entries {
                         (barriers.after_publication)();
                         active.verify_shelf_origin(&shown.origin)?;
                         check_goal()?;
+                        recovery
+                            .verify(&binding)
+                            .map_err(|_| AccessError::LocalStateUnavailable)?;
                         started = true;
                         let effect = selected
                             .keep(
