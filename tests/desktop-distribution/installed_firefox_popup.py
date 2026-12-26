@@ -5211,6 +5211,27 @@ class FirefoxSession:
         except CheckFailure:
             raise CheckFailure(CLOSE_INPUT) from None
 
+    def request_close(self, deadline):
+        require(time.monotonic() < deadline, CLOSE_DEADLINE)
+        self.close_generation("firefox-close-before-generation")
+        reason = "firefox-close-before-window-focus"
+        window = self.window
+        require(isinstance(window, str) and re.fullmatch(r"0x[0-9a-fA-F]{1,8}", window), reason)
+        target = int(window, 16)
+        windows = self.owned_windows(reason)
+        require(target > 1 and len(windows) == 1 and windows[0][0] == window
+                and windows[0][2] == str(self.process.pid), reason)
+        require(self.x_focus(reason) == (target, target), reason)
+        self.close_generation("firefox-close-before-generation")
+
+        remaining = deadline - time.monotonic()
+        require(remaining > 0, CLOSE_DEADLINE)
+        try:
+            subprocess.run(("wmctrl", "-ic", window), capture_output=True, check=True, timeout=min(8, remaining))
+        except (OSError, subprocess.SubprocessError):
+            raise CheckFailure(CLOSE_INPUT) from None
+        require(time.monotonic() < deadline, CLOSE_DEADLINE)
+
     def close_grace(self, deadline):
         try:
             return self.process.wait(timeout=max(0, min(2, deadline - time.monotonic())))
@@ -5284,9 +5305,8 @@ class FirefoxSession:
                 "firefox-close-before-panel-reappearance")
         require(self.close_panel(self.closing_surface(bind_tabs=True), stage=QuitPermissionStage.FINAL) is None,
                 "firefox-close-before-panel-reappearance")
-        self.close_key("ctrl+q")
-
         deadline = time.monotonic() + 20
+        self.request_close(deadline)
         status = self.close_grace(deadline)
         if status is not None:
             self.confirm_closed(status)

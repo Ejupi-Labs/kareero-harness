@@ -101,7 +101,7 @@ DOCUMENT_STEPS = (*STEPS[:6], *PREPARE_STEPS, 'first-window-closed', 'first-reco
                   'second-window', *REOPEN_STEPS, 'second-window-closed',
                   'original-records-and-word-pair-verified', 'scope-retired')
 
-FIREFOX_SCHEMA = 'installed-firefox-listing-v2'
+FIREFOX_SCHEMA = 'installed-firefox-listing-v3'
 FIREFOX_STEPS = (
     "firefox-opened", "firefox-paired-addon-loaded", "firefox-fixture-opened",
     "firefox-unread-preview", "firefox-listing-reviewed", "firefox-native-grant-observed",
