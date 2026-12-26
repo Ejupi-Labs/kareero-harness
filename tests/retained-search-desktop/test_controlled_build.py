@@ -71,6 +71,10 @@ class ScopeTests(unittest.TestCase):
                       "inputs.check == 'installed-retained-search'", "persist-credentials: false",
                       "python3 -B tests/retained-search-desktop/controlled_build.py"):
             self.assertIn(token, job)
+        env, steps = job.split("    steps:\n")
+        self.assertNotIn("runner.environment", env)
+        self.assertEqual(steps.count("          CHECK_ENVIRONMENT: ${{ runner.environment }}"), 2)
+        self.assertIn("dbus-update-activation-environment", (root / "tests/retained-search-desktop/installed_trial.py").read_text())
         for token in ("upload-artifact", "actions/cache", "secrets.", "contents: write"):
             self.assertNotIn(token, job)
         runner = (root / "tests/retained-search-desktop/run_account.sh").read_text()
