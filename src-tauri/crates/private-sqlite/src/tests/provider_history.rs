@@ -94,3 +94,296 @@ fn a_general_writer_cannot_initialize_the_reserved_pair() {
     assert_eq!(store.leaf.metadata().unwrap().len(), 0);
     assert_eq!(journal.metadata().unwrap().len(), 0);
 }
+
+use rusqlite::params;
+use uuid::Uuid;
+const BINDING: [u8; 32] = [41; 32];
+
+#[derive(Default)]
+struct Current {
+    used: Cell<bool>,
+    refuse_write: bool,
+    refuse_close: bool,
+}
+impl PreparedPairCustody for Current {
+    fn originals_current(&self, at: PreparedPairUse) -> bool {
+        !(self.refuse_close && at == PreparedPairUse::AfterClose)
+    }
+    fn owns_empty_panta_history(&self) -> bool {
+        !self.used.get()
+    }
+    fn admit_content_writes(&self) -> bool {
+        !self.refuse_write && !self.used.replace(true)
+    }
+}
+
+fn first_rows(
+    rows: &PreparedRows<'_>,
+    consent: Uuid,
+    matching: bool,
+) -> Result<(), PrivateStoreUnavailable> {
+    let brief = Uuid::new_v4().to_string();
+    let collection = Uuid::new_v4().to_string();
+    let goal = Uuid::new_v4().to_string();
+    let linked = if matching {
+        brief.clone()
+    } else {
+        Uuid::new_v4().to_string()
+    };
+    rows.execute("INSERT INTO retained_collections(collection,goal,brief,provider,header,created) VALUES (?1,?2,?3,'Panta',?4,?5)",
+        params![collection,goal,linked,&b"review"[..],29])?;
+    rows.execute(
+        "INSERT INTO attempts(consent,brief,operation,started,state,retry_at,admission_version)
+        VALUES (?1,?2,?3,?4,'in_flight',0,3)",
+        params![consent.to_string(), brief, &[4u8; 32][..], 29],
+    )?;
+    rows.execute("UPDATE provider SET last_clock=?1 WHERE singleton=1", [29])?;
+    rows.execute(
+        "INSERT INTO collection_attempts(collection,consent,ordinal,origin) VALUES (?1,?2,1,?3)",
+        params![collection, consent.to_string(), &[5u8; 32][..]],
+    )?;
+    Ok(())
+}
+
+fn funded() -> (Original, Uuid) {
+    let store = Original::new();
+    let first = Uuid::new_v4();
+    let owner = Current::default();
+    let result = initialize_panta_history(
+        store.pair(&store.journal(true)),
+        &owner,
+        &BINDING,
+        &first,
+        |rows| first_rows(rows, first, true),
+    );
+    assert_eq!(result, PreparedPairResult::CommittedCandidate(()));
+    assert!(owner.used.get());
+    (store, first)
+}
+
+fn cold(store: &Original, binding: &[u8; 32]) -> Result<(String, String), PrivateStoreUnavailable> {
+    read_panta_history(
+        store.pair(&store.journal(false)),
+        &Unrelated,
+        binding,
+        |rows| {
+            assert!(
+                rows.execute("UPDATE provider SET last_clock=?1 WHERE singleton=1", [31])
+                    .is_err()
+            );
+            Ok(
+                rows.query_row("SELECT consent,state FROM attempts", [], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })?,
+            )
+        },
+    )
+}
+
+#[test]
+fn the_first_charge_survives_close_and_remains_bound_across_settlement() {
+    let (store, first) = funded();
+    assert_eq!(
+        cold(&store, &BINDING),
+        Ok((first.to_string(), "in_flight".into()))
+    );
+    assert!(cold(&store, &[0; 32]).is_err());
+    let owner = Current::default();
+    let result = write_panta_history(store.pair(&store.journal(true)), &owner, &BINDING, |rows| {
+        assert_eq!(
+            rows.execute(
+                "UPDATE attempts SET state=?1,retry_at=?2 WHERE consent=?3 AND state='in_flight'",
+                params!["finished", 0, first.to_string()]
+            )?,
+            1
+        );
+        rows.execute(
+            "UPDATE provider SET last_clock=?1,hold_until=max(hold_until,?2) WHERE singleton=1",
+            params![31, 0],
+        )?;
+        Ok(())
+    });
+    assert_eq!(result, PreparedPairResult::CommittedCandidate(()));
+    assert_eq!(
+        cold(&store, &BINDING),
+        Ok((first.to_string(), "finished".into()))
+    );
+    assert_eq!(
+        write_panta_history(
+            store.pair(&store.journal(true)),
+            &Unrelated,
+            &[0; 32],
+            |_| -> Result<(), _> { panic!("foreign binding reached application rows") }
+        ),
+        PreparedPairResult::RolledBack
+    );
+    assert_eq!(
+        initialize_panta_history(
+            store.pair(&store.journal(true)),
+            &Current::default(),
+            &BINDING,
+            &Uuid::new_v4(),
+            |_| -> Result<(), _> { panic!("reopened history initialized twice") }
+        ),
+        PreparedPairResult::CheckOriginal
+    );
+}
+
+#[test]
+fn missing_creation_witness_or_wrong_name_never_reaches_a_writer() {
+    let store = Original::new();
+    let first = Uuid::new_v4();
+    let journal = store.journal(true);
+    let refuse = |_: &PreparedRows<'_>| -> Result<(), PrivateStoreUnavailable> {
+        panic!("unexpected writer")
+    };
+    assert_eq!(
+        initialize_panta_history(store.pair(&journal), &Unrelated, &BINDING, &first, refuse),
+        PreparedPairResult::CheckOriginal
+    );
+    let guard = Current::default();
+    let mut renamed = store.pair(&journal);
+    renamed.main.leaf_name = "request-budget.sqlite3";
+    assert_eq!(
+        initialize_panta_history(renamed, &guard, &BINDING, &first, refuse),
+        PreparedPairResult::CheckOriginal
+    );
+    assert!(!guard.used.get());
+    assert_eq!(store.leaf.metadata().unwrap().len(), 0);
+    assert_eq!(journal.metadata().unwrap().len(), 0);
+}
+
+#[test]
+fn initial_schema_cannot_commit_without_a_complete_matching_first_charge() {
+    for defect in ["empty", "rollback", "brief", "consent", "missing-link"] {
+        let store = Original::new();
+        let guard = Current::default();
+        let first = Uuid::new_v4();
+        let result = initialize_panta_history(
+            store.pair(&store.journal(true)),
+            &guard,
+            &BINDING,
+            &first,
+            |rows| match defect {
+                "empty" => Ok(()),
+                "rollback" => {
+                    first_rows(rows, first, true)?;
+                    Err(PrivateStoreUnavailable)
+                }
+                "brief" => first_rows(rows, first, false),
+                "consent" => first_rows(rows, Uuid::new_v4(), true),
+                "missing-link" => {
+                    rows.execute("INSERT INTO attempts(consent,brief,operation,started,state,retry_at,admission_version) VALUES (?1,?2,?3,?4,'in_flight',0,3)",params![first.to_string(),Uuid::new_v4().to_string(),&[7u8;32][..],0])?;
+                    Ok(())
+                }
+                _ => unreachable!(),
+            },
+        );
+        assert_eq!(result, PreparedPairResult::RolledBack, "{defect}");
+        assert!(guard.used.get());
+        assert!(cold(&store, &BINDING).is_err());
+        assert_eq!(
+            initialize_panta_history(
+                store.pair(&store.journal(true)),
+                &guard,
+                &BINDING,
+                &first,
+                |rows| first_rows(rows, first, true)
+            ),
+            PreparedPairResult::CheckOriginal
+        );
+    }
+}
+
+#[test]
+fn disallowed_page_write_and_uncertain_close_do_not_release_the_candidate() {
+    for at_close in [false, true] {
+        let store = Original::new();
+        let guard = Current {
+            refuse_write: !at_close,
+            refuse_close: at_close,
+            ..Current::default()
+        };
+        let first = Uuid::new_v4();
+        let result = initialize_panta_history(
+            store.pair(&store.journal(true)),
+            &guard,
+            &BINDING,
+            &first,
+            |rows| first_rows(rows, first, true),
+        );
+        assert!(!matches!(result, PreparedPairResult::CommittedCandidate(_)));
+        if at_close {
+            assert_eq!(result, PreparedPairResult::CheckOriginal);
+            assert_eq!(
+                cold(&store, &BINDING),
+                Ok((first.to_string(), "in_flight".into()))
+            );
+        } else {
+            assert!(cold(&store, &BINDING).is_err());
+        }
+    }
+}
+
+#[test]
+fn application_rows_cannot_replace_accounting_or_control_the_pager() {
+    let (store, first) = funded();
+    let result = write_panta_history(
+        store.pair(&store.journal(true)),
+        &Unrelated,
+        &BINDING,
+        |rows| {
+            for sql in [
+                "BEGIN",
+                "COMMIT",
+                "ATTACH ':memory:' AS other",
+                "PRAGMA main.application_id=1",
+                "PRAGMA writable_schema=ON",
+                "PRAGMA main.journal_mode=DELETE",
+                "DROP INDEX one_in_flight",
+                "REINDEX brief_operations",
+                "DELETE FROM attempts",
+                "INSERT OR REPLACE INTO provider VALUES (1,0,0)",
+                "UPDATE retention_store SET binding=zeroblob(32)",
+                "CREATE TABLE other (id INTEGER)",
+                "UPDATE attempts SET state='finished' RETURNING started",
+            ] {
+                assert!(rows.execute(sql, []).is_err(), "{sql}");
+                assert!(rows.query_row(sql, [], |_| Ok(())).is_err(), "{sql}");
+            }
+            rows.execute("UPDATE provider SET last_clock=?1 WHERE singleton=1", [28])?;
+            Ok(())
+        },
+    );
+    assert_eq!(result, PreparedPairResult::RolledBack);
+    assert_eq!(
+        cold(&store, &BINDING),
+        Ok((first.to_string(), "in_flight".into()))
+    );
+}
+
+#[test]
+fn a_replaced_index_or_unexpected_table_cannot_authorize_existing_rows() {
+    for change in [
+        "DROP INDEX one_in_flight; CREATE INDEX one_in_flight ON attempts(state)",
+        "CREATE TABLE extra(v INTEGER)",
+        "PRAGMA user_version=1",
+        "PRAGMA foreign_keys=OFF; DELETE FROM attempts",
+    ] {
+        let (store, _) = funded();
+        let path = store.temporary.path().join(DIRECTORY);
+        // Model a separately altered disk image before any new admission.
+        let db = Connection::open(path.join(MAIN)).unwrap();
+        db.execute_batch("PRAGMA journal_mode=PERSIST").unwrap();
+        db.execute_batch(change).unwrap();
+        db.close().unwrap();
+        assert!(cold(&store, &BINDING).is_err(), "{change}");
+        let result = write_panta_history(
+            store.pair(&store.journal(true)),
+            &Unrelated,
+            &BINDING,
+            |_| -> Result<(), _> { panic!("unrecognized schema reached write callback") },
+        );
+        assert!(!matches!(result, PreparedPairResult::CommittedCandidate(_)));
+    }
+}

@@ -972,11 +972,11 @@ pub use linux::{
     MailAdmissionClock, MailAdmissionCommit, MailAdmissionPhase, MailHistoryBinding,
     MailStoreBinding, PacketReadPhase, PreparedPair, PreparedPairCustody, PreparedPairResult,
     PreparedPairUse, PreparedRows, PrivateStore, VacancyReadPhase, commit_mail_admission,
-    read_application_history, read_application_history_with_file_check,
-    read_original_campaign_packet, read_original_campaign_vacancy, read_prepared_pair,
-    read_snapshot, read_snapshot_with_campaign_assessments, read_snapshot_with_file_check,
-    with_existing_mail_snapshots, with_original_mail_catalog, with_original_mail_history,
-    write_prepared_pair,
+    initialize_panta_history, read_application_history, read_application_history_with_file_check,
+    read_original_campaign_packet, read_original_campaign_vacancy, read_panta_history,
+    read_prepared_pair, read_snapshot, read_snapshot_with_campaign_assessments,
+    read_snapshot_with_file_check, with_existing_mail_snapshots, with_original_mail_catalog,
+    with_original_mail_history, write_panta_history, write_prepared_pair,
 };
 
 #[cfg(all(test, target_os = "linux"))]

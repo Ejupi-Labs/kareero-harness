@@ -1,6 +1,10 @@
 //! A single existing prepared database with its independently held PERSIST journal.
 //! The caller owns the account, consent, namespace and the domain's row format.
 use super::*;
+
+mod panta_history;
+pub use panta_history::{initialize_panta_history, read_panta_history, write_panta_history};
+
 use rusqlite::{Params, Row};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -20,6 +24,14 @@ pub enum PreparedPairUse {
 /// facility. A cold reader holds its independently admitted historical owner.
 pub trait PreparedPairCustody {
     fn originals_current(&self, at: PreparedPairUse) -> bool;
+
+    /// A one-use witness from exclusive creation of both original provider
+    /// files. The ordinary pair contract cannot authorize their initialization.
+    /// Keep it live through the exclusive lock and consume it in the first
+    /// `admit_content_writes` callback.
+    fn owns_empty_panta_history(&self) -> bool {
+        false
+    }
 
     /// Called once per writer, immediately before the first content mutation of
     /// the held pair. Both original Unix files must be attached to the pager and
@@ -48,10 +60,22 @@ pub enum PreparedPairResult<T> {
 
 /// The domain can bind values and read rows in one already-owned transaction.
 /// Only the facility can complete the transaction or change the connection.
-pub struct PreparedRows<'a>(&'a Connection);
+pub struct PreparedRows<'a> {
+    db: &'a Connection,
+    permitted_changes: Option<&'static [&'static str]>,
+}
 impl PreparedRows<'_> {
     pub fn execute(&self, sql: &str, params: impl Params) -> rusqlite::Result<usize> {
-        self.0.execute(sql, params)
+        if let Some(permitted) = self.permitted_changes
+            && !permitted.iter().any(|statement| {
+                statement
+                    .split_ascii_whitespace()
+                    .eq(sql.split_ascii_whitespace())
+            })
+        {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        self.db.execute(sql, params)
     }
 
     pub fn query_row<T>(
@@ -60,7 +84,15 @@ impl PreparedRows<'_> {
         params: impl Params,
         read: impl FnOnce(&Row<'_>) -> rusqlite::Result<T>,
     ) -> rusqlite::Result<T> {
-        self.0.query_row(sql, params, read)
+        if self.permitted_changes.is_some() {
+            // A query with RETURNING must not bypass a fixed mutation list.
+            let mut statement = self.db.prepare(sql)?;
+            if !statement.readonly() {
+                return Err(rusqlite::Error::InvalidQuery);
+            }
+            return statement.query_row(params, read);
+        }
+        self.db.query_row(sql, params, read)
     }
 }
 
@@ -218,9 +250,28 @@ pub fn write_prepared_pair<T>(
     guard: &impl PreparedPairCustody,
     change: impl FnOnce(&PreparedRows<'_>) -> Result<T, PrivateStoreUnavailable>,
 ) -> PreparedPairResult<T> {
+    if panta_history::reserved(&pair.main) {
+        return PreparedPairResult::CheckOriginal;
+    }
+    change_pair(pair, guard, |db| {
+        db.authorizer(Some(domain_write))?;
+        change(&PreparedRows {
+            db,
+            permitted_changes: None,
+        })
+    })
+}
+
+// Only this module and fixed, internal admission paths can install a writer
+// authorizer. A domain closure never receives the connection or pager handle.
+fn change_pair<T>(
+    pair: PreparedPair<'_>,
+    guard: &impl PreparedPairCustody,
+    change: impl FnOnce(&Connection) -> Result<T, PrivateStoreUnavailable>,
+) -> PreparedPairResult<T> {
     fn transact<T>(
         mut connection: PairConnection<'_>,
-        change: impl FnOnce(&PreparedRows<'_>) -> Result<T, PrivateStoreUnavailable>,
+        change: impl FnOnce(&Connection) -> Result<T, PrivateStoreUnavailable>,
     ) -> Result<PreparedPairResult<T>, PrivateStoreUnavailable> {
         let db = &mut connection.db;
         // The pager owns one existing pair with ordinary Unix locks.
@@ -238,8 +289,7 @@ pub fn write_prepared_pair<T>(
             "PRAGMA main.synchronous=FULL; PRAGMA main.journal_size_limit=-1; BEGIN EXCLUSIVE",
         )?;
         connection.scope.verify(db, &mut || true)?;
-        db.authorizer(Some(domain_write))?;
-        let candidate = change(&PreparedRows(db));
+        let candidate = change(db);
         db.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)?;
         connection.scope.verify(db, &mut || true)?;
         if db.is_autocommit() {
@@ -278,7 +328,10 @@ pub fn read_prepared_pair<T>(
         .query_row("PRAGMA main.schema_version", [], |row| row.get(0))?;
     connection.scope.verify(&connection.db, &mut || true)?;
     connection.db.authorizer(Some(domain_read))?;
-    let result = read(&PreparedRows(&connection.db))?;
+    let result = read(&PreparedRows {
+        db: &connection.db,
+        permitted_changes: None,
+    })?;
     connection
         .db
         .authorizer(None::<fn(AuthContext<'_>) -> Authorization>)?;
