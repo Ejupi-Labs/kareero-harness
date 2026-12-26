@@ -804,9 +804,14 @@ pub(crate) fn check_bound_reservation(
     live: &dyn Fn() -> bool,
 ) -> Result<Record, Failure> {
     let record = check(root, lookup, live)?;
-    let reservation = record.unpublished_reservation().ok_or(Failure::Inspection)?;
+    let reservation = record
+        .unpublished_reservation()
+        .ok_or(Failure::Inspection)?;
     if reservation.passage_commitment.is_none()
-        || reservation.continuation().map_err(|_| Failure::Inspection)? != *expected
+        || reservation
+            .continuation()
+            .map_err(|_| Failure::Inspection)?
+            != *expected
         || !record.seal.current()
         || !live()
     {
