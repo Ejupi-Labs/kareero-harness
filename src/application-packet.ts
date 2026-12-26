@@ -84,6 +84,7 @@ export function mountApplicationPacket(
   const observedManualVersions = new Map<string, Saved>();
   let preview: Preview | null = null, saved: Saved | null = null;
   let retainedManualDraft: { draft: PacketDraft; facts: PacketContext['facts'] } | null = null;
+  const excludedWording = new Map<string, { title: string; reason: string; cv: string; letter: string }>();
   let pending: Operation | null = null, checkedAbsent = false;
   let notice = '', storageWarning = '', marker: string | null = null;
   let confirmation: HTMLElement | null = null;
@@ -225,13 +226,17 @@ export function mountApplicationPacket(
       const current = recovery.read();
       checkedAbsent = false;
       if (current === 'unreadable' || (current === null && pending)) {
+        retainDifferentDraft();
         unreadable = true;
         notice = 'Kareero could not read the previous save for this listing. Try again before preparing a new version.';
         draw(true);
         return;
       }
       unreadable = false;
-      if (manual && current && (!pending || !recovery.matches(pending))) pendingDraftRevision = undefined;
+      if (manual && current && (!pending || !exactEvidence(pending, current))) {
+        retainDifferentDraft(current);
+        pendingDraftRevision = undefined;
+      }
       if (current && ((pending && !recovery.matches(pending)) ||
           (preview?.operation && (current.operationId !== preview.operation.operationId ||
             current.digest !== preview.operation.digest)))) {
@@ -309,10 +314,10 @@ export function mountApplicationPacket(
     return [notice, storageWarning, retainedManualDraft && (pending || unreadable || freshReviewReason)
       ? retainedDraftNotice : ''].filter(Boolean).join(' ');
   }
-  function retainDifferentDraft(attempt: Operation) {
+  function retainDifferentDraft(attempt?: Operation) {
     if (!manual || retainedManualDraft || !changed || !context || !draft) return;
-    const reviewedOperation = preview?.operation ?? (pendingDraftRevision === draftRevision ? pending : null);
-    if (exactEvidence(reviewedOperation, attempt)) return;
+    const ownPending = pendingDraftRevision === draftRevision ? pending : null;
+    if (attempt ? exactEvidence(preview?.operation ?? ownPending, attempt) : ownPending) return;
     const facts = context.facts.filter(fact => draft.facts.some(pick => pick.id === fact.id && pick.revision === fact.revision));
     retainedManualDraft = structuredClone({ draft, facts });
   }
@@ -366,14 +371,22 @@ export function mountApplicationPacket(
     const input = multi ? el('textarea') : el('input');
     input.value = value;
     input.maxLength = max;
-    input.oninput = () => { edited(); set(input.value); };
+    input.oninput = () => {
+      if (manual && (!input.isConnected || input.disabled || input.readOnly)) return;
+      edited();
+      set(input.value);
+    };
     return question(label, input);
   }
   function tick(label: string, value: boolean, set: (b: boolean) => void) {
     const input = el('input');
     input.type = 'checkbox';
     input.checked = value;
-    input.onchange = () => { edited(); set(input.checked); };
+    input.onchange = () => {
+      if (manual && (!input.isConnected || input.disabled)) return;
+      edited();
+      set(input.checked);
+    };
     return { l: question(label, input, true), input };
   }
   function source(s: EvidenceSource, headingText?: string) {
@@ -418,7 +431,8 @@ export function mountApplicationPacket(
         heading.tabIndex = -1;
         heading.classList.add('packet-document-heading');
         const read = button(label, () => {
-          const canJump = () => alive && !pending && host.contains(heading) && doc.getSelection()?.isCollapsed !== false
+          const canJump = () => alive && (!pending || (manual && saved?.reviewed === review)) &&
+            host.contains(heading) && doc.getSelection()?.isCollapsed !== false
             && (!manual || visibleManualPacket(heading));
           if (!canJump()) return;
           if (manual) focusWithoutMovingReadingPosition(heading);
@@ -431,7 +445,7 @@ export function mountApplicationPacket(
     }
     return part;
   }
-  function correct(d: PacketDraft) {
+  function correct(d: PacketDraft, previousFacts: PacketContext['facts'] = []) {
     choosing = false;
     changed = true;
     draft = structuredClone(d);
@@ -442,9 +456,19 @@ export function mountApplicationPacket(
         ? ' The goal title changed. Review the current goal before saving.'
         : ' The listing changed. Review the current posting before saving a new version.';
     }
-    const current = draft.facts.filter((p) =>
-      context.facts.some((f) => f.id === p.id && f.revision === p.revision),
-    );
+    const current = draft.facts.filter(pick => {
+      const currentFact = context.facts.find(fact => fact.id === pick.id);
+      const prior = previousFacts.find(fact => fact.id === pick.id && fact.revision === pick.revision);
+      if (currentFact?.revision === pick.revision && (!manual || !prior || exactEvidence(currentFact, prior))) return true;
+      if (manual && (pick.cv || pick.letter)) {
+        excludedWording.set(pick.id + ':' + pick.revision, {
+          title: prior?.contribution ?? 'Previously selected fact',
+          reason: currentFact ? 'This confirmed fact changed.' : 'This confirmed fact is no longer available.',
+          cv: pick.cv, letter: pick.letter,
+        });
+      }
+      return false;
+    });
     if (current.length !== draft.facts.length) {
       notice += ' A selected fact changed or is no longer available. Select its current version and confirm the wording to use it.';
       draft.facts = current;
@@ -452,6 +476,22 @@ export function mountApplicationPacket(
     draft.baseVersion = context.history[0]?.version ?? 0;
     saved = null;
     preview = null;
+  }
+  function excludedWordingSection() {
+    const region = el('section');
+    region.className = 'packet-excluded-wording';
+    const heading = el('h3', 'Wording excluded from the documents');
+    heading.id = 'packet-excluded-wording-' + ++nextPacketLabel;
+    region.setAttribute('aria-labelledby', heading.id);
+    region.append(heading);
+    for (const { title, reason, cv, letter } of excludedWording.values()) {
+      region.append(el('h4', title), el('p', reason));
+      const words = el('dl');
+      if (cv) words.append(el('dt', 'CV wording'), el('dd', cv));
+      if (letter) words.append(el('dt', 'Cover letter wording'), el('dd', letter));
+      region.append(words);
+    }
+    return region;
   }
   function editor(panel: HTMLElement, target: HTMLElement | DocumentFragment = panel) {
     if (context.postings.length > 1) {
@@ -467,6 +507,7 @@ export function mountApplicationPacket(
         choices.append(opt);
       }
       choices.onchange = () => {
+        if (manual && (!choices.isConnected || choices.disabled)) return;
         const selected = context.postings[Number(choices.value)];
         if (!selected || selected.selection.revision === draft.selection.revision) return;
         draft.selection = selected.selection;
@@ -798,8 +839,10 @@ export function mountApplicationPacket(
     });
   }
   function revise(words: PacketDraft) {
+    if (manual && !manualHistoryCanOpen()) return;
     const original = captured ? saved : null;
     void action('revise', loadContext, current => {
+      if (manual && !manualHistoryCanOpen()) return;
       if (original) {
         const row = current.history.find(item => item.operationId === original.operation.operationId);
         if (!row) {
@@ -808,10 +851,11 @@ export function mountApplicationPacket(
         }
         validateCapturedVersion(current, original, { row });
       }
+      const previousFacts = context?.facts;
       context = current;
       if (manual) verifiedManualHistory = current.history;
       notice = '';
-      correct(words);
+      correct(words, previousFacts);
       draw(true);
     });
   }
@@ -843,10 +887,12 @@ export function mountApplicationPacket(
       if (!exactEvidence(value.operation, operation) || !exactReview || contradictsKnownManualVersion(value))
         throw new Error('packet_response_unavailable');
     }
+    const replacedDraft = manual && !retainedManualDraft && pendingDraftRevision === draftRevision;
     if (!remember(null)) {
       announce('Another save needs checking. Return to this listing to check it.');
       return;
     }
+    if (replacedDraft) excludedWording.clear();
     if (context) {
       const row = { version: value.version, savedAt: value.savedAt, operationId: value.operation.operationId };
       const history = [row, ...context.history.filter(v => v.operationId !== row.operationId)]
@@ -932,7 +978,8 @@ export function mountApplicationPacket(
         return;
       }
       if (value) accept(value, op);
-      else if (captured && context?.history.some(row => row.operationId === op.operationId)) {
+      else if (localListing && (context?.history.some(row => row.operationId === op.operationId) ||
+        observedManualVersions.has(op.operationId))) {
         announce('Saved history and the receipt disagree. Check this save again before continuing.');
       } else {
         checkedAbsent = true;
@@ -978,13 +1025,14 @@ export function mountApplicationPacket(
         announce(reason + ' The current listing, facts or saved versions could not be verified. Your draft is still here.');
         return;
       }
+      const previousFacts = retainedManualDraft?.facts ?? context?.facts;
       context = current;
       freshReviewReason = null;
       verifiedManualHistory = current.history;
       notice = reason + ' Review the documents again before saving.';
       const words = retainedManualDraft?.draft ?? draft;
       retainedManualDraft = null;
-      if (words) correct(words);
+      if (words) correct(words, previousFacts);
       else draft = blank(current);
       draw(true);
     });
@@ -1009,6 +1057,11 @@ export function mountApplicationPacket(
       }
       if (!remember(null)) {
         announce('The unfinished save was closed. Check again to clear its recovery details.');
+        return;
+      }
+      if (saved && retainedManualDraft) {
+        notice = closedNotice;
+        draw(true);
         return;
       }
       preview = saved = null;
@@ -1044,6 +1097,7 @@ export function mountApplicationPacket(
       goalOwner?.reveal?.();
       announce(settlingSave ? 'Stay on this application while the save is in progress.'
         : 'Stay on this application to check this save. The original save reference is unavailable.');
+      if (saved && retainedManualDraft && !pending) offerManualSaveStatus(saved);
       return false;
     }
     const version = goalVersion;
@@ -1220,6 +1274,7 @@ export function mountApplicationPacket(
             offerManualHistoryLoad();
             return;
           }
+          if (manual) excludedWording.clear();
           showVersion(value, '', manual);
         });
       }
@@ -1302,11 +1357,12 @@ export function mountApplicationPacket(
     if (manual) manualSavedHeading = heading;
     const time = el('p', 'Saved ' + value.savedAt + ' · evidence reviewed ' + value.reviewed.reviewedAt);
     panel.append(heading, time);
-    if (retainedManualDraft) {
+    if (retainedManualDraft && !pending && !unreadable) {
       const reminder = el('p', retainedDraftNotice);
       reminder.id = 'packet-retained-draft-' + ++nextPacketLabel;
       const resume = button('Resume my draft', () => resumeManualDraft(resume, value));
       resume.setAttribute('aria-describedby', reminder.id);
+      resume.setAttribute('data-packet-resume-draft', '');
       panel.append(reminder, resume);
     }
     if (captured && !context) {
@@ -1351,12 +1407,37 @@ export function mountApplicationPacket(
       facts.every(prior => current.facts.every(fact =>
         fact.id !== prior.id || fact.revision !== prior.revision || exactEvidence(fact, prior)));
   }
+  function offerManualSaveStatus(copy: Saved) {
+    const resume = host.querySelector<HTMLButtonElement>('[data-packet-resume-draft]');
+    if (!resume || host.querySelector('[data-packet-read-save-status]')) return;
+    const readStatus = button('Read save status again', () => {
+      if (saved !== copy || !retainedManualDraft || pending || !recovery || !visibleManualPacket(readStatus)) return;
+      const current = recovery.read();
+      if (current === 'unreadable') {
+        announce('The current save reference could not be verified. Your draft and saved copy are still here.');
+        return;
+      }
+      if (current === null) {
+        announce('There is no save waiting to be checked. You can resume your draft.');
+        return;
+      }
+      pending = current;
+      pendingDraftRevision = undefined;
+      checkedAbsent = false;
+      unreadable = false;
+      notice = 'Check the current save to find out whether another copy was saved.';
+      draw(true);
+    });
+    readStatus.setAttribute('data-packet-read-save-status', '');
+    resume.after(readStatus);
+  }
   function resumeManualDraft(control: HTMLButtonElement, copy: Saved) {
     const retained = retainedManualDraft;
     if (!retained || saved !== copy || !recovery || !visibleManualPacket(control)) return;
     const slotUnavailable = () => {
       if (recovery.read() === null) return false;
       announce('Another save needs checking before you can resume. Your draft and saved copy are still here.');
+      offerManualSaveStatus(copy);
       return true;
     };
     if (slotUnavailable()) return;
@@ -1378,9 +1459,13 @@ export function mountApplicationPacket(
       verifiedManualHistory = current.history;
       retainedManualDraft = null;
       notice = 'Your draft is ready to review against the current listing and facts.';
-      correct(retained.draft);
+      correct(retained.draft, retained.facts);
       draw(true);
-    }).finally(() => window?.removeEventListener('storage', watchSlot));
+    }).finally(() => {
+      window?.removeEventListener('storage', watchSlot);
+      if (retainedManualDraft === retained && saved === copy && visibleManualPacket(control) && recovery.read() !== null)
+        offerManualSaveStatus(copy);
+    });
   }
   function manualSavedPrefix(value: Saved) {
     return 'CV and letter · Version ' + value.version + ' · ';
@@ -1443,7 +1528,8 @@ export function mountApplicationPacket(
     message.setAttribute('role', 'status');
     panel.append(message);
     let receipt: ReturnType<typeof savedView> | undefined;
-    if (manual && (unreadable || pending || freshReviewReason || (!context && !saved))) {
+    const keptCopy = !!saved && !!retainedManualDraft;
+    if (manual && !keptCopy && (unreadable || pending || freshReviewReason || (!context && !saved))) {
       const entry = api.enteredJob;
       if (entry && entry.listing.goalId === scope.goalId && 'manual:' + entry.listing.listingId === scope.vacancyId) {
         enteredTitleHeading = el('h3', entry.listing.title);
@@ -1461,6 +1547,7 @@ export function mountApplicationPacket(
     } else if (unreadable) {
       panel.append(button('Read save status again', open, true));
       if (preview) panel.append(exact(preview.reviewed, captured));
+      if (saved && keptCopy) savedView(panel, saved);
     } else if (pending) {
       const op = pending;
       panel.append(
@@ -1488,6 +1575,7 @@ export function mountApplicationPacket(
         panel.append(actions);
       }
       if (preview) panel.append(exact(preview.reviewed, false));
+      if (saved && keptCopy) savedView(panel, saved);
     } else if (saved) {
       receipt = savedView(panel, saved);
       if (focus === 'saved receipt') {
@@ -1513,6 +1601,7 @@ export function mountApplicationPacket(
         draw(true);
       }));
     } else if (!choosing) editor(panel);
+    if (excludedWording.size) panel.append(excludedWordingSection());
     if (context && !pending && !unreadable && !freshReviewReason && context.history.length) panel.append(historyPanel());
     const backButton = button('Back to listing', () => requestBack(backButton), false, true);
     backButton.setAttribute('data-packet-back', '');
@@ -1592,16 +1681,19 @@ export function mountApplicationPacket(
       if (!owns()) return false;
       const slot = recovery.read();
       if (slot === null) return true;
-      if (slot !== 'unreadable') {
-        retainDifferentDraft(slot);
-        if (retainedManualDraft) preview = null;
-      }
+      retainDifferentDraft(slot === 'unreadable' ? undefined : slot);
+      if (retainedManualDraft) preview = null;
       pending = slot === 'unreadable' ? null : slot;
       pendingDraftRevision = undefined;
       goalStateChanged();
       unreadable = slot === 'unreadable';
       for (const control of currentPanel.querySelectorAll('button:not([data-packet-back])'))
         control.setAttribute('aria-disabled', 'true');
+      for (const control of currentPanel.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>('input, textarea, select')) {
+        if (control instanceof HTMLTextAreaElement || (control instanceof HTMLInputElement && control.type !== 'checkbox'))
+          control.readOnly = true;
+        else control.disabled = true;
+      }
       retireLoad();
       announce(unreadable
         ? 'Another save needs checking. Read the save status again for this listing.'
@@ -1693,6 +1785,7 @@ export function mountApplicationPacket(
     dispose() {
       alive = false;
       retainedManualDraft = null;
+      excludedWording.clear();
       cancelGoalChoice?.();
       goalRegistration?.dispose();
       observedManualVersions.clear();

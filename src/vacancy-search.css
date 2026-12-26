@@ -84,6 +84,7 @@
 .packet-confirm { flex-basis: 100%; background: var(--soft); padding: .8rem; }
 .packet-confirm p { margin-block: 0 .65rem; }
 .packet-confirm .button { margin: .25rem .4rem .25rem 0; }
+.packet-excluded-wording dd { white-space: pre-wrap; overflow-wrap: anywhere; }
 
 .panta-start .actions { margin-block-start: 1rem; }
 .saved-group .vacancy-saved-row {
