@@ -333,15 +333,16 @@ export function createCampaignPacket(options: Options) {
       packetId.textContent = 'Packet version ' + review.operation.packetVersionId; card.append(packetId);
       const source = doc.createElement('p'); source.textContent = `Opportunity: ${review.binding.source.listingTitle}`; card.append(source);
       const identity = review.binding.eligibility.vacancySourceIdentity; const reference = doc.createElement('p'); reference.textContent = `Verified source: ${identity.authority} · ${identity.tenant} · Posting reference: ${identity.postingId}`; card.append(reference);
-      const list = doc.createElement('ul');
-      if (review.state === 'reviewed') {
+      const reviewing = review.state === 'reviewed';
+      const list = doc.createElement(reviewing ? 'div' : 'ul');
+      if (reviewing) {
         list.className = 'packet-review-members';
         list.setAttribute('role', 'list');
       }
       for (const [index, member] of review.binding.members.entries()) {
-        const item = doc.createElement('li');
+        const item = doc.createElement(reviewing ? 'div' : 'li');
         const caption = `${member.filename} · ${member.role === 'cv' ? 'CV' : member.role === 'cover_letter' ? 'Cover letter' : 'Other document'} · Version ${member.fileVersionId} · ${member.contentDigest}`;
-        if (review.state === 'reviewed') {
+        if (reviewing) {
           item.setAttribute('role', 'listitem');
           const text = doc.createElement('p');
           text.textContent = caption;

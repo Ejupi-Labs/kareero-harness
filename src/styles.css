@@ -455,9 +455,11 @@ textarea[data-material-focus="excerpt"] { margin-block-start: .4rem; }
   margin-inline: 0;
   white-space: normal;
 }
-.campaign-document-packet .packet-review-members { list-style: none; padding-inline-start: 0; }
-.campaign-document-packet .packet-review-members > li > p {
+.campaign-document-packet .packet-review-members { margin-block: 1em; }
+.campaign-document-packet .packet-review-members > [role="listitem"] + [role="listitem"] { margin-block-start: .6rem; }
+.campaign-document-packet .packet-review-members > [role="listitem"] > p {
   border-inline-start: 2px solid var(--border);
+  margin: 0;
   padding-inline-start: .75rem;
   white-space: normal;
   overflow-wrap: anywhere;
