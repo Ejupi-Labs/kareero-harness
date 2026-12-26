@@ -161,7 +161,7 @@ fn source_reads((cut, reads): (Cut, Reads), expected: Cut) -> Reads {
 }
 
 pub(crate) fn measure<T>(state: Status, request: impl FnOnce() -> T) -> T {
-    use Cut::*;
+    use self::Cut::*;
 
     let _reset = ResetTrace;
     RELEASED_READ_TRACE.with_borrow_mut(|trace| {
