@@ -52,6 +52,9 @@ NOTE_REFUSALS = (
               for step in NOTE_STEPS for fault in (*NOTE_FAULTS, *NOTE_TREE_FAULTS))
     | frozenset(f'company-draft-private-note-{step}-{fault}' for step in ('add', 'editing')
                 for fault in ('company-heading', 'company-caption', 'note-heading', 'employer', 'privacy'))
+    | frozenset(f'company-draft-private-note-{step}-focus-{fault}'
+                for step in ('add', 'editing') for fault in (
+                    'deadline', 'identity', 'target', 'ancestor', 'rival', 'keyboard-window'))
     | {'company-draft-private-note-editing-description'}
     | frozenset(f'company-draft-private-note-save-result-{fault}' for fault in ('unconfirmed', *NOTE_TREE_FAULTS))
     | frozenset(f'company-draft-private-note-save-result-{fault}' for fault in PASSIVE_NOTE_FAULTS)
@@ -537,12 +540,30 @@ def evidence(app, heading, stage, *words, visit=None, surface=None):
     return wait(app, inspect, stage, visit=visit, surface=surface)
 
 
-def keyboard(app):
+def keyboard(app, *, stage='focus'):
     import installed_applicant_window as desktop
 
     app.active()
-    focused = desktop.input_command('xdotool', 'getwindowfocus', reason='company-draft-focus').strip()
-    need(focused.isdecimal() and int(focused) == int(app.window, 16), 'focus')
+    focused = desktop.input_command('xdotool', 'getwindowfocus', reason='company-draft-' + stage).strip()
+    need(focused.isdecimal() and int(focused) == int(app.window, 16), stage)
+
+
+def require_note_focus(tree, control):
+    owners = [row for row in tree if 'FOCUSED' in row['states']]
+    target_focused = control is not None and any(row is control for row in owners)
+    rivals = [row for row in owners if row is not control]
+    if rivals:
+        path = control.get('path') if target_focused and VISIBLE <= control['states'] else None
+        ancestor_only = type(path) is tuple and all(
+            row['role'] in ('application', 'frame', 'document', 'document frame', 'document web', 'scroll pane')
+            and row.get('identity') is not None and row['identity'] != control.get('identity')
+            and type(row.get('path')) is tuple and len(row['path']) < len(path)
+            and path[:len(row['path'])] == row['path']
+            for row in rivals
+        )
+        need(False, 'focus-ancestor' if ancestor_only else 'focus-rival')
+    if control is not None:
+        need(target_focused and 'SHOWING' in control['states'], 'focus-target')
 
 
 def focus(app, heading, label, roles=BUTTONS, *, visit=None, surface=None):
@@ -560,25 +581,30 @@ def focus(app, heading, label, roles=BUTTONS, *, visit=None, surface=None):
         return scoped_control(tree, heading, label, roles)
 
     before = wait(app, lookup, 'control', visit=visit, surface=surface)
+    deadline_fault = 'focus-deadline' if note_add else 'focus'
+    identity_fault = 'focus-identity' if note_add else 'focus'
+    window_fault = 'focus-keyboard-window' if note_add else 'focus'
     deadline = time.monotonic() + 24
     for _ in range(60):
-        need(time.monotonic() < deadline, 'focus')
+        need(time.monotonic() < deadline, deadline_fault)
         tree = snapshot(app, visit=visit, surface=surface)
         if note_add:
             private_note_editor_anchors(tree, heading)
         current = scoped_control(tree, heading, label, roles)
-        need(current['identity'] == before['identity'], 'focus')
+        need(current['identity'] == before['identity'], identity_fault)
         if 'FOCUSED' in current['states']:
-            if isinstance(heading, tuple):
+            if note_add:
+                require_note_focus(tree, current)
+            elif isinstance(heading, tuple):
                 need(all(row is current or row['role'] not in BUTTONS + ENTRIES
                          or 'FOCUSED' not in row['states'] for row in tree), 'focus')
             app.visible(current)
-            keyboard(app)
+            keyboard(app, stage=window_fault)
             return current, tree
-        keyboard(app)
+        keyboard(app, stage=window_fault)
         app.key('Tab')
         time.sleep(.06)
-    raise CheckFailure('company-draft-focus')
+    raise CheckFailure('company-draft-' + deadline_fault)
 
 
 def press(app, heading, label, *, visit=None, surface=None):
@@ -978,14 +1004,10 @@ def private_note_editor_anchors(tree, panel, previous=None):
 
 
 def open_empty_note_editor(app, panel):
-    def keyboard_controls(tree):
-        return [row for row in tree if 'FOCUSED' in row['states']
-                and ('FOCUSABLE' in row['states'] or row['role'] in BUTTONS + ENTRIES + SELECTS)]
-
     def focused(tree, control):
-        need(keyboard_controls(tree) == [control] and 'SHOWING' in control['states'], 'focus')
+        require_note_focus(tree, control)
         app.visible(control)
-        keyboard(app)
+        keyboard(app, stage='focus-keyboard-window')
 
     def start():
         add, tree = focus(app, panel, 'Add note')
@@ -1005,17 +1027,20 @@ def open_empty_note_editor(app, panel):
         original_add = next(binding for binding, name in original_buttons if name == 'Add note')
 
         def read(*, allow_pending):
-            need(time.monotonic() < deadline, 'focus')
+            need(time.monotonic() < deadline, 'focus-deadline')
             tree = snapshot(app)
-            need(time.monotonic() < deadline, 'focus')
+            need(time.monotonic() < deadline, 'focus-deadline')
             note, branch, _ = private_note_editor_anchors(tree, panel, bound)
             if allow_pending and (branch == before or 'BUSY' in note['states']):
                 waiting = [(native_binding(row, 'control'), row['name'])
                            for row in branch if row['role'] in BUTTONS]
                 need(len(waiting) == len(set(waiting)) and set(waiting) <= original_buttons
                      and not any(row['name'] == 'Your private note' for row in branch), 'control')
-                active = [native_binding(row, 'focus') for row in keyboard_controls(tree)]
-                need(active in ([], [original_add]), 'focus')
+                active_add = next((row for row in branch
+                                   if row['name'] == 'Add note' and row['role'] in BUTTONS
+                                   and 'FOCUSED' in row['states']
+                                   and native_binding(row, 'focus-rival') == original_add), None)
+                require_note_focus(tree, active_add)
                 return None
             need('BUSY' not in note['states'], 'control')
             need(not any(row['name'] == 'Add note' for row in branch), 'control')
@@ -1030,7 +1055,7 @@ def open_empty_note_editor(app, panel):
             proof = tuple(native_binding(row, 'control') for row in (field, save, cancel))
             identities = [item[0] for item in (*bound, *proof) if item is not None]
             need(len(set(identities)) == len(identities), 'control')
-            need(time.monotonic() < deadline, 'focus')
+            need(time.monotonic() < deadline, 'focus-deadline')
             return field, proof
 
         while True:
@@ -1038,7 +1063,7 @@ def open_empty_note_editor(app, panel):
             if result is not None:
                 break
             remaining = deadline - time.monotonic()
-            need(remaining > 0, 'focus')
+            need(remaining > 0, 'focus-deadline')
             time.sleep(min(.06, remaining))
         field, proof = read(allow_pending=False)
         need(proof == result[1], 'control')
