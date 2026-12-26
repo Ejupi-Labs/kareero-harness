@@ -2,6 +2,8 @@
 use super::*;
 use crate::{campaign_document_packet::Scope, vacancy_assessment::Selection};
 
+const DEFAULT_SOURCE_LIFETIME: i64 = 600;
+
 pub(crate) struct Adoption {
     pub scope: Scope,
     pub assessment: Uuid,
@@ -42,11 +44,27 @@ pub(crate) async fn assessment_only_for_title(
     posting_id: &str,
     title: &str,
 ) -> Adoption {
-    campaign_adoption(root, goal, posting_id, false, title).await
+    campaign_adoption(
+        root,
+        goal,
+        posting_id,
+        false,
+        title,
+        DEFAULT_SOURCE_LIFETIME,
+    )
+    .await
 }
 
 pub(crate) async fn current_campaign(root: &Path, goal: Uuid, posting_id: &str) -> Adoption {
-    campaign_adoption(root, goal, posting_id, true, WAREHOUSE_TITLE).await
+    campaign_adoption(
+        root,
+        goal,
+        posting_id,
+        true,
+        WAREHOUSE_TITLE,
+        DEFAULT_SOURCE_LIFETIME,
+    )
+    .await
 }
 
 pub(crate) fn retain_newer_observation(root: &Path, campaign: Uuid, malformed: bool) {
@@ -240,6 +258,7 @@ async fn discover_campaign(
     current: bool,
     other_posting: Option<&str>,
     title: &str,
+    source_lifetime: i64,
 ) -> CampaignDiscovery {
     let at = now();
     let campaign_id = Uuid::new_v4();
@@ -260,7 +279,11 @@ async fn discover_campaign(
             max_candidates: 2,
             interval_minutes: 15,
             max_runs: 1,
-            expires_at: if current { at + 600 } else { at - 1 },
+            expires_at: if current {
+                at + source_lifetime
+            } else {
+                at - 1
+            },
             matching: current.then(|| serde_json::from_value(matching(title)).unwrap()),
             source_policy: None,
             search_budget: None,
@@ -341,7 +364,16 @@ where
 }
 
 pub(crate) async fn leave_campaign_verification_pending(root: &Path, goal: Uuid, posting_id: &str) {
-    let discovery = discover_campaign(root, goal, posting_id, true, None, WAREHOUSE_TITLE).await;
+    let discovery = discover_campaign(
+        root,
+        goal,
+        posting_id,
+        true,
+        None,
+        WAREHOUSE_TITLE,
+        DEFAULT_SOURCE_LIFETIME,
+    )
+    .await;
     let input = serde_json::from_value(json!({
         "version":1,"campaignId":discovery.campaign_id,"operationId":discovery.operation,
         "sourceUrl":discovery.url,"allowedHosts":[GREENHOUSE_HOST,"boards-api.greenhouse.io"]
@@ -416,7 +448,16 @@ pub(crate) async fn retain_campaign_competitor_pair(
     copy_foreign_producer: bool,
     edit: impl FnOnce(&mut Value, &Value),
 ) {
-    let discovery = discover_campaign(root, goal, "42", true, Some("43"), WAREHOUSE_TITLE).await;
+    let discovery = discover_campaign(
+        root,
+        goal,
+        "42",
+        true,
+        Some("43"),
+        WAREHOUSE_TITLE,
+        DEFAULT_SOURCE_LIFETIME,
+    )
+    .await;
     let same =
         verify_campaign_posting(root, &discovery, "42", &discovery.url, true, observed_at).await;
     let foreign_url = format!("https://{GREENHOUSE_HOST}/synthetic/jobs/43");
@@ -466,8 +507,18 @@ async fn campaign_adoption(
     posting_id: &str,
     current: bool,
     title: &str,
+    source_lifetime: i64,
 ) -> Adoption {
-    let discovery = discover_campaign(root, goal, posting_id, current, None, title).await;
+    let discovery = discover_campaign(
+        root,
+        goal,
+        posting_id,
+        current,
+        None,
+        title,
+        source_lifetime,
+    )
+    .await;
     let verified = verify_campaign_posting(
         root,
         &discovery,
@@ -624,8 +675,17 @@ pub(crate) async fn retained_panta_with_content(
     goal: Uuid,
     content: &str,
 ) -> Adoption {
+    retained_panta_with_lifetime(root, goal, content, DEFAULT_SOURCE_LIFETIME).await
+}
+
+async fn retained_panta_with_lifetime(
+    root: &Path,
+    goal: Uuid,
+    content: &str,
+    source_lifetime: i64,
+) -> Adoption {
     let at = now();
-    let expires = at + 600;
+    let expires = at + source_lifetime;
     let context = new_panta_context(root, goal, expires).await;
     let read = prepare_panta_verification(root, goal, context).await;
     let operation = read["operationId"].clone();
@@ -792,10 +852,20 @@ pub(crate) fn malform_panta_verification(root: &Path, verification: &Value) {
 
 #[cfg(target_os = "linux")]
 pub(crate) async fn published_original(root: &Path, goal: Uuid, panta: bool) -> Adoption {
+    // The published qualification has a fixed 74-minute outer limit.
+    const PUBLISHED_SOURCE_LIFETIME: i64 = 4_500;
     if panta {
-        retained_panta(root, goal).await
+        retained_panta_with_lifetime(root, goal, PANTA_CONTENT, PUBLISHED_SOURCE_LIFETIME).await
     } else {
-        current_campaign(root, goal, "42").await
+        campaign_adoption(
+            root,
+            goal,
+            "42",
+            true,
+            WAREHOUSE_TITLE,
+            PUBLISHED_SOURCE_LIFETIME,
+        )
+        .await
     }
 }
 

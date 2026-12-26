@@ -59,12 +59,14 @@ fn snapshot(root: &Path) -> BTreeMap<OsString, FileSnapshot> {
         .collect()
 }
 
-fn initial(owner: &MaterialsOwner<'_>, panta: bool) -> (Reviews, DraftView) {
+fn initial(owner: &MaterialsOwner<'_>, panta: bool, published: bool) -> (Reviews, DraftView) {
     let root = owner.workspace();
     let reviews = Reviews::default();
     let view = tauri::async_runtime::block_on(async {
         let goal = goal(root);
-        let adoption = if panta {
+        let adoption = if published {
+            draft_order_fixture::published_original(root, goal, panta).await
+        } else if panta {
             draft_order_fixture::retained_panta(root, goal).await
         } else {
             draft_order_fixture::current_campaign(root, goal, "42").await
@@ -115,7 +117,7 @@ fn present(root: &Path, reviews: &Reviews, view: &DraftView) -> ExportInput {
 /// The interruption controller uses the first explicitly reviewed draft and
 /// takes the actual Save itself at the relevant publication boundary.
 pub(super) fn first(owner: &MaterialsOwner<'_>, panta: bool) -> (Reviews, ExportInput) {
-    let (reviews, view) = initial(owner, panta);
+    let (reviews, view) = initial(owner, panta, false);
     let input = present(owner.workspace(), &reviews, &view);
     (reviews, input)
 }
@@ -269,7 +271,7 @@ pub(super) fn issue(owner: &MaterialsOwner<'_>, panta: bool) -> Vec<ExportReceip
     let materials = StoreFile::bind(root, super::super::super::FILE, true)
         .expect("bind the newly initialized Materials store");
     let witness = materials.witness().expect("original Materials witness");
-    let (reviews, initial) = initial(owner, panta);
+    let (reviews, initial) = initial(owner, panta, false);
     let input = export(&initial);
     let before = snapshot(root);
     let (ordinary, confirmation) = original_export::save(owner, &Reviews::default(), input);
@@ -694,8 +696,9 @@ pub(super) fn recover(owner: &MaterialsOwner<'_>, receipts: &[ExportReceipt]) {
 /// without passing a controlled owner or a provenance trace to the Save caller.
 pub(super) fn issue_published(root: &Path, panta: bool) -> Vec<ExportReceipt> {
     use crate::applicant_enrollment_bootstrap::linux::anchor::workspace_birth::ordinary::with_published_materials;
-    let (reviews, initial) = with_published_materials(root, true, |owner| initial(owner, panta))
-        .expect("open the independently published original");
+    let (reviews, initial) =
+        with_published_materials(root, true, |owner| initial(owner, panta, true))
+            .expect("open the independently published original");
     let before = snapshot(root);
     assert!(matches!(
         save_file_with_published_owner(&Reviews::default(), root, export(&initial)),
