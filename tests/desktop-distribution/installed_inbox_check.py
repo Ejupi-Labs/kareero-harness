@@ -106,7 +106,7 @@ FIREFOX_STEPS = (
     "firefox-opened", "firefox-paired-addon-loaded", "firefox-fixture-opened",
     "firefox-unread-preview", "firefox-listing-reviewed", "firefox-native-grant-observed",
     "firefox-local-delivery-allowed", "firefox-send-focused", "firefox-send-activated",
-    "firefox-receipt-confirmed", "firefox-closed",
+    "firefox-receipt-confirmed", "firefox-receipt-dismissed", "firefox-closed",
 )
 # Only fixed private-observer classifications may cross the receipt boundary.
 FIREFOX_EMPTY_NATIVE_REASONS = frozenset("firefox-permission-before-empty-" + detail for detail in (
@@ -407,6 +407,31 @@ FIREFOX_CLOSE_ACTOR_REFUSALS = frozenset({
     *(f"firefox-close-{phase}-{detail}" for phase in ("before", "after") for detail in FIREFOX_CLOSE_ACTOR_DETAILS),
 })
 
+FIREFOX_HANDOFF_REASONS = {
+    **{f"firefox-close-before-{detail}": f"firefox-handoff-{detail}"
+       for detail in (*FIREFOX_CLOSE_ACTOR_DETAILS, "tab-row", "panel-identity", "panel-surface",
+                      "panel-fixture", "panel-receipt", "panel-dismissal", "panel-reappearance")},
+    **{f"firefox-close-before-panel-permission{detail}": f"firefox-handoff-before-panel-permission{detail}"
+       for detail in ("", "-evidence", "-live", "-competing", "-identity", "-departure")},
+    "firefox-close-input": "firefox-handoff-input",
+}
+FIREFOX_HANDOFF_REASONS.update({
+    reason: reason.replace("firefox-close-", "firefox-handoff-", 1)
+    for stage in QuitPermissionStage
+    for reason in (
+        *(firefox_quit_permission_refusal(stage, detail) for detail in QuitPermissionReason),
+        *(firefox_quit_notice_refusal(stage, scope, evidence)
+          for scope in QuitNoticeScope for evidence in QuitNoticeEvidence),
+    )
+})
+FIREFOX_HANDOFF_REFUSALS = frozenset({
+    *FIREFOX_HANDOFF_REASONS.values(), "firefox-handoff-state", "firefox-handoff-surface",
+})
+FIREFOX_TERMINAL_CLOSE_REFUSALS = FIREFOX_CLOSE_ACTOR_REFUSALS | {
+    "firefox-close", "firefox-close-browser", "firefox-close-panel", "firefox-close-question",
+    "firefox-close-input", "firefox-close-deadline", "firefox-close-exit", "firefox-retirement",
+}
+
 FIREFOX_PICKER_INCOMPLETE = frozenset(
     f"firefox-file-picker-{phase}-incomplete" for phase in ("opening", "location", "readback", "dismissal")
 )
@@ -414,7 +439,7 @@ FIREFOX_PICKER_INCOMPLETE = frozenset(
 FIREFOX_FAILURES = {
     *FIREFOX_PENDING_OFFER, *FIREFOX_PAIRED_OFFER_DISPUTES, *FIREFOX_PERMISSION_MENU_REFUSALS,
     *FIREFOX_PERMISSION_CHOICE_REFUSALS, FIREFOX_PERMISSION_CHOICE_TIMEOUT, *FIREFOX_PERMISSION_REQUEST_REFUSALS,
-    *FIREFOX_PREOPEN, *FIREFOX_RETURN_MENU, *FIREFOX_CLOSE_ACTOR_REFUSALS,
+    *FIREFOX_PREOPEN, *FIREFOX_RETURN_MENU, *FIREFOX_TERMINAL_CLOSE_REFUSALS, *FIREFOX_HANDOFF_REFUSALS,
     *FIREFOX_FIXTURE_NATIVE,
     "firefox-start", "firefox-window-identity", "firefox-accessibility", "firefox-addon-load",
     "firefox-file-picker", "firefox-file-picker-dialog", "firefox-file-picker-owner",
@@ -810,8 +835,12 @@ def checked_result(data, pins, status, *, documents=False, attachments=False, fi
         if (isinstance(data['reason'], str) and data['reason'] in FIREFOX_FIXTURE_NATIVE
                 and (not steps or steps[-1] != 'firefox-paired-addon-loaded')):
             return None
-        if (isinstance(data['reason'], str) and data['reason'] in FIREFOX_CLOSE_ACTOR_REFUSALS
+        if (isinstance(data['reason'], str) and data['reason'] in FIREFOX_TERMINAL_CLOSE_REFUSALS
                 and steps[-1:] != ['original-records-unchanged']):
+            return None
+        at_handoff = steps[-1:] == ['firefox-receipt-confirmed']
+        handoff_failure = isinstance(data['reason'], str) and data['reason'] in FIREFOX_HANDOFF_REFUSALS
+        if at_handoff != handoff_failure:
             return None
         track = data['permissionReturn']
         if 'firefox-local-delivery-allowed' in steps:

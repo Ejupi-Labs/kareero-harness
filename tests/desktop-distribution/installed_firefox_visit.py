@@ -296,11 +296,12 @@ def prove_firefox(desktop, stage, firefox, home, workspace, receipt):
                     try:
                         browser.start()
                         stamp = browser.send_once()
+                        browser.dismiss_receipt()
                     finally:
                         steps.extend(browser.observations)
                         if 'firefox-local-delivery-allowed' in browser.observations:
                             receipt['permissionReturn'] = browser.permission_return
-                    require(browser.observations == list(FIREFOX_STEPS[:-1]), 'firefox-unconfirmed-send')
+                    require(browser.observations == list(FIREFOX_STEPS[:-1]), 'firefox-handoff-state')
                     return_to_desktop(window)
                     waiting_item(window, stamp)
                     steps.append('waiting-item-reviewed')

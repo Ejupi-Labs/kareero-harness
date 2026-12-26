@@ -16,7 +16,8 @@ from installed_desktop_window import (
     ACCESS_ERRORS, BUTTONS, belongs, descendants_gone, force_group, get_text,
     group_gone, in_view, input_command, normalize, owned_descendants, process_start, relations,
 )
-from installed_inbox_check import (CheckFailure, FIREFOX_EMPTY_NATIVE_REASONS, FIREFOX_OFFER_DISPUTES,
+from installed_inbox_check import (CheckFailure, FIREFOX_EMPTY_NATIVE_REASONS, FIREFOX_HANDOFF_REASONS,
+                                   FIREFOX_OFFER_DISPUTES,
                                    FIREFOX_PAIRED_DIAGNOSTIC, FIREFOX_PAIRED_OFFER_DISPUTES, FIREFOX_PENDING_OFFER,
                                    FIREFOX_PERMISSION_CHOICE_PREFIX, FIREFOX_PERMISSION_CHOICE_REFUSALS,
                                    FIREFOX_PERMISSION_CHOICE_TIMEOUT,
@@ -3308,6 +3309,8 @@ class FirefoxSession:
         self.descendants = set()
         self.closed = False
         self.close_started = False
+        self.handoff_started = False
+        self.handoff_complete = False
         self.confirmed_receipt_branch = None
         self.send_started = False
         self.permission_return = None
@@ -3417,7 +3420,7 @@ class FirefoxSession:
         rows = firefox_tree(self.process.pid, read_permission_choices=self.can_read_permission_choices(),
                             read_delegated_menu=self.can_read_delegated_permission_menu(),
                             diagnose_menu_action=self.diagnose_permission_menu_action(),
-                            read_shutdown_tabs=self.close_started, **request_read)
+                            read_shutdown_tabs=self.handoff_started or self.close_started, **request_read)
         require(self.active() == target, "firefox-window-identity")
         return rows
 
@@ -4957,7 +4960,7 @@ class FirefoxSession:
             raise CheckFailure(reason) from None
 
     def closing_surface(self, *, after_request=False, allow_unselected=False, bind_tabs=False,
-                        reduced_question=False):
+                        reduced_question=False, verify_tabs=False):
         phase = "after" if after_request else "before"
 
         def refusal(detail):
@@ -5032,7 +5035,7 @@ class FirefoxSession:
         inventory_reason = (second_reason if second else "firefox-close-after-tab-set") if after_request else (
             refusal("tab-inventory"))
         require(present == expected or retiring, inventory_reason)
-        if bind_tabs or after_request or tree.selected is None:
+        if bind_tabs or verify_tabs or after_request or tree.selected is None:
             row_reason = second_reason if second else refusal("tab-row")
             visible_tabs = {identity: (path, visible) for path, identity, visible in tree.nodes if identity in present}
             witnessed = {(*native_identity(row)[1:], row["role"]): row for row in tabs}
@@ -5237,8 +5240,39 @@ class FirefoxSession:
                 reason)
         return proof
 
+    def dismiss_receipt(self):
+        eligible = (not self.handoff_started and not self.closed and not self.close_started
+                    and self.send_started and self.process is not None and self.process.poll() is None
+                    and self.observations == list(FIREFOX_STEPS[:-2]))
+        self.handoff_started = True
+        self.handoff_complete = False
+        require(eligible, "firefox-handoff-state")
+
+        def panel_at(stage):
+            return self.close_panel(self.closing_surface(verify_tabs=True), stage=stage)
+
+        try:
+            panel = panel_at(QuitPermissionStage.BEFORE_DISMISSAL)
+            if panel is not None:
+                self.close_key("Escape")
+                deadline = time.monotonic() + 5
+                while True:
+                    live_panel = panel_at(QuitPermissionStage.AFTER_DISMISSAL)
+                    if live_panel is None:
+                        break
+                    require(live_panel == panel, "firefox-close-before-panel-identity")
+                    require(time.monotonic() < deadline, "firefox-close-before-panel-dismissal")
+                    time.sleep(0.12)
+            require(panel_at(QuitPermissionStage.FINAL) is None, "firefox-close-before-panel-reappearance")
+        except CheckFailure as failed:
+            reason = FIREFOX_HANDOFF_REASONS.get(failed.reason) if isinstance(failed.reason, str) else None
+            raise CheckFailure(reason or "firefox-handoff-surface") from None
+        self.mark("firefox-receipt-dismissed")
+        self.handoff_complete = True
+
     def close(self):
         require(not self.closed and not self.close_started and self.send_started and self.process is not None
+                and self.handoff_started and self.handoff_complete
                 and self.observations == list(FIREFOX_STEPS[:-1]), CLOSE_BROWSER)
         self.close_started = True
         self.close_generation("firefox-close-before-generation")
@@ -5246,17 +5280,8 @@ class FirefoxSession:
             self.activate()
         except CheckFailure:
             raise CheckFailure("firefox-close-before-reactivation") from None
-        panel = self.close_panel(self.closing_surface())
-        if panel is not None:
-            self.close_key("Escape")
-            deadline = time.monotonic() + 5
-            while True:
-                live_panel = self.close_panel(self.closing_surface(), stage=QuitPermissionStage.AFTER_DISMISSAL)
-                if live_panel is None:
-                    break
-                require(live_panel == panel, "firefox-close-before-panel-identity")
-                require(time.monotonic() < deadline, "firefox-close-before-panel-dismissal")
-                time.sleep(0.12)
+        require(self.close_panel(self.closing_surface(verify_tabs=True)) is None,
+                "firefox-close-before-panel-reappearance")
         require(self.close_panel(self.closing_surface(bind_tabs=True), stage=QuitPermissionStage.FINAL) is None,
                 "firefox-close-before-panel-reappearance")
         self.close_key("ctrl+q")
