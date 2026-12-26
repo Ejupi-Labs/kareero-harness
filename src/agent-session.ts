@@ -57,7 +57,7 @@ type Options = {
   returnCapturedMail?: (packet: AgentPacket | null) => void;
   registerPacket?: RegisterGoalPacket;
   leave?: (enter: () => void, opener: HTMLButtonElement,
-    authority?: { current(): boolean; verify(): Promise<boolean> }) => void;
+    authority?: { signal: AbortSignal; current(): boolean; verify(): Promise<boolean> }) => void;
 };
 type MailDraft = { binding: string | null; accountGeneration: string; recipient: string; subject: string; body: string };
 type CapturedReviewAttempt = { action: MailReviewAction; account: AgentAccountChoice; existing: string[]; revision: number };
@@ -911,8 +911,15 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     const saved = captured?.intent.review.packet;
     return saved ? mailBinding(captured!.target, saved.operation.operationId, saved.version) : null;
   }
+  let mailEdits = new AbortController();
+  function noteMailEdit() {
+    const previous = mailEdits;
+    mailEdits = new AbortController();
+    previous.abort();
+  }
   function dirtyMail() { return !!(mailDraft.recipient || mailDraft.subject || mailDraft.body || mailDraft.accountGeneration); }
   function clearMail() {
+    noteMailEdit();
     Object.assign(mailDraft, { binding: null, accountGeneration: '', recipient: '', subject: '', body: '' });
   }
   function canLeave() {
@@ -950,12 +957,13 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       return;
     }
     if (!canLeave()) return;
+    const signal = mailEdits.signal;
     const phase = flow.phase;
     const basis = capturedBasis();
     const review = structuredClone(flow.intent.review);
     const packet = current && snapshot && flow.target && sameVacancy(selected(snapshot), flow.target) &&
       snapshot.packet?.vacancyId === flow.target.id ? structuredClone(snapshot.packet) : null;
-    const stillCurrent = () => captured === flow && !localCapturedReturn && flow.phase === phase &&
+    const stillCurrent = () => !signal.aborted && captured === flow && !localCapturedReturn && flow.phase === phase &&
       !doc.hidden && acceptsInput(opener) && capturedControls.contains(opener) && capturedBasis() === basis &&
       sameCapturedAttachments(review, flow.intent.review) && canLeave();
     const verify = async () => {
@@ -979,7 +987,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       if (options.returnCapturedMail) options.returnCapturedMail(packet);
       else options.back();
     };
-    if (options.leave) options.leave(enter, opener, { current: stillCurrent, verify });
+    if (options.leave) options.leave(enter, opener, { signal, current: stillCurrent, verify });
     else leaveSession(enter);
   }
   function capturedReturnButton(label: string, key: string, disabled: boolean) {
@@ -2532,6 +2540,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
         if (capturedReview) capturedNotice(message); else setStatus(message);
         return;
       }
+      if (mailDraft.binding !== binding || mailDraft.accountGeneration !== account.value) noteMailEdit();
       mailDraft.binding = binding;
       mailDraft.accountGeneration = account.value;
     });
@@ -2547,9 +2556,14 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     body.id = 'agent-message';
     body.maxLength = 4000;
     body.value = mailDraft.body;
-    recipient.addEventListener('input', () => { mailDraft.binding = binding; mailDraft.recipient = recipient.value; });
-    subject.addEventListener('input', () => { mailDraft.binding = binding; mailDraft.subject = subject.value; });
-    body.addEventListener('input', () => { mailDraft.binding = binding; mailDraft.body = body.value; });
+    function editMail(key: 'recipient' | 'subject' | 'body', value: string) {
+      if (mailDraft.binding !== binding || mailDraft[key] !== value) noteMailEdit();
+      mailDraft.binding = binding;
+      mailDraft[key] = value;
+    }
+    recipient.addEventListener('input', () => editMail('recipient', recipient.value));
+    subject.addEventListener('input', () => editMail('subject', subject.value));
+    body.addEventListener('input', () => editMail('body', body.value));
     const campaign = options.view.campaignMail;
     parent.append(field('Gmail account', account), field(campaign ? 'Application email published on the vacancy' : 'Recipient email', recipient), field('Subject', subject),
       field('Message', body), actions(applicationAction('Review application', 'review-application', () => {

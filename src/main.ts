@@ -716,15 +716,19 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
 
   function leaveCurrentGoal(enter: () => void,
     opener = doc.activeElement instanceof HTMLElement && root.contains(doc.activeElement) ? doc.activeElement : null,
-    authority?: { current(): boolean; verify(): Promise<boolean> }) {
+    authority?: { signal: AbortSignal; current(): boolean; verify(): Promise<boolean> }) {
     for (const press of goalDepartureKeys.values()) {
       if (press.start.target === opener && !press.start.defaultPrevented) press.departure = true;
     }
     if (goalDeparture && goalDeparture.route === route && goalDeparture.opener === opener) return;
     cancelGoalDeparture();
     if (route.kind === 'agent' && agentSession?.canLeave() === false) return;
+    if (authority?.signal.aborted) return;
     const attempt = { route, opener, lifetime: new AbortController() };
     goalDeparture = attempt;
+    authority?.signal.addEventListener('abort', () => {
+      if (goalDeparture === attempt) cancelGoalDeparture();
+    }, { once: true, signal: attempt.lifetime.signal });
     const sequence = epoch;
     const goalId = route.kind === 'detail' && route.state === 'ready' ? route.id
       : route.kind === 'agent' ? route.goal.id : null;
