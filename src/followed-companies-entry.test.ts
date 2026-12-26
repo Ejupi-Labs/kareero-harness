@@ -3624,6 +3624,7 @@ it('keeps the ordinary company note separate when preparing and saving an introd
   const privateText = 'My private sentence about that prior interview.';
   const edit = 'Another private sentence only for my own note.';
   const introduction = 'I would like to help the rail team with scheduling.';
+  const firstCv = provided(459);
   const cv = provided(460);
   const preparation = deferred<unknown>();
   const requestId = id(461);
@@ -3655,10 +3656,18 @@ it('keeps the ordinary company note separate when preparing and saving an introd
   pressPrivateNote('Open private note');
   await vi.waitFor(() => expect(root.querySelector('.private-experience-text')?.textContent).toBe(privateText));
   pressPrivateNote('Edit note');
-  companyField<HTMLTextAreaElement>('Your private note', edit);
+  const originalField = companyField<HTMLTextAreaElement>('Your private note', edit);
+  originalField.focus();
+  originalField.setSelectionRange(3, 15, 'backward');
+  originalField.scrollTop = 42;
   clickCompany('Prepare an open application');
   expect(outward).not.toHaveBeenCalled();
   expect(root.textContent).toContain('Discard your unsaved note changes?');
+  const keep = companyButton('Keep editing');
+  expect(document.activeElement).toBe(keep);
+  companyButton('Prepare an open application').click();
+  expect(outward).not.toHaveBeenCalled();
+  expect(companyButton('Keep editing')).toBe(keep);
   pressPrivateNote('Keep editing');
   const noteField = root.querySelector<HTMLTextAreaElement>('.private-experience textarea');
   expect(noteField?.value).toBe(edit);
@@ -3669,7 +3678,18 @@ it('keeps the ordinary company note separate when preparing and saving an introd
     'Alder Works · alder.example · Rail',
     'Only you see this note. Saving it has no effect on searches.',
   ]);
-  pressPrivateNote('Cancel');
+  expect([noteField?.selectionStart, noteField?.selectionEnd, noteField?.selectionDirection, noteField?.scrollTop])
+    .toEqual([3, 15, 'backward', 42]);
+  noteField!.setSelectionRange(8, 8, 'none');
+  noteField!.scrollTop = 24;
+  clickCompany('Prepare an open application');
+  companyButton('Keep editing').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  const restored = root.querySelector<HTMLTextAreaElement>('.private-experience textarea')!;
+  expect(document.activeElement).toBe(restored);
+  expect(restored.value).toBe(edit);
+  expect([restored.selectionStart, restored.selectionEnd, restored.scrollTop]).toEqual([8, 8, 24]);
+  expect(outward).not.toHaveBeenCalled();
+  clickCompany('Prepare an open application');
   pressPrivateNote('Discard changes');
   clickCompany('Prepare an open application');
   const panel = root.querySelector<HTMLElement>('[data-open-application]')!;
@@ -3686,7 +3706,7 @@ it('keeps the ordinary company note separate when preparing and saving an introd
   expect(localStatus.previousElementSibling).toBe(heading);
   expect(panel.querySelector<HTMLElement>('[data-open-stage]:not([hidden])')?.dataset.openStage).toBe('home');
   expect(localStatus.closest('[hidden]')).toBeNull();
-  preparation.resolve({ status: 'ready', requestId, head: 0, documents: [cv] });
+  preparation.resolve({ status: 'ready', requestId, head: 0, documents: [firstCv, cv] });
   const select = await vi.waitFor(() => {
     const field = panel.querySelector('select')!;
     expect(field.closest('[hidden]')).toBeNull();
@@ -3700,6 +3720,7 @@ it('keeps the ordinary company note separate when preparing and saving an introd
   expect(localStatus.textContent).toBe('');
   expect(panel.querySelector('textarea')?.value).toBe('');
   expect(select.value).toBe('');
+  expect(Array.from(select.options).slice(1).map(option => option.value)).toEqual([firstCv.fileVersionId, cv.fileVersionId]);
   expect(document.activeElement).toBe(panel.querySelector('[data-open-stage="editing"] h4'));
   select.value = cv.fileVersionId;
   select.dispatchEvent(new Event('change', { bubbles: true }));
