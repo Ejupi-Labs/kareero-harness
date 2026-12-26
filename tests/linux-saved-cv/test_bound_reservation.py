@@ -1361,3 +1361,185 @@ class RecordedFailureControls(unittest.TestCase):
                     with failure.at("winner"):
                         raise error
                 self.assertIsNone(failure.refusal(bound_receipt.STEPS[:5]))
+
+
+class CampaignContenderScheduleControls(unittest.TestCase):
+    def exercise_schedule(self, route, order, stop, trace):
+        from collections import Counter
+        from contextlib import ExitStack
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock, Mock, patch
+
+        import bound_reservation as bound
+        import ordinary_publication as publication
+
+        run = SimpleNamespace(args=SimpleNamespace(), report=Counter(), no_actors=Mock())
+        case = Mock(root=Path("/synthetic/case"))
+        initial = object()
+        material = object()
+        movement = Mock()
+        observed = (None, (), (1, 2, 3), {"nonce": LOCK["nonce"]}, "latest")
+        now = 10
+        test = self
+
+        class Actor(bound.BoundReadDeadline):
+            def __init__(self, _run, _case, _route, mode):
+                self.run, self.case, self.route = _run, _case, _route
+                self.mode = mode
+                self.bound_role = "competitor" if mode == "bound-contender" else "producer"
+                self.deadline_route = None if self.bound_role == "competitor" else _route
+
+            def __enter__(self):
+                nonlocal now
+                trace.append(self.mode)
+                self.launched_at = now
+                self.deadline = now + 120
+                if self.bound_role == "competitor":
+                    if stop == "readiness-equality":
+                        now = self.deadline
+                    self._bound_time_left("verify", now=now)
+                return self
+
+            def __exit__(self, *_error):
+                trace.append("retired-" + self.mode)
+
+            def reply(self):
+                trace.append("competitor-command")
+                self._bound_time_left("command", now=now)
+
+            def paused(self, point, request):
+                nonlocal now
+                self._bound_time_left("read", now=now)
+                now = self.deadline if stop == "output-equality" else self.deadline - 0.001
+                self._bound_time_left("read", now=now)
+                expected = bound.current_request_digest(
+                    route, "other", observe.digest(b"confirmed passages reservation configuration"), ORIGINAL,
+                )
+                test.assertEqual((point, request), ("current", expected))
+                trace.append("competitor-current")
+
+        def confirmations(producer):
+            trace.append("confirmations")
+            if stop == "confirmations-refused":
+                raise observe.Refusal("SCHEDULE_TEST_STOP")
+            if stop == "producer-equality":
+                producer._bound_time_left("read", phase="confirmations", now=producer.deadline)
+
+        def verified_current(producer, latest, unchanged, *, inside=None):
+            nonlocal now
+            expected = bound.current_request_digest(
+                route, "confirmed", observe.digest(b"confirmed passages reservation configuration"), ORIGINAL,
+            )
+            self.assertEqual(latest, expected)
+            unchanged()
+            if inside is not None:
+                inside()
+                trace.append("producer-decision")
+                if stop == "decision-refused":
+                    raise observe.Refusal("SCHEDULE_TEST_STOP")
+                now = producer.deadline - 1
+                producer._bound_time_left("verify", now=now)
+                producer.deadline = producer.launched_at + 180
+            trace.append("verified-current")
+
+        def actor_identity(actor):
+            trace.append(actor.bound_role + "-current-event")
+            return (1, 2) if actor.bound_role == "producer" else (3, 4)
+
+        def writer_type():
+            trace.append("writer-ready")
+            if len(trace) == 1 and order == "writer-first":
+                return lambda *_args: writer
+            raise observe.Refusal("SCHEDULE_TEST_STOP")
+
+        writer = MagicMock()
+        writer.__enter__.return_value = writer
+
+        with ExitStack() as stack:
+            for target, name, replacement in (
+                (bound, "actor_type", Mock(return_value=Actor)),
+                (bound, "writer_actor_type", writer_type),
+                (bound, "actor_identity", actor_identity),
+                (bound, "confirmations_ready", confirmations),
+                (bound, "prior_choices_refused", verified_current),
+                (bound, "unused", Mock()),
+                (bound, "observe_stale_refusal", Mock()),
+                (bound, "ledger", Mock(side_effect=lambda *_args, **kwargs: (
+                    (*observed[:4], ("earlier", observed[4])) if kwargs.get("ordered_original") else observed
+                ))),
+                (publication, "Movement", Mock(return_value=MagicMock(
+                    **{"__enter__.return_value": movement, "__exit__.return_value": False}
+                ))),
+                (publication, "inspection_bindings", Mock(return_value=(None, ORIGINAL, SIBLING))),
+                (first_reservation, "prepared_original", Mock(return_value=(initial, material, ORIGINAL, GENERATION))),
+                (first_reservation, "expected_passages", Mock(return_value=(None, (POSITIONS,)))),
+                (first_reservation, "unchanged_files", Mock()),
+                (first_reservation, "materials_rows", Mock(return_value=material)),
+                (first_reservation, "observe_events", Mock()),
+                (first_reservation, "verify_writer_result", Mock(return_value=(initial, material))),
+                (first_reservation, "writer_source_closes", Mock(return_value={})),
+                (first_reservation, "ledger", Mock(return_value=None)),
+            ):
+                stack.enter_context(patch.object(target, name, replacement))
+            bound.run_case(run, case, route, order, object(), 720_000_000_000,
+                           SimpleNamespace(confirm=lambda _route, *args, **kwargs: verified_current(*args, **kwargs)))
+
+    def test_campaign_contender_launches_after_the_verified_producer_current_event(self):
+        for route in ("campaign", "panta"):
+            with self.subTest(route=route):
+                trace = []
+                with self.assertRaisesRegex(observe.Refusal, "SCHEDULE_TEST_STOP"):
+                    self.exercise_schedule(route, "inspection-first", "writer-ready", trace)
+                prefix = ["bound-inspection-first", "confirmations", "producer-decision",
+                          "verified-current", "producer-current-event"]
+                if route == "campaign":
+                    prefix.append("bound-contender")
+                else:
+                    prefix.insert(0, "bound-contender")
+                self.assertEqual(trace[:trace.index("writer-ready") + 1], prefix + [
+                    "competitor-command", "competitor-current", "competitor-current-event", "writer-ready",
+                ])
+                self.assertCountEqual(trace[-2:], ["retired-bound-inspection-first", "retired-bound-contender"])
+
+    def test_campaign_producer_refusal_never_launches_the_contender(self):
+        import bound_reservation as bound
+
+        for stop in ("confirmations-refused", "decision-refused", "producer-equality"):
+            with self.subTest(stop=stop):
+                trace = []
+                failure = bound.BoundActorDeadline if stop == "producer-equality" else observe.Refusal
+                with self.assertRaises(failure) as raised:
+                    self.exercise_schedule("campaign", "inspection-first", stop, trace)
+                if stop == "producer-equality":
+                    self.assertEqual((raised.exception.role, raised.exception.cutoff), ("producer", "read"))
+                else:
+                    self.assertIn("SCHEDULE_TEST_STOP", str(raised.exception))
+                self.assertNotIn("bound-contender", trace)
+                self.assertNotIn("writer-ready", trace)
+                self.assertEqual(trace[-1], "retired-bound-inspection-first")
+
+    def test_campaign_contender_deadline_equality_stops_readiness_or_current_output(self):
+        import bound_reservation as bound
+
+        for stop, cutoff in (("readiness-equality", "verify"), ("output-equality", "read")):
+            with self.subTest(stop=stop):
+                trace = []
+                with self.assertRaises(bound.BoundActorDeadline) as raised:
+                    self.exercise_schedule("campaign", "inspection-first", stop, trace)
+                self.assertEqual((raised.exception.role, raised.exception.cutoff), ("competitor", cutoff))
+                self.assertLess(trace.index("producer-current-event"), trace.index("bound-contender"))
+                self.assertEqual(trace.count("bound-contender"), 1)
+                self.assertNotIn("competitor-current", trace)
+                self.assertNotIn("writer-ready", trace)
+
+    def test_neither_writer_first_route_launches_a_contender(self):
+        for route in ("campaign", "panta"):
+            with self.subTest(route=route):
+                trace = []
+                with self.assertRaisesRegex(observe.Refusal, "SCHEDULE_TEST_STOP"):
+                    self.exercise_schedule(route, "writer-first", "writer-ready", trace)
+                self.assertEqual(trace, [
+                    "writer-ready", "bound-writer-first", "confirmations", "verified-current",
+                    "producer-current-event", "writer-ready", "retired-bound-writer-first",
+                ])
