@@ -1,6 +1,6 @@
 import { createAssessmentAdapter } from './local-assessments';
 import { mountVacancyAssessment } from './vacancy-assessment';
-import { mountApplicationPacket, mountEnteredApplication, preventRepeatedPacketOpen, type ApplicationProfile, type RegisterGoalPacket } from './application-packet';
+import { mountApplicationPacket, mountEnteredApplication, preventRepeatedPacketOpen, type ApplicationProfile, type PacketDepartureApproval, type PersonalPacketWord, type RegisterGoalPacket } from './application-packet';
 import './agent-session.css';
 import { visibleResultText } from './visible-result-text';
 import {
@@ -90,8 +90,10 @@ type SearchFeedback =
 type ListingPreparation = {
   kind: 'embedded' | 'manual-packet';
   editor: HTMLElement;
+  takePersonalWording?(): PersonalPacketWord[];
   dispose(): void;
 };
+let nextPersonalReference = 0;
 type ListingInspection = {
   item: AgentVacancy;
   control: HTMLButtonElement;
@@ -515,7 +517,10 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   const recovery = el('div');
   conversation.append(modelReview, actions(check), status, recovery, history);
   const work = el('div');
-  panel.append(saved, conversation, work);
+  const personalReferences = el('div', undefined, 'agent-personal-references');
+  let referenceRegistration: ReturnType<RegisterGoalPacket> | undefined;
+  let referenceRevision = 0;
+  panel.append(saved, personalReferences, conversation, work);
   host.replaceChildren(panel);
   if (openSavedSearch) {
     saved.hidden = false;
@@ -1621,9 +1626,82 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     updateSavedJump();
   }
 
+  function approveReferenceDeparture(signal: AbortSignal, opener: HTMLElement | null): ReturnType<Parameters<RegisterGoalPacket>[0]> {
+    const revision = referenceRevision;
+    const current = () => alive && personalReferences.isConnected && !signal.aborted &&
+      !doc.hidden && revision === referenceRevision;
+    if (!current()) return false;
+    if (!personalReferences.childElementCount) return { current };
+    return new Promise<PacketDepartureApproval | false>(resolve => {
+      const choice = el('div', undefined, 'packet-confirm');
+      const message = el('p', 'Leaving this Agent session will discard your unverified wording.');
+      message.id = 'agent-personal-leave-' + ++nextPersonalReference;
+      const finish = (answer: PacketDepartureApproval | false) => {
+        signal.removeEventListener('abort', cancel);
+        choice.remove();
+        resolve(answer);
+      };
+      const cancel = () => finish(false);
+      const keep = button('Stay with my wording', 'keep-personal-wording', () => {
+        if (!current()) { cancel(); return; }
+        const restore = choice.contains(doc.activeElement);
+        cancel();
+        if (restore && opener?.isConnected && !opener.closest('[hidden], [inert], [aria-hidden=true]'))
+          focusWithoutMovingReadingPosition(opener);
+      });
+      const leave = button('Leave and discard unverified wording', 'leave-personal-wording', () => {
+        finish(current() ? { current } : false);
+      });
+      for (const control of [keep, leave]) {
+        control.dataset.packetDeparture = '';
+        control.setAttribute('aria-describedby', message.id);
+      }
+      choice.append(message, actions(keep, leave));
+      signal.addEventListener('abort', cancel, { once: true });
+      // Keep the text reference separate from the departure controls.
+      personalReferences.after(choice);
+      focusWithoutMovingReadingPosition(keep);
+      if (current() && doc.activeElement === keep) revealWorkspaceControl(keep, choice);
+      else cancel();
+    });
+  }
+
+  function preservePersonalWording(item: AgentVacancy, words: PersonalPacketWord[]) {
+    if (!words.length) return;
+    const reference = el('section', undefined, 'agent-personal-reference');
+    const heading = el('h3', 'Unverified wording from a closed application');
+    const key = ++nextPersonalReference;
+    heading.id = 'agent-personal-reference-' + key;
+    heading.tabIndex = -1;
+    reference.setAttribute('aria-labelledby', heading.id);
+    const context = el('p', goal.title + ' · ' + item.title + ' · Listing ID ' + manualListingId(item.id));
+    const explanation = el('p', 'This wording is only a reference. It cannot be submitted or recovered after leaving this Agent session.');
+    const fields = el('dl');
+    for (const { label, text } of words) fields.append(el('dt', label), el('dd', text));
+    const remove = button('Remove this wording reference', 'remove-personal-reference-' + key, () => {
+      if (reference.parentElement !== personalReferences) return;
+      const restore = reference.contains(doc.activeElement);
+      const other = reference.nextElementSibling ?? reference.previousElementSibling;
+      reference.remove();
+      referenceRevision++;
+      referenceRegistration?.changed();
+      if (restore) focusWorkspaceControl(other?.querySelector<HTMLElement>('h3') ?? check);
+    });
+    remove.setAttribute('aria-describedby', heading.id);
+    reference.append(heading, context, explanation, fields, remove);
+    personalReferences.append(reference);
+    referenceRevision++;
+    if (referenceRegistration) referenceRegistration.changed();
+    else referenceRegistration = options.registerPacket?.(approveReferenceDeparture);
+  }
+
   function invalidateInspection(workspace: HTMLElement) {
     const ownedFocus = workspace.contains(doc.activeElement);
+    const inspection = listingInspection;
+    const packet = inspection?.preparation;
+    const words = packet?.kind === 'manual-packet' ? packet.takePersonalWording?.() : undefined;
     closeInspection();
+    if (inspection && words?.length) preservePersonalWording(inspection.item, words);
     if (ownedFocus) focusWorkspaceControl(savedHeading, response);
   }
 
@@ -2043,8 +2121,10 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
         : mountEnteredApplication(editor, scope, back, expected, options.profile,
           options.registerPacket && { register: options.registerPacket });
       // Initial focus can synchronously close the session before mounting returns.
-      if (inspection.preparation === visit) mounted = instance;
-      else instance.dispose();
+      if (inspection.preparation === visit) {
+        mounted = instance;
+        if ('takePersonalWording' in instance) visit.takePersonalWording = instance.takePersonalWording;
+      } else instance.dispose();
     };
     const assess = button('Assess for this goal', 'manual-assess-' + listing.listingId, () => prepare('assessment', assess));
     const packet = button('Prepare application packet', 'manual-packet-' + listing.listingId, () => prepare('packet', packet), true);
@@ -2983,6 +3063,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   void loadChoices();
   return { canLeave: () => canLeave(), dispose() {
     alive = false;
+    referenceRegistration?.dispose();
     if (listingInspection) closeInspection();
     searchKeys.abort();
     releaseSearchKeys();

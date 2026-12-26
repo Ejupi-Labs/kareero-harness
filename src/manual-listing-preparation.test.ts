@@ -788,8 +788,10 @@ describe('manual application workspace from the saved Agent listing', () => {
       write(answer(second), 'Second independent personal wording.');
       view.host.querySelector<HTMLButtonElement>('[data-action="today"]')!.click();
       await settle();
-      const discard = [...view.host.querySelectorAll('button')].find(item => /^Discard/.test(item.textContent ?? ''))!;
-      expect(discard).toBeDefined();
+      const accepted = button(view.host, 'Leave and discard unverified wording');
+      accepted.focus(); accepted.click(); await settle();
+      const discard = button(second, 'Discard edits and continue');
+      expect(document.activeElement).toBe(button(second, 'Keep editing'));
       await checkRows(view, { vacancies: beyondPage });
       expect(second.isConnected).toBe(false);
       discard.click(); await settle();
@@ -870,6 +872,45 @@ describe('manual application workspace from the saved Agent listing', () => {
       expect(reference?.textContent).toContain(draft);
       expect(reference?.textContent).not.toContain('My separate Career contribution.');
       expect(invoke.mock.calls.some(([name]) => name === 'confirm_profile_fact')).toBe(false);
+    } finally { view.dispose(); }
+  });
+
+  it('requires an explicit departure for unverified wording and lets me remove just that reference', async () => {
+    const view = fixture();
+    try {
+      const { prepare } = await view.openListing();
+      prepare.click(); await settle();
+      const packet = editor(view.host);
+      const text = '<literal>\nMy own comment.';
+      write(answer(packet), text);
+      await checkRows(view, { vacancies: [vacancy(namesake)] });
+      const [reference] = references(view.host);
+      const words = [...reference.querySelectorAll('dd')].find(item => item.textContent === text)!;
+      expect(words).toBeDefined();
+      const selection = document.getSelection()!;
+      selection.setBaseAndExtent(words.firstChild!, 0, words.firstChild!, text.length);
+      expect(selection.toString()).toBe(text);
+      await checkRows(view, { vacancies: [vacancy(namesake)] });
+      expect(selection.toString()).toBe(text);
+      expect(references(view.host)).toEqual([reference]);
+      selection.removeAllRanges();
+
+      const today = view.host.querySelector<HTMLButtonElement>('[data-action="today"]')!;
+      today.focus(); today.click(); await settle();
+      const keep = button(view.host, 'Stay with my wording');
+      const oldLeave = button(view.host, 'Leave and discard unverified wording');
+      expect(document.activeElement).toBe(keep);
+      keep.click(); await settle();
+      expect(document.activeElement).toBe(today);
+      expect(reference.isConnected).toBe(true);
+      oldLeave.click(); await settle();
+      expect(reference.isConnected).toBe(true);
+      const remove = button(reference, 'Remove this wording reference');
+      remove.focus(); remove.click(); await settle();
+      expect(references(view.host)).toHaveLength(0);
+      expect(document.activeElement).toBe(button(view.host, 'Check session'));
+      today.focus(); today.click(); await settle();
+      expect(view.host.querySelector('.agent-saved')).toBeNull();
     } finally { view.dispose(); }
   });
 
