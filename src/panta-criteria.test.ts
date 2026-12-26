@@ -107,8 +107,8 @@ const providerOperations = (data: ReturnType<typeof fixture>) => data.provider.m
 function compactComparison(view: ReturnType<typeof mount>) {
   const panel = view.root.querySelector<HTMLElement>('#saved-panta-criteria')!;
   const trigger = view.button('Saved criteria');
-  const heading = panel.querySelector<HTMLElement>('h3')!;
-  const status = panel.querySelector<HTMLElement>('[role=status]')!;
+  const currentHeading = () => panel.querySelector<HTMLElement>('h3')!;
+  const currentStatus = () => panel.querySelector<HTMLElement>('[role=status]')!;
   let pageY = 0;
   const scroller = document.scrollingElement ?? document.documentElement;
   const oldTop = scroller.scrollTop;
@@ -123,6 +123,8 @@ function compactComparison(view: ReturnType<typeof mount>) {
     const box = (top: number, height: number) => new DOMRect(20, top - pageY, 500, height);
     if (this === trigger) return box(390, 52);
     if (panel.hidden) return new DOMRect();
+    const heading = currentHeading(), status = currentStatus();
+    if (!heading || !status) return new DOMRect();
     if (this === heading) return box(480, 60);
     const statusHeight = status.textContent?.startsWith('Checking') ? 32 : 92;
     if (this === status) return box(552, statusHeight);
@@ -145,7 +147,8 @@ function compactComparison(view: ReturnType<typeof mount>) {
     expect(box.top).toBeGreaterThanOrEqual(10);
     expect(box.bottom).toBeLessThanOrEqual(470);
   };
-  return { panel, trigger, heading, status, scroll, move, visible, position: () => pageY };
+  return { panel, trigger, get heading() { return currentHeading(); }, get status() { return currentStatus(); },
+    scroll, move, visible, position: () => pageY };
 }
 
 it.each(['direct', 'agent'] as const)('keeps the active comparison and the returned local answer in reach through the %s form', async route => {
@@ -729,27 +732,43 @@ it.each(['direct', 'agent'] as const)('keeps the saved comparison outside the un
     expect(form.contains(trigger)).toBe(true);
     expect(review.form).toBe(form);
     expect(trigger.getAttribute('aria-expanded')).toBe('false');
-    view.click('Saved criteria'); await flush();
     const panel = view.root.querySelector<HTMLElement>('#saved-panta-criteria')!;
+    const brief = form.parentElement!;
+    expect(brief.tagName).toBe('DIV');
+    expect(brief.matches('[role], [aria-label], [aria-labelledby]')).toBe(false);
+    expect(brief.querySelector('h2')?.textContent).toBe('Find Swiss vacancies');
+    expect(panel.hidden).toBe(true);
+    expect(panel.childNodes).toHaveLength(0);
+    expect(commands(data, 'read_panta_search_criteria')).toHaveLength(0);
+    controls.terms.setSelectionRange(2, 6);
+    view.click('Saved criteria');
+    expect(panel.firstElementChild?.textContent).toBe('Saved criteria');
+    expect(panel.querySelectorAll('[role=status]')).toHaveLength(1);
+    await flush();
     expect(panel).not.toBeNull();
     expect(form.nextElementSibling).toBe(panel);
     expect(form.contains(panel)).toBe(false);
     expect(trigger.getAttribute('aria-expanded')).toBe('true');
     expect(trigger.getAttribute('aria-controls')).toBe(panel.id);
     expect(view.root.querySelectorAll('#saved-panta-criteria')).toHaveLength(1);
-    expect(panel.getAttribute('aria-labelledby')).toBe(panel.querySelector('h3')?.id);
+    expect(panel.tagName).toBe('SECTION');
+    expect(panel.getAttribute('aria-label')).toBe(panel.querySelector('h3')?.textContent);
+    expect(panel.getAttribute('aria-label')).toBe('Saved criteria');
+    expect(panel.hasAttribute('aria-labelledby')).toBe(false);
     expect(panel.querySelectorAll('[role=status]')).toHaveLength(1);
     const heading = panel.querySelector('h3')!;
     const status = panel.querySelector('[role=status]')!;
     expect(panel.firstElementChild).toBe(heading);
     expect(heading.nextElementSibling).toBe(status);
-    expect(panel.nextElementSibling?.querySelector('details')).toBeTruthy();
+    const suggestions = panel.nextElementSibling;
+    expect(suggestions?.querySelector('details')).toBeTruthy();
     for (const button of panel.querySelectorAll('button')) expect(button.form).toBeNull();
     const unchanged = () => {
       const current = view.controls();
       for (const key of Object.keys(controls) as (keyof typeof controls)[]) expect(current[key]).toBe(controls[key]);
-      expect(panel.querySelector('h3')).toBe(heading);
-      expect(panel.querySelector('[role=status]')).toBe(status);
+      expect(form.nextElementSibling).toBe(panel);
+      expect(panel.nextElementSibling).toBe(suggestions);
+      expect([controls.terms.selectionStart, controls.terms.selectionEnd]).toEqual([2, 6]);
     };
     unchanged();
     expect(view.values()).toEqual(second);
@@ -757,14 +776,53 @@ it.each(['direct', 'agent'] as const)('keeps the saved comparison outside the un
     view.click(action); view.click('Cancel');
     expect(document.activeElement).toBe(view.button(action));
     expect(panel.hidden).toBe(false);
+    expect(panel.querySelector('h3')).toBe(heading);
+    expect(panel.querySelector('[role=status]')).toBe(status);
     expect(view.values()).toEqual(second);
     view.click('Cancel');
     expect(document.activeElement).toBe(trigger);
     expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(panel.hidden).toBe(true);
+    expect(panel.childNodes).toHaveLength(0);
+    expect(heading.isConnected || status.isConnected).toBe(false);
     unchanged();
     expect(view.values()).toEqual(second);
     expect(commands(data, 'change_panta_search_criteria')).toHaveLength(0);
     expect(providerOperations(data)).toEqual([]);
     view.dispose(); await flush();
   }
+});
+
+it.each(['direct', 'agent'] as const)('keeps retired actions and a late read out of a reopened %s comparison', async path => {
+  const data = fixture();
+  data.records.set(goal.id, saved());
+  const view = mount(data); await view.open(path); view.enter(second);
+  view.click('Saved criteria'); await flush();
+  view.click('Fill form');
+  const formerConfirm = view.button('Confirm fill');
+  const formerCancel = view.button('Cancel');
+  view.click('Cancel'); view.click('Cancel');
+
+  const pending = deferred();
+  data.retained.mockImplementationOnce(() => pending.promise);
+  view.click('Saved criteria'); await flush();
+  view.click('Cancel');
+  view.click('Saved criteria'); await flush();
+  view.click('Fill form');
+  const current = view.button('Confirm fill');
+  const status = current.closest('section')!.querySelector('[role=status]')!;
+  const message = status.textContent;
+  const reads = commands(data, 'read_panta_search_criteria').length;
+
+  formerConfirm.click();
+  formerCancel.click();
+  pending.resolve(initial()); await flush();
+
+  expect(view.button('Confirm fill')).toBe(current);
+  expect(status.textContent).toBe(message);
+  expect(formerCancel.isConnected || formerConfirm.isConnected).toBe(false);
+  expect(view.values()).toEqual(second);
+  expect(commands(data, 'read_panta_search_criteria')).toHaveLength(reads);
+  expect(commands(data, 'change_panta_search_criteria')).toHaveLength(0);
+  expect(providerOperations(data)).toEqual([]);
 });
