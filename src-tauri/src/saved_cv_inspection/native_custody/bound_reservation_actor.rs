@@ -1,8 +1,8 @@
 //! Synchronous, thread-local observations for the isolated bound reservation actor.
 use super::AdmissionReservation;
 use crate::saved_cv_inspection::contract::PassageCommitment;
-use std::cell::RefCell;
 use std::cell::Cell;
+use std::cell::RefCell;
 
 pub(crate) type Observer = fn(&str, Option<&AdmissionReservation>);
 
@@ -59,14 +59,18 @@ pub(crate) fn observing_stale<T>(
         }
     }
 
-    assert!(STALE.replace(Some(StaleComparison {
-        earlier,
-        observe,
-        current: None,
-        compared: false,
-        rechecked: false,
-        released: false,
-    })).is_none());
+    assert!(
+        STALE
+            .replace(Some(StaleComparison {
+                earlier,
+                observe,
+                current: None,
+                compared: false,
+                rechecked: false,
+                released: false,
+            }))
+            .is_none()
+    );
     let _reset = Reset;
     let result = operation();
     assert!(STALE.with_borrow(|slot| {
@@ -92,7 +96,10 @@ pub(crate) fn compared_stale(proposal: &AdmissionReservation, current: &PassageC
     let observer = STALE.with_borrow_mut(|slot| {
         slot.as_mut().map(|comparison| {
             assert!(!comparison.compared);
-            assert_eq!(proposal.passage_commitment.as_ref(), Some(&comparison.earlier));
+            assert_eq!(
+                proposal.passage_commitment.as_ref(),
+                Some(&comparison.earlier)
+            );
             assert_eq!(comparison.current.as_ref(), Some(current));
             assert_ne!(&comparison.earlier, current);
             comparison.compared = true;

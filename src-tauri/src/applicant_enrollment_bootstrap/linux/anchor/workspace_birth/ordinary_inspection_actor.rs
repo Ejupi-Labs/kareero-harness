@@ -827,7 +827,10 @@ fn exercise_bound_reservation(
             let fresh = read(original);
             assert_eq!(fresh.record.binding, current.record.binding);
             assert_eq!(fresh.confirmation, current.confirmation);
-            assert_eq!(fresh.inspection.as_ref().unwrap().commitment().unwrap(), exact);
+            assert_eq!(
+                fresh.inspection.as_ref().unwrap().commitment().unwrap(),
+                exact
+            );
             let stale_intent = passages::FirstPassageReservation {
                 request: AdmissionRequest {
                     operation_id: format!("{journey}-stale-first"),
@@ -846,24 +849,41 @@ fn exercise_bound_reservation(
                     ),
                     _ => panic!("unexpected stale comparison boundary"),
                 },
-                || observing_stale(
-                    earlier,
-                    |proposal, latest| {
-                        let binding = &proposal.request.binding;
-                        let request_digest = sha256(&serde_json::to_vec(&(
-                            "bound-current-request-v1", &proposal.request.operation_id,
-                            &proposal.attempt_id, &proposal.requested_configuration, binding,
-                        )).unwrap());
-                        let evidence = sha256(&serde_json::to_vec(&(
-                            "bound-stale-comparison-v1", request_digest, proposal.lock,
-                            proposal.passage_commitment.as_ref().unwrap(), latest,
-                        )).unwrap());
-                        println!("RESERVATION STALE {evidence}");
-                        std::io::stdout().flush().unwrap();
-                        pause("stale-comparison-held", Some(&serde_json::to_value(binding).unwrap()));
-                    },
-                    || passages::reserve_confirmed(root, original, &fresh, stale_intent, &live),
-                ),
+                || {
+                    observing_stale(
+                        earlier,
+                        |proposal, latest| {
+                            let binding = &proposal.request.binding;
+                            let request_digest = sha256(
+                                &serde_json::to_vec(&(
+                                    "bound-current-request-v1",
+                                    &proposal.request.operation_id,
+                                    &proposal.attempt_id,
+                                    &proposal.requested_configuration,
+                                    binding,
+                                ))
+                                .unwrap(),
+                            );
+                            let evidence = sha256(
+                                &serde_json::to_vec(&(
+                                    "bound-stale-comparison-v1",
+                                    request_digest,
+                                    proposal.lock,
+                                    proposal.passage_commitment.as_ref().unwrap(),
+                                    latest,
+                                ))
+                                .unwrap(),
+                            );
+                            println!("RESERVATION STALE {evidence}");
+                            std::io::stdout().flush().unwrap();
+                            pause(
+                                "stale-comparison-held",
+                                Some(&serde_json::to_value(binding).unwrap()),
+                            );
+                        },
+                        || passages::reserve_confirmed(root, original, &fresh, stale_intent, &live),
+                    )
+                },
             );
             assert_eq!(refused, ReservationResult::Refused);
             assert_eq!(ordered, confirmations());
@@ -871,7 +891,10 @@ fn exercise_bound_reservation(
             let reopened = read(original);
             assert_eq!(reopened.record.binding, current.record.binding);
             assert_eq!(reopened.confirmation, current.confirmation);
-            assert_eq!(reopened.inspection.as_ref().unwrap().commitment().unwrap(), exact);
+            assert_eq!(
+                reopened.inspection.as_ref().unwrap().commitment().unwrap(),
+                exact
+            );
             reopened
         } else {
             current
