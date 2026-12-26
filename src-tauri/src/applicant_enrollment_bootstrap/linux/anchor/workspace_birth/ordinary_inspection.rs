@@ -646,21 +646,15 @@ impl Released {
         self.source.recheck(&owner).map_err(|_| Unconfirmed)?;
         #[cfg(test)]
         released_read_tests::observe(released_read_tests::Cut::SourceBefore);
+        let original_is_current = || self.source.physical_current(&owner).is_ok();
+        #[cfg(test)]
+        let original_is_current = || released_read_tests::child(self, &owner, original_is_current);
         let current = verify_child(
             &workspace,
             &self.verified.lifecycle,
             (&self.source, &self.verified.binding),
             owner.workspace(),
-            &|| {
-                #[cfg(test)]
-                {
-                    released_read_tests::child(self, &owner)
-                }
-                #[cfg(not(test))]
-                {
-                    self.source.physical_current(&owner).is_ok()
-                }
-            },
+            &original_is_current,
             &|lock| self.account.parents.continuity.observe(lock, true).is_ok(),
         )?;
         require(current == self.evidence)?;

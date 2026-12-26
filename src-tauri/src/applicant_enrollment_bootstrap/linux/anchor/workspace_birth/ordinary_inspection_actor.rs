@@ -781,6 +781,7 @@ fn exercise_bound_reservation(
             current.record.binding.byte_length
         );
         assert!(!stale.record.seal.current());
+        super::ordinary::inspection::released_read_tests::require_lost_seal(&stale.record.seal);
         let unchanged = || {
             assert!(current.record.seal.current());
             assert_eq!(before, bytes());

@@ -52,22 +52,22 @@ pub(super) fn observe(cut: Cut) {
     });
 }
 
-pub(super) fn child(released: &Released, owner: &MaterialsOwner<'_>) -> bool {
-    let current = || released.source.physical_current(owner).is_ok();
+pub(super) fn child(
+    released: &Released,
+    owner: &MaterialsOwner<'_>,
+    current: impl Fn() -> bool,
+) -> bool {
     if !active() {
         return current();
     }
 
     assert!(!owner.writable());
-    let control = |refused| MaterialsOwner {
-        refused: Cell::new(refused),
+    let already_refused = MaterialsOwner {
+        refused: Cell::new(true),
         ..*owner
     };
-    let former_owner = control(false);
-    let already_refused = control(true);
     let before = counts();
-    let former = released.parent_current().is_ok()
-        && released.source.physical_current(&former_owner).is_ok();
+    let former = released.parent_current().is_ok() && current();
     let after_former = counts();
     assert!(former, "former released child check failed");
     assert_eq!(delta(before, after_former), [2; 5], "former child reads");
@@ -91,6 +91,13 @@ pub(super) fn child(released: &Released, owner: &MaterialsOwner<'_>) -> bool {
     assert!(!owner.refused.get());
     observe(Cut::Child);
     observed
+}
+
+pub(crate) fn require_lost_seal(seal: &ParentSeal) {
+    let _reset = ResetReads;
+    PUBLICATION_READ_COUNTS.with(|counts| assert_eq!(counts.replace(Some([0; 5])), None));
+    assert!(!seal.current());
+    assert_eq!(counts(), [0; 5], "a failed seal must remain lost");
 }
 
 struct ResetReads;
