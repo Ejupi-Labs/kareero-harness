@@ -30,6 +30,12 @@ NOTE_STEPS = ('open', 'add', 'editing', 'text-input', 'readback', 'save')
 EDIT_REFUSALS = frozenset('company-draft-private-edit-' + action for action in (
     'edit', 'selection', 'replacement', 'leave', 'keep', 'cancel', 'discard', 'original',
 ))
+DEPARTURE_FAULTS = {
+    'traversal': ('control', 'identity', 'tree', 'text', 'visibility', 'focus'),
+    'decision': ('ownership', 'identity', 'tree', 'visibility', 'focus'),
+}
+EDIT_REFUSALS |= frozenset(f'company-draft-private-edit-leave-{stage}-{fault}'
+                           for stage, faults in DEPARTURE_FAULTS.items() for fault in faults)
 NOTE_PRIVACY = 'Only you see this note. Saving it has no effect on searches.'
 NOTE_SAVING = 'Saving private note…'
 NOTE_SAVED = 'Private note saved.'
@@ -1511,6 +1517,124 @@ def private_edit_step(step, operation):
         raise CheckFailure(reason) from None
 
 
+def leave_private_editor(app, company, panel, original):
+    """Prove the same dirty editor at each Tab and the original decision after one Return."""
+    stage = 'traversal'
+    prepare_label = 'Prepare an open application'
+    proof = original['note_editor_proof']
+    note_anchors = proof[0]
+
+    def refuse(fault):
+        reason = f'company-draft-private-edit-leave-{stage}-{fault}'
+        assert reason in EDIT_REFUSALS
+        raise CheckFailure(reason) from None
+
+    def checked(fault, operation):
+        try:
+            return operation()
+        except CheckFailure as error:
+            if error.reason.startswith('company-draft-private-edit-leave-'):
+                raise
+            if error.reason == 'company-draft-tree':
+                refuse('tree')
+            if stage == 'traversal' and error.reason in NOTE_FORM_REASONS and error.reason.endswith('-visibility'):
+                refuse('visibility')
+            refuse(fault)
+
+    def application(tree, before=None):
+        anchors = checked('identity', lambda: application_anchors(tree, company, 'control'))
+        parent = anchors[2]['path']
+        controls = [row for row in tree if row['role'] in BUTTONS and row['name'] == prepare_label]
+        if len(controls) != 1:
+            if not controls and before is None:
+                return None
+            refuse('control' if stage == 'traversal' else 'ownership')
+        action = controls[0]
+        if not inside(action, parent):
+            refuse('identity')
+        expected = checked('identity', lambda: anchor_bindings((*anchors, action), 'control'))
+        if (before is not None and before != expected
+                or len({identity for identity, _ in expected}) != len(expected)
+                or any(sum(row.get('identity') == identity for row in tree) != 1
+                       or sum(row['path'] == path for row in tree) != 1 for identity, path in expected)):
+            refuse('identity')
+        if stage == 'traversal' and not ENABLED <= action['states']:
+            refuse('visibility' if 'VISIBLE' not in action['states'] else 'control')
+        return action, expected
+
+    def editor(tree):
+        note, branch, anchors = checked('identity', lambda: later_note_editor_anchors(tree, panel, note_anchors))
+        if ('BUSY' in note['states'] or any('VISIBLE' not in row['states'] for row in branch
+                                          if row['name'] in ('Your private note', 'Save note', 'Cancel'))):
+            refuse('visibility')
+        field = checked('control' if stage == 'traversal' else 'ownership', lambda: scoped_control(tree, panel, 'Your private note', ENTRIES))
+        current = checked('identity', lambda: editor_proof(tree, panel, field, anchors))
+        if current != proof:
+            refuse('identity')
+        if field.get('raw_note') != UNSAVED:
+            refuse('text' if stage == 'traversal' else 'ownership')
+        return branch
+
+    with exact_inventory(app):
+        def observe_original(tree):
+            editor(tree)
+            return application(tree)
+
+        _, binding = checked('control', lambda: wait(app, observe_original, 'control'))
+        deadline = time.monotonic() + 24
+        for _ in range(60):
+            if time.monotonic() >= deadline:
+                refuse('focus')
+            inventory = checked('tree', lambda: snapshot(app))
+            previous_note = editor(inventory)
+            action, _ = application(inventory, binding)
+            if 'FOCUSED' in action['states']:
+                if 'SHOWING' not in action['states']:
+                    refuse('visibility')
+                checked('focus', lambda: require_bound_note_focus(inventory, action))
+                checked('visibility', lambda: app.visible(action))
+                checked('focus', lambda: keyboard(app))
+                break
+            owners = [row for row in inventory if 'FOCUSED' in row['states'] and row['role'] not in NOTE_FOCUS_CONTAINERS]
+            company_path = binding[0][1]
+            if len(owners) != 1 or not inside(owners[0], company_path):
+                refuse('focus')
+            checked('focus', lambda: require_bound_note_focus(inventory, owners[0]))
+            checked('focus', lambda: keyboard(app))
+            app.key('Tab')
+            time.sleep(.06)
+        else:
+            refuse('focus')
+        if time.monotonic() >= deadline:
+            refuse('focus')
+        decision_deadline = time.monotonic() + 15
+        app.key('Return')
+        stage = 'decision'
+        while time.monotonic() < decision_deadline:
+            inventory = checked('tree', lambda: snapshot(app))
+            action, _ = application(inventory, binding)
+            _, branch, _ = checked('identity', lambda: later_note_editor_anchors(inventory, panel, note_anchors))
+            if any(row['name'] == 'Your private note' or 'EDITABLE' in row['states'] for row in branch):
+                if editor(inventory) != previous_note:
+                    refuse('ownership')
+                checked('focus', lambda: require_bound_note_focus(inventory, action))
+                checked('visibility', lambda: app.visible(action))
+                checked('focus', lambda: keyboard(app))
+            else:
+                checked('ownership', lambda: verified_note_view(inventory, panel, note_anchors, reading=False))
+                keep = checked('ownership', lambda: scoped_control(inventory, panel, 'Keep editing'))
+                if 'SHOWING' not in keep['states']:
+                    refuse('visibility')
+                checked('focus', lambda: require_bound_note_focus(inventory, keep))
+                checked('visibility', lambda: app.visible(keep))
+                checked('focus', lambda: keyboard(app))
+                if time.monotonic() >= decision_deadline:
+                    refuse('focus')
+                return
+            time.sleep(.10)
+        refuse('ownership')
+
+
 def discard_private_edit(app, company):
     panel = (company, NOTE_REGION)
     field = private_edit_step('edit', lambda: resume_note_editor(app, panel, 'Edit note', NOTE))
@@ -1537,7 +1661,7 @@ def discard_private_edit(app, company):
 
     private_edit_step('selection', select)
     private_edit_step('replacement', replace)
-    private_edit_step('leave', lambda: request_decision(company, 'Prepare an open application'))
+    leave_private_editor(app, company, panel, field)
     field = private_edit_step('keep', lambda: resume_note_editor(app, panel, 'Keep editing', UNSAVED, anchors))
     private_edit_step('cancel', lambda: request_decision(panel, 'Cancel'))
 
