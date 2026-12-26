@@ -49,6 +49,35 @@ FIRST_FACT_STEPS = (("ordinary-account", "installed-package", "empty-workspace",
                     + ("second-window-closed", "original-records-unchanged", "both-exports-match", "scope-retired"))
 FIRST_FACT_SCHEMA = "installed-local-first-fact-packet-v1"
 
+# Ordered from the earliest observable boundary to the strongest binding evidence.
+MANUAL_LISTING_BINDING_DETAILS = (
+    "ancestry", "action-absent", "action-ambiguous", "owner-missing", "node-state", "owner-flattened",
+    "article-missing", "article-alternate", "article-ambiguous", "article-structure", "heading-missing",
+    "description-missing", "description-alternate", "article-state", "reference-term", "reference-pair",
+    "displayed-text", "identity",
+)
+MANUAL_REFERENCE_TERM_DETAILS = {
+    "disputed", "conflict", "heading-unverified", "list-empty", "caption-unobserved",
+    "caption-unobserved-with-value", "caption-empty-with-value", "caption-state", "caption-fragments",
+    "value-unobserved", "value-state", "value-carrier", "value-fragments",
+} | {
+    f"{carrier}-{position}"
+    for carrier in ("alternate", "child", "nested", "split", "decorated", "disagreement")
+    for position in ("adjacent", "grouped", "outside")
+}
+MANUAL_LISTING_EVIDENCE_FAILURES = {"listing-evidence-binding"} | {
+    f"listing-evidence-binding-{detail}" for detail in MANUAL_LISTING_BINDING_DETAILS
+} | {
+    f"listing-evidence-binding-reference-term-{detail}" for detail in MANUAL_REFERENCE_TERM_DETAILS
+} | {
+    f"listing-evidence-{field}{suffix}"
+    for field in ("title", "employer", "address", "excerpt", "source-status", "entry-method")
+    for suffix in ("", "-role", "-bounds-unavailable", "-clipped", "-outside", "-sampling", "-motion-unobserved")
+}
+MANUAL_SHELF_FAILURES = MANUAL_LISTING_EVIDENCE_FAILURES | {
+    "listing-shelf-focus", "listing-shelf-geometry", "listing-shelf-activation",
+    "listing-row-exposure", "listing-assessment-control", "listing-evidence",
+}
 FAILURES = {
     "account-preflight", "package-verification", "occupied-workspace", "unexpected-failure",
     "session-start", "window-start", "window-identity", "accessibility-unavailable", "control-unavailable",
@@ -86,6 +115,7 @@ COLD_HISTORY_READER_FAILURES = frozenset(
 )
 FAILURES.update({"packet-form-reader-unavailable", "packet-form-reader-retirement"} | COLD_HISTORY_READER_FAILURES)
 FAILURES.update("packet-fact-" + detail for detail in CONTRIBUTION_DETAILS)
+FAILURES.update(MANUAL_SHELF_FAILURES)
 FAILURES.update(prefix + "-" + detail
     for prefix in ('packet-fact', 'packet-motivation', 'packet-motivation-approval', 'packet-cv-wording', 'packet-letter-wording')
     for detail in ("control", "name", "relation", "role", "state", "duplicate", "focus", "clipped",
@@ -221,6 +251,10 @@ def new_receipt(pins, *, first_fact=False):
             "observations": [], "viewports": [], "recordsSha256": None}
 
 
+def manual_shelf_prefix(required):
+    return required[:required.index("manual-listing-opened")]
+
+
 def checked_result(data, pins, status, *, first_fact=False):
     expected = new_receipt(pins, first_fact=first_fact)
     required = FIRST_FACT_STEPS if first_fact else STEPS
@@ -251,6 +285,8 @@ def checked_result(data, pins, status, *, first_fact=False):
     if (data["outcome"] == "FAIL" and isinstance(data["reason"], str)
             and data["reason"] in failures and len(steps) < len(required)
             and (data["reason"] not in FIRST_FACT_READER_FAILURES or steps[-1:] == ["fact-draft-entered"])):
+        if data["reason"] in MANUAL_SHELF_FAILURES and tuple(steps) != manual_shelf_prefix(required):
+            return None
         if (data["reason"].startswith("reopen-packet-")
                 and len(steps) != required.index("original-packet-reopened")):
             return None
@@ -345,6 +381,7 @@ def main():
     args = parser.parse_args()
     pins = {name: getattr(args, name) for name in PIN_LENGTHS}
     options = {"first_fact": args.first_fact}
+    required = FIRST_FACT_STEPS if args.first_fact else STEPS
     failures = FAILURES | FIRST_FACT_FAILURES if args.first_fact else FAILURES
     if not all(exact_hex(pins[name], length) for name, length in PIN_LENGTHS.items()):
         return 2
@@ -370,6 +407,10 @@ def main():
         prove_route(args, pins, receipt)
     except CheckFailure as failed:
         receipt["reason"] = failed.reason if failed.reason in failures else "unexpected-failure"
+        if failed.reason == "listing-evidence" and tuple(receipt["observations"]) == manual_shelf_prefix(required):
+            detail = getattr(failed, "manual_listing_public_reason", None)
+            if isinstance(detail, str) and detail in MANUAL_LISTING_EVIDENCE_FAILURES:
+                receipt["reason"] = detail
     except Exception:
         receipt["reason"] = "unexpected-failure"
     try:

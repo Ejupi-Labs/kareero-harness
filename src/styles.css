@@ -329,6 +329,10 @@ textarea[data-material-focus="excerpt"] { margin-block-start: .4rem; }
 .browser-inbox select:focus-visible, .manual-listings select:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
 .browser-shelf .button { margin: .25rem .4rem .5rem 0; }
 .manual-listing-evidence dd, .manual-preparation-excerpt { white-space: pre-wrap; overflow-wrap: anywhere; }
+.manual-saved-facts { margin-block: .9rem 0; max-inline-size: 68ch; line-height: 1.5; }
+.manual-saved-facts > dt { margin-block: .85rem .125rem; color: var(--ink); font-weight: 600; }
+.manual-saved-facts > dd { margin: 0; }
+.manual-saved-facts > dd:first-of-type { font-variant-numeric: tabular-nums; }
 .manual-shelf .saved-pagination[hidden] { display: none; }
 .browser-shelf { margin-block: 1.5rem; }
 .browser-shelf summary { cursor: pointer; color: var(--action); }
