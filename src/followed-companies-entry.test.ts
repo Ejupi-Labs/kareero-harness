@@ -1452,6 +1452,13 @@ it('looks up only on request, preserves a held form and reads the exact winning 
   expect(identity?.textContent).toBe('Alder Works · alder.example · Rail');
   expect(identity?.nextElementSibling?.contains(companyButton('Follow company'))).toBe(true);
   expect(reasonField.value).toBe(reason);
+  reasonField.value = '';
+  activateCompanyControlWithReturn(companyButton('Follow company'));
+  expectEditorReturnHandoff(reasonField);
+  expect(reasonField.getAttribute('aria-invalid')).toBe('true');
+  expect(call.mock.calls.filter(([name]) => name === 'submit_company_follow')).toHaveLength(0);
+  reasonField.value = reason;
+  reasonField.dispatchEvent(new Event('input', { bubbles: true }));
   companyButton('Follow company').focus();
   companyButton('Follow company').click();
   await vi.waitFor(() => expect(companyButton('Check this follow')).toBeTruthy());
@@ -2807,6 +2814,27 @@ function enableCompanyNotes(marker: unknown = 1, desktop = true) {
   vi.stubGlobal('__KAREERO_PRIVATE_COMPANY_NOTE__', marker);
 }
 
+function companyReturn(target: EventTarget, options: KeyboardEventInit = {}, type = 'keydown') {
+  return target.dispatchEvent(new KeyboardEvent(type, {
+    key: 'Enter', code: 'Enter', bubbles: true, cancelable: true, ...options,
+  }));
+}
+
+function activateCompanyControlWithReturn(button: HTMLButtonElement) {
+  button.focus();
+  expect(companyReturn(button)).toBe(true);
+  button.click(); // The first native keydown would synthesize this click.
+}
+
+function expectEditorReturnHandoff(field: HTMLTextAreaElement) {
+  expect(document.activeElement).toBe(field);
+  expect(companyReturn(field, { repeat: true })).toBe(false);
+  expect(companyReturn(field, {}, 'keyup')).toBe(false);
+  expect(companyReturn(field)).toBe(true);
+  expect(companyReturn(field, { repeat: true })).toBe(true);
+  expect(companyReturn(field, {}, 'keyup')).toBe(true);
+}
+
 function pressPrivateNote(label: string) {
   const button = root.querySelector('.private-experience') &&
     [...root.querySelectorAll<HTMLButtonElement>('.private-experience button')].find(item => item.textContent === label);
@@ -3143,6 +3171,49 @@ it('keeps draft history available without a current channel and drops a late res
   expect(visit).toHaveBeenCalledTimes(1);
 });
 
+it.each(['invalid review', 'keep working', 'back to editing'] as const)(
+  'preserves keyboard ownership after company draft %s', async mode => {
+    const call = vi.fn<Invoke>(async command => {
+      if (command === 'read_followed_companies_shelf') return { status: 'available', companies: [railCompany] };
+      if (command === 'read_followed_company') return beforeOfficialCheck;
+      return nativeCompanyRoute(command);
+    });
+    const document = provided(31);
+    const visit = vi.fn<Invoke>(async () => ({ status: 'ready', requestId: id(33), head: 0, documents: [document] }));
+    await openCompanyDetail(call, railCompany, false, false, visit);
+    await vi.waitFor(() => expect(companyButton('Prepare an open application')).toBeTruthy());
+    clickCompany('Prepare an open application');
+    const select = await vi.waitFor(() => {
+      const field = root.querySelector<HTMLSelectElement>('[data-open-application] select');
+      expect(field?.closest('[hidden]')).toBeNull();
+      return field!;
+    });
+    select.value = document.fileVersionId;
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    const text = mode === 'invalid review' ? '' : 'I would like to discuss the regional rail programme.';
+    const field = companyField<HTMLTextAreaElement>('Your introduction', text);
+    if (mode === 'keep working') {
+      action('back-from-followed-companies').click();
+      activateCompanyControlWithReturn(companyButton('Keep working'));
+      expectEditorReturnHandoff(field);
+    } else if (mode === 'invalid review') {
+      activateCompanyControlWithReturn(companyButton('Review draft'));
+      expectEditorReturnHandoff(field);
+      expect(field.getAttribute('aria-invalid')).toBe('true');
+    } else {
+      clickCompany('Review draft');
+      activateCompanyControlWithReturn(companyButton('Back to editing'));
+      const review = companyButton('Review draft');
+      expect(root.ownerDocument.activeElement).toBe(review);
+      expect(companyReturn(review, { repeat: true })).toBe(false);
+      expect(companyReturn(review, {}, 'keyup')).toBe(false);
+    }
+    expect(select.value).toBe(document.fileVersionId);
+    expect(field.value).toBe(text);
+    expect(visit).toHaveBeenCalledTimes(1);
+  },
+);
+
 it('protects dirty review and requires a fresh company detail before preparing the next revision', async () => {
   const next = { ...beforeOfficialCheck, evidence: id(27) };
   let details = 0;
@@ -3292,6 +3363,50 @@ it.each(['field focus loss', 'window blur', 'hidden document', 'dispose'] as con
       expect(key(field, {}, 'keyup')).toBe(true);
     }
     expect(field.value).toBe('');
+  },
+);
+
+it.each(['locally invalid', 'held reply', 'released before reply'] as const)(
+  'keeps the original note Save press separate after %s', async mode => {
+    enableCompanyNotes();
+    const response = deferred<unknown>();
+    const call = vi.fn<Invoke>(async (command, args) => {
+      if (command === 'read_followed_companies_shelf') return { status: 'available', companies: [railCompany] };
+      if (command === 'read_followed_company') return beforeOfficialCheck;
+      if (command === 'visit_company_note') {
+        const input = args?.input as { action: string };
+        if (input.action === 'save') return response.promise;
+        return { status: 'ready', editor: id(451), text: null };
+      }
+      return nativeCompanyRoute(command);
+    });
+    await openCompanyDetail(call, railCompany, false);
+    await vi.waitFor(() => expect(companyButton('Open private note')).toBeTruthy());
+    pressPrivateNote('Open private note');
+    const add = await vi.waitFor(() => companyButton('Add note'));
+    add.click();
+    const text = mode === 'locally invalid' ? ' ' : 'Original draft for the rail employer.';
+    const initial = companyField<HTMLTextAreaElement>('Your private note', text);
+    const save = companyButton('Save note');
+    activateCompanyControlWithReturn(save);
+    if (mode !== 'locally invalid') {
+      await vi.waitFor(() => expect(initial.readOnly).toBe(true));
+      if (mode === 'released before reply') expect(companyReturn(save, {}, 'keyup')).toBe(true);
+      response.resolve({ status: 'invalid' });
+      await vi.waitFor(() => expect(root.querySelector('.private-experience-status')?.textContent)
+        .toContain('The note could not be saved.'));
+    }
+    const field = root.querySelector<HTMLTextAreaElement>('.private-experience textarea')!;
+    expect(field.value).toBe(text);
+    expect(document.activeElement).toBe(field);
+    if (mode === 'released before reply') {
+      expect(companyReturn(field)).toBe(true);
+      expect(companyReturn(field, { repeat: true })).toBe(true);
+      expect(companyReturn(field, {}, 'keyup')).toBe(true);
+    } else {
+      expectEditorReturnHandoff(field);
+    }
+    expect(call.mock.calls.filter(([name]) => name === 'visit_company_note')).toHaveLength(mode === 'locally invalid' ? 1 : 2);
   },
 );
 
@@ -3831,7 +3946,7 @@ it('keeps the ordinary company note separate when preparing and saving an introd
   companyButton('Prepare an open application').click();
   expect(outward).not.toHaveBeenCalled();
   expect(companyButton('Keep editing')).toBe(keep);
-  pressPrivateNote('Keep editing');
+  activateCompanyControlWithReturn(keep);
   const noteField = root.querySelector<HTMLTextAreaElement>('.private-experience textarea');
   expect(noteField?.value).toBe(edit);
   expect(document.activeElement).toBe(noteField);
@@ -3842,6 +3957,9 @@ it('keeps the ordinary company note separate when preparing and saving an introd
     'Only you see this note. Saving it has no effect on searches.',
   ]);
   expect([noteField?.selectionStart, noteField?.selectionEnd, noteField?.selectionDirection, noteField?.scrollTop])
+    .toEqual([3, 15, 'backward', 42]);
+  expectEditorReturnHandoff(noteField!);
+  expect([noteField!.selectionStart, noteField!.selectionEnd, noteField!.selectionDirection, noteField!.scrollTop])
     .toEqual([3, 15, 'backward', 42]);
   noteField!.setSelectionRange(8, 8, 'none');
   noteField!.scrollTop = 24;
