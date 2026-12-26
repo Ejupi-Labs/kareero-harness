@@ -10,12 +10,14 @@ const WRITE: u8 = 1;
 const CHECK: u8 = 2;
 const GUARDED_CHECK: u8 = 3;
 const GUARDED_ACK: u8 = 4;
+const CONTENDING_ACK: u8 = 5;
 const IDENTIFIED: u8 = 10;
 const PUBLISHED: u8 = 11;
 const COMMITTED: u8 = 12;
 const GUARD_HELD: u8 = 13;
 const CONTINUE: u8 = 14;
 const COMPLETE: u8 = 15;
+const ACK_REVIEWED: u8 = 16;
 
 struct Actor {
     process: Child,
@@ -191,6 +193,18 @@ fn tag(status: RetainedRowStatus) -> u8 {
     }
 }
 
+fn assert_recovery_excluded(profile: &Path) {
+    let directory = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(profile.join("retained-row-recovery"))
+        .unwrap();
+    assert!(matches!(
+        directory.try_lock(),
+        Err(fs::TryLockError::WouldBlock)
+    ));
+}
+
 fn hit(socket: &mut UnixStream, at: u8) {
     socket.write_all(&[at]).unwrap();
     assert_eq!(receive(socket), CONTINUE);
@@ -239,15 +253,7 @@ fn recovery_actor() {
             if expected == 0 {
                 // In the writer-first order the published directory must still
                 // exclude a second process before native Check attempts to enter.
-                let directory = fs::OpenOptions::new()
-                    .read(true)
-                    .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-                    .open(caller.profile.join("retained-row-recovery"))
-                    .unwrap();
-                assert!(matches!(
-                    directory.try_lock(),
-                    Err(fs::TryLockError::WouldBlock)
-                ));
+                assert_recovery_excluded(&caller.profile);
                 assert!(
                     owner
                         .check_retained_recovery(&caller, entry, operation)
@@ -309,6 +315,33 @@ fn recovery_actor() {
                     .is_err()
             );
         }
+        CONTENDING_ACK => {
+            let operation = uuid(&mut socket);
+            let expected = receive(&mut socket);
+            let (consent, status) = owner
+                .review_retained_recovery_ack(&caller, entry, operation)
+                .unwrap();
+            assert_eq!(tag(status), expected);
+            hit(&mut socket, ACK_REVIEWED);
+            assert_recovery_excluded(&caller.profile);
+            let admitted = std::cell::Cell::new(false);
+            assert!(
+                owner
+                    .ack_retained_recovery_with_fixture_barrier(
+                        &caller,
+                        entry,
+                        operation,
+                        consent,
+                        || admitted.set(true),
+                    )
+                    .is_err()
+            );
+            assert!(
+                !admitted.get(),
+                "acknowledgement never acquired the recovery guard"
+            );
+            assert_recovery_excluded(&caller.profile);
+        }
         _ => panic!("unknown recovery fixture"),
     }
     socket.write_all(&[COMPLETE]).unwrap();
@@ -330,6 +363,49 @@ fn check_after_restart(f: &Fixture, agent: bool, operation: Uuid, expected: u8, 
         reader.send(u8::from(source));
     }
     reader.finish();
+}
+
+fn check_and_retire_with_provider_absent(
+    f: &Fixture,
+    agent: bool,
+    operation: Uuid,
+    expected: u8,
+    source: bool,
+) {
+    let profile = &f.caller.profile;
+    let provider = profile.join("swiss-listing-access");
+    let parked = f._temp.path().join("forgotten-provider");
+    fs::rename(&provider, &parked).unwrap();
+    let original_provider = original_files(&parked);
+    let absent = || {
+        assert!(
+            matches!(fs::symlink_metadata(&provider), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+        );
+    };
+    absent();
+    check_after_restart(f, agent, operation, expected, source);
+    absent();
+
+    let recovery = profile.join("retained-row-recovery");
+    let reference = recovery.join(operation.to_string());
+    let original = original_files(profile);
+    assert!(reference.is_file());
+    let mut acknowledger = Actor::start(f, GUARDED_ACK, !agent);
+    acknowledger.send_id(operation);
+    acknowledger.send(expected);
+    acknowledger.expect(GUARD_HELD);
+    absent();
+    assert_eq!(original_files(profile), original);
+    acknowledger.send(CONTINUE);
+    acknowledger.finish();
+    absent();
+    assert!(!reference.exists());
+    let expected: Vec<_> = original
+        .into_iter()
+        .filter(|(path, _)| path != &reference)
+        .collect();
+    assert_eq!(original_files(profile), expected);
+    assert_eq!(original_files(&parked), original_provider);
 }
 
 #[tokio::test]
@@ -397,6 +473,7 @@ async fn separate_process_loss_before_and_after_destination_commit_is_recoverabl
                 provider.try_lock().unwrap();
                 check_after_restart(&f, agent, operation, expected, source);
                 drop(provider);
+                check_and_retire_with_provider_absent(&f, agent, operation, expected, source);
                 assert_eq!(target.is_file(), after_commit);
                 no_more_reads(&page).await;
             }
@@ -456,5 +533,64 @@ async fn independent_check_or_ack_guard_refuses_a_competing_write_before_publica
             );
             no_more_reads(&page).await;
         }
+    }
+}
+
+#[tokio::test]
+async fn publication_and_commit_exclude_check_and_an_earlier_reference_acknowledgement() {
+    for agent in [false, true] {
+        let f = Fixture::new();
+        let page = first_page(&f, agent).await;
+        let shown = released(&page.owner, &f.caller, page.entry, page.selection);
+        let source = agent;
+        let (earlier, expected) = if source {
+            (&shown.saved, RetainedRowStatus::Saved)
+        } else {
+            (&shown.pending, RetainedRowStatus::SourceKept)
+        };
+        assert_eq!(
+            page.owner
+                .keep_retained_row(&f.caller, page.entry, shown.display, earlier)
+                .unwrap(),
+            expected
+        );
+        let acknowledgers = [(); 2].map(|()| {
+            let mut reader = Actor::start(&f, CONTENDING_ACK, !agent);
+            reader.send_id(earlier.operation);
+            reader.send(tag(expected));
+            reader.expect(ACK_REVIEWED);
+            reader
+        });
+
+        let profile = &f.caller.profile;
+        let provider = profile.join("swiss-listing-access");
+        let debit = original_files(&provider);
+        let target = destination(profile, source);
+        let mut writer = Actor::start(&f, WRITE, agent);
+        writer.send_id(page.selection.0);
+        writer.send_id(page.selection.1);
+        writer.send(u8::from(source));
+        writer.expect(IDENTIFIED);
+        let operation = uuid(&mut writer.wire);
+        assert_ne!(operation, earlier.operation);
+
+        for (marker, acknowledger) in [PUBLISHED, COMMITTED].into_iter().zip(acknowledgers) {
+            writer.send(CONTINUE);
+            writer.expect(marker);
+            assert_eq!(target.is_file(), marker == COMMITTED);
+            let original = original_files(profile);
+            check_after_restart(&f, !agent, operation, 0, source);
+            // The acknowledgement refers to an earlier, positively checked
+            // operation. This proves profile-wide exclusion, not same-row ordering.
+            let mut acknowledger = acknowledger;
+            acknowledger.send(CONTINUE);
+            acknowledger.finish();
+            assert_eq!(original_files(profile), original);
+        }
+        writer.killed_at_barrier();
+        check_after_restart(&f, !agent, operation, if source { 2 } else { 1 }, source);
+        check_after_restart(&f, agent, earlier.operation, tag(expected), !source);
+        assert_eq!(original_files(&provider), debit);
+        no_more_reads(&page).await;
     }
 }
