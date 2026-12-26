@@ -350,7 +350,9 @@ it('keeps criteria private across independent Direct and person-operated Agent m
   expect(view.values()).toEqual(first);
   view.dispose(); await flush();
   const agentView = mount(data); await agentView.open('agent');
-  const controls = agentView.controls(); const suggestions = agentView.root.querySelector('.panta-fields + div details');
+  const controls = agentView.controls();
+  const suggestions = agentView.root.querySelector('.saved-panta-criteria + div details');
+  expect(suggestions).not.toBeNull();
   expect(agentView.values()).toEqual(blank);
   agentView.click('Saved criteria'); await flush();
   expect(commands(data, 'read_panta_search_criteria').at(-1)).toEqual(['read_panta_search_criteria', { input: { entry: search, goalId: goal.id } }]);
@@ -365,7 +367,7 @@ it('keeps criteria private across independent Direct and person-operated Agent m
   agentView.click('Fill form'); agentView.click('Confirm fill'); await flush();
   expect(agentView.values()).toEqual(first);
   expect(agentView.controls().terms).toBe(controls.terms);
-  expect(agentView.root.querySelector('.panta-fields + div details')).toBe(suggestions);
+  expect(agentView.root.querySelector('.saved-panta-criteria + div details')).toBe(suggestions);
   expect(document.activeElement).toBe(controls.terms);
   agentView.enter(second); agentView.click('Save current criteria');
   expect(agentView.root.textContent).toContain(first.terms);
@@ -737,9 +739,19 @@ it.each(['direct', 'agent'] as const)('keeps the saved comparison outside the un
     expect(view.root.querySelectorAll('#saved-panta-criteria')).toHaveLength(1);
     expect(panel.getAttribute('aria-labelledby')).toBe(panel.querySelector('h3')?.id);
     expect(panel.querySelectorAll('[role=status]')).toHaveLength(1);
-    expect(panel.firstElementChild).toBe(panel.querySelector('h3'));
+    const heading = panel.querySelector('h3')!;
+    const status = panel.querySelector('[role=status]')!;
+    expect(panel.firstElementChild).toBe(heading);
+    expect(heading.nextElementSibling).toBe(status);
+    expect(panel.nextElementSibling?.querySelector('details')).toBeTruthy();
     for (const button of panel.querySelectorAll('button')) expect(button.form).toBeNull();
-    expect(view.controls()).toEqual(controls);
+    const unchanged = () => {
+      const current = view.controls();
+      for (const key of Object.keys(controls) as (keyof typeof controls)[]) expect(current[key]).toBe(controls[key]);
+      expect(panel.querySelector('h3')).toBe(heading);
+      expect(panel.querySelector('[role=status]')).toBe(status);
+    };
+    unchanged();
     expect(view.values()).toEqual(second);
     const action = hasSaved ? 'Fill form' : 'Save current criteria';
     view.click(action); view.click('Cancel');
@@ -749,7 +761,7 @@ it.each(['direct', 'agent'] as const)('keeps the saved comparison outside the un
     view.click('Cancel');
     expect(document.activeElement).toBe(trigger);
     expect(trigger.getAttribute('aria-expanded')).toBe('false');
-    expect(view.controls()).toEqual(controls);
+    unchanged();
     expect(view.values()).toEqual(second);
     expect(commands(data, 'change_panta_search_criteria')).toHaveLength(0);
     expect(providerOperations(data)).toEqual([]);
