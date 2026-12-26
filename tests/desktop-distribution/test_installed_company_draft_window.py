@@ -1603,6 +1603,103 @@ class CompanyDraftWindowTests(unittest.TestCase):
                 with self.assertRaises(CheckFailure):
                     driver.scoped_control(tree, scope, 'Save note')
 
+    def test_only_the_original_private_region_finishing_its_own_save_can_start_a_read(self):
+        for fault in ('prompt', 'delayed', 'other first', 'missing', 'busy only', 'coalesced', 'stale',
+                      'inner panel', 'reversed', 'repeated', 'extra after idle', 'busy before', 'busy after',
+                      'lost focus', 'wrong process', 'lost foreground', 'arm', 'disarm', 'callback', 'state',
+                      'pending flood', 'event flood', 'deadline', 'failed key'):
+            with self.subTest(fault=fault):
+                now, queue, sent = [100.0], [], []
+                app = Mock()
+                app.process.pid = 12
+                app.window = '0x29'
+                note, save, other = Mock(), Mock(), Mock()
+                note.get_process_id.return_value = 12
+                save.get_process_id.return_value = 13 if fault == 'wrong process' else 12
+                note.getState.return_value.contains.side_effect = lambda state: (
+                    state == 'visible' or state == 'busy' and (
+                        fault == 'busy before' or fault == 'busy after' and bool(sent)))
+                save.getState.return_value.contains.side_effect = lambda state: not (
+                    state == 'focused' and fault == 'lost focus')
+                if fault == 'state':
+                    note.getState.side_effect = RuntimeError('private failure')
+                button = dict(identity=save, path=(0, 1, 3, 1))
+                binding = SimpleNamespace(note=(note, (0, 1)))
+                registry, loop = Mock(), Mock()
+                desktop = SimpleNamespace(
+                    pyatspi=SimpleNamespace(Registry=registry, STATE_BUSY='busy', STATE_FOCUSED='focused',
+                                            STATE_ENABLED='enabled', STATE_SENSITIVE='sensitive',
+                                            STATE_SHOWING='showing', STATE_VISIBLE='visible'),
+                    GLib=SimpleNamespace(MainContext=SimpleNamespace(default=lambda: loop)),
+                    belongs=lambda pid, root: pid == root,
+                    input_command=lambda *_args, **_kwargs: '42' if sent and fault == 'lost foreground' else '41')
+                event_type = 'object:state-changed:busy'
+
+                def event(value, source=note):
+                    return SimpleNamespace(type=event_type, source=source, detail1=value)
+
+                def receive(value):
+                    registry.registerEventListener.call_args.args[0](value)
+
+                def connect(callback, kind):
+                    self.assertEqual(kind, event_type)
+                    if fault == 'arm':
+                        raise RuntimeError('private failure')
+                    if fault == 'stale':
+                        queue.extend([event(1), event(0)])
+
+                def press(key):
+                    self.assertTrue(registry.registerEventListener.called)
+                    self.assertFalse(registry.deregisterEventListener.called)
+                    sent.append(key)
+                    if fault == 'failed key':
+                        raise RuntimeError('private failure')
+                    if fault == 'deadline':
+                        now[0] = 115
+                    if fault == 'callback':
+                        receive(SimpleNamespace(source=note, type=event_type))
+                    if fault == 'event flood':
+                        for _ in range(4097):
+                            receive(event(1, other))
+                    if fault in ('inner panel', 'other first'):
+                        receive(event(1, other))
+                        receive(event(0, other))
+                    if fault in ('missing', 'stale', 'inner panel'):
+                        return
+                    edges = {'busy only': [1], 'coalesced': [0], 'reversed': [0, 1],
+                             'repeated': [1, 1, 0], 'extra after idle': [1, 0, 1]}.get(fault, [1, 0])
+                    for edge in edges:
+                        if fault == 'delayed':
+                            queue.append(event(edge))
+                        else:
+                            receive(event(edge))
+
+                registry.registerEventListener.side_effect = connect
+                if fault == 'disarm':
+                    registry.deregisterEventListener.side_effect = RuntimeError('private failure')
+                loop.pending.side_effect = lambda: fault == 'pending flood' or bool(queue)
+                loop.iteration.side_effect = lambda block: receive(queue.pop(0)) if queue else None
+                app.key.side_effect = press
+
+                def tick(seconds):
+                    now[0] += max(seconds, 1)
+
+                with (patch.dict(sys.modules, {'installed_applicant_window': desktop}),
+                      patch.object(driver.time, 'monotonic', side_effect=lambda: now[0]),
+                      patch.object(driver.time, 'sleep', side_effect=tick)):
+                    action = lambda: driver.activate_note_save(app, binding, button, 115)
+                    if fault in ('prompt', 'delayed', 'other first'):
+                        driver.note_step('save', action)
+                    else:
+                        with self.assertRaisesRegex(CheckFailure, '^company-draft-private-note-save-activity-') as err:
+                            driver.note_step('save', action)
+                        self.assertIn(str(err.exception), driver.NOTE_REFUSALS)
+                registry.registerEventListener.assert_called_once()
+                registry.deregisterEventListener.assert_called_once_with(*registry.registerEventListener.call_args.args)
+                no_action = ('arm', 'stale', 'busy before', 'lost focus', 'wrong process', 'state', 'pending flood')
+                self.assertEqual(sent, [] if fault in no_action else ['Return'])
+                self.assertLessEqual(loop.iteration.call_count, 4096)
+
     def test_save_note_refuses_a_replaced_or_changed_field_before_return(self):
         for fault in ('replaced', 'changed', 'whitespace', 'unreadable'):
             with self.subTest(fault=fault):
