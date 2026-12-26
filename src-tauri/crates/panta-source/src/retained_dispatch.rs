@@ -201,7 +201,8 @@ impl ChargedSearchStart {
         opted_in: bool,
         prepared: &PreparedSend,
         cx: &mut std::task::Context<'_>,
-    ) -> Result<StartedSend, AccessError> {
+        started: &mut Option<StartedSend>,
+    ) -> Result<(), AccessError> {
         let charge = self.verified_charge()?;
         if !opted_in
             || current.goal != charge.goal
@@ -213,14 +214,24 @@ impl ChargedSearchStart {
             return Err(AccessError::NoCurrentReview);
         }
         self.history.verify_profile(&current.searches.profile)?;
-        self.history
-            .verify_before_retained_send(charge, wall_clock().ok_or(UNAVAILABLE)?)?;
-        #[cfg(test)]
-        before_first_poll();
-        let started = prepared.start(cx);
-        #[cfg(test)]
-        let _ = after_first_poll();
-        Ok(started)
+        self.history.with_retained_send_read(
+            charge,
+            || wall_clock().ok_or(AccessError::ClockChanged),
+            || {
+                #[cfg(test)]
+                before_first_poll();
+                // Store ownership before closing the original read, whose
+                // final custody validation can still fail after the poll.
+                *started = Some(
+                    prepared
+                        .start(cx)
+                        .map_err(|_| AccessError::UnsettledAttempt)?,
+                );
+                #[cfg(test)]
+                after_first_poll()?;
+                Ok(())
+            },
+        )
     }
 }
 
@@ -235,9 +246,10 @@ async fn run(
         return RetainedDispatchStatus::Uncertain;
     };
     let mut authorize = Some(authorize);
-    let (started, attempted, contradiction, decision) = poll_fn(|cx| {
+    let (started, attempted, read_accepted, contradiction, decision) = poll_fn(|cx| {
         let mut started = None;
         let mut attempted = false;
+        let mut read_accepted = false;
         let mut contradiction = false;
         let mut poll = |current: &CurrentRetainedGoal<'_>, stamp: &RetainedEntryStamp, opted_in| {
             if attempted {
@@ -245,7 +257,8 @@ async fn run(
                 return Err(AccessError::AlreadyAttempted);
             }
             attempted = true;
-            started = Some(charge.start_send(current, stamp, opted_in, &prepared, cx)?);
+            charge.start_send(current, stamp, opted_in, &prepared, cx, &mut started)?;
+            read_accepted = true;
             Ok(())
         };
         let decision = authorize.take().and_then(|authorize| {
@@ -254,7 +267,7 @@ async fn run(
             }))
             .ok()
         });
-        Poll::Ready((started, attempted, contradiction, decision))
+        Poll::Ready((started, attempted, read_accepted, contradiction, decision))
     })
     .await;
 
@@ -279,7 +292,7 @@ async fn run(
         };
         (
             evidence,
-            decision == Some(HandoffDecision::Authorized) && !contradiction,
+            read_accepted && decision == Some(HandoffDecision::Authorized) && !contradiction,
         )
     } else if !attempted && decision == Some(HandoffDecision::Withdrawn) {
         (FirstSettlement::WithdrawnBeforeHandoff, true)
