@@ -1000,7 +1000,10 @@ def save_verified_note(app, panel, field, text):
         return current
 
     with exact_inventory(app):
-        save, tree = focus(app, panel, 'Save note', inspect_tree=verify if 'note_editor_proof' in field else None)
+        if 'note_editor_proof' in field:
+            save, tree = focus(app, panel, 'Save note', inspect_tree=verify)
+        else:
+            save, tree = focus(app, panel, 'Save note')
     current = verify(tree)
     if 'note_editor_proof' in field:
         require_bound_note_focus(tree, save)
@@ -1185,10 +1188,21 @@ def require_bound_note_focus(tree, control):
         raise CheckFailure('company-draft-focus') from None
 
 
+def later_note_editor_anchors(tree, panel, previous=None, *, reason='control'):
+    try:
+        return private_note_editor_anchors(tree, panel, previous)
+    except CheckFailure as error:
+        if str(error) not in (
+                'company-draft-control', 'company-draft-company-heading', 'company-draft-company-caption',
+                'company-draft-note-heading', 'company-draft-employer', 'company-draft-privacy'):
+            raise
+        raise CheckFailure('company-draft-' + reason) from None
+
+
 def verify_editor_proof(tree, panel, current, original):
     previous = original.get('note_editor_proof')
     if previous is not None:
-        _, _, anchors = private_note_editor_anchors(tree, panel, previous[0])
+        _, _, anchors = later_note_editor_anchors(tree, panel, previous[0])
         need(editor_proof(tree, panel, current, anchors) == previous, 'control')
 
 
@@ -1287,13 +1301,13 @@ def edit_and_discard_note(app, company):
     panel = (company, 'Private note')
     with exact_inventory(app):
         _, tree = focus(app, panel, 'Edit note')
-        _, _, anchors = private_note_editor_anchors(tree, panel)
+        _, _, anchors = later_note_editor_anchors(tree, panel, reason='note')
         app.key('Return')
 
     def editing(expected, original=None):
         def bind(tree):
             nonlocal original
-            _, _, current_anchors = private_note_editor_anchors(tree, panel, anchors)
+            _, _, current_anchors = later_note_editor_anchors(tree, panel, anchors, reason='note')
             current = scoped_control(tree, panel, 'Your private note', ENTRIES)
             need(current.get('raw_note') == expected, 'note')
             if original is None:
