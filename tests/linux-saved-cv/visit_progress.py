@@ -29,6 +29,10 @@ GUARD_FIRST_SEQUENCE_REFUSALS = frozenset(
     )
 )
 
+CHOICE_CHECKPOINT_DEADLINE = "RESERVATION_PROCESS_CHOICE_CHECKPOINT_DEADLINE"
+CHOICE_DEADLINE_PHASES = ("FIRST_PROOF", "CORRECTION", "CORRECTED")
+CHOICE_DEADLINE_REFUSALS = frozenset(f"{CHOICE_CHECKPOINT_DEADLINE}_{phase}" for phase in CHOICE_DEADLINE_PHASES)
+
 def line(executable, step):
     phase, ordinal = step
     return f"WORD-VISIT-1 {executable} {phase} {ordinal}\n"

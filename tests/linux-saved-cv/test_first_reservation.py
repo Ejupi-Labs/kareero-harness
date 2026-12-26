@@ -180,6 +180,7 @@ class ChoiceCorrectionDeadlineTests(unittest.TestCase):
         self.assertEqual(actor.deadline, 220)
 
     def test_only_the_actual_guard_first_chooser_cutoff_gets_a_precise_checkpoint(self):
+        import first_reservation as first
         from visit_progress import STEPS
 
         base = "RESERVATION_PROCESS_CHOICE_CHECKPOINT_DEADLINE"
@@ -209,6 +210,7 @@ class ChoiceCorrectionDeadlineTests(unittest.TestCase):
                             actor.line()
 
     def test_wrong_progress_and_non_deadline_keep_existing_refusal(self):
+        import first_reservation as first
         from visit_progress import STEPS
 
         actor = self.launch()
@@ -219,6 +221,24 @@ class ChoiceCorrectionDeadlineTests(unittest.TestCase):
             self.first_marker(actor, 139)
             with patch.object(publication.time, "monotonic", return_value=220):
                 actor.grant_choice_correction("campaign")
+
+    def test_original_choice_cutoff_survives_teardown_but_not_a_visit_timeout(self):
+        import first_reservation as first
+        from visit_progress import STEPS, VisitTimeout
+
+        for teardown in (observe.Refusal("ORDINARY_RETIREMENT"), VisitTimeout()):
+            actor = self.launch()
+            actor.run.progress.position = STEPS.index(("first-reservation", 2)) + 1
+            expected = (self.assertRaises(VisitTimeout) if isinstance(teardown, VisitTimeout) else
+                        self.assertRaisesRegex(observe.Refusal, "^RESERVATION_PROCESS_CHOICE_CHECKPOINT_DEADLINE_FIRST_PROOF$"))
+            with expected, first.guard_sequence(actor.run.report, "campaign", 2):
+                actor.bind_choice_progress("campaign")
+                self.first_marker(actor, 139)
+                try:
+                    with patch.object(publication.time, "monotonic", return_value=220):
+                        actor.grant_choice_correction("campaign")
+                finally:
+                    raise teardown
 
     def test_wrong_role_route_scope_or_first_marker_never_grants(self):
         for mode, scope, route, point in (
@@ -301,7 +321,8 @@ class ChoiceCorrectionDeadlineTests(unittest.TestCase):
                 case = SimpleNamespace(root=Path("/fixture/case"), unchanged=Mock(),
                                        snapshot=Mock(side_effect=(confirmed, corrected)))
                 actor = SimpleNamespace(reply=trace.permit, materials=trace.materials, paused=trace.pause,
-                                        grant_choice_correction=trace.grant, finish=trace.finish)
+                                        grant_choice_correction=trace.grant, finish=trace.finish,
+                                        bind_choice_progress=Mock())
                 movement = SimpleNamespace(watch_passive=Mock(), quiet=Mock())
                 trace.records.side_effect = ((("first-row",), ("first-row", "second-row")) if verified
                                              else observe.Refusal("RESERVATION_RECORDS"))

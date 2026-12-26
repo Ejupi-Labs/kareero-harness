@@ -18,7 +18,10 @@ import observe
 import ordinary_publication as publication
 import ordinary_publication_records as records
 import published_save_records
-from visit_progress import GUARD_FIRST_SEQUENCE_CASES, GUARD_FIRST_SEQUENCE_REFUSALS, VisitTimeout
+from visit_progress import (
+    CHOICE_CHECKPOINT_DEADLINE, CHOICE_DEADLINE_REFUSALS,
+    GUARD_FIRST_SEQUENCE_CASES, GUARD_FIRST_SEQUENCE_REFUSALS, STEPS, VisitTimeout,
+)
 
 
 COUNTS = {
@@ -48,6 +51,7 @@ def require(condition, category="RESERVATION_RECORDS"):
 
 
 _sequence_failures = ContextVar("guard_first_sequence_failures", default=None)
+_guard_case = ContextVar("guard_first_case", default=None)
 
 
 @contextmanager
@@ -58,6 +62,7 @@ def guard_sequence(report, route, ordinal):
         return
     failures = []
     reset = _sequence_failures.set(failures)
+    reset_case = _guard_case.set((route, ordinal))
     try:
         yield
     except VisitTimeout:
@@ -68,6 +73,7 @@ def guard_sequence(report, route, ordinal):
             raise failures[0] from None
         raise
     finally:
+        _guard_case.reset(reset_case)
         _sequence_failures.reset(reset)
 
 
@@ -165,6 +171,9 @@ class ReservationActor(publication.Actor):
         }.get(mode)
         self.point = None
         self._verified_first_choice = False
+        self._verified_correction = False
+        self._choice_scope = None
+        self._first_proof_complete = False
         self._correction_granted = False
         self.command = ('--ignored', '--exact', RESERVATION_SELECTOR, '--nocapture', '--test-threads=1', '--format', 'pretty')
         self.test_prefix = f'test {RESERVATION_SELECTOR} ... '
@@ -179,6 +188,43 @@ class ReservationActor(publication.Actor):
         report = getattr(self.run, "report", {})
         return report.get("schema") == "linux-saved-cv-v9" and report.get("case") == "FIRST_RESERVATION"
 
+    def bind_choice_progress(self, route):
+        case = _guard_case.get()
+        failures = _sequence_failures.get()
+        if (self._v9_choice() and self._choice_scope is None and case is not None
+                and case[0] == route and failures is not None):
+            self._choice_scope = case, failures
+
+    def _raise_choice_deadline(self, error):
+        # Called only from an actual time check or from the original raised
+        # stream failure. Formatting an unused refusal cannot record a fault.
+        if (error.args != (CHOICE_CHECKPOINT_DEADLINE,) or not self._v9_choice()
+                or self._reservation_process_role != "CHOICE" or self._choice_scope is None):
+            raise error
+        case, failures = self._choice_scope
+        position = getattr(getattr(self.run, "progress", None), "position", None)
+        if (_sequence_failures.get() is not failures or _guard_case.get() != case
+                or type(position) is not int or not 1 <= position <= len(STEPS)
+                or STEPS[position - 1] != ("first-reservation", case[1])
+                or not self._first_proof_complete or not self._verified_first_choice):
+            raise error
+        detail = None
+        if self._correction_granted and self.deadline == self.launched_at + 180:
+            if self.point == "passages-confirmed" and not self._verified_correction:
+                detail = "CORRECTION"
+            elif self.point == "passages-corrected" and self._verified_correction:
+                detail = "CORRECTED"
+        elif not self._correction_granted and self.deadline == self.launched_at + 120:
+            if self.point == "passages-confirmed" and not self._verified_correction:
+                detail = "FIRST_PROOF"
+        reason = f"{CHOICE_CHECKPOINT_DEADLINE}_{detail}"
+        if reason not in CHOICE_DEADLINE_REFUSALS:
+            raise error
+        failure = observe.Refusal(reason)
+        if not failures:
+            failures.append(failure)
+        raise failure from None
+
     def _choice_time_left(self):
         if not self._v9_choice():
             return None
@@ -186,7 +232,8 @@ class ReservationActor(publication.Actor):
         if progress is not None:
             progress._time()
         remaining = self.deadline - publication.time.monotonic()
-        require(remaining > 0, self._process_refusal("DEADLINE"))
+        if remaining <= 0:
+            self._raise_choice_deadline(observe.Refusal(self._process_refusal("DEADLINE")))
         return remaining
 
     def grant_choice_correction(self, route):
@@ -195,9 +242,16 @@ class ReservationActor(publication.Actor):
                 and self.point == "passages-confirmed" and self._verified_first_choice
                 and not self._correction_granted and self.deadline == self.launched_at + 120,
                 "CHOICE_CORRECTION")
+        self._first_proof_complete = True
         self._choice_time_left()
         self.deadline = self.launched_at + 180
         self._correction_granted = True
+
+    def read_more(self):
+        try:
+            return super().read_more()
+        except observe.Refusal as error:
+            self._raise_choice_deadline(error)
 
     def line(self):
         self._choice_time_left()
@@ -275,8 +329,11 @@ class ReservationActor(publication.Actor):
         self._choice_time_left()
         self.point = point
         self._process_boundary = "CHECKPOINT"
-        if point == "passages-confirmed" and isinstance(digest, str) and observe.DIGEST.fullmatch(digest):
-            self._verified_first_choice = True
+        if isinstance(digest, str) and observe.DIGEST.fullmatch(digest):
+            if point == "passages-confirmed":
+                self._verified_first_choice = True
+            elif point == "passages-corrected":
+                self._verified_correction = True
 
     def materials(self, outcome):
         require(outcome in ('HELD', 'REFUSED'), 'RESERVATION_SEQUENCE')
@@ -688,6 +745,7 @@ def choose_passages(run, case, initial, material, chosen, generation, *, route):
     with publication.Movement(case.root / publication.DATA) as movement:
         movement.watch_passive(case.root, initial)
         with ReservationActor(run, case, 'choose-passages') as actor:
+            actor.bind_choice_progress(route)
             case.unchanged(initial)
             movement.quiet()
             actor.reply()

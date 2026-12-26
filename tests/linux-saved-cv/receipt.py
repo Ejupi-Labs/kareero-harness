@@ -6,7 +6,8 @@ import re
 import sys
 
 from case_results import CASES as PARENT_CASES
-from visit_progress import (GUARD_FIRST_SEQUENCE_REFUSALS, GUARD_FIRST_SEQUENCE_STEPS,
+from visit_progress import (CHOICE_CHECKPOINT_DEADLINE, CHOICE_DEADLINE_REFUSALS,
+                            GUARD_FIRST_SEQUENCE_REFUSALS, GUARD_FIRST_SEQUENCE_STEPS,
                             STEPS as VISIT_STEPS, last_progress)
 
 
@@ -96,7 +97,7 @@ RESERVATION_PROCESS_REFUSALS = frozenset(
     for role in ("CHOICE", "WINNER", "COMPETITOR", "WRITER", "COLD")
     for boundary in ("STARTUP", "READY", "CHECKPOINT", "COMPLETION")
     for failure in ("DEADLINE", "EOF", "OUTPUT", "IDENTITY", "HARNESS")
-)
+) | CHOICE_DEADLINE_REFUSALS
 INSPECTION_REFUSALS = {"INSPECTION_ACTOR", "INSPECTION_SEQUENCE", "INSPECTION_RECORDS", "INSPECTION_COUNTS"}
 PUBLISHED_SAVE_REFUSALS = {"PUBLISHED_SAVE_ACTOR", "PUBLISHED_SAVE_SEQUENCE", "PUBLISHED_SAVE_RECORDS",
                            "PUBLISHED_SAVE_COUNTS"}
@@ -291,9 +292,11 @@ def supervised_result(result, executable, phase, trace, cleanup):
         result = fallback("REPORT", executable)
     if cleanup not in ("confirmed", "unconfirmed"):
         cleanup = "unconfirmed"
-    if result["refusal"] in GUARD_FIRST_SEQUENCE_REFUSALS and (
-            phase != "OBSERVATION" or last not in GUARD_FIRST_SEQUENCE_STEPS or cleanup != "confirmed"):
-        result = {**result, "refusal": "RESERVATION_SEQUENCE"}
+    if phase != "OBSERVATION" or last not in GUARD_FIRST_SEQUENCE_STEPS or cleanup != "confirmed":
+        if result["refusal"] in GUARD_FIRST_SEQUENCE_REFUSALS:
+            result = {**result, "refusal": "RESERVATION_SEQUENCE"}
+        if result["refusal"] in CHOICE_DEADLINE_REFUSALS:
+            result = {**result, "refusal": CHOICE_CHECKPOINT_DEADLINE}
     if result["outcome"] == "PASS":
         if VISIT_STEPS != EXPECTED_VISIT_STEPS or last != EXPECTED_VISIT_STEPS[-1]:
             result = fallback("REPORT", executable)
