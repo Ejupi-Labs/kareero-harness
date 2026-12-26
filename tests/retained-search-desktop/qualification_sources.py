@@ -112,7 +112,8 @@ import { createRetainedDestinationChecks } from './retained-destination-checks';
                 }),""", "                Destination::Provider => Err(ReadFailure::InvalidRequest),")
     io = replace_once(io, "                    if !receiver.ip().is_loopback() {",
                       """                    if *receiver != std::net::SocketAddr::from(([127, 0, 0, 1], 37641))
-                        || original.as_str() != "https://withpanta.com/api/v1/jobs?q=synthetic+engineer&limit=5&engagement=internship"
+                        || original.as_str()
+                            != "https://withpanta.com/api/v1/jobs?q=synthetic+engineer&limit=5&engagement=internship"
                     {""")
     # Emit one fixed token only at the actual first poll, not at review,
     # reservation or response. The parent matches the process and drains the

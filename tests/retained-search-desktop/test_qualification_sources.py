@@ -106,7 +106,7 @@ class ControlledBuildTests(unittest.TestCase):
         transport = "src-tauri/crates/panta-source/src/transport.rs"
         io = self.out[transport].decode()
         self.assertIn("https://withpanta.com/api/v1/jobs?q=synthetic+engineer&limit=5&engagement=internship", io)
-        self.assertLess(io.index("original.as_str() !="), io.index("url.set_path(original.path())"))
+        self.assertLess(io.index("original.as_str()\n                            !="), io.index("url.set_path(original.path())"))
         self.assertNotIn("Destination::Provider => Ok(", io)
         self.assertIn("Destination::Provider => Err(ReadFailure::InvalidRequest)", io)
         self.assertIn("client\n        .get(url)", io)
