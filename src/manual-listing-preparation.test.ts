@@ -973,6 +973,47 @@ describe('manual application workspace from the saved Agent listing', () => {
     } finally { view.dispose(); }
   });
 
+  it.each(['Stay with my wording', 'Leave and discard unverified wording'] as const)(
+    'refuses a repeat on %s from an unrelated Return and still allows deliberate departure', async label => {
+      const view = fixture();
+      const enter = (target: HTMLElement, type: 'keydown' | 'keyup', repeat = false) => target.dispatchEvent(
+        new KeyboardEvent(type, { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true, repeat }));
+      try {
+        const { prepare } = await view.openListing();
+        prepare.click(); await settle();
+        write(answer(editor(view.host)), draft);
+        await checkRows(view, { vacancies: [vacancy(namesake)] });
+        const [reference] = references(view.host);
+        const check = button(view.host, 'Check session');
+        const today = view.host.querySelector<HTMLButtonElement>('[data-action="today"]')!;
+        check.focus();
+        expect(enter(check, 'keydown')).toBe(true);
+        check.click(); await settle();
+        // Open departure by pointer while the unrelated key is still held.
+        today.focus(); today.click(); await settle();
+        const choice = button(view.host, label);
+        choice.focus();
+        const repeated = enter(choice, 'keydown', true);
+        if (repeated) choice.click();
+        await settle();
+        expect(repeated).toBe(false);
+        expect(reference.isConnected).toBe(true);
+        expect(choice.isConnected).toBe(true);
+        expect(document.activeElement).toBe(choice);
+        enter(choice, 'keyup');
+
+        const leave = button(view.host, 'Leave and discard unverified wording');
+        leave.focus();
+        expect(enter(leave, 'keydown')).toBe(true);
+        leave.click(); await settle();
+        expect(reference.isConnected).toBe(false);
+        expect(view.host.querySelector('.agent-saved')).toBeNull();
+        expect(view.host.querySelector('[data-action="open-recent"]')).not.toBeNull();
+        enter(view.host, 'keyup');
+      } finally { view.dispose(); }
+    },
+  );
+
   it('ignores a retired Back callback and pending history reply after a newer preparation starts', async () => {
     const view = fixture();
     const returns: Array<() => void> = [];
