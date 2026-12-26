@@ -78,3 +78,27 @@ describe('saved item checks', () => {
     expect(status.textContent).not.toContain('still kept');
   });
 });
+
+it('keeps focus with later reading and cancels only the earned reference choice', async () => {
+  const { api, outside, area, mounted } = fixture();
+  button('Check saved items').click();
+  await tick();
+  button('Check').click();
+  await tick();
+  let resolve!: (value: Awaited<ReturnType<RetainedDestinationChecks['review']>>) => void;
+  api.review.mockReturnValueOnce(new Promise(done => { resolve = done; }));
+  const review = button('Remove check reference');
+  review.focus();
+  review.click();
+  outside.focus();
+  resolve({ operation, consent, status: 'sourceRemoved' });
+  await tick();
+  expect(document.activeElement).toBe(outside);
+  expect(api.ack).not.toHaveBeenCalled();
+  button('Keep check reference').click();
+  await tick();
+  expect(api.cancel).toHaveBeenCalledExactlyOnceWith(operation, consent);
+  expect(area.textContent).toContain(operation);
+  expect(button('Confirm removal of check reference')).toBeUndefined();
+  mounted.dispose();
+});
