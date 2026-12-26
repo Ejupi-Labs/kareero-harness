@@ -466,10 +466,16 @@ def manual_reference_term_shape(listing, index, children, reference):
     """Describe only a refusal, using the already qualified description list."""
     label = "Listing ID"
 
+    passive_roles = MANUAL_TEXT_CHILDREN | {
+        "description term", "description value", "group", "section", "list", "list item",
+    }
+
+    def passive(row):
+        return row["role"] in passive_roles and "EDITABLE" not in row["states"]
+
     def readable(row):
-        return ("VISIBLE" in row["states"] and not manual_path_collapsed(row, index)
-                and row["role"] not in BUTTONS + ("heading",)
-                and not {"EDITABLE", "FOCUSABLE", "FOCUSED"} & row["states"])
+        return (passive(row) and "VISIBLE" in row["states"] and not manual_path_collapsed(row, index)
+                and not {"FOCUSABLE", "FOCUSED"} & row["states"])
 
     def descendants(root):
         pending = list(reversed(children.get(root["id"], ())))
@@ -530,7 +536,7 @@ def manual_reference_term_shape(listing, index, children, reference):
             parent = pending.pop()
             previous = None
             for row in children.get(parent["id"], ()):
-                if row["role"] in BUTTONS + ("heading",) or "EDITABLE" in row["states"]:
+                if not passive(row):
                     previous = None
                     continue
                 pending.append(row)
