@@ -1,10 +1,40 @@
 use super::*;
 use serde_json::json;
+#[cfg(any(target_os = "linux", windows))]
+use std::fs;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tempfile::tempdir;
 use tokio::sync::oneshot;
 
 const NOW: i64 = 1_798_765_000;
+#[cfg(any(target_os = "linux", windows))]
+const PROVIDER: &str = "swiss-listing-access";
+
+#[cfg(any(target_os = "linux", windows))]
+fn assert_no_provider_history(profile: &Path) {
+    assert_eq!(
+        profile
+            .join(PROVIDER)
+            .symlink_metadata()
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::NotFound
+    );
+}
+
+#[cfg(any(target_os = "linux", windows))]
+fn create_private_provider_directory(profile: &Path) {
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder
+        .recursive(false)
+        .create(profile.join(PROVIDER))
+        .unwrap();
+}
 
 #[cfg(feature = "fixture-responses")]
 #[tokio::test]
@@ -96,6 +126,746 @@ async fn blocked(access: &PantaAccess, token: Uuid, now: i64) -> AccessError {
         )
         .await
         .unwrap_err()
+}
+
+#[cfg(any(target_os = "linux", windows))]
+#[tokio::test]
+async fn replacing_dismissing_and_dropping_an_ordinary_preview_leave_no_provider_history() {
+    let profile = tempdir().unwrap();
+    let access = PantaAccess::for_review(profile.path()).unwrap();
+    let other = PantaAccess::for_review(profile.path()).unwrap();
+    let old = access
+        .review(&search("research"), AttemptKind::Initial)
+        .unwrap();
+    let current = access
+        .review(&search("chemistry"), AttemptKind::Initial)
+        .unwrap();
+    assert_no_provider_history(profile.path());
+    assert_eq!(
+        blocked(&access, old.consent_id, NOW).await,
+        AccessError::NoCurrentReview
+    );
+    assert_eq!(
+        blocked(&other, current.consent_id, NOW).await,
+        AccessError::NoCurrentReview
+    );
+    assert!(!access.dismiss(old.consent_id).unwrap());
+    assert!(access.dismiss(current.consent_id).unwrap());
+    assert_eq!(
+        blocked(&access, current.consent_id, NOW).await,
+        AccessError::NoCurrentReview
+    );
+    let abandoned = other
+        .review(&search("biology"), AttemptKind::Initial)
+        .unwrap();
+    drop(other);
+    drop(access);
+    let reopened = PantaAccess::for_review(profile.path()).unwrap();
+    assert_eq!(
+        blocked(&reopened, abandoned.consent_id, NOW).await,
+        AccessError::NoCurrentReview
+    );
+    assert_no_provider_history(profile.path());
+
+    drop(PantaAccess::open(profile.path()).unwrap());
+    assert!(crate::budget_file::path(profile.path()).is_file());
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_review_refuses_the_original_profile_under_a_recreated_parent() {
+    let fixture = tempdir().unwrap();
+    let parent = fixture.path().join("parent");
+    let retired = fixture.path().join("original-parent");
+    let parked_profile = fixture.path().join("parked-profile");
+    let profile = parent.join("profile");
+    fs::create_dir_all(&profile).unwrap();
+    let access = PantaAccess::for_review(&profile).unwrap();
+    let original_parent = crate::budget_file::profile_identity(&parent).unwrap();
+    let original = crate::budget_file::profile_identity(&profile).unwrap();
+    let move_profile = || {
+        // The review witnesses allow direct moves of an original directory.
+        // Move the witnessed child first so its open handle does not stop the parent move.
+        fs::rename(&profile, &parked_profile).unwrap();
+        fs::rename(&parent, &retired).unwrap();
+        fs::create_dir(&parent).unwrap();
+        fs::rename(&parked_profile, &profile).unwrap();
+        assert_ne!(
+            crate::budget_file::profile_identity(&parent).unwrap(),
+            original_parent
+        );
+        assert_eq!(
+            crate::budget_file::profile_identity(&profile).unwrap(),
+            original
+        );
+    };
+    let restore_profile = || {
+        fs::rename(&profile, &parked_profile).unwrap();
+        fs::remove_dir(&parent).unwrap();
+        fs::rename(&retired, &parent).unwrap();
+        fs::rename(&parked_profile, &profile).unwrap();
+        assert_eq!(
+            crate::budget_file::profile_identity(&parent).unwrap(),
+            original_parent
+        );
+        assert_eq!(
+            crate::budget_file::profile_identity(&profile).unwrap(),
+            original
+        );
+        assert_no_provider_history(&profile);
+    };
+
+    let original_review = access
+        .review(&search("research"), AttemptKind::Initial)
+        .unwrap();
+    move_profile();
+    assert!(matches!(
+        access.review(&search("chemistry"), AttemptKind::Initial),
+        Err(AccessError::LocalStateUnavailable)
+    ));
+    assert_no_provider_history(&profile);
+    restore_profile();
+    assert!(access.dismiss(original_review.consent_id).unwrap());
+
+    let exact = access
+        .review(&search("research"), AttemptKind::Initial)
+        .unwrap();
+    move_profile();
+    assert_eq!(
+        blocked(&access, exact.consent_id, NOW).await,
+        AccessError::LocalStateUnavailable
+    );
+    assert_no_provider_history(&profile);
+    restore_profile();
+    assert_eq!(
+        blocked(&access, exact.consent_id, NOW).await,
+        AccessError::NoCurrentReview
+    );
+    assert_no_provider_history(&profile);
+}
+
+#[cfg(any(target_os = "linux", windows))]
+#[test]
+fn ordinary_preview_refuses_missing_partial_and_damaged_storage() {
+    let root = tempdir().unwrap();
+    let missing = root.path().join("missing-profile");
+    assert!(matches!(
+        PantaAccess::for_review(&missing),
+        Err(AccessError::LocalStateUnavailable)
+    ));
+    assert!(!missing.exists());
+
+    let partial = tempdir().unwrap();
+    create_private_provider_directory(partial.path());
+    assert!(matches!(
+        PantaAccess::for_review(partial.path()),
+        Err(AccessError::LocalStateUnavailable)
+    ));
+    assert_eq!(
+        fs::read_dir(partial.path().join(PROVIDER)).unwrap().count(),
+        0
+    );
+
+    let damaged = tempdir().unwrap();
+    drop(PantaAccess::open(damaged.path()).unwrap());
+    let ledger = crate::budget_file::path(damaged.path());
+    let evidence = b"synthetic damaged provider history";
+    fs::write(&ledger, evidence).unwrap();
+    assert!(matches!(
+        PantaAccess::for_review(damaged.path()),
+        Err(AccessError::LocalStateUnavailable)
+    ));
+    assert_eq!(fs::read(ledger).unwrap(), evidence);
+    assert_eq!(
+        fs::read_dir(damaged.path().join(PROVIDER)).unwrap().count(),
+        1
+    );
+}
+
+#[cfg(any(target_os = "linux", windows))]
+#[tokio::test]
+async fn ambiguous_first_open_refuses_the_exact_consent_and_cannot_reopen_after_repair() {
+    let profile = tempdir().unwrap();
+    let access = PantaAccess::for_review(profile.path()).unwrap();
+    let operation = search("research");
+    let consent = access
+        .review(&operation, AttemptKind::Initial)
+        .unwrap()
+        .consent_id;
+    assert_no_provider_history(profile.path());
+    create_private_provider_directory(profile.path());
+    assert_eq!(
+        blocked(&access, Uuid::new_v4(), NOW).await,
+        AccessError::NoCurrentReview
+    );
+    assert_eq!(
+        blocked(&access, consent, NOW).await,
+        AccessError::LocalStateUnavailable
+    );
+    assert_eq!(
+        blocked(&access, consent, NOW).await,
+        AccessError::NoCurrentReview
+    );
+    assert_eq!(
+        fs::read_dir(profile.path().join(PROVIDER)).unwrap().count(),
+        0
+    );
+
+    fs::remove_dir(profile.path().join(PROVIDER)).unwrap();
+    drop(PantaAccess::open(profile.path()).unwrap());
+    let ledger = crate::budget_file::path(profile.path());
+    let original = fs::read(&ledger).unwrap();
+    match access.review(&operation, AttemptKind::Initial) {
+        Ok(replacement) => {
+            assert_eq!(
+                blocked(&access, replacement.consent_id, NOW).await,
+                AccessError::LocalStateUnavailable
+            );
+            assert_eq!(
+                blocked(&access, replacement.consent_id, NOW).await,
+                AccessError::NoCurrentReview
+            );
+        }
+        Err(error) => assert_eq!(error, AccessError::LocalStateUnavailable),
+    }
+    assert_eq!(fs::read(ledger).unwrap(), original);
+
+    let independent = PantaAccess::for_review(profile.path()).unwrap();
+    assert!(
+        attempt(
+            &independent,
+            &operation,
+            AttemptKind::Initial,
+            NOW,
+            Ok(first_page(NOW))
+        )
+        .await
+        .unwrap()
+        .outcome
+        .is_ok()
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn reviewing_existing_history_does_not_adopt_an_independent_ledger_in_the_same_profile() {
+    let profile = tempdir().unwrap();
+    let spare = tempdir().unwrap();
+    drop(PantaAccess::open(profile.path()).unwrap());
+    drop(PantaAccess::open(spare.path()).unwrap());
+    let access = PantaAccess::for_review(profile.path()).unwrap();
+    let consent = access
+        .review(&search("research"), AttemptKind::Initial)
+        .unwrap()
+        .consent_id;
+    let directory = profile.path().join(PROVIDER);
+    let original = profile.path().join("original");
+    let before = fs::read(crate::budget_file::path(spare.path())).unwrap();
+    fs::rename(&directory, &original).unwrap();
+    fs::rename(spare.path().join(PROVIDER), &directory).unwrap();
+    assert_eq!(
+        blocked(&access, consent, NOW).await,
+        AccessError::LocalStateUnavailable
+    );
+    assert_eq!(
+        blocked(&access, consent, NOW).await,
+        AccessError::NoCurrentReview
+    );
+    assert_eq!(
+        fs::read(crate::budget_file::path(profile.path())).unwrap(),
+        before
+    );
+    assert_eq!(fs::read_dir(directory).unwrap().count(), 1);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn replacing_a_reviewed_profile_never_creates_or_charges_the_substitute() {
+    for existing in [false, true] {
+        let parent = tempdir().unwrap();
+        let profile = parent.path().join("profile");
+        let original = parent.path().join("original");
+        fs::create_dir(&profile).unwrap();
+        let access = PantaAccess::for_review(&profile).unwrap();
+        let consent = access
+            .review(&search("research"), AttemptKind::Initial)
+            .unwrap()
+            .consent_id;
+        fs::rename(&profile, &original).unwrap();
+        fs::create_dir(&profile).unwrap();
+        let ledger = crate::budget_file::path(&profile);
+        let before = existing.then(|| {
+            drop(PantaAccess::open(&profile).unwrap());
+            fs::read(&ledger).unwrap()
+        });
+        assert_eq!(
+            blocked(&access, consent, NOW).await,
+            AccessError::LocalStateUnavailable
+        );
+        assert_eq!(
+            blocked(&access, consent, NOW).await,
+            AccessError::NoCurrentReview
+        );
+        if let Some(before) = before {
+            assert_eq!(fs::read(ledger).unwrap(), before);
+            assert_eq!(fs::read_dir(profile.join(PROVIDER)).unwrap().count(), 1);
+        } else {
+            assert_no_provider_history(&profile);
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+struct ProfileAncestry {
+    _root: tempfile::TempDir,
+    parent: std::path::PathBuf,
+    retired: std::path::PathBuf,
+    profile: std::path::PathBuf,
+}
+
+#[cfg(target_os = "linux")]
+impl ProfileAncestry {
+    fn new() -> Self {
+        let root = tempdir().unwrap();
+        let parent = root.path().join("parent");
+        let retired = root.path().join("retired");
+        let profile = parent.join("profile");
+        fs::create_dir_all(&profile).unwrap();
+        Self {
+            _root: root,
+            parent,
+            retired,
+            profile,
+        }
+    }
+
+    fn exchange(&self, link: bool) {
+        fs::rename(&self.parent, &self.retired).unwrap();
+        if link {
+            std::os::unix::fs::symlink(&self.retired, &self.parent).unwrap();
+        } else {
+            fs::create_dir(&self.parent).unwrap();
+            fs::rename(self.retired.join("profile"), &self.profile).unwrap();
+        }
+    }
+
+    fn restore(&self, link: bool) {
+        if link {
+            fs::remove_file(&self.parent).unwrap();
+        } else {
+            fs::rename(&self.profile, self.retired.join("profile")).unwrap();
+            fs::remove_dir(&self.parent).unwrap();
+        }
+        fs::rename(&self.retired, &self.parent).unwrap();
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn review_and_first_confirmation_refuse_a_different_parent_even_with_the_original_profile() {
+    for link in [false, true] {
+        let fixture = ProfileAncestry::new();
+        let access = PantaAccess::for_review(&fixture.profile).unwrap();
+        let operation = search("research");
+        let consent = access
+            .review(&operation, AttemptKind::Initial)
+            .unwrap()
+            .consent_id;
+        let original = crate::budget_file::profile_identity(&fixture.profile).unwrap();
+        fixture.exchange(link);
+        assert_eq!(
+            crate::budget_file::profile_identity(&fixture.profile).unwrap(),
+            original
+        );
+        if link {
+            assert!(matches!(
+                PantaAccess::for_review(&fixture.profile),
+                Err(AccessError::LocalStateUnavailable)
+            ));
+        }
+        assert!(matches!(
+            access.review(&operation, AttemptKind::Initial),
+            Err(AccessError::LocalStateUnavailable)
+        ));
+        assert_eq!(
+            blocked(&access, consent, NOW).await,
+            AccessError::LocalStateUnavailable
+        );
+        assert_eq!(
+            blocked(&access, consent, NOW).await,
+            AccessError::NoCurrentReview
+        );
+        assert_no_provider_history(&fixture.profile);
+        fixture.restore(link);
+        assert_no_provider_history(&fixture.profile);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_ready_connection_refuses_a_later_charge_through_an_exchanged_parent() {
+    let fixture = ProfileAncestry::new();
+    let access = PantaAccess::for_review(&fixture.profile).unwrap();
+    let receipt = attempt(
+        &access,
+        &search("research"),
+        AttemptKind::Initial,
+        NOW,
+        Ok(first_page(NOW)),
+    )
+    .await
+    .unwrap();
+    let Ok(ReadData::Page(page)) = receipt.outcome else {
+        panic!("expected a first page")
+    };
+    let consent = access
+        .review(&page.next().unwrap(), AttemptKind::Initial)
+        .unwrap()
+        .consent_id;
+    let ledger = crate::budget_file::path(&fixture.profile);
+    let before = fs::read(&ledger).unwrap();
+    fixture.exchange(false);
+    assert_eq!(
+        blocked(&access, consent, NOW + 1).await,
+        AccessError::LocalStateUnavailable
+    );
+    assert_eq!(
+        blocked(&access, consent, NOW + 1).await,
+        AccessError::NoCurrentReview
+    );
+    assert_eq!(fs::read(ledger).unwrap(), before);
+    fixture.restore(false);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_parent_exchange_during_transport_withholds_settlement_and_preserves_the_original_debit()
+{
+    let fixture = ProfileAncestry::new();
+    let access = Arc::new(PantaAccess::for_review(&fixture.profile).unwrap());
+    let consent = access
+        .review(&search("research"), AttemptKind::Initial)
+        .unwrap()
+        .consent_id;
+    let (handoff, handed_off) = oneshot::channel();
+    let (release, reply_ready) = oneshot::channel();
+    let result = tokio::spawn(async move {
+        access
+            .confirm_with(
+                consent,
+                move |_| async move {
+                    handoff.send(()).unwrap();
+                    reply_ready.await.unwrap();
+                    Ok(first_page(NOW))
+                },
+                || at(NOW),
+            )
+            .await
+    });
+    handed_off.await.unwrap();
+    fixture.exchange(true);
+    release.send(()).unwrap();
+    assert_eq!(
+        result.await.unwrap().unwrap_err(),
+        AccessError::LocalStateUnavailable
+    );
+    fixture.restore(true);
+    let reopened = PantaAccess::for_review(&fixture.profile).unwrap();
+    let next = reopened
+        .review(&search("another"), AttemptKind::Initial)
+        .unwrap()
+        .consent_id;
+    assert_eq!(
+        blocked(&reopened, next, NOW + 1).await,
+        AccessError::UnsettledAttempt
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn exchanging_the_provider_at_reservation_commit_withholds_both_debit_and_transport() {
+    fn exchange(db: &rusqlite::Connection) {
+        let named = Path::new(db.path().unwrap()).parent().unwrap();
+        let provider = named.canonicalize().unwrap();
+        let profile = provider.parent().unwrap();
+        fs::rename(&provider, profile.join("original-provider")).unwrap();
+        fs::rename(profile.join("standby-provider"), provider).unwrap();
+    }
+
+    let profile = tempdir().unwrap();
+    let standby = tempdir().unwrap();
+    drop(Budget::open(profile.path()).unwrap());
+    drop(Budget::open(standby.path()).unwrap());
+    let before = fs::read(crate::budget_file::path(standby.path())).unwrap();
+    fs::rename(
+        standby.path().join(PROVIDER),
+        profile.path().join("standby-provider"),
+    )
+    .unwrap();
+    let access = PantaAccess::for_review(profile.path()).unwrap();
+    access
+        .budget
+        .lock()
+        .unwrap()
+        .ready()
+        .unwrap()
+        .before_reservation_commit = Some(exchange);
+    let consent = access
+        .review(&search("research"), AttemptKind::Initial)
+        .unwrap()
+        .consent_id;
+    assert_eq!(
+        blocked(&access, consent, NOW).await,
+        AccessError::LocalStateUnavailable
+    );
+    assert_eq!(
+        blocked(&access, consent, NOW).await,
+        AccessError::NoCurrentReview
+    );
+    assert_eq!(
+        fs::read(crate::budget_file::path(profile.path())).unwrap(),
+        before
+    );
+    drop(access);
+    let original = profile
+        .path()
+        .join("original-provider/request-budget.sqlite3");
+    let db =
+        rusqlite::Connection::open_with_flags(original, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+    let count: i64 = db
+        .query_row("SELECT count(*) FROM attempts", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 0);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn substitution_after_the_final_path_check_cannot_open_the_new_root() {
+    for existing in [false, true] {
+        let parent = tempdir().unwrap();
+        let profile = parent.path().join("profile");
+        let original = parent.path().join("original");
+        let standby = parent.path().join("standby");
+        fs::create_dir(&profile).unwrap();
+        fs::create_dir(&standby).unwrap();
+        let before = existing.then(|| {
+            drop(PantaAccess::open(&standby).unwrap());
+            fs::read(crate::budget_file::path(&standby)).unwrap()
+        });
+        let mut access = PantaAccess::for_review(&profile).unwrap();
+        let consent = access
+            .review(&search("research"), AttemptKind::Initial)
+            .unwrap()
+            .consent_id;
+        let moved = profile.clone();
+        let held_original = original.clone();
+        access.before_first_budget_open(move || {
+            fs::rename(&moved, &held_original).unwrap();
+            fs::rename(&standby, &moved).unwrap();
+        });
+        assert_eq!(
+            blocked(&access, consent, NOW).await,
+            AccessError::LocalStateUnavailable
+        );
+        assert_eq!(
+            blocked(&access, consent, NOW).await,
+            AccessError::NoCurrentReview
+        );
+        assert!(!parent.path().join("standby").exists());
+        if let Some(before) = before {
+            assert_eq!(
+                fs::read(crate::budget_file::path(&profile)).unwrap(),
+                before
+            );
+            assert_eq!(fs::read_dir(profile.join(PROVIDER)).unwrap().count(), 1);
+        } else {
+            assert_no_provider_history(&profile);
+        }
+        fs::rename(&profile, parent.path().join("checked-substitute")).unwrap();
+        fs::rename(original, &profile).unwrap();
+        assert_no_provider_history(&profile);
+        let cold = PantaAccess::for_review(&profile).unwrap();
+        assert!(
+            attempt(
+                &cold,
+                &search("research"),
+                AttemptKind::Initial,
+                NOW,
+                Ok(first_page(NOW))
+            )
+            .await
+            .unwrap()
+            .outcome
+            .is_ok()
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn overlapping_confirmations_serialize_the_first_open_on_one_connection() {
+    use std::{sync::mpsc, time::Duration};
+    use tokio::sync::watch;
+
+    let profile = tempdir().unwrap();
+    let mut access = PantaAccess::for_review(profile.path()).unwrap();
+    let first = access
+        .review(&search("research"), AttemptKind::Initial)
+        .unwrap();
+    let (opening, at_open) = oneshot::channel();
+    let (allow_open, may_open) = mpsc::channel();
+    let may_open = Mutex::new(may_open);
+    let timeout = Duration::from_secs(5);
+    access.before_first_budget_open(move || {
+        opening.send(()).unwrap();
+        may_open
+            .into_inner()
+            .unwrap()
+            .recv_timeout(timeout)
+            .unwrap();
+    });
+    let access = Arc::new(access);
+    let handoffs = Arc::new(AtomicUsize::new(0));
+    let (settle, pending_reply) = watch::channel(false);
+    let (finished, mut completed) = tokio::sync::mpsc::channel(2);
+
+    let confirm = |consent_id| {
+        let access = Arc::clone(&access);
+        let handoffs = Arc::clone(&handoffs);
+        let mut pending_reply = pending_reply.clone();
+        let finished = finished.clone();
+        tokio::spawn(async move {
+            let result = access
+                .confirm_with(
+                    consent_id,
+                    move |_| async move {
+                        handoffs.fetch_add(1, Ordering::SeqCst);
+                        pending_reply
+                            .wait_for(|may_settle| *may_settle)
+                            .await
+                            .unwrap();
+                        Ok(first_page(NOW))
+                    },
+                    || at(NOW),
+                )
+                .await;
+            finished.send((consent_id, result)).await.unwrap();
+        })
+    };
+
+    let first_task = confirm(first.consent_id);
+    tokio::time::timeout(timeout, at_open)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_no_provider_history(profile.path());
+    let second = access
+        .review(&search("chemistry"), AttemptKind::Initial)
+        .unwrap();
+    let second_task = confirm(second.consent_id);
+    allow_open.send(()).unwrap();
+
+    let (loser, result) = tokio::time::timeout(timeout, completed.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(result.unwrap_err(), AccessError::UnsettledAttempt);
+    assert_eq!(
+        blocked(&access, loser, NOW).await,
+        AccessError::NoCurrentReview
+    );
+    settle.send(true).unwrap();
+    let (winner, result) = tokio::time::timeout(timeout, completed.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(winner, loser);
+    assert_eq!(result.unwrap().consent_id, winner);
+    assert_eq!(handoffs.load(Ordering::SeqCst), 1);
+    first_task.await.unwrap();
+    second_task.await.unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn independent_first_confirmations_share_one_published_budget() {
+    use std::{sync::Barrier, time::Duration};
+    use tokio::sync::{mpsc, watch};
+
+    let profile = tempdir().unwrap();
+    let gate = Arc::new(Barrier::new(2));
+    let handoffs = Arc::new(AtomicUsize::new(0));
+    let (release, response) = watch::channel(false);
+    let (finished, mut results) = mpsc::channel(2);
+    let mut tasks = Vec::new();
+    for query in ["research", "chemistry"] {
+        let mut access = PantaAccess::for_review(profile.path()).unwrap();
+        let gate = Arc::clone(&gate);
+        let handoffs = Arc::clone(&handoffs);
+        let response = response.clone();
+        let finished = finished.clone();
+        access.before_first_budget_open(move || {
+            gate.wait();
+        });
+        let consent = access
+            .review(&search(query), AttemptKind::Initial)
+            .unwrap()
+            .consent_id;
+        tasks.push((access, consent, handoffs, response, finished));
+    }
+    assert_no_provider_history(profile.path());
+    let tasks: Vec<_> = tasks
+        .into_iter()
+        .map(|(access, consent, handoffs, mut response, finished)| {
+            tokio::spawn(async move {
+                let result = access
+                    .confirm_with(
+                        consent,
+                        move |_| async move {
+                            handoffs.fetch_add(1, Ordering::SeqCst);
+                            response.wait_for(|ready| *ready).await.unwrap();
+                            Ok(first_page(NOW))
+                        },
+                        || at(NOW),
+                    )
+                    .await;
+                finished.send(result).await.unwrap();
+            })
+        })
+        .collect();
+    let timeout = Duration::from_secs(5);
+    let refused = tokio::time::timeout(timeout, results.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        refused,
+        Err(AccessError::UnsettledAttempt | AccessError::LocalStateUnavailable)
+    ));
+    release.send(true).unwrap();
+    let received = tokio::time::timeout(timeout, results.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(received.unwrap().outcome.is_ok());
+    assert_eq!(handoffs.load(Ordering::SeqCst), 1);
+    for task in tasks {
+        task.await.unwrap();
+    }
+    let db = rusqlite::Connection::open_with_flags(
+        crate::budget_file::path(profile.path()),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let total: (i64, i64) = db
+        .query_row(
+            "SELECT count(*),sum(state='finished') FROM attempts",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(total, (1, 1));
 }
 
 #[tokio::test]
@@ -357,13 +1127,17 @@ async fn rolling_minute_enforced_across_independent_briefs_and_process_opens() {
 #[tokio::test]
 async fn dropped_waiter_does_not_cancel_settlement_or_allow_parallel_provider_operations() {
     let dir = tempdir().unwrap();
-    let access = Arc::new(PantaAccess::open(dir.path()).unwrap());
-    let second = PantaAccess::open(dir.path()).unwrap();
+    let access = Arc::new(PantaAccess::for_review(dir.path()).unwrap());
+    let second = PantaAccess::for_review(dir.path()).unwrap();
     let (started_tx, started_rx) = oneshot::channel();
     let (release_tx, release_rx) = oneshot::channel();
     let pending = access
         .review(&search("research"), AttemptKind::Initial)
         .unwrap();
+    let another = search("another");
+    let competing = second.review(&another, AttemptKind::Initial).unwrap();
+    #[cfg(any(target_os = "linux", windows))]
+    assert_no_provider_history(dir.path());
     let ongoing = access.clone();
     let wait = tokio::spawn(async move {
         ongoing
@@ -379,13 +1153,17 @@ async fn dropped_waiter_does_not_cancel_settlement_or_allow_parallel_provider_op
             .await
     });
     started_rx.await.unwrap();
-    let another = search("another");
-    let token = second
-        .review(&another, AttemptKind::Initial)
-        .unwrap()
-        .consent_id;
     assert_eq!(
-        blocked(&second, token, NOW).await,
+        blocked(&second, competing.consent_id, NOW).await,
+        AccessError::UnsettledAttempt
+    );
+    assert_eq!(
+        blocked(&second, competing.consent_id, NOW).await,
+        AccessError::NoCurrentReview
+    );
+    let same_connection = access.review(&another, AttemptKind::Initial).unwrap();
+    assert_eq!(
+        blocked(&access, same_connection.consent_id, NOW).await,
         AccessError::UnsettledAttempt
     );
     wait.abort();
@@ -406,6 +1184,25 @@ async fn dropped_waiter_does_not_cancel_settlement_or_allow_parallel_provider_op
     })
     .await
     .unwrap();
+    let held = PantaAccess::for_review(dir.path()).unwrap();
+    let before_expiry = held.review(&another, AttemptKind::Initial).unwrap();
+    assert!(matches!(
+        blocked(&held, before_expiry.consent_id, NOW + 59).await,
+        AccessError::WaitUntil(_)
+    ));
+    assert!(
+        attempt(
+            &second,
+            &another,
+            AttemptKind::Initial,
+            NOW + 61,
+            Ok(first_page(NOW + 61))
+        )
+        .await
+        .unwrap()
+        .outcome
+        .is_ok()
+    );
 }
 
 #[tokio::test]

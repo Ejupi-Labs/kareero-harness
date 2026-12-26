@@ -201,7 +201,7 @@ async fn confirm(
 #[tokio::test]
 async fn reviewed_collection_pages_charge_the_original_brief_and_reach_the_receiver_once() {
     let temp = tempfile::tempdir().unwrap();
-    let access = PantaAccess::open(temp.path()).unwrap();
+    let access = PantaAccess::for_review(temp.path()).unwrap();
     let mut receiver = Receiver::start();
     let handoffs = Arc::new(AtomicUsize::new(0));
     let operation = search();
@@ -211,6 +211,8 @@ async fn reviewed_collection_pages_charge_the_original_brief_and_reach_the_recei
     let first = access.review(&operation, AttemptKind::Initial).unwrap();
     assert!(receiver.observed("check").is_empty());
     assert_eq!(handoffs.load(Ordering::SeqCst), 0);
+    #[cfg(any(target_os = "linux", windows))]
+    assert!(!temp.path().join("swiss-listing-access").exists());
     let first = confirm(
         &access,
         first,
@@ -264,6 +266,23 @@ async fn reviewed_collection_pages_charge_the_original_brief_and_reach_the_recei
     assert_eq!(second_page.page().leads[0].id(), "B");
     assert!(second_page.page().has_more());
     assert!(second_page.next().is_none());
+    assert_eq!(receiver.observed("check"), [FIRST, SECOND]);
+    assert_eq!(handoffs.load(Ordering::SeqCst), 2);
+
+    drop(access);
+    let access = PantaAccess::for_review(temp.path()).unwrap();
+    let db = Connection::open_with_flags(
+        crate::budget_file::path(temp.path()),
+        OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let cold_debits: (i64, i64, i64) = db.query_row(
+        "SELECT count(*), count(DISTINCT operation), count(DISTINCT brief) FROM attempts WHERE state='finished'",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    ).unwrap();
+    assert_eq!(cold_debits, (2, 2, 1));
+    drop(db);
     assert_eq!(receiver.observed("check"), [FIRST, SECOND]);
     assert_eq!(handoffs.load(Ordering::SeqCst), 2);
 

@@ -47,10 +47,133 @@ pub(crate) enum Settlement {
 
 pub(crate) struct Budget {
     db: Connection,
+    // Drop the SQLite connection before releasing its VFS and descriptors.
+    #[cfg(target_os = "linux")]
+    _ordinary_custody: Option<budget_file::linux::OrdinaryBudgetCustody>,
+    #[cfg(target_os = "linux")]
+    ordinary_root: Option<std::sync::Arc<budget_file::linux::ReviewRoot>>,
+    #[cfg(windows)]
+    ordinary_origin: Option<(PathBuf, std::sync::Arc<budget_file::WindowsReviewRoot>)>,
     profile: PathBuf,
     binding: [u8; 32],
     #[cfg(test)]
     pub(crate) before_reservation_commit: Option<fn(&Connection)>,
+}
+
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) struct PreviewBudget {
+    profile: PathBuf,
+    original_binding: Option<[u8; 32]>,
+    #[cfg(target_os = "linux")]
+    root: std::sync::Arc<budget_file::linux::ReviewRoot>,
+    #[cfg(windows)]
+    root: std::sync::Arc<budget_file::WindowsReviewRoot>,
+}
+
+#[cfg(any(target_os = "linux", windows))]
+impl PreviewBudget {
+    pub(crate) fn pin(profile: &Path) -> Result<Self, AccessError> {
+        #[cfg(target_os = "linux")]
+        let root = std::sync::Arc::new(budget_file::linux::ReviewRoot::pin(profile)?);
+        #[cfg(windows)]
+        let root = std::sync::Arc::new(budget_file::WindowsReviewRoot::pin(profile)?);
+        #[cfg(windows)]
+        let guard = root.guard(profile)?;
+        #[cfg(target_os = "linux")]
+        let original_binding = budget_file::binding(profile)?;
+        #[cfg(windows)]
+        let original_binding = budget_file::binding(&guard.path)?;
+        #[cfg(target_os = "linux")]
+        root.verify(profile)?;
+        Ok(Self {
+            profile: profile.to_owned(),
+            original_binding,
+            root,
+        })
+    }
+
+    pub(crate) fn has_history(&self) -> bool {
+        self.original_binding.is_some()
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn review_origin(
+        &self,
+    ) -> (std::sync::Arc<budget_file::linux::ReviewRoot>, PathBuf) {
+        (std::sync::Arc::clone(&self.root), self.profile.clone())
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn review_origin(
+        &self,
+    ) -> (std::sync::Arc<budget_file::WindowsReviewRoot>, PathBuf) {
+        (std::sync::Arc::clone(&self.root), self.profile.clone())
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn open(&self, before_use: impl FnOnce()) -> Result<Budget, AccessError> {
+        self.open_with_cuts(before_use, |_, _| (), |_| (), || ())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn open_with_cuts(
+        &self,
+        before_use: impl FnOnce(),
+        after_creation: impl FnOnce(&std::ffi::CStr, &rustix::fd::OwnedFd),
+        after_stage: impl FnOnce(&std::ffi::CStr),
+        after_leaf: impl FnOnce(),
+    ) -> Result<Budget, AccessError> {
+        let opened = self.root.open(
+            &self.profile,
+            self.original_binding,
+            before_use,
+            after_creation,
+            after_stage,
+            after_leaf,
+        )?;
+        let mut budget = Budget::finish_open(
+            opened.db,
+            &self.profile,
+            opened.binding,
+            false,
+            opened.fresh,
+            || Budget::verify_ordinary_root(Some(&self.root), &self.profile, opened.binding),
+        )?;
+        budget._ordinary_custody = Some(opened.custody);
+        budget.ordinary_root = Some(std::sync::Arc::clone(&self.root));
+        Ok(budget)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn open(&self, before_use: impl FnOnce()) -> Result<Budget, AccessError> {
+        let guard = self.root.guard(&self.profile)?;
+        let original = budget_file::binding(&guard.path)?;
+        if self.original_binding.is_some() && self.original_binding != original {
+            return Err(AccessError::LocalStateUnavailable);
+        }
+        let held = original.map(|_| guard.hold_history()).transpose()?;
+        if budget_file::binding(&guard.path)? != original {
+            return Err(AccessError::LocalStateUnavailable);
+        }
+        before_use();
+        let (_directory, leaf, fresh) = match held {
+            Some((directory, leaf)) => (directory, leaf, false),
+            None => guard.prepare_history()?,
+        };
+        let binding =
+            budget_file::binding(&guard.path)?.ok_or(AccessError::LocalStateUnavailable)?;
+        if original.is_some_and(|id| id != binding) {
+            return Err(AccessError::LocalStateUnavailable);
+        }
+        let db = Connection::open_with_flags(
+            budget_file::path(&guard.path),
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?;
+        guard.verify_open(&db, &leaf)?;
+        let mut budget = Budget::finish_open(db, &guard.path, binding, false, fresh, || Ok(()))?;
+        budget.ordinary_origin = Some((self.profile.clone(), std::sync::Arc::clone(&self.root)));
+        Ok(budget)
+    }
 }
 
 fn schema_version(
@@ -333,17 +456,28 @@ impl Budget {
         } else {
             None
         };
+        let (path, binding, fresh) = Self::prepare_paths(profile, || {
+            #[cfg(windows)]
+            if let Some(guard) = &preflight {
+                return guard.initialize(profile);
+            }
+            Ok(false)
+        })?;
+        let db = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?;
+        Self::finish_open(db, profile, binding, retained, fresh, || Ok(()))
+    }
+
+    fn prepare_paths(
+        profile: &Path,
+        initialize: impl FnOnce() -> Result<bool, AccessError>,
+    ) -> Result<(PathBuf, [u8; 32], bool), AccessError> {
         // Check the app-owned profile and any existing store before touching it.
         let prior_binding = budget_file::binding(profile)?;
         let directory = profile.join("swiss-listing-access");
-        #[cfg(windows)]
-        let private_creation = if let Some(guard) = &preflight {
-            guard.initialize(profile)?
-        } else {
-            false
-        };
-        #[cfg(unix)]
-        let private_creation = false;
+        let private_creation = initialize()?;
         let builder = DirBuilder::new();
         #[cfg(unix)]
         let builder = {
@@ -383,10 +517,18 @@ impl Budget {
         if prior_binding.is_some_and(|prior| prior != binding) {
             return Err(AccessError::LocalStateUnavailable);
         }
-        let mut db = Connection::open_with_flags(
-            path,
-            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-        )?;
+        Ok((path, binding, fresh))
+    }
+
+    fn finish_open(
+        mut db: Connection,
+        profile: &Path,
+        binding: [u8; 32],
+        retained: bool,
+        fresh: bool,
+        current: impl Fn() -> Result<(), AccessError>,
+    ) -> Result<Self, AccessError> {
+        current()?;
         let custody = budget_file::OperationCustody::begin(&db, profile, retained, fresh)?;
         db.busy_timeout(Duration::from_millis(300))?;
         db.pragma_update(None, "trusted_schema", false)?;
@@ -403,6 +545,7 @@ impl Budget {
             tx.pragma_update(None, "application_id", APPLICATION_ID)?;
             tx.pragma_update(None, "user_version", 1)?;
             custody.verify(&tx, true)?;
+            current()?;
             tx.commit()?;
         }
         let tx = db.transaction()?;
@@ -412,17 +555,91 @@ impl Budget {
             return Err(AccessError::LocalStateUnavailable);
         }
         custody.verify(&tx, false)?;
+        current()?;
         tx.commit()?;
         if budget_file::binding(profile)? != Some(binding) {
             return Err(AccessError::LocalStateUnavailable);
         }
         Ok(Self {
             db,
+            #[cfg(target_os = "linux")]
+            _ordinary_custody: None,
+            #[cfg(target_os = "linux")]
+            ordinary_root: None,
+            #[cfg(windows)]
+            ordinary_origin: None,
             profile: profile.to_owned(),
             binding,
             #[cfg(test)]
             before_reservation_commit: None,
         })
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn open_review_after_leaf(
+        profile: &Path,
+        cut: impl FnOnce(),
+    ) -> Result<Self, AccessError> {
+        PreviewBudget::pin(profile)?.open_with_cuts(|| (), |_, _| (), |_| (), cut)
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn open_review_after_stage(
+        profile: &Path,
+        cut: impl FnOnce(&std::ffi::CStr),
+    ) -> Result<Self, AccessError> {
+        PreviewBudget::pin(profile)?.open_with_cuts(|| (), |_, _| (), cut, || ())
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn open_review_after_creation(
+        profile: &Path,
+        cut: impl FnOnce(&std::ffi::CStr, &rustix::fd::OwnedFd),
+    ) -> Result<Self, AccessError> {
+        PreviewBudget::pin(profile)?.open_with_cuts(|| (), cut, |_| (), || ())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn verify_ordinary_root(
+        root: Option<&budget_file::linux::ReviewRoot>,
+        profile: &Path,
+        binding: [u8; 32],
+    ) -> Result<(), AccessError> {
+        if let Some(root) = root {
+            root.verify(profile)?;
+            if budget_file::binding(profile)? != Some(binding) {
+                return Err(AccessError::LocalStateUnavailable);
+            }
+            root.verify(profile)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn verify_before_transport(&self) -> Result<(), AccessError> {
+        #[cfg(target_os = "linux")]
+        Self::verify_ordinary_root(self.ordinary_root.as_deref(), &self.profile, self.binding)?;
+        #[cfg(windows)]
+        self.hold_ordinary_history()?;
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    fn hold_ordinary_history(
+        &self,
+    ) -> Result<Option<(budget_file::WindowsReviewGuard, fs::File, fs::File)>, AccessError> {
+        let Some((profile, original)) = &self.ordinary_origin else {
+            return Ok(None);
+        };
+        let guard = original.guard(profile)?;
+        if guard.path != self.profile {
+            return Err(AccessError::LocalStateUnavailable);
+        }
+        let (directory, leaf) = guard.hold_history()?;
+        if budget_file::binding(&guard.path)? != Some(self.binding) {
+            return Err(AccessError::LocalStateUnavailable);
+        }
+        guard.verify_open(&self.db, &leaf)?;
+        Ok(Some((guard, directory, leaf)))
     }
 
     pub(crate) fn matches_review(
@@ -456,6 +673,10 @@ impl Budget {
         now: i64,
         retained: Option<&RetainedAdmission>,
     ) -> Result<(), AccessError> {
+        #[cfg(windows)]
+        let _ordinary_history = self.hold_ordinary_history()?;
+        #[cfg(target_os = "linux")]
+        Self::verify_ordinary_root(self.ordinary_root.as_deref(), &self.profile, self.binding)?;
         if retained.is_some() {
             budget_file::require_retention_custody()?;
         }
@@ -509,6 +730,8 @@ impl Budget {
             before_commit(&tx);
         }
         custody.verify(&tx, true)?;
+        #[cfg(target_os = "linux")]
+        Self::verify_ordinary_root(self.ordinary_root.as_deref(), &self.profile, self.binding)?;
         tx.commit()?;
         Ok(())
     }
@@ -595,6 +818,10 @@ impl Budget {
         settlement: Settlement,
         now: i64,
     ) -> Result<(), AccessError> {
+        #[cfg(windows)]
+        let _ordinary_history = self.hold_ordinary_history()?;
+        #[cfg(target_os = "linux")]
+        Self::verify_ordinary_root(self.ordinary_root.as_deref(), &self.profile, self.binding)?;
         let custody = budget_file::OperationCustody::begin(&self.db, &self.profile, false, false)?;
         let tx = self
             .db
@@ -640,6 +867,8 @@ impl Budget {
             params![now, provider_hold],
         )?;
         custody.verify(&tx, true)?;
+        #[cfg(target_os = "linux")]
+        Self::verify_ordinary_root(self.ordinary_root.as_deref(), &self.profile, self.binding)?;
         tx.commit()?;
         Ok(())
     }

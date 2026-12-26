@@ -32,7 +32,16 @@ fn an_invalid_replacement_preserves_the_previously_reviewed_request() {
         from_read_id: "missing-read".to_owned(),
     });
     assert_eq!(rejected.err().unwrap().code, "stale_read");
-    assert_eq!(fixture.count(), 0);
+    let invalid = fixture.service.prepare(PrepareInput::Search {
+        goal_id: SECOND.to_owned(),
+        terms: String::new(),
+        canton: None,
+        location: None,
+        internship_only: false,
+    });
+    assert_eq!(invalid.err().unwrap().code, "invalid_brief");
+    #[cfg(any(target_os = "linux", windows))]
+    assert!(!fixture.dir.path().join("swiss-listing-access").exists());
     let returned = fixture.confirm(&review, 200, page());
     assert_eq!(returned.goal_id, FIRST);
     assert_eq!(fixture.count(), 1);
@@ -710,8 +719,11 @@ fn detail(title: &str, active: bool) -> Value {
 #[test]
 fn goal_review_is_local_only_and_old_or_cross_goal_confirmations_cannot_read() {
     let f = Fixture::new();
+    #[cfg(any(target_os = "linux", windows))]
+    let provider = f.dir.path().join("swiss-listing-access");
     let stale = f.prepare(FIRST);
-    assert_eq!(f.count(), 0);
+    #[cfg(any(target_os = "linux", windows))]
+    assert!(!provider.exists());
     assert!(
         !serde_json::to_string(&stale)
             .unwrap()
@@ -735,6 +747,8 @@ fn goal_review_is_local_only_and_old_or_cross_goal_confirmations_cannot_read() {
             "stale_review"
         );
     }
+    #[cfg(any(target_os = "linux", windows))]
+    assert!(!provider.exists());
     assert!(
         f.service
             .dismiss(ReviewInput {
@@ -743,7 +757,50 @@ fn goal_review_is_local_only_and_old_or_cross_goal_confirmations_cannot_read() {
             })
             .unwrap()
     );
-    assert_eq!(f.count(), 0);
+    #[cfg(any(target_os = "linux", windows))]
+    assert!(!provider.exists());
+    let abandoned = f.prepare(FIRST);
+    let Fixture { dir, service } = f;
+    drop(service);
+    let reopened = VacancyService::new(dir.path());
+    let input = ReviewInput {
+        goal_id: FIRST.into(),
+        review_id: abandoned.review_id,
+    };
+    assert_eq!(
+        tauri::async_runtime::block_on(reopened.confirm_fixture(input, 200, vec![]))
+            .unwrap_err()
+            .code,
+        "stale_review"
+    );
+    #[cfg(any(target_os = "linux", windows))]
+    assert!(!provider.exists());
+    assert!(!dir.path().join("goal-vacancies.sqlite3").exists());
+}
+
+#[cfg(any(target_os = "linux", windows))]
+#[test]
+fn a_partial_provider_directory_appearing_after_preview_refuses_the_original_confirmation() {
+    let f = Fixture::new();
+    let review = f.prepare(FIRST);
+    let provider = f.dir.path().join("swiss-listing-access");
+    assert!(!provider.exists());
+    std::fs::create_dir(&provider).unwrap();
+    let outcome = f.confirm(&review, 200, page());
+    assert_eq!(outcome.error_code, Some("store_unavailable"));
+    assert!(outcome.leads.is_empty());
+    let replay = ReviewInput {
+        goal_id: FIRST.into(),
+        review_id: review.review_id,
+    };
+    assert_eq!(
+        tauri::async_runtime::block_on(f.service.confirm_fixture(replay, 200, vec![]))
+            .unwrap_err()
+            .code,
+        "stale_review"
+    );
+    assert_eq!(std::fs::read_dir(provider).unwrap().count(), 0);
+    assert!(!f.dir.path().join("goal-vacancies.sqlite3").exists());
 }
 #[test]
 fn explicitly_kept_vacancy_reopens_from_the_same_goal_without_an_http_read() {

@@ -119,8 +119,9 @@ impl VacancyService {
         if let Some(source) = &*slot {
             return Ok(Arc::clone(source));
         }
-        let source =
-            Arc::new(PantaAccess::open(&self.dir).map_err(|e| VacancyError::new(access_code(e)))?);
+        let source = Arc::new(
+            PantaAccess::for_review(&self.dir).map_err(|e| VacancyError::new(access_code(e)))?,
+        );
         *slot = Some(Arc::clone(&source));
         Ok(source)
     }
