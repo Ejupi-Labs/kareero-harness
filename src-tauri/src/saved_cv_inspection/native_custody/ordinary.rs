@@ -753,7 +753,7 @@ pub(crate) fn check_settled_child(
 #[path = "ordinary_reservation.rs"]
 pub(super) mod reservation;
 pub(crate) use reservation::{
-    append_required_passages, read_required_passages, reserve_bound_first_child,
+    append_required_passages, publish_bound_first_child, read_required_passages, reserve_bound_first_child,
 };
 
 #[derive(Eq, PartialEq)]
@@ -761,6 +761,7 @@ pub(crate) use reservation::{
 pub(crate) enum SettledInspection {
     Uninspected,
     Reserved(Box<reservation::UnpublishedReservation>),
+    Recorded(Box<reservation::RecordedReservation>),
 }
 
 /// An inspection child may be pristine or have one proved unpublished Start.

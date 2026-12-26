@@ -22,6 +22,7 @@ pub(crate) enum Status {
     SetupAvailable,
     Uninspected,
     Reserved,
+    Recorded,
 }
 
 #[derive(Eq, PartialEq)]
@@ -36,6 +37,7 @@ impl CheckEvidence {
             Self::SetupAvailable => Status::SetupAvailable,
             Self::Settled(SettledInspection::Uninspected) => Status::Uninspected,
             Self::Settled(SettledInspection::Reserved(_)) => Status::Reserved,
+            Self::Settled(SettledInspection::Recorded(_)) => Status::Recorded,
         }
     }
 }
@@ -56,6 +58,14 @@ impl Record {
     pub(crate) fn unpublished_reservation(&self) -> Option<AdmissionReservation> {
         let released = self.seal.released.lock().ok()?;
         let CheckEvidence::Settled(SettledInspection::Reserved(proof)) = &released.evidence else {
+            return None;
+        };
+        Some(proof.reservation().clone())
+    }
+
+    fn recorded_reservation(&self) -> Option<AdmissionReservation> {
+        let released = self.seal.released.lock().ok()?;
+        let CheckEvidence::Settled(SettledInspection::Recorded(proof)) = &released.evidence else {
             return None;
         };
         Some(proof.reservation().clone())
