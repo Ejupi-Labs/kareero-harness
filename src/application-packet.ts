@@ -29,7 +29,7 @@ import {
   type CapturedPacketEntry,
 } from './captured-packet';
 import { followPacketVisit, updatePacketStatus } from './application-packet-visit';
-import { focusWorkspaceControl } from './workspace-focus';
+import { focusWorkspaceControl, revealWorkspaceControl } from './workspace-focus';
 
 export type ApplicationProfile = {
   factVisitState(): 'new' | 'resume' | 'review';
@@ -57,20 +57,21 @@ export function mountApplicationPacket(
   continueToGmail?: (review: CapturedAttachments, stillHere?: () => boolean) => void,
   resume?: CapturedAttachments,
   profile?: ApplicationProfile,
+  outerBack?: HTMLButtonElement,
 ) {
   const doc = host.ownerDocument;
   const captured = scope.vacancyId.startsWith('browser:');
   const key = 'application-packet-pending.' + scope.goalId + '.' + scope.vacancyId;
   let closeFact: (() => void) | null = null;
   let closeApplication: (() => void) | null = null;
-  let visit: ReturnType<typeof followPacketVisit> | undefined;
-  let quietFinish = false;
   let alive = true, busy = false, choosing = false, changed = false;
   let context: PacketContext, draft: PacketDraft;
   let preview: Preview | null = null, saved: Saved | null = null;
   let pending: Operation | null = null, checkedAbsent = false;
   let notice = '', storageWarning = '', marker: string | null = null;
   let confirmation: HTMLElement | null = null;
+  let manualHistoryBusyPanel: HTMLElement | undefined;
+  let departureFrom: HTMLButtonElement | null = null;
   let originalSelection: Saved | undefined;
   let cancelFeedback: (() => void) | undefined;
   let conflict: string | null = null;
@@ -85,6 +86,72 @@ export function mountApplicationPacket(
     else continuationSequence++;
     back();
   }
+  const activationLifetime = new AbortController();
+  let tab: KeyboardEvent | undefined;
+  if (captured) {
+    let heldActivation: string | undefined;
+    let movement = 0;
+    const { signal } = activationLifetime;
+    const win = doc.defaultView!;
+    const interrupt = () => { movement++; tab = undefined; };
+    doc.addEventListener('keydown', event => {
+      interrupt();
+      const inPacket = event.target instanceof Node && host.contains(event.target);
+      const onOuterBack = !!outerBack?.isConnected && event.target === outerBack;
+      tab = inPacket && event.key === 'Tab' && !event.altKey && !event.ctrlKey && !event.metaKey && !event.isComposing
+        ? event : undefined;
+      if ((!inPacket && !onOuterBack) || (event.key !== 'Enter' && event.key !== ' ')) return;
+      if (heldActivation === event.key && event.repeat) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      } else if (!event.repeat && (onOuterBack || event.target instanceof HTMLButtonElement && event.target.matches(
+        '[data-packet-review-save], [data-packet-back], [data-packet-decision], [data-packet-read-document]'))) {
+        heldActivation = event.key;
+      }
+    }, { capture: true, signal });
+    doc.addEventListener('keyup', event => {
+      if (heldActivation === event.key) heldActivation = undefined;
+      if (event.key === 'Tab') tab = undefined;
+    }, { capture: true, signal });
+    win.addEventListener('blur', () => { heldActivation = undefined; interrupt(); }, { signal });
+    for (const event of ['pointerdown', 'wheel', 'touchstart', 'touchmove', 'input', 'copy'])
+      doc.addEventListener(event, interrupt, { capture: true, passive: true, signal });
+    doc.addEventListener('selectionchange', () => {
+      if (doc.getSelection()?.isCollapsed === false) interrupt();
+    }, { signal });
+    doc.addEventListener('focusin', event => {
+      const key = tab;
+      interrupt();
+      const control = event.target;
+      if (!key || key.defaultPrevented || !(control instanceof HTMLButtonElement) || !host.contains(control) ||
+          !control.matches('[data-packet-review-control], [data-packet-review-save], [data-packet-decision]')) return;
+      const owner = movement;
+      const current = () => !signal.aborted && owner === movement && !doc.hidden && host.contains(control)
+        && doc.activeElement === control && doc.getSelection()?.isCollapsed !== false;
+      const geometry = () => {
+        const rect = control.getBoundingClientRect();
+        const top = win.visualViewport?.offsetTop ?? 0;
+        return { rect, top, bottom: top + (win.visualViewport?.height ?? win.innerHeight), x: win.scrollX, y: win.scrollY };
+      };
+      const followsFocus = (previous: ReturnType<typeof geometry>, next: ReturnType<typeof geometry>) => {
+        const shift = next.y - previous.y;
+        return previous.x === next.x && previous.top === next.top && previous.bottom === next.bottom
+          && Math.abs(previous.rect.height - next.rect.height) <= 1
+          && Math.abs(previous.rect.top - next.rect.top - shift) <= 1
+          && (shift === 0 || (shift > 0 ? previous.rect.bottom + 10 > previous.bottom : previous.rect.top - 10 < previous.top));
+      };
+      const start = geometry();
+      // The WebKit default Tab scroll can arrive after the first frame.
+      win.requestAnimationFrame(() => {
+        if (!current()) return;
+        const first = geometry();
+        if (!followsFocus(start, first)) return;
+        win.requestAnimationFrame(() => {
+          if (current() && followsFocus(first, geometry())) revealWorkspaceControl(control, control.closest('.packet-confirm'));
+        });
+      });
+    }, { capture: true, signal });
+  }
 
   function warnPersistence() {
     storageWarning = 'This device could not keep the save reference. Check the saved versions before starting again.';
@@ -93,14 +160,16 @@ export function mountApplicationPacket(
   const localListing = captured || manual;
   const recovery = localListing ? enteredPacketRecovery(doc, scope, key) : null;
   let unreadable = false;
-  let needsFreshReview = false;
+  let freshReviewReason: string | null = null;
+  let preserveFocus = false;
   const closedNotice = 'Unfinished save closed. No new version was saved.';
+  const refusedNotice = 'The reviewed version can no longer be saved.';
 
   function here() {
     return alive && (!manual || host.isConnected);
   }
 
-  function outsideFocus() {
+  function focusOutsidePacket() {
     const active = doc.activeElement;
     return !!active && active !== doc.body && active !== doc.documentElement && !host.contains(active);
   }
@@ -108,12 +177,11 @@ export function mountApplicationPacket(
   function readingPacket() {
     const selection = doc.getSelection();
     if (!selection || selection.isCollapsed) return false;
-    for (let i = 0; i < selection.rangeCount; i++) {
-      if (selection.getRangeAt(i).intersectsNode(host)) return true;
-    }
+    for (let index = 0; index < selection.rangeCount; index++)
+      if (selection.getRangeAt(index).intersectsNode(host)) return true;
     return false;
   }
-
+  let visit: ReturnType<typeof followPacketVisit> | undefined;
   function open() {
     if (recovery) {
       const current = recovery.read();
@@ -142,9 +210,9 @@ export function mountApplicationPacket(
         draw(true);
         return;
       }
-      if (manual && needsFreshReview) {
+      if (manual && freshReviewReason) {
         draw(true);
-        void reloadAfterClosure();
+        void reloadManualReview();
         return;
       }
     } else {
@@ -157,10 +225,9 @@ export function mountApplicationPacket(
         warnPersistence();
       }
     }
-    // Opening a local packet hides its launch button. Move focus before
-    // observing the visit so a delayed blur cannot discard the first load.
     draw(localListing);
-    load();
+    if (manual && freshReviewReason) void reloadManualReview();
+    else load();
   }
 
   function stillCurrent(op: Operation) {
@@ -198,7 +265,7 @@ export function mountApplicationPacket(
   }
   function announce(text: string) {
     notice = text;
-    const status = host.querySelector<HTMLElement>('.packet-editor > [role=status]');
+    const status = host.querySelector<HTMLElement>('.packet-editor [role=status]');
     cancelFeedback?.();
     if (status) cancelFeedback = updatePacketStatus(status, [notice, storageWarning].filter(Boolean).join(' '));
   }
@@ -207,13 +274,13 @@ export function mountApplicationPacket(
     if (text !== undefined) node.textContent = text;
     return node;
   }
-  function button(label: string, run: () => void, primary = false) {
+  function button(label: string, run: () => void, primary = false, duringRead = false) {
     const b = el('button', label);
     b.type = 'button';
     b.className = primary ? 'button button-primary' : 'button button-secondary';
     b.onclick = () => {
-      if (!closeFact && !b.disabled && here() && host.contains(b) &&
-        !b.closest('[hidden], [inert]') && (!busy || run === leaveListing)) run();
+      if (!closeFact && !b.disabled && here() && host.contains(b) && b.getAttribute('aria-disabled') !== 'true'
+        && !b.closest('[hidden], [inert]') && (!busy || duringRead)) run();
     };
     return b;
   }
@@ -244,6 +311,11 @@ export function mountApplicationPacket(
     row.dataset.focusContext = '';
     if (checkbox) row.append(input, caption);
     else row.append(caption, input);
+    input.addEventListener('focus', () => {
+      // focus precedes focusin, which consumes this Tab before the next destination.
+      if (captured && alive && host.contains(row) && ((tab && !tab.defaultPrevented) || input.matches(':focus-visible')))
+        revealWorkspaceControl(input, row);
+    });
     return row;
   }
   function ownsQuestion(control: HTMLElement) {
@@ -289,18 +361,36 @@ export function mountApplicationPacket(
   function documentText(section: HTMLElement, paragraphs: Reviewed['documents']['cv']) {
     for (const p of paragraphs) section.append(el(p.style === 'body' ? 'p' : 'h4', p.text));
   }
-  function exact(review: Reviewed) {
+  function exact(review: Reviewed, canRead = captured) {
     const part = el('section');
+    const navigation = canRead ? el('div') : undefined;
+    if (navigation) {
+      navigation.className = 'packet-document-actions';
+      part.append(navigation);
+    }
     if (!captured) part.append(source(review.source));
     part.append(factEvidence(review));
-    for (const [name, paragraphs] of [
-      ['CV', review.documents.cv],
-      ['Cover letter', review.documents.letter],
+    for (const [name, label, paragraphs] of [
+      ['CV', 'Read CV', review.documents.cv],
+      ['Cover letter', 'Read cover letter', review.documents.letter],
     ] as const) {
       const section = el('section');
-      section.append(el('h3', name));
+      const heading = el('h3', name);
+      section.append(heading);
       documentText(section, paragraphs);
       part.append(section);
+      if (navigation) {
+        heading.tabIndex = -1;
+        heading.classList.add('packet-document-heading');
+        const read = button(label, () => {
+          const canJump = () => alive && !pending && host.contains(heading) && doc.getSelection()?.isCollapsed !== false;
+          if (!canJump()) return;
+          heading.focus({ preventScroll: true });
+          if (doc.activeElement === heading && canJump()) revealWorkspaceControl(heading, section.querySelector('p'));
+        });
+        read.setAttribute('data-packet-read-document', '');
+        navigation.append(read);
+      }
     }
     return part;
   }
@@ -460,7 +550,7 @@ export function mountApplicationPacket(
         report('Your answers are here. Choose which confirmed facts to include.');
         const first = choices.querySelector<HTMLInputElement>('[data-packet-focus^="fact-"]');
         if (first) focusInContext(first);
-      }, false, report);
+      }, false, undefined, report);
     }
 
     function openProfile() {
@@ -527,7 +617,7 @@ export function mountApplicationPacket(
     }
   }
 
-  function editor(panel: HTMLElement) {
+  function editor(panel: HTMLElement, target: HTMLElement | DocumentFragment = panel) {
     if (context.postings.length > 1) {
       const label = el('label', 'Original posting');
       const choices = el('select');
@@ -549,16 +639,17 @@ export function mountApplicationPacket(
         draw();
       };
       label.append(choices);
-      panel.append(label);
+      target.append(label);
     }
     const selected = context.postings.find((p) => p.selection.revision === draft.selection.revision);
-    if (selected && !captured) panel.append(source(selected.source));
+    if (selected && !captured) target.append(source(selected.source));
     const canAdd = localListing && !context.facts.length && !!selected && !!profile;
-    const experience = canAdd ? el('section') : panel;
+    let experience = target;
     const choices = el('div');
     if (canAdd) {
+      experience = el('section');
       experience.setAttribute('aria-label', 'Application experience and answers');
-      panel.append(experience);
+      target.append(experience);
       offerFirstFact(panel, experience, choices, selected.source, profile, () => showFacts(choices));
     }
     const approve = tick('I approve this motivation for the letter', draft.narrativeApproved, (v) => {
@@ -595,7 +686,7 @@ export function mountApplicationPacket(
       approve.l,
     );
     if (canAdd) experience.append(choices);
-    function showFacts(place?: HTMLElement) {
+    function showFacts(place: HTMLElement | DocumentFragment) {
       const available = doc.createDocumentFragment();
       available.append(el('h3', 'Confirmed career facts'));
       if (!context.facts.length)
@@ -626,8 +717,7 @@ export function mountApplicationPacket(
         chooser.input.dataset.packetFocus = 'fact-' + f.id;
         available.append(chooser.l, el('p', f.source + ' · confirmed ' + f.confirmedAt));
       }
-      if (place) place.append(available);
-      else panel.insertBefore(available, review.parentNode === panel ? review : null);
+      place.append(available);
     }
     function wordingGroup(p: FactWording, index: number) {
       const f = context.facts.find((f) => f.id === p.id);
@@ -691,9 +781,10 @@ export function mountApplicationPacket(
         draw(true);
       });
     }, true);
-    if (!canAdd) showFacts();
+    if (!canAdd) showFacts(target);
+    if (captured) review.setAttribute('data-packet-review-control', '');
     const wordingGroups = new Map<FactWording, NonNullable<ReturnType<typeof wordingGroup>>>();
-    function syncWordings() {
+    function syncWordings(container: HTMLElement | DocumentFragment = panel) {
       for (const [fact, item] of wordingGroups) {
         if (draft.facts.includes(fact)) continue;
         item.group.remove();
@@ -711,25 +802,26 @@ export function mountApplicationPacket(
           item = created;
           wordingGroups.set(fact, item);
         } else item.setPosition(index);
-        if (item.group.nextSibling !== next) panel.insertBefore(item.group, next);
+        if (item.group.nextSibling !== next) container.insertBefore(item.group, next);
         next = item.group;
       }
     }
     if (localListing) {
-      panel.append(review);
-      syncWordings();
+      target.append(review);
+      syncWordings(target);
     } else {
       draft.facts.forEach((p, index) => {
         const item = wordingGroup(p, index);
-        if (item) panel.append(item.group);
+        if (item) target.append(item.group);
       });
-      panel.append(review);
+      target.append(review);
     }
   }
   function edited() {
     changed = true;
     confirmation?.remove();
     confirmation = null;
+    departureFrom = null;
   }
   const progress = {
     load: 'Loading the listing and saved versions…',
@@ -740,7 +832,7 @@ export function mountApplicationPacket(
     save: 'Saving the reviewed CV and letter…',
     check: 'Checking this save…',
     close: 'Closing the unfinished save…',
-    reload: closedNotice + ' Loading the current listing and saved versions…',
+    reload: 'Loading the current listing and saved versions…',
     export: 'Exporting the Word documents…',
     attachments: 'Checking the two Word attachments…',
   };
@@ -749,20 +841,23 @@ export function mountApplicationPacket(
     read: () => Promise<T>,
     finish: (value: T) => void,
     retry = false,
+    settleInPlace?: () => void,
     report = announce,
   ) {
     if (busy || !here()) return;
     busy = true;
-    host.setAttribute('aria-busy', 'true');
-    report(progress[kind]);
+    // In-place Save protects the commands individually. Its status must
+    // remain live outside any aria-busy subtree.
+    if (!settleInPlace) host.setAttribute('aria-busy', 'true');
+    const reloadReason = kind === 'reload' ? freshReviewReason : null;
+    report(reloadReason ? reloadReason + ' ' + progress.reload : progress[kind]);
     visit = followPacketVisit(host);
+    let reloadManualDraft = false;
     const manualRead = manual && (kind === 'load' || kind === 'check' || kind === 'close' || kind === 'reload');
     function mayFinish() {
-      // An entered job can finish independently of focus elsewhere in the
-      // workspace. Preserve a new interaction or selected text in this panel.
-      if (manualRead && outsideFocus()) {
+      if (manualRead && focusOutsidePacket()) {
         if (readingPacket()) return false;
-        quietFinish = true;
+        preserveFocus = true;
         return true;
       }
       return visit!.current();
@@ -771,8 +866,8 @@ export function mountApplicationPacket(
       const result = await read();
       if (!here()) return;
       if (kind !== 'export' && !mayFinish()) {
-        report(pending ? 'Check this save to confirm the result.' : kind === 'reload'
-          ? closedNotice + ' Your place was kept. Load the packet again to continue.'
+        report(pending ? 'Check this save to confirm the result.' : reloadReason
+          ? reloadReason + ' Your place was kept. Load the packet again to continue.'
           : 'Your place was kept. Choose the action again to continue.');
         return;
       }
@@ -782,7 +877,7 @@ export function mountApplicationPacket(
       const code = typeof error === 'object' && error && 'code' in error ? String(error.code) : '';
       const refused = ['stale_fact', 'stale_evidence', 'packet_review_expired'].includes(code);
       if (pending && recovery && (kind === 'save' || kind === 'check' || kind === 'close') && !stillCurrent(pending)) {
-        if (!manualRead || mayFinish()) draw(true);
+        if (mayFinish()) draw(true);
         else announce(notice);
         return;
       }
@@ -791,22 +886,30 @@ export function mountApplicationPacket(
           visit.current() && remember(null)) {
         const retained = preview?.reviewed.draft;
         preview = null;
-        choosing = !retained && !!context?.history.length;
-        notice = 'The reviewed version can no longer be saved. Check the current listing and facts, then review again.';
-        if (retained) correct(retained);
-        draw(true);
-        if (retained) offerRefresh();
+        if (manual) {
+          if (retained) draft = structuredClone(retained);
+          freshReviewReason = refusedNotice;
+          notice = freshReviewReason;
+          reloadManualDraft = true;
+          draw(true);
+        } else {
+          choosing = !retained && !!context?.history.length;
+          notice = refusedNotice + ' Check the current listing and facts, then review again.';
+          if (retained) correct(retained);
+          draw(true);
+          if (retained) offerRefresh();
+        }
       } else if (kind === 'save' && retry && code === 'packet_review_expired') {
         announce('The review expired. The earlier save may still finish. Check it again before making another version.');
-      } else if (kind === 'reload') {
+      } else if (reloadReason) {
         if (recovery?.read() !== null) unreadable = true;
-        const message = closedNotice + (unreadable
+        const feedback = reloadReason + (unreadable
           ? ' Read the current save status before continuing.'
           : ' The listing and facts could not be loaded. Load the packet again or go back.');
         if (unreadable && mayFinish()) {
-          notice = message;
+          notice = feedback;
           draw(true);
-        } else announce(message);
+        } else announce(feedback);
       } else if (pending && kind !== 'load') {
         report('Kareero could not confirm this save. Check the same save before starting another.');
       } else if (kind === 'load') {
@@ -815,6 +918,7 @@ export function mountApplicationPacket(
         report('Kareero could not verify the listing and facts. Your answers are still here. Check again.');
       } else if (kind === 'open' || kind === 'revise') {
         announce('Kareero could not verify this version. Your work is still here. Try again or go back.');
+        if (manual && kind === 'open') offerManualHistoryLoad();
       } else if (kind === 'attachments') {
         announce(visit.current()
           ? 'Kareero could not confirm these Word attachments. Check the listing and facts, or try the review again.'
@@ -828,14 +932,16 @@ export function mountApplicationPacket(
           : 'Kareero could not complete this action. You can try again.');
       }
     } finally {
-      quietFinish = false;
+      preserveFocus = false;
+      visit?.stop();
+      visit = undefined;
       if (alive) {
-        visit?.stop();
-        visit = undefined;
         busy = false;
         host.removeAttribute('aria-busy');
+        settleInPlace?.();
       }
     }
+    if (reloadManualDraft && here()) await reloadManualReview();
   }
   function offerRefresh() {
     const panel = host.querySelector<HTMLElement>('.packet-editor');
@@ -889,20 +995,20 @@ export function mountApplicationPacket(
       draw(true);
     });
   }
-  function showVersion(value: Saved, message = '', handback = false) {
+  function showVersion(value: Saved, message = '', destination: 'opened version' | 'saved receipt' | 'attachment handback' = 'opened version') {
     attachmentReview = null;
-    returnedVersion = handback ? value : undefined;
+    returnedVersion = destination === 'attachment handback' ? value : undefined;
+    freshReviewReason = null;
     saved = value;
     if (entry?.origin === 'agent' && value.operation.operationId === entry.packet?.operationId)
       originalSelection = value;
     choosing = changed = false;
-    needsFreshReview = false;
     preview = null;
     notice = message;
-    if (handback && currentCapturedVersion(context, value)) {
+    if (destination === 'attachment handback' && currentCapturedVersion(context, value)) {
       draw();
       panelFocus('review-attachments', true);
-    } else draw(true);
+    } else draw(destination === 'saved receipt' ? destination : true);
   }
   function reviewWordAttachments(value: Saved) {
     if (!captured || pending || saved !== value || !currentCapturedVersion(context, value)) return;
@@ -916,7 +1022,7 @@ export function mountApplicationPacket(
       draw(true);
     });
   }
-  function accept(value: Saved, operation: Operation) {
+  function accept(value: Saved, operation: Operation, focusReceipt = false) {
     if (!stillCurrent(operation)) {
       draw(true);
       return;
@@ -935,9 +1041,10 @@ export function mountApplicationPacket(
         .sort((a, b) => b.version - a.version);
       context = { ...context, history };
     }
-    showVersion(value, 'Version ' + value.version + ' saved on this device.');
+    showVersion(value, focusReceipt ? '' : 'Version ' + value.version + ' saved on this device.',
+      focusReceipt ? 'saved receipt' : 'opened version');
   }
-  function save(op: Operation, retry = false) {
+  function save(op: Operation, retry = false, reviewButton?: HTMLButtonElement) {
     if (recovery) {
       if (retry) {
         if (!checkedAbsent || pending !== op || !stillCurrent(op)) {
@@ -973,8 +1080,26 @@ export function mountApplicationPacket(
       announce('Another save needs checking. Return to this listing to check it.');
       return;
     }
-    draw(true);
-    void action('save', () => api.save(op), value => accept(value, op), retry);
+    if (!reviewButton) {
+      draw(true);
+      void action('save', () => api.save(op), value => accept(value, op), retry);
+      return;
+    }
+    // Preserve the approved documents and the occupied Save control during
+    // recording. A pending result requires a different deliberate action.
+    for (const control of host.querySelectorAll<HTMLButtonElement>('.packet-editor button')) {
+      if (!control.hasAttribute('data-packet-back')) control.setAttribute('aria-disabled', 'true');
+    }
+    void action('save', () => api.save(op), value => accept(value, op, captured), retry, () => {
+      if (pending !== op || !host.contains(reviewButton)) return;
+      reviewButton.removeAttribute('data-packet-review-save');
+      const next = unreadable
+        ? button('Read save status again', open, true)
+        : button('Check this save', () => { if (pending === op) check(op); }, true);
+      reviewButton.after(next);
+      for (const control of host.querySelectorAll<HTMLButtonElement>('.packet-editor button[aria-disabled=true]'))
+        control.tabIndex = -1;
+    });
   }
   function check(op: Operation) {
     checkedAbsent = false;
@@ -996,32 +1121,6 @@ export function mountApplicationPacket(
         notice = 'No receipt was found for this save.';
         draw(true);
       }
-    });
-  }
-
-  async function reloadAfterClosure() {
-    if (!manual || !recovery || !here() || !needsFreshReview || pending) return;
-    function slotAvailable() {
-      if (recovery?.read() === null) return true;
-      unreadable = true;
-      notice = closedNotice + ' Read the current save status before continuing.';
-      return false;
-    }
-    if (!slotAvailable()) {
-      draw(!outsideFocus());
-      return;
-    }
-    await action('reload', loadContext, current => {
-      if (!slotAvailable()) {
-        draw(true);
-        return;
-      }
-      context = current;
-      needsFreshReview = false;
-      notice = closedNotice + ' Review the documents again before saving.';
-      if (draft) correct(draft);
-      else draft = blank(current);
-      draw(true);
     });
   }
 
@@ -1051,12 +1150,12 @@ export function mountApplicationPacket(
         return;
       }
       preview = saved = null;
-      needsFreshReview = true;
+      freshReviewReason = closedNotice;
       notice = closedNotice;
       closed = true;
       draw(true);
     });
-    if (closed && here()) await reloadAfterClosure();
+    if (closed && here()) await reloadManualReview();
   }
   function recoverReview(operation: Operation, retained: Preview) {
     if (!checkedAbsent || conflict !== operation.operationId || retained.operation?.operationId !== conflict) return;
@@ -1073,6 +1172,32 @@ export function mountApplicationPacket(
       draw(true);
     });
   }
+  async function reloadManualReview() {
+    const reason = freshReviewReason;
+    if (!manual || !recovery || !here() || !reason || pending) return;
+    function slotAvailable() {
+      if (recovery?.read() === null) return true;
+      unreadable = true;
+      notice = reason + ' Read the current save status before continuing.';
+      return false;
+    }
+    if (!slotAvailable()) {
+      draw(!focusOutsidePacket());
+      return;
+    }
+    await action('reload', loadContext, current => {
+      if (!slotAvailable()) {
+        draw(true);
+        return;
+      }
+      context = current;
+      freshReviewReason = null;
+      notice = reason + ' Review the documents again before saving.';
+      if (draft) correct(draft);
+      else draft = blank(current);
+      draw(true);
+    });
+  }
   function panelFocus(key: string, reveal = false) {
     const control = [...host.querySelectorAll<HTMLElement>('[data-packet-focus]')]
       .find(el => el.dataset.packetFocus === key);
@@ -1080,28 +1205,59 @@ export function mountApplicationPacket(
     if (reveal) focusInContext(control);
     else control.focus();
   }
-  function protectDraft(from: HTMLButtonElement, choice: string, run: () => void) {
+  function requestBack(from: HTMLButtonElement) {
+    if (!alive || closeFact || !host.isConnected || !from.isConnected) return;
+    if (!captured || pending || !changed) {
+      leaveListing();
+      return;
+    }
+    if (departureFrom === from && confirmation?.isConnected) return;
+    protectDraft(from, 'go back', leaveListing, true);
+  }
+  function protectDraft(from: HTMLButtonElement, choice: string, run: () => void, departure = false) {
     confirmation?.remove();
+    confirmation = null;
+    departureFrom = null;
     if (!changed) {
       run();
       return;
     }
     const group = el('div');
     group.className = 'packet-confirm';
+    const current = () => confirmation === group && host.contains(group) && from.isConnected;
     const close = () => {
+      if (!current()) return false;
       group.remove();
       confirmation = null;
-      from.focus();
+      departureFrom = null;
+      from.focus(departure ? { preventScroll: true } : undefined);
+      return true;
     };
-    const keep = button('Keep editing', close);
-    group.append(
-      el('p', 'Your edits have not been saved. Changing versions will discard them.'),
-      keep,
-      button('Discard edits and ' + choice, () => { close(); run(); }),
-    );
-    from.after(group);
+    const keep = button('Keep editing', () => {
+      if (close() && departure && doc.activeElement === from && doc.getSelection()?.isCollapsed !== false)
+        revealWorkspaceControl(from);
+    }, false, departure);
+    const discard = button('Discard edits and ' + choice, () => { if (close()) run(); }, false, departure);
+    const warning = departure
+      ? 'Going back to ' + (entry?.origin === 'agent' ? 'the agent session' : 'the listing') + ' will discard your unsaved edits.'
+      : 'Your edits have not been saved. Changing versions will discard them.';
+    group.append(el('p', warning), keep, discard);
+    if (departure) {
+      departureFrom = from;
+      keep.setAttribute('data-packet-decision', '');
+      discard.setAttribute('data-packet-decision', '');
+      for (const control of [keep, discard]) control.addEventListener('keydown', event => {
+        if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault();
+      });
+    }
+    if (host.contains(from)) from.after(group);
+    else host.querySelector('.packet-editor')?.append(group);
     confirmation = group;
-    keep.focus();
+    if (departure) {
+      keep.focus({ preventScroll: true });
+      if (doc.activeElement === keep && doc.getSelection()?.isCollapsed !== false)
+        revealWorkspaceControl(keep, group);
+    } else keep.focus();
   }
   function historyPanel() {
     const history = el('section');
@@ -1112,17 +1268,28 @@ export function mountApplicationPacket(
       history.append(el('p', 'The version selected in this session could not be confirmed.'));
     const versions = el('ol');
     if (!context.history.length) history.append(el('p', 'No saved versions were found for this listing.'));
+    // Keep list semantics in WebKit when the packet stylesheet suppresses markers.
+    if (manual) versions.setAttribute('role', 'list');
     for (const [index, item] of context.history.entries()) {
       const row = el('li');
+      if (manual) row.setAttribute('role', 'listitem');
       const open = button(
         captured ? 'Open saved version ' + item.version : 'Open version ' + item.version + ' · ' + item.savedAt,
         () => protectDraft(open, 'open version ' + item.version, () => {
           void action('open', () => api.get(scope, item.operationId), value => {
             if (!value) {
-              announce('This version could not be found. Try again or choose another saved version.');
+              announce(manual
+                ? 'This version could not be found. Load the packet again or go back to the listing.'
+                : 'This version could not be found. Try again or choose another saved version.');
+              if (manual) offerManualHistoryLoad();
               return;
             }
             if (captured) validateCapturedVersion(context, value, { row: item });
+            if (manual && (value.version !== item.version || value.savedAt !== item.savedAt)) {
+              announce('Kareero could not verify this version. Your work is still here. Load the packet again or go back.');
+              offerManualHistoryLoad();
+              return;
+            }
             showVersion(value);
           });
         }),
@@ -1195,10 +1362,9 @@ export function mountApplicationPacket(
     const current = !manual && (!captured || (!!context && currentCapturedVersion(context, value)));
     const version = 'Version ' + value.version;
     const label = !context ? 'Recovered copy' : value.version === context.history[0]?.version ? 'Latest saved' : 'Earlier copy';
-    panel.append(
-      el('h3', captured ? 'CV and letter · ' + version + ' · ' + label : version),
-      el('p', 'Saved ' + value.savedAt + ' · evidence reviewed ' + value.reviewed.reviewedAt),
-    );
+    const heading = el('h3', captured ? 'CV and letter · ' + version + ' · ' + label : version);
+    const time = el('p', 'Saved ' + value.savedAt + ' · evidence reviewed ' + value.reviewed.reviewedAt);
+    panel.append(heading, time);
     if (captured && !context) {
       panel.append(el('p', 'This is the copy you saved. Check the latest listing and career facts before revising it.'));
     } else if (captured && !current) {
@@ -1249,6 +1415,7 @@ export function mountApplicationPacket(
           });
         }));
     if (!captured) panel.append(reviseButton);
+    return { heading, time };
   }
   function attachmentsView(panel: HTMLElement, review: CapturedAttachments) {
     const value = review.packet;
@@ -1291,14 +1458,19 @@ export function mountApplicationPacket(
     }));
     panel.append(actions);
   }
-  function draw(focus = false) {
+  function draw(focus: boolean | 'saved receipt' = false) {
     if (!here()) return;
     cancelFeedback?.();
     confirmation = null;
+    departureFrom = null;
     const panel = el('section');
     panel.className = captured ? 'packet-editor captured-packet' : 'packet-editor';
     const heading = el('h2', attachmentReview ? 'Review Word attachments' : 'Application packet');
     heading.tabIndex = -1;
+    if (manual) {
+      heading.id = 'application-packet-heading-' + ++nextPacketLabel;
+      panel.setAttribute('aria-labelledby', heading.id);
+    }
     panel.append(heading);
     if (captured) {
       const evidence = context?.postings[0]?.source ?? saved?.reviewed.source;
@@ -1308,7 +1480,8 @@ export function mountApplicationPacket(
     const message = el('p', [notice, storageWarning].filter(Boolean).join(' '));
     message.setAttribute('role', 'status');
     panel.append(message);
-    if ((unreadable || pending || needsFreshReview || !context && !saved) && manual) {
+    let receipt: ReturnType<typeof savedView> | undefined;
+    if (manual && (unreadable || pending || freshReviewReason || (!context && !saved))) {
       const entry = api.enteredJob;
       if (entry && entry.listing.goalId === scope.goalId && 'manual:' + entry.listing.listingId === scope.vacancyId) {
         panel.append(el('h3', entry.listing.title));
@@ -1316,10 +1489,12 @@ export function mountApplicationPacket(
         panel.append(el('p', 'Entered manually · Listing ID ' + entry.listing.listingId));
       }
     }
-    if (needsFreshReview && !pending && !unreadable) {
-      panel.append(button('Load packet', () => void reloadAfterClosure()));
+    if (freshReviewReason && !pending && !unreadable) {
+      panel.append(button('Load packet', () => void reloadManualReview()));
     } else if (!context && !saved && (!recovery || (!pending && !unreadable))) {
-      panel.append(button('Load packet', load));
+      const loadButton = button('Load packet', load);
+      if (manual) loadButton.classList.add('manual-history-load');
+      panel.append(loadButton);
     } else if (unreadable) {
       panel.append(button('Read save status again', open, true));
       if (preview) panel.append(exact(preview.reviewed));
@@ -1349,42 +1524,189 @@ export function mountApplicationPacket(
         }
         panel.append(actions);
       }
-      if (preview) panel.append(exact(preview.reviewed));
+      if (preview) panel.append(exact(preview.reviewed, false));
     } else if (attachmentReview) {
       attachmentsView(panel, attachmentReview);
     } else if (saved) {
-      savedView(panel, saved);
+      receipt = savedView(panel, saved);
+      if (focus === 'saved receipt') {
+        receipt.heading.tabIndex = -1;
+        receipt.heading.classList.add('packet-saved-receipt-heading');
+      }
     } else if (preview?.operation) {
       const op = preview.operation;
-      panel.append(
-        el('h3', 'Review both documents'),
-        exact(preview.reviewed),
-        button('Save reviewed version', () => save(op), true),
-        button('Return to editing', () => {
-          preview = null;
-          notice = '';
-          draw(true);
-        }),
-      );
+      const saveButton = button('Save reviewed version', () => save(op, false, captured ? saveButton : undefined), true);
+      panel.append(el('h3', 'Review both documents'), exact(preview.reviewed));
+      if (captured) {
+        saveButton.setAttribute('data-packet-review-save', '');
+        const feedback = el('div');
+        feedback.className = 'packet-review-feedback';
+        const space = el('span', [progress.save, storageWarning].filter(Boolean).join(' '));
+        space.setAttribute('aria-hidden', 'true');
+        feedback.append(space, message);
+        panel.append(feedback);
+      }
+      panel.append(saveButton, button('Return to editing', () => {
+        preview = null;
+        notice = '';
+        draw(true);
+      }));
     } else if (!choosing) editor(panel);
-    if (context && !pending && !unreadable && !needsFreshReview && !attachmentReview && (context.history.length || captured && choosing)) panel.append(historyPanel());
-    panel.append(button('Back to listing', leaveListing));
+    if (context && !pending && !unreadable && !freshReviewReason && !attachmentReview && (context.history.length || captured && choosing)) panel.append(historyPanel());
+    const backButton = button('Back to listing', () => requestBack(backButton), false, true);
+    backButton.setAttribute('data-packet-back', '');
+    panel.append(backButton);
     host.replaceChildren(panel);
-    if (focus && !quietFinish) {
-      // Settle our own reveal before tracking later keyboard and scroll changes.
+    if (focus === 'saved receipt' && receipt) {
+      const { heading: resultHeading, time } = receipt;
+      const isCurrent = () => alive && resultHeading.isConnected && host.contains(resultHeading);
+      if (!isCurrent()) return;
+      resultHeading.focus({ preventScroll: true });
+      if (isCurrent() && doc.activeElement === resultHeading) revealWorkspaceControl(resultHeading, time);
+    } else if (focus === true && !preserveFocus) {
+      // Saving replaces the review at its bottom with the pending heading.
+      // Settle our own reveal before the visit starts tracking later scrolling.
       if (pending || localListing) focusInContext(heading);
       else heading.focus();
     }
   }
-  async function load() {
-    let loaded: PacketContext | undefined;
-    await action('load', loadContext, current => {
-      if (manual && recovery?.read() !== null) {
-        unreadable = true;
-        notice = 'Another save needs checking. Read the save status again for this listing.';
-        draw(true);
+  function offerManualHistoryLoad() {
+    const panel = host.querySelector<HTMLElement>('.packet-editor');
+    const back = panel?.querySelector('[data-packet-back]');
+    if (!back || panel?.querySelector('.manual-history-load')) return;
+    const retry = button('Load packet', load);
+    retry.classList.add('manual-history-load');
+    back.before(retry);
+  }
+
+  async function loadManualHistory() {
+    const panel = host.querySelector<HTMLElement>('.packet-editor');
+    const back = panel?.querySelector<HTMLElement>('[data-packet-back]');
+    if (!panel || !back || !recovery || busy) return;
+    const currentPanel = panel;
+    let departed = false;
+    const clearBusy = () => {
+      currentPanel.removeAttribute('aria-busy');
+      if (manualHistoryBusyPanel === currentPanel) manualHistoryBusyPanel = undefined;
+    };
+    function inspect(records: MutationRecord[]) {
+      for (const record of records) {
+        if (record.type === 'attributes' && (record.target as Element).contains(currentPanel) &&
+            (record.attributeName !== 'aria-hidden' || record.oldValue === 'true' ||
+             (record.target as Element).getAttribute('aria-hidden') === 'true') ||
+            [...record.removedNodes].some(node => node.contains(currentPanel))) departed = true;
+      }
+      if (departed) clearBusy();
+    }
+    const owner = new MutationObserver(inspect);
+    const visibility = () => {
+      if (!doc.hidden) return;
+      departed = true;
+      clearBusy();
+    };
+    const owns = () => {
+      inspect(owner.takeRecords());
+      return !departed && here() && !doc.hidden && host.firstElementChild === currentPanel
+        && !currentPanel.closest('[hidden], [inert], [aria-hidden="true"]');
+    };
+    const retireLoad = () => {
+      const control = currentPanel.querySelector<HTMLButtonElement>('.manual-history-load');
+      if (!control) return;
+      if (doc.activeElement === control) {
+        control.setAttribute('aria-disabled', 'true');
+        control.addEventListener('blur', () => control.remove(), { once: true });
+      } else control.remove();
+    };
+    const admit = () => {
+      if (!owns()) return false;
+      const slot = recovery.read();
+      if (slot === null) return true;
+      pending = slot === 'unreadable' ? null : slot;
+      unreadable = slot === 'unreadable';
+      for (const control of currentPanel.querySelectorAll('button:not([data-packet-back])'))
+        control.setAttribute('aria-disabled', 'true');
+      retireLoad();
+      announce(unreadable
+        ? 'Another save needs checking. Read the save status again for this listing.'
+        : 'Check the previous save to find out whether your documents were saved.');
+      back.before(slot === 'unreadable'
+        ? button('Read save status again', open, true, true)
+        : button('Check this save', () => check(slot), true, true));
+      return false;
+    };
+    if (!admit()) return;
+    owner.observe(doc.documentElement, {
+      subtree: true, childList: true, attributes: true, attributeOldValue: true,
+      attributeFilter: ['hidden', 'inert', 'aria-hidden'],
+    });
+    doc.addEventListener('visibilitychange', visibility);
+    busy = true;
+    manualHistoryBusyPanel = currentPanel;
+    currentPanel.setAttribute('aria-busy', 'true');
+    announce(progress.load);
+    try {
+      const current = await loadContext();
+      if (!admit()) return;
+      const history = currentPanel.querySelector<HTMLElement>('.packet-history');
+      const byVersion = new Map(current.history.map(row => [row.version, row]));
+      const known = context?.history ?? [];
+      if (byVersion.size !== current.history.length ||
+          new Set(current.history.map(row => row.operationId)).size !== current.history.length ||
+          known.some(row => {
+            const next = byVersion.get(row.version);
+            return !next || next.operationId !== row.operationId || next.savedAt !== row.savedAt;
+          })) {
+        announce('The saved versions could not be verified. Load the packet again or go back.');
         return;
       }
+      const changedHistory = known.length !== current.history.length ||
+        known.some((row, index) => row.version !== current.history[index].version);
+      if (history && changedHistory && (history.contains(doc.activeElement) ||
+          Array.from({ length: doc.getSelection()?.rangeCount ?? 0 }, (_, i) =>
+            doc.getSelection()!.getRangeAt(i)).some(range => !range.collapsed && range.intersectsNode(history)))) {
+        announce('Saved versions changed while you were reading. Load the packet again when you are ready.');
+        return;
+      }
+
+      const initial = !context;
+      // The form's displayed evidence and callbacks belong to its original
+      // context. A passive history refresh only advances the version catalogue.
+      context = initial ? current : { ...context, history: current.history };
+      if (initial) {
+        draft = blank(current);
+        const content = doc.createDocumentFragment();
+        if (current.history.length) content.append(historyPanel());
+        editor(currentPanel, content);
+        if (doc.activeElement === back || readingPacket()) currentPanel.append(content);
+        else back.before(content);
+      } else if (changedHistory) {
+        const next = current.history.length ? historyPanel() : null;
+        if (history && next) history.replaceWith(next);
+        else if (history) history.remove();
+        else if (next) {
+          if (doc.activeElement === back || readingPacket()) currentPanel.append(next);
+          else back.before(next);
+        }
+      }
+      retireLoad();
+      announce('');
+    } catch {
+      if (admit()) announce('The listing or saved versions could not be verified. Load the packet again or go back.');
+    } finally {
+      owner.disconnect();
+      doc.removeEventListener('visibilitychange', visibility);
+      busy = false;
+      clearBusy();
+    }
+  }
+
+  async function load() {
+    if (manual) {
+      void loadManualHistory();
+      return;
+    }
+    let loaded: PacketContext | undefined;
+    await action('load', loadContext, current => {
       context = current;
       draft = blank(current);
       choosing = captured && (current.history.length > 0 || !!returning);
@@ -1427,7 +1749,7 @@ export function mountApplicationPacket(
       validateCapturedVersion(context, value, { row });
       if (!sameCapturedVersion(target, value)) throw new Error('packet_response_unavailable');
       reviewedAttachments.set(value.operation.operationId, review);
-      showVersion(value, '', true);
+      showVersion(value, '', 'attachment handback');
     });
   }
   function retire() {
@@ -1435,6 +1757,11 @@ export function mountApplicationPacket(
     alive = false;
     checkedAbsent = false;
     continuationSequence++;
+    activationLifetime.abort();
+    confirmation?.remove();
+    confirmation = departureFrom = null;
+    manualHistoryBusyPanel?.removeAttribute('aria-busy');
+    manualHistoryBusyPanel = undefined;
     cancelFeedback?.();
     visit?.stop();
     host.removeAttribute('aria-busy');
@@ -1443,5 +1770,5 @@ export function mountApplicationPacket(
     closeApplication?.();
   }
   open();
-  return { dispose: retire };
+  return { requestBack, dispose: retire };
 }
