@@ -3159,7 +3159,12 @@ it('keeps draft history available without a current channel and drops a late res
   const visit = vi.fn<Invoke>(() => response.promise);
   await openCompanyDetail(call, railCompany, false, false, visit);
   await vi.waitFor(() => expect(companyButton('Saved drafts')).toBeTruthy());
+  const panel = root.querySelector('[data-open-application]')!;
+  const official = root.querySelector('[data-company-current-source]')!;
+  expect(panel.nextElementSibling).toBe(official);
+  expect(official.querySelector('blockquote')?.textContent).toBe(currentSource.excerpt);
   expect(companyButton('Prepare an open application').getAttribute('aria-disabled')).toBe('true');
+  expect(companyButton('Saved drafts').getAttribute('aria-disabled')).toBe('false');
   clickCompany('Saved drafts');
   await vi.waitFor(() => expect(visit).toHaveBeenCalledTimes(1));
   action('back-from-followed-companies').click();
@@ -4041,6 +4046,9 @@ it('keeps the ordinary company note separate when preparing and saving an introd
   const privateText = 'My private sentence about that prior interview.';
   const edit = 'Another private sentence only for my own note.';
   const introduction = 'I would like to help the rail team with scheduling.';
+  const excerpt = Array.from({ length: 18 }, (_, index) =>
+    'Official evidence about scheduled rail work and its requirements for period ' + (index + 1) + '.').join('\n');
+  const longSource = { ...source, excerpt };
   const firstCv = provided(459);
   const cv = provided(460);
   const preparation = deferred<unknown>();
@@ -4049,7 +4057,7 @@ it('keeps the ordinary company note separate when preparing and saving an introd
   let openCount = 0;
   const call = vi.fn<Invoke>(async (command, args) => {
     if (command === 'read_followed_companies_shelf') return { status: 'available', companies: [railCompany] };
-    if (command === 'read_followed_company') return beforeOfficialCheck;
+    if (command === 'read_followed_company') return { ...beforeOfficialCheck, original: longSource, current: longSource };
     if (command === 'visit_company_note') {
       const input = args?.input as { action: string };
       if (input.action === 'open-company') return { status: 'ready', editor: opens[openCount++], text: privateText };
@@ -4068,7 +4076,7 @@ it('keeps the ordinary company note separate when preparing and saving an introd
     invoke: (command: string, args?: Record<string, unknown>) =>
       command === 'visit_open_application' ? outward(command, args) : call(command, args),
   });
-  await openCompanyDetail(call, railCompany, false);
+  await openCompanyDetail(call, railCompany, true, true);
   await vi.waitFor(() => expect(companyButton('Open private note')).toBeTruthy());
   pressPrivateNote('Open private note');
   await vi.waitFor(() => expect(root.querySelector('.private-experience-text')?.textContent).toBe(privateText));
@@ -4082,7 +4090,38 @@ it('keeps the ordinary company note separate when preparing and saving an introd
   originalField.focus();
   originalField.setSelectionRange(3, 15, 'backward');
   originalField.scrollTop = 42;
-  clickCompany('Prepare an open application');
+  const note = originalForm.closest<HTMLElement>('.company-private-note')!;
+  const panel = root.querySelector<HTMLElement>('[data-open-application]')!;
+  const official = root.querySelector<HTMLElement>('[data-company-current-source]')!;
+  const detail = note.parentElement!;
+  const prepare = companyButton('Prepare an open application');
+  const history = companyButton('Saved drafts');
+  const website = companyButton('Open source website');
+  const instructions = official.querySelector('summary')!;
+  expect(note.previousElementSibling?.querySelector('h3')?.textContent).toBe('Why you follow');
+  expect(note.nextElementSibling).toBe(panel);
+  expect(panel.nextElementSibling).toBe(official);
+  expect(official.querySelector('blockquote')?.textContent).toBe(excerpt);
+  expect(official.textContent).toContain('The website may have changed.');
+  expect(official.textContent).toContain(source.channel.instructions);
+  expect(root.querySelectorAll('[data-open-application]')).toHaveLength(1);
+  expect(companyButton('Check official source').compareDocumentPosition(website) & Node.DOCUMENT_POSITION_PRECEDING)
+    .toBe(Node.DOCUMENT_POSITION_PRECEDING);
+  const stops = [...detail.querySelectorAll<HTMLElement>('button, textarea, a[href], summary')]
+    .filter(node => (node.tagName === 'SUMMARY' || node.tabIndex === 0)
+      && !node.matches(':disabled, [aria-disabled=true]') && !node.closest('[hidden], [inert]'));
+  const route = [originalField, companyButton('Save note'), companyButton('Cancel'), prepare];
+  expect(stops.slice(stops.indexOf(originalField), stops.indexOf(originalField) + 7))
+    .toEqual([...route, history, website, instructions]);
+  // The mounted test drives the default focus changes in DOM order. The
+  // installed journey measures the native Tab and reveal behavior.
+  for (const control of route.slice(1)) control.focus();
+  for (const control of route.slice(0, -1).reverse()) control.focus();
+  expect(document.activeElement).toBe(originalField);
+  expect([originalField.value, originalField.selectionStart, originalField.selectionEnd,
+    originalField.selectionDirection, originalField.scrollTop]).toEqual([edit, 3, 15, 'backward', 42]);
+  activateCompanyControlWithReturn(prepare);
+  companyReturn(prepare, {}, 'keyup');
   expect(outward).not.toHaveBeenCalled();
   expect(root.textContent).toContain('Discard your unsaved note changes?');
   const keep = companyButton('Keep editing');
@@ -4120,8 +4159,11 @@ it('keeps the ordinary company note separate when preparing and saving an introd
   expect(outward).not.toHaveBeenCalled();
   clickCompany('Prepare an open application');
   pressPrivateNote('Discard changes');
+  expect(note.querySelector('.private-experience-text')?.textContent).toBe(privateText);
+  expect(note.nextElementSibling).toBe(panel);
   clickCompany('Prepare an open application');
-  const panel = root.querySelector<HTMLElement>('[data-open-application]')!;
+  expect(root.querySelector('[data-open-application]')).toBe(panel);
+  expect(panel.nextElementSibling).toBe(official);
   const heading = document.getElementById(panel.getAttribute('aria-labelledby') ?? '');
   expect(heading?.textContent).toBe('Open application');
   expect(panel.contains(heading)).toBe(true);
