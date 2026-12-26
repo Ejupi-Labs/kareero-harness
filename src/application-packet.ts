@@ -1360,17 +1360,19 @@ export function mountApplicationPacket(
     const capture = evidence.browserObservation!;
     const part = el('header');
     part.className = 'packet-listing';
-    const time = el('time', evidence.observedAt);
+    const time = el('time', 'Captured ' + evidence.observedAt);
     time.dateTime = evidence.observedAt;
     const employer = capture.payload.employer;
-    const byline = el('p', (employer ? employer + ' · ' : '') + 'Captured ');
+    const byline = el('p');
     byline.append(time);
     const receipt = el('p', 'Receipt ');
     receipt.append(el('span', capture.commitReceiptId));
     const details = el('details');
     details.append(el('summary', 'Original listing'), el('p', capture.payload.source.originalUrl));
     if (capture.payload.excerpt) details.append(el('p', capture.payload.excerpt));
-    part.append(el('p', evidence.goalTitle + ' · Browser'), el('h3', evidence.listingTitle), byline, receipt, details);
+    part.append(el('p', evidence.goalTitle + ' · Browser'), el('h3', evidence.listingTitle));
+    if (employer) part.append(el('p', employer));
+    part.append(byline, receipt, details);
     return part;
   }
   function savedView(panel: HTMLElement, value: Saved) {

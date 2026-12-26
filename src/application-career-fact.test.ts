@@ -50,16 +50,17 @@ function type(input: HTMLInputElement | HTMLTextAreaElement, value: string) {
   input.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
-async function setup(browser = false, first: Fact[] = [], priorList?: ReturnType<ProfileAdapter['list']>, alternatePosting = false) {
+async function setup(browser = false, first: Fact[] = [], priorList?: ReturnType<ProfileAdapter['list']>, alternatePosting = false, agentCapture?: BrowserListing) {
   const host = document.body.appendChild(document.createElement('main'));
-  const scope = { goalId, vacancyId: browser ? browserAssessmentId(capture) : 'manual:' + listing.listingId };
+  const selectedCapture = agentCapture ?? capture;
+  const scope = { goalId, vacancyId: browser ? browserAssessmentId(selectedCapture) : 'manual:' + listing.listingId };
   const selection = { ...scope, postingIndex: null, revision: 'a'.repeat(64) };
-  const evidence = { ...scope, goalTitle, listingTitle: title, observedAt: timestamp, postingIndex: null,
+  const evidence = { ...scope, goalTitle, listingTitle: title, observedAt: browser ? selectedCapture.payload.observedAt : timestamp, postingIndex: null,
     advertisedType: null, lastCheckedAt: null, source: null };
   const original: PacketContext = { postings: [{ selection,
     source: browser
-      ? { ...evidence, provider: 'Browser', listingId: capture.payload.source.listingId,
-          referenceState: 'attached', browserObservation: capture }
+      ? { ...evidence, provider: 'Browser', listingId: selectedCapture.payload.source.listingId,
+          referenceState: 'attached', browserObservation: selectedCapture }
       : { ...evidence, provider: 'Manual', listingId: listing.listingId, referenceState: 'entered',
           manualObservation: listing } }], facts: first, history: [] };
   if (alternatePosting) {
@@ -85,8 +86,11 @@ async function setup(browser = false, first: Fact[] = [], priorList?: ReturnType
     throw new Error('Unexpected packet write');
   });
   const api = packetAdapter(command);
-  const packet = mountApplicationPacket(host, scope, back, api, undefined,
-    browser ? { origin: 'goal', listing: capture, goalTitle } : undefined, undefined, undefined, profile);
+  const entry = agentCapture ? { origin: 'agent' as const, vacancy: {
+    id: scope.vacancyId, provider: 'Browser' as const, title: agentCapture.payload.title,
+    employer: agentCapture.payload.employer, observedAt: agentCapture.payload.observedAt,
+  }, packet: null } : browser ? { origin: 'goal' as const, listing: capture, goalTitle } : undefined;
+  const packet = mountApplicationPacket(host, scope, back, api, undefined, entry, undefined, undefined, profile);
   cleanup.push(() => { packet.dispose(); profile.dispose(); });
   await flush();
   const button = (label: string) => click(host, label);
@@ -117,6 +121,79 @@ async function setup(browser = false, first: Fact[] = [], priorList?: ReturnType
   return { host, scope, profile, packet, command, context, original, back, announce, confirm, check,
     list, button, field, answers, unchanged, reviewFact };
 }
+
+const browserJobs: BrowserListing[] = [null, capture.payload.employer].map((employer, index) => ({
+  ...capture, commitReceiptId: id(90 + index), operationId: id(92 + index),
+  payload: {
+    ...capture.payload, employer, observedAt: index ? '2026-12-01T10:20:30.456Z' : '2026-12-01T10:20:30.123Z',
+    source: {
+      ...capture.payload.source, listingId: 'listing-' + (90 + index),
+      originalUrl: 'https://example.test/jobs/river-' + (90 + index),
+    },
+  },
+}));
+
+it.each([0, 1])('keeps the exact capture time when the Agent application returns for same-titled job %i', async index => {
+  const job = browserJobs[index], foreign = browserJobs[1 - index];
+  const v = await setup(true, [], undefined, false, job);
+  const header = v.host.querySelector('.packet-listing')!;
+  expect(header).not.toBeNull();
+  const details = header.querySelector('details')!;
+  const summary = details.querySelector('summary')!;
+  expect(summary.textContent).toBe('Original listing');
+  summary.click();
+  expect(details.open).toBe(true);
+  function binding() {
+    expect(v.host.querySelector('.packet-listing')).toBe(header);
+    expect(header.querySelector('details')).toBe(details);
+    expect(details.open).toBe(true);
+    expect(header.querySelector('h3')?.textContent).toBe(job.payload.title);
+    const paragraphs = [...header.querySelectorAll(':scope > p')];
+    expect(paragraphs.map(p => p.textContent)).toContain(goalTitle + ' · Browser');
+    const receipt = paragraphs.find(p => p.textContent?.startsWith('Receipt '));
+    expect(receipt?.textContent).toBe('Receipt ' + job.commitReceiptId);
+    expect(receipt?.querySelector('span')?.textContent).toBe(job.commitReceiptId);
+    expect(details.querySelector('p')?.textContent).toBe(job.payload.source.originalUrl);
+    expect(header.textContent).not.toContain(foreign.payload.source.originalUrl);
+    expect(header.textContent).not.toContain(foreign.commitReceiptId);
+    expect(header.textContent).not.toContain(foreign.payload.observedAt);
+  }
+  function timePresentation() {
+    const times = header.querySelectorAll('time');
+    expect(times).toHaveLength(1);
+    const time = times[0], phrase = 'Captured ' + job.payload.observedAt;
+    expect(time.dateTime).toBe(job.payload.observedAt);
+    return {
+      phrase: time.textContent,
+      paragraph: time.parentElement?.textContent,
+      paragraphTag: time.parentElement?.tagName,
+      employer: [...header.querySelectorAll(':scope > p')].some(p => p.textContent === capture.payload.employer),
+      expected: { phrase, paragraph: phrase, paragraphTag: 'P', employer: job.payload.employer !== null },
+    };
+  }
+  binding();
+  const before = timePresentation();
+
+  v.answers();
+  v.reviewFact();
+  v.button('Confirm and save');
+  await flush();
+  v.button('Back to application');
+  await flush();
+
+  binding();
+  v.unchanged();
+  const include = v.field('Include ' + description);
+  expect([...v.host.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].filter(input => !input.checked)).toEqual([include]);
+  expect(include).toHaveProperty('checked', false);
+  expect(document.activeElement).toBe(include);
+  expect(v.confirm).toHaveBeenCalledTimes(1);
+  expect(v.command.mock.calls.map(([name]) => name)).toEqual(['get_packet_context', 'get_packet_context']);
+  const after = timePresentation();
+  const { expected, ...initial } = before;
+  const { expected: returnedExpected, ...returned } = after;
+  expect([initial, returned]).toEqual([expected, returnedExpected]);
+});
 
 it('keeps the active posting and suspends the live selector while the profile owns the view', async () => {
   const v = await setup(false, [], undefined, true);
