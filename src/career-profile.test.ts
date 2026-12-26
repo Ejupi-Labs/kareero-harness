@@ -50,6 +50,123 @@ function setup(
 beforeEach(()=>{root=document.createElement('main');document.body.append(root);invoke.mockReset().mockResolvedValue('dispatched');isTauri.mockReset().mockReturnValue(false);});
 afterEach(()=>{instance?.dispose();document.getSelection()?.removeAllRanges();document.documentElement.scrollTop=0;document.body.replaceChildren();vi.useRealTimers();});
 
+describe('opening a new Career profile contribution', () => {
+  const contribution = () => root.querySelector<HTMLTextAreaElement>('#profile-contribution')!;
+  const source = () => root.querySelector<HTMLInputElement>('#profile-source')!;
+
+  function compactEntry(answerTop: number, groupTop: number, groupHeight: number, labelTop: number) {
+    const viewport = Object.getOwnPropertyDescriptor(window, 'visualViewport');
+    Object.defineProperty(window, 'visualViewport', { configurable: true, value: { height: 480, offsetTop: 0 } });
+    const original = HTMLElement.prototype.getBoundingClientRect;
+    const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.matches('#profile-contribution')) return new DOMRect(30, answerTop, 400, 242);
+      if (this.matches('.field') && this.querySelector(':scope > #profile-contribution'))
+        return new DOMRect(30, groupTop, 400, groupHeight);
+      if (this.matches('label[for="profile-contribution"]')) return new DOMRect(30, labelTop, 400, 32);
+      return original.call(this);
+    });
+    const offset = vi.spyOn(window, 'scrollY', 'get').mockReturnValue(125);
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    return { scroll, restore() {
+      scroll.mockRestore();
+      bounds.mockRestore();
+      offset.mockRestore();
+      if (viewport) Object.defineProperty(window, 'visualViewport', viewport);
+      else Reflect.deleteProperty(window, 'visualViewport');
+    } };
+  }
+
+  it.each([
+    { name: 'the already visible question', top: 136, groupTop: 70, groupHeight: 308, label: 70, distance: 0 },
+    { name: 'the clipped answer', top: 409, groupTop: 338, groupHeight: 313, label: 338, distance: 181 },
+    { name: 'the offscreen answer', top: 545, groupTop: 474, groupHeight: 313, label: 474, distance: 317 },
+    { name: 'the answer with room for its label only', top: 200, groupTop: -220, groupHeight: 662, label: -15, distance: -25 },
+    { name: 'the answer with no room for its label', top: 420, groupTop: -160, groupHeight: 822, label: -128, distance: 192 },
+  ])('places $name on the deliberate Add action before any other input', async shape => {
+    const profile = setup();
+    await flush();
+    const geometry = compactEntry(shape.top, shape.groupTop, shape.groupHeight, shape.label);
+    const arrivals = vi.fn();
+    root.addEventListener('focusin', arrivals);
+    try {
+      action('add').click();
+      const answer = contribution();
+      expect(document.activeElement).toBe(answer);
+      expect(arrivals.mock.calls.map(([event]) => event.target)).toEqual([answer]);
+      expect(answer.labels?.[0]?.textContent).toBe('What did you do?');
+      expect(answer.getAttribute('aria-describedby')).toBe('profile-contribution-hint');
+      if (shape.distance) expect(geometry.scroll).toHaveBeenCalledExactlyOnceWith({
+        top: 125 + shape.distance, behavior: 'instant',
+      });
+      else expect(geometry.scroll).not.toHaveBeenCalled();
+      field('contribution', 'Mapped the river inlet.\nRecorded the water depth.');
+      await flush();
+      expect(document.activeElement).toBe(answer);
+      expect(arrivals).toHaveBeenCalledTimes(1);
+      expect(geometry.scroll).toHaveBeenCalledTimes(shape.distance ? 1 : 0);
+      expect(answer.value).toBe('Mapped the river inlet.\nRecorded the water depth.');
+      expect(profile.confirm).not.toHaveBeenCalled();
+      expect(profile.list).toHaveBeenCalledTimes(1);
+    } finally { geometry.restore(); }
+  });
+
+  it.each(['fulfilled', 'refused'] as const)('leaves the live editor alone when a delayed list read is %s', async mode => {
+    const profile = setup();
+    await flush();
+    const reply = deferred<Awaited<ReturnType<ProfileAdapter['list']>>>();
+    profile.list.mockReturnValueOnce(reply.promise);
+    instance.unmount();
+    instance.mount(root);
+    action('add').click();
+    const answer = contribution(), reference = source();
+    field('contribution', 'Mapped the river inlet.');
+    field('source', 'Field notebook');
+    const reading = mode === 'fulfilled' ? answer : reference;
+    reading.focus();
+    reading.setSelectionRange(2, 8, 'backward');
+    document.documentElement.scrollTop = 90;
+    document.dispatchEvent(new Event('scroll'));
+    const arrivals = vi.fn();
+    root.addEventListener('focusin', arrivals);
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    try {
+      reply.resolve(mode === 'fulfilled' ? { ok: true, value: [] } : { ok: false });
+      await flush();
+      expect(contribution()).toBe(answer);
+      expect(source()).toBe(reference);
+      expect(document.activeElement).toBe(reading);
+      expect([reading.selectionStart, reading.selectionEnd, reading.selectionDirection]).toEqual([2, 8, 'backward']);
+      expect([answer.value, reference.value]).toEqual(['Mapped the river inlet.', 'Field notebook']);
+      expect(document.documentElement.scrollTop).toBe(90);
+      expect(arrivals).not.toHaveBeenCalled();
+      expect(scroll).not.toHaveBeenCalled();
+      expect(profile.confirm).not.toHaveBeenCalled();
+      expect(profile.list).toHaveBeenCalledTimes(2);
+    } finally { scroll.mockRestore(); }
+  });
+
+  it('keeps the existing validation and resume focus behavior after Add', async () => {
+    const profile = setup();
+    await flush();
+    const geometry = compactEntry(409, 338, 313, 338);
+    try {
+      action('add').click();
+      geometry.scroll.mockClear();
+      submit();
+      expect(document.activeElement).toBe(contribution());
+      expect(contribution().getAttribute('aria-invalid')).toBe('true');
+      field('contribution', 'Mapped the river inlet.');
+      action('back-list').click();
+      action('resume').click();
+      await flush();
+      expect(document.activeElement).toBe(contribution());
+      expect(contribution().value).toBe('Mapped the river inlet.');
+      expect(geometry.scroll).not.toHaveBeenCalled();
+      expect(profile.confirm).not.toHaveBeenCalled();
+    } finally { geometry.restore(); }
+  });
+});
+
 describe('keeping the active Career profile answer in view', () => {
   async function editor() {
     vi.useFakeTimers();
