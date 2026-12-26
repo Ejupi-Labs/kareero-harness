@@ -950,16 +950,17 @@ def private_note_editor_anchors(tree, panel, previous=None):
     heading = only((row for row in tree if row['role'] == 'heading'
                     and company_name in values(row) and 'VISIBLE' in row['states']), 'company-heading')
     name, separator, label = company_name.partition(' · ')
-    need(separator and heading in company_rows and heading['name'] == company_name
+    need(separator and heading['path'][:-1] == company['path'] and heading['name'] == company_name
          and heading['text'] in ('', company_name, name), 'company-heading')
     hold(heading, 'company-heading')
+    slot = (*company['path'], heading['path'][-1] + 1)
+    captions = [row for row in company_rows if label in values(row)
+                or (row['role'] == 'paragraph' and inside(row, slot) and not inside(row, note['path']))]
     caption = None
-    if heading['text'] == name:
-        caption = only((row for row in company_rows if label in values(row)
-                        and 'VISIBLE' in row['states']), 'company-caption')
-        slot = (*heading['path'][:-1], heading['path'][-1] + 1)
-        need(caption['role'] == 'paragraph' and values(caption) == {label} and caption['path'] == slot,
-             'company-caption')
+    if captions or heading['text'] == name:
+        caption = only(iter(captions), 'company-caption')
+        need(caption['path'] == slot and caption['role'] == 'paragraph'
+             and 'VISIBLE' in caption['states'] and values(caption) == {label}, 'company-caption')
     hold(caption, 'company-caption')
 
     note_title = only((row for row in branch if row['path'] == (*note['path'], 0)
