@@ -584,8 +584,14 @@ export function mountGoalManualListings(
     const row = node(doc, 'div');
     const article = evidence(doc, item, item.enteredAt);
     const details = article.querySelector('dl')!;
-    details.prepend(node(doc, 'dt', 'Listing ID'), node(doc, 'dd', item.listingId));
+    details.className = 'manual-saved-facts';
+    const reference = node(doc, 'dd', item.listingId);
+    reference.setAttribute('aria-label', item.listingId);
+    details.prepend(node(doc, 'dt', 'Listing ID'), reference);
     details.append(node(doc, 'dt', 'Source status'), node(doc, 'dd', 'Source unverified'));
+    for (const caption of details.querySelectorAll(':scope > dt')) {
+      caption.setAttribute('aria-label', caption.textContent);
+    }
     const actions = node(doc, 'div');
     actions.className = 'actions saved-actions';
     for (const [label, kind] of [
