@@ -1,10 +1,13 @@
 """Controls for the installed company draft driver's exact visible selection."""
 
 import sys
+import tempfile
+from pathlib import Path
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
+import installed_applicant_check as applicant
 import installed_company_draft_window as driver
 from installed_applicant_check import CheckFailure
 
@@ -175,7 +178,8 @@ class CompanyDraftWindowTests(unittest.TestCase):
                             note.getChildAtIndex.side_effect = children.__getitem__
                             relation.getNTargets.return_value = len(targets)
                             relation.getTarget.side_effect = targets.__getitem__
-                            field.getRelationSet.return_value = [relation] if targets else []
+                            # The direct route treats a present empty relation as authoritative.
+                            field.getRelationSet.return_value = [relation]
                             desktop.get_text = lambda item, *, writing: (
                                 "Mismatching relation text" if damaged and fault == "different relation text"
                                 and item is privacy else names[item][1])
@@ -208,6 +212,275 @@ class CompanyDraftWindowTests(unittest.TestCase):
                     attempted = 2 if stage == "recheck" or reason is None else 1
                     self.assertEqual(read_number, attempted)
                     self.assertEqual(field.getRelationSet.call_count, attempted)
+
+    def native_form_refusal(self, stage, faults, expected_reason):
+        company = driver.company_heading(driver.ORIGINAL)
+        privacy_text = driver.NOTE_PRIVACY
+        context = company + " " + privacy_text
+        field_label = "Your private note"
+        route = applicant.DRAFT_ROUTE
+        pins = {key: "b" * length for key, length in applicant.PIN_LENGTHS.items()} | {"fixtureSha256": "e" * 64}
+        prefix = applicant.required_observations(route)
+        last = prefix.index("company-identified")
+        failed_read = {"first": 1, "recheck": 2}[stage]
+
+        app, desktop, display, _, _, node = self.native_tree()
+        desktop.pyatspi.RELATION_DESCRIBED_BY = described = 77
+        desktop.pyatspi.RELATION_LABELLED_BY = labelled = 78
+        desktop.pyatspi.STATE_BUSY = 88
+        desktop.input_command = Mock(return_value="41")
+        desktop.normalize = lambda value: " ".join(value.split())
+        app.window = "0x29"
+        app._word_draft_note_result = None
+        app._word_draft_exact_inventory = False
+
+        def native(role, name="", text="", owner=7):
+            item = node(owner=owner)
+            item.role, item.name, item.text = role, name, text
+            item.description = ""
+            item.getRoleName.return_value = role
+            item.getState.return_value.contains.return_value = False
+            item.getRelationSet.return_value = []
+            return item
+
+        def children(parent, *items):
+            parent.childCount = len(items)
+            parent.getChildAtIndex.side_effect = items.__getitem__
+
+        def relation(kind, *targets):
+            rel = Mock()
+            rel.getRelationType.return_value = kind
+            rel.getNTargets.return_value = len(targets)
+            rel.getTarget.side_effect = targets.__getitem__
+            return rel
+
+        def marked(value):
+            first, rest = value.split(" ", 1)
+            return first + chr(0xFFFC) + " " + rest
+
+        root, note = native("landmark", driver.COMPANY_REGION), native("landmark", driver.NOTE_REGION)
+        title, heading = native("heading", company), native("heading", driver.NOTE_REGION)
+        employer, privacy = native("paragraph", company, company), native("paragraph", privacy_text, privacy_text)
+        replacement = native("paragraph", privacy_text, privacy_text)
+        foreign = native("paragraph", privacy_text, privacy_text, owner=8)
+        form, alternate_form = native("form", context), native("form", context)
+        label, alternate_label = native("label", "", field_label), native("label", "", field_label)
+        field = native("entry", field_label)
+        save, cancel = native("push button", "Save note"), native("push button", "Cancel")
+        add, empty = native("push button", "Add note"), native("paragraph", "No private note saved.")
+        children(root, title, note)
+        children(note, heading, employer, privacy, empty, add)
+        display.getChildAtIndex.side_effect = lambda _: root
+        keys = []
+        app.key.side_effect = keys.append
+        number = 0
+
+        def has(damage):
+            return number == failed_read and damage in faults
+
+        def describe(item, **_):
+            hidden = has("no label") and item is label
+            clipped = any(has(damage) and item is target for damage, target in (
+                ("form not showing", form), ("employer not showing", employer),
+                ("privacy not showing", privacy), ("field not showing", field),
+                ("label not showing", label), ("save not showing", save), ("cancel not showing", cancel),
+            ))
+            name = item.name or (field_label if item is field else "")
+            projected = row((), item.role, name, item.text, showing=not (hidden or clipped))
+            if hidden:
+                projected["states"].remove("VISIBLE")
+            if item is (field if keys else add):
+                projected["states"].update({"FOCUSED", "FOCUSABLE"})
+            if item is field:
+                projected["states"].add("EDITABLE")
+            return projected
+
+        desktop.describe.side_effect = describe
+        desktop.get_text = lambda item, **_: item.text or item.name
+        desktop._writing_value = lambda _: ""
+        field.queryText.return_value.characterCount = 0
+        stock_snapshot = driver.snapshot
+
+        def snapshot(*args, **kwargs):
+            nonlocal number
+            if keys:
+                number += 1
+                form.role = "section" if has("no form") else "form"
+                form.name = ("Another native form" if has("wrong form name") else
+                             marked(context) if has("marked form name") else context)
+                field.description = ("Another native description" if has("wrong field description") else
+                                     marked(context) if has("marked field description") else context)
+                field.name = ("" if has("missing native field name") else
+                              marked(field_label) if has("marked native field name") else field_label)
+                label.text = ("Unrelated label" if has("wrong label text") else
+                              marked(field_label) if has("marked label text") else field_label)
+                privacy.name = privacy.text = marked(privacy_text) if has("marked original privacy") else privacy_text
+
+                targets = (employer, privacy)
+                if has("reversed form targets"):
+                    targets = (privacy, employer)
+                if has("duplicate form target"):
+                    targets = (employer, employer)
+                if has("same text replacement target"):
+                    targets = (employer, replacement)
+                if has("foreign form target"):
+                    targets = (employer, foreign)
+                if has("excess form targets"):
+                    targets = (employer, privacy, replacement)
+                form.getRelationSet.return_value = [] if has("missing form relation") else [
+                    relation(labelled, *targets)]
+                if has("multiple form relations"):
+                    form.getRelationSet.return_value.append(relation(labelled, *targets))
+                field.getRelationSet.return_value = [] if has("missing label relation") else [
+                    relation(labelled, alternate_label if has("foreign label identity") else label)]
+                if has("multiple label relations"):
+                    field.getRelationSet.return_value.append(relation(labelled, label))
+                if has("empty present description"):
+                    field.getRelationSet.return_value.insert(0, relation(described))
+                if has("reversed present description"):
+                    field.getRelationSet.return_value.insert(0, relation(described, privacy, employer))
+
+                members = [label, field, save, cancel]
+                outside = []
+                if has("two labels"):
+                    members.insert(1, alternate_label)
+                if has("missing save"):
+                    members.remove(save)
+                for damage, control in (("outside field", field), ("outside save", save), ("outside cancel", cancel)):
+                    if has(damage):
+                        members.remove(control)
+                        outside.append(control)
+                children(form, *members)
+                if has("two forms"):
+                    outside.append(alternate_form)
+                if has("native alias"):
+                    outside.append(save)
+                children(note, heading, employer, privacy, form, *outside)
+
+            captured = stock_snapshot(*args, **kwargs)
+            if has("captured alias"):
+                # The native inventory ordinarily rejects aliases during traversal. Exercise the
+                # form verifier's independent identity check on already captured evidence.
+                control = next(item for item in captured if item.get("identity") is save)
+                captured.append({**control, "role": "paragraph", "name": "", "path": (0, 50)})
+            return captured
+
+        def prove(args, supplied_pins, receipt):
+            self.assertEqual((args.route, supplied_pins), (route, pins))
+            receipt.update(observations=list(prefix[:last]), viewports=[{"width": 960, "height": 700}] * 2,
+                           evidence={key: "a" * 64 for key in ("enrollment", "genesis", "originals")})
+            driver.write_drafts(app, [document(1), document(2)], receipt["observations"].append)
+
+        argv = ["installed_applicant_check.py",
+                *(part for key, value in pins.items() for part in ("--" + key, value)),
+                "run", route, "unused-archive", "unused-package-receipt"]
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary)
+            with (patch.dict(sys.modules, {"installed_applicant_window": desktop}),
+                  patch.object(sys, "argv", argv),
+                  patch.object(applicant, "registered_home", return_value=home),
+                  patch.object(applicant, "prove_route", side_effect=prove),
+                  patch.object(driver, "snapshot", side_effect=snapshot),
+                  patch.object(driver, "open_goal", return_value=company),
+                  patch.object(driver, "evidence"),
+                  patch.object(driver, "press") as press,
+                  patch.object(driver, "opened_note_evidence"),
+                  patch.object(driver, "write_note_text") as write,
+                  patch.object(driver, "save_verified_note") as publish,
+                  patch.object(driver, "await_note_save") as saved,
+                  patch.object(driver.time, "monotonic", return_value=100)):
+                self.assertEqual(applicant.main(), 0)
+                press.assert_called_once_with(app, (company, driver.NOTE_REGION), "Open private note")
+                write.assert_not_called()
+                publish.assert_not_called()
+                saved.assert_not_called()
+            self.assertEqual(keys, ["Return"])
+            self.assertEqual(number, failed_read)
+            self.assertEqual(field.getRelationSet.call_count, failed_read - int("marked native field name" in faults))
+            if any(fault.endswith("present description") for fault in faults):
+                self.assertEqual(form.getRelationSet.call_count, failed_read - 1)
+            privacy.getRelationSet.assert_not_called()
+            employer.getRelationSet.assert_not_called()
+            label.getRelationSet.assert_not_called()
+            raw = (home / applicant.RESULT_NAME).read_bytes()
+            self.assertNotIn(company.encode(), raw)
+            self.assertNotIn(privacy_text.encode(), raw)
+            self.assertNotIn(field_label.encode(), raw)
+            self.assertNotIn(driver.NOTE.encode(), raw)
+            self.assertNotIn(b"ufffc", raw)
+            self.assertNotIn(b"Mock", raw)
+            receipt = applicant.read_private_result(home)
+            wrong_route_pins = {key: pins[key] for key in applicant.PIN_LENGTHS}
+            wrong_route = applicant.new_receipt("first-launch", wrong_route_pins)
+            wrong_route.update(outcome="FAIL", reason=expected_reason)
+            self.assertIsNone(applicant.valid_receipt(wrong_route, "first-launch", wrong_route_pins, 0))
+            expected = applicant.new_receipt(route, pins)
+            expected.update(outcome="FAIL", reason=expected_reason, observations=list(prefix[:last + 1]),
+                            viewports=[{"width": 960, "height": 700}] * 2,
+                            evidence={key: "a" * 64 for key in ("enrollment", "genesis", "originals")})
+            self.assertEqual(receipt, expected)
+            self.assertEqual(applicant.read_route(home / applicant.RESULT_NAME, 0, route, pins), expected)
+
+            for changes in ({"outcome": "PASS"}, {"outcome": "INCOMPLETE"},
+                            {"observations": list(prefix[:last])}, {"observations": list(prefix[:last + 2])},
+                            {"reason": expected_reason + "-native-value"},
+                            {"evidence": expected["evidence"] | {"nativeId": "a" * 64}}):
+                with self.subTest(wrong_boundary=changes):
+                    self.assertIsNone(applicant.valid_receipt(receipt | changes, route, pins, 0))
+
+    def test_native_form_refusals_cross_the_private_result_boundary_on_both_add_reads(self):
+        cases = (
+            (("no form",), "form-inventory"),
+            (("two forms", "wrong form name"), "form-inventory"),
+            (("form not showing",), "form-visibility"),
+            (("outside field",), "form-ancestry"),
+            (("wrong form name", "reversed form targets"), "form-name"),
+            (("marked form name",), "form-name-object-marker"),
+            (("missing form relation",), "form-targets"),
+            (("multiple form relations",), "form-targets"),
+            (("duplicate form target",), "form-targets"),
+            (("same text replacement target",), "form-targets"),
+            (("reversed form targets", "wrong field description"), "form-targets"),
+            (("employer not showing",), "anchor-visibility"),
+            (("privacy not showing",), "anchor-visibility"),
+            (("privacy not showing", "wrong field description"), "field-description"),
+            (("wrong field description", "missing native field name"), "field-description"),
+            (("marked field description",), "field-description-object-marker"),
+            (("missing native field name",), "field-name"),
+            (("field not showing",), "field-visibility"),
+            (("no label",), "label-inventory"),
+            (("two labels",), "label-inventory"),
+            (("label not showing",), "label-visibility"),
+            (("wrong label text",), "label-text"),
+            (("marked label text",), "label-text-object-marker"),
+            (("foreign label identity",), "label-relation"),
+            (("multiple label relations",), "label-relation"),
+            (("missing label relation", "missing save"), "label-relation"),
+            (("missing save",), "action-membership"),
+            (("outside save",), "action-membership"),
+            (("outside cancel",), "action-membership"),
+            (("outside save", "save not showing"), "action-visibility"),
+            (("cancel not showing",), "action-visibility"),
+            (("captured alias",), "identity"),
+        )
+        for stage in ("first", "recheck"):
+            for faults, token in cases:
+                with self.subTest(stage=stage, faults=faults):
+                    self.native_form_refusal(stage, faults, f"company-draft-private-note-editing-form-{stage}-{token}")
+
+    def test_native_form_diagnostics_leave_authoritative_and_earlier_refusals_in_place(self):
+        for stage in ("first", "recheck"):
+            for faults, suffix in (
+                (("empty present description",), f"description-{stage}-absent"),
+                (("reversed present description",), f"description-{stage}-reversed"),
+                (("foreign form target", "wrong form name"), "tree-owner"),
+                (("excess form targets", "wrong form name"), "control"),
+                (("native alias", "wrong form name"), "tree-inventory"),
+                (("marked original privacy", "wrong form name"), "privacy"),
+                (("marked native field name", "wrong form name"), "control"),
+            ):
+                with self.subTest(stage=stage, faults=faults):
+                    self.native_form_refusal(stage, faults, "company-draft-private-note-editing-" + suffix)
 
     def test_named_private_form_is_verified_natively_through_save(self):
         company = driver.company_heading(driver.ORIGINAL)
