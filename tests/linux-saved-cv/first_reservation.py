@@ -134,9 +134,10 @@ class ReservationActor(publication.Actor):
         self.environment['KAREERO_INSPECTION_RESERVATION_CASE'] = mode
 
     def _v9_choice(self):
+        if not hasattr(self, "launched_at") or self.mode != "choose-passages":
+            return False
         report = getattr(self.run, "report", {})
-        return (self.mode == "choose-passages" and report.get("schema") == "linux-saved-cv-v9"
-                and report.get("case") == "FIRST_RESERVATION" and hasattr(self, "launched_at"))
+        return report.get("schema") == "linux-saved-cv-v9" and report.get("case") == "FIRST_RESERVATION"
 
     def _choice_time_left(self):
         if not self._v9_choice():
