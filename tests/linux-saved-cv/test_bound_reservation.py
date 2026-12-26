@@ -339,3 +339,75 @@ class BoundLedgerControls(unittest.TestCase):
                 verify_producer_exit("panta", producer, {**pause, **changed}, exit_observation)
         with self.assertRaises(observe.Refusal):
             verify_producer_exit("campaign", producer, pause, exit_observation)
+
+
+class BoundProcessDeadlineControls(unittest.TestCase):
+    def test_only_bound_actor_read_expiry_identifies_the_actual_role(self):
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock, patch
+
+        import bound_reservation as bound
+        import ordinary_publication as publication
+
+        run = SimpleNamespace(args=SimpleNamespace(home=Path("/synthetic")))
+        case = SimpleNamespace(root=Path("/synthetic/case"))
+        actor = bound.actor_type()
+        actors = [
+            (actor(run, case, route, mode), role)
+            for route in ("campaign", "panta")
+            for mode, role in (
+                ("bound-writer-first", "producer"), ("bound-inspection-first", "producer"),
+                ("bound-contender", "competitor"), ("bound-cold-empty", "cold-reader"),
+                ("bound-cold-reserved", "cold-reader"),
+            )
+        ]
+        actors.extend((bound.writer_actor_type()(run, case, order), "writer")
+                      for order in ("baseline", "writer-first", "guard-first"))
+        actors.append((first_reservation.WriterActor(run, case, "baseline"), None))
+        actors.append((publication.Actor(run, case, "normal", ()), None))
+        for process, role in actors:
+            process.process = SimpleNamespace(stdout=object())
+            process.deadline = 30
+            for boundary in ("pre-read", "selector"):
+                with self.subTest(role=role, boundary=boundary):
+                    selector = MagicMock()
+                    selector.__enter__.return_value.select.return_value = []
+                    with (patch.object(publication.time, "monotonic", return_value=30 if boundary == "pre-read" else 29),
+                          patch.object(publication.selectors, "DefaultSelector", return_value=selector) as opened):
+                        if role is None:
+                            with self.assertRaises(observe.Refusal) as failure:
+                                process.read_more()
+                            self.assertNotIsInstance(failure.exception, bound.BoundActorDeadline)
+                        else:
+                            with self.assertRaises(bound.BoundActorDeadline) as failure:
+                                process.read_more()
+                            self.assertEqual(failure.exception.role, role)
+                    self.assertEqual(opened.call_count, int(boundary == "selector"))
+            process.eof = True
+            with self.assertRaises(observe.Refusal) as failure:
+                process.read_more()
+            self.assertNotIsInstance(failure.exception, bound.BoundActorDeadline)
+
+    def test_bound_reader_ready_to_read_does_not_eagerly_raise_a_deadline(self):
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock, patch
+
+        import bound_reservation as bound
+        import ordinary_publication as publication
+
+        run = SimpleNamespace(args=SimpleNamespace(home=Path("/synthetic")))
+        case = SimpleNamespace(root=Path("/synthetic/case"))
+        actor = bound.actor_type()(run, case, "campaign", "bound-cold-empty")
+        actor.process = MagicMock()
+        actor.deadline = 30
+        selector = MagicMock()
+        selector.__enter__.return_value.select.return_value = [object()]
+        with (patch.object(publication.time, "monotonic", return_value=29),
+              patch.object(publication.selectors, "DefaultSelector", return_value=selector),
+              patch.object(publication.os, "read", return_value=b"unexpected actor message\n")):
+            self.assertEqual(actor.line(), "unexpected actor message")
+        with self.assertRaises(observe.Refusal) as failure:
+            actor.accept("unexpected actor message")
+        self.assertNotIsInstance(failure.exception, bound.BoundActorDeadline)

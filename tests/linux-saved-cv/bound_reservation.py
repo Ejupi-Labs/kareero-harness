@@ -239,11 +239,41 @@ def require_parent_release(case, inventory, producer):
             require(not any(line.startswith("lock:") for line in
                             (process / "fdinfo" / descriptor.name).read_text().splitlines()))
 
+class BoundActorDeadline(observe.Refusal):
+    def __init__(self, role):
+        self.role = role
+        super().__init__("BOUND_ACTOR_READ_DEADLINE")
+
+
+class BoundReadDeadline:
+    def _process_refusal(self, failure):
+        if failure == "DEADLINE":
+            return "BOUND_ACTOR_READ_DEADLINE"
+        return super()._process_refusal(failure)
+
+    def read_more(self):
+        try:
+            return super().read_more()
+        except observe.Refusal as error:
+            if error.args == ("BOUND_ACTOR_READ_DEADLINE",):
+                raise BoundActorDeadline(self.bound_role) from None
+            raise
+
+
+def writer_actor_type():
+    import first_reservation as first
+
+    class BoundWriter(BoundReadDeadline, first.WriterActor):
+        bound_role = "writer"
+
+    return BoundWriter
+
+
 def actor_type():
     import first_reservation as first
     import ordinary_publication as publication
 
-    class BoundActor(first.ReservationActor):
+    class BoundActor(BoundReadDeadline, first.ReservationActor):
         actor_counter = "boundActors"
 
         def __init__(self, run, case, route, mode):
@@ -253,6 +283,11 @@ def actor_type():
             ))
             publication.Actor.__init__(self, run, case, mode, ())
             self.mode = mode
+            self.bound_role = {
+                "bound-writer-first": "producer", "bound-inspection-first": "producer",
+                "bound-contender": "competitor", "bound-cold-empty": "cold-reader",
+                "bound-cold-reserved": "cold-reader",
+            }[mode]
             self.point = None
             self.activity = self
             self.command = ("--ignored", "--exact", first.RESERVATION_SELECTOR,
@@ -329,7 +364,7 @@ def run_case(run, case, route, order, journey, deadline):
     if order == "writer-first":
         with publication.Movement(case.root / publication.DATA) as movement:
             movement.watch_passive(case.root, initial)
-            with first.WriterActor(run, case, "baseline") as writer:
+            with writer_actor_type()(run, case, "baseline") as writer:
                 writer.prepared()
                 case.unchanged(initial)
                 movement.quiet()
@@ -380,7 +415,7 @@ def run_case(run, case, route, order, journey, deadline):
             require(snapshot(confirmed, passages) == before)
             movement.quiet()
 
-        writer = stack.enter_context(first.WriterActor(run, case, "writer-first" if peer is None else "guard-first"))
+        writer = stack.enter_context(writer_actor_type()(run, case, "writer-first" if peer is None else "guard-first"))
         writer.prepared()
         case.unchanged(confirmed)
         movement.quiet()
@@ -598,15 +633,21 @@ def main():
         receipt["lastStep"] = step
 
     status = 1
+    refusal = None
     try:
         # Use the original interruptible limit only. This observer never enters
         # any of the legacy visit phases that would move that deadline.
         with timer:
-            run(args, observed, mark, int(timer.deadline * 1_000_000_000))
-            timer._time()
-            receipt.update(outcome="PASS", cleanup=True,
-                           counts={key: observed[key] for key in bound_receipt.COUNTS})
-            status = 0
+            try:
+                run(args, observed, mark, int(timer.deadline * 1_000_000_000))
+            except BoundActorDeadline as error:
+                timer._time()
+                refusal = bound_receipt.deadline_refusal(error.role, steps)
+            else:
+                timer._time()
+                receipt.update(outcome="PASS", cleanup=True,
+                               counts={key: observed[key] for key in bound_receipt.COUNTS})
+                status = 0
     except VisitTimeout:
         status = 124
     except Exception:
@@ -617,6 +658,10 @@ def main():
     if status != 0:
         receipt.update(outcome="INCOMPLETE", cleanup=False)
         receipt.pop("counts", None)
+    if status == 1 and refusal is not None:
+        receipt["refusal"] = refusal
+        sys.stderr.write(bound_receipt.deadline_trace(args.digest, refusal).decode("ascii"))
+        sys.stderr.flush()
     print(json.dumps(receipt, sort_keys=True, separators=(",", ":")), flush=True)
     return status
 

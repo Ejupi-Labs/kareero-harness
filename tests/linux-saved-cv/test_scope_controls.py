@@ -28,7 +28,13 @@ class RuntimeLayoutTests(unittest.TestCase):
             ["timeout", "--signal=TERM", "--kill-after=5s", "60m", "sudo", "-n", "/usr/bin/unshare"]
         ])
         self.assertIn("deadline = time.monotonic() + 180\n", HELPERS.with_name("observe.py").read_text())
-        self.assertIn("self.deadline = time.monotonic() + 120\n", HELPERS.with_name("ordinary_publication.py").read_text())
+        core = HELPERS.with_name("ordinary_publication.py").read_text()
+        self.assertIn("self.launched_at = time.monotonic()\n        self.deadline = self.launched_at + 120\n", core)
+        self.assertEqual(core.count("self.launched_at ="), 1)
+        self.assertEqual(core.count("self.deadline ="), 1)
+        choice = HELPERS.with_name("first_reservation.py").read_text()
+        self.assertIn("self.deadline = self.launched_at + 180\n", choice)
+        self.assertEqual(choice.count("self.deadline = "), 1)
         self.assertNotIn("phase=CLEANUP", "\n".join(wrapper))
         self.assertIn('"$logs/scope.log"', "\n".join(wrapper))
 

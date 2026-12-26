@@ -1,6 +1,6 @@
 """Refusal controls for the independent native first-reservation observer."""
 
-from contextlib import closing
+from contextlib import closing, nullcontext
 from pathlib import Path
 import sqlite3
 from types import SimpleNamespace
@@ -96,6 +96,170 @@ class ReservationProcessDiagnostics(unittest.TestCase):
                 actor = self.actor("writer", **options)
                 actor.eof = True
                 self.refuses(actor.nonempty, "ORDINARY_ACTOR")
+
+
+class ChoiceCorrectionDeadlineTests(unittest.TestCase):
+    def launch(self, mode="choose-passages", **scope):
+        actor = ReservationProcessDiagnostics().actor(mode, **scope)
+        actor.run.progress = SimpleNamespace(_time=Mock())
+        actor.buffer[:] = b"running 1 test\nINSPECTION ready -\n"
+        with patch.object(publication.time, "monotonic", return_value=100), \
+                patch.object(publication.subprocess, "Popen", return_value=actor.process), \
+                patch.object(publication.os, "set_blocking"), patch.object(actor, "attest"):
+            self.assertIs(actor.__enter__(), actor)
+        self.assertEqual(actor.deadline, 220)
+        return actor
+
+    def first_marker(self, actor, now=219, point="passages-confirmed"):
+        digest = "d" * 64
+        actor.buffer[:] = f"INSPECTION {point} {digest}\n".encode()
+        with patch.object(publication.time, "monotonic", return_value=now), patch.object(actor, "attest"):
+            actor.paused(point, digest)
+
+    def test_only_a_timely_verified_confirmation_earns_one_launch_relative_deadline(self):
+        for route in ("campaign", "panta"):
+            for verified_at in (140, 219.99):
+                with self.subTest(route=route, verified_at=verified_at):
+                    actor = self.launch()
+                    self.first_marker(actor, 139)
+                    with patch.object(publication.time, "monotonic", return_value=verified_at):
+                        actor.grant_choice_correction(route)
+                        self.assertEqual(actor.deadline, 280)
+                        with self.assertRaises(observe.Refusal):
+                            actor.grant_choice_correction(route)
+                    self.assertEqual(actor.deadline, 280)
+
+    def test_first_cutoff_stops_buffered_marker_and_late_independent_evidence(self):
+        actor = self.launch()
+        with self.assertRaisesRegex(observe.Refusal, "^RESERVATION_PROCESS_CHOICE_READY_DEADLINE$"):
+            self.first_marker(actor, 220)
+        actor = self.launch()
+        self.first_marker(actor)
+        with patch.object(publication.time, "monotonic", return_value=220), \
+                self.assertRaisesRegex(observe.Refusal, "^RESERVATION_PROCESS_CHOICE_CHECKPOINT_DEADLINE$"):
+            actor.grant_choice_correction("campaign")
+        self.assertEqual(actor.deadline, 220)
+
+    def test_wrong_role_route_scope_or_first_marker_never_grants(self):
+        for mode, scope, route, point in (
+            ("choose-passages", {}, "unknown", "passages-confirmed"),
+            ("choose-passages", {}, "campaign", None),
+            ("choose-passages", {}, "campaign", "passages-corrected"),
+            ("reserve-recorded", {}, "campaign", "passages-confirmed"),
+            ("cold", {}, "campaign", "passages-confirmed"),
+            ("choose-passages", {"case_name": "LATER_WORD_SAVE"}, "campaign", "passages-confirmed"),
+            ("choose-passages", {"schema": "linux-confirmed-passages-v1"}, "campaign", "passages-confirmed"),
+            ("choose-passages", {"schema": "linux-confirmed-passages-v2"}, "panta", "passages-confirmed"),
+        ):
+            with self.subTest(mode=mode, scope=scope, route=route, point=point):
+                actor = self.launch(mode, **scope)
+                if point:
+                    self.first_marker(actor, point=point)
+                with patch.object(publication.time, "monotonic", return_value=219), self.assertRaises(observe.Refusal):
+                    actor.grant_choice_correction(route)
+                self.assertEqual(actor.deadline, 220)
+        actor = self.launch()
+        actor.buffer[:] = b"INSPECTION passages-confirmed unexpected\n"
+        with patch.object(publication.time, "monotonic", return_value=219):
+            with self.assertRaisesRegex(observe.Refusal, "^RESERVATION_SEQUENCE$"):
+                actor.paused("passages-confirmed", "d" * 64)
+            with self.assertRaises(observe.Refusal):
+                actor.grant_choice_correction("campaign")
+        self.assertEqual(actor.deadline, 220)
+
+    def test_absolute_correction_cutoff_covers_buffered_completion_and_retirement(self):
+        actor = self.launch()
+        self.first_marker(actor)
+        with patch.object(publication.time, "monotonic", return_value=219):
+            actor.grant_choice_correction("panta")
+        actor.buffer[:] = b"FIRST RESERVATION COMPLETE\n"
+        actor.retire = Mock(return_value=True)
+        with patch.object(publication.time, "monotonic", return_value=280), \
+                self.assertRaisesRegex(observe.Refusal, "_DEADLINE$"):
+            actor.finish()
+        actor.retire.assert_not_called()
+        actor.process.stdin.write.assert_not_called()
+
+        actor.prefixed = True
+        actor.buffer[:] = b"ok\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n"
+        actor.eof = True
+        now = [279]
+        actor.retire.side_effect = lambda: now.__setitem__(0, 280) or True
+        with patch.object(publication.time, "monotonic", side_effect=lambda: now[0]), \
+                self.assertRaisesRegex(observe.Refusal, "^RESERVATION_PROCESS_CHOICE_COMPLETION_DEADLINE$"):
+            actor.completed_process()
+        actor.retire.assert_called_once_with()
+
+    def test_earlier_group_timeout_prevents_grant_and_buffered_correction(self):
+        from visit_progress import VisitTimeout
+
+        actor = self.launch()
+        self.first_marker(actor)
+        actor.run.progress._time.side_effect = VisitTimeout()
+        with patch.object(publication.time, "monotonic", return_value=219), self.assertRaises(VisitTimeout):
+            actor.grant_choice_correction("campaign")
+        self.assertEqual(actor.deadline, 220)
+        actor.run.progress._time.side_effect = None
+        with patch.object(publication.time, "monotonic", return_value=219):
+            actor.grant_choice_correction("campaign")
+        actor.run.progress._time.side_effect = VisitTimeout()
+        with self.assertRaises(VisitTimeout):
+            self.first_marker(actor, 240, "passages-corrected")
+
+
+    def test_choice_flow_grants_only_after_all_first_evidence_and_before_second_permit(self):
+        import first_reservation as first
+
+        initial = {first.LEDGER: "empty"}
+        confirmed = {first.LEDGER: "first", first.LOCK: "lock", first.ORIGINAL: "source"}
+        corrected = {**confirmed, first.LEDGER: "second"}
+        material = {"source": "unchanged"}
+        for verified in (True, False):
+            with self.subTest(verified=verified):
+                trace = Mock()
+                run = SimpleNamespace(report={"reservationPassageConfirmations": 0}, no_actors=Mock())
+                case = SimpleNamespace(root=Path("/fixture/case"), unchanged=Mock(),
+                                       snapshot=Mock(side_effect=(confirmed, corrected)))
+                actor = SimpleNamespace(reply=trace.permit, materials=trace.materials, paused=trace.pause,
+                                        grant_choice_correction=trace.grant, finish=trace.finish)
+                movement = SimpleNamespace(watch_passive=Mock(), quiet=Mock())
+                trace.records.side_effect = ((("first-row",), ("first-row", "second-row")) if verified
+                                             else observe.Refusal("RESERVATION_RECORDS"))
+                trace.owner.return_value = None
+                trace.material.return_value = material
+                trace.lock.return_value = "same-native-lock"
+                with patch.object(publication, "Movement", return_value=nullcontext(movement)), \
+                        patch.multiple(first, ReservationActor=Mock(return_value=nullcontext(actor)),
+                                       expected_passages=Mock(return_value=("claim", ("position-one", "position-two"))),
+                                       unchanged_files=trace.inventory, materials_rows=trace.material,
+                                       lock_identity=trace.lock, read_unreserved_passages=trace.records,
+                                       reserved_owner=trace.owner, observe_events=trace.movement):
+                    def exercise():
+                        return first.choose_passages(run, case, initial, material, {"source": "original"},
+                                                     "generation", route="campaign")
+
+                    if verified:
+                        self.assertEqual(exercise(), (corrected, ("claim", ("position-one", "position-two"),
+                                                                ("first-row", "second-row"))))
+                    else:
+                        with self.assertRaisesRegex(observe.Refusal, "^RESERVATION_RECORDS$"):
+                            exercise()
+                operations = [event[0] for event in trace.mock_calls]
+                if verified:
+                    self.assertEqual(operations, [
+                        "permit", "materials", "pause", "inventory", "material", "lock", "records",
+                        "owner", "movement", "grant", "permit", "materials", "pause", "inventory",
+                        "lock", "material", "records", "owner", "movement", "finish",
+                    ])
+                    trace.grant.assert_called_once_with("campaign")
+                    self.assertEqual(run.report["reservationPassageConfirmations"], 2)
+                else:
+                    self.assertEqual(operations, [
+                        "permit", "materials", "pause", "inventory", "material", "lock", "records",
+                    ])
+                    trace.grant.assert_not_called()
+                    trace.permit.assert_called_once_with()
+                    self.assertEqual(run.report["reservationPassageConfirmations"], 0)
 
 
 class FirstReservationControls(unittest.TestCase):
