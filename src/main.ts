@@ -480,7 +480,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
           },
           connections: opener => { if (route === session) openSettings('connections', opener); },
           registerPacket: request => registerGoalPacket(session.goal.id, request),
-          leave: (enter, opener) => { if (route === session) leaveCurrentGoal(enter, opener); },
+          leave: (enter, opener, authority) => { if (route === session) leaveCurrentGoal(enter, opener, authority); },
           inbox: () => openAgentTool(session, { kind: 'browser-inbox' }),
           verifiedOpenings: () => openAgentTool(session, { kind: 'verified-openings' }),
           online: () => openAgentTool(session, { kind: 'online-discovery' }),
@@ -715,7 +715,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   }
 
   function leaveCurrentGoal(enter: () => void,
-    opener = doc.activeElement instanceof HTMLElement && root.contains(doc.activeElement) ? doc.activeElement : null) {
+    opener = doc.activeElement instanceof HTMLElement && root.contains(doc.activeElement) ? doc.activeElement : null,
+    authority?: { current(): boolean; verify(): Promise<boolean> }) {
     for (const press of goalDepartureKeys.values()) {
       if (press.start.target === opener && !press.start.defaultPrevented) press.departure = true;
     }
@@ -733,7 +734,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     let wordingApproval: CvWordingDepartureApproval | undefined;
     const current = () => goalDeparture === attempt && !disposed && route === attempt.route && epoch === sequence
       && (!opener || opener.isConnected && root.contains(opener)) && approvals.every(approval => approval.current())
-      && cvWordingDeparture === wording && (!wordingApproval || wordingApproval.current());
+      && cvWordingDeparture === wording && (!wordingApproval || wordingApproval.current())
+      && (!authority || authority.current());
     function checkPackets(index = 0): boolean | Promise<boolean> {
       for (; index < requests.length; index++) {
         if (!current()) return false;
@@ -769,10 +771,19 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     };
     try {
       const checked = checkPackets();
-      const decision = typeof checked === 'boolean' ? checked && checkExistingDeparture()
-        : checked.then(allowed => allowed && checkExistingDeparture());
-      if (typeof decision === 'boolean') finish(decision);
-      else void decision.then(finish, () => finish(false));
+      if (authority && requests.length) {
+        // A packet approval does not authorize departure unless the original
+        // attachment return remains available.
+        void Promise.resolve(checked)
+          .then(allowed => allowed && current() && authority.verify())
+          .then(verified => verified && checkExistingDeparture())
+          .then(finish, () => finish(false));
+      } else {
+        const decision = typeof checked === 'boolean' ? checked && checkExistingDeparture()
+          : checked.then(allowed => allowed && checkExistingDeparture());
+        if (typeof decision === 'boolean') finish(decision);
+        else void decision.then(finish, () => finish(false));
+      }
     } catch { finish(false); }
   }
 

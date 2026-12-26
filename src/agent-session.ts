@@ -56,7 +56,8 @@ type Options = {
   gmailApprovals?: () => void;
   returnCapturedMail?: (packet: AgentPacket | null) => void;
   registerPacket?: RegisterGoalPacket;
-  leave?: (enter: () => void, opener: HTMLButtonElement) => void;
+  leave?: (enter: () => void, opener: HTMLButtonElement,
+    authority?: { current(): boolean; verify(): Promise<boolean> }) => void;
 };
 type MailDraft = { binding: string | null; accountGeneration: string; recipient: string; subject: string; body: string };
 type CapturedReviewAttempt = { action: MailReviewAction; account: AgentAccountChoice; existing: string[]; revision: number };
@@ -939,19 +940,52 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   function leaveSession(run: () => void) {
     if (canLeave()) run();
   }
-  function returnToCapturedDocuments() {
-    if (!captured) return;
+  function returnToCapturedDocuments(opener: HTMLButtonElement) {
+    const flow = captured;
+    if (!flow) return;
     if (localCapturedReturn) {
-      if (captured.busy || captured.phase === 'uncertain-use' || captured.phase === 'uncertain-review' ||
+      if (flow.busy || flow.phase === 'uncertain-use' || flow.phase === 'uncertain-review' ||
           (dirtyMail() && mailDraft.binding === requestedMailBinding())) return;
       void returnToLocalCapturedDocuments();
       return;
     }
     if (!canLeave()) return;
-    const packet = current && snapshot && captured.target && sameVacancy(selected(snapshot), captured.target) &&
-      snapshot.packet?.vacancyId === captured.target.id ? structuredClone(snapshot.packet) : null;
-    if (options.returnCapturedMail) options.returnCapturedMail(packet);
-    else options.back();
+    const phase = flow.phase;
+    const basis = capturedBasis();
+    const review = structuredClone(flow.intent.review);
+    const packet = current && snapshot && flow.target && sameVacancy(selected(snapshot), flow.target) &&
+      snapshot.packet?.vacancyId === flow.target.id ? structuredClone(snapshot.packet) : null;
+    const stillCurrent = () => captured === flow && !localCapturedReturn && flow.phase === phase &&
+      !doc.hidden && acceptsInput(opener) && capturedControls.contains(opener) && capturedBasis() === basis &&
+      sameCapturedAttachments(review, flow.intent.review) && canLeave();
+    const verify = async () => {
+      if (!stillCurrent()) return false;
+      try {
+        const fresh = await readCapturedAttachments(review.packet);
+        if (!stillCurrent()) return false;
+        if (basis && sameCapturedAttachments(review, fresh)) {
+          const latest = await adapter.read(goal.id);
+          if (!stillCurrent()) return false;
+          if (latest.ok && capturedBasis(latest.value) === basis) return true;
+        }
+      } catch {
+        if (!stillCurrent()) return false;
+      }
+      capturedNotice('The saved Word attachments could not be verified. Your application is still here.');
+      return false;
+    };
+    const enter = () => {
+      if (!stillCurrent()) return;
+      if (options.returnCapturedMail) options.returnCapturedMail(packet);
+      else options.back();
+    };
+    if (options.leave) options.leave(enter, opener, { current: stillCurrent, verify });
+    else leaveSession(enter);
+  }
+  function capturedReturnButton(label: string, key: string, disabled: boolean) {
+    if (!localCapturedReturn) return exitButton(label, key, returnToCapturedDocuments, false, disabled);
+    const control = button(label, key, () => returnToCapturedDocuments(control), false, disabled);
+    return control;
   }
   async function returnToLocalCapturedDocuments() {
     const owner = localCapturedReturn;
@@ -987,9 +1021,9 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     draw();
   }
 
-  function capturedBasis() {
-    return current && snapshot ? JSON.stringify([snapshot.goalId, snapshot.revision, snapshot.context.selectedVacancyId,
-      snapshot.context.selectedVacancy, snapshot.packet, snapshot.assessment]) : null;
+  function capturedBasis(state = current ? snapshot : null) {
+    return state ? JSON.stringify([state.goalId, state.revision, state.context.selectedVacancyId,
+      state.context.selectedVacancy, state.packet, state.assessment]) : null;
   }
   function exactCaptured() {
     return !!(captured?.target && current && snapshot && !view.campaignMail &&
@@ -2603,11 +2637,11 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       preserveFocus(capturedControls, () => {
         const controls: HTMLButtonElement[] = [];
         if (flow.phase === 'offer') controls.push(button('Use these reviewed documents', 'use-captured-mail', () => void useCaptured(true), true, flow.busy),
-          button('Cancel', 'cancel-captured-mail', returnToCapturedDocuments, false, flow.busy));
+          capturedReturnButton('Cancel', 'cancel-captured-mail', flow.busy));
         else {
           if (flow.phase === 'uncertain-use' || flow.phase === 'uncertain-review')
             controls.push(button('Check reviewed documents', 'check-captured-mail', () => void checkCaptured(), true, flow.busy));
-          controls.push(button('Return to saved documents', 'return-captured-mail', returnToCapturedDocuments, false, flow.busy));
+          controls.push(capturedReturnButton('Return to saved documents', 'return-captured-mail', flow.busy));
         }
         if (!flow.busy && (flow.phase === 'blocked' || flow.phase === 'reviewed' || flow.phase === 'uncertain-review') && dirtyMail() && mailDraft.binding === requestedMailBinding()) {
           controls.push(button('Clear held mail draft', 'clear-captured-draft', () => { clearMail(); draw(); }));
