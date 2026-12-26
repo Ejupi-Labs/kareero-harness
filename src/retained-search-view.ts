@@ -186,6 +186,7 @@ export function mountRetainedSearch(host: HTMLElement, body: HTMLElement, status
   const pendingRemovals = new Map<string, RetainedRemovalReference>();
   let shelfTitle: HTMLElement | undefined;
   let checksPanel: { dispose(): void } | undefined;
+  let libraryStatusOwner = 0;
   const destinations = tag('div', '', 'retained-destinations');
   function closeChecks() {
     checksPanel?.dispose();
@@ -196,6 +197,7 @@ export function mountRetainedSearch(host: HTMLElement, body: HTMLElement, status
     const visit = generation;
     checksPanel = mountRetainedDestinationChecks(destinations, {
       api: destinationChecks, goalTitle, status, active: () => active(visit) && !library.hidden,
+      onActivity: () => { ++libraryStatusOwner; },
     });
   }
   const rows = tag('div', '', 'retained-list');
@@ -256,6 +258,10 @@ export function mountRetainedSearch(host: HTMLElement, body: HTMLElement, status
 
   async function list(source: HTMLButtonElement) {
     const visit = begin(source);
+    const statusOwner = ++libraryStatusOwner;
+    const publish = (text: string) => {
+      if (statusOwner === libraryStatusOwner) status.textContent = text;
+    };
     loaded = false;
     library.hidden = false;
     detail.hidden = true;
@@ -284,11 +290,11 @@ export function mountRetainedSearch(host: HTMLElement, body: HTMLElement, status
       }
       showEmpty();
       preserve?.();
-      status.textContent = available.length === 1 ? 'One retained search.' : available.length + ' retained searches.';
+      publish(available.length === 1 ? 'One retained search.' : available.length + ' retained searches.');
     } catch {
       if (!active(visit)) return;
       rows.replaceChildren(tag('p', 'Kareero could not check the retained searches for this goal.'));
-      status.textContent = 'Retained searches unavailable.';
+      publish('Retained searches unavailable.');
     }
   }
 

@@ -3,7 +3,10 @@ import type {
   RetainedDestinationReference, RetainedDestinationStatus,
 } from './retained-destination-checks';
 
-type Options = { api: RetainedDestinationChecks; goalTitle: string; status: HTMLElement; active: () => boolean };
+type Options = {
+  api: RetainedDestinationChecks; goalTitle: string; status: HTMLElement; active: () => boolean;
+  onActivity?: () => void;
+};
 
 const statusText: Record<RetainedDestinationStatus, string> = {
   saved: 'This match is currently saved with this goal.',
@@ -14,7 +17,7 @@ const statusText: Record<RetainedDestinationStatus, string> = {
 };
 let nextPanel = 0;
 
-export function mountRetainedDestinationChecks(area: HTMLElement, { api, goalTitle, status, active }: Options): { dispose(): void } {
+export function mountRetainedDestinationChecks(area: HTMLElement, { api, goalTitle, status, active, onActivity }: Options): { dispose(): void } {
   const doc = area.ownerDocument;
   const elements = new AbortController();
   const panelId = `retained-destination-${++nextPanel}`;
@@ -89,17 +92,25 @@ export function mountRetainedDestinationChecks(area: HTMLElement, { api, goalTit
     }
   }
 
+  function retire(proposal: RetainedDestinationAcknowledgement) {
+    // The adapter only cancels this exact operation and consent if they are still pending on the entry.
+    void api.cancel(proposal.operation, proposal.consent).catch(() => {});
+  }
+
   async function work<T>(trigger: HTMLButtonElement, run: () => Promise<T>,
-    update: (result: T, attentionAtStart: number) => void, failed: (attentionAtStart: number) => void) {
+    update: (result: T, attentionAtStart: number) => void, failed: (attentionAtStart: number) => void,
+    stale?: (result: T) => void) {
     if (busy || !current(generation) || (trigger !== expanded && !panel.contains(trigger))
       || trigger.getAttribute('aria-disabled') === 'true') return;
     const started = ++generation;
     const focus = attention;
     busy = true;
+    onActivity?.();
     updateAvailability();
     try {
       const result = await run();
       if (current(started)) update(result, focus);
+      else stale?.(result);
     } catch {
       if (current(started)) failed(focus);
     } finally {
@@ -186,7 +197,7 @@ export function mountRetainedDestinationChecks(area: HTMLElement, { api, goalTit
             (proposal, focus) => showConfirmation(item, check, review, proposal, focus), focus => {
               withFocus(review, () => { clearOffer(); return check; }, focus);
               publish('Removal review is unavailable. Check the item again.');
-            });
+            }, retire);
         });
       }, () => reportCheck('Saved item check unavailable.'));
     });
@@ -197,7 +208,7 @@ export function mountRetainedDestinationChecks(area: HTMLElement, { api, goalTit
   expanded.addEventListener('click', () => {
     if (disposed || !active()) return;
     if (!panel.hidden) {
-      const retiring = acknowledgement;
+      const retiring = !busy ? acknowledgement : undefined;
       ++generation;
       busy = false;
       panel.hidden = true;
@@ -205,7 +216,7 @@ export function mountRetainedDestinationChecks(area: HTMLElement, { api, goalTit
       clearOffer();
       rows.replaceChildren();
       checkButtons.clear();
-      if (retiring) void api.cancel(retiring.operation, retiring.consent).catch(() => {});
+      if (retiring) retire(retiring);
       return;
     }
     panel.hidden = false;
@@ -227,7 +238,7 @@ export function mountRetainedDestinationChecks(area: HTMLElement, { api, goalTit
       elements.abort();
       const retiring = acknowledgement;
       clearOffer();
-      if (retiring && !busy) void api.cancel(retiring.operation, retiring.consent).catch(() => {});
+      if (retiring && !busy) retire(retiring);
       root.remove();
     },
   };

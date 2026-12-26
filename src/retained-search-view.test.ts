@@ -588,7 +588,7 @@ it.each(areas)('keeps the newer destination outcome during a late %s library res
     screen.press('Check');
     await flush();
     expect(api.check).toHaveBeenCalledExactlyOnceWith(operation);
-    expect(screen.host.querySelector('li')?.textContent).toContain(failed ? 'still kept' : 'currently saved');
+    expect(screen.host.querySelector('.retained-destinations li')?.textContent).toContain(failed ? 'still kept' : 'currently saved');
     if (failed) {
       screen.press('Remove check reference');
       await flush();
