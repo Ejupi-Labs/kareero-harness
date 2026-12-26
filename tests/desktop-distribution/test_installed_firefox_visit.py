@@ -2,6 +2,7 @@
 
 import copy
 from contextlib import nullcontext
+import importlib.util
 import json
 from pathlib import Path
 import tempfile
@@ -411,6 +412,67 @@ class FirefoxTransferTests(unittest.TestCase):
                                                           call('firefox-original-editor-opened'),
                                                           call('firefox-listing-returned')])
                 else:
+                    window.click.assert_not_called()
+                    mark.assert_called_once_with('firefox-prepare-focused')
+
+    def test_linked_packet_wait_stops_on_a_settled_time_disagreement(self):
+        visit = self.visit
+        stamp = '2026-04-20T08:30:45.123Z'
+        stale_stamp = '2026-04-20T08:30:46.123Z'
+        original = visit.ObservedListing('123e4567-e89b-42d3-a456-426614174001', 'a' * 64)
+        reason = 'firefox-original-editor'
+        exact = self.linked_packet_rows(stamp, original.receipt_id)
+        stale = self.linked_packet_rows(stale_stamp, original.receipt_id)
+        opened = self.linked_packet_rows(stamp, original.receipt_id, opened=True)
+        loading = [exact[0], record('Loading the listing and saved versions…', role='paragraph'), exact[-1]]
+        clock = SimpleNamespace()
+        location = Path(__file__).with_name('installed_desktop_window.py')
+        spec = importlib.util.spec_from_file_location('_firefox_desktop_window', location)
+        desktop = importlib.util.module_from_spec(spec)
+        repository = SimpleNamespace(GLib=SimpleNamespace(Error=RuntimeError))
+        with patch.dict(sys.modules, {'pyatspi': SimpleNamespace(), 'gi': SimpleNamespace(repository=repository),
+                                      'gi.repository': repository}):
+            spec.loader.exec_module(desktop)
+
+        for condition, first, may_wait in (
+            ('loading', loading, True),
+            ('stale time', stale, False),
+            ('exact time plus conflicting visible time', [*exact[:5], stale[4], *exact[5:]], False),
+        ):
+            with self.subTest(condition=condition):
+                window, mark, blank, focus = Mock(), Mock(), Mock(), Mock()
+                window.snapshot.side_effect = [first, exact, opened]
+                window.wait.side_effect = desktop.Window.wait.__get__(window)
+                clock.monotonic = Mock(side_effect=[0, 0, 0, 16])
+                clock.sleep = Mock()
+                with patch.object(desktop, 'time', clock), patch.dict(sys.modules, {
+                    'installed_desktop_window': desktop,
+                    'installed_inbox_window': SimpleNamespace(LINKED=inbox_window.LINKED, linked_focus=focus),
+                    'installed_first_fact': SimpleNamespace(empty_application=blank),
+                }):
+                    if may_wait:
+                        visit.open_linked_application(window, stamp, original, mark)
+                    else:
+                        with self.assertRaisesRegex(check.CheckFailure, '^' + reason + '$'):
+                            visit.open_linked_application(window, stamp, original, mark)
+
+                self.assertEqual(window.key.call_args_list, [call('Shift+Tab', 'firefox-prepare-focus'),
+                                                             call('Return', reason)])
+                if may_wait:
+                    self.assertEqual(window.snapshot.call_count, 3)
+                    clock.sleep.assert_called_once_with(0.10)
+                    window.disclose.assert_called_once_with('Original listing', reason)
+                    blank.assert_called_once_with(window, visit.require, check_answers=True, reason=reason)
+                    window.click.assert_called_once_with('Back to listing', 'firefox-listing-return')
+                    self.assertEqual(mark.call_args_list, [call('firefox-prepare-focused'),
+                                                          call('firefox-original-editor-opened'),
+                                                          call('firefox-listing-returned')])
+                else:
+                    window.snapshot.assert_called_once_with()
+                    clock.sleep.assert_not_called()
+                    window.disclose.assert_not_called()
+                    window.observe.assert_not_called()
+                    blank.assert_not_called()
                     window.click.assert_not_called()
                     mark.assert_called_once_with('firefox-prepare-focused')
 
