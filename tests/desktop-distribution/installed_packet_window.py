@@ -8,7 +8,7 @@ import signal
 import subprocess
 import time
 from installed_packet_question import QUESTION, answers, field_candidates, field_choices, field_reason, focused_control, form_name, owns_keyboard, reach_answer, reach_field
-from installed_form_reader import form_observation, fresh_snapshot, tree_index
+from installed_form_reader import HISTORY_DIAGNOSTIC, HISTORY_FAULTS, form_observation, fresh_snapshot, tree_index
 
 import pyatspi
 from gi.repository import GLib
@@ -943,11 +943,13 @@ class Window:
             try:
                 yield
             except CheckFailure as failed:
-                if failed.args == ("packet-form-reader-unavailable",):
-                    raise CheckFailure("reopen-packet-history-reader-" + stage) from None
+                for detail in ("unavailable", *HISTORY_FAULTS):
+                    if failed.args == ("packet-form-reader-" + detail,):
+                        suffix = "" if detail == "unavailable" else "-" + detail
+                        raise CheckFailure("reopen-packet-history-reader-" + stage + suffix) from None
                 raise
 
-        with form_observation(self):
+        with form_observation(self, diagnostic=HISTORY_DIAGNOSTIC):
             with history_reader("discovery"):
                 self.wait(exact_history, "reopen-packet-history")
             with history_reader("movement"):
