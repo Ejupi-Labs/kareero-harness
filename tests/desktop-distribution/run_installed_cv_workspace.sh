@@ -2,14 +2,22 @@
 # Keep the verified ordinary archive available for the two cross-checks.
 set -euo pipefail
 umask 077
-[[ "$#" == 2 || ( "$#" == 3 && $3 == campaign-original ) ]]
+[[ "$#" == 2 || "$#" == 3 ]]
 ordinary=$1
 revision=$2
+visit=${3:-}
 run_campaign=no
-if [[ "$#" == 3 ]]; then run_campaign=yes; fi
 driver=tests/desktop-distribution
 [[ $GITHUB_EVENT_NAME == workflow_dispatch && $GITHUB_RUN_ATTEMPT == 1 && $CHECK_ENVIRONMENT == github-hosted ]]
-[[ $GITHUB_REPOSITORY == Ejupi-Labs/kareero-harness && $GITHUB_REF == refs/heads/feature/verify-original-saved-cv ]]
+[[ $GITHUB_REPOSITORY == Ejupi-Labs/kareero-harness ]]
+case "$GITHUB_REF" in
+    refs/heads/feature/verify-original-saved-cv)
+        [[ "$#" == 2 || $visit == campaign-original ]] ;;
+    refs/heads/feature/read-the-original-cv-in-a-saved-campaign-packet)
+        [[ $visit == word-copy ]] ;;
+    *) exit 1 ;;
+esac
+if [[ "$#" == 3 ]]; then run_campaign=yes; fi
 [[ $RUNNER_ENVIRONMENT == github-hosted && $RUNNER_OS == Linux && $RUNNER_ARCH == X64 ]]
 [[ $(id -u) != 0 && $(uname -m) == x86_64 && $EXPECTED_REVISION == "$revision" ]]
 grep -Fxq 'VERSION_ID="26.04"' /etc/os-release
@@ -23,6 +31,9 @@ python3 -B -m unittest discover -s "$driver" -p 'test_installed_workspace*.py'
 python3 -B -m unittest discover -s "$driver" -p 'test_installed_desktop_resources.py'
 if [[ $run_campaign == yes ]]; then
     python3 -B -m unittest discover -s "$driver" -p 'test_installed_campaign_cv*.py'
+    if [[ $visit == word-copy ]]; then
+        python3 -B -m unittest discover -s "$driver" -p 'test_installed_word*.py'
+    fi
 fi
 workspace=$(mktemp -d "$RUNNER_TEMP/kareero-inspection.XXXXXXXXXX")
 trap 'rm -rf -- "$workspace"' EXIT
@@ -93,11 +104,11 @@ verify_account() (
     record=$workspace/$mode.retired
     [[ ! -e $record && ! -L $record ]] || exit 97
     if [[ $mode != passive ]]; then
-        [[ $mode == create-workspace || $mode == continue-to-today || $mode == campaign-original ]]
+        [[ $mode == create-workspace || $mode == continue-to-today || $mode == campaign-original || $mode == word-copy ]]
         time_limit=480s memory=4G tasks=256
     fi
-    if [[ $mode == campaign-original ]]; then
-        [[ ${run_campaign:-no} == yes ]]
+    if [[ $mode == campaign-original || $mode == word-copy ]]; then
+        [[ ${run_campaign:-no} == yes && $mode == "$visit" ]]
         time_limit=920s
         case_sources+=("${campaign_sources[@]}")
     fi
@@ -176,7 +187,7 @@ verify_account() (
     done
     sudo -n install -o root -m 0440 -g "$account" "$archive" "$stage/$name"
     sudo -n install -o root -m 0440 -g "$account" "$receipt" "$stage/package.json"
-    if [[ $mode == campaign-original ]]; then
+    if [[ $mode == campaign-original || $mode == word-copy ]]; then
         printf '%s\n' "$uid" >"$workspace/source-input-account"
         sudo -n install -o root -m 0440 -g "$account" "$workspace/source-input-account" "$stage/source-input-account"
         sudo -n install -o root -m 0550 -g "$account" "$native" "$stage/source-input-native"
@@ -202,7 +213,7 @@ verify_account() (
         done
         sudo -n cmp -s "$archive" "$stage/$name"
         sudo -n cmp -s "$receipt" "$stage/package.json"
-        if [[ $mode == campaign-original ]]; then
+        if [[ $mode == campaign-original || $mode == word-copy ]]; then
             for path in source-input-account source-input-native; do
                 sudo -n test -f "$stage/$path"
                 sudo -n test ! -L "$stage/$path"
@@ -217,7 +228,7 @@ verify_account() (
     verify_stage
     if [[ $mode == passive ]]; then
         arguments=("$stage/installed_cv_workspace.py" run "$stage/$name" "$stage/package.json" "$revision" "$tree" "$digest")
-    elif [[ $mode == campaign-original ]]; then
+    elif [[ $mode == campaign-original || $mode == word-copy ]]; then
         arguments=("$stage/installed_campaign_cv_visit.py" run "$stage/$name" "$stage/package.json" "${campaign_pins[@]}")
     else
         arguments=("$stage/installed_workspace_visit.py" run "$stage/$name" "$stage/package.json" "${pins[@]}" "$mode")
@@ -276,6 +287,12 @@ done
 if [[ ${run_campaign:-no} == yes && $status == 0 ]]; then
     campaign_sources=("$driver/installed_campaign_cv_visit.py" "$driver/installed_campaign_cv_records.py"
                       "$driver/installed_campaign_cv_window.py" tests/linux-saved-cv/published_save_records.py)
+    variant=()
+    if [[ $visit == word-copy ]]; then
+        variant=(word-copy)
+        campaign_sources+=("$driver/installed_word_folder.py" "$driver/installed_word_copy_records.py"
+                           "$driver/installed_word_copy_window.py" "$driver/installed_word_copy_visit.py")
+    fi
     [[ -z $(git status --porcelain --untracked-files=all) ]]
     export CARGO_TARGET_DIR="$PWD/src-tauri/target" CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0
     cargo metadata --manifest-path "$PWD/src-tauri/Cargo.toml" --locked --no-deps --format-version 1 >"$workspace/source-metadata.json"
@@ -290,23 +307,24 @@ if [[ ${run_campaign:-no} == yes && $status == 0 ]]; then
     grep -Eq '^test result: ok\. 4 passed; 0 failed; 0 ignored; 0 measured; [0-9]+ filtered out;' "$workspace/source-tests.log"
     [[ -z $(git status --porcelain --untracked-files=all) ]]
     campaign_bindings() {
-        python3 -B "$driver/installed_campaign_cv_visit.py" bindings "$PWD" "$revision" "$tree" "$archive" "$ordinary" "$receipt" "$native"
+        python3 -B "$driver/installed_campaign_cv_visit.py" bindings "$PWD" "$revision" "$tree" "$archive" "$ordinary" "$receipt" "$native" "${variant[@]}"
     }
     campaign_binding=$(campaign_bindings)
     read -r -a campaign_pins <<<"$campaign_binding"
-    [[ ${#campaign_pins[@]} == 11 && ${campaign_pins[10]} == "$native_digest"
+    [[ ${#campaign_pins[@]} == "$((11 + ${#variant[@]}))" && ${campaign_pins[10]} == "$native_digest"
+        && ${campaign_pins[11]:-} == "${variant[0]:-}"
         && "${campaign_pins[*]:0:9}" == "${pins[*]}" ]]
     verify_sources
     [[ $(campaign_bindings) == "$campaign_binding" ]]
     set +e
-    verify_account campaign-original >"$workspace/campaign-original.carrier.log" 2>&1
+    verify_account "$visit" >"$workspace/$visit.carrier.log" 2>&1
     code=$?
     set -e
-    retirement_proven campaign-original "$code" || code=97
+    retirement_proven "$visit" "$code" || code=97
     verify_sources
     [[ $(campaign_bindings) == "$campaign_binding" ]]
     summary=0
-    python3 -B "$driver/installed_campaign_cv_visit.py" summarize "$workspace/campaign-original.result.json" "$code" "${campaign_pins[@]}" || summary=$?
+    python3 -B "$driver/installed_campaign_cv_visit.py" summarize "$workspace/$visit.result.json" "$code" "${campaign_pins[@]}" || summary=$?
     if [[ $code == 97 ]]; then status=97; elif [[ $code != 0 || $summary != 0 ]]; then status=1; fi
 fi
 exit "$status"

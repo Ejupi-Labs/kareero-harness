@@ -203,6 +203,13 @@ input[readonly], textarea[readonly] { background: var(--soft); }
 [data-saved-cv-paragraph] { margin: 0; white-space: pre-wrap; unicode-bidi: plaintext; }
 [data-saved-cv-paragraph="title"] { font-weight: 600; }
 .saved-cv-text .saved-cv-attribution { margin: .2rem 0 0; color: var(--muted); font-size: .925rem; overflow-wrap: anywhere; }
+.saved-packet-cv-reader .saved-cv-text .saved-cv-attribution {
+  margin: .25rem 0 0;
+  color: var(--muted);
+  font-size: .9375em;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
 .saved-cv-text > .button { margin-block-end: 1rem; }
 .saved-cv-text > .button[hidden] { display: none; }
 [data-saved-cv-passage-review] {
@@ -445,6 +452,21 @@ textarea[data-material-focus="excerpt"] { margin-block-start: .4rem; }
 .campaign-document-packet { overflow-wrap: anywhere; }
 .campaign-document-packet :is(.button, input, select, [tabindex="-1"]) { scroll-margin-block: max(8px, .75rem); }
 .campaign-document-packet .button { margin: .65rem .85rem .65rem 0; max-width: 100%; }
+.campaign-document-packet .button[data-packet-focus="save"] {
+  display: block;
+  inline-size: fit-content;
+  margin-inline: 0;
+  white-space: normal;
+}
+.campaign-document-packet .packet-review-members { margin-block: 1em; }
+.campaign-document-packet .packet-review-members > [role="listitem"] + [role="listitem"] { margin-block-start: .6rem; }
+.campaign-document-packet .packet-review-members > [role="listitem"] > p {
+  border-inline-start: 2px solid var(--border);
+  margin: 0;
+  padding-inline-start: .75rem;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .campaign-document-packet .packet-entry-reason { margin: 0; padding: .5rem; }
 .campaign-document-packet .packet-file, .campaign-document-packet .packet-record {
   margin-block: 1rem; padding-block-start: 1rem; border-top: 1px solid var(--border);
@@ -453,14 +475,58 @@ textarea[data-material-focus="excerpt"] { margin-block-start: .4rem; }
 .campaign-document-packet .packet-file-choice input {
   width: max(24px, 1.25rem); height: max(24px, 1.25rem); margin: 0; padding: 0;
 }
-.campaign-document-packet .packet-file-choice p { line-height: 1.4; }
-.campaign-document-packet .packet-file-choice span { display: block; color: var(--muted); }
 .campaign-document-packet .packet-file label { display: block; margin-block: .7rem; }
-.campaign-document-packet .packet-file select { display: block; color-scheme: light dark; }
+.campaign-document-packet .packet-file-choice label { white-space: pre-line; margin: 0; line-height: 1.4; overflow-wrap: anywhere; }
+.campaign-document-packet .packet-file-roles {
+  min-inline-size: 0;
+  margin: .75rem 0 0;
+  padding: .5rem .85rem;
+  border: 1px solid var(--border);
+}
+.campaign-document-packet .packet-file-roles legend { padding-inline: .25rem; font-weight: 600; }
+.campaign-document-packet .packet-file-role {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: .7rem;
+  margin-block: .55rem;
+}
+.campaign-document-packet .packet-file-role input {
+  inline-size: max(24px, 1.25rem);
+  block-size: max(24px, 1.25rem);
+  margin: 0;
+  color-scheme: light dark;
+}
+.campaign-document-packet .packet-file-role label { margin: 0; line-height: 1.4; }
 .campaign-document-packet .packet-held p + p { margin-top: .5rem; }
 .campaign-document-packet .packet-record ul { margin-block: .5rem; padding-inline-start: 1.4rem; }
 .campaign-document-packet h2 { margin-block-end: max(8px, .5rem); }
 .campaign-document-packet .packet-record li + li { margin-top: .6rem; }
+.campaign-document-packet .saved-packet-cv-reader { margin: .6rem 0 1rem; padding: .8rem 1rem; border-inline-start: 2px solid var(--border); min-inline-size: 0; }
+.campaign-document-packet .saved-packet-cv-reader [tabindex="-1"]:focus { outline: 3px solid var(--focus); outline-offset: 3px; }
+.campaign-document-packet .saved-packet-cv-reader .saved-cv-text p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.saved-packet-cv-reader { overflow-wrap: anywhere; }
+.packet-cv-sources { margin-block: 1rem; padding-block-start: .75rem; border-block-start: 1px solid var(--border); min-inline-size: 0; }
+.packet-cv-sources nav ul { padding-inline-start: 1.35rem; }
+.packet-cv-sources nav li + li { margin-block-start: .35rem; }
+.packet-cv-sources section + section { margin-block-start: 1.25rem; }
+.packet-cv-sources [data-packet-cv-source-text] { max-inline-size: 72ch; white-space: pre-wrap; overflow-wrap: anywhere; }
+.packet-cv-sources details p { overflow-wrap: anywhere; }
+.saved-packet-cv-reader > h3 + p { margin-block: .35rem; }
+.saved-packet-cv-reader > details { color: var(--muted); font-size: .925rem; }
+.saved-packet-cv-reader > details > summary { cursor: pointer; width: fit-content; max-width: 100%; padding-block: .45rem; }
+.saved-packet-cv-reader .saved-cv-supporting-details { margin-block-start: .4rem; padding-block-start: .4rem; }
+.saved-packet-cv-reader .packet-cv-actions { display: flex; flex-wrap: wrap; gap: .75rem; }
+.saved-packet-cv-reader .packet-cv-actions:not(:empty) { margin-block: .75rem; }
+.saved-packet-cv-reader .packet-cv-actions .button { margin: 0; min-inline-size: 0; }
+.saved-packet-cv-reader .packet-word-copy { margin-block: .75rem; padding: .8rem 1rem; border: 1px solid var(--border); min-inline-size: 0; }
+.saved-packet-cv-reader .packet-word-copy h4 { margin-block: 0 .45rem; }
+.saved-packet-cv-reader .packet-word-copy label { line-height: 1.5; }
+.saved-packet-cv-reader .packet-word-copy input[type="checkbox"] {
+  width: max(24px, 1.25rem); height: max(24px, 1.25rem); margin: 0; margin-inline-end: .4rem; padding: 0;
+}
+.saved-packet-cv-reader [data-draft-comparison] > p:first-child { width: fit-content; max-width: 100%; }
+
 :is(.campaign-document-packet, .history-draft-staging, .prior-application-report) .button[aria-disabled="true"] { background: var(--soft); color: var(--muted); border-color: var(--border); cursor: not-allowed; }
 .prior-application-report[aria-busy="true"] .button[aria-disabled="true"] { cursor: wait; }
 .history-draft-staging, .campaign-document-packet > section, .history-draft-staging > section { margin-top: 1.75rem; }

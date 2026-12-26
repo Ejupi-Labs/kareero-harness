@@ -3,6 +3,8 @@
 import ast
 import inspect
 import json
+from pathlib import Path
+import subprocess
 import sys
 import unittest
 from types import SimpleNamespace
@@ -14,6 +16,157 @@ if sys.platform == 'linux':
 
 @unittest.skipUnless(sys.platform == 'linux', 'The installed journey uses a disposable Linux service.')
 class VisitControls(unittest.TestCase):
+    def test_only_the_reviewed_manual_branch_can_choose_each_installed_route(self):
+        source = Path(__file__).with_name('run_installed_cv_workspace.sh').read_text()
+        gate, separator, _ = source.partition('[[ $RUNNER_ENVIRONMENT')
+        self.assertTrue(separator)
+        original = 'feature/verify-original-saved-cv'
+        saved = 'feature/read-the-original-cv-in-a-saved-campaign-packet'
+
+        def admitted(branch, *mode, **override):
+            env = dict(GITHUB_REPOSITORY='Ejupi-Labs/kareero-harness',
+                       GITHUB_REF='refs/heads/' + branch, CHECK_ENVIRONMENT='github-hosted',
+                       GITHUB_EVENT_NAME='workflow_dispatch', GITHUB_RUN_ATTEMPT='1')
+            env.update(override)
+            command = gate + '\n' + 'printf "%s" "$visit"'
+            run = subprocess.run(['/bin/bash', '-c', command, 'gate', 'archive', 'revision', *mode],
+                                 env=env, capture_output=True, timeout=3, text=True)
+            return run.stdout if run.returncode == 0 else None
+
+        self.assertEqual(admitted(original, 'campaign-original'), 'campaign-original')
+        self.assertEqual(admitted(saved, 'word-copy'), 'word-copy')
+        for branch, mode in ((original, 'word-copy'), (saved, 'campaign-original'),
+                             ('main', 'word-copy'), (saved + '-other', 'word-copy')):
+            self.assertIsNone(admitted(branch, mode))
+        self.assertIsNone(admitted(saved))
+        self.assertIsNone(admitted(saved, 'word-copy', 'campaign-original'))
+        for key, value in (('GITHUB_EVENT_NAME', 'pull_request'), ('GITHUB_RUN_ATTEMPT', '2'),
+                           ('GITHUB_REPOSITORY', 'fork/repo'), ('CHECK_ENVIRONMENT', 'other')):
+            self.assertIsNone(admitted(saved, 'word-copy', **{key: value}))
+
+    def test_word_copy_pin_and_receipt_cannot_be_read_as_the_original_visit(self):
+        legacy = ('1' * 40, '2' * 40, *[str(index) * 64 for index in range(1, 10)])
+        ordinary = visit.Pins.parse(legacy)
+        copy = visit.Pins.parse((*legacy, 'word-copy'))
+        self.assertEqual(ordinary.values(), legacy)
+        self.assertEqual(copy.values(), (*legacy, 'word-copy'))
+        for values in ((*legacy, 'another-mode'), (*legacy, 'word-copy', 'extra')):
+            with self.assertRaises(RuntimeError):
+                visit.Pins.parse(values)
+        observed = visit.Progress('word-copy')
+        for phase in visit.WORD_PHASES:
+            observed.mark(phase)
+        report = visit.result(copy, observed, passed=True, outer=True)
+        self.assertEqual(report['schema'], 'installed-linux-word-copy-v1')
+        self.assertEqual(report['variant'], 'word-copy')
+        self.assertEqual(report['observations'][:2], ['passive-installation', 'extraction-removed'])
+        self.assertEqual(report['observations'][-2:], ['installation-preserved', 'service-processes-retired'])
+        visit.validate_result(report, copy, 0, outer=True)
+        for changed, pins in ((report, ordinary), (dict(report, variant='other'), copy),
+                              (dict(report, observations=[phase for phase in report['observations']
+                                                          if phase != 'word-copy-cancelled']), copy)):
+            with self.assertRaises(RuntimeError):
+                visit.validate_result(changed, pins, 0, outer=True)
+
+    def test_only_the_word_copy_mode_binds_and_stages_the_new_observers(self):
+        legacy = ('1' * 40, '2' * 40, *[str(index) * 64 for index in range(1, 10)])
+        for mode, extras in ((None, ()), ('word-copy', ('installed_word_folder.py', 'installed_word_copy_records.py',
+                'installed_word_copy_window.py', 'installed_word_copy_visit.py'))):
+            pins = visit.Pins.parse((*legacy, mode) if mode else legacy)
+            with self.subTest(mode=mode):
+                self.assertEqual(visit.staged_sources(pins), (*visit.EXTRA_NAMES, *extras))
+        for source in ('test_installed_word_folder.py', 'test_installed_word_copy_records.py',
+                       'test_installed_word_copy_window.py', 'test_installed_word_copy_visit.py'):
+            self.assertIn('tests/desktop-distribution/' + source, visit.WORD_CONTROL_SOURCES)
+
+    def test_unconfirmed_packet_review_reason_belongs_only_to_the_bound_word_copy(self):
+        for variant in (None, 'word-copy'):
+            pins = SimpleNamespace(variant=variant, fields=lambda: {'syntheticPin': 'a' * 64})
+            progress = visit.Progress(variant)
+            bound = progress.expected.index('campaign-file-bound') + 1
+            for length in (bound - 1, bound, bound + 1):
+                with self.subTest(variant=variant, length=length):
+                    progress.phases = list(progress.expected[:length])
+                    progress.reason = 'word-copy-review-unconfirmed'
+                    result = visit.result(pins, progress, passed=False)
+                    self.assertEqual(result['reason'], progress.reason if variant and length == bound else 'receipt')
+
+    def test_pre_packet_activation_refusals_do_not_escape_file_binding(self):
+        from installed_word_copy_window import LIBRARY_REASONS, PRE_PACKET_REASONS
+
+        self.assertEqual(len(PRE_PACKET_REASONS), 12)
+        self.assertEqual(LIBRARY_REASONS, {'word-copy-library-' + phase for phase in
+                                         ('heading', 'file', 'caption', 'checkbox', 'selection', 'cv',
+                                          'role-group', 'role-group-unchecked-present', 'role-group-checked-missing',
+                                          'role-group-checked-duplicate', 'role-group-scope', 'role-group-parent',
+                                          'role-group-state', 'role-group-caption',
+                                          'role-labels', 'role-options', 'role-option-label',
+                                          'role-initial', 'role-pinned', 'role-focus')})
+        for word_copy in (False, True):
+            mode = 'word-copy' if word_copy else None
+            pins = SimpleNamespace(variant=mode, fields=lambda: {'syntheticPin': 'a' * 64})
+            for reason in PRE_PACKET_REASONS | LIBRARY_REASONS:
+                progress = visit.Progress(mode)
+                bound = progress.expected.index('campaign-file-bound') + 1
+                for length in (bound - 1, bound, bound + 1):
+                    with self.subTest(word_copy=word_copy, reason=reason, length=length):
+                        progress.phases = list(progress.expected[:length])
+                        progress.reason = reason
+                        report = visit.result(pins, progress, passed=False)
+                        self.assertEqual(report['reason'], reason if word_copy and length == bound else 'receipt')
+            progress = visit.Progress(mode)
+            bound = progress.expected.index('campaign-file-bound') + 1
+            progress.phases = list(progress.expected[:bound])
+            for unknown in ('word-copy-library-role-unknown', 'word-copy-library-role-focus native-value'):
+                progress.reason = unknown
+                self.assertEqual(visit.result(pins, progress, passed=False)['reason'], 'receipt')
+
+    def test_initial_failures_stay_with_their_own_visit(self):
+        for mode, foreign in ((None, visit.WORD_INITIAL_TREE_REASONS), ('word-copy', visit.INITIAL_TREE_REASONS)):
+            pins = SimpleNamespace(variant=mode, fields=lambda: {'syntheticPin': 'a' * 64})
+            for reason in foreign:
+                with self.subTest(mode=mode, reason=reason):
+                    progress = visit.Progress(mode)
+                    progress.mark('birth-verified')
+                    progress.reason = reason
+                    report = visit.result(pins, progress, passed=False)
+                    self.assertEqual(report['reason'], 'receipt')
+                    with self.assertRaises(RuntimeError):
+                        visit.validate_result(dict(report, reason=reason), pins, 1)
+
+    def test_word_tree_refusals_are_closed_and_require_the_exact_birth_prefix(self):
+        for mode in (None, 'word-copy'):
+            pins = SimpleNamespace(variant=mode, fields=lambda: {'syntheticPin': 'a' * 64})
+            for reason in ('word-copy-startup-tree', 'word-copy-input-tree', 'word-copy-unknown-tree'):
+                progress = visit.Progress(mode)
+                for length in (0, 1, 2):
+                    with self.subTest(mode=mode, reason=reason, length=length):
+                        progress.phases = list(progress.expected[:length])
+                        progress.reason = reason
+                        report = visit.result(pins, progress, passed=False)
+                        accepted = mode == 'word-copy' and length == 1 and reason != 'word-copy-unknown-tree'
+                        self.assertEqual(report['reason'], reason if accepted else 'receipt')
+                        if accepted:
+                            visit.validate_result(report, pins, 1)
+                        else:
+                            with self.assertRaises(RuntimeError):
+                                visit.validate_result(dict(report, reason=reason), pins, 1)
+
+    def test_word_copy_failures_are_content_free_and_scoped_to_the_current_actor(self):
+        pins = SimpleNamespace(variant='word-copy', fields=lambda: {'syntheticPin': 'a' * 64})
+        count = visit.WORD_PHASES.index('word-copy-packet-bound') + 1
+        for size in (count - 1, count):
+            observed = visit.Progress('word-copy')
+            observed.phases = list(visit.WORD_PHASES[:size])
+            observed.reason = 'word-folder-owner'
+            report = visit.result(pins, observed, passed=False)
+            self.assertEqual(report['reason'], 'receipt' if size < count else 'word-folder-owner')
+            with self.assertRaises(RuntimeError):
+                visit.validate_result(dict(report, reason='word-folder-owner private-value'), pins, 1)
+            if size < count:
+                with self.assertRaises(RuntimeError):
+                    visit.validate_result(dict(report, reason='word-folder-owner'), pins, 1)
+
     def test_only_the_initial_application_session_requires_empty_today(self):
         calls = sorted((node for node in ast.walk(ast.parse(inspect.getsource(visit.desktop_visit)))
                         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)

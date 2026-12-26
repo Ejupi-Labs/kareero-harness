@@ -2,7 +2,7 @@ import { distinctGeneratedVersion, validDocument } from './campaign-material-doc
 import { exactOperation, validDraftContext, validOperation, type DraftView, type ExportReceipt } from './campaign-cv-draft';
 import type { MaterialReview, MaterialOperation, Paragraph } from './campaign-reviewed-material';
 import type { SavedDocument } from './career-documents';
-import { isGoalId, type Invoke } from './local-goals';
+import { isGoalId } from './local-goals';
 import type { SavedBinding, SavedOpportunity } from './saved-cv-inspection-contract';
 import { trimUnicodeWhitespace } from './unicode-whitespace';
 
@@ -64,11 +64,16 @@ export function bindInspectionNavigation(win: Window, ready: () => Promise<boole
   inspectionNavigation.set(win, ready);
   return () => { if (inspectionNavigation.get(win) === ready) inspectionNavigation.delete(win); };
 }
-async function navigationReady(): Promise<boolean> {
+export async function savedCvInspectionNavigationReady(): Promise<boolean> {
   const win = inspectionWindow();
   if (!win) return false;
   const ready = inspectionNavigation.get(win);
-  return !ready || await ready();
+  try { return !ready || await ready(); }
+  catch { return false; }
+}
+
+export function savedCvInspectionEnabled(): boolean {
+  return !!inspectionWindow();
 }
 
 function inspectionWindow() {
@@ -276,11 +281,13 @@ function confirmsAttempt(confirmation: PassageConfirmation, attempt: PassageAtte
 
 // One owner per mounted material workspace or goal History. Retain the review
 // occurrences for attribution checks; the native read owns saved document bytes.
+type ReceiptCall = (command: string, args: Record<string, unknown>) => Promise<unknown>;
+
 export class SavedCvReceipts {
   private readonly records = new Map<string, RecordOfSave>();
   private readonly pendingPassages = new Map<string, PassageAttempt>();
 
-  constructor(private readonly goalId: string, private readonly invoke: Invoke, private readonly deadlineMs = 10_000) {}
+  constructor(private readonly goalId: string, private readonly invoke: ReceiptCall, private readonly deadlineMs = 10_000) {}
 
   last(id: string) { return this.records.get(id)?.document; }
   held(id: string) { return !!this.records.get(id)?.held; }
@@ -484,7 +491,7 @@ export class SavedCvReceipts {
         };
         passageWaiting = signal;
         try {
-          if (!await navigationReady() || !active() || passageWaiting !== signal) return inspectionUnavailable;
+          if (!await savedCvInspectionNavigationReady() || !active() || passageWaiting !== signal) return inspectionUnavailable;
           if (action.action !== 'check' && this.pendingPassages.has(id)) return inspectionUnavailable;
           if ((action.action === 'cancel' || action.action === 'confirm') &&
             (passageOffer !== offer || !releasePassage || passageOffers.get(win) !== releasePassage)) return inspectionUnavailable;
@@ -560,7 +567,7 @@ export class SavedCvReceipts {
         const controller = new AbortController();
         inspecting = controller;
         try {
-          if (!await navigationReady() || !inspectionCurrent(original, owned) || controller.signal.aborted) return inspectionUnavailable;
+          if (!await savedCvInspectionNavigationReady() || !inspectionCurrent(original, owned) || controller.signal.aborted) return inspectionUnavailable;
           const response = await this.request(checkInspection, input, controller.signal);
           if (controller.signal.aborted || !inspectionCurrent(original, owned)) return inspectionUnavailable;
           if (keys(response, 'state', 'binding') && (response.state === 'setup_available' ||
@@ -587,7 +594,7 @@ export class SavedCvReceipts {
         inspectionSetups.set(win, { record, retire: ready.retire });
         const active = () => consent === ready && !controller.signal.aborted && inspectionCurrent(original, owned);
         try {
-          if (!await navigationReady() || !active()) { ready.retire(); return inspectionUnavailable; }
+          if (!await savedCvInspectionNavigationReady() || !active()) { ready.retire(); return inspectionUnavailable; }
           const response = await this.request(setupInspection, { action: 'prepare', reference: input }, controller.signal, discardPrepared);
           const token = preparedToken(response);
           if (active() && token && keys(response, 'state', 'workspace', 'confirmationId', 'binding') &&
@@ -616,7 +623,7 @@ export class SavedCvReceipts {
             const result = await cancelToken(confirmationId, controller.signal);
             return !controller.signal.aborted && inspectionCurrent(ready.proof, owned) ? result : inspectionUnavailable;
           }
-          if (!await navigationReady() || !inspectionCurrent(ready.proof, owned) || controller.signal.aborted) {
+          if (!await savedCvInspectionNavigationReady() || !inspectionCurrent(ready.proof, owned) || controller.signal.aborted) {
             void cancelToken(confirmationId);
             return inspectionUnavailable;
           }

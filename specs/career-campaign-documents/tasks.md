@@ -56,9 +56,30 @@
 - [ ] Run the focused and full checks in the [plan](plan.md#resume-the-captured-listing-documents). Obtain independent acceptance of the mounted Direct to Agent to Direct comparison, including the negative controls and exact command counts.
 - [ ] Exercise the separate installed cold-reopen comparisons on the exact candidate. Compare stored versions and session selection, lost reply and changed evidence recovery, readable focus, keyboard and pointer access and actual spoken status. Record each result and remaining cross-product or release gate independently.
 
+## Read the original CV from a saved Campaign packet
+
+- [ ] **T006** Obtain independent review of [FR-005 through FR-008](spec.md#read-the-original-cv-from-a-saved-campaign-packet), the [packet-bound native interface](contracts/packet-document-identity.md#passive-native-interface), [implementation plan](plan.md#read-the-original-cv-from-a-saved-campaign-packet) and [verification matrix](acceptance.md#verify-the-original-cv-from-a-saved-campaign-packet). Confirm the original generic save route, the frozen eligibility evidence, passive command registration and the existing draft-claim refusal (FR-005, FR-006, FR-008).
+- [ ] **T007** Add failing native tests using saved Campaign packets and actual generated-file evidence. Cover distinct same-name and identical-byte versions, native receipt and ordered-member crossing, original generic saves, different current draft or assessment, invalid scope, role, source, malformed file and missing or changed retained evidence. Verify no file, database, claim or authority changes and retain existing receipt and History refusals (FR-005, FR-006, FR-008).
+- [ ] **T008** Implement the two passive packet-bound commands and read-only evidence join. Reuse the original material lookup and verified stored bytes and the bounded plain DOCX comparator. Recheck the packet and original evidence each time. Run the new native tests and established materials, packet, receipt, inspection and permission regressions (FR-005, FR-006, FR-008).
+- [ ] **T009** Add failing renderer tests on the shared packet controller and both real Campaign entry mounts. Verify accessible member identification, exact original and comparison responses, unavailable reasons, focus and Back, duplicate and outdated activations, both read boundaries, navigation and disposal, unchanged choices and pending recovery, and preserved channel controls (FR-005 through FR-008).
+- [ ] **T010** Implement the dedicated reader and shared composition with local styles and ownership. Exercise the focused and full renderer suites, TypeScript check and build, including both route and existing packet return regressions. Confirm no request starts on entry and no original member or current pending operation is implicitly replaced (FR-005 through FR-008).
+- [ ] **T011** Qualify the exact candidate through an ordinary installed desktop and independent read-only retained-record and actual DOCX checks, including a cold second entry and changed or absent file controls. Separately observe real keyboard, focus, selection, readable captions, speech and outline comparisons in both themes and text scales. Record exact candidate, evidence, retained authority and limitations, and obtain independent acceptance (FR-005 through FR-008).
+
+## Check for a newer saved wording before choosing a packet
+
+- [ ] **T012** Review [the packet and draft comparison](contracts/compare-a-packet-cv-with-the-current-draft.md) independently, then join the two original readers while preserving both command sets and their tests.
+- [ ] **T013** Start with failing tests for the original operation, current publication, stable draft and earlier packet. Implement the passive comparison in the shared reader and verify selection, interruption, ownership and return through both entries.
+- [ ] **T014** Run [the comparison matrix](acceptance.md#compare-the-chosen-cv-with-the-latest-saved-revision) against the exact product revision and verify the stored originals independently.
+
 ## Identify the selected vacancy before reviewing its documents
 
 - [ ] Obtain independent specification approval for the [selected vacancy caption](contracts/packet-document-identity.md#identify-the-selected-vacancy-before-reviewing-its-documents) before editing the picker.
 - [ ] Add failing mounted controls using the actual selected Campaign and retained Panta paths in `src/campaign-packet-row.test.ts` or its focused companions. Check individual caption semantics, exact action description and name, separate adoption confirmation, current and retired ownership, delayed responses, focus and Back.
 - [ ] Implement the separate caption and current action ownership in `src/campaign-packet-picker.ts`, using existing focus-context and styling conventions. Keep the native decision, actual packet and separate return paths unchanged.
 - [ ] Qualify the actual picker in compact and regular desktop comparisons and the [installed original-CV qualification](../inspect-saved-campaign-cv/contracts/read-the-original-word-in-the-installed-workspace.md#prove-the-selected-publication-before-opening-the-packet). Obtain independent functional and interaction evidence on the assembled candidate.
+
+## Take a copy of the exact Word files to an employer website
+
+- [x] Specify [saving a Word copy](contracts/save-a-word-copy-for-the-employer-website.md) from the reviewed Campaign packet with a separate user-selected letter, private folder choice and read-only Check.
+- [ ] Verify the actual CV and letter after changing the working draft and restarting. Check complete original bytes, intentionally omitted sections, cancellation, outstanding choices, existing folders, interruption and recovery on the supported Linux desktop.
+- [ ] Confirm Direct and Agent with keyboard and pointer in compact and enlarged layouts. Confirm the application never sends files, updates delivery status or treats a matching local copy as evidence of contact.

@@ -181,7 +181,7 @@ jobs:
       - name: Verify separate checkout provenance
         run: python3 -B tests/linux-desktop/historical-launch.seam.py
       - name: Install graphical dependencies for the two installed first choices
-        if: github.event_name == 'workflow_dispatch' && github.run_attempt == 1 && github.repository == 'Ejupi-Labs/kareero-harness' && github.ref == 'refs/heads/feature/verify-original-saved-cv'
+        if: github.event_name == 'workflow_dispatch' && github.run_attempt == 1 && github.repository == 'Ejupi-Labs/kareero-harness' && (github.ref == 'refs/heads/feature/verify-original-saved-cv' || github.ref == 'refs/heads/feature/read-the-original-cv-in-a-saved-campaign-packet')
         env:
           CHECK_ENVIRONMENT: ${{ runner.environment }}
         run: |
@@ -191,7 +191,8 @@ jobs:
       - name: Verify native package source and assemble default archive
         env:
           CHECK_ENVIRONMENT: ${{ runner.environment }}
-          CHECK_CV_INSTALLATION: ${{ github.event_name == 'workflow_dispatch' && github.run_attempt == 1 && github.repository == 'Ejupi-Labs/kareero-harness' && github.ref == 'refs/heads/feature/verify-original-saved-cv' }}
+          WORKSPACE_VISIT: ${{ github.ref == 'refs/heads/feature/read-the-original-cv-in-a-saved-campaign-packet' && 'word-copy' || 'campaign-original' }}
+          CHECK_CV_INSTALLATION: ${{ github.event_name == 'workflow_dispatch' && github.run_attempt == 1 && github.repository == 'Ejupi-Labs/kareero-harness' && (github.ref == 'refs/heads/feature/verify-original-saved-cv' || github.ref == 'refs/heads/feature/read-the-original-cv-in-a-saved-campaign-packet') }}
         run: |
           set -eu
           umask 077
@@ -204,5 +205,5 @@ jobs:
           test -f "$1"
           python3 -B tests/desktop-distribution/linux_package_smoke.py --product "$PWD" --revision "$EXPECTED_REVISION" --archive "$1"
           if [ "$CHECK_CV_INSTALLATION" = true ]; then
-            bash tests/desktop-distribution/run_installed_cv_workspace.sh "$1" "$EXPECTED_REVISION" campaign-original
+            bash tests/desktop-distribution/run_installed_cv_workspace.sh "$1" "$EXPECTED_REVISION" "$WORKSPACE_VISIT"
           fi

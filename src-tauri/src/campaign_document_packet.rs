@@ -29,6 +29,9 @@ use uuid::Uuid;
 
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) mod original_history;
+pub(crate) mod saved_cv;
+#[cfg(target_os = "linux")]
+mod word_copy_folder;
 
 const FILE: &str = "campaign-document-packets.sqlite3";
 const APP: i64 = 0x4b434450;
@@ -52,6 +55,10 @@ pub(crate) struct Member {
     pub content_digest: String,
 }
 impl Member {
+    fn could_be_edited_cv(&self) -> bool {
+        self.role == Role::Cv && self.filename == crate::campaign_materials::CV_FILENAME
+    }
+
     fn document(&self) -> DocumentMember {
         DocumentMember {
             file_version_id: self.file_version_id.clone(),
@@ -91,6 +98,24 @@ struct Binding {
     selection: Selection,
     source: EvidenceSource,
     members: Vec<Member>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_local_preparation"
+    )]
+    local_preparation: Option<LocalPreparation>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum LocalPreparation {
+    EditedCv,
+}
+
+fn present_local_preparation<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<LocalPreparation>, D::Error> {
+    LocalPreparation::deserialize(deserializer).map(Some)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -117,10 +142,36 @@ impl Scope {
 
 impl Binding {
     fn scope(&self) -> Result<Scope, Error> {
-        Scope::from_ids(self.campaign_id, self.panta_context_id, &self.selection)
-            .ok_or(Error::StoreUnavailable)
+        let scope = Scope::from_ids(self.campaign_id, self.panta_context_id, &self.selection)
+            .ok_or(Error::StoreUnavailable)?;
+        if self.local_preparation.is_some()
+            && (!matches!(scope, Scope::Campaign(_))
+                || !self.members.iter().any(Member::could_be_edited_cv))
+        {
+            return Err(Error::StoreUnavailable);
+        }
+        Ok(scope)
     }
 }
+
+#[derive(Clone, Copy)]
+pub(crate) enum PacketUse {
+    Local(Scope),
+    Contact(Scope),
+}
+
+impl PacketUse {
+    pub(crate) fn scope(self) -> Scope {
+        match self {
+            Self::Local(scope) | Self::Contact(scope) => scope,
+        }
+    }
+
+    pub(crate) fn permits_edited_cv(self) -> bool {
+        matches!(self, Self::Local(Scope::Campaign(_)))
+    }
+}
+
 pub(crate) fn with_scope<T>(
     root: &Path,
     scope: Scope,
@@ -179,6 +230,18 @@ impl Receipt {
     pub(crate) fn members(&self) -> &[Member] {
         &self.binding.members
     }
+
+    pub(crate) fn allows_channel_context(&self, root: &Path) -> Result<bool, Error> {
+        if self.binding.local_preparation.is_some() {
+            return Ok(false);
+        }
+        for file in verified_members(root, self.members())? {
+            if crate::campaign_materials::packet_member_blocks_contact(root, &file)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
 }
 
 #[derive(Default)]
@@ -201,7 +264,7 @@ fn current_binding(
 ) -> Result<Binding, Error> {
     read_binding(
         root,
-        scope,
+        PacketUse::Local(scope),
         eligibility,
         observation,
         selection,
@@ -211,9 +274,16 @@ fn current_binding(
     .map(|(binding, _)| binding)
 }
 
+fn verified_members(root: &Path, members: &[Member]) -> Result<Vec<VerifiedMember>, Error> {
+    let references: Vec<_> = members.iter().map(Member::document).collect();
+    DocumentStore::new(root)
+        .read_verified_members(&references)
+        .map_err(|_| Error::ReviewUnavailable)
+}
+
 fn read_binding(
     root: &Path,
-    scope: Scope,
+    packet_use: PacketUse,
     eligibility: &Eligibility,
     observation: &OfficialObservation,
     selection: &Selection,
@@ -224,25 +294,22 @@ fn read_binding(
         return Err(Error::ReviewUnavailable);
     }
     let source = selection_source(root, eligibility, observation, selection)?;
-    let references: Vec<_> = members.iter().map(Member::document).collect();
-    let verified = DocumentStore::new(root)
-        .read_verified_members(&references)
-        .map_err(|_| Error::ReviewUnavailable)?;
+    let verified = verified_members(root, members)?;
     if members.len() != verified.len() {
         return Err(Error::ReviewUnavailable);
     }
+    let mut edited_cv = false;
     for pair in members.iter().zip(&verified) {
-        crate::campaign_materials::verify_for_packet(
+        edited_cv |= crate::campaign_materials::verify_for_packet(
             root,
-            scope,
-            eligibility,
-            observation,
+            packet_use,
+            (eligibility, observation),
             selection,
             pair,
             facts,
         )?;
     }
-    let (campaign_id, panta_context_id) = match scope {
+    let (campaign_id, panta_context_id) = match packet_use.scope() {
         Scope::Campaign(id) => (Some(id), None),
         Scope::Panta { context, .. } => (None, Some(context)),
     };
@@ -254,6 +321,7 @@ fn read_binding(
         selection: selection.clone(),
         source,
         members: members.to_vec(),
+        local_preparation: edited_cv.then_some(LocalPreparation::EditedCv),
     };
     Ok((binding, verified))
 }
@@ -491,10 +559,7 @@ fn with_packet_facts<T>(
     members: &[Member],
     action: impl FnOnce(&[crate::profile_facts::ProfileFact]) -> Result<T, Error>,
 ) -> Result<T, Error> {
-    let refs: Vec<_> = members.iter().map(Member::document).collect();
-    let files = DocumentStore::new(root)
-        .read_verified_members(&refs)
-        .map_err(|_| Error::ReviewUnavailable)?;
+    let files = verified_members(root, members)?;
     if files.iter().any(|file| {
         matches!(
             file.origin,
@@ -539,7 +604,7 @@ pub(crate) fn bind_delegated(
     let (binding, files) = with_packet_facts(root, members, |facts| {
         read_binding(
             root,
-            Scope::Campaign(campaign_id),
+            PacketUse::Contact(Scope::Campaign(campaign_id)),
             eligibility,
             observation,
             selection,
@@ -1013,10 +1078,13 @@ fn verified_claim(
     eligibility: &Eligibility,
     observation: &OfficialObservation,
 ) -> Result<(Receipt, Vec<VerifiedMember>), Error> {
+    if receipt.binding.local_preparation.is_some() {
+        return Err(Error::ReviewUnavailable);
+    }
     let (current, bytes) = with_packet_facts(root, &receipt.binding.members, |facts| {
         read_binding(
             root,
-            scope,
+            PacketUse::Contact(scope),
             eligibility,
             observation,
             &receipt.binding.selection,
@@ -1067,6 +1135,72 @@ pub(crate) fn retain_equal_byte_member_for_approval_fixture(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_edited_cv_scope_is_optional_exact_and_digest_bound() {
+        let goal = Uuid::new_v4().to_string();
+        let vacancy = "a".repeat(64);
+        let ordinary = serde_json::json!({
+            "campaignId": Uuid::new_v4(),
+            "assessmentId": Uuid::new_v4(),
+            "eligibility": {},
+            "selection": {"goalId": goal, "vacancyId": vacancy, "postingIndex": 0, "revision": "b".repeat(64)},
+            "source": {
+                "goalId": goal, "goalTitle": "Synthetic goal", "vacancyId": vacancy,
+                "listingId": "synthetic", "listingTitle": "Synthetic posting", "provider": "synthetic",
+                "postingIndex": 0, "source": null, "observedAt": "2025-01-01T00:00:00Z",
+                "lastCheckedAt": null, "referenceState": "available", "advertisedType": null
+            },
+            "members": [{
+                "role": "cv", "fileVersionId": Uuid::new_v4(), "filename": "CV variant.docx",
+                "contentDigest": "c".repeat(64)
+            }]
+        });
+        let plain: Binding = serde_json::from_value(ordinary.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&plain).unwrap(), ordinary);
+
+        let mut marked = ordinary.clone();
+        marked["localPreparation"] = serde_json::json!("edited_cv");
+        let edited: Binding = serde_json::from_value(marked.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&edited).unwrap(), marked);
+        assert_ne!(digest(&edited).unwrap(), digest(&plain).unwrap());
+
+        let decode = |binding: &Binding| {
+            let operation = Operation {
+                packet_version_id: Uuid::new_v4(),
+                review_digest: digest(binding).unwrap(),
+            };
+            decode_packet(
+                &operation,
+                &goal,
+                &operation.review_digest,
+                "saved",
+                Some(&serde_json::to_string(binding).unwrap()),
+            )
+        };
+        assert_eq!(decode(&edited).unwrap().binding, edited);
+        for misplaced in ["panta", "letter"] {
+            let mut invalid = marked.clone();
+            if misplaced == "panta" {
+                invalid.as_object_mut().unwrap().remove("campaignId");
+                invalid["pantaContextId"] = serde_json::json!(Uuid::new_v4());
+            } else {
+                invalid["members"][0]["role"] = serde_json::json!("cover_letter");
+            }
+            if let Ok(binding) = serde_json::from_value::<Binding>(invalid) {
+                assert!(decode(&binding).is_err());
+            }
+        }
+        for invalid in [
+            Value::Null,
+            serde_json::json!("unknown"),
+            serde_json::json!(true),
+        ] {
+            let mut wrong = ordinary.clone();
+            wrong["localPreparation"] = invalid;
+            assert!(serde_json::from_value::<Binding>(wrong).is_err());
+        }
+    }
 
     #[test]
     fn cold_goal_discovery_child() {

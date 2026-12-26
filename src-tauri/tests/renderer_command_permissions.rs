@@ -3,6 +3,13 @@ use std::collections::BTreeSet;
 
 const RENDERER: &str = include_str!("../../src/local-search-schedule.ts");
 const HOST: &str = include_str!("../src/lib.rs");
+const WORD_COPY_CAPABILITY: &str = "campaign-word-copy-linux";
+const WORD_COPY_PERMISSION: &str = "allow-campaign-word-copy";
+const WORD_COPY_COMMANDS: [&str; 3] = [
+    "review_campaign_word_copy",
+    "choose_campaign_word_copy_folder",
+    "finish_campaign_word_copy",
+];
 
 fn compiled_acl() -> (Value, Value) {
     let capabilities =
@@ -44,14 +51,23 @@ fn allow<'a>(manifests: &'a Value, permission: &str) -> impl Iterator<Item = &'a
 // This checks the source inventory even on builds where the optional
 // commands are not compiled. Consume the complete condition before looking
 // for the comma after the command. An unfamiliar registration must fail.
-fn command_inventory(mut body: &str) -> Option<(BTreeSet<&str>, BTreeSet<&str>)> {
+struct CommandInventory<'a> {
+    all: BTreeSet<&'a str>,
+    optional_cv: BTreeSet<&'a str>,
+    linux: BTreeSet<&'a str>,
+}
+
+fn command_inventory(mut body: &str) -> Option<CommandInventory<'_>> {
     const CV: &str = r#"#[cfg(all(target_os = "linux", feature = "cv-inspection-workspace"))]"#;
+    const LINUX: &str = r#"#[cfg(target_os = "linux")]"#;
     let mut all = BTreeSet::new();
-    let mut optional = BTreeSet::new();
+    let mut optional_cv = BTreeSet::new();
+    let mut linux = BTreeSet::new();
     body = body.trim();
     while !body.is_empty() {
         let condition = body.strip_prefix(CV);
-        let entry = condition.unwrap_or(body);
+        let linux_only = body.strip_prefix(LINUX);
+        let entry = condition.or(linux_only).unwrap_or(body);
         let (path, rest) = entry.split_once(',').unwrap_or((entry, ""));
         let path = path.trim();
         for part in path.split("::") {
@@ -68,21 +84,27 @@ fn command_inventory(mut body: &str) -> Option<(BTreeSet<&str>, BTreeSet<&str>)>
             return None;
         }
         if condition.is_some() {
-            optional.insert(name);
+            optional_cv.insert(name);
+        } else if linux_only.is_some() {
+            linux.insert(name);
         }
         body = rest.trim_start();
     }
-    (!all.is_empty()).then_some((all, optional))
+    (!all.is_empty()).then_some(CommandInventory {
+        all,
+        optional_cv,
+        linux,
+    })
 }
 
-fn main_command_inventory() -> (BTreeSet<&'static str>, BTreeSet<&'static str>) {
+fn main_command_inventory() -> CommandInventory<'static> {
     let (_, after_open) = HOST.split_once("tauri::generate_handler![").unwrap();
     let (body, _) = after_open.split_once("])").unwrap();
     command_inventory(body).expect("Invalid or duplicate main-window command")
 }
 
 fn registered_main_commands() -> BTreeSet<&'static str> {
-    main_command_inventory().0
+    main_command_inventory().all
 }
 
 #[test]
@@ -92,10 +114,16 @@ fn handler_conditions_belong_to_one_command_and_never_hide_the_next() {
         first::read,
         #[cfg(all(target_os = "linux", feature = "cv-inspection-workspace"))]
         second::setup,
+        #[cfg(target_os = "linux")]
+        third::choose,
         last::after"#;
-    let (all, optional) = command_inventory(list).unwrap();
-    assert_eq!(all, BTreeSet::from(["before", "read", "setup", "after"]));
-    assert_eq!(optional, BTreeSet::from(["read", "setup"]));
+    let inventory = command_inventory(list).unwrap();
+    assert_eq!(
+        inventory.all,
+        BTreeSet::from(["before", "read", "setup", "choose", "after"])
+    );
+    assert_eq!(inventory.optional_cv, BTreeSet::from(["read", "setup"]));
+    assert_eq!(inventory.linux, BTreeSet::from(["choose"]));
     for malformed in [
         "",
         "one, one",
@@ -106,6 +134,8 @@ fn handler_conditions_belong_to_one_command_and_never_hide_the_next() {
         "one, #[cfg(all(target_os =",
         "one, #[cfg(all(target_os = \"linux\", feature = \"cv-inspection-workspace\"))]",
         "one, #[cfg(all(target_os = \"linux\", feature = \"cv-inspection-workspace\"))] #[cfg(test)] two",
+        "one, #[cfg(target_os = \"linux\")] #[cfg(test)] two",
+        "one, #[cfg(target_os = \"linux\")]",
     ] {
         assert!(command_inventory(malformed).is_none());
     }
@@ -131,9 +161,8 @@ fn only_the_optional_linux_cv_commands_receive_their_own_main_window_permissions
             "move_saved_materials_entry",
         ),
     ];
-    let (_, optional) = main_command_inventory();
     assert_eq!(
-        optional,
+        main_command_inventory().optional_cv,
         expected.map(|(_, command)| command).into_iter().collect()
     );
     for (permission, command) in expected {
@@ -148,13 +177,101 @@ fn registered_main_commands_have_bundled_permissions() {
         .into_iter()
         .flat_map(|permission| allow(&manifests, permission))
         .collect();
-    let registered = registered_main_commands();
+    let inventory = main_command_inventory();
+    let registered: BTreeSet<_> = inventory
+        .all
+        .difference(&inventory.linux)
+        .copied()
+        .collect();
     assert!(!registered.is_empty());
     let missing: Vec<_> = registered.difference(&granted).collect();
     assert!(
         missing.is_empty(),
         "Missing main-window commands: {missing:?}"
     );
+}
+
+#[test]
+fn word_copy_has_exactly_the_local_linux_main_window_commands() {
+    use tauri::ipc::Origin;
+
+    let (capabilities, manifests) = compiled_acl();
+    let capability = &capabilities[WORD_COPY_CAPABILITY];
+    assert_eq!(capability["identifier"], WORD_COPY_CAPABILITY);
+    assert_eq!(capability["platforms"], serde_json::json!(["linux"]));
+    assert_eq!(capability["windows"], serde_json::json!(["main"]));
+    assert_eq!(capability["local"], true);
+    assert!(capability.get("remote").is_none() && capability.get("webviews").is_none());
+    assert_eq!(
+        capability["permissions"],
+        serde_json::json!([WORD_COPY_PERMISSION])
+    );
+    assert!(!permission_ids(&capabilities).contains(WORD_COPY_PERMISSION));
+    assert_eq!(
+        allow(&manifests, WORD_COPY_PERMISSION).collect::<Vec<_>>(),
+        WORD_COPY_COMMANDS
+    );
+    assert_eq!(
+        main_command_inventory().linux,
+        BTreeSet::from(WORD_COPY_COMMANDS)
+    );
+
+    let mut context: tauri::Context<tauri::test::MockRuntime> = tauri::generate_context!();
+    let authority = context.runtime_authority_mut();
+    let remote = Origin::Remote {
+        url: "https://example.test/".parse().unwrap(),
+    };
+    for command in WORD_COPY_COMMANDS {
+        let grants = manifests["__app-acl__"]["permissions"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .filter(|id| allow(&manifests, id).any(|allowed| allowed == command))
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        assert_eq!(grants, [WORD_COPY_PERMISSION]);
+        assert_eq!(
+            authority
+                .resolve_access(command, "main", "main", &Origin::Local)
+                .is_some(),
+            cfg!(target_os = "linux")
+        );
+        assert!(
+            authority
+                .resolve_access(command, "other", "other", &Origin::Local)
+                .is_none()
+        );
+        assert!(
+            authority
+                .resolve_access(command, "other", "main", &Origin::Local)
+                .is_none()
+        );
+        assert!(
+            authority
+                .resolve_access(command, "main", "main", &remote)
+                .is_none()
+        );
+    }
+}
+
+#[test]
+fn word_copy_marker_is_linux_main_window_initialization() {
+    let lines = HOST.lines().map(str::trim).collect::<Vec<_>>();
+    let marker =
+        "\"Object.defineProperty(window,'__KAREERO_CAMPAIGN_WORD_COPY__',{value:true});\",";
+    let expected = [
+        r#"#[cfg(target_os = "linux")]"#,
+        "let main = main.initialization_script(",
+        marker,
+    ];
+    assert_eq!(
+        lines
+            .windows(3)
+            .filter(|lines| *lines == expected.as_slice())
+            .count(),
+        1
+    );
+    assert_eq!(HOST.matches("__KAREERO_CAMPAIGN_WORD_COPY__").count(), 1);
 }
 
 #[test]

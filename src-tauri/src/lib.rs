@@ -16,6 +16,8 @@ mod campaign_document_packet;
 mod campaign_document_packet_commands;
 mod campaign_materials;
 mod campaign_materials_commands;
+#[cfg(target_os = "linux")]
+mod campaign_word_copy_commands;
 pub mod career_document_commands;
 mod career_document_db;
 mod career_document_picker;
@@ -395,6 +397,10 @@ pub fn run() {
             if payload.event() == tauri::webview::PageLoadEvent::Started {
                 view.state::<Arc<saved_goal_entries::Entries>>()
                     .teardown(view.label());
+                #[cfg(target_os = "linux")]
+                if view.label() == "main" {
+                    campaign_word_copy_commands::retire(view.app_handle());
+                }
                 #[cfg(all(target_os = "linux", feature = "cv-inspection-workspace"))]
                 if view.label() == "main" {
                     view.state::<Arc<campaign_materials_commands::inspection::Offers>>()
@@ -403,6 +409,15 @@ pub fn run() {
             }
         })
         .on_window_event(|window, event| {
+            #[cfg(target_os = "linux")]
+            if window.label() == "main"
+                && matches!(
+                    event,
+                    tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed
+                )
+            {
+                campaign_word_copy_commands::retire(window.app_handle());
+            }
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 window
                     .state::<Arc<saved_goal_entries::Entries>>()
@@ -434,11 +449,17 @@ pub fn run() {
         .manage(Arc::new(campaign_materials::Reviews::default()))
         .manage(Arc::new(career_document_picker::SelectionOwner::default()))
         .setup(|app| {
+            #[cfg(target_os = "linux")]
+            app.manage(campaign_word_copy_commands::CommandOwner::default());
             schedule_commands::start(app)?;
             app.manage(Arc::new(SearchService::new(
                 app.path().app_local_data_dir()?,
             )));
             let main = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()));
+            #[cfg(target_os = "linux")]
+            let main = main.initialization_script(
+                "Object.defineProperty(window,'__KAREERO_CAMPAIGN_WORD_COPY__',{value:true});",
+            );
             #[cfg(all(target_os = "linux", feature = "cv-inspection-workspace"))]
             let main = main.initialization_script(
                 "Object.defineProperty(window,'__KAREERO_CV_INSPECTION_RECORDS__',{value:true});",
@@ -492,6 +513,14 @@ pub fn run() {
             campaign_document_packet_commands::present_campaign_document_packet,
             campaign_document_packet_commands::save_campaign_document_packet,
             campaign_document_packet_commands::check_campaign_document_packet,
+            campaign_document_packet_commands::read_saved_campaign_packet_cv,
+            campaign_document_packet_commands::compare_saved_campaign_packet_cv_text,
+            #[cfg(target_os = "linux")]
+            campaign_word_copy_commands::review_campaign_word_copy,
+            #[cfg(target_os = "linux")]
+            campaign_word_copy_commands::choose_campaign_word_copy_folder,
+            #[cfg(target_os = "linux")]
+            campaign_word_copy_commands::finish_campaign_word_copy,
             campaign_materials_commands::read_campaign_narrative,
             campaign_materials_commands::read_campaign_material_origin,
             campaign_materials_commands::review_campaign_material,

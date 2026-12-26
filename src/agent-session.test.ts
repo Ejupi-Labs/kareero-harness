@@ -428,9 +428,7 @@ describe('goal agent session through the normal desktop shell', () => {
     view.button('Back to document preparation').click(); await flush();
     view.button('Back to packet').click(); await flush();
     view.root.querySelector<HTMLInputElement>('[data-packet-focus^="doc-"]')!.click();
-    const role = view.root.querySelector<HTMLSelectElement>('[data-packet-focus^="role-"]')!;
-    role.value = 'cv';
-    role.dispatchEvent(new Event('change'));
+    view.root.querySelector<HTMLInputElement>('input[type="radio"][value="cv"]')!.click();
     view.button('Review selected documents').click();
     await flush();
     expect(call).toHaveBeenLastCalledWith('review_campaign_document_packet', { input: {

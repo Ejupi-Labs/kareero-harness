@@ -1096,6 +1096,19 @@ impl AccountControlOwner {
 #[cfg(test)]
 mod tests;
 
+/// Join an exclusively created private directory to the exact observed native
+/// mkdir event, using the same absence-to-open guard as workspace birth.
+pub(crate) struct MaterialsDirectoryCreation(ExpectedDirectoryCreation);
+impl MaterialsDirectoryCreation {
+    pub(crate) fn observe(parent: &File, name: &CStr) -> Result<Self, Unconfirmed> {
+        Ok(Self(ExpectedDirectoryCreation::observe(parent, name)?))
+    }
+
+    pub(crate) fn confirm(&mut self) -> Result<(), Unconfirmed> {
+        self.0.confirm()
+    }
+}
+
 #[cfg(any(test, feature = "cv-inspection-workspace"))]
 pub(crate) mod workspace_birth;
 

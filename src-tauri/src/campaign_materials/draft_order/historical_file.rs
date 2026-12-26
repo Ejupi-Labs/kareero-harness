@@ -8,12 +8,11 @@ use crate::{
         read_historical_adoption,
     },
     career_documents::{DocumentStore, GeneratedFileBinding, StoredDocument},
-    profile_facts::ProfileFact,
     saved_cv_inspection::{
         contract::{
             OfficialObservation, Opportunity, OpportunityContext, ReviewKey, VerifiedSavedVersion,
         },
-        plain_content::{Paragraph, Provenance, RetainedReview, ReviewGroup, Style},
+        plain_content::RetainedReview,
         saved_file::{
             DraftFileReceipt, DraftRevision, FileClaim, GeneratedCv, SavedDraftEvidence,
             SavedFileEntry, SavedFileUnconfirmed, resolve_saved_draft_file,
@@ -153,7 +152,7 @@ pub(super) fn read_saved_cv_with_claim(
                     publication,
                     eligibility: &claimed.material.draft.eligibility,
                     source: &claimed.material.draft.source,
-                    facts: &claimed.ancestry.facts,
+                    facts: &claimed.ancestry.original.facts,
                 },
             )
             .map_err(|_| CampaignUnavailable)?;
@@ -244,7 +243,7 @@ pub(super) fn read_saved_cv_with_claim(
     .map_err(Binding)?;
     let content = include_content.then(|| SavedContent {
         bytes: retained_bytes,
-        review: retained_review(claimed.material.draft.clone(), review),
+        review: super::super::retained_cv_text(&claimed.material.draft, review),
     });
     Ok((
         HistoricalSavedCv {
@@ -280,6 +279,45 @@ fn claimed_draft(
     }))
 }
 
+#[derive(Eq, PartialEq)]
+pub(in crate::campaign_materials) struct PacketClaim {
+    input: ExportInput,
+    ancestry: Ancestry,
+}
+
+impl PacketClaim {
+    pub(in crate::campaign_materials) fn original(&self) -> &Draft {
+        &self.ancestry.original
+    }
+}
+
+/// Reuse the full original Materials lineage without reopening Campaign or
+/// profile facts. Local preparation may already hold those owners.
+pub(in crate::campaign_materials) fn verify_packet_claim(
+    root: &Path,
+    operation: &Operation,
+    stored: &Stored,
+) -> Result<PacketClaim, Error> {
+    let goal_id = Uuid::parse_str(&stored.draft.request.selection.goal_id)
+        .map_err(|_| Error::ReviewUnavailable)?;
+    let anchor = HistoryAnchor {
+        goal_id,
+        review: operation.clone(),
+    };
+    read(root, |db| {
+        let draft = draft_for_history(db, &anchor)?.ok_or(Error::ReviewUnavailable)?;
+        let claim = claimed_draft(db, &draft, operation)?.ok_or(Error::ReviewUnavailable)?;
+        if claim.material != *stored {
+            return Err(Error::ReviewUnavailable);
+        }
+        Ok(PacketClaim {
+            input: claim.input,
+            ancestry: claim.ancestry,
+        })
+    })?
+    .ok_or(Error::ReviewUnavailable)
+}
+
 #[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
 #[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn claimed_in_snapshot(
@@ -288,47 +326,6 @@ pub(super) fn claimed_in_snapshot(
 ) -> Result<Option<ClaimedDraft>, Error> {
     let draft = RetainedDraft::exact(db, &input.scope, input.draft_id)?;
     claimed_draft(db, &draft, &input.revision)
-}
-
-fn retained_review(draft: super::super::Draft, review: &Operation) -> RetainedReview {
-    let mut groups: Vec<ReviewGroup> = Vec::new();
-    for paragraph in draft.paragraphs {
-        let (provenance, style) = match paragraph.provenance {
-            super::super::Provenance::Opportunity => (Provenance::Opportunity, Style::Title),
-            super::super::Provenance::Fact { id, revision } => {
-                (Provenance::Fact { id, revision }, Style::Body)
-            }
-            super::super::Provenance::Narrative {
-                file_version_id,
-                content_digest,
-            } => (
-                Provenance::Narrative {
-                    file_version_id,
-                    content_digest,
-                },
-                Style::Body,
-            ),
-        };
-        let paragraph = Paragraph {
-            style,
-            text: paragraph.text,
-        };
-        if let Some(group) = groups
-            .last_mut()
-            .filter(|group| group.provenance == provenance)
-        {
-            group.paragraphs.push(paragraph);
-        } else {
-            groups.push(ReviewGroup {
-                provenance,
-                paragraphs: vec![paragraph],
-            });
-        }
-    }
-    RetainedReview {
-        key: review_key(review),
-        groups,
-    }
 }
 
 fn review_key(review: &Operation) -> ReviewKey {
@@ -341,8 +338,8 @@ fn review_key(review: &Operation) -> ReviewKey {
 #[derive(Eq, PartialEq)]
 struct Ancestry {
     chain: Vec<DraftRevision>,
-    /// The exported revision can deliberately omit a fact used for the assessment.
-    facts: Vec<ProfileFact>,
+    /// The exported revision can omit choices and facts used by the original.
+    original: Draft,
 }
 
 fn saved_ancestry(
@@ -354,10 +351,10 @@ fn saved_ancestry(
     let root = draft
         .revision(db, draft.root)?
         .ok_or(Error::StoreUnavailable)?;
-    let original = (revision.ordinal > 1)
+    let root_material = (revision.ordinal > 1)
         .then(|| ancestor_material(db, &root))
         .transpose()?;
-    let original = original.as_ref().unwrap_or(exported);
+    let original = root_material.as_ref().unwrap_or(exported);
     SectionMembership::verify_original(draft, &root, original)?;
 
     // Keep the original, exported material and a moving pair in this read snapshot.
@@ -416,7 +413,7 @@ fn saved_ancestry(
     chain.reverse();
     Ok(Ancestry {
         chain,
-        facts: original.draft.facts.clone(),
+        original: root_material.map_or_else(|| exported.draft.clone(), |root| root.draft),
     })
 }
 

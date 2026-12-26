@@ -9,7 +9,7 @@ function revealPacketChoice(control: HTMLElement) {
   const height = doc.documentElement.clientHeight || doc.defaultView?.innerHeight || 0;
   let { top, bottom } = control.getBoundingClientRect();
   if (!height || top === bottom) return;
-  const include = (node: Element | null) => {
+  const include = (node: { getBoundingClientRect(): DOMRect } | null) => {
     if (!node) return;
     const rect = node.getBoundingClientRect();
     if (rect.height && Math.max(bottom, rect.bottom) - Math.min(top, rect.top) <= height - 16) {
@@ -17,24 +17,37 @@ function revealPacketChoice(control: HTMLElement) {
       bottom = Math.max(bottom, rect.bottom);
     }
   };
-  if (control.matches('select')) {
-    include(group.querySelector('label'));
-    include(group.querySelector('.packet-file-choice span'));
+  const name = group.querySelector('.packet-file-choice label') ?? group.querySelector('p');
+  const roles = control.closest('.packet-file-roles');
+  if (roles) {
+    if (control instanceof HTMLInputElement) include(control.labels?.[0] ?? null);
+    include(roles.querySelector('legend'));
+    const text = name?.firstChild;
+    const versionStart = text instanceof Text ? text.data.lastIndexOf('\nVersion ') : -1;
+    if (text instanceof Text && versionStart >= 0) {
+      const version = doc.createRange();
+      version.setStart(text, versionStart + 1);
+      version.setEnd(text, text.length);
+      if (typeof version.getBoundingClientRect === 'function') include(version);
+    }
   }
-  const name = group.querySelector('p');
   include(name);
   include(group.querySelector('ul'));
-  const tallName = control.matches('input') && name && name.getBoundingClientRect().bottom > bottom;
+  const tallName = control.matches('input[type="checkbox"]') && name && name.getBoundingClientRect().bottom > bottom;
   const delta = top < 8 || tallName ? Math.floor(top - 8) : Math.max(0, Math.ceil(bottom + 8 - height));
   if (delta && doc.activeElement === control) (doc.scrollingElement ?? doc.documentElement).scrollTop += delta;
 }
 
 /** Keep the text being read in place until the selection or primary press ends. */
-export function watchPacketReading(host: HTMLElement, continuesEntry?: (event: KeyboardEvent) => boolean) {
+export function watchPacketReading(
+  host: HTMLElement,
+  continuesEntry?: (event: KeyboardEvent) => boolean,
+  repeatsRead?: (event: Event) => boolean,
+) {
   const doc = host.ownerDocument;
   const owner = new AbortController(), options = { signal: owner.signal, capture: true };
   const pressed = new Set<number>();
-  let changes = 0, scroll = captureDocumentScroll(doc);
+  let changes = 0, selectionChanges = 0, scroll = captureDocumentScroll(doc);
   let delayed: (() => void) | undefined;
   function selecting() {
     const selection = doc.getSelection();
@@ -51,6 +64,7 @@ export function watchPacketReading(host: HTMLElement, continuesEntry?: (event: K
   function interrupt() { changes++; tab = undefined; }
   doc.addEventListener('keydown', event => {
     if (continuesEntry?.(event)) return;
+    if (repeatsRead?.(event)) { event.preventDefault(); return; }
     interrupt();
     if (event.ctrlKey || event.altKey || event.metaKey || event.isComposing || !host.contains(event.target as Node)) return;
     if (event.key === 'Tab' || (event.shiftKey && event.key === 'Unidentified' && event.code === 'Tab')) {
@@ -67,13 +81,15 @@ export function watchPacketReading(host: HTMLElement, continuesEntry?: (event: K
       revealPacketChoice(event.target);
     }
   }, options);
-  for (const event of ['copy', 'wheel', 'touchstart', 'touchmove', 'visibilitychange']) {
+  doc.addEventListener('touchstart', event => { if (!repeatsRead?.(event)) interrupt(); }, options);
+  for (const event of ['copy', 'wheel', 'touchmove', 'visibilitychange']) {
     doc.addEventListener(event, interrupt, options);
   }
   doc.addEventListener('scroll', () => {
     if (!scroll.unchanged()) { interrupt(); scroll = captureDocumentScroll(doc); }
   }, options);
   doc.addEventListener('pointerdown', event => {
+    if (repeatsRead?.(event)) return;
     interrupt();
     if (event.button === 0 && event.isPrimary !== false && host.contains(event.target as Node)) pressed.add(event.pointerId);
   }, options);
@@ -81,7 +97,7 @@ export function watchPacketReading(host: HTMLElement, continuesEntry?: (event: K
   doc.addEventListener('pointerup', release, options);
   doc.addEventListener('pointercancel', release, options);
   doc.addEventListener('selectionchange', () => {
-    if (selecting()) interrupt();
+    if (selecting()) { selectionChanges++; tab = undefined; }
     resume();
   }, options);
   doc.defaultView?.addEventListener('blur', () => {
@@ -90,11 +106,12 @@ export function watchPacketReading(host: HTMLElement, continuesEntry?: (event: K
 
   return {
     isReading: reading,
-    checkpoint() {
-      const current = changes, active = doc.activeElement;
+    checkpoint(retainsSelection?: () => boolean) {
+      const current = changes, selected = selectionChanges, active = doc.activeElement;
       const initial = scroll = captureDocumentScroll(doc);
+      const sameText = retainsSelection ?? (() => selected === selectionChanges && !selecting());
       return () => !owner.signal.aborted && current === changes && active === doc.activeElement &&
-        doc.hasFocus() && host.isConnected && !reading() && initial.unchanged();
+        doc.hasFocus() && host.isConnected && !pressed.size && sameText() && initial.unchanged();
     },
     defer(publish: () => void) {
       tab = undefined;
