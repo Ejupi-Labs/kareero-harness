@@ -615,14 +615,14 @@ export function mountFollowedCompanies(
       note.textContent = '';
       detail.innerHTML = `
         <section class="company-reason"><h3>Why you follow</h3><p class="company-exact-text" data-company-reason>${escapeHtml(value.reason)}</p></section>
+        ${openApplicationPort ? '<section class="company-open-application" data-open-application aria-labelledby="open-application-heading"></section>' : ''}
         <div data-company-current-source>
           <p class="company-source-state" id="company-source-disposition">${escapeHtml(statusCopy[value.checkStatus])}</p>
           ${lastSuccess ? '<p class="supporting">Last successful observation</p>' : ''}
           ${sourceEvidence(value.current, 'Official source', false, native.officialCompanyWebsites
             ? { identity, status: value.checkStatus } : undefined)}
         </div>
-        ${openApplicationPort ? `<section class="company-open-application" data-open-application aria-labelledby="open-application-heading"></section>
-          <div class="actions">${companyButton('Read saved company evidence', 'read-after-draft', false, 'hidden')}</div>` : ''}
+        ${openApplicationPort ? `<div class="actions">${companyButton('Read saved company evidence', 'read-after-draft', false, 'hidden')}</div>` : ''}
 
         ${historicalOriginal || value.history.length || value.more ? `<details class="company-disclosure company-history" data-company-history${historyOpen ? ' open' : ''}>
           <summary>Earlier observations</summary>
