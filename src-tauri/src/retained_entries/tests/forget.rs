@@ -181,7 +181,9 @@ async fn closing_a_retained_result_or_leaving_its_goal_retires_the_confirmation(
             .review_retained_forget(caller, entry, panel)
             .unwrap()
             .reference;
-        owner.dismiss_retained_first(caller, entry, panel).unwrap();
+        owner
+            .dismiss_retained_display(caller, entry, panel)
+            .unwrap();
         assert!(
             owner
                 .confirm_retained_forget(caller, entry, panel, reference)
@@ -192,7 +194,11 @@ async fn closing_a_retained_result_or_leaving_its_goal_retires_the_confirmation(
             .review_retained_forget(caller, entry, replacement)
             .unwrap()
             .reference;
-        assert!(owner.dismiss_retained_first(caller, entry, panel).is_err());
+        assert!(
+            owner
+                .dismiss_retained_display(caller, entry, panel)
+                .is_err()
+        );
         owner.teardown("main");
         assert_eq!(waiter.wait().await, RetainedDispatchStatus::Settled);
         let reopened = open_first_search(&f, &owner, agent);

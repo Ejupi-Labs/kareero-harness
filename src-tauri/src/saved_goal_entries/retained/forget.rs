@@ -114,7 +114,7 @@ impl Entries {
         Ok((response, request))
     }
 
-    pub(crate) fn dismiss_retained_first(
+    pub(crate) fn dismiss_retained_display(
         &self,
         caller: &Caller,
         handle: Uuid,
