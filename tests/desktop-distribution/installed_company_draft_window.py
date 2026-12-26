@@ -1107,6 +1107,7 @@ def prepare_introduction(app, company, documents):
     need('EDITABLE' in field['states'] and field.get('raw_introduction') == '', stage)
     cv_options(tree, editor, documents, 'Choose a CV version')
     need(time.monotonic() < deadline, stage)
+    return original_anchors, settled_status or original_status
 
 
 def draft_revision_time(text, revision):
@@ -1123,7 +1124,7 @@ def draft_revision_time(text, revision):
     return False
 
 
-def save_verified_draft(app, company, review, revision):
+def save_verified_draft(app, company, review, revision, prepared):
     stage = 'save'
     with exact_inventory(app):
         action, before = focus(app, review, 'Save draft')
@@ -1131,9 +1132,11 @@ def save_verified_draft(app, company, review, revision):
     _, _, application, heading = anchors
     review_region = named_region(before, review[1], stage)
     need(inside(review_region, application['path']) and inside(action, review_region['path']), stage)
-    original_anchors = anchor_bindings(anchors, stage)
-    original_status, words = application_status(before, application, heading, stage)
-    need(not words, stage)
+    original_anchors, original_status = prepared
+    observed_status, words = application_status(before, application, heading, stage)
+    need(anchor_bindings(anchors, stage) == original_anchors and not words, stage)
+    need(original_status is None or observed_status is None or observed_status == original_status, stage)
+    original_status = observed_status or original_status
 
     pending = 'Saving this private draft…'
     confirmation = 'Saved on this device. Nothing sent.'
@@ -1170,7 +1173,7 @@ def save_verified_draft(app, company, review, revision):
 
 def save_introduction(app, company, documents, target, words, revision):
     editor, review = (company, 'Write your introduction'), (company, 'Review your draft')
-    prepare_introduction(app, company, documents)
+    prepared = prepare_introduction(app, company, documents)
     choose_cv(app, documents, target, initial='Choose a CV version', company=company)
     type_into(app, editor, 'Your introduction', words)
     press(app, editor, 'Review draft')
@@ -1187,7 +1190,7 @@ def save_introduction(app, company, documents, target, words, revision):
         choose_cv(app, documents, target, initial=document_label(target), company=company)
         press(app, editor, 'Review draft')
         reviewed()
-    save_verified_draft(app, company, review, revision)
+    save_verified_draft(app, company, review, revision, prepared)
     press(app, (company, 'Draft result'), 'Back to company')
 
 
