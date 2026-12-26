@@ -980,3 +980,160 @@ fn a_legacy_snapshot_requires_the_same_reviewed_file_and_withholds_a_disputed_re
     fs::remove_file(other_name).unwrap();
     assert_eq!(files(profile.path()), before);
 }
+
+#[test]
+fn original_first_outcome_survives_reopen_without_another_admission() {
+    let dir = tempdir().unwrap();
+    let mut searches = RetainedSearches::new(dir.path());
+    let selected = goal();
+    let review = opt_in(&mut searches, selected, START);
+    let charged = searches
+        .reserve_start(review.consent, START, |_| Ok(()))
+        .unwrap();
+    let check = |searches: &mut RetainedSearches, goal| {
+        searches.with_current_goal(
+            goal,
+            |_, _| Ok(()),
+            |current| {
+                let origin = current.pin_shelf()?;
+                current.with_original_first_result(&origin, review.collection, review.consent, Ok)
+            },
+        )
+    };
+    let charged_bytes = files(dir.path());
+    assert!(matches!(
+        check(&mut searches, selected).unwrap(),
+        RetainedFirstResult::InFlight
+    ));
+    assert_eq!(files(dir.path()), charged_bytes);
+
+    let body = br#"{"count":null,"page_count":0,"limit":5,"offset":0,"has_more":false,"next_offset":null,"snapshot_at":"2026-12-01T00:00:00Z","query":"software engineer","interpreted_terms":["software","engineer"],"query_truncated":false,"jobs":[]}"#;
+    let page = review
+        .brief
+        .read_first_page(&crate::Response {
+            status: 200,
+            content_type: Some("application/json"),
+            retry_after: None,
+            received_at: time::OffsetDateTime::from_unix_timestamp(101).unwrap(),
+            body,
+        })
+        .unwrap();
+    let mut crossed = charged.clone();
+    crossed.collection = goal();
+    assert!(
+        crossed
+            .settle_first(
+                FirstSettlement::Page {
+                    page: page.clone(),
+                    request_id: None
+                },
+                START + 1000
+            )
+            .is_err()
+    );
+    assert_eq!(files(dir.path()), charged_bytes);
+    let ordinary = protected_reader(dir.path()).unwrap().unwrap();
+    assert!(
+        ordinary
+            .verify_before_transport(
+                review.consent,
+                review.brief_id,
+                &operation_key(&review.brief)
+            )
+            .is_err()
+    );
+
+    charged
+        .settle_first(
+            FirstSettlement::Page {
+                page,
+                request_id: Some("receipt-1".into()),
+            },
+            START + 1000,
+        )
+        .unwrap();
+    drop(charged);
+    drop(searches);
+    let settled = files(dir.path());
+    let mut reopened = RetainedSearches::new(dir.path());
+    let RetainedFirstResult::Settled {
+        observed,
+        outcome: RetainedFirstOutcome::Page { page, request_id },
+    } = check(&mut reopened, selected).unwrap()
+    else {
+        panic!("recorded page required")
+    };
+    assert_eq!(observed, START + 1000);
+    assert_eq!(page.disposition(), crate::PageDisposition::Empty);
+    assert_eq!(request_id.as_deref(), Some("receipt-1"));
+    assert!(check(&mut reopened, goal()).is_err());
+    assert_eq!(files(dir.path()), settled);
+}
+
+#[test]
+fn first_failure_and_ordinary_attempts_share_the_original_hold() {
+    let dir = tempdir().unwrap();
+    let mut searches = RetainedSearches::new(dir.path());
+    let selected = goal();
+    let review = opt_in(&mut searches, selected, START);
+    let charge = searches
+        .reserve_start(review.consent, START, |_| Ok(()))
+        .unwrap();
+    charge
+        .settle_first(
+            FirstSettlement::ResponseFailure {
+                failure: crate::ProviderFailure::RateLimited(RetryDelay::Seconds(10)),
+                request_id: None,
+            },
+            START + 1,
+        )
+        .unwrap();
+    let original = files(dir.path());
+    assert!(
+        charge
+            .settle_first(FirstSettlement::WithdrawnBeforeHandoff, START + 2)
+            .is_err()
+    );
+    assert_eq!(files(dir.path()), original);
+    let (root, _) = ReviewRoot::pin_protected_review(dir.path()).unwrap();
+    let ordinary = ProtectedBudget::open(dir.path(), Arc::new(root), true).unwrap();
+    assert_eq!(
+        ordinary.reserve(
+            goal(),
+            goal(),
+            &[6; 32],
+            AttemptKind::Initial,
+            START + 10_001
+        ),
+        Err(AccessError::WaitUntil(START + 10_002))
+    );
+    let consent = goal();
+    ordinary
+        .reserve(
+            consent,
+            goal(),
+            &[6; 32],
+            AttemptKind::Initial,
+            START + 10_002,
+        )
+        .unwrap();
+    ordinary
+        .settle(consent, Settlement::Finished, START + 10_003)
+        .unwrap();
+
+    let result = searches
+        .with_current_goal(
+            selected,
+            |_, _| Ok(()),
+            |current| {
+                let origin = current.pin_shelf()?;
+                current.with_original_first_result(&origin, review.collection, review.consent, Ok)
+            },
+        )
+        .unwrap();
+    assert!(matches!(result, RetainedFirstResult::Settled {
+        outcome: RetainedFirstOutcome::Failure { failure: RetainedFirstFailure::Response {
+            failure: crate::ProviderFailure::RateLimited(RetryDelay::Seconds(10)), retry_at: Some(deadline)
+        }, .. }, ..
+    } if deadline == START + 10_002));
+}
