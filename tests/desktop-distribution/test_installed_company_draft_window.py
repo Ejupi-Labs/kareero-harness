@@ -1355,8 +1355,8 @@ class CompanyDraftWindowTests(unittest.TestCase):
             ("editing", "wrong qualifier", "company-caption"),
             ("editing", "replaced caption", "company-caption"),
             ("editing", "changed note owner", "control"),
-            ("editing", "crossed descriptions", "description"),
-            ("editing", "wrong description text", "description"),
+            ("editing", "crossed descriptions", "description-first-reversed"),
+            ("editing", "wrong description text", "description-first-text-mismatch"),
             ("final", "replaced caption", "company-caption"),
         )
         combined_cases = tuple(
