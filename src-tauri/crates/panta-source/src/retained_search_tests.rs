@@ -1916,3 +1916,202 @@ fn damage_to_a_fixed_removal_receipt_cannot_prove_a_removal_or_dispatch_a_charge
     );
     assert_eq!(files(dir.path()), before);
 }
+
+fn next_request_reply(offset: u16, next: Option<u16>) -> crate::transport::Reply {
+    use serde_json::json;
+
+    let listing = |id: &str, location: &str| {
+        json!({
+            "id": id, "title": "Synthetic engineer", "source_enabled": true,
+            "location_class": location, "employment_type": "Internship",
+            "source_id": "example-board", "matched_posting_id": id,
+            "source_url": "https://careers.example.org/opening",
+            "matched_location": {"canton": "ZH", "basis": "observation",
+                "source_id": "example-board", "source_job_id": id,
+                "source_url": "https://careers.example.org/opening"}
+        })
+    };
+    let mut unresolved = listing("U", "physical_ch");
+    unresolved
+        .as_object_mut()
+        .unwrap()
+        .remove("matched_location");
+    let mut rows = vec![listing("A", "physical_ch"), unresolved];
+    if offset != 0 {
+        rows.extend([listing("B", "physical_ch"), listing("X", "remote_ch")]);
+    }
+    let body = json!({
+        "page_count": rows.len(), "count": null, "limit": 5, "offset": offset,
+        "has_more": next.is_some(), "next_offset": next,
+        "snapshot_at": if offset == 0 {"2026-10-10T10:00:00Z"} else {"2026-10-10T11:00:00Z"},
+        "query": "software engineer", "interpreted_terms": ["software", "engineer"],
+        "query_truncated": false, "jobs": rows
+    });
+    crate::transport::Reply {
+        status: 200,
+        content_type: Some("application/json".into()),
+        retry_after: None,
+        request_id: None,
+        received_at: time::OffsetDateTime::from_unix_timestamp(if offset == 0 { 101 } else { 102 })
+            .unwrap(),
+        body: serde_json::to_vec(&body).unwrap(),
+        error_diagnostic: None,
+    }
+}
+
+#[test]
+fn cold_next_request_uses_the_verified_first_page_and_original_filters() {
+    let dir = tempdir().unwrap();
+    let mut searches = RetainedSearches::new(dir.path());
+    let selected = goal();
+    let review = opt_in(&mut searches, selected, START);
+    let charged = searches
+        .reserve_start(review.consent, START, |_| Ok(()))
+        .unwrap();
+    let page = review
+        .brief
+        .read_first_page(&next_request_reply(0, Some(7)).response())
+        .unwrap();
+    assert_eq!(page.leads[0].id(), "A");
+    assert_eq!(page.unresolved_leads[0].lead.id(), "U");
+    charged
+        .settle_first(
+            FirstSettlement::Page {
+                page: charged.charge.operation.fixture_first_page(page),
+                request_id: Some("first-fixture".into()),
+            },
+            START + 1000,
+        )
+        .unwrap();
+    drop(charged);
+    drop(searches);
+
+    let settled = files(dir.path());
+    let mut reopened = RetainedSearches::new(dir.path());
+    let pending = opt_in(&mut reopened, selected, START + 1001);
+    reopened.with_current_goal(selected, |_, _| Ok(()), |current| {
+        let origin = current.pin_shelf()?;
+        let witness = current.with_original_first_selection(
+            &origin, review.collection, review.consent, |_, _, witness| Ok(witness),
+        )?;
+        let next = current.derive_original_next(&origin, review.collection, review.consent, &witness)?
+            .unwrap();
+        assert_eq!(next.brief_id(), review.brief_id);
+        assert_eq!(next.offset(), 7);
+        assert_eq!(next.url().as_str(),
+            "https://withpanta.com/api/v1/jobs?q=software+engineer&limit=5&region=ZH&engagement=internship&offset=7");
+        assert!(current.derive_original_next(&origin, review.collection, review.consent, &witness)?
+            .is_some_and(|again| again == next));
+        assert!(current.derive_original_next(&origin, goal(), review.consent, &witness).is_err());
+        assert!(current.derive_original_next(&origin, review.collection, goal(), &witness).is_err());
+        let next_page = current.decode_original_next_fixture(
+            &origin, review.collection, review.consent, &witness, &next_request_reply(7, Some(14)),
+        )?;
+        assert_eq!(next_page.offset, 7);
+        assert_eq!(next_page.next_offset, Some(14));
+        assert!(next_page.has_more());
+        assert!(next_page.next_page_url().is_none());
+        assert_eq!(next_page.snapshot_at.as_deref(), Some("2026-10-10T11:00:00Z"));
+        assert_eq!(next_page.leads.iter().map(crate::JobLead::id).collect::<Vec<_>>(), ["B"]);
+        assert_eq!(next_page.duplicates, 2);
+        assert_eq!(next_page.excluded, 1);
+        Ok(())
+    }).unwrap();
+    assert!(reopened.dismiss(pending.consent));
+    assert_eq!(files(dir.path()), settled);
+}
+
+#[test]
+fn next_request_refuses_changed_unsettled_failed_removed_and_corrupt_evidence() {
+    for case in ["terminal", "failure", "removed", "corrupt", "missing"] {
+        let dir = tempdir().unwrap();
+        let mut searches = RetainedSearches::new(dir.path());
+        let selected = goal();
+        let review = opt_in(&mut searches, selected, START);
+        let charged = searches
+            .reserve_start(review.consent, START, |_| Ok(()))
+            .unwrap();
+        let capture = |searches: &mut RetainedSearches| {
+            searches.with_current_goal(
+                selected,
+                |_, _| Ok(()),
+                |current| {
+                    let origin = current.pin_shelf()?;
+                    let witness = current.with_original_first_selection(
+                        &origin,
+                        review.collection,
+                        review.consent,
+                        |_, _, witness| Ok(witness),
+                    )?;
+                    Ok((origin, witness))
+                },
+            )
+        };
+        let (origin, in_flight) = capture(&mut searches).unwrap();
+        let derive = |searches: &mut RetainedSearches, witness: &RetainedFirstWitness| {
+            searches.with_current_goal(
+                selected,
+                |_, _| Ok(()),
+                |current| {
+                    current.derive_original_next(
+                        &origin,
+                        review.collection,
+                        review.consent,
+                        witness,
+                    )
+                },
+            )
+        };
+        let before = files(dir.path());
+        assert!(derive(&mut searches, &in_flight).is_err(), "{case}");
+        assert_eq!(files(dir.path()), before);
+        let settlement = if case == "failure" {
+            FirstSettlement::WithdrawnBeforeHandoff
+        } else {
+            let reply = next_request_reply(0, (case != "terminal").then_some(7));
+            let page = review.brief.read_first_page(&reply.response()).unwrap();
+            FirstSettlement::Page {
+                page: charged.charge.operation.fixture_first_page(page),
+                request_id: None,
+            }
+        };
+        charged.settle_first(settlement, START + 1000).unwrap();
+        drop(charged);
+        let (_, settled) = capture(&mut searches).unwrap();
+        assert!(derive(&mut searches, &in_flight).is_err(), "{case}");
+        if case == "removed" {
+            searches
+                .with_current_goal(
+                    selected,
+                    |_, _| Ok(()),
+                    |current| {
+                        let proposal = current.review_forget(&origin, &settled)?;
+                        assert_eq!(
+                            current.confirm_forget(&origin, proposal)?,
+                            RetainedForgetStatus::Confirmed
+                        );
+                        Ok(())
+                    },
+                )
+                .unwrap();
+        }
+        if case == "corrupt" || case == "missing" {
+            let db = db(dir.path());
+            db.execute(
+                if case == "corrupt" {
+                    "UPDATE retained_outcomes SET outcome=x'00'"
+                } else {
+                    "DELETE FROM retained_outcomes"
+                },
+                [],
+            )
+            .unwrap();
+        }
+        let before = files(dir.path());
+        match case {
+            "terminal" => assert!(derive(&mut searches, &settled).unwrap().is_none()),
+            _ => assert!(derive(&mut searches, &settled).is_err(), "{case}"),
+        }
+        assert_eq!(files(dir.path()), before);
+    }
+}
