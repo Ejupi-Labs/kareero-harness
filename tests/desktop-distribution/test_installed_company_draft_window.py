@@ -96,6 +96,132 @@ class CompanyDraftWindowTests(unittest.TestCase):
                             driver.snapshot(app)
                 app.key.assert_not_called()
 
+    def test_editor_description_refuses_each_native_relationship_on_the_first_read_or_recheck(self):
+        company = driver.company_heading(driver.ORIGINAL)
+        for stage in ("first", "recheck"):
+            for fault, reason in (
+                ("exact", None), ("absent", "absent"), ("singleton", "singleton"),
+                ("duplicate", "duplicate"), ("reversed", "reversed"),
+                ("same-text replacement", "foreign-or-replaced"), ("foreign local row", "foreign-or-replaced"),
+                ("different relation text", "text-mismatch"),
+                ("too many targets", "control"), ("unavailable target", "tree-node"),
+                ("foreign process", "tree-owner"),
+                ("changed privacy anchor", "privacy"),
+            ):
+                with self.subTest(stage=stage, fault=fault):
+                    app, desktop, display, _, _, node = self.native_tree()
+                    desktop.pyatspi.RELATION_DESCRIBED_BY = 77
+                    desktop.pyatspi.STATE_BUSY = 88
+                    desktop.input_command = Mock(return_value="41")
+                    desktop.normalize = lambda text: " ".join(text.split())
+                    app.window = "0x29"
+                    app._word_draft_note_result = None
+                    app._word_draft_exact_inventory = False
+
+                    title, heading, employer, privacy, add, empty, field, save, cancel = (node() for _ in range(9))
+                    names = {
+                        title: ("heading", company), heading: ("heading", "Private note"),
+                        employer: ("paragraph", company), privacy: ("paragraph", driver.NOTE_PRIVACY),
+                        add: ("push button", "Add note"), empty: ("paragraph", "No private note saved."),
+                        field: ("entry", "Your private note"), save: ("push button", "Save note"),
+                        cancel: ("push button", "Cancel"),
+                    }
+                    replacement, unrelated, outsider = node(), node(), node(owner=8)
+                    names[replacement] = names[privacy]
+                    names[unrelated] = ("paragraph", "Other control")
+                    names[outsider] = names[privacy]
+                    note = node(heading, employer, privacy, empty, add)
+                    root = node(title, note)
+                    names[note] = ("landmark", driver.NOTE_REGION)
+                    names[root] = ("landmark", driver.COMPANY_REGION)
+                    for container in (root, note):
+                        container.getState.return_value.contains.return_value = False
+                    display.getChildAtIndex.side_effect = lambda _: root
+
+                    def describe(item):
+                        projected = row((), *names[item])
+                        if item in (add, field):
+                            projected["states"].update({"FOCUSED", "FOCUSABLE"})
+                        if item is field:
+                            projected["states"].add("EDITABLE")
+                        return projected
+
+                    desktop.describe.side_effect = describe
+                    desktop._writing_value = lambda _: ""
+                    field.queryText.return_value.characterCount = 0
+                    relation = Mock()
+                    relation.getRelationType.return_value = desktop.pyatspi.RELATION_DESCRIBED_BY
+                    read_number = 0
+                    returns = []
+                    capture = driver.snapshot
+
+                    def snapshot(*args, **kwargs):
+                        nonlocal read_number
+                        if returns:
+                            read_number += 1
+                            damaged = read_number == (1 if stage == "first" else 2) and fault != "exact"
+                            targets = {
+                                "absent": (), "singleton": (employer,), "duplicate": (employer, employer),
+                                "reversed": (privacy, employer), "same-text replacement": (employer, replacement),
+                                "foreign local row": (employer, unrelated), "foreign process": (employer, outsider),
+                                "too many targets": (employer, privacy, replacement),
+                                "unavailable target": (employer, None),
+                            }.get(fault, (employer, privacy)) if damaged else (employer, privacy)
+                            shown_privacy = replacement if damaged and fault == "changed privacy anchor" else privacy
+                            children = (heading, employer, shown_privacy, field, save, cancel)
+                            if damaged and fault == "foreign local row":
+                                children += (unrelated,)
+                            note.childCount = len(children)
+                            note.getChildAtIndex.side_effect = children.__getitem__
+                            relation.getNTargets.return_value = len(targets)
+                            relation.getTarget.side_effect = targets.__getitem__
+                            field.getRelationSet.return_value = [relation] if targets else []
+                            desktop.get_text = lambda item, *, writing: (
+                                "Mismatching relation text" if damaged and fault == "different relation text"
+                                and item is privacy else names[item][1])
+                        return capture(*args, **kwargs)
+
+                    app.key.side_effect = lambda key: returns.append(key)
+                    with (patch.dict(sys.modules, {"installed_applicant_window": desktop}),
+                          patch.object(driver, "snapshot", side_effect=snapshot),
+                          patch.object(driver, "press"), patch.object(driver, "opened_note_evidence"),
+                          patch.object(driver, "write_note_text") as write,
+                          patch.object(driver, "checked_note_text"),
+                          patch.object(driver, "save_verified_note", return_value=(None, 115)) as save_note,
+                          patch.object(driver, "await_note_save"),
+                          patch.object(driver.time, "monotonic", return_value=100)):
+                        if reason is None:
+                            driver.private_save(app, company)
+                            write.assert_called_once()
+                            save_note.assert_called_once()
+                        else:
+                            suffix = reason if fault in (
+                                "too many targets", "unavailable target", "foreign process", "changed privacy anchor",
+                            ) else (
+                                f"description-{stage}-{reason}")
+                            expected = "company-draft-private-note-editing-" + suffix
+                            with self.assertRaisesRegex(CheckFailure, "^" + expected + "$"):
+                                driver.private_save(app, company)
+                            write.assert_not_called()
+                            save_note.assert_not_called()
+                    self.assertEqual(returns, ["Return"])
+                    attempted = 2 if stage == "recheck" or reason is None else 1
+                    self.assertEqual(read_number, attempted)
+                    self.assertEqual(field.getRelationSet.call_count, attempted)
+
+    def test_editor_description_defensively_classifies_captured_local_mismatch_and_unavailable_evidence(self):
+        employer, privacy = object(), object()
+        expected = ("Verified employer", "Existing privacy notice")
+        originals = (employer, privacy)
+        with self.subTest("local mismatch"):
+            self.assertEqual(driver.private_note_description_fault(
+                originals, [{"Other employer"}, {expected[1]}], originals, " ".join(expected), expected,
+            ), "local-mismatch")
+        with self.subTest("missing acquired evidence"):
+            self.assertEqual(driver.private_note_description_fault(
+                None, None, originals, None, expected,
+            ), "unclassified")
+
     def test_goal_observation_requires_a_complete_owned_tree(self):
         cases = {
             'desktop': 'desktop', 'missing root child': 'node', 'multiple owned roots': 'roots',

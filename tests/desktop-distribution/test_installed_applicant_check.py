@@ -109,6 +109,39 @@ class RouteReceiptTests(unittest.TestCase):
             bounded = {**receipt, 'reason': 'company-draft-private-note-save-tree-read', **changes}
             self.assertIsNone(check.valid_receipt(bounded, route, pins, 0))
 
+    def test_editor_description_refusals_are_closed_to_the_failed_writer_prefix(self):
+        route = check.DRAFT_ROUTE
+        pins = {**PINS, 'fixtureSha256': 'f' * 64}
+        expected = check.required_observations(route)
+        end = expected.index('company-identified') + 1
+        receipt = check.new_receipt(route, pins)
+        receipt.update(outcome='FAIL', observations=list(expected[:end]),
+                       viewports=[{'width': 960, 'height': 700}] * 2,
+                       evidence={key: 'e' * 64 for key in ('enrollment', 'genesis', 'originals')})
+        prefix = 'company-draft-private-note-editing-description-'
+        reasons = ('absent', 'singleton', 'duplicate', 'reversed', 'foreign-or-replaced',
+                   'text-mismatch', 'local-mismatch', 'unclassified')
+        for phase in ('first', 'recheck'):
+            for fault in reasons:
+                reason = f'{prefix}{phase}-{fault}'
+                with self.subTest(reason=reason):
+                    bounded = {**receipt, 'reason': reason}
+                    self.assertEqual(check.valid_receipt(bounded, route, pins, 0), bounded)
+        reason = prefix + 'first-absent'
+        for changes in (
+            {'reason': prefix + 'pending-absent'},
+            {'reason': prefix + 'first-unknown'},
+            {'reason': prefix + 'recheck-absent-private-value'},
+            {'observations': list(expected[:end - 1])},
+            {'observations': list(expected[:end + 1])},
+            {'observations': list(expected[:expected.index('reader-window') + 1])},
+            {'evidence': {**receipt['evidence'], 'saved': 'e' * 64}},
+            {'evidence': {key: receipt['evidence'][key] for key in ('enrollment', 'genesis')}},
+            {'outcome': 'PASS'}, {'outcome': 'INCOMPLETE'},
+        ):
+            with self.subTest(changes=changes):
+                self.assertIsNone(check.valid_receipt({**receipt, 'reason': reason, **changes}, route, pins, 0))
+
     def test_company_tree_refusal_requires_the_matching_launch_prefix(self):
         route = check.DRAFT_ROUTE
         pins = {**PINS, 'fixtureSha256': 'f' * 64}
