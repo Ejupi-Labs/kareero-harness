@@ -341,11 +341,74 @@ function expectOriginalReference(article: HTMLElement, reference: string) {
   for (const term of facts.querySelectorAll(':scope > dt')) {
     expect(term.getAttribute('aria-label')).toBe(term.textContent);
     expect(term.nextElementSibling?.tagName).toBe('DD');
-    if (term !== caption) expect(term.nextElementSibling?.hasAttribute('aria-label')).toBe(false);
   }
   expect(facts.classList.contains('vacancy-facts')).toBe(false);
-  expect(facts.querySelectorAll(':scope > dd > time')).toHaveLength(1);
+  const stamps = facts.querySelectorAll(':scope > dd > time');
+  expect(stamps).toHaveLength(1);
+  expect(stamps[0]?.parentElement?.hasAttribute('aria-label')).toBe(false);
+  expect(stamps[0]?.hasAttribute('aria-label')).toBe(false);
 }
+
+describe('short descriptions in the saved manual goal article', () => {
+  const longUrl = 'https://work.example/jobs/' + 'a'.repeat(201);
+  const twoHundred = '🧪'.repeat(200);
+  const twoHundredOne = twoHundred + '🧪';
+
+  it.each([
+    { title: 'short plain values', employer: 'Water Research', excerpt: 'A short observation.', url: listing.url,
+      urlName: listing.url, excerptName: 'A short observation.' },
+    { title: 'missing values', employer: null, excerpt: null, url: listing.url,
+      urlName: listing.url, excerptName: 'No excerpt entered.' },
+    { title: 'exactly 200 code points', employer: twoHundred, excerpt: twoHundred, url: listing.url,
+      urlName: listing.url, excerptName: twoHundred },
+    { title: '201 code points and a long URL', employer: 'Water Research', excerpt: twoHundredOne, url: longUrl,
+      urlName: null, excerptName: null },
+    { title: 'a tab', employer: null, excerpt: 'First part\tsecond part', url: listing.url,
+      urlName: listing.url, excerptName: null },
+    { title: 'a line break', employer: null, excerpt: 'First line\nsecond line', url: listing.url,
+      urlName: listing.url, excerptName: null },
+    { title: 'a Unicode line separator', employer: null, excerpt: 'First line\u2028second line', url: listing.url,
+      urlName: listing.url, excerptName: null },
+    { title: 'a Unicode paragraph separator', employer: null, excerpt: 'First paragraph\u2029second paragraph',
+      url: listing.url, urlName: listing.url, excerptName: null },
+  ])('preserves the single visible fact for $title', async ({ employer, excerpt, url, urlName, excerptName }) => {
+    const host = root();
+    const item = { ...listing, employer, excerpt, url };
+    expect(isManualListing(item)).toBe(true);
+    const api = createManualListings(async () => ({ listings: [item], nextAfterListingId: null }));
+    const mounted = mountGoalManualListings(host, goalId, api, vi.fn());
+
+    try {
+      await settle();
+      host.querySelector<HTMLButtonElement>('.saved-group > button')!.click();
+      const article = host.querySelector<HTMLElement>('article.manual-listing-evidence')!;
+      expectOriginalReference(article, item.listingId);
+      const facts = article.querySelector(':scope > dl')!;
+      const term = (caption: string) => {
+        const matches = [...facts.querySelectorAll(':scope > dt')].filter(node => node.textContent === caption);
+        expect(matches).toHaveLength(1);
+        return matches[0]!;
+      };
+      const employerText = employer ?? 'Unknown';
+      for (const [caption, text, name] of [
+        ['Entry method', 'Entered manually', 'Entered manually'],
+        ['Original posting', url, urlName],
+        ['Employer', employerText, employerText],
+        ['Excerpt', excerpt ?? 'No excerpt entered.', excerptName],
+        ['Source status', 'Source unverified', 'Source unverified'],
+      ] as const) {
+        const value = term(caption).nextElementSibling!;
+        expect(value.tagName).toBe('DD');
+        expect(value.children).toHaveLength(0);
+        const selection = document.createRange();
+        selection.selectNodeContents(value);
+        expect([value.textContent, selection.toString(), value.getAttribute('aria-label')]).toEqual([text, text, name]);
+      }
+      expect(facts.querySelectorAll(':scope > dd')).toHaveLength(7);
+      expect(term('Entered in Kareero').nextElementSibling?.querySelector(':scope > time')?.dateTime).toBe(item.enteredAt);
+    } finally { mounted.dispose(); }
+  });
+});
 
 it('opens an assessment only on explicit shelf action and returns to the same control and listing', async () => {
   const host = root();
@@ -374,6 +437,7 @@ it('opens an assessment only on explicit shelf action and returns to the same co
   expect(evidence!.getAttribute('aria-labelledby')).toBe(heading?.id);
   expect([...document.querySelectorAll('[id]')].filter(node => node.id === heading?.id)).toEqual([heading]);
   expect(evidence!.querySelector('.manual-preparation-excerpt')?.textContent).toBe(listing.excerpt);
+  expect(evidence!.querySelector('dd[aria-label]')).toBeNull();
   expect(host.querySelector('option[value=advertised]')).toBeNull();
   button(host, 'Back to vacancy').click();
   expect(document.activeElement).toBe(origin);
@@ -466,6 +530,11 @@ it('identifies same-title saved listings before long excerpts and returns from e
         ['Original posting', item.url], ['Employer', item.employer], ['Excerpt', item.excerpt],
       ]));
       expect(facts[0]).toEqual(['Listing ID', item.listingId]);
+      const value = (caption: string) => [...article.querySelectorAll(':scope > dl > dt')]
+        .find(term => term.textContent === caption)?.nextElementSibling;
+      expect(value('Employer')?.getAttribute('aria-label')).toBe(item.employer);
+      expect(value('Original posting')?.getAttribute('aria-label')).toBe(item.url);
+      expect(value('Excerpt')?.hasAttribute('aria-label')).toBe(false);
     }
   } finally { mounted.dispose(); }
 });
