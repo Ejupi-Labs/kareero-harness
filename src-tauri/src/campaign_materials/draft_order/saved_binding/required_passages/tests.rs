@@ -118,7 +118,10 @@ fn the_writer_binds_compared_passages_to_the_exact_verified_original() {
     let mut renamed = binding;
     renamed.filename = "Other CV.docx".into();
     let renamed = verified(&renamed);
-    assert_eq!(renamed.binding().file_version_id, original.binding().file_version_id);
+    assert_eq!(
+        renamed.binding().file_version_id,
+        original.binding().file_version_id
+    );
     assert!(!matched.binds_saved(&renamed));
 
     let mut crossed_version = compare(&original);
