@@ -662,7 +662,8 @@ pub(crate) fn reserve_first_child(
                     })?;
                 }
                 let reservation = proposal(saved.binding(), lock);
-                if reservation.lock != lock || reservation.request.binding != *saved.binding()
+                if reservation.lock != lock
+                    || reservation.request.binding != *saved.binding()
                     || reservation.passage_commitment.is_some()
                 {
                     return Ok(Refused);
@@ -749,14 +750,29 @@ fn commit_bound_first(
     let written = write_passage_ledger(child, intact, |tx, reserved| {
         require(reserved())?;
         let (attempts, before) = passage_state(tx, child, Some(lock), false)?;
-        require(attempts == 0 && current_commitment(matched, profile.generation, &before)? == *expected)?;
-        require(super::super::insert_reservation::<()>(tx, profile, 0, proposed, None)?)?;
+        require(
+            attempts == 0 && current_commitment(matched, profile.generation, &before)? == *expected,
+        )?;
+        require(super::super::insert_reservation::<()>(
+            tx, profile, 0, proposed, None,
+        )?)?;
         let (attempts, after) = passage_state(tx, child, Some(lock), false)?;
-        let stored = read_stored_entry::<()>(tx, "ordinal=1 AND operation=?1",
-            &proposed.request.operation_id, profile)?.ok_or(CustodyUnavailable)?;
-        require(attempts == 1 && before == after && stored.proof.is_none()
-            && stored.value == entry && current_commitment(matched, profile.generation, &after)? == *expected
-            && store.check_unpublished_first(saved, &entry, lock).is_ok() && reserved())?;
+        let stored = read_stored_entry::<()>(
+            tx,
+            "ordinal=1 AND operation=?1",
+            &proposed.request.operation_id,
+            profile,
+        )?
+        .ok_or(CustodyUnavailable)?;
+        require(
+            attempts == 1
+                && before == after
+                && stored.proof.is_none()
+                && stored.value == entry
+                && current_commitment(matched, profile.generation, &after)? == *expected
+                && store.check_unpublished_first(saved, &entry, lock).is_ok()
+                && reserved(),
+        )?;
         Ok(before)
     });
     let retained = match written {
@@ -780,21 +796,29 @@ pub(crate) fn reserve_bound_first_child(
 ) -> ReservationResult {
     use ReservationResult::*;
     let entered = Cell::new(false);
-    let result = with_child(owner.directory(), owner.workspace(), generation, expected, current, |child| {
-        require(child.profile.record.version == passages::VERSION)?;
-        with_lock_mode(child, false, |lock, live, _| {
-            let reservation = proposal(lock);
-            if reservation.lock != lock || reservation.request.binding != *saved.binding()
-                || reservation.passage_commitment.is_none()
-            {
-                return Ok(Refused);
-            }
-            Ok(proof.reserve(owner, &reservation, live, |intact| {
-                entered.set(true);
-                commit_bound_first(child, saved, matched, &reservation, intact)
-            }))
-        })
-    });
+    let result = with_child(
+        owner.directory(),
+        owner.workspace(),
+        generation,
+        expected,
+        current,
+        |child| {
+            require(child.profile.record.version == passages::VERSION)?;
+            with_lock_mode(child, false, |lock, live, _| {
+                let reservation = proposal(lock);
+                if reservation.lock != lock
+                    || reservation.request.binding != *saved.binding()
+                    || reservation.passage_commitment.is_none()
+                {
+                    return Ok(Refused);
+                }
+                Ok(proof.reserve(owner, &reservation, live, |intact| {
+                    entered.set(true);
+                    commit_bound_first(child, saved, matched, &reservation, intact)
+                }))
+            })
+        },
+    );
     result.unwrap_or_else(|_| if entered.get() { Uncertain } else { Refused })
 }
 
@@ -879,7 +903,11 @@ fn write_passage_ledger<T>(
     let root = child.profile.root();
     let profile = &child.profile.record;
     if !intact()
-        || require_absent(child.directory, c"saved-cv-inspection-custody.sqlite3-journal").is_err()
+        || require_absent(
+            child.directory,
+            c"saved-cv-inspection-custody.sqlite3-journal",
+        )
+        .is_err()
     {
         return Err(Refused);
     }
@@ -990,8 +1018,7 @@ fn commit_passages(
     }
     let result = match write_passage_ledger(child, intact, |tx, reserved| {
         require(reserved() && passage_state(tx, child, Some(lock), priming)?.0 == 0)?;
-        let record =
-            passages::append_record(tx, profile.generation, claim, request, lock)?;
+        let record = passages::append_record(tx, profile.generation, claim, request, lock)?;
         let (attempts, rows) = passage_state(&tx, child, Some(lock), false)?;
         require(
             attempts == 0

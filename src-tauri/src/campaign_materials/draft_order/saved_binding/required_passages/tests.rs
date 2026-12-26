@@ -384,7 +384,10 @@ fn first_reservation_commits_to_the_current_confirmation_of_the_exact_saved_file
         serde_json::to_string(&legacy.lock).unwrap(),
     );
     assert_eq!(legacy_bytes, historical.as_bytes());
-    assert_eq!(serde_json::from_slice::<AdmissionReservation>(historical.as_bytes()).unwrap(), legacy);
+    assert_eq!(
+        serde_json::from_slice::<AdmissionReservation>(historical.as_bytes()).unwrap(),
+        legacy
+    );
     let legacy_proof = legacy.continuation().unwrap();
     assert_eq!(legacy_proof.reservation_digest, sha256(&legacy_bytes));
 

@@ -12,11 +12,11 @@ use crate::{
     career_document_db::{self, BoundDatabase, StoreKind},
     store_file::{ProfileLifecycle, StoreFile},
 };
+#[cfg(test)]
+use rusqlite::TransactionBehavior;
 use rusqlite::{Connection, OptionalExtension};
 #[cfg(any(test, target_os = "linux"))]
 use rusqlite::{Transaction, params};
-#[cfg(test)]
-use rusqlite::TransactionBehavior;
 use serde::{Deserialize, Serialize};
 #[cfg(all(test, unix))]
 use std::sync::Arc;
@@ -567,9 +567,14 @@ fn v4(id: Uuid) -> bool {
 
 fn passage_provision(profile: &ProvisionRecord) -> bool {
     #[cfg(target_os = "linux")]
-    { profile.version == passages::VERSION }
+    {
+        profile.version == passages::VERSION
+    }
     #[cfg(not(target_os = "linux"))]
-    { let _ = profile; false }
+    {
+        let _ = profile;
+        false
+    }
 }
 
 fn valid_reservation(r: &AdmissionReservation, profile: &ProvisionRecord) -> bool {
@@ -579,7 +584,8 @@ fn valid_reservation(r: &AdmissionReservation, profile: &ProvisionRecord) -> boo
         && v4(r.lock.nonce)
         && v4(r.store_witness)
         && (r.passage_commitment.is_none()
-            || (passage_provision(profile) && r.first_snapshot
+            || (passage_provision(profile)
+                && r.first_snapshot
                 && r.request.intent.predecessor().is_none()))
         && r.lock.file.0 == profile.ledger.0
         && r.request
@@ -623,7 +629,6 @@ fn insert_reservation<L: Serialize>(
     ).checked()?;
     Ok(changed == 1)
 }
-
 
 #[cfg(test)]
 fn proof_matches(
@@ -826,11 +831,18 @@ impl NativeInspectionCustody {
         if !eligible {
             return Ok(false);
         }
-        insert_reservation(tx, &self.profile.record, state.count, r, self.legacy.clone())
+        insert_reservation(
+            tx,
+            &self.profile.record,
+            state.count,
+            r,
+            self.legacy.clone(),
+        )
     }
 
     fn advance(&self, r: &AdmissionReservation, old: ReservationPhase) -> Result<bool> {
-        if r.request.binding != self.binding || !self.current_lock(r.lock)
+        if r.request.binding != self.binding
+            || !self.current_lock(r.lock)
             || r.passage_commitment.is_some()
         {
             return Ok(false);

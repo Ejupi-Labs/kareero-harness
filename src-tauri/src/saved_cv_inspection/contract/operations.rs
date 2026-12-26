@@ -94,9 +94,15 @@ impl TryFrom<PassageCommitmentFields> for PassageCommitment {
 
 impl PassageCommitment {
     pub(crate) fn new(operation: Uuid, revision: u32, evidence_digest: Hash) -> Option<Self> {
-        (operation.get_version_num() == 4 && operation.get_variant() == uuid::Variant::RFC4122
-            && revision > 0 && valid_hash(&evidence_digest))
-            .then_some(Self { operation, revision, evidence_digest })
+        (operation.get_version_num() == 4
+            && operation.get_variant() == uuid::Variant::RFC4122
+            && revision > 0
+            && valid_hash(&evidence_digest))
+        .then_some(Self {
+            operation,
+            revision,
+            evidence_digest,
+        })
     }
 }
 
@@ -116,7 +122,11 @@ pub struct AdmissionReservation {
     pub store_witness: Uuid,
     pub first_snapshot: bool,
     pub lock: AdmissionLockWitness,
-    #[serde(default, deserialize_with = "present_commitment", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present_commitment",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub passage_commitment: Option<PassageCommitment>,
 }
 

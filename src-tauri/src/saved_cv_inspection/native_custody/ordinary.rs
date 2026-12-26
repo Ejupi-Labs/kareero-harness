@@ -6,13 +6,13 @@ use super::{
 #[cfg(test)]
 use crate::saved_cv_inspection::contract::{AdmissionReservation, ReservationResult};
 use crate::{
-    campaign_materials::draft_order::saved_binding::required_passages::MatchedPassages,
     applicant_enrollment_bootstrap::linux::{
         ObjectWitness,
         anchor::workspace_birth::{
             MaterialsDirectoryCreation, ordinary::inspection::ReservedInspectionChild,
         },
     },
+    campaign_materials::draft_order::saved_binding::required_passages::MatchedPassages,
     career_document_db,
     saved_cv_inspection::contract::{
         AdmissionCheck, AdmissionCustody, AdmissionHistory, AdmissionProvenance, AdmissionReadback,
@@ -752,7 +752,9 @@ pub(crate) fn check_settled_child(
 
 #[path = "ordinary_reservation.rs"]
 pub(super) mod reservation;
-pub(crate) use reservation::{append_required_passages, read_required_passages, reserve_bound_first_child};
+pub(crate) use reservation::{
+    append_required_passages, read_required_passages, reserve_bound_first_child,
+};
 
 #[derive(Eq, PartialEq)]
 #[cfg_attr(test, derive(Clone, Debug))]

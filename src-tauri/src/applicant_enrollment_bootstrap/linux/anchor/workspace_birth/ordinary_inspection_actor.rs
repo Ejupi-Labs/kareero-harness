@@ -321,7 +321,10 @@ fn exercise_bound_reservation(
     peer: &crate::campaign_materials::draft_order::saved_binding::Lookup,
     mode: &str,
 ) {
-    use super::{Unconfirmed, ordinary::inspection::{Consent, check, passages}};
+    use super::{
+        Unconfirmed,
+        ordinary::inspection::{Consent, check, passages},
+    };
     use crate::saved_cv_inspection::{
         contract::{AdmissionIntent, AdmissionRequest},
         native_custody::PassagePositions,
@@ -336,9 +339,16 @@ fn exercise_bound_reservation(
             true
         }
 
-        fn reserve(&self, write: &mut dyn FnMut() -> Result<(), Unconfirmed>) -> Result<(), Unconfirmed> {
+        fn reserve(
+            &self,
+            write: &mut dyn FnMut() -> Result<(), Unconfirmed>,
+        ) -> Result<(), Unconfirmed> {
             write()?;
-            if self.withhold { Err(Unconfirmed) } else { Ok(()) }
+            if self.withhold {
+                Err(Unconfirmed)
+            } else {
+                Ok(())
+            }
         }
     }
 
@@ -351,10 +361,21 @@ fn exercise_bound_reservation(
     let ledger = root.join("saved-cv-inspection/saved-cv-inspection-custody.sqlite3");
     let bytes = || std::fs::read(&ledger).unwrap();
     let confirmations = || {
-        let db = rusqlite::Connection::open_with_flags(&ledger, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-        let mut records = db.prepare("SELECT payload,digest FROM inspection_passages ORDER BY ordinal").unwrap();
-        records.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
-            .unwrap().collect::<Result<Vec<_>, _>>().unwrap()
+        let db = rusqlite::Connection::open_with_flags(
+            &ledger,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        let mut records = db
+            .prepare("SELECT payload,digest FROM inspection_passages ORDER BY ordinal")
+            .unwrap();
+        records
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
     };
     let recover = || {
         let before = bytes();
@@ -365,14 +386,20 @@ fn exercise_bound_reservation(
         assert_eq!(retained.attempt_id, attempt);
         assert_eq!(retained.requested_configuration, configuration);
         assert!(retained.first_snapshot && retained.passage_commitment.is_some());
-        assert_eq!(inspect(original).ok().unwrap().unpublished_reservation(), Some(retained.clone()));
+        assert_eq!(
+            inspect(original).ok().unwrap().unpublished_reservation(),
+            Some(retained.clone())
+        );
         assert!(inspect(peer).is_err());
         assert_eq!(before, bytes());
         retained
     };
     if mode == "bound-cold" {
         let retained = recover();
-        pause("bound-reservation-cold", Some(&serde_json::to_value(retained.request.binding).unwrap()));
+        pause(
+            "bound-reservation-cold",
+            Some(&serde_json::to_value(retained.request.binding).unwrap()),
+        );
         return;
     }
     if mode == "bound-cold-refused" {
@@ -384,7 +411,16 @@ fn exercise_bound_reservation(
     }
 
     let confirm = |lookup, ready: &passages::Reading, positions| {
-        passages::save(root, lookup, &ready.offer(), Uuid::new_v4(), positions, &live).ok().unwrap()
+        passages::save(
+            root,
+            lookup,
+            &ready.offer(),
+            Uuid::new_v4(),
+            positions,
+            &live,
+        )
+        .ok()
+        .unwrap()
     };
     let positions = |reading: &passages::Reading| -> PassagePositions {
         let paragraphs = serde_json::to_value(&reading.matched.paragraphs).unwrap();
@@ -399,8 +435,14 @@ fn exercise_bound_reservation(
     let second = confirm(original, &stale, choices);
     let current = read(original);
     let exact = current.inspection.as_ref().unwrap().commitment().unwrap();
-    assert_eq!(first.confirmation.as_ref().unwrap().positions, second.confirmation.as_ref().unwrap().positions);
-    assert_ne!(stale.inspection.as_ref().unwrap().commitment().unwrap(), exact);
+    assert_eq!(
+        first.confirmation.as_ref().unwrap().positions,
+        second.confirmation.as_ref().unwrap().positions
+    );
+    assert_ne!(
+        stale.inspection.as_ref().unwrap().commitment().unwrap(),
+        exact
+    );
     assert_eq!(current.confirmation, second.confirmation);
     assert_eq!(read(peer).confirmation, selected_peer.confirmation);
 
@@ -416,28 +458,56 @@ fn exercise_bound_reservation(
     let before = bytes();
     let ordered = confirmations();
     assert_eq!(ordered.len(), 3);
-    assert_eq!(passages::reserve_confirmed(root, original, &stale, intent(), &live), ReservationResult::Refused);
-    assert_eq!(passages::reserve_confirmed(root, peer, &current, intent(), &live), ReservationResult::Refused);
+    assert_eq!(
+        passages::reserve_confirmed(root, original, &stale, intent(), &live),
+        ReservationResult::Refused
+    );
+    assert_eq!(
+        passages::reserve_confirmed(root, peer, &current, intent(), &live),
+        ReservationResult::Refused
+    );
     assert_eq!(before, bytes());
-    pause("bound-reservation-prepared", Some(&serde_json::to_value(&current.record.binding).unwrap()));
+    pause(
+        "bound-reservation-prepared",
+        Some(&serde_json::to_value(&current.record.binding).unwrap()),
+    );
 
-    let outcome = passages::reserve_confirmed(root, original, &current, intent(), &LiveConsent {
-        withhold: mode == "bound-lost-reply",
-    });
+    let outcome = passages::reserve_confirmed(
+        root,
+        original,
+        &current,
+        intent(),
+        &LiveConsent {
+            withhold: mode == "bound-lost-reply",
+        },
+    );
     if mode == "bound-materials-busy" {
         assert_eq!(outcome, ReservationResult::Refused);
         assert_eq!(before, bytes());
         pause("bound-reservation-materials-refused", None);
         return;
     }
-    assert_eq!(outcome, if mode == "bound-lost-reply" { ReservationResult::Uncertain } else { ReservationResult::Confirmed });
+    assert_eq!(
+        outcome,
+        if mode == "bound-lost-reply" {
+            ReservationResult::Uncertain
+        } else {
+            ReservationResult::Confirmed
+        }
+    );
     assert_eq!(ordered, confirmations());
     let retained = recover();
     assert_eq!(retained.passage_commitment, Some(exact));
     let durable = bytes();
-    assert_eq!(passages::reserve_confirmed(root, original, &current, intent(), &live), ReservationResult::Refused);
+    assert_eq!(
+        passages::reserve_confirmed(root, original, &current, intent(), &live),
+        ReservationResult::Refused
+    );
     assert_eq!(durable, bytes());
-    pause("bound-reservation-retained", Some(&serde_json::to_value(retained.request.binding).unwrap()));
+    pause(
+        "bound-reservation-retained",
+        Some(&serde_json::to_value(retained.request.binding).unwrap()),
+    );
 }
 
 fn after_confirmation(
@@ -604,8 +674,13 @@ fn first_reservation_actor() {
         println!("RESERVATION PAYLOAD {point} {digest}");
         std::io::stdout().flush().unwrap();
     };
-    if matches!(mode.as_str(),
-        "bound-reserve" | "bound-lost-reply" | "bound-materials-busy" | "bound-cold" | "bound-cold-refused"
+    if matches!(
+        mode.as_str(),
+        "bound-reserve"
+            | "bound-lost-reply"
+            | "bound-materials-busy"
+            | "bound-cold"
+            | "bound-cold-refused"
     ) {
         exercise_bound_reservation(&root, &selected, &peer, &mode);
     } else if matches!(

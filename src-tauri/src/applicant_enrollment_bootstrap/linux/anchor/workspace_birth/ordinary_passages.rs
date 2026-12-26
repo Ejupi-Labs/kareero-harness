@@ -236,7 +236,6 @@ pub(crate) fn save(
     Ok(returned)
 }
 
-
 /// Native intent for a first unpublished reservation. Tool authority is separate.
 pub(crate) struct FirstPassageReservation {
     pub request: AdmissionRequest,
@@ -252,12 +251,18 @@ pub(crate) fn reserve_confirmed(
     consent: &dyn Consent,
 ) -> ReservationResult {
     use ReservationResult::*;
-    let Some(commitment) = expected.inspection.as_ref().and_then(|value| value.commitment().ok()) else {
+    let Some(commitment) = expected
+        .inspection
+        .as_ref()
+        .and_then(|value| value.commitment().ok())
+    else {
         return Refused;
     };
-    if !consent.current() || !expected.record.seal.current()
+    if !consent.current()
+        || !expected.record.seal.current()
         || intent.request.binding != expected.record.binding
-        || !intent.request.valid() || intent.request.intent.predecessor().is_some()
+        || !intent.request.valid()
+        || intent.request.intent.predecessor().is_some()
     {
         return Refused;
     }
@@ -266,7 +271,8 @@ pub(crate) fn reserve_confirmed(
     };
     let original = &expected.record.seal.identity;
     if original.workspace != held.verified.binding
-        || original.endpoint != held.verified.endpoint || original.lifecycle != held.verified.lifecycle
+        || original.endpoint != held.verified.endpoint
+        || original.lifecycle != held.verified.lifecycle
     {
         return Refused;
     }
@@ -281,8 +287,11 @@ pub(crate) fn reserve_confirmed(
         observe_custody_child(&held, inspection, false)?;
         let parent = || held.current();
         let owner = held.owner(&parent);
-        let proof = source.prepare_first_reservation(&owner).map_err(|_| Unconfirmed)?;
-        let matched = compare(&held.verified.binding, &source, setup.generation).map_err(|_| Unconfirmed)?;
+        let proof = source
+            .prepare_first_reservation(&owner)
+            .map_err(|_| Unconfirmed)?;
+        let matched =
+            compare(&held.verified.binding, &source, setup.generation).map_err(|_| Unconfirmed)?;
         require(matched.claim == expected.matched.claim)?;
         let mut outcome = Refused;
         let mut proposal = None;
@@ -331,8 +340,13 @@ pub(crate) fn reserve_confirmed(
         return outcome;
     }
     match check(root, lookup, &|| consent.current()) {
-        Ok(record) if record.unpublished_reservation() == proposal
-            && record.seal.identity == *original && consent.current() => Confirmed,
+        Ok(record)
+            if record.unpublished_reservation() == proposal
+                && record.seal.identity == *original
+                && consent.current() =>
+        {
+            Confirmed
+        }
         _ => Uncertain,
     }
 }
