@@ -138,6 +138,28 @@ describe('local retained search request boundary', () => {
     expect(native.mock.calls.filter(([command]) => command === 'confirm_retained_panta_first')).toHaveLength(1);
   });
 
+  it('discards an earlier review that returns after a replacement without consuming the replacement', async () => {
+    const earlier = { collection, consent, brief: nativeBrief, fields: briefFields(brief) };
+    const replacementBrief = { ...brief, terms: 'civil engineer' };
+    const replacement = { collection: id(7), consent: id(8), brief: { ...nativeBrief, terms: 'civil engineer' },
+      fields: briefFields(replacementBrief) };
+    let complete!: (value: unknown) => void;
+    let started!: () => void;
+    const began = new Promise<void>(resolve => { started = resolve; });
+    const native = vi.fn<(command: string, args?: Record<string, unknown>) => Promise<unknown>>();
+    native.mockImplementationOnce(() => new Promise(resolve => { complete = resolve; started(); }))
+      .mockResolvedValueOnce(replacement).mockResolvedValueOnce(null);
+    const requests = createRetainedSearchRequests(new RetainedSearchEntry(noEffect, goal, Promise.resolve(direct)), native);
+    const late = requests.review(brief);
+    await began;
+    expect((await requests.review(replacementBrief)).consent).toBe(replacement.consent);
+    complete(earlier);
+    await expect(late).rejects.toThrow();
+    await expect(requests.confirm(consent)).rejects.toThrow();
+    await expect(requests.dismiss(replacement.consent)).resolves.toBeUndefined();
+    expect(native).toHaveBeenLastCalledWith('dismiss_retained_panta_first', { input: { entry: direct, consent: replacement.consent } });
+  });
+
   it('discards late Direct and Agent replies and sends the child generation only', async () => {
     const nav = vi.fn(async command => command === 'enter_agent_panta_search' ? agent : null);
     const parent = new RetainedSearchEntry(nav, goal, Promise.resolve(direct));
