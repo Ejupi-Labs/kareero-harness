@@ -50,6 +50,14 @@ PASSIVE_NOTE_FAULTS = tuple(f'passive-tree-{invariant}' for invariant in PASSIVE
 NOTE_DESCRIPTION_READS = ('first', 'recheck')
 NOTE_DESCRIPTION_FAULTS = ('absent', 'singleton', 'duplicate', 'reversed', 'foreign-or-replaced',
                            'text-mismatch', 'local-mismatch', 'unclassified')
+NOTE_FORM_FAULTS = (
+    'form-inventory', 'form-visibility', 'form-ancestry', 'form-name', 'form-name-object-marker', 'form-targets',
+    'field-description', 'field-description-object-marker', 'field-name', 'field-visibility', 'anchor-visibility',
+    'label-inventory', 'label-visibility', 'label-text', 'label-text-object-marker', 'label-relation',
+    'action-membership', 'action-visibility', 'identity',
+)
+NOTE_FORM_REASONS = frozenset(f'company-draft-form-{read}-{fault}'
+                             for read in NOTE_DESCRIPTION_READS for fault in NOTE_FORM_FAULTS)
 NOTE_REFUSALS = (
     frozenset(f'company-draft-private-note-{step}-{fault}'
               for step in NOTE_STEPS for fault in (*NOTE_FAULTS, *NOTE_TREE_FAULTS))
@@ -62,6 +70,8 @@ NOTE_REFUSALS = (
     | {'company-draft-private-note-editing-description'}  # Previously recorded receipts.
     | frozenset(f'company-draft-private-note-editing-description-{read}-{fault}'
                 for read in NOTE_DESCRIPTION_READS for fault in NOTE_DESCRIPTION_FAULTS)
+    | frozenset('company-draft-private-note-editing-' + reason.removeprefix('company-draft-')
+                for reason in NOTE_FORM_REASONS)
     | frozenset(f'company-draft-private-note-save-result-{fault}' for fault in ('unconfirmed', *NOTE_TREE_FAULTS))
     | frozenset(f'company-draft-private-note-save-result-{fault}' for fault in PASSIVE_NOTE_FAULTS)
 )
@@ -204,28 +214,57 @@ def refuse_note_description(field, branch, expected_values, context):
     raise CheckFailure(f'company-draft-description-{read}-{fault}')
 
 
-def native_note_form(tree, panel, field, branch, expected_values):
+def native_note_form(tree, panel, field, branch, expected_values, context):
+    read = context[0] if context is not None else None
+
+    def stage(fault):
+        return f'form-{read}-{fault}' if read in NOTE_DESCRIPTION_READS else 'control'
+
+    def check_text(row, key, expected, fault):
+        value = row.get(key)
+        if value == expected:
+            return
+        # A skipped native read cannot tell us whether the property was wrong.
+        if key not in row:
+            raise CheckFailure('company-draft-control')
+        marker = fault + '-object-marker'
+        if (marker in NOTE_FORM_FAULTS and isinstance(value, str) and '\ufffc' in value
+                and ' '.join(value.replace('\ufffc', '').split()) == expected):
+            fault = marker
+        raise CheckFailure('company-draft-' + stage(fault))
+
     _, _, anchors = private_note_editor_anchors(tree, panel)
     ordered = tuple(identity for identity, _ in anchors[-2:])
-    form = only((row for row in branch if row['role'] == 'form' and 'VISIBLE' in row['states']), 'control')
-    need(VISIBLE <= form['states'] and form['path'] != field['path'] and inside(field, form['path'])
-         and form.get('note_form_name') == ' '.join(expected_values)
-         and form.get('note_form_targets') == ordered
-         and field.get('note_native_description') == ' '.join(expected_values)
-         and field.get('note_native_name') == 'Your private note' and VISIBLE <= field['states'], 'control')
+    form = only((row for row in branch if row['role'] == 'form' and 'VISIBLE' in row['states']),
+                stage('form-inventory'))
+    need(VISIBLE <= form['states'], stage('form-visibility'))
+    need(form['path'] != field['path'] and inside(field, form['path']), stage('form-ancestry'))
+    expected_description = ' '.join(expected_values)
+    check_text(form, 'note_form_name', expected_description, 'form-name')
+    need(form.get('note_form_targets') == ordered, stage('form-targets'))
+    check_text(field, 'note_native_description', expected_description, 'field-description')
+    check_text(field, 'note_native_name', 'Your private note', 'field-name')
+    need(VISIBLE <= field['states'], stage('field-visibility'))
     targets = [row for target in ordered for row in branch if row['identity'] == target]
-    need(len(targets) == 2 and all(VISIBLE <= row['states'] for row in targets)
-         and [values(row) for row in targets] == [{text} for text in expected_values], 'control')
+    need(len(targets) == 2 and all(VISIBLE <= row['states'] for row in targets), stage('anchor-visibility'))
+    need([values(row) for row in targets] == [{text} for text in expected_values], 'control')
     label = only((row for row in branch if row['role'] == 'label' and 'VISIBLE' in row['states']
-                  and inside(row, form['path'])), 'control')
-    need(VISIBLE <= label['states'] and label.get('note_label_text') == 'Your private note'
-         and field.get('note_label_targets') == (label['identity'],), 'control')
-    actions = [scoped_control(tree, panel, title) for title in ('Save note', 'Cancel')]
-    need(all(VISIBLE <= action['states'] and inside(action, form['path']) for action in actions), 'control')
-    bindings = tuple(native_binding(row, 'control') for row in (form, label, field, *actions))
+                  and inside(row, form['path'])), stage('label-inventory'))
+    need(VISIBLE <= label['states'], stage('label-visibility'))
+    check_text(label, 'note_label_text', 'Your private note', 'label-text')
+    need(field.get('note_label_targets') == (label['identity'],), stage('label-relation'))
+    try:
+        actions = [scoped_control(tree, panel, title) for title in ('Save note', 'Cancel')]
+    except CheckFailure:
+        raise CheckFailure('company-draft-' + stage('action-membership')) from None
+    for action in actions:
+        need(VISIBLE <= action['states'], stage('action-visibility'))
+        need(inside(action, form['path']), stage('action-membership'))
+    bindings = tuple(native_binding(row, stage('identity')) for row in (form, label, field, *actions))
     identities = [identity for identity, _ in (*bindings, *anchors[-2:])]
     need(len(set(identities)) == len(identities)
-         and all(sum(row.get('identity') == identity for row in tree) == 1 for identity in identities), 'control')
+         and all(sum(row.get('identity') == identity for row in tree) == 1 for identity in identities),
+         stage('identity'))
     field['note_form_proof'] = bindings
     field['note_form_targets'] = ordered
 
@@ -241,8 +280,10 @@ def scoped_control(tree, heading, label, roles=BUTTONS, *, description_context=N
         need('EDITABLE' in selected['states'], 'control')
         if selected.get('note_description_present') is False and 'note_native_description' in selected:
             try:
-                native_note_form(tree, heading, selected, branch, expected_values)
-            except CheckFailure:
+                native_note_form(tree, heading, selected, branch, expected_values, description_context)
+            except CheckFailure as error:
+                if error.reason in NOTE_FORM_REASONS:
+                    raise
                 refuse_note_description(selected, branch, expected_values, description_context)
             return selected
         if selected.get('description') != ' '.join(expected_values):
