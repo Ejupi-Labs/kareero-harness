@@ -1362,17 +1362,22 @@ export function mountApplicationPacket(
     location.className = 'packet-attachment-location';
     const folderLabel = el('h3', 'Folder path for this visit');
     folderLabel.id = 'packet-word-copy-folder-' + nextPacketLabel;
+    location.setAttribute('role', 'group');
+    location.setAttribute('aria-labelledby', folderLabel.id);
+    const instructions = el('p',
+      'Copy this path or select it by hand, then paste it into your file manager’s location field.');
+    instructions.id = 'packet-word-copy-instructions-' + nextPacketLabel;
     const folderText = el('textarea');
     folderText.dir = 'auto';
     folderText.rows = 2;
     folderText.readOnly = true;
     folderText.spellcheck = false;
     folderText.setAttribute('aria-labelledby', folderLabel.id);
+    folderText.setAttribute('aria-describedby', instructions.id);
     const copyOutcome = el('p');
     copyOutcome.setAttribute('role', 'status');
     copyOutcome.setAttribute('aria-atomic', 'true');
-    location.append(folderLabel, folderText, el('p',
-      'Copy this path or select it by hand, then paste it into your file manager’s location field.'), copyOutcome);
+    location.append(folderLabel, folderText, instructions, copyOutcome);
     let folder: string | null = null;
     let state: 'ready' | 'reading' | 'writing' | 'saved' | 'held' = 'ready';
     let clearStatus: (() => void) | undefined;

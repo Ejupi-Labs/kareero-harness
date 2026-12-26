@@ -569,7 +569,7 @@ describe('Save the two reviewed Word files locally', () => {
     }
   }
 
-  it.each(['immediate', 'delayed'] as const)('names the literal folder group after an %s Save', async timing => {
+  it.each(['immediate', 'delayed'] as const)('names the literal folder group after Save with a %s response', async timing => {
     const f = await opened();
     const save = f.button(saveBoth)!;
     const review = save.closest('.packet-editor')!;
