@@ -468,8 +468,8 @@ fn passage_ledger_requires_v2_and_retains_independent_ordered_originals() {
     drop(db);
 
     let original_bytes = std::fs::read(&database).unwrap();
-    let db = Connection::open_with_flags(&database, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .unwrap();
+    let db =
+        Connection::open_with_flags(&database, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
     let records = read_ledger(&db, generation).unwrap();
     assert_eq!(records.len(), 3);
     assert_eq!(

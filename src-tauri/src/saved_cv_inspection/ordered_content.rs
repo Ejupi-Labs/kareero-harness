@@ -10,9 +10,7 @@ use serde::Serialize;
 use std::{collections::HashSet, ops::Range};
 
 pub use super::plain_content::{Provenance, RetainedReview};
-pub use super::role_evidence::{
-    ApprovedSpan, Role, RoleAuthority, RoleEvidence, RoleMapping,
-};
+pub use super::role_evidence::{ApprovedSpan, Role, RoleAuthority, RoleEvidence, RoleMapping};
 
 const DOCUMENT_LIMIT: usize = 512 * 1024;
 const PAGE_LIMIT: usize = 128;
