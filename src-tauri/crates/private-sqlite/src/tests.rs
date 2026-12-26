@@ -881,5 +881,6 @@ mod assessment_receipts;
 mod owned_application_history;
 mod packet_history;
 mod prepared_pairs;
+mod provider_history;
 mod stored_byte_lengths;
 mod vacancy_history;
