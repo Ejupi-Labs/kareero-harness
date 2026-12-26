@@ -1128,7 +1128,7 @@ describe('leaving a goal with application edits', () => {
     return { ...f, wording, materials };
   }
 
-  it.each(['later wording edit', 'failed withdrawal'] as const)(
+  it.each(['later wording edit', 'failed withdrawal', 'later Keep editing'] as const)(
     'keeps live Browser answers and Campaign CV wording after %s', async fault => {
       let release!: (result: WithdrawResult) => void;
       const deferred = new Promise<WithdrawResult>(resolve => { release = resolve; });
@@ -1156,12 +1156,12 @@ describe('leaving a goal with application edits', () => {
         expect(f.wording.value).toBe(text);
         expect([f.wording.selectionStart, f.wording.selectionEnd, f.wording.selectionDirection]).toEqual([2, 10, 'backward']);
       };
-      if (fault === 'failed withdrawal') changeWording();
+      if (fault !== 'later wording edit') changeWording();
       const nativeBefore = f.materials.mock.calls.length;
       try {
         await press(button(root, 'Search saved vacancies'));
         await press(decision(root, browser, listing.payload.title).discard);
-        if (fault === 'failed withdrawal') {
+        if (fault !== 'later wording edit') {
           expect(document.activeElement).toBe(button(root, 'Keep editing'));
           expect(withdraw).not.toHaveBeenCalled();
           await press(button(root, 'Discard unsaved wording'));
@@ -1169,6 +1169,13 @@ describe('leaving a goal with application edits', () => {
         expect(withdraw).toHaveBeenCalledExactlyOnceWith({ reviewId: requestId });
         f.stayed();
         if (fault === 'later wording edit') changeWording();
+        if (fault === 'later Keep editing') {
+          await press(button(root, 'Cancel edit'));
+          const keep = button(root, 'Keep editing');
+          expect(document.activeElement).toBe(keep);
+          await press(keep);
+          expect(document.activeElement).toBe(f.wording);
+        }
         retainsBoth();
       } finally {
         release({ status: fault === 'failed withdrawal' ? 'unavailable' : 'withdrawn' });
