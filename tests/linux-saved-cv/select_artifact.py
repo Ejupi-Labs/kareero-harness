@@ -50,14 +50,14 @@ def select_arm64_artifact(metadata, records, manifest: Path, target_dir: Path):
 
 
 def select_v9_artifact(metadata, records, manifest: Path, target_dir: Path):
-    return _select_artifact(metadata, records, manifest, target_dir, arm64=False, checked_profile=True)
+    return _select_artifact(metadata, records, manifest, target_dir, arm64=False, checked_opt_level="2")
 
 
 def select_confirmed_artifact(metadata, records, manifest: Path, target_dir: Path):
-    return _select_artifact(metadata, records, manifest, target_dir, arm64=False, checked_profile=True)
+    return _select_artifact(metadata, records, manifest, target_dir, arm64=False, checked_opt_level="1")
 
 
-def _select_artifact(metadata, records, manifest: Path, target_dir: Path, *, arm64: bool, checked_profile: bool = False):
+def _select_artifact(metadata, records, manifest: Path, target_dir: Path, *, arm64: bool, checked_opt_level: str | None = None):
     manifest = manifest.resolve()
     target_dir = target_dir.resolve()
     expected_dir = target_dir / "debug/deps"
@@ -109,8 +109,10 @@ def _select_artifact(metadata, records, manifest: Path, target_dir: Path, *, arm
                       or entry["profile"].get("debuginfo") not in (0, None)
                       or path.lstat().st_nlink != 1):
             raise ValueError("unexpected hosted build profile or linked test file")
-        if checked_profile and (entry["profile"].get("opt_level") != "1"
-                                or entry["profile"].get("debug_assertions") is not True):
+        if checked_opt_level is not None and (
+            entry["profile"].get("opt_level") != checked_opt_level
+            or entry["profile"].get("debug_assertions") is not True
+        ):
             raise ValueError("unexpected checked Cargo test profile")
         candidates.append(path)
     if not finished or len(candidates) != 1:

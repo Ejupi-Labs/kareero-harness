@@ -116,7 +116,7 @@ cargo metadata --manifest-path "$root/src-tauri/Cargo.toml" --locked --no-deps -
 # Only this candidate library test build uses the qualification profile.
 # Cargo artifact records omit overflow checks; the explicit Cargo argument supplies that control.
 cargo test --manifest-path "$root/src-tauri/Cargo.toml" --locked --package kareero --lib --no-run \
-  --config 'profile.test.package.kareero.opt-level=1' \
+  --config 'profile.test.package.kareero.opt-level=2' \
   --config 'profile.test.package.kareero.debug-assertions=true' \
   --config 'profile.test.package.kareero.overflow-checks=true' \
   --message-format=json >"$logs/cargo.jsonl" 2>"$logs/cargo.log"
