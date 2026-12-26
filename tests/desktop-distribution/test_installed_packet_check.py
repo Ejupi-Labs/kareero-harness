@@ -172,29 +172,6 @@ class InstalledPacketReceiptTests(unittest.TestCase):
                         exports.assert_called_once_with(workspace, saved, **options)
                         self.assertEqual(check.checked_result(receipt, self.pins, 0, first_fact=first_fact), receipt)
 
-    def test_first_fact_cold_history_refusals_do_not_qualify_for_the_empty_profile_boundary(self):
-        steps = check.FIRST_FACT_STEPS
-        cold = steps.index("original-packet-reopened")
-        empty_profile = steps.index("fact-draft-entered") + 1
-        for stage in ("discovery", "movement", "final"):
-            reason = "reopen-packet-history-reader-" + stage
-            failed = check.new_receipt(self.pins, first_fact=True) | {
-                "reason": reason, "observations": list(steps[:cold]), "viewports": self.passed["viewports"],
-                "recordsSha256": self.passed["recordsSha256"],
-            }
-            with self.subTest(stage=stage):
-                verified = check.checked_result(failed, self.pins, 0, first_fact=True)
-                self.assertEqual(verified, failed)
-                self.assertEqual(check.summary_exit(verified), 1)
-                self.assertIsNone(check.checked_result(failed, self.pins, 0))
-                for wrong in (cold - 1, cold + 1):
-                    self.assertIsNone(check.checked_result(
-                        failed | {"observations": list(steps[:wrong])}, self.pins, 0, first_fact=True))
-                self.assertIsNone(check.checked_result(failed | {
-                    "observations": list(steps[:empty_profile]), "viewports": self.passed["viewports"][:1],
-                    "recordsSha256": None,
-                }, self.pins, 0, first_fact=True))
-
     def test_require_the_installed_release_and_both_complete_visits(self):
         self.assertEqual(check.checked_result(self.passed, self.pins, 0), self.passed)
         for key in self.pins:
@@ -279,10 +256,7 @@ class InstalledPacketReceiptTests(unittest.TestCase):
             "packet-evidence-disclosure", "packet-evidence-scan",
             "packet-evidence-contribution", "packet-evidence-source",
             "packet-save-action", "packet-save-ready", "packet-save-timestamp",
-            "reopen-packet-history-unverified", "reopen-packet-history-pending",
-            "reopen-packet-control", "reopen-packet-history", "reopen-packet-version",
-            "reopen-packet-open", "reopen-packet-ready", "reopen-packet-timestamp",
-            "reopen-packet-receipt-mismatch", "packet-export-action", "packet-export-scan",
+            "packet-export-action", "packet-export-scan",
             "packet-export-confirmation", "packet-export-cv", "packet-export-letter",
         )
         partial = check.new_receipt(self.pins)
@@ -298,24 +272,52 @@ class InstalledPacketReceiptTests(unittest.TestCase):
         for value in ("packet-cv-wording: private text", "packet-document-scan /private/path"):
             self.assertIsNone(check.checked_result(partial | {"reason": value}, self.pins, 0))
 
-    def test_cold_history_reader_refusals_are_closed_to_the_second_visit_boundary(self):
-        end = check.STEPS.index("original-packet-reopened")
-        for stage in ("discovery", "movement", "final"):
-            reason = "reopen-packet-history-reader-" + stage
-            failed = self.passed | {"outcome": "FAIL", "reason": reason, "observations": list(check.STEPS[:end])}
-            with self.subTest(stage=stage):
-                self.assertEqual(check.checked_result(failed, self.pins, 0), failed)
-                self.assertFalse(check.accepted(failed))
-                self.assertIsNone(check.checked_result(failed | {"reason": reason + "-private-text"}, self.pins, 0))
-                self.assertIsNone(check.checked_result(failed | {"outcome": "PASS"}, self.pins, 0))
-                for wrong in (end - 1, end + 1):
-                    self.assertIsNone(check.checked_result(
-                        failed | {"observations": list(check.STEPS[:wrong])}, self.pins, 0))
-                first = check.STEPS.index("assessment-returned") + 1
-                self.assertIsNone(check.checked_result(failed | {
-                    "observations": list(check.STEPS[:first]), "recordsSha256": None,
-                    "viewports": [{"width": 960, "height": 700}],
-                }, self.pins, 0))
+    def test_all_cold_packet_refusals_require_the_exact_second_visit_boundary(self):
+        reasons = {
+            "reopen-packet-control", "reopen-packet-history", "reopen-packet-version", "reopen-packet-open",
+            "reopen-packet-history-unverified", "reopen-packet-history-pending",
+            "reopen-packet-history-identity", "reopen-packet-history-missing",
+            "reopen-packet-history-reader-discovery", "reopen-packet-history-reader-movement",
+            "reopen-packet-history-reader-final", "reopen-packet-ready", "reopen-packet-timestamp",
+            "reopen-packet-receipt-mismatch",
+        }
+        self.assertEqual({reason for reason in check.FAILURES if reason.startswith("reopen-packet-")}, reasons)
+        for first_fact in (False, True):
+            steps = check.FIRST_FACT_STEPS if first_fact else check.STEPS
+            other_steps = check.STEPS if first_fact else check.FIRST_FACT_STEPS
+            other_cold = other_steps.index("original-packet-reopened")
+            cold = steps.index("original-packet-reopened")
+            first_assessment = steps.index("assessment-returned") + 1
+            wrong_early = [first_assessment]
+            if first_fact:
+                wrong_early.append(steps.index("fact-draft-entered") + 1)
+            for reason in sorted(reasons):
+                with self.subTest(first_fact=first_fact, reason=reason):
+                    receipt = check.new_receipt(self.pins, first_fact=first_fact) | {
+                        "reason": reason, "observations": list(steps[:cold]), "viewports": self.passed["viewports"],
+                        "recordsSha256": self.passed["recordsSha256"],
+                    }
+
+                    def verify(payload):
+                        return check.checked_result(payload, self.pins, 0, first_fact=first_fact)
+
+                    verified = verify(receipt)
+                    self.assertEqual(verified, receipt)
+                    self.assertFalse(check.accepted(verified))
+                    self.assertEqual(check.summary_exit(verified), 1)
+                    self.assertIsNone(verify(receipt | {"reason": reason + "-private-text"}))
+                    self.assertIsNone(verify(receipt | {"outcome": "PASS"}))
+                    self.assertIsNone(check.checked_result(receipt, self.pins, 0, first_fact=not first_fact))
+                    self.assertIsNone(verify(receipt | {"observations": list(other_steps[:other_cold])}))
+                    for wrong in (cold - 1, cold + 1, steps.index("word-export-confirmed") + 1):
+                        self.assertIsNone(verify(receipt | {"observations": list(steps[:wrong])}))
+                    for wrong in wrong_early:
+                        misplaced = verify(receipt | {
+                            "observations": list(steps[:wrong]), "recordsSha256": None,
+                            "viewports": self.passed["viewports"][:1],
+                        })
+                        self.assertIsNone(misplaced)
+                        self.assertEqual(check.summary_exit(misplaced), 1)
 
     def test_recovery_refuses_a_second_result_and_an_extra_link(self):
         with tempfile.TemporaryDirectory() as path:
