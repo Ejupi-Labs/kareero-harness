@@ -92,3 +92,80 @@ class TrialControls(unittest.TestCase):
              patch.dict(sys.modules, {"installed_session": SimpleNamespace(run_session=session)}):
             self.assertEqual(trial.run_trial(trial._pins(PIN_ARGS), stage), trial.COUNTS)
         self.assertEqual(observed, ["manager-started", "session", "manager-retired"])
+
+    def test_ordinary_install_inspects_both_before_and_after_removing_extraction(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as work:
+            stage = Path(work)
+            home = stage / "home"
+            home.mkdir()
+            archive = stage / ARCHIVE.name
+            archive.touch()
+            pins = trial._pins([PIN_ARGS[0], str(archive), *PIN_ARGS[2:]])
+            extracted = None
+            checks = []
+            status = {"revision": REVISION}
+            bin_dir = home / ".local/bin"
+            image = home / ".local/share/kareero-programs/releases" / REVISION / "kareero"
+            image.parent.mkdir(parents=True)
+            image.touch()
+            bin_dir.mkdir(parents=True)
+            (bin_dir / "kareero").symlink_to(image)
+
+            def unpack(package, destination):
+                nonlocal extracted
+                self.assertEqual(package, archive)
+                extracted = destination
+                destination.mkdir()
+                return REVISION
+
+            def inspect(actual, inspected_home, revision, raw):
+                self.assertEqual((actual, inspected_home, revision, raw), (status, home, REVISION, {}))
+                checks.append(("inspect", extracted.exists()))
+                return "same-install"
+
+            def command(args, _phase):
+                checks.append((args[1], extracted.exists()))
+                if args[1] == "--check-linux-package":
+                    return (REVISION + " default\n").encode()
+                return json.dumps(status).encode()
+
+            ordinary = SimpleNamespace(
+                read_json=json.loads,
+                inspect_install=inspect,
+                installed_paths=lambda _: (bin_dir, image.parents[2], home / ".local/share/applications"),
+            )
+            with (
+                patch.dict(sys.modules, {"linux_installed": SimpleNamespace(unpack=unpack),
+                                         "linux_package_smoke": ordinary}),
+                patch.object(trial, "_command", command),
+                patch.object(trial, "_archive_contents", return_value={}),
+                patch.object(trial, "_digest", side_effect=[
+                    ("archive", PIN_ARGS[4]), ("archive", PIN_ARGS[4]), ("image", PIN_ARGS[5]),
+                ]),
+            ):
+                self.assertEqual(trial._install(pins, home), (bin_dir / "kareero", image))
+            self.assertEqual(checks, [
+                ("install", True), ("inspect", True), ("status", False),
+                ("inspect", False), ("--check-linux-package", False),
+            ])
+
+    def test_failure_after_session_success_is_not_a_pass(self):
+        @contextmanager
+        def desktop():
+            yield
+            raise trial.TrialFailure("retirement")
+
+        with (
+            patch.object(trial, "_preflight", return_value=Path("/example/stage/home")),
+            patch.object(trial, "_install", return_value=(Path("/launcher"), Path("/image"))),
+            patch.object(trial, "_desktop", desktop),
+            patch.dict(sys.modules, {"installed_session": SimpleNamespace(run_session=lambda *_: dict(trial.COUNTS))}),
+        ):
+            output = io.StringIO()
+            self.assertEqual(trial.main(PIN_ARGS, output=output), 1)
+            self.assertEqual(json.loads(output.getvalue()), {
+                "origin": "opportunities", "outcome": "INCOMPLETE", "phase": "retirement",
+                "reason": "shutdown-unconfirmed",
+            })
