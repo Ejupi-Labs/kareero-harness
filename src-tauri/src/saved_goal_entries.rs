@@ -5,8 +5,6 @@ mod application_history;
 mod goal;
 #[cfg(target_os = "linux")]
 mod retained;
-#[cfg(all(test, target_os = "linux"))]
-pub(crate) use retained::RetainedReviewFields;
 use crate::{
     goal_store::GoalStore,
     goals::{ErrorCode, GetGoalInput, Goal, GoalError},
@@ -18,6 +16,8 @@ pub(crate) use application_history::tests::{
 };
 pub(crate) use application_history::*;
 use goal::OriginalGoal;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use retained::RetainedReviewFields;
 use serde::{Deserialize, Serialize};
 use std::{
     path::{Path, PathBuf},

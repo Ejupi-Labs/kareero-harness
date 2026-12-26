@@ -1,10 +1,13 @@
 //! Native first-use authority for the original Direct or person Agent search entry.
 //! These entry points remain internal until installed confirmation is qualified.
-#![allow(dead_code, reason = "The internal first-use flow is not registered for IPC")]
+#![allow(
+    dead_code,
+    reason = "The internal first-use flow is not registered for IPC"
+)]
 use super::{Caller, Current, Entries, Entry, Route, Unavailable};
 use panta_source::{
-    AccessError, CurrentRetainedGoal, FirstSend, HandoffDecision,
-    RetainedEntryStamp, RetainedFirstWait, RetainedSearches, ReviewedBrief, SwissLocation,
+    AccessError, CurrentRetainedGoal, FirstSend, HandoffDecision, RetainedEntryStamp,
+    RetainedFirstWait, RetainedSearches, ReviewedBrief, SwissLocation,
 };
 use std::sync::Arc;
 use uuid::Uuid;
@@ -146,7 +149,13 @@ impl Entries {
     ) -> Result<(), Unavailable> {
         let mut state = self.0.lock().map_err(|_| Unavailable)?;
         eligible(&state, caller, handle)?;
-        if state.retained.pending.as_ref().map(|pending| pending.consent) != Some(consent) {
+        if state
+            .retained
+            .pending
+            .as_ref()
+            .map(|pending| pending.consent)
+            != Some(consent)
+        {
             return Err(Unavailable);
         }
         state.retained.pending = None;
@@ -171,7 +180,13 @@ impl Entries {
     ) -> Result<RetainedFirstWait, Unavailable> {
         let mut state = self.0.lock().map_err(|_| Unavailable)?;
         let entry = eligible(&state, caller, handle)?;
-        if state.retained.pending.as_ref().map(|pending| pending.consent) != Some(consent) {
+        if state
+            .retained
+            .pending
+            .as_ref()
+            .map(|pending| pending.consent)
+            != Some(consent)
+        {
             return Err(Unavailable);
         }
         let Pending {
@@ -208,7 +223,11 @@ impl Entries {
         let Ok(state) = self.0.lock() else {
             return HandoffDecision::Unknown;
         };
-        if state.entry.as_ref().is_none_or(|entry| entry.handle != handle) {
+        if state
+            .entry
+            .as_ref()
+            .is_none_or(|entry| entry.handle != handle)
+        {
             return HandoffDecision::Withdrawn;
         }
         let Ok(entry) = eligible(&state, caller, handle) else {
