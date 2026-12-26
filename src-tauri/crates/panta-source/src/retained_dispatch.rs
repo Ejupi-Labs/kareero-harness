@@ -1,5 +1,5 @@
 //! One-shot native ownership of the original retained first request.
-use super::{ChargedSearchStart, CurrentRetainedGoal, FirstSettlement, UNAVAILABLE};
+use super::{ChargedSearchStart, CurrentRetainedGoal, FirstSettlement};
 use crate::{
     AccessError, ReadData, ReadFailure,
     transport::{PreparedSend, RetainedDestination, StartedSend},
@@ -67,7 +67,7 @@ fn after_first_poll() -> Result<(), AccessError> {
             .as_ref()
             .is_some_and(|hooks| hooks.refuse_after_poll)
         {
-            Err(UNAVAILABLE)
+            Err(super::UNAVAILABLE)
         } else {
             Ok(())
         }
