@@ -361,8 +361,8 @@ async fn retained_eligibility_validates_the_original_protected_pair_without_send
 #[tokio::test]
 async fn deliberate_display_wire_binds_exact_rows_and_removal_without_exporting_custody() {
     use crate::retained_entries::display_requests::{
-        DisplayFirstInput, DisplayInput, ForgetInput, RowInput, cancel_forget, confirm_forget,
-        dismiss_display, display_first, keep_row, review_forget,
+        DisplayFirstInput, DisplayInput, ForgetCheckInput, ForgetInput, RowInput, cancel_forget,
+        check_forget, confirm_forget, dismiss_display, display_first, keep_row, review_forget,
     };
     use serde_json::{Value, json};
 
@@ -371,6 +371,7 @@ async fn deliberate_display_wire_binds_exact_rows_and_removal_without_exporting_
         let page = first_page(&f, agent).await;
         let entries = page.owner.as_ref();
         let caller = &f.caller;
+        let current_caller = || Ok(caller.clone());
         let entry = page.entry;
         let selection = json!({
             "entry": entry, "collection": page.selection.0, "originalRead": page.selection.1
@@ -379,6 +380,7 @@ async fn deliberate_display_wire_binds_exact_rows_and_removal_without_exporting_
             display_first(
                 entries,
                 caller,
+                current_caller,
                 serde_json::from_value(selection.clone()).unwrap(),
             )
             .unwrap()
@@ -420,7 +422,8 @@ async fn deliberate_display_wire_binds_exact_rows_and_removal_without_exporting_
         );
         assert_eq!(matched.as_object().unwrap().len(), 3);
         assert_eq!(pending.as_object().unwrap().len(), 3);
-        assert_eq!(replacement.as_object().unwrap().len(), 4);
+        assert_eq!(replacement.as_object().unwrap().len(), 5);
+        assert_eq!(replacement["canForget"], true);
         assert!(
             keep_row(
                 entries,
@@ -438,8 +441,15 @@ async fn deliberate_display_wire_binds_exact_rows_and_removal_without_exporting_
             .is_err()
         );
 
-        let removal = review_forget(entries, caller, shown(current)).unwrap();
-        assert_eq!(removal.as_object().unwrap().len(), 3);
+        let removal = review_forget(entries, caller, current_caller, shown(current)).unwrap();
+        assert_eq!(removal.as_object().unwrap().len(), 4);
+        assert_eq!(
+            removal["scope"],
+            json!({
+                "collection": page.selection.0, "originalRead": page.selection.1, "pages": 1
+            })
+        );
+        assert!(review_forget(entries, caller, || Err(Unavailable), shown(current)).is_err());
         assert!(confirm_forget(entries, caller, forget(old, &removal["operation"])).is_err());
         assert!(
             keep_row(
@@ -478,13 +488,60 @@ async fn deliberate_display_wire_binds_exact_rows_and_removal_without_exporting_
             )
             .is_err()
         );
-        let next = review_forget(entries, caller, shown(current)).unwrap();
+        let next = review_forget(entries, caller, current_caller, shown(current)).unwrap();
         assert!(confirm_forget(entries, caller, forget(current, &removal["operation"])).is_err());
         assert_eq!(
             confirm_forget(entries, caller, forget(current, &next["operation"])).unwrap(),
             "confirmed"
         );
         assert!(dismiss_display(entries, caller, shown(current)).is_err());
+        let removal_check = || {
+            serde_json::from_value::<ForgetCheckInput>(json!({
+                "entry": entry, "collection": page.selection.0, "originalRead": page.selection.1,
+                "operation": next["operation"]
+            }))
+            .unwrap()
+        };
+        assert!(check_forget(entries, caller, || Err(Unavailable), removal_check()).is_err());
+        assert_eq!(
+            check_forget(entries, caller, current_caller, removal_check()).unwrap(),
+            "confirmed"
+        );
+
+        assert!(
+            serde_json::from_value::<DisplayFirstInput>(json!([
+                entry,
+                page.selection.0,
+                page.selection.1
+            ]))
+            .is_err()
+        );
+        assert!(serde_json::from_value::<DisplayInput>(json!([entry, current])).is_err());
+        assert!(
+            serde_json::from_value::<ForgetInput>(json!([entry, current, next["operation"]]))
+                .is_err()
+        );
+        assert!(
+            serde_json::from_value::<ForgetCheckInput>(json!([
+                entry,
+                page.selection.0,
+                page.selection.1,
+                next["operation"]
+            ]))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<RowInput>(json!([
+                entry,
+                current,
+                matched["operation"],
+                "saveMatch"
+            ]))
+            .is_err()
+        );
+        assert!(serde_json::from_value::<RowInput>(json!({
+            "entry": entry, "display": current, "operation": matched["operation"], "kind": {"saveMatch":null}
+        })).is_err());
 
         let mut forbidden = selection.clone();
         forbidden["goal"] = json!(f.first);
@@ -495,4 +552,29 @@ async fn deliberate_display_wire_binds_exact_rows_and_removal_without_exporting_
         })).is_err());
         no_more_reads(&page).await;
     }
+}
+
+#[test]
+fn older_protected_first_page_grants_no_forget_affordance() {
+    use crate::retained_entries::display_requests::{DisplayInput, display_first, review_forget};
+    use serde_json::json;
+    let f = Fixture::new();
+    let entries = Arc::new(Entries::default());
+    let entry = open_first_search(&f, &entries, false);
+    let caller = &f.caller;
+    let current_caller = || Ok(caller.clone());
+    let display = display_first(
+        &entries,
+        caller,
+        current_caller,
+        serde_json::from_value(json!({
+            "entry": entry, "collection": f.collection, "originalRead": f.consent
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(display["canForget"], false);
+    let input: DisplayInput =
+        serde_json::from_value(json!({ "entry": entry, "display": display["display"] })).unwrap();
+    assert!(review_forget(&entries, caller, current_caller, input).is_err());
 }
