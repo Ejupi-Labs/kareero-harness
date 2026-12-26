@@ -9,7 +9,7 @@ import subprocess
 import time
 from installed_packet_question import QUESTION, answers, field_candidates, field_choices, field_reason, focused_control, form_name, owns_keyboard, reach_answer, reach_field
 from installed_form_reader import HISTORY_DIAGNOSTIC, HISTORY_FAULTS, form_observation, fresh_snapshot, tree_index
-from installed_first_fact import first_fact as exercise_first_fact, observe_document_pair
+from installed_first_fact import first_fact as exercise_first_fact, observe_document_pair, require_return_evidence
 
 import pyatspi
 from gi.repository import GLib
@@ -881,7 +881,12 @@ class Window:
             def identity():
                 self.observe("Application packet", GOAL, TITLE, self.listing_ref, ADDRESS, EMPLOYER, EXCERPT,
                              "Source unverified", "Entered manually", reason="first-fact-identity")
-            exercise_first_fact(self, identity, GOAL, TITLE, CONTRIBUTION, SOURCE, MOTIVATION, self.mark, require)
+            def returned_identity(_rows, packet):
+                require_return_evidence(packet, (GOAL, TITLE, self.listing_ref, ADDRESS, EMPLOYER, EXCERPT,
+                                                 "Source unverified · Entered manually"), require)
+
+            exercise_first_fact(self, identity, returned_identity, GOAL, TITLE, CONTRIBUTION, SOURCE, MOTIVATION,
+                                self.mark, require)
         else:
             with form_observation(self):
                 self.observe("Why are you applying?", reason="packet-motivation-question")

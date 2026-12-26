@@ -109,6 +109,9 @@ class ConfirmedReturn:
             if label == fact.APPROVAL or label == self.include and checked:
                 states.add("CHECKED")
             append(label, role, experience, states=states, text=value, rect=(20, 200, 300, 40))
+        if checked:
+            append("I confirm my revised wording matches this fact", "check box", packet,
+                   states={"VISIBLE", "SENSITIVE", "ENABLED", "FOCUSABLE"})
         if returned:
             self.mutate(rows, self.reads)
         return rows
@@ -116,7 +119,7 @@ class ConfirmedReturn:
     def run(self):
         values = Mock()
         with patch.multiple(fact, empty_application=Mock(), field_value=values), \
-                patch("time.monotonic", side_effect=lambda: self.clock):
+                patch.object(fact, "time", SimpleNamespace(monotonic=lambda: self.clock, sleep=Mock())):
             if self.source == entered:
                 self.window.manual_action.return_value = "Prepare the original application"
                 entered.Window.prepare_packet(self.window, first_fact=True)
@@ -141,6 +144,20 @@ class FirstFactReturn(unittest.TestCase):
                 if source == capture:
                     self.assertGreaterEqual(visit.window.disclose.call_count, 4)
 
+    def test_visible_source_can_use_inline_native_text_in_its_own_paragraph(self):
+        visit = ConfirmedReturn(capture)
+
+        def split_source(rows, read):
+            parent = next(row for row in rows if row["name"] == "Captured " + SECOND.observed_at)
+            parent.update(name="", text="")
+            for value in ("Captured", SECOND.observed_at):
+                rows.append(dict(parent, id=len(rows), parent=parent["id"], depth=parent["depth"] + 1,
+                                 role="static", text=value))
+
+        visit.mutate = split_source
+        visit.run()
+        self.assertEqual(visit.keys, KEYS + ["space"])
+
     def test_bad_evidence_ends_the_route_before_the_next_key(self):
         for source in (entered, capture):
             cases = (
@@ -156,6 +173,8 @@ class FirstFactReturn(unittest.TestCase):
                 ("clipped target", 8, fact.APPROVAL, "rect", (20, 695, 300, 40), 7),
                 ("lost source before Space", 10, source.ADDRESS if source == entered else SECOND.url,
                  "name", "https://example.invalid/another-posting", 8),
+                ("selection failed", 11, None, "states", "CHECKED", 9),
+                ("focus lost after Space", 11, None, "states", "FOCUSED", 9),
             )
             for case, read, label, attribute, value, count in cases:
                 with self.subTest(source=source.__name__, case=case):
@@ -173,9 +192,9 @@ class FirstFactReturn(unittest.TestCase):
                     visit.mutate = mutate
                     with self.assertRaises(FAILURES):
                         visit.run()
-                    self.assertEqual(visit.keys, KEYS[:count])
+                    self.assertEqual(visit.keys, (KEYS + ["space"])[:count])
                     self.assertEqual([step for step, _, _ in visit.observations if step in fact.STAGES[7:]],
-                                     [fact.STAGES[7]] if count == 8 else [])
+                                     [fact.STAGES[7]] if count >= 8 else [])
 
     def test_return_identity_refuses_crossed_or_foreign_evidence_in_the_actual_routes(self):
         for source in (entered, capture):
