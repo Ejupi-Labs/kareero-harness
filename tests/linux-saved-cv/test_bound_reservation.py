@@ -506,3 +506,95 @@ class BoundProcessDeadlineControls(unittest.TestCase):
                 with failure.at("proposal-payload", protocol=True):
                     self.fail("proposal must not be read after an unexpected hold response")
         self.assertEqual(failure.category, "inspection-first-campaign-materials-hold-protocol")
+
+class OriginalParentLockTests(unittest.TestCase):
+    def test_only_the_two_ordinary_parents_establish_and_release_their_shared_locks(self):
+        import os
+        from pathlib import Path
+        import select
+        import subprocess
+        import sys
+        import tempfile
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        import bound_reservation as bound
+        import ordinary_publication as publication
+
+        # Use a separate owner so its open files and flock entries are read
+        # through the same kernel interfaces as the paused application.
+        child = """
+import fcntl, os, sys
+fds = [os.open(path, os.O_RDONLY | os.O_DIRECTORY) for path in sys.argv[1:]]
+for line in sys.stdin:
+    for fd, mode in zip(fds, line.strip(), strict=True):
+        flag = {'-': fcntl.LOCK_UN, 'r': fcntl.LOCK_SH, 'w': fcntl.LOCK_EX}[mode]
+        fcntl.flock(fd, flag | fcntl.LOCK_NB)
+    print('held', flush=True)
+"""
+        leaves = ("configuration", "configuration/com.ejupilabs.kareero",
+                  "configuration/sibling", "data")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            case = SimpleNamespace(root=root)
+            inventory = {}
+            for leaf in leaves:
+                path = root / leaf
+                path.mkdir()
+                metadata = path.stat()
+                inventory[leaf] = SimpleNamespace(device=metadata.st_dev, inode=metadata.st_ino,
+                                                  handle=(leaf,))
+            self.assertEqual(len({entry.inode for entry in inventory.values()}), len(leaves))
+
+            def original(path):
+                return path.stat().st_dev, path.stat().st_ino, str(path.relative_to(root))
+
+            command = [sys.executable, "-ISB", "-c", child, *(str(root / leaf) for leaf in leaves)]
+            with (patch.object(publication, "native_identity", side_effect=original),
+                  subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                   text=True) as process):
+                def hold(modes):
+                    process.stdin.write(modes + "\n")
+                    process.stdin.flush()
+                    self.assertTrue(select.select([process.stdout], [], [], 5)[0])
+                    self.assertEqual(process.stdout.readline(), "held\n")
+
+                actor = SimpleNamespace(process=process, attest=lambda: self.assertIsNone(process.poll()))
+                try:
+                    hold("-r-r")
+                    with self.assertRaises(observe.Refusal):
+                        bound.require_parent_release(case, inventory, actor)
+                    hold("-r--")
+                    with self.assertRaises(observe.Refusal):
+                        bound.require_parent_release(case, inventory, actor)
+                    hold("---r")
+                    with self.assertRaises(observe.Refusal):
+                        bound.require_parent_release(case, inventory, actor)
+                    hold("----")
+                    bound.require_parent_release(case, inventory, actor)
+
+                    hold("-r-r")
+                    bound.require_parent_locks(case, inventory, actor)
+                    for modes in ("r--r", "--rr", "-w-r", "-r-w", "-r--", "---r"):
+                        with self.subTest(modes=modes), self.assertRaises(observe.Refusal):
+                            hold(modes)
+                            bound.require_parent_locks(case, inventory, actor)
+                    # Our own read lock does not belong to the paused process.
+                    held = os.open(root / leaves[1], os.O_RDONLY | os.O_DIRECTORY)
+                    try:
+                        import fcntl
+                        fcntl.flock(held, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                        hold("---r")
+                        with self.assertRaises(observe.Refusal):
+                            bound.require_parent_locks(case, inventory, actor)
+                    finally:
+                        os.close(held)
+                finally:
+                    process.stdin.close()
+                    try:
+                        process.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait()
+                        raise
+                self.assertEqual(process.returncode, 0)
