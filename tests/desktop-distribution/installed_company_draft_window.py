@@ -214,6 +214,32 @@ def refuse_note_description(field, branch, expected_values, context):
     raise CheckFailure(f'company-draft-description-{read}-{fault}')
 
 
+class NoteFormProof(NamedTuple):
+    route: str
+    controls: tuple
+    form_path: tuple
+    anchors: tuple
+
+
+def structural_form_path(branch, note, form, anchors, stage):
+    note_path = note['path']
+    expected_paths = tuple((*note_path, index) for index in range(3))
+    need(tuple(path for _, path in anchors[-3:]) == expected_paths, stage)
+    for identity, path in anchors[-3:]:
+        anchor = only((row for row in branch if row['path'] == path), stage)
+        need(anchor['identity'] == identity and VISIBLE <= anchor['states'], stage)
+
+    slot = (*note_path, 3)
+    need(inside(form, slot), stage)
+    path = form['path']
+    owners = tuple(only((row for row in branch if row['path'] == path[:depth]), stage)
+                   for depth in range(len(slot), len(path) + 1))
+    need(owners[-1] is form and all(VISIBLE <= row['states'] for row in owners)
+         and all(row['role'] in ('section', 'panel', 'group', 'grouping', 'filler')
+                 for row in owners[:-1]), stage)
+    return tuple(native_binding(row, stage) for row in owners)
+
+
 def native_note_form(tree, panel, field, branch, expected_values, context):
     read = context[0] if context is not None else None
 
@@ -233,7 +259,7 @@ def native_note_form(tree, panel, field, branch, expected_values, context):
             fault = marker
         raise CheckFailure('company-draft-' + stage(fault))
 
-    _, _, anchors = private_note_editor_anchors(tree, panel)
+    note, _, anchors = private_note_editor_anchors(tree, panel)
     ordered = tuple(identity for identity, _ in anchors[-2:])
     form = only((row for row in branch if row['role'] == 'form' and 'VISIBLE' in row['states']),
                 stage('form-inventory'))
@@ -241,16 +267,24 @@ def native_note_form(tree, panel, field, branch, expected_values, context):
     need(form['path'] != field['path'] and inside(field, form['path']), stage('form-ancestry'))
     expected_description = ' '.join(expected_values)
     check_text(form, 'note_form_name', expected_description, 'form-name')
-    need(form.get('note_form_targets') == ordered, stage('form-targets'))
+    relation_count = form.get('note_form_relation_count')
+    structural = relation_count == 0
+    form_path = ()
+    if structural:
+        form_path = structural_form_path(branch, note, form, anchors, stage('form-ancestry'))
+    else:
+        need(relation_count == 1 and form.get('note_form_targets') == ordered, stage('form-targets'))
     check_text(field, 'note_native_description', expected_description, 'field-description')
     check_text(field, 'note_native_name', 'Your private note', 'field-name')
     need(VISIBLE <= field['states'], stage('field-visibility'))
     targets = [row for target in ordered for row in branch if row['identity'] == target]
     need(len(targets) == 2 and all(VISIBLE <= row['states'] for row in targets), stage('anchor-visibility'))
     need([values(row) for row in targets] == [{text} for text in expected_values], 'control')
-    label = only((row for row in branch if row['role'] == 'label' and 'VISIBLE' in row['states']
-                  and inside(row, form['path'])), stage('label-inventory'))
+    label = only((row for row in branch if row['role'] == 'label' and 'VISIBLE' in row['states']),
+                 stage('label-inventory'))
     need(VISIBLE <= label['states'], stage('label-visibility'))
+    need(ENABLED <= label['states'] and inside(label, form['path'])
+         and label['path'][:-1] == field['path'][:-1], stage('label-relation'))
     check_text(label, 'note_label_text', 'Your private note', 'label-text')
     need(field.get('note_label_targets') == (label['identity'],), stage('label-relation'))
     try:
@@ -261,12 +295,15 @@ def native_note_form(tree, panel, field, branch, expected_values, context):
         need(VISIBLE <= action['states'], stage('action-visibility'))
         need(inside(action, form['path']), stage('action-membership'))
     bindings = tuple(native_binding(row, stage('identity')) for row in (form, label, field, *actions))
-    identities = [identity for identity, _ in (*bindings, *anchors[-2:])]
+    identities = [identity for identity, _ in (*bindings, *anchors[-2:], *form_path[:-1])]
     need(len(set(identities)) == len(identities)
          and all(sum(row.get('identity') == identity for row in tree) == 1 for identity in identities),
          stage('identity'))
-    field['note_form_proof'] = bindings
-    field['note_form_targets'] = ordered
+    if structural:
+        field['note_form_proof'] = NoteFormProof('structural', bindings, form_path, anchors[-2:])
+    else:
+        field['note_form_proof'] = NoteFormProof('labelled', bindings, (), ())
+        field['note_form_targets'] = form['note_form_targets']
 
 
 def scoped_control(tree, heading, label, roles=BUTTONS, *, description_context=None):
@@ -456,27 +493,26 @@ def capture_tree(app, *, visit, surface, readiness_deadline=None, note_route=Non
     def native_string(value):
         return desktop.normalize(value) if isinstance(value, str) else ''
 
-    def relation_targets(relations, kind, limit, *, single=False):
-        matching = [relation for relation, observed in relations if observed == kind]
-        if single and len(matching) != 1:
-            return None
-        targets = []
-        for relation in matching:
-            count = relation.getNTargets()
-            need(type(count) is int and 0 <= count <= limit and len(targets) + count <= limit, 'control')
-            targets.extend(relation.getTarget(index) for index in range(count))
+    def relation_targets(relation, limit):
+        count = relation.getNTargets()
+        need(type(count) is int and 0 <= count <= limit, 'control')
+        targets = tuple(relation.getTarget(index) for index in range(count))
         for target in targets:
             check_tree(target is not None, 'node')
             check_tree(desktop.belongs(target.get_process_id(), pid), 'owner')
-        return tuple(targets)
+        return targets
 
     def relations_of(node):
-        return [(relation, relation.getRelationType()) for relation in node.getRelationSet()]
+        relations = node.getRelationSet()
+        need(isinstance(relations, (list, tuple)), 'control')
+        return [(relation, relation.getRelationType()) for relation in relations]
+
+    def matching_relations(relations, kind):
+        need(kind is not None, 'control')
+        return [relation for relation, observed in relations if observed == kind]
 
     def read_note_forms():
         labelled = getattr(desktop.pyatspi, 'RELATION_LABELLED_BY', None)
-        if labelled is None:
-            return
         for field in records:
             if field.get('note_description_present') is not False or not field.get('note_native_description'):
                 continue
@@ -491,7 +527,10 @@ def capture_tree(app, *, visit, surface, readiness_deadline=None, note_route=Non
             form = forms[0]
             node = form['identity']
             form['note_form_name'] = native_string(node.name)
-            form['note_form_targets'] = relation_targets(relations_of(node), labelled, 2, single=True)
+            relations = matching_relations(relations_of(node), labelled)
+            form['note_form_relation_count'] = len(relations)
+            if len(relations) == 1:
+                form['note_form_targets'] = relation_targets(relations[0], 2)
             for label in records:
                 if label['role'] == 'label' and VISIBLE <= label['states'] and inside(label, form['path']):
                     label['note_label_text'] = desktop.get_text(label['identity'], writing=True)
@@ -566,19 +605,19 @@ def capture_tree(app, *, visit, surface, readiness_deadline=None, note_route=Non
             if 'EDITABLE' in row['states']:
                 row['raw_note'] = raw_note_value(desktop, node)
             relations = relations_of(node)
-            described = desktop.pyatspi.RELATION_DESCRIBED_BY
-            targets = relation_targets(relations, described, 2)
-            present = any(kind == described for _, kind in relations)
+            descriptions = matching_relations(relations, getattr(desktop.pyatspi, 'RELATION_DESCRIBED_BY', None))
+            need(len(descriptions) <= 1, 'control')
+            targets = relation_targets(descriptions[0], 2) if descriptions else ()
+            present = bool(descriptions)
             row['note_description_present'] = present
             row['note_description_targets'] = list(targets)
             if in_note and not save_inventory:
                 row['note_native_description'] = native_string(node.description)
                 if not present:
-                    labelled = getattr(desktop.pyatspi, 'RELATION_LABELLED_BY', None)
+                    labels = matching_relations(relations, getattr(desktop.pyatspi, 'RELATION_LABELLED_BY', None))
                     row['note_native_name'] = native_string(node.name)
-                    row['note_label_targets'] = (
-                        relation_targets(relations, labelled, 1, single=True) if labelled is not None else None
-                    )
+                    if len(labels) == 1:
+                        row['note_label_targets'] = relation_targets(labels[0], 1)
             row['description'] = ' '.join(
                 desktop.get_text(target, writing=True) or desktop.normalize(target.name or '') for target in targets
             )
@@ -1027,8 +1066,12 @@ def note_save_route(tree, panel, current, text):
     pinned = {row['path']: native_binding(row, stage)[0] for row in tree
               if inside(note_heading, row['path']) or inside(heading, row['path'])
               or row['path'] == progress and row['role'] in NOTE_STATUSES}
-    targets = note_editor_targets(current)
-    description_paths = tuple(row['path'] for row in tree if row['identity'] in targets)
+    structural_anchors = note_structural_anchors(current)
+    if structural_anchors:
+        description_paths = tuple(path for _, path in structural_anchors)
+    else:
+        targets = note_editor_targets(current)
+        description_paths = tuple(row['path'] for row in tree if row['identity'] in targets)
     return NoteSaveRoute(native_binding(company, stage), native_binding(note, stage),
                          native_binding(current, stage), pinned, progress, description_paths, text)
 
@@ -1210,12 +1253,21 @@ def note_editor_targets(field):
     return tuple(field.get('note_form_targets', field.get('note_description_targets', ())))
 
 
+def note_structural_anchors(field):
+    proof = field.get('note_form_proof')
+    return proof.anchors if proof is not None and proof.route == 'structural' else ()
+
+
 def editor_proof(tree, panel, field, anchors):
     actions = [scoped_control(tree, panel, name) for name in ('Save note', 'Cancel')]
     bindings = tuple(native_binding(row, 'control') for row in (field, *actions))
     identities = [item[0] for item in (*anchors, *bindings) if item is not None]
     need(len(set(identities)) == len(identities), 'control')
-    need(note_editor_targets(field) == tuple(identity for identity, _ in anchors[-2:]), 'control')
+    structural_anchors = note_structural_anchors(field)
+    if structural_anchors:
+        need(structural_anchors == anchors[-2:], 'control')
+    else:
+        need(note_editor_targets(field) == tuple(identity for identity, _ in anchors[-2:]), 'control')
     return anchors, bindings, field.get('note_form_proof')
 
 
@@ -1291,7 +1343,7 @@ def open_empty_note_editor(app, panel):
             originals = tuple(identity for identity, _ in bound[-2:])
             context = ('first' if allow_pending else 'recheck', originals)
             field = scoped_control(tree, panel, 'Your private note', ENTRIES, description_context=context)
-            if note_editor_targets(field) != originals:
+            if not note_structural_anchors(field) and note_editor_targets(field) != originals:
                 refuse_note_description(field, branch, (panel[0], NOTE_PRIVACY), context)
             need(field.get('raw_note') == '', 'text')
             save = scoped_control(tree, panel, 'Save note')
