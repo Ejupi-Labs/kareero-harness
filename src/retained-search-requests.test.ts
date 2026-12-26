@@ -61,10 +61,46 @@ describe('local retained search request boundary', () => {
     await expect(createRetainedSearchRequests(entry, async () => reply).open(selection)).rejects.toThrow();
   });
 
+  it('reads a partial page with an inert source and distinguishes non-page outcomes and waits', async () => {
+    const source = { postingId: 'original', sourceId: null, sourceName: 'Fixture', sourceKind: null,
+      sourceUrl: 'https://work.example/job', linkStatus: 'https', availability: 'unknown', freshness: null,
+      observedOpenAt: null, verifiedOpenAt: null, lastSeenAt: null, publishedAt: null, active: null, sourceEnabled: null };
+    const lead = { listingId: 'job-1', title: 'Water engineer', employer: null, locationClass: 'physical_ch',
+      locationText: null, employmentType: null, jobUrl: null, sources: [source], matchedLocation: null };
+    const page = { status: 'page', observedMs: '125', receivedAt: '1970-01-01T00:00:00.124Z', snapshotAt: null,
+      echoedQuery: brief.terms, interpretedTerms: ['water', 'engineer'], queryTruncated: false, interpretationChanged: false,
+      hasMore: false, disposition: 'partial', loaded: 2, matched: 1, excluded: 0, unresolved: 1, duplicates: 0,
+      leads: [lead], unresolvedLeads: [] };
+    const native = vi.fn(async () => ({ header, result: page }));
+    const requests = createRetainedSearchRequests(new RetainedSearchEntry(noEffect, goal, Promise.resolve(direct)), native);
+    expect((await requests.open(selection)).result).toEqual(page);
+    const outcomes = [
+      { status: 'withdrawn', observedMs: '125' },
+      { status: 'transportFailure', observedMs: '125', reason: 'timeout', wait: { kind: 'until', deadlineMs: '200' } },
+      { status: 'responseFailure', observedMs: '125', reason: 'rateLimited', wait: { kind: 'indefinite' } },
+    ];
+    for (const result of outcomes) {
+      // The boundary receives untyped replies, independently of the test fixture's first page.
+      const candidate = createRetainedSearchRequests(new RetainedSearchEntry(noEffect, goal, Promise.resolve(direct)),
+        async () => ({ header, result }));
+      expect((await candidate.open(selection)).result).toEqual(result);
+    }
+    for (const result of [
+      { ...page, unresolvedLeads: [{ lead, reasons: ['source_status'] }] },
+      { ...page, leads: [{ ...lead, sources: [{ ...source, openKey: 'executable' }] }] },
+      { ...page, loaded: 3 },
+      { ...page, interpretationChanged: true },
+    ]) {
+      const candidate = createRetainedSearchRequests(new RetainedSearchEntry(noEffect, goal, Promise.resolve(direct)),
+        async () => ({ header, result }));
+      await expect(candidate.open(selection)).rejects.toThrow();
+    }
+  });
+
   it('discards late Direct and Agent replies and sends the child generation only', async () => {
     const nav = vi.fn(async command => command === 'enter_agent_panta_search' ? agent : null);
     const parent = new RetainedSearchEntry(nav, goal, Promise.resolve(direct));
-    const native = vi.fn<(command: string, args: Record<string, unknown>) => Promise<unknown>>();
+    const native = vi.fn<(command: string, args?: Record<string, unknown>) => Promise<unknown>>();
     let complete!: (value: unknown) => void;
     let started!: () => void;
     const began = new Promise<void>(resolve => { started = resolve; });
