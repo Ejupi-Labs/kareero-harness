@@ -247,7 +247,7 @@ describe('Assessment of a saved posting', () => {
     function openGoal(goal: string) {
       const m = mountGoalBrowserListings(root, goal, inbox, () => {});
       mounted.push(m.dispose);
-      root.querySelector('details')!.open = true;
+      root.querySelector<HTMLButtonElement>('.saved-group > button')!.click();
       return m;
     }
     const wrong = openGoal('123e4567-e89b-42d3-a456-426614174001');
@@ -454,6 +454,7 @@ describe('Assessment of a saved posting', () => {
     const view = mountVacancySearch(s.el, scope.goalId, createVacancyAdapter(local));
     mounted.push(view.dispose);
     await flush();
+    s.el.querySelector<HTMLButtonElement>('.saved-group > button')!.click();
     action(s.el, 'Open ' + source.listingTitle).click();
     await flush();
     action(s.el, 'Assess for this goal').click();

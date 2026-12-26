@@ -201,33 +201,33 @@ it.each(['references', 'assessment'])('keeps Panta records separate when the fir
     await vi.waitFor(() => expect(host.querySelector('[data-action="open-recent"]')).toBeTruthy());
     host.querySelector<HTMLButtonElement>('[data-action="open-recent"]')!.click();
     await vi.waitFor(() => expect(search).toHaveBeenCalledOnce());
-    const summary = host.querySelector<HTMLElement>('.panta-shelf summary')!;
-    const shelf = summary.closest('details')!;
+    const toggle = host.querySelector<HTMLButtonElement>('.panta-shelf .saved-group > button')!;
+    const shelf = toggle.closest('.saved-group')!;
     const shortlist = host.querySelector('.goal-shortlist')!;
-    summary.focus();
-    shelf.open = true;
+    toggle.focus();
+    toggle.click();
     const finishSearch = () => returnSearch({ vacancies: [] });
     const finishDecision = () => returnDecision(assessedPantaVacancy());
     if (first === 'references') {
       finishSearch();
-      await vi.waitFor(() => expect(summary.textContent).toContain('None saved'));
+      await vi.waitFor(() => expect(toggle.textContent).toContain('None saved'));
       expect(shortlist.textContent).toContain('Opening');
       finishDecision();
     } else {
       finishDecision();
       await vi.waitFor(() => expect(shortlist.querySelector('h4')?.textContent).toBe('Baker'));
-      expect(summary.textContent).toContain('Checking');
+      expect(toggle.textContent).toContain('Checking');
       finishSearch();
     }
     await vi.waitFor(() => {
-      expect(summary.getAttribute('aria-label')).toBe('Panta search references, None saved');
+      expect(toggle.getAttribute('aria-label')).toBe('Panta search references, None saved');
       expect(shortlist.querySelector('h3')?.textContent).toBe('Assessed vacancies from Panta');
     });
     expect(shelf.textContent).toContain('For assessed vacancies, see Campaign shortlist.');
-    expect(shelf.querySelector('button')).toBeNull();
+    expect(shelf.querySelector('.saved-rows button')).toBeNull();
     expect(shortlist.querySelector('button[aria-label*="Baker"]')).toBeTruthy();
-    expect(document.activeElement).toBe(summary);
-    expect(shelf.open).toBe(true);
+    expect(document.activeElement).toBe(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
     expect(read.mock.calls).toEqual([[bakeryId, true]]);
     expect(search.mock.calls).toEqual([['list_goal_vacancies', { input: { goalId: bakeryId } }]]);
   } finally { app.dispose(); }
