@@ -1554,3 +1554,165 @@ fn stale_entry_consent_keeps_the_current_review_but_wrong_stamp_retires_its_own(
         )
         .unwrap();
 }
+
+#[test]
+fn forgetting_the_exact_first_result_keeps_accounting_in_both_settlement_orders() {
+    for settle_first in [false, true] {
+        let dir = tempdir().unwrap();
+        let mut searches = RetainedSearches::new(dir.path());
+        let target = goal();
+        let review = opt_in(&mut searches, target, START);
+        let charge = searches
+            .reserve_start(review.consent, START, |_| Ok(()))
+            .unwrap();
+        let settle = || {
+            charge.settle_first(
+                FirstSettlement::ResponseFailure {
+                    failure: crate::ProviderFailure::RateLimited(RetryDelay::Seconds(10)),
+                    request_id: None,
+                },
+                START + 1,
+            )
+        };
+        let (origin, removal) = searches
+            .with_current_goal(
+                target,
+                |_, _| Ok(()),
+                |current| {
+                    let origin = current.pin_shelf()?;
+                    let witness = current.with_original_first_selection(
+                        &origin,
+                        review.collection,
+                        review.consent,
+                        |_, _, witness| Ok(witness),
+                    )?;
+                    let removal = current.review_forget(&origin, &witness)?;
+                    Ok((origin, removal))
+                },
+            )
+            .unwrap();
+        let id = removal.operation();
+        if settle_first {
+            settle().unwrap();
+            assert!(
+                searches
+                    .with_current_goal(
+                        target,
+                        |_, _| Ok(()),
+                        |current| { current.confirm_forget(&origin, removal) }
+                    )
+                    .is_err()
+            );
+        } else {
+            assert_eq!(
+                searches
+                    .with_current_goal(
+                        target,
+                        |_, _| Ok(()),
+                        |current| { current.confirm_forget(&origin, removal) }
+                    )
+                    .unwrap(),
+                RetainedForgetStatus::Confirmed
+            );
+            assert!(
+                charge
+                    .history
+                    .with_retained_send_read(
+                        &charge.charge,
+                        || Ok(START + 1),
+                        || { panic!("removed charge cannot start transport") }
+                    )
+                    .is_err()
+            );
+            settle().unwrap();
+        }
+        let mut reopened = RetainedSearches::new(dir.path());
+        reopened
+            .with_current_goal(
+                target,
+                |_, _| Ok(()),
+                |current| {
+                    let fresh = current.pin_shelf()?;
+                    if settle_first {
+                        let witness = current.with_original_first_selection(
+                            &fresh,
+                            review.collection,
+                            review.consent,
+                            |_, _, witness| Ok(witness),
+                        )?;
+                        let replacement = current.review_forget(&fresh, &witness)?;
+                        assert_ne!(replacement.operation(), id);
+                        assert_eq!(
+                            current.check_forget(&fresh, review.collection, review.consent, id)?,
+                            RetainedForgetStatus::Uncertain
+                        );
+                        let operation = replacement.operation();
+                        assert_eq!(
+                            current.confirm_forget(&fresh, replacement)?,
+                            RetainedForgetStatus::Confirmed
+                        );
+                        assert_eq!(
+                            current.check_forget(
+                                &fresh,
+                                review.collection,
+                                review.consent,
+                                operation
+                            )?,
+                            RetainedForgetStatus::Confirmed
+                        );
+                    } else {
+                        assert_eq!(
+                            current.check_forget(&fresh, review.collection, review.consent, id)?,
+                            RetainedForgetStatus::Confirmed
+                        );
+                    }
+                    assert_eq!(
+                        current.check_forget(
+                            &fresh,
+                            review.collection,
+                            review.consent,
+                            Uuid::new_v4()
+                        )?,
+                        RetainedForgetStatus::Uncertain
+                    );
+                    assert!(current.list()?.is_empty());
+                    assert!(
+                        current
+                            .with_original_first_result(
+                                &fresh,
+                                review.collection,
+                                review.consent,
+                                Ok
+                            )
+                            .is_err()
+                    );
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert!(settle().is_err());
+        let (root, _) = ReviewRoot::pin_protected_review(dir.path()).unwrap();
+        let ordinary = ProtectedBudget::open(dir.path(), Arc::new(root), true).unwrap();
+        assert_eq!(
+            ordinary.reserve(
+                goal(),
+                goal(),
+                &[6; 32],
+                AttemptKind::Initial,
+                START + 10_001
+            ),
+            Err(AccessError::WaitUntil(START + 10_002)),
+        );
+        assert_eq!(
+            ordinary
+                .read(|rows| {
+                    rows.query_row("SELECT count(*) FROM attempts", [], |row| {
+                        row.get::<_, i64>(0)
+                    })
+                    .map_err(Into::into)
+                })
+                .unwrap(),
+            1
+        );
+    }
+}
