@@ -497,6 +497,17 @@ class GuardFirstSchedule(unittest.TestCase):
                                unchanged=Mock(side_effect=lambda *_: events.append("inventory-read")),
                                snapshot=Mock(side_effect=(held, committed)))
         material = ["original review"]
+        movement = Mock()
+        movement.add.return_value = 17
+
+        def drain_movement():
+            events.append("movement-drain")
+            # The separate inode watch saw CLOSE_NOWRITE. This queue admits
+            # write-capable closes and changes, and has none in the fixture.
+            return []
+
+        movement.drain.side_effect = drain_movement
+
         @contextmanager
         def close_watch(_, __):
             def check():
@@ -532,7 +543,7 @@ class GuardFirstSchedule(unittest.TestCase):
             return None
 
         with ExitStack() as patches:
-            patches.enter_context(patch.object(publication, "Movement", return_value=nullcontext(Mock())))
+            patches.enter_context(patch.object(publication, "Movement", return_value=nullcontext(movement)))
             for name, options in (
                 ("prepared_original", {"return_value": (held, material, {}, "generation")}),
                 ("choose_passages", {"return_value": (held, ("claim", "positions", "rows"))}),
@@ -560,7 +571,9 @@ class GuardFirstSchedule(unittest.TestCase):
                 self.assertLess(events.index(("reserve-recorded", "passages-reopened")), events.index("reopen-close-read"))
                 self.assertLess(events.index("reopen-close-read"), events.index("inventory-read"))
                 self.assertLess(events.index("inventory-read"), events.index("ledger"))
-                self.assertLess(events.index("ledger"), events.index(("enter", "guard-first")))
+                self.assertLess(events.index("ledger"), events.index("movement-drain"))
+                self.assertLess(events.index("movement-drain"), events.index(("enter", "guard-first")))
+                self.assertEqual(events.count("movement-drain"), 6)
                 self.assertEqual(events.count("writer-prepared"), 1)
                 self.assertLess(events.index("writer-prepared"), events.index(("race-lose", "reservation-refused")))
                 self.assertLess(events.index(("race-lose", "reservation-refused")), events.index(("writer", "WRITER BLOCKED")))
