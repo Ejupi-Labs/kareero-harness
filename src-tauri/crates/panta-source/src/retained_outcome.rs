@@ -531,3 +531,7 @@ pub(super) fn decode(
     require(encode(binding, &outcome)?.bytes == bytes)?;
     Ok(outcome)
 }
+
+#[cfg(test)]
+#[path = "retained_page_payload_tests.rs"]
+mod followup_tests;
