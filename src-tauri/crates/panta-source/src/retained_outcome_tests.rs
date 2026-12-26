@@ -363,3 +363,103 @@ fn failure_outcomes_preserve_closed_retry_and_validate_request_ids() {
         .is_err()
     );
 }
+
+#[test]
+fn retained_page_receipt_stays_within_the_original_charge_clock() {
+    let brief = projection();
+    let header = serde_json::to_vec(&Header::from_brief(&brief)).unwrap();
+    let binding = context(&brief, &header);
+    for millis in [999, 1000, 2000, 2001] {
+        let mut first = page(&brief, vec![], "synthetic role", None);
+        first.received_at = OffsetDateTime::from_unix_timestamp_nanos(millis * 1_000_000).unwrap();
+        let encoded = encode(
+            &binding,
+            &Outcome::Page {
+                page: first,
+                request_id: None,
+            },
+        );
+        assert_eq!(encoded.is_ok(), (1000..=2000).contains(&millis));
+        if let Ok(encoded) = encoded {
+            assert!(decode(&binding, &encoded.bytes, &encoded.digest).is_ok());
+        }
+    }
+
+    let first = page(&brief, vec![], "synthetic role", None);
+    let sealed = encode(
+        &binding,
+        &Outcome::Page {
+            page: first,
+            request_id: None,
+        },
+    )
+    .unwrap();
+    let metadata = std::str::from_utf8(&sealed.bytes[5..]).unwrap();
+    let early = metadata.replace("\"received_ns\":2000000000", "\"received_ns\":999000000");
+    assert_ne!(early, metadata);
+    let early = frame_test(1, early.as_bytes(), &[]).unwrap();
+    assert!(decode(&binding, &early, &digest_test(&binding, &early)).is_err());
+
+    let terms = std::iter::repeat_n("\"term\"", 13)
+        .collect::<Vec<_>>()
+        .join(",");
+    let long = metadata.replace("[\"synthetic\",\"role\"]", &format!("[{terms}]"));
+    assert_ne!(long, metadata);
+    let long = frame_test(1, long.as_bytes(), &[]).unwrap();
+    assert!(decode(&binding, &long, &digest_test(&binding, &long)).is_err());
+
+    let mut broken = sealed.bytes;
+    broken[3..5].copy_from_slice(&u16::MAX.to_be_bytes());
+    assert!(decode(&binding, &broken, &digest_test(&binding, &broken)).is_err());
+}
+
+#[test]
+fn first_page_dispositions_and_finite_retry_round_trip_only_with_original_bounds() {
+    let brief = projection();
+    let header = serde_json::to_vec(&Header::from_brief(&brief)).unwrap();
+    let binding = context(&brief, &header);
+    for (jobs, truncated, expected) in [
+        (
+            vec![job("one", "physical_ch"), job("one", "physical_ch")],
+            false,
+            PageDisposition::Partial,
+        ),
+        (
+            vec![job("one", "physical_ch")],
+            true,
+            PageDisposition::Partial,
+        ),
+        (
+            vec![job("one", "not_ch")],
+            false,
+            PageDisposition::FilteredOut,
+        ),
+        (vec![], false, PageDisposition::Empty),
+    ] {
+        let mut first = page(&brief, jobs, "synthetic role", None);
+        first.query_truncated = truncated;
+        let sealed = encode(
+            &binding,
+            &Outcome::Page {
+                page: first,
+                request_id: None,
+            },
+        )
+        .unwrap();
+        let Outcome::Page { page, .. } = decode(&binding, &sealed.bytes, &sealed.digest).unwrap()
+        else {
+            panic!("page required");
+        };
+        assert_eq!(page.disposition(), expected);
+    }
+    for deadline in [12_000, 12_001, 12_002] {
+        let outcome = Outcome::Failure {
+            failure: Failure::Response {
+                failure: ProviderFailure::RateLimited(RetryDelay::Seconds(10)),
+                retry_at: Some(deadline),
+            },
+            request_id: None,
+        };
+        assert_eq!(encode(&binding, &outcome).is_ok(), deadline == 12_001);
+    }
+}
