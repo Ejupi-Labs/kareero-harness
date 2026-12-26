@@ -40,12 +40,9 @@ impl ForgetChild {
     fn review(f: &Fixture, selection: (Uuid, Uuid), agent: bool, expect_commit: bool) -> Self {
         let (control, child_control) = UnixStream::pair().unwrap();
         bounded_control(&control);
+        let module = module_path!().split_once("::").unwrap().1;
         let child = Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--ignored",
-                "--exact",
-                concat!(module_path!(), "::forget_actor"),
-            ])
+            .args(["--ignored", "--exact", &format!("{module}::forget_actor")])
             .current_dir(f._temp.path())
             .stdin(Stdio::from(OwnedFd::from(child_control)))
             .stdout(Stdio::null())

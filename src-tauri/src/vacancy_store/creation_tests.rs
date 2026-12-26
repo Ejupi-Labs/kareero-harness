@@ -85,9 +85,10 @@ fn first_creation_preserves_reservation(
     std::thread::scope(|scope| {
         let (seen, published) = mpsc::sync_channel(0);
         let (resume, finish) = mpsc::sync_channel(0);
+        let expected_dir = dir.to_owned();
         let creator = scope.spawn(move || {
             VISIBLE.set(Some(Box::new(move |root, published_leaf| {
-                assert_eq!(root, dir);
+                assert_eq!(root, expected_dir.as_path());
                 assert_eq!(published_leaf, leaf);
                 seen.send(()).unwrap();
                 finish.recv_timeout(Duration::from_secs(5)).unwrap();

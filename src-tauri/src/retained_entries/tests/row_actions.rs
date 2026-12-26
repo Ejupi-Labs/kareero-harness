@@ -71,6 +71,8 @@ fn released(owner: &Entries, caller: &Caller, handle: Uuid, selection: (Uuid, Uu
 }
 
 async fn first_page(f: &Fixture, agent: bool) -> FirstPage {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(f._temp.path(), fs::Permissions::from_mode(0o700)).unwrap();
     let caller = &f.caller;
     fs::remove_dir_all(caller.profile.join("swiss-listing-access")).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
