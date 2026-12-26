@@ -196,10 +196,10 @@ def packet_capture_time(rows, stamp):
                 return False
             capture_seen = True
         employer_seen = employer_seen or EMPLOYER in values
-    return capture_seen
+    return True if capture_seen else None
 
 
-def linked_editor_ready(rows, stamp, original_receipt, *, opened=False):
+def linked_editor_ready(rows, stamp, original_receipt, *, opened=False, time_refusal=None):
     from installed_desktop_window import BUTTONS, controls, text_values
     headings = [index for index, row in enumerate(rows) if row['role'] == 'heading' and 'VISIBLE' in row['states']
                 and 'Application packet' in text_values(row)]
@@ -210,11 +210,18 @@ def linked_editor_ready(rows, stamp, original_receipt, *, opened=False):
     scope = rows[headings[0]:backs[0] + 1]
     values = visible_values(scope)
     receipts = {token for value in values for token in RECEIPT_TOKEN.findall(value)}
-    return (len(controls(scope, 'Add a career fact', BUTTONS)) == 1 and len(controls(scope, 'Back to listing', BUTTONS)) == 1
+    if not (len(controls(scope, 'Add a career fact', BUTTONS)) == 1
+            and len(controls(scope, 'Back to listing', BUTTONS)) == 1
             and TITLE in values and f'{GOAL} · Browser' in values and f'{OTHER_GOAL} · Browser' not in values
             and receipts == {original_receipt} and adjacent_value(values, 'Receipt', original_receipt)
-            and packet_capture_time(scope, stamp)
-            and (not opened or ADDRESS in values and EXCERPT in values))
+            and (not opened or ADDRESS in values and EXCERPT in values)):
+        return False
+    capture_time = packet_capture_time(scope, stamp)
+    # A missing capture can still be loading. A visible disagreement in the
+    # otherwise complete original packet must stop the entry wait.
+    if time_refusal is not None and EMPLOYER in values:
+        require(capture_time is not False, time_refusal)
+    return capture_time is True
 
 
 def odoo_listing_ready(rows, stamp):
@@ -241,7 +248,7 @@ def open_linked_application(window, stamp, original, mark):
 
     reason = 'firefox-original-editor'
     window.key('Return', reason)
-    window.wait(lambda rows: linked_editor_ready(rows, stamp, original.receipt_id), reason)
+    window.wait(lambda rows: linked_editor_ready(rows, stamp, original.receipt_id, time_refusal=reason), reason)
     window.disclose('Original listing', reason)
     window.observe(ADDRESS, EXCERPT, reason=reason)
     try:
