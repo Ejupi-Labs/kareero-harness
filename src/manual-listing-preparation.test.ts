@@ -1015,6 +1015,72 @@ describe('manual application workspace from the saved Agent listing', () => {
     },
   );
 
+  it.each(['first Remove', 'Check session'] as const)(
+    'protects wording from a modifier reset while Return is still held from %s', async origin => {
+      const view = fixture();
+      const key = (target: HTMLElement, type: 'keydown' | 'keyup', init: KeyboardEventInit) =>
+        target.dispatchEvent(new KeyboardEvent(type, { bubbles: true, cancelable: true, ...init }));
+      const enter = { key: 'Enter', code: 'Enter' };
+      try {
+        const { prepare, row, opportunities } = await view.openListing();
+        prepare.click(); await settle();
+        write(answer(editor(view.host)), draft);
+        await checkRows(view, { vacancies: [vacancy(namesake)] });
+        const [first] = references(view.host);
+        let reference = first;
+        let from: HTMLElement;
+        let reverse = false;
+        if (origin === 'first Remove') {
+          await checkRows(view, { vacancies: [vacancy(listing), vacancy(namesake)] });
+          row(listing).click(); await settle();
+          button(opportunities, 'Prepare application packet').click(); await settle();
+          write(answer(editor(view.host)), 'My second independent wording reference.');
+          await checkRows(view, { vacancies: [vacancy(namesake)] });
+          const entries = references(view.host);
+          expect(entries).toHaveLength(2);
+          reference = entries[1];
+          const firstRemove = button(first, 'Remove this wording reference');
+          firstRemove.focus();
+          expect(key(firstRemove, 'keydown', enter)).toBe(true);
+          firstRemove.click(); await settle();
+          expect(first.isConnected).toBe(false);
+          from = reference.querySelector<HTMLElement>('h3')!;
+        } else {
+          const check = button(view.host, 'Check session');
+          check.focus();
+          expect(key(check, 'keydown', enter)).toBe(true);
+          check.click(); await settle();
+          const today = view.host.querySelector<HTMLButtonElement>('[data-action="today"]')!;
+          today.focus(); today.click(); await settle();
+          from = button(view.host, 'Stay with my wording');
+          reverse = true;
+        }
+
+        expect(document.activeElement).toBe(from);
+        const remove = button(reference, 'Remove this wording reference');
+        if (reverse) key(from, 'keydown', { key: 'Shift', code: 'ShiftLeft', shiftKey: true });
+        expect(key(from, 'keydown', { key: 'Tab', code: 'Tab', shiftKey: reverse })).toBe(true);
+        remove.focus(); // jsdom substitutes only the browser's Tab focus default.
+        key(remove, 'keyup', { key: 'Tab', code: 'Tab', shiftKey: reverse });
+        if (!reverse) key(remove, 'keydown', { key: 'Shift', code: 'ShiftLeft', shiftKey: true });
+        key(remove, 'keyup', { key: 'Shift', code: 'ShiftLeft' });
+        const allowed = key(remove, 'keydown', { ...enter, repeat: false });
+        if (allowed) remove.click();
+        await settle();
+        expect(allowed).toBe(false);
+        expect(references(view.host)).toEqual([reference]);
+        expect(document.activeElement).toBe(remove);
+
+        key(remove, 'keyup', enter);
+        expect(key(remove, 'keydown', enter)).toBe(true);
+        remove.click(); await settle();
+        expect(references(view.host)).toHaveLength(0);
+        expect(document.activeElement).toBe(button(view.host, 'Check session'));
+        key(view.host, 'keyup', enter);
+      } finally { view.dispose(); }
+    },
+  );
+
   it('ignores a retired Back callback and pending history reply after a newer preparation starts', async () => {
     const view = fixture();
     const returns: Array<() => void> = [];
