@@ -95,7 +95,7 @@ fn a_general_writer_cannot_initialize_the_reserved_pair() {
     assert_eq!(journal.metadata().unwrap().len(), 0);
 }
 
-use rusqlite::params;
+use rusqlite::{OpenFlags, params};
 use uuid::Uuid;
 const BINDING: [u8; 32] = [41; 32];
 const FIRST_OUTCOME: &str = "INSERT INTO retained_outcomes(consent,format,observed,outcome,digest) SELECT ?1,1,?2,?3,?4 WHERE EXISTS(SELECT 1 FROM attempts a JOIN collection_attempts l ON a.consent=l.consent WHERE a.consent=?1 AND a.state='in_flight' AND a.started<=?2 AND l.ordinal=1)";
@@ -1404,8 +1404,35 @@ fn schema(store: &Original) -> Vec<(String, String, String, Option<String>)> {
         .unwrap()
 }
 
+fn original_pair_members(store: &Original) -> Vec<(String, u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let mut members = fs::read_dir(store.temporary.path().join(DIRECTORY))
+        .unwrap()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            let stat = fs::symlink_metadata(entry.path()).unwrap();
+            assert!(stat.is_file());
+            (
+                entry.file_name().into_string().unwrap(),
+                stat.dev(),
+                stat.ino(),
+            )
+        })
+        .collect::<Vec<_>>();
+    members.sort_unstable();
+    members
+}
+
 fn require_original_v3_refuses(store: &Original) {
     let before = original_pair_bytes(store);
+    let members = original_pair_members(store);
+    assert_eq!(
+        members
+            .iter()
+            .map(|(name, _, _)| name.as_str())
+            .collect::<Vec<_>>(),
+        [MAIN, "request-budget-v3.sqlite3-journal"]
+    );
     assert!(cold(store, &BINDING).is_err());
     let owner = Current::default();
     let called = Cell::new(false);
@@ -1419,6 +1446,7 @@ fn require_original_v3_refuses(store: &Original) {
     assert!(!called.get());
     assert!(!owner.used.get());
     assert_eq!(original_pair_bytes(store), before);
+    assert_eq!(original_pair_members(store), members);
 }
 
 #[test]
@@ -1559,6 +1587,8 @@ fn the_followup_reader_refuses_inflight_second_links_and_mixed_definitions() {
         "missing-table",
         "extra-index",
         "wrong-version",
+        "partial-header",
+        "extra-followup",
         "extra-outcome",
     ] {
         let (store, first) = funded_followup_fixture();
@@ -1580,6 +1610,17 @@ fn the_followup_reader_refuses_inflight_second_links_and_mixed_definitions() {
                 .execute_batch("CREATE INDEX extra_followup ON retained_followups(page)")
                 .unwrap(),
             "wrong-version" => db.execute_batch("PRAGMA user_version=3").unwrap(),
+            "partial-header" => {
+                db.execute_batch("PRAGMA foreign_keys=OFF; DELETE FROM retained_collections")
+                    .unwrap();
+            }
+            "extra-followup" => {
+                db.execute(
+                    "INSERT INTO retained_followups VALUES (?1,?1,?2,2,7,0)",
+                    params![first.to_string(), &RESPONSE_DIGEST[..]],
+                )
+                .unwrap();
+            }
             "extra-outcome" => {
                 db.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
                 db.execute(
