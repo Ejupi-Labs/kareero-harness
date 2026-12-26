@@ -83,3 +83,49 @@ async fn identical_destination_rows_in_a_different_profile_cannot_answer_a_cold_
     );
     no_more_reads(&page).await;
 }
+
+#[tokio::test]
+async fn replacing_the_profile_during_admission_cannot_receive_another_profiles_row() {
+    for agent in [false, true] {
+        let f = Fixture::new();
+        let caller = &f.caller;
+        let page = first_page(&f, agent).await;
+        let owner = &page.owner;
+        let original = &caller.profile;
+        let held = f._temp.path().join("held-at-destination");
+        for pending in [false, true] {
+            let shown = released(owner, caller, page.entry, page.selection);
+            let row = if pending {
+                &shown.pending
+            } else {
+                &shown.saved
+            };
+            let before = original_files(original);
+            let result = owner.keep_retained_row_with_fixture_barrier(
+                caller,
+                page.entry,
+                shown.display,
+                row,
+                || {
+                    fs::rename(original, &held).unwrap();
+                    fs::DirBuilder::new().mode(0o700).create(original).unwrap();
+                },
+            );
+            assert!(result.is_err() || result.is_ok_and(|s| s == RetainedRowStatus::Uncertain));
+            assert_eq!(fs::read_dir(original).unwrap().count(), 0);
+            fs::remove_dir(original).unwrap();
+            fs::rename(&held, original).unwrap();
+            assert_eq!(original_files(original), before);
+            assert_eq!(
+                owner.check_retained_row(caller, page.entry, row).unwrap(),
+                RetainedRowStatus::Missing
+            );
+            assert!(
+                owner
+                    .keep_retained_row(caller, page.entry, shown.display, row)
+                    .is_err()
+            );
+        }
+        no_more_reads(&page).await;
+    }
+}
