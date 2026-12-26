@@ -29,7 +29,7 @@ class StagedObserverImports(unittest.TestCase):
         ):
             with self.subTest(runner=runner), tempfile.TemporaryDirectory() as directory:
                 script = (source / runner).read_text(encoding="utf-8")
-                loop = re.search(r"^for helper ([^;]+); do$", script, re.MULTILINE)
+                loop = re.search(r"^for helper in ([^;]+); do$", script, re.MULTILINE)
                 self.assertIsNotNone(loop)
                 names = set(loop.group(1).replace("\\", "").split())
                 staged = Path(directory)
