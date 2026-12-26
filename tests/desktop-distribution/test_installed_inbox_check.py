@@ -74,6 +74,34 @@ class InstalledInboxReceiptTests(unittest.TestCase):
                 receipt['observations'].pop()
                 self.assertIsNone(check.checked_result(receipt, self.pins, 0, **options))
 
+    def test_receipt_handoff_observation_and_failure_belong_only_before_inbox_review(self):
+        from test_installed_firefox_assets import expected_pins
+
+        options = dict(firefox_assets=expected_pins())
+        steps = list(check.FIREFOX_VISIT)
+        end = steps.index('firefox-receipt-confirmed') + 1
+        self.assertEqual(steps[end:end + 2], ['firefox-receipt-dismissed', 'waiting-item-reviewed'])
+        receipt = check.new_receipt(self.pins, **options)
+        passed = dict(receipt, outcome='PASS', reason='complete',
+                      observations=steps[:end] + steps[end + 1:],
+                      viewports=[{'width': 960, 'height': 700}] * 4,
+                      recordsSha256='b' * 64, permissionReturn='retained')
+        self.assertIsNone(check.checked_result(passed, self.pins, 0, **options))
+        stopped = dict(receipt, observations=steps[:end], recordsSha256=None,
+                       permissionReturn='retained', viewports=[{'width': 960, 'height': 700}] * 2)
+        for reason in ('firefox-handoff-window-focus', 'firefox-handoff-application-registration',
+                       'firefox-handoff-panel-reappearance',
+                       'firefox-handoff-permission-before-dismissal-notification-additional-permission'):
+            with self.subTest(reason=reason):
+                current = dict(stopped, reason=reason)
+                self.assertEqual(check.checked_result(current, self.pins, 0, **options), current)
+                self.assertFalse(check.accepted(current))
+                self.assertIsNone(check.checked_result(dict(current, reason=reason + '-private'), self.pins, 0, **options))
+                self.assertIsNone(check.checked_result(dict(current, recordsSha256='b' * 64), self.pins, 0, **options))
+                for wrong in (end - 1, end + 1, steps.index('original-records-unchanged') + 1):
+                    self.assertIsNone(check.checked_result(dict(current, observations=steps[:wrong]), self.pins, 0, **options))
+        self.assertIsNone(check.checked_result(dict(stopped, reason='firefox-close-before-window-focus'), self.pins, 0, **options))
+
     def test_quit_tab_transition_reasons_are_closed_at_the_terminal_checkpoint(self):
         from test_installed_firefox_assets import expected_pins
 

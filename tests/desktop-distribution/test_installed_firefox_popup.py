@@ -6022,7 +6022,8 @@ class FirefoxPopupControls(unittest.TestCase):
 
         session.wait = Mock(side_effect=observe)
         self.assertEqual(session.send_once(), STAMP)
-        self.assertEqual(session.observations, list(firefox.FIREFOX_STEPS[:-1]))
+        sent = firefox.FIREFOX_STEPS.index("firefox-receipt-confirmed") + 1
+        self.assertEqual(session.observations, list(firefox.FIREFOX_STEPS[:sent]))
         self.assertEqual(session.confirmed_receipt_branch, (
             (frame["native_path"], PID, "frame"), (root["native_path"], PID, "document web"),
         ))
@@ -6346,6 +6347,7 @@ class FirefoxPopupControls(unittest.TestCase):
         session = firefox.FirefoxSession(Path("firefox"), Path("listing.xpi"))
         session.send_started = True
         session.observations = list(firefox.FIREFOX_STEPS[:-1])
+        session.handoff_started = session.handoff_complete = True
         session.process = Mock(pid=PID)
         session.process.poll.return_value = None
         session.process.wait.return_value = 0
@@ -6415,12 +6417,10 @@ class FirefoxPopupControls(unittest.TestCase):
                 session = self.closing_session()
                 rows, frame, _, _ = self.quit_rows(nested)
                 session.closing_surface.return_value = (rows, frame, self.quit_tree(rows, frame))
-                session.close_panel.side_effect = ["known panel", None, None]
                 session.close()
                 self.assertEqual(session.key.call_args_list, [
-                    call("Escape", "firefox-close-input"), call("ctrl+q", "firefox-close-input"),
-                    call("Return", "firefox-close-input")])
-                self.assertEqual(session.closing_surface.call_count, 5)
+                    call("ctrl+q", "firefox-close-input"), call("Return", "firefox-close-input")])
+                self.assertEqual(session.closing_surface.call_count, 4)
                 session.process.wait.assert_called_once()
 
     def test_close_reports_the_first_refused_choice_on_either_read_without_return(self):
@@ -6501,10 +6501,11 @@ class FirefoxPopupControls(unittest.TestCase):
 
     def test_close_rechecks_panel_absence_before_requesting_exit(self):
         session = self.closing_session()
-        session.close_panel.side_effect = ["known panel", None, "reappeared"]
+        session.close_panel.side_effect = ["reappeared"]
         with self.failure("firefox-close-before-panel-reappearance"):
             session.close()
-        session.key.assert_called_once_with("Escape", "firefox-close-input")
+        session.key.assert_not_called()
+        session.closing_surface.assert_called_once()
 
     def closing_actor(self):
         session = self.closing_session()
@@ -7224,15 +7225,68 @@ class FirefoxPopupControls(unittest.TestCase):
                 session.key.assert_called_once_with("ctrl+q", "firefox-close-input")
                 self.assertEqual(session.snapshot.call_count, 2)
 
-    def test_close_keeps_departure_proof_across_the_original_receipt_and_dismissal(self):
-        session, clean, _, _, retired = self.completed_permission_close()
-        receipt = self.add_confirmed_close_receipt(session, retired)
-        session.snapshot = Mock(side_effect=[receipt, clean, clean])
-        session.close()
-        self.assertEqual(session.key.call_args_list, [
-            call("Escape", "firefox-close-input"), call("ctrl+q", "firefox-close-input"),
-        ])
-        self.assertEqual(session.snapshot.call_count, 3)
+    def handoff_pending(self, session):
+        end = firefox.FIREFOX_STEPS.index("firefox-receipt-confirmed") + 1
+        session.observations[:] = firefox.FIREFOX_STEPS[:end]
+        session.handoff_started = session.handoff_complete = False
+
+    def test_handoff_keeps_departure_proof_and_close_never_dismisses_again(self):
+        for has_panel in (False, True):
+            with self.subTest(has_panel=has_panel):
+                session, clean, _, _, retired = self.completed_permission_close()
+                self.handoff_pending(session)
+                first = self.add_confirmed_close_receipt(session, retired) if has_panel else clean
+                session.snapshot = Mock(side_effect=[first, clean, *([clean] if has_panel else [])])
+                keys = [call("Escape", "firefox-close-input")] if has_panel else []
+                session.dismiss_receipt()
+                self.assertEqual(session.observations[-2:], ["firefox-receipt-confirmed", "firefox-receipt-dismissed"])
+                self.assertEqual(session.snapshot.call_count, 3 if has_panel else 2)
+                self.assertEqual(session.key.call_args_list, keys)
+                session.activate.assert_not_called()
+
+                session.snapshot = Mock(side_effect=[clean, clean])
+                session.close()
+                self.assertEqual(session.key.call_args_list, [*keys, call("ctrl+q", "firefox-close-input")])
+                self.assertEqual(session.snapshot.call_count, 2)
+                session.activate.assert_called_once()
+
+    def test_omitted_failed_or_replayed_handoff_cannot_authorize_close(self):
+        for attempt in ("omitted", "failed", "replayed"):
+            with self.subTest(attempt=attempt):
+                session, clean, _, _, _ = self.completed_permission_close()
+                self.handoff_pending(session)
+                if attempt == "failed":
+                    session.x_focus.return_value = (0, 0)
+                    with self.failure("firefox-handoff-window-focus"):
+                        session.dismiss_receipt()
+                elif attempt == "replayed":
+                    session.snapshot = Mock(side_effect=[clean, clean])
+                    session.dismiss_receipt()
+                    with self.failure("firefox-handoff-state"):
+                        session.dismiss_receipt()
+                    self.assertEqual(session.snapshot.call_count, 2)
+                with self.failure("firefox-close-browser"):
+                    session.close()
+                session.key.assert_not_called()
+                session.activate.assert_not_called()
+
+    def test_handoff_rejects_lost_registration_and_a_reappearing_receipt_without_input(self):
+        for failure in ("application-registration", "panel-reappearance"):
+            with self.subTest(failure=failure):
+                session, clean, _, _, retired = self.completed_permission_close()
+                self.handoff_pending(session)
+                if failure == "application-registration":
+                    clean[0]["registration"] = ("unexpected",)
+                    session.snapshot = Mock(return_value=clean)
+                else:
+                    receipt = self.add_confirmed_close_receipt(session, retired)
+                    session.snapshot = Mock(side_effect=[clean, receipt])
+                with self.failure("firefox-handoff-" + failure):
+                    session.dismiss_receipt()
+                self.assertEqual(session.snapshot.call_count, 1 if failure == "application-registration" else 2)
+                session.key.assert_not_called()
+                session.activate.assert_not_called()
+                self.assertEqual(session.observations[-1], "firefox-receipt-confirmed")
 
     def test_close_stops_before_input_for_a_missing_departure_or_a_replaced_or_unread_surface(self):
         for issue in ("departure", "identity", "evidence", "competing"):
@@ -7265,13 +7319,16 @@ class FirefoxPopupControls(unittest.TestCase):
                                 path=(0, 0, 2), native_path="/unrelated-choice", owner=PID)
                 competing = [*clean, fragment]
                 self.extension_structure(competing)
-                prefix = {"before-dismissal": [], "after-dismissal": [receipt],
-                          "final": [receipt, clean]}[phase]
+                early = phase == "after-dismissal"
+                if early:
+                    self.handoff_pending(session)
+                prefix = {"before-dismissal": [], "after-dismissal": [receipt], "final": [clean]}[phase]
                 session.snapshot = Mock(side_effect=[*prefix, competing])
-                with self.failure("firefox-close-permission-" + phase + "-fragment"):
-                    session.close()
+                boundary = "handoff" if early else "close"
+                with self.failure("firefox-" + boundary + "-permission-" + phase + "-fragment"):
+                    (session.dismiss_receipt if early else session.close)()
                 self.assertEqual(session.key.call_args_list,
-                                 [call("Escape", "firefox-close-input")] if prefix else [])
+                                 [call("Escape", "firefox-close-input")] if early else [])
                 self.assertEqual(session.snapshot.call_count, len(prefix) + 1)
                 session.process.wait.assert_not_called()
 
@@ -7315,6 +7372,30 @@ class FirefoxPopupControls(unittest.TestCase):
                     session.snapshot.assert_called_once_with()
                     session.key.assert_not_called()
 
+    def test_unknown_notice_with_hidden_permission_choice_blocks_handoff_and_close(self):
+        for early in (True, False):
+            with self.subTest(early=early):
+                session, clean, empty, _, _ = self.completed_permission_close(blank=True)
+                original = next(item for item in empty if item["role"] == "notification")
+                unknown = dict(original, path=(0, 0, 3), native_path="/unrecognized",
+                               states=set(), empty_native=False)
+                parent = (*unknown["ancestors"], ("notification", unknown["name"]))
+                choice = dict(row("Allow", "button", ancestors=parent, visible=False),
+                              path=(*unknown["path"], 0), native_path="/hidden-choice", owner=PID)
+                choice["states"].discard("VISIBLE")
+                observed = [*clean, original, unknown, choice]
+                self.extension_structure(observed)
+                session.snapshot = Mock(return_value=observed)
+                boundary = "handoff" if early else "close"
+                if early:
+                    self.handoff_pending(session)
+                reason = "firefox-" + boundary + "-permission-before-dismissal-notification-additional-permission"
+                with self.failure(reason):
+                    (session.dismiss_receipt if early else session.close)()
+                session.snapshot.assert_called_once_with()
+                session.key.assert_not_called()
+                session.process.wait.assert_not_called()
+
     def test_other_competing_permission_branches_preserve_the_observation_phase(self):
         for stage, detail in (
             (stage, detail) for stage in firefox.QuitPermissionStage
@@ -7348,11 +7429,23 @@ class FirefoxPopupControls(unittest.TestCase):
             with self.subTest(earlier=earlier):
                 session, clean, _, active, retired = self.completed_permission_close()
                 receipt = self.add_confirmed_close_receipt(session, retired)
+                self.handoff_pending(session)
                 session.snapshot = Mock(side_effect=[receipt, *([clean] * earlier), active])
-                with self.failure("firefox-close-before-panel-permission-live"):
-                    session.close()
+                with self.failure("firefox-handoff-before-panel-permission-live"):
+                    session.dismiss_receipt()
                 session.key.assert_called_once_with("Escape", "firefox-close-input")
                 self.assertEqual(session.snapshot.call_count, earlier + 2)
+                session.process.wait.assert_not_called()
+
+    def test_final_close_rejects_live_permission_on_either_panel_free_read(self):
+        for earlier in (0, 1):
+            with self.subTest(earlier=earlier):
+                session, clean, _, active, _ = self.completed_permission_close()
+                session.snapshot = Mock(side_effect=[*([clean] * earlier), active])
+                with self.failure("firefox-close-before-panel-permission-live"):
+                    session.close()
+                session.key.assert_not_called()
+                self.assertEqual(session.snapshot.call_count, earlier + 1)
                 session.process.wait.assert_not_called()
 
     def test_quit_question_must_fit_the_client_inside_a_decorated_frame(self):

@@ -1,6 +1,7 @@
 """Admit only the complete observed toolbar transfer and four desktop visits."""
 
 import copy
+from contextlib import nullcontext
 import json
 from pathlib import Path
 import tempfile
@@ -182,6 +183,57 @@ class FirefoxTransferTests(unittest.TestCase):
         self.addCleanup(self.temps.cleanup)
         self.home = Path(self.temps.name)
         self.workspace = self.home / '.local/share/com.ejupilabs.kareero'
+
+    def test_handoff_runs_on_the_same_browser_before_desktop_return_and_inbox(self):
+        visit = self.visit
+        for outcome in ("accepted", "failed"):
+            with self.subTest(outcome=outcome):
+                timeline = []
+                session = Mock()
+                observations = session.observations = []
+                session.permission_return = 'retained'
+                steps = check.FIREFOX_STEPS
+                verified = steps.index('firefox-receipt-confirmed') + 1
+                failure = check.CheckFailure('firefox-handoff-window-focus')
+                stop = check.CheckFailure('test-stop-after-first-inbox-read')
+                receipt = {'observations': [], 'package': {'receiverSha256': 'a' * 64}}
+
+                def send_once():
+                    timeline.append("send")
+                    observations.extend(steps[:verified])
+                    return "verified stamp"
+
+                def dismiss_receipt():
+                    timeline.append("handoff")
+                    if outcome == "failed":
+                        raise failure
+                    observations.append('firefox-receipt-dismissed')
+
+                def waiting(window, stamp):
+                    timeline.append("inbox")
+                    self.assertEqual(stamp, "verified stamp")
+                    self.assertEqual(receipt['observations'][-1], 'firefox-receipt-dismissed')
+                    raise stop
+
+                session.send_once.side_effect = send_once
+                session.dismiss_receipt.side_effect = dismiss_receipt
+                with (patch("installed_firefox_popup.FirefoxSession", return_value=session),
+                      patch("installed_inbox_window.create_goal"),
+                      patch.object(visit, 'visit', side_effect=lambda *_: nullcontext(Mock())),
+                      patch.object(visit, 'paired', return_value=nullcontext()),
+                      patch.object(visit, 'fixture', return_value=nullcontext()),
+                      patch.object(visit, 'verify_closed', return_value=((), None)),
+                      patch.object(visit, 'return_to_desktop', side_effect=lambda _: timeline.append("desktop")),
+                      patch.object(visit, 'waiting_item', side_effect=waiting)):
+                    with self.assertRaises(check.CheckFailure) as error:
+                        visit.prove_firefox(Mock(), self.home, Path('/synthetic-firefox'),
+                                            self.home, self.workspace, receipt)
+                self.assertIs(error.exception, failure if outcome == "failed" else stop)
+                self.assertEqual(timeline, ["send", "handoff"] + (["desktop", "inbox"] if outcome == "accepted" else []))
+                self.assertEqual(receipt['permissionReturn'], 'retained')
+                self.assertEqual(receipt['observations'].count('firefox-receipt-confirmed'), 1)
+                session.close.assert_not_called()
+                session.retire.assert_called_once()
 
     def test_refuse_an_occupied_firefox_native_slot_before_pairing(self):
         manifest = self.home / '.mozilla/native-messaging-hosts/com.ejupilabs.kareero.listing.json'
