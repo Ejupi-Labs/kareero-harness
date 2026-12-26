@@ -1,9 +1,12 @@
 import copy
 import hashlib
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock, Mock, patch
 
 import installed_applicant_check as check
 
@@ -175,6 +178,58 @@ class RouteReceiptTests(unittest.TestCase):
                 self.assertEqual(status(left, bad), 1)
             self.assertIsNone(check.valid_receipt({**right, "observations": right["observations"][:-1]},
                                                   "existing-fact", PINS, 0))
+
+    def test_close_refusals_remain_failures_for_both_applicant_routes(self):
+        reasons = ("already-closed", "timeout", "exit", "group", "descendants", "image", "unclosed")
+        successful = {route: result(route) for route in check.ROUTES}
+        self.assertEqual(check.writing_status(check.summarize_routes(PINS, successful), 0, 0, True), 0)
+        for route in check.ROUTES:
+            for fault in reasons:
+                with self.subTest(route=route, fault=fault):
+                    receipt = check.new_receipt(route, PINS)
+                    reason = "window-close-" + fault
+                    expected = check.required_observations(route)
+                    receipt.update(outcome="FAIL", reason=reason,
+                                   observations=list(expected[:expected.index("first-window-closed")]),
+                                   viewports=[{"width": 960, "height": 700}],
+                                   evidence={"fact": "e" * 64} if route == "existing-fact" else {})
+                    self.assertEqual(check.valid_receipt(receipt, route, PINS, 0), receipt)
+                    summary = check.summarize_routes(PINS, {**successful, route: receipt})
+                    self.assertEqual(summary["routes"][route]["reason"], reason)
+                    self.assertEqual(summary["outcome"], "FAIL")
+                    self.assertEqual(check.writing_status(summary, 0, 0, True), 1)
+                    self.assertIsNone(check.valid_receipt({**receipt, "reason": reason + "-private"},
+                                                         route, PINS, 0))
+
+    def test_enrollment_close_failure_stops_each_route_before_opening_another_window(self):
+        for route in check.ROUTES:
+            with self.subTest(route=route):
+                app = Mock(viewport={"width": 960, "height": 700})
+                app.open_setup.return_value = True
+                app.close.side_effect = check.CheckFailure("window-close-timeout")
+                desktop = MagicMock()
+                desktop.__enter__.return_value = desktop
+                desktop.launch.return_value.__enter__.return_value = app
+                module = SimpleNamespace(Desktop=Mock(return_value=desktop))
+                receipt = check.new_receipt(route, PINS)
+                registry = Mock()
+                with patch.dict(sys.modules, {"installed_applicant_window": module}), \
+                        patch.dict(check.os.environ, {"XDG_CONFIG_HOME": "/synthetic/config",
+                                                      "XDG_DATA_HOME": "/synthetic/data"}), \
+                        patch.multiple(check, account_preflight=Mock(return_value=Path("/synthetic")),
+                                       install_package=Mock(return_value=Path("/synthetic/kareero")),
+                                       absent_enrollment=Mock(), fact_evidence=Mock(return_value="e" * 64),
+                                       original_registry=registry), \
+                        patch.object(check.os.path, "lexists", return_value=False), \
+                        self.assertRaises(check.CheckFailure) as failure:
+                    check.prove_route(SimpleNamespace(route=route), PINS, receipt)
+                registry.assert_not_called()
+                self.assertEqual(failure.exception.reason, "window-close-timeout")
+                self.assertEqual(receipt["observations"][-1], "enrollment-confirmed")
+                desktop.launch.assert_called_once_with()
+                app.confirm_applicant.assert_called_once_with()
+                app.close.assert_called_once_with()
+                self.assertEqual(app.create_fact.call_count, int(route == "existing-fact"))
 
     def test_company_visit_does_not_convert_a_clean_pre_save_refusal_to_success(self):
         workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/check.yml").read_text()

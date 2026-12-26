@@ -1,6 +1,7 @@
 """Synthetic controls for the installed writing form before the first Save."""
 
 import importlib.util
+import subprocess
 from pathlib import Path
 import sys
 from types import ModuleType, SimpleNamespace
@@ -298,6 +299,88 @@ class WritingWindowTests(unittest.TestCase):
                 patch.object(driver, "belongs", return_value=True), \
                 self.assertRaisesRegex(CheckFailure, "^accessibility-unavailable$"):
             driver.accessibility(101, writing=True)
+
+
+class ApplicantRetirementTests(unittest.TestCase):
+    def close_controls(self, fault=None):
+        trace = Mock()
+        process = Mock(pid=101)
+        process.wait = trace.wait
+        process.wait.return_value = 23 if fault == "exit" else 0
+        if fault == "timeout":
+            process.wait.side_effect = subprocess.TimeoutExpired("synthetic private command", 18)
+        image = Mock()
+        image.read_bytes = trace.image
+        trace.image.return_value = b"changed" if fault == "image" else b"original"
+        window = driver.Window(process, "17", image, driver.sha(b"original"))
+        window.closed = fault == "already-closed"
+        window.active = trace.active
+        trace.owned.return_value = {(101, "17"), (102, "19")}
+        trace.group.return_value = fault != "group"
+        trace.descendants.return_value = fault != "descendants"
+        trace.clock.side_effect = (12, 19.9, 20)
+        return window, trace
+
+    def close(self, window, trace):
+        with patch.multiple(driver, input_command=trace.input, owned_descendants=trace.owned,
+                            group_gone=trace.group, descendants_gone=trace.descendants), \
+                patch.object(driver.time, "monotonic", trace.clock), patch.object(driver.time, "sleep", trace.sleep):
+            window.close()
+
+    def test_clean_close_preserves_original_ownership_key_exit_deadline_and_retirement_order(self):
+        window, trace = self.close_controls()
+        self.close(window, trace)
+        self.assertTrue(window.closed)
+        self.assertEqual(trace.mock_calls, [
+            call.owned(101), call.active(), call.input("xdotool", "key", "--clearmodifiers", "Alt+F4"),
+            call.wait(timeout=18), call.clock(), call.group(101), call.descendants({(101, "17"), (102, "19")}),
+            call.group(101), call.descendants({(101, "17"), (102, "19")}), call.image(),
+        ])
+
+    def test_each_failed_close_has_a_fixed_reason_and_never_tries_another_key(self):
+        for fault in ("already-closed", "timeout", "exit", "group", "descendants", "image"):
+            with self.subTest(fault=fault):
+                window, trace = self.close_controls(fault)
+                with self.assertRaises(CheckFailure) as failure:
+                    self.close(window, trace)
+                self.assertEqual(failure.exception.reason, "window-close-" + fault)
+                self.assertIs(window.closed, fault == "already-closed")
+                if fault == "already-closed":
+                    self.assertEqual(trace.mock_calls, [])
+                    continue
+                trace.input.assert_called_once_with("xdotool", "key", "--clearmodifiers", "Alt+F4")
+                trace.wait.assert_called_once_with(timeout=18)
+                if fault in ("timeout", "exit"):
+                    trace.group.assert_not_called()
+                    trace.image.assert_not_called()
+                elif fault in ("group", "descendants"):
+                    self.assertEqual(trace.clock.call_count, 3)
+                    trace.sleep.assert_called_once_with(0.1)
+                    trace.image.assert_not_called()
+
+    def test_retirement_distinguishes_an_original_descendant_from_a_reused_process_id(self):
+        for generation, gone in (("19", False), ("20", True)):
+            with self.subTest(generation=generation), patch.object(driver, "process_start", return_value=generation):
+                self.assertIs(driver.descendants_gone({(102, "19")}), gone)
+        with patch.object(driver, "process_start", side_effect=FileNotFoundError):
+            self.assertTrue(driver.descendants_gone({(102, "19")}))
+
+    def test_returning_from_a_visit_without_closing_fails_and_keeps_emergency_retirement(self):
+        launcher = Mock()
+        image = launcher.resolve.return_value
+        image.read_bytes.return_value = b"original"
+        desktop = driver.Desktop(launcher, driver.sha(b"original"))
+        process = Mock(pid=101)
+        retire = Mock(return_value=True)
+        with patch.multiple(driver, process_start=Mock(return_value="17"), force_group=retire), \
+                patch.object(driver.subprocess, "Popen", return_value=process) as launch, \
+                patch.object(driver.Window, "ready"), self.assertRaises(CheckFailure) as failure:
+            with desktop.launch() as window:
+                self.assertFalse(window.closed)
+        self.assertEqual(failure.exception.reason, "window-close-unclosed")
+        launch.assert_called_once()
+        retire.assert_called_once_with(process)
+
 
 
 if __name__ == "__main__":
