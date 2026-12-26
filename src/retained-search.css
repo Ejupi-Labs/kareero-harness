@@ -1,0 +1,33 @@
+.retained-start, .retained-counts, .retained-summary {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: .5rem 1rem;
+}
+.retained-start { align-items: center; margin-block: .85rem 1rem; }
+.retained-choice {
+  border-block-start: 1px solid var(--border);
+  padding-block: .75rem .25rem;
+  margin-block-start: .85rem;
+  max-inline-size: 64ch;
+}
+.retained-choice .vacancy-check { margin-block: 0 .35rem; font-weight: 600; }
+.retained-choice .supporting { margin: 0; }
+.vacancy-search .retained-choice [hidden], .retained-search-view[hidden], .retained-search-view [hidden] { display: none; }
+.retained-search-view, .retained-choice, .retained-start { min-inline-size: 0; overflow-wrap: anywhere; }
+.retained-search-view p { max-inline-size: 66ch; margin-block: .35rem .65rem; }
+.retained-search-view .actions:not(:empty) { margin-block: .8rem 1rem; }
+.retained-search-view .retained-summary, .retained-search-view .retained-listing {
+  border-block-start: 1px solid var(--border);
+  padding-block: 1rem;
+}
+.retained-search-view .retained-summary { align-items: center; justify-content: space-between; }
+.retained-summary > div { flex: 1 1 20rem; min-inline-size: 0; }
+.retained-summary > div > :last-child { margin-block-end: 0; }
+.retained-search-view .retained-observation { color: var(--muted); font-variant-numeric: tabular-nums; }
+.retained-counts { margin-block: .5rem; gap: .3rem 1.25rem; }
+.retained-counts strong { font-variant-numeric: tabular-nums; }
+.retained-search-view .retained-counts p { margin: 0; }
+.retained-search-view .retained-listing .vacancy-evidence { margin-block: .6rem 0; }
+.retained-search-view h3 { margin-block-start: 1rem; }
+.retained-search-view .retained-summary h3 { margin-block-start: 0; }

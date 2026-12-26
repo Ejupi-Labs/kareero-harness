@@ -1,5 +1,6 @@
 import { savedGroup, savedLabels, savedSourceReads } from './saved-opportunities';
 import { focusWorkspaceControl } from './workspace-focus';
+import { mountRetainedSearch, type RetainedSearchMount } from './retained-search-view';
 import type { RetainedSearchEntry } from './retained-search-entry';
 import { mountApplicationPacket } from './application-packet';
 import './vacancy-search.css';
@@ -68,7 +69,7 @@ type AgentVacancyNavigation = { initial: 'brief'; onUseSaved: (item: SavedVacanc
 
 export function mountVacancySearch(
   host: HTMLElement, goalId: string, api: VacancyAdapter = createVacancyAdapter(), agent?: AgentVacancyNavigation,
-  references?: HTMLElement, entry?: RetainedSearchEntry,
+  references?: HTMLElement, entry?: RetainedSearchEntry, retention?: RetainedSearchMount,
 ) {
   const doc = host.ownerDocument;
   let alive = true;
@@ -110,6 +111,9 @@ export function mountVacancySearch(
   status.setAttribute('role', 'status');
   const body = el('div');
   host.replaceChildren(body, status);
+  const retained = entry && retention
+    ? mountRetainedSearch(host, body, status, retention, { cantons, geography, unresolved: unresolvedReasons }, references)
+    : undefined;
   function action(label: string, run: () => void, primary = false) {
     const button = el('button', label, 'button ' + (primary ? 'button-primary' : 'button-secondary'));
     button.type = 'button';
@@ -134,6 +138,7 @@ export function mountVacancySearch(
   }
   function invalidate() {
     epoch++;
+    retained?.reset();
     termProposals?.dispose();
     termProposals = null;
     assessment?.dispose(); assessment=null;
@@ -385,15 +390,22 @@ export function mountVacancySearch(
     const submit = el('button', 'Review search', 'button button-primary'); submit.type = 'submit';
     const suggestions = el('div');
     termProposals?.dispose();
-    form.append(field, filters, typeLabel, actions(submit, action('Keep working locally', () => localHome())));
+    form.append(field, filters, typeLabel);
+    const keep = retained?.optIn(form);
+    form.append(actions(submit, action('Keep working locally', () => localHome())));
     termProposals = mountRoleProposals(suggestions, goalId, terms);
+    form.addEventListener('keydown', event => {
+      if (event.repeat && event.key === 'Enter') event.preventDefault();
+    });
     form.addEventListener('submit', event => {
       event.preventDefault();
+      if (!alive || !body.contains(form) || body.hidden || screen !== 'brief') return;
       brief = { terms: terms.value.trim(), canton: region.control.value || null, location: (loc.control.value || null) as SwissLocation | null, internshipOnly: internship.checked };
       const words = brief.terms.split(/\s+/u);
       if (!brief.terms || new TextEncoder().encode(brief.terms).length > 200 || words.length > 12) {
         note = 'Enter up to 12 role terms and 200 UTF-8 bytes.'; status.textContent = note; terms.focus(); return;
       }
+      if (keep?.(brief, submit)) return;
       void prepare({ operation: 'search', goalId, ...brief });
     });
     parent.append(form, suggestions);
@@ -576,7 +588,9 @@ export function mountVacancySearch(
       title = heading(panel, busy);
       panel.append(actions(action('Keep working locally', () => localHome()), action('Edit search', () => go('brief'))));
     } else if (screen === 'brief') {
-      title = heading(panel, 'Find Swiss vacancies'); drawBrief(panel);
+      title = heading(panel, 'Find Swiss vacancies');
+      if (agent) retained?.shelf(panel);
+      drawBrief(panel);
     } else if (screen === 'review' && review) {
       title = heading(panel, 'Review your Panta request'); drawReview(panel, review);
     } else if (screen === 'result' && result) {
@@ -634,6 +648,7 @@ export function mountVacancySearch(
       panel.className = 'panta-start';
       panel.append(el('p', 'Review the terms and filters before sending them to Panta. Kareero applies the Swiss workplace filter locally.', 'supporting'),
         actions(action('Open Panta search', () => go('brief')), action('Sources to verify', () => void showPending())));
+      retained?.shelf(panel);
       (references ?? panel).append(shelf.group);
     }
     body.replaceChildren(panel); status.textContent = note;
@@ -647,7 +662,7 @@ export function mountVacancySearch(
       const result = await entry.list();
       return alive ? result : null;
     },
-    dispose() { alive = false; reads.dispose(); invalidate(); shelf.group.remove(); host.replaceChildren(); },
+    dispose() { alive = false; reads.dispose(); invalidate(); retained?.dispose(); shelf.group.remove(); host.replaceChildren(); },
   };
 }
 

@@ -49,6 +49,7 @@ import { createGoalSearch } from './goal-search';
 import type { SearchAdapter } from './local-search';
 import { nativeVerifiedOpenings } from './native-verified-openings';
 import { openPersonGoal, type RetainedSearchEntry, type SavedGoalFeatureEntry } from './retained-search-entry';
+import type { RetainedSearchRequests } from './retained-search-requests';
 import { mountVacancySearch } from './vacancy-search';
 import { mountLocalSearchSchedule } from './local-search-schedule';
 import type { VacancyAdapter } from './vacancy-reads';
@@ -84,6 +85,7 @@ type Mounted = { dispose(): void; listRetainedCollections?: () => ReturnType<Ret
 type Options = {
   adapter?: GoalAdapter;
   retainedInvoke?: Invoke;
+  retainedSearch?: (entry: RetainedSearchEntry) => RetainedSearchRequests;
   profileAdapter?: ProfileAdapter;
   directionAdapter?: DirectionAdapter;
   draftAdapter?: DraftAdapter;
@@ -575,7 +577,9 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       const entry = place('.listing-entry');
       goalListings = mountGoalBrowserListings(place('.browser-shelf'), searchGoal.id, inboxApi, openInbox, entry);
       goalManualListings = mountGoalManualListings(place('.manual-shelf'), searchGoal.id, manualApi, () => openListingRoute('listings'), entry);
-      vacancies = mountVacancySearch(place('.goal-panta'), searchGoal.id, options.vacancyAdapter, undefined, place('.panta-shelf'), mountedEntry);
+      vacancies = mountVacancySearch(place('.goal-panta'), searchGoal.id, options.vacancyAdapter, undefined,
+        place('.panta-shelf'), mountedEntry, mountedEntry && options.retainedSearch
+          ? { goalTitle: searchGoal.title, requests: options.retainedSearch(mountedEntry) } : undefined);
       if (route.kind === 'detail') for (const name of route.expandedSources ?? []) {
         const group = content.querySelector<HTMLDetailsElement>('.' + name + ' .saved-group');
         if (group) group.open = true;
@@ -856,7 +860,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       onUseSaved: item => {
         if (item.goalId === from.goal.id) back({ kind: 'record_vacancy_search', vacancyId: item.vacancyId });
       },
-    }, undefined, page.entry);
+    }, undefined, page.entry, page.entry && options.retainedSearch
+      ? { goalTitle: from.goal.title, requests: options.retainedSearch(page.entry) } : undefined);
     const scope = { goalId: from.goal.id, vacancyId: tool.vacancyId };
     if (tool.kind === 'assessment') return mountVacancyAssessment(child, scope, () => back());
     const packet = mountApplicationPacket(child, scope, () => back(), undefined, item => {
