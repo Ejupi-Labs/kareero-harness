@@ -581,6 +581,28 @@ class ManualListingEvidenceDiagnostics(unittest.TestCase):
                 self.refused(self.driver([[], rows] + [[]] * 22))
                 self.assertEqual(self.refusal.manual_listing_public_reason, "listing-evidence-binding-" + detail)
 
+    def test_flattened_description_requires_an_exact_unique_visible_pair(self):
+        for fault, detail in (
+            (None, "description-alternate"), ("duplicate", "article-structure"),
+            ("foreign", "description-missing"), ("hidden", "description-missing"),
+        ):
+            with self.subTest(fault=fault):
+                rows = [row for row in self.article() if row["id"] != 6]
+                for row in rows:
+                    if row["parent"] == 6:
+                        row.update(parent=4, depth=5)
+                term = next(row for row in rows if row["id"] == 19)
+                value = next(row for row in rows if row["id"] == 20)
+                if fault == "duplicate":
+                    at = rows.index(value) + 1
+                    rows[at:at] = [dict(term, id=23), dict(value, id=24)]
+                elif fault == "foreign":
+                    value["name"] = CROSSED_LISTING
+                elif fault == "hidden":
+                    value["states"] = value["states"] - {"VISIBLE"}
+                self.refused(self.driver([rows] * 24))
+                self.assertEqual(self.refusal.manual_listing_public_reason, "listing-evidence-binding-" + detail)
+
     def test_binding_keeps_first_conflict_after_a_later_healthy_sample(self):
         first = self.article(reference=CROSSED_LISTING)
         later = self.article()
