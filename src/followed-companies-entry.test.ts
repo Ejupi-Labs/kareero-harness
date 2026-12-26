@@ -3253,6 +3253,17 @@ it.each([
   expect(call.mock.calls.filter(([command]) => command === 'visit_company_note')).toHaveLength(1);
 });
 
+it.each(['Enter', 'NumpadEnter'] as const)('retires only the matching composed Return release (%s)', async code => {
+  const { field, key } = await openNoteWhileReturnIsHeld(null, code);
+  const alternate = code === 'Enter' ? 'NumpadEnter' : 'Enter';
+  expect(key(field, { key: 'Process', code: alternate, isComposing: true }, 'keyup')).toBe(true);
+  expect(key(field, { repeat: true })).toBe(false);
+  expect(key(field, { key: 'Process', isComposing: true }, 'keyup')).toBe(true);
+  expect(key(field)).toBe(true);
+  expect(key(field, { repeat: true })).toBe(true);
+  expect(key(field, {}, 'keyup')).toBe(true);
+});
+
 it.each(['field focus loss', 'window blur', 'hidden document', 'dispose'] as const)(
   'retires the replacement note guard on %s', async boundary => {
     const { field, key } = await openNoteWhileReturnIsHeld(null, 'Enter');
