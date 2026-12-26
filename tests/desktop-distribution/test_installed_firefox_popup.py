@@ -7595,6 +7595,32 @@ class FirefoxPopupControls(unittest.TestCase):
                     self.assert_permission_notice_refuses_once(session, [*clean, original, *branch],
                                                                category, early=early)
 
+    def test_presented_permission_requires_descendant_geometry_and_unobstructed_choices(self):
+        full = {"VISIBLE", "SHOWING"}
+        for case in ("missing descendant bounds", "descendant outside client", "focusable panel overlap"):
+            for early in (False, True):
+                with self.subTest(case=case, early=early):
+                    session, clean, empty, _, _ = self.completed_permission_close(blank=True)
+                    original = next(row for row in empty if row["role"] == "notification")
+                    overlap = case == "focusable panel overlap"
+                    branch = self.permission_notice_branch(
+                        clean[1], 3, root_states=full,
+                        choice_states=full | {"ENABLED", "SENSITIVE"} if overlap else None)
+                    notice = branch[0]
+                    parents = (*notice["ancestors"], ("notification", notice["name"]))
+                    bounds = {"missing descendant bounds": None, "descendant outside client": (410, 100, 35, 20),
+                              "focusable panel overlap": (38, 95, 120, 40)}[case]
+                    descendant = dict(
+                        row("", "panel" if overlap else "section", ancestors=parents, rect=bounds),
+                        path=(*notice["path"], len(branch) - 1), native_path="/synthetic/unknown/descendant",
+                        owner=PID, permission_marks_complete=True, permission_attributes="complete-unmarked")
+                    if overlap:
+                        descendant["states"].add("FOCUSABLE")
+                    else:
+                        descendant["permission_marks"] = frozenset({"description"})
+                    self.assert_permission_notice_refuses_once(
+                        session, [*clean, original, *branch, descendant], "permission-ambiguous", early=early)
+
     def test_permission_notice_refuses_overlaps_mixed_classes_and_unmatched_descendants(self):
         full = {"VISIBLE", "SHOWING"}
         for case in ("overlap", "mixed", "foreign", "substituted"):
