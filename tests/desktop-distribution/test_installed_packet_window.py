@@ -655,6 +655,27 @@ class ManualListingEvidenceDiagnostics(unittest.TestCase):
                 self.assertEqual(self.refusal.manual_listing_public_reason,
                                  "listing-evidence-binding-reference-term-" + detail)
 
+    def test_alternate_carriers_cannot_use_an_action_or_an_unrelated_article(self):
+        for role in ("link", "toggle button", "status bar", "article", "entry", "check box"):
+            for fault, detail in (("role", "value-unobserved"), ("child", "value-unobserved"),
+                                  ("fragments", "value-unobserved"), ("no-caption", "caption-unobserved")):
+                with self.subTest(role=role, fault=fault):
+                    rows = self.reference_term_frame("alternate")
+                    value = next(row for row in rows if row["id"] == 20)
+                    value.update(role=role, name=LISTING if fault in ("role", "no-caption") else "")
+                    if role in ("link", "toggle button"):
+                        value["states"].add("FOCUSABLE")
+                    if fault == "no-caption":
+                        next(row for row in rows if row["id"] == 19).update(role="description term", name="")
+                    elif fault == "child":
+                        rows.append(dict(record(LISTING, "static"), id=23, parent=20, depth=7))
+                    elif fault == "fragments":
+                        for key, part in enumerate((LISTING[:18], LISTING[18:]), 23):
+                            rows.append(dict(record(part, "static"), id=key, parent=20, depth=7))
+                    self.refused(self.driver([rows] * 24))
+                    self.assertEqual(self.refusal.manual_listing_public_reason,
+                                     "listing-evidence-binding-reference-term-" + detail)
+
     def test_a_missing_caption_cannot_borrow_a_value_from_another_frame(self):
         first = self.reference_term_frame("alternate")
         next(row for row in first if row["id"] == 19)["name"] = "Other label"
