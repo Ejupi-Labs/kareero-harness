@@ -76,6 +76,18 @@ class FirefoxReceiptTests(unittest.TestCase):
             self.assertNotIn(reason, check.contract(False, False, saved_search=True)[2])
         self.assertEqual(check.contract(False, False, saved_search=True)[0], 'installed-browser-saved-search-return-v2')
 
+    def test_cold_reopen_refusals_belong_only_to_the_fourth_window_prefix(self):
+        steps = self.result['observations']
+        end = steps.index('newer-goal-empty') + 1
+        for suffix in ('ready', 'focus', 'activate', 'opened', 'title', 'employer',
+                       'address', 'excerpt', 'capture', 'source'):
+            reason = 'goal-reopen-' + suffix
+            stopped = dict(self.result, outcome='FAIL', reason=reason, observations=steps[:end])
+            self.assertEqual(self.verify(stopped), stopped)
+            for wrong in (end - 1, end + 1):
+                self.assertIsNone(self.verify(dict(stopped, observations=steps[:wrong])))
+            self.assertNotIn(reason, check.contract(False, False, saved_search=True)[2])
+
     def test_deny_unexpected_data_duplicate_action_and_wrong_view(self):
         for key, value in (('profile', 'private'), ('recordsSha256', None),
                            ('viewports', self.result['viewports'][:3])):
@@ -558,6 +570,56 @@ class FirefoxTransferTests(unittest.TestCase):
                     blank.assert_not_called()
                     window.click.assert_not_called()
                     mark.assert_called_once_with('firefox-prepare-focused')
+
+    def test_cold_reopen_checks_the_same_focused_button_before_one_return_and_reads_the_listing(self):
+        visit = self.visit
+        stamp = '2026-04-20T08:30:45.123Z'
+        name = f'Prepare or reopen CV and letter for {visit.TITLE}, from your browser, {visit.EMPLOYER} · Apr 20, 2026, 8:30 AM UTC'
+        earlier = record(visit.GOAL, role='heading')
+        button = record(visit.ODOO_GROUP)
+        button['states'].update(('FOCUSED', 'SHOWING'))
+        button['native_button'] = object()
+        draft = [earlier, button]
+        opened = [earlier, dict(button, states=button['states'] | {'EXPANDED'}),
+                  record(visit.TITLE, role='heading'), record(name),
+                  *(record(value, role='paragraph') for value in
+                    (visit.EMPLOYER, visit.ADDRESS, visit.EXCERPT, stamp, visit.ODOO_SOURCE))]
+        driver = self.native_driver()
+        driver.in_view = lambda row, client: 'SHOWING' in row['states']
+        for before, after, final, refused, returns in (
+            (draft, opened, opened, None, 1),
+            ([*draft, record(name)], opened, opened, 'goal-reopen-activate', 0),
+            ([earlier, dict(button, states=button['states'] | {'EXPANDED'})],
+             opened, opened, 'goal-reopen-activate', 0),
+            ([earlier, dict(button, native_button=object())], opened, opened, 'goal-reopen-activate', 0),
+            ([earlier, button, button], opened, opened, 'goal-reopen-activate', 0),
+            ([record(visit.OTHER_GOAL, role='heading'), button], opened, opened, 'goal-reopen-activate', 0),
+            (draft, draft, opened, 'goal-reopen-opened', 1),
+            (draft, [*opened[:-1], record('Other source', role='paragraph')], opened, 'goal-reopen-opened', 1),
+            (draft, opened, [earlier, button], 'goal-reopen-opened', 1),
+        ):
+            with self.subTest(refused=refused):
+                window = Mock()
+                window.focus.return_value = button
+                window.snapshot.side_effect = [before, final]
+                def wait(predicate, reason):
+                    rows = draft if reason == 'goal-reopen-ready' else after
+                    visit.require(predicate(rows), reason)
+                    return rows
+
+                window.wait.side_effect = wait
+                window.key.side_effect = lambda key, reason, before_dispatch: before_dispatch()
+                with patch.dict(sys.modules, {'installed_desktop_window': driver}):
+                    if refused:
+                        with self.assertRaisesRegex(check.CheckFailure, '^' + refused + '$'):
+                            visit.reopen_original_listing(window, stamp)
+                    else:
+                        visit.reopen_original_listing(window, stamp)
+                        window.observe.assert_called_once()
+                        self.assertEqual(window.observe.call_args.args,
+                                         (visit.TITLE, visit.EMPLOYER, visit.ADDRESS, visit.EXCERPT, stamp, visit.ODOO_SOURCE))
+                self.assertEqual(window.key.call_count if returns else window.observe.call_count, returns)
+                window.disclose.assert_not_called()
 
     def test_original_return_requires_one_odoo_action_under_the_earlier_goal(self):
         visit = self.visit
