@@ -32,7 +32,7 @@ impl Entries {
         handle: Uuid,
         selection: FirstSelection,
     ) -> Result<ComputedFirst, Unavailable> {
-        let (owner, request) = self.begin_retained_display(caller, handle)?;
+        let (owner, request) = self.begin_retained_display(caller, handle, selection)?;
         let current = || self.get(caller, handle).is_ok();
         let (origin, witness, reply) = owner.with_original_retained(current, |active| {
             let origin = active.pin_shelf()?;

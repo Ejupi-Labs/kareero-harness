@@ -8,6 +8,7 @@ use uuid::Uuid;
 
 pub(super) struct FirstVisit {
     request: Uuid,
+    selection: (Uuid, Uuid),
     displayed: Option<Box<Displayed>>,
 }
 
@@ -71,6 +72,7 @@ impl Entries {
         &self,
         caller: &Caller,
         handle: Uuid,
+        selection: (Uuid, Uuid),
     ) -> Result<(Entry, Uuid), Unavailable> {
         let mut state = self.0.lock().map_err(|_| Unavailable)?;
         let owner = eligible(&state, caller, handle)?;
@@ -78,6 +80,7 @@ impl Entries {
         // Reopening the same collection also retires its previous review.
         state.retained.visit = Some(FirstVisit {
             request,
+            selection,
             displayed: None,
         });
         Ok((owner, request))
@@ -210,12 +213,12 @@ impl Entries {
         handle: Uuid,
         reference: RemovalReference,
     ) -> Result<RetainedForgetStatus, Unavailable> {
-        let state = self.0.lock().map_err(|_| Unavailable)?;
+        let mut state = self.0.lock().map_err(|_| Unavailable)?;
         let entry = eligible(&state, caller, handle)?;
         if reference.goal != entry.goal.id {
             return Err(Unavailable);
         }
-        entry.with_original_retained(
+        let status = entry.with_original_retained(
             || true,
             |active| {
                 let origin = active.pin_shelf()?;
@@ -228,6 +231,16 @@ impl Entries {
                 active.verify_shelf_origin(&origin)?;
                 Ok(status)
             },
-        )
+        )?;
+        if status == RetainedForgetStatus::Confirmed
+            && state
+                .retained
+                .visit
+                .as_ref()
+                .is_some_and(|visit| visit.selection == (reference.collection, reference.consent))
+        {
+            state.retained.visit = None;
+        }
+        Ok(status)
     }
 }
