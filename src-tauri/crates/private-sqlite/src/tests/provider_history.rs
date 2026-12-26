@@ -1346,3 +1346,292 @@ fn the_original_first_consent_cannot_lose_its_link() {
     assert!(!matches!(write, PreparedPairResult::CommittedCandidate(_)));
     assert!(!called.get());
 }
+
+fn funded_followup_fixture() -> (Original, Uuid) {
+    let store = Original::new();
+    let first = Uuid::new_v4();
+    let owner = Current::default();
+    assert_eq!(
+        crate::linux::initialize_followup_panta_history_fixture(
+            store.pair(&store.journal(true)),
+            &owner,
+            &BINDING,
+            &first,
+            |rows| first_rows(rows, first, true),
+        ),
+        PreparedPairResult::CommittedCandidate(())
+    );
+    assert!(owner.used.get());
+    (store, first)
+}
+
+fn read_followup_fixture<T>(
+    store: &Original,
+    read: impl FnOnce(&PreparedRows<'_>) -> Result<T, PrivateStoreUnavailable>,
+) -> Result<T, PrivateStoreUnavailable> {
+    crate::linux::read_followup_panta_history_fixture(
+        store.pair(&store.journal(false)),
+        &Unrelated,
+        &BINDING,
+        read,
+    )
+}
+
+fn original_pair_bytes(store: &Original) -> (Vec<u8>, Vec<u8>) {
+    let journal = store
+        .temporary
+        .path()
+        .join(DIRECTORY)
+        .join(format!("{MAIN}-journal"));
+    (main_bytes(store), fs::read(journal).unwrap())
+}
+
+fn schema(store: &Original) -> Vec<(String, String, String, Option<String>)> {
+    let db = Connection::open_with_flags(
+        store.temporary.path().join(DIRECTORY).join(MAIN),
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )
+    .unwrap();
+    let mut query = db
+        .prepare("SELECT type,name,tbl_name,sql FROM main.sqlite_schema ORDER BY name")
+        .unwrap();
+    query
+        .query_map([], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap()
+}
+
+fn require_original_v3_refuses(store: &Original) {
+    let before = original_pair_bytes(store);
+    assert!(cold(store, &BINDING).is_err());
+    let owner = Current::default();
+    let called = Cell::new(false);
+    assert!(!matches!(
+        write_panta_history(store.pair(&store.journal(true)), &owner, &BINDING, |_| {
+            called.set(true);
+            Ok(())
+        }),
+        PreparedPairResult::CommittedCandidate(_)
+    ));
+    assert!(!called.get());
+    assert!(!owner.used.get());
+    assert_eq!(original_pair_bytes(store), before);
+}
+
+#[test]
+fn the_followup_fixture_extends_only_the_exact_indexed_schema_and_cold_accounting() {
+    let (store, consent) = funded_followup_fixture();
+    let (indexed, _) = funded();
+    let mut extended = schema(&store);
+    let additional: Vec<_> = extended
+        .extract_if(.., |(_, _, table, _)| {
+            matches!(
+                table.as_str(),
+                "retained_followups" | "retained_followup_outcomes"
+            )
+        })
+        .collect();
+    assert_eq!(extended, schema(&indexed));
+    assert_eq!(
+        additional
+            .iter()
+            .map(|(kind, name, table, sql)| (
+                kind.as_str(),
+                name.as_str(),
+                table.as_str(),
+                sql.is_some()
+            ))
+            .collect::<Vec<_>>(),
+        [
+            (
+                "table",
+                "retained_followup_outcomes",
+                "retained_followup_outcomes",
+                true
+            ),
+            ("table", "retained_followups", "retained_followups", true),
+            (
+                "index",
+                "sqlite_autoindex_retained_followup_outcomes_1",
+                "retained_followup_outcomes",
+                false
+            ),
+            (
+                "index",
+                "sqlite_autoindex_retained_followups_1",
+                "retained_followups",
+                false
+            ),
+        ]
+    );
+    let before = original_pair_bytes(&store);
+    assert_eq!(
+        read_followup_fixture(&store, |rows| {
+            assert!(rows.panta_has_removal_index());
+            assert!(rows.execute("DELETE FROM retained_followups", []).is_err());
+            let version: i64 = rows.query_row("PRAGMA main.user_version", [], |row| row.get(0))?;
+            let ledgers: (i64, i64, i64, i64, i64, i64, i64) = rows.query_row(
+                "SELECT (SELECT count(*) FROM attempts WHERE consent=?1 AND admission_version=3
+                    AND state='in_flight' AND started=29),
+                    (SELECT count(*) FROM retained_collections),
+                    (SELECT count(*) FROM collection_attempts WHERE consent=?1 AND ordinal=1),
+                    (SELECT count(*) FROM retained_followups),
+                    (SELECT count(*) FROM retained_followup_outcomes), last_clock, hold_until
+             FROM provider WHERE singleton=1",
+                [consent.to_string()],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                        row.get(6)?,
+                    ))
+                },
+            )?;
+            Ok((version, ledgers))
+        }),
+        Ok((4, (1, 1, 1, 0, 0, 29, 0)))
+    );
+    assert_eq!(original_pair_bytes(&store), before);
+    require_original_v3_refuses(&store);
+    assert!(cold(&indexed, &BINDING).is_ok());
+}
+
+#[test]
+fn followup_fixture_initialization_requires_the_original_atomic_first_charge() {
+    for fault in [
+        "prewrite",
+        "empty",
+        "wrong-link",
+        "aborted",
+        "arbitrary-sql",
+    ] {
+        let store = Original::new();
+        let first = Uuid::new_v4();
+        let owner = Current {
+            refuse_write: fault == "prewrite",
+            ..Current::default()
+        };
+        let called = Cell::new(false);
+        let result = crate::linux::initialize_followup_panta_history_fixture(
+            store.pair(&store.journal(true)),
+            &owner,
+            &BINDING,
+            &first,
+            |rows| {
+                called.set(true);
+                if fault == "empty" {
+                    return Ok(());
+                }
+                first_rows(rows, first, fault != "wrong-link")?;
+                if fault == "aborted" {
+                    return Err(PrivateStoreUnavailable);
+                }
+                if fault == "arbitrary-sql" {
+                    rows.execute("CREATE TABLE unrelated (value TEXT)", [])?;
+                }
+                Ok(())
+            },
+        );
+        assert!(
+            !matches!(result, PreparedPairResult::CommittedCandidate(_)),
+            "{fault}"
+        );
+        assert_eq!(called.get(), fault != "prewrite", "{fault}");
+        assert!(
+            read_followup_fixture(&store, |_| Ok(())).is_err(),
+            "{fault}"
+        );
+        assert!(main_bytes(&store).is_empty(), "{fault}");
+    }
+}
+
+#[test]
+fn the_followup_reader_refuses_inflight_second_links_and_mixed_definitions() {
+    for fault in [
+        "later-link",
+        "missing-table",
+        "extra-index",
+        "wrong-version",
+        "extra-outcome",
+    ] {
+        let (store, first) = funded_followup_fixture();
+        edit_between_visits(&store, |db| match fault {
+            "later-link" => {
+                db.execute(
+                    "UPDATE attempts SET state='finished' WHERE consent=?1",
+                    [first.to_string()],
+                )
+                .unwrap();
+                db.execute("UPDATE provider SET last_clock=31", []).unwrap();
+                raw_outcome(db, first);
+                alternate_attempt(db, Uuid::new_v4(), Some(2), "in_flight");
+            }
+            "missing-table" => db
+                .execute_batch("DROP TABLE retained_followup_outcomes")
+                .unwrap(),
+            "extra-index" => db
+                .execute_batch("CREATE INDEX extra_followup ON retained_followups(page)")
+                .unwrap(),
+            "wrong-version" => db.execute_batch("PRAGMA user_version=3").unwrap(),
+            "extra-outcome" => {
+                db.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
+                db.execute(
+                    "INSERT INTO retained_followup_outcomes VALUES (?1,2,31,?2,?3)",
+                    params![first.to_string(), RESPONSE, &RESPONSE_DIGEST[..]],
+                )
+                .unwrap();
+            }
+            _ => unreachable!(),
+        });
+        let before = original_pair_bytes(&store);
+        let called = Cell::new(false);
+        assert!(
+            read_followup_fixture(&store, |_| {
+                called.set(true);
+                Ok(())
+            })
+            .is_err(),
+            "{fault}"
+        );
+        assert!(!called.get(), "{fault}");
+        assert_eq!(original_pair_bytes(&store), before, "{fault}");
+        require_original_v3_refuses(&store);
+    }
+}
+
+#[test]
+fn the_followup_fixture_refuses_indeterminate_and_active_original_journals() {
+    use std::os::unix::fs::FileExt;
+    for active_header in [false, true] {
+        let (store, _) = funded_followup_fixture();
+        let journal = store.journal(true);
+        assert!(journal.metadata().unwrap().len() >= 28);
+        if active_header {
+            journal
+                .write_all_at(&[0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7], 0)
+                .unwrap();
+        } else {
+            journal.set_len(27).unwrap();
+        }
+        journal.sync_all().unwrap();
+        let before = original_pair_bytes(&store);
+        let called = Cell::new(false);
+        assert!(
+            read_followup_fixture(&store, |_| {
+                called.set(true);
+                Ok(())
+            })
+            .is_err()
+        );
+        assert!(!called.get());
+        assert_eq!(original_pair_bytes(&store), before);
+        require_original_v3_refuses(&store);
+    }
+}
