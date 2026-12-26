@@ -72,10 +72,13 @@ function fixture({ acknowledgement, checkReady, contextReady, saveReply, version
   const sessions = new Map<string, AgentSnapshot>();
   let committed: Saved | null = null;
   let newer: Saved | null = null;
+  let additionalSave: { attempt: Operation; publish: boolean } | undefined;
   const reviews = new Map<string, Reviewed>();
   const plannedReviews = new Map<string, { draft: PacketDraft; attempt: Operation }>();
   let originalWrites = 0;
   let checkUnavailable = false;
+  let checkAbsent = false;
+  let reviewStale = false;
   let closed = false;
   let unavailable = false;
   let versionUnavailable = false;
@@ -132,6 +135,10 @@ function fixture({ acknowledgement, checkReady, contextReady, saveReply, version
       }
       case 'preview_application_packet': {
         const draft = structuredClone(args.input as PacketDraft);
+        if (reviewStale) {
+          reviewStale = false;
+          throw { code: 'stale_fact' };
+        }
         const newerDraft = additionalDraft !== undefined && draft.narrative === additionalDraft;
         const planned = plannedReviews.get(draft.narrative);
         const attempt = planned?.attempt ?? (newerDraft ? newerOperation : operation);
@@ -152,6 +159,18 @@ function fixture({ acknowledgement, checkReady, contextReady, saveReply, version
         return { operation: attempt, questions: [], reviewed: structuredClone(review) };
       }
       case 'save_application_packet': {
+        if (additionalSave && (input as Operation).operationId === additionalSave.attempt.operationId) {
+          expect(input).toEqual(additionalSave.attempt);
+          const review = reviews.get(additionalSave.attempt.operationId)!;
+          expect(committed).not.toBeNull();
+          expect(newer).toBeNull();
+          expect(review.draft.baseVersion).toBe(committed!.version);
+          if (additionalSave.publish) newer = {
+            operation: additionalSave.attempt, version: committed!.version + 1,
+            savedAt: newerSavedAt, reviewed: structuredClone(review),
+          };
+          throw new Error('Second acknowledgement unavailable');
+        }
         expect(input).toEqual(operation);
         expect(committed).toBeNull();
         const review = reviews.get(operation.operationId);
@@ -166,28 +185,44 @@ function fixture({ acknowledgement, checkReady, contextReady, saveReply, version
         await acknowledgement;
         return saveReply ? saveReply(structuredClone(committed)) : structuredClone(committed);
       }
-      case 'check_application_packet_save':
-        expect(input).toEqual(operation);
+      case 'check_application_packet_save': {
+        const second = additionalSave && (input as Operation).operationId === additionalSave.attempt.operationId;
+        expect(input).toEqual(second ? additionalSave?.attempt : operation);
         if (checkReady) await checkReady;
         if (checkUnavailable) {
           checkUnavailable = false;
           throw new Error('Check unavailable');
         }
-        return committed && structuredClone(committed);
+        if (checkAbsent) {
+          checkAbsent = false;
+          return null;
+        }
+        return structuredClone(second ? newer : committed);
+      }
       case 'close_unfinished_packet_save':
+        if (additionalSave && (input as Operation).operationId === additionalSave.attempt.operationId) {
+          expect(input).toEqual(additionalSave.attempt);
+          return newer ? { status: 'saved', version: structuredClone(newer) }
+            : { status: 'closed', operation: additionalSave.attempt };
+        }
         expect(input).toEqual(operation);
         if (!committed) closed = true;
         return committed ? { status: 'saved', version: structuredClone(committed) } : { status: 'closed', operation };
       case 'get_application_packet': {
         const selected = (input as Operation).operationId;
-        const version = selected === newerOperation.operationId ? newer : committed;
-        expect(input).toEqual({ ...scopeFor(original), operationId: selected === newerOperation.operationId
-          ? newerOperation.operationId : operation.operationId });
+        const secondId = additionalSave?.attempt.operationId ?? newerOperation.operationId;
+        const version = selected === secondId ? newer : committed;
+        expect(input).toEqual({ ...scopeFor(original), operationId: selected === secondId ? secondId : operation.operationId });
         if (versionReady) await versionReady;
         if (versionUnavailable || !version) return null;
         return versionReply ? versionReply(structuredClone(version)) : structuredClone(version);
       }
       case 'export_application_packet':
+        if (additionalSave && (input as Operation).operationId === additionalSave.attempt.operationId) {
+          expect(input).toEqual({ ...scopeFor(original), operationId: additionalSave.attempt.operationId });
+          expect(newer?.operation).toEqual(additionalSave.attempt);
+          return paths;
+        }
         expect(input).toEqual({ ...scopeFor(original), operationId: operation.operationId });
         expect(committed).not.toBeNull();
         return paths;
@@ -219,7 +254,10 @@ function fixture({ acknowledgement, checkReady, contextReady, saveReply, version
   }
   return { mount, sessions, agentMutations, unexpectedEffects, get saved() { return committed; },
     expectReview(draft: PacketDraft, attempt: Operation) { plannedReviews.set(draft.narrative, { draft, attempt }); },
+    expectAdditionalSave(attempt: Operation, publish = true) { additionalSave = { attempt, publish }; },
     refuseNextCheck() { checkUnavailable = true; },
+    omitNextReceipt() { checkAbsent = true; },
+    refuseStaleReview() { reviewStale = true; },
     retainNewerVersion() {
       expect(committed).not.toBeNull();
       const version = structuredClone(committed!);
@@ -1505,24 +1543,49 @@ describe('leaving a saved goal with an entered application', () => {
     ]));
   }
 
-  async function competingVisit(entry: Surface, recovery: RecoveryAction) {
+  function expectExcluded(panel: HTMLElement, ...references: PacketDraft['facts']) {
+    const region = [...panel.querySelectorAll<HTMLElement>('section, aside, details, [role="region"]')].reverse()
+      .find(node => references.every(words => node.textContent?.includes(words.cv) && node.textContent.includes(words.letter)) &&
+        /excluded|not included|reference only/i.test(node.textContent ?? ''));
+    expect(region, 'old wording is readable in a separate excluded reference').toBeDefined();
+    expect(region!.closest('[hidden], [inert], [aria-hidden=true]')).toBeNull();
+    expect(region!.querySelector('input:not([readonly]), textarea:not([readonly]), select, [contenteditable=true]')).toBeNull();
+    return region!;
+  }
+
+  function expectNoExcludedDocuments(panel: HTMLElement, ...references: PacketDraft['facts']) {
+    const headings = [...panel.querySelectorAll('h3')].filter(node => node.textContent === 'CV' || node.textContent === 'Cover letter');
+    expect(headings.map(node => node.textContent)).toEqual(['CV', 'Cover letter']);
+    for (const heading of headings)
+      for (const words of references) {
+        expect(heading.parentElement?.textContent).not.toContain(words.cv);
+        expect(heading.parentElement?.textContent).not.toContain(words.letter);
+      }
+  }
+
+  function writeDraft(panel: HTMLElement, draft: PacketDraft) {
+    type(input(panel, 'Name (optional)'), draft.name);
+    type(input(panel, 'Contact details (optional)'), draft.contact);
+    type(input(panel, prompt), draft.narrative);
+    if (draft.narrativeApproved) input(panel, 'I approve this motivation for the letter').click();
+    for (const [index, wording] of draft.facts.entries()) {
+      const item = [fact, secondFact].find(candidate => candidate.id === wording.id)!;
+      input(panel, 'Include ' + item.contribution).click();
+      writeFact(wordings(panel)[index], wording);
+    }
+  }
+
+  async function competingVisit(entry: Surface, recovery: RecoveryAction, checkReady?: Promise<void>) {
     let finishOriginal!: (published: boolean) => void;
     const firstWrite = recovery === 'Check' ? undefined : new Promise<boolean>(resolve => { finishOriginal = resolve; });
-    const f = fixture({ initialFacts: [fact, secondFact], firstWrite });
+    const f = fixture({ initialFacts: [fact, secondFact], firstWrite, checkReady });
     const prior = f.mount(), view = f.mount();
     await enter(prior, 'Direct', original);
     await enter(view, entry, original);
     // Both operations must come from distinct reviews accepted before either Save.
     await reviewEnteredPair(prior);
     const draftPanel = packet(view);
-    type(input(draftPanel, 'Name (optional)'), newerDraft.name);
-    type(input(draftPanel, 'Contact details (optional)'), newerDraft.contact);
-    type(input(draftPanel, prompt), newerDraft.narrative);
-    input(draftPanel, 'I approve this motivation for the letter').click();
-    for (const [index, item] of [secondFact, fact].entries()) {
-      input(draftPanel, 'Include ' + item.contribution).click();
-      writeFact(wordings(draftPanel)[index], newerDraft.facts[index]);
-    }
+    writeDraft(draftPanel, newerDraft);
     expectDraft(draftPanel, newerDraft, [secondFact.contribution, fact.contribution]);
     f.expectReview(newerDraft, newerOperation);
     await activate(button(draftPanel, 'Review CV and cover letter'));
@@ -1562,7 +1625,270 @@ describe('leaving a saved goal with an entered application', () => {
     return receipt;
   }
 
+  const secondOperation = { ...newerOperation, operationId: id(195), digest: 'f'.repeat(64) };
+  const rivalDraft: PacketDraft = { ...newerDraft, baseVersion: 1, narrative: 'The other visit reviewed Saturday readings.',
+    facts: [{ ...newerDraft.facts[1], cv: 'Recorded the Saturday readings in a field notebook.',
+      letter: 'My Saturday field notes describe the levels at the stream.' }] };
+  async function reviewSecondAttempt(f: ReturnType<typeof fixture>, publish = true) {
+    const writer = f.mount();
+    await enter(writer, 'Direct', original);
+    const editor = packet(writer);
+    writeDraft(editor, rivalDraft);
+    f.expectReview(rivalDraft, secondOperation);
+    await activate(button(editor, 'Review CV and cover letter'));
+    f.expectAdditionalSave(secondOperation, publish);
+    expect(packet(writer).textContent).toContain(rivalDraft.narrative);
+    return writer;
+  }
+
   describe.each(surface)('recovering an earlier save without losing the newer draft from %s', entry => {
+    it.each([
+      { draft: 'dirty', resolution: 'Check' },
+      { draft: 'clean', resolution: 'Check' },
+      { draft: 'dirty', resolution: 'Close' },
+      { draft: 'clean', resolution: 'Close' },
+      { draft: 'dirty', resolution: 'Check after unreadable status' },
+    ] as const)('protects the $draft editor when Load discovers another save before $resolution', async scenario => {
+      const f = fixture({ acknowledgement: Promise.resolve(), initialFacts: [fact, secondFact] });
+      const prior = f.mount();
+      await enter(prior, 'Direct', original);
+      await reviewEnteredPair(prior);
+      await activate(button(packet(prior), 'Save reviewed version'));
+      prior.retire();
+      const reader = f.mount();
+      await enter(reader, entry, original);
+      f.loseSavedVersion();
+      const editor = packet(reader);
+      await activate(button(editor, 'Open version 1 · ' + savedAt));
+      const oldDraft = { ...newerDraft, baseVersion: 1 };
+      if (scenario.draft === 'dirty') writeDraft(editor, oldDraft);
+      const narrative = input(editor, prompt);
+      const writer = await reviewSecondAttempt(f, scenario.resolution !== 'Close');
+      await activate(button(packet(writer), 'Save reviewed version'));
+      writer.retire();
+      const key = storageKey(original);
+      expect(localStorage.getItem(key)).toBe(JSON.stringify(secondOperation));
+      const beforeLoad = effects();
+      if (scenario.resolution === 'Check after unreadable status') localStorage.setItem(key, '{');
+      await activate(button(editor, 'Load packet'));
+      expect(effects()).toEqual(beforeLoad);
+      const pending = packet(reader);
+      let expected: PacketDraft | null = scenario.draft === 'dirty' ? oldDraft : null;
+      const editable = (field: HTMLInputElement | HTMLTextAreaElement) => field.isConnected &&
+        !field.readOnly && !field.matches(':disabled') && !field.closest('[hidden], [inert], [aria-hidden=true]');
+      if (editable(narrative)) {
+        const latest = 'Keep the words I can still type after the new Check appears.';
+        type(narrative, latest);
+        const approval = input(pending, 'I approve this motivation for the letter');
+        if (editable(approval)) approval.click();
+        const updatedFact = { ...oldDraft.facts[0], cv: 'Compared the station readings again before the check.' };
+        let facts = expected?.facts ?? [];
+        const secondSelection = input(pending, 'Include ' + secondFact.contribution);
+        if (expected && editable(secondSelection)) {
+          secondSelection.click();
+          secondSelection.click();
+          const moved = wordings(pending).at(-1)!;
+          if (['CV wording', 'Cover letter wording', 'I confirm my revised wording matches this fact']
+            .every(label => editable(input(moved, label)))) {
+            writeFact(moved, updatedFact);
+            facts = [...facts.slice(1), updatedFact];
+          } else {
+            facts = [...facts.slice(1), { ...updatedFact, cv: secondFact.contribution,
+              letter: secondFact.contribution, wordingApproved: false }];
+          }
+        }
+        expected = { ...oldDraft, name: expected?.name ?? '', contact: expected?.contact ?? '',
+          narrative: latest, narrativeApproved: checked(pending, 'I approve this motivation for the letter'), facts };
+      }
+      if (scenario.resolution === 'Check after unreadable status') {
+        expect(localStorage.getItem(key)).toBe('{');
+        expect(pending.textContent).not.toContain('Check this save');
+        localStorage.setItem(key, JSON.stringify(secondOperation));
+        await activate(button(pending, 'Read save status again'));
+        expect(effects()).toEqual(beforeLoad);
+        expect(localStorage.getItem(key)).toBe(JSON.stringify(secondOperation));
+      }
+      await activate(button(packet(reader), 'Check this save'));
+      expect(calls('check_application_packet_save')).toEqual([['check_application_packet_save', { input: secondOperation }]]);
+      if (scenario.resolution === 'Close') {
+        await activate(button(packet(reader), 'Close unfinished save'));
+        expect(calls('close_unfinished_packet_save')).toEqual([['close_unfinished_packet_save', { input: secondOperation }]]);
+      } else {
+        const receipt = packet(reader);
+        expect(receipt.textContent).toContain(rivalDraft.narrative);
+        expect(receipt.textContent).toContain(newerSavedAt);
+        if (expected) await activate(button(receipt, 'Resume my draft'));
+        else expect(receipt.textContent).not.toContain('Resume my draft');
+      }
+      if (expected) expectDraft(packet(reader), expected, expected.facts.map(wording =>
+        wording.id === secondFact.id ? secondFact.contribution : fact.contribution));
+      else if (scenario.resolution === 'Close') expect(input(packet(reader), prompt).value).toBe('');
+      expect(localStorage.getItem(key)).toBeNull();
+      expect(calls('save_application_packet')).toEqual([
+        ['save_application_packet', { input: operation }], ['save_application_packet', { input: secondOperation }],
+      ]);
+      expect(calls('preview_application_packet')).toEqual(beforeLoad.filter(([name]) => name === 'preview_application_packet'));
+      expect(calls('export_application_packet')).toEqual([]);
+    });
+
+    it('does not offer Retry or Close when Check reports absence for a verified history row', async () => {
+      const f = fixture({ acknowledgement: Promise.resolve() });
+      const prior = f.mount();
+      await enter(prior, 'Direct', original);
+      await reviewEnteredPair(prior);
+      await activate(button(packet(prior), 'Save reviewed version'));
+      prior.retire();
+      const reader = f.mount();
+      await enter(reader, entry, original);
+      f.loseSavedVersion();
+      await activate(button(packet(reader), 'Open version 1 · ' + savedAt));
+      const key = storageKey(original);
+      localStorage.setItem(key, JSON.stringify(operation));
+      await activate(button(packet(reader), 'Load packet'));
+      f.omitNextReceipt();
+      await activate(button(packet(reader), 'Check this save'));
+      const pending = packet(reader);
+      expect(button(pending, 'Check this save')).toBeTruthy();
+      expect(pending.textContent).not.toContain('Retry the same save');
+      expect(pending.textContent).not.toContain('Close unfinished save');
+      expect(localStorage.getItem(key)).toBe(JSON.stringify(operation));
+      expect(calls('close_unfinished_packet_save')).toEqual([]);
+      expect(calls('save_application_packet')).toEqual([['save_application_packet', { input: operation }]]);
+    });
+
+    it.each(['crossed', 'missing'] as const)('keeps the original draft and refuses a late Check when the slot is %s', async loss => {
+      let finish!: () => void;
+      const checkReady = new Promise<void>(resolve => { finish = resolve; });
+      const { view, key, pending } = await competingVisit(entry, 'Check', checkReady);
+      const replacement = loss === 'crossed' ? JSON.stringify({ ...operation, ...scopeFor(otherGoal) }) : null;
+      try {
+        await activate(button(pending, 'Check this save'));
+        if (replacement) localStorage.setItem(key, replacement); else localStorage.removeItem(key);
+      } finally {
+        finish();
+        await flush();
+      }
+      const current = packet(view);
+      expect(button(current, 'Read save status again')).toBeTruthy();
+      expect(current.textContent).toMatch(/draft.*(?:still|retained|kept)|(?:still|retained|kept).*draft/i);
+      expect(current.textContent).not.toContain('Export Word documents');
+      expect(localStorage.getItem(key)).toBe(replacement);
+      await activate(button(current, 'Read save status again'));
+      expect(localStorage.getItem(key)).toBe(replacement);
+      expect(calls('check_application_packet_save')).toEqual([['check_application_packet_save', { input: operation }]]);
+      expect(packet(view).textContent).not.toContain('Retry the same save');
+      expect(packet(view).textContent).not.toContain('Close unfinished save');
+    });
+
+    it('can deliberately read and Check a second real save that acquires the slot during Resume', async () => {
+      const { f, view, key, pending } = await competingVisit(entry, 'Check');
+      await activate(button(pending, 'Check this save'));
+      expectWinner(view);
+      const writer = await reviewSecondAttempt(f);
+      const finish = f.delayContext();
+      try {
+        await activate(button(packet(view), 'Resume my draft'));
+        await activate(button(packet(writer), 'Save reviewed version'));
+        writer.retire();
+        expect(localStorage.getItem(key)).toBe(JSON.stringify(secondOperation));
+      } finally {
+        finish();
+        await flush();
+      }
+      expectWinner(view);
+      const held = effects();
+      await activate(button(packet(view), 'Resume my draft'));
+      expect(effects()).toEqual(held);
+      const readStatus = button(packet(view), 'Read save status again');
+      await activate(readStatus);
+      expect(effects()).toEqual(held);
+      expect(localStorage.getItem(key)).toBe(JSON.stringify(secondOperation));
+      const checking = packet(view);
+      expect(checking.textContent).toContain(letterText);
+      expect(checking.textContent).toContain(savedAt);
+      expect(checking.textContent).toMatch(/draft.*(?:still|retained|kept)|(?:still|retained|kept).*draft/i);
+      expect(checking.textContent).not.toContain(rivalDraft.narrative);
+      expect(checking.textContent).not.toContain(updated);
+      await activate(button(checking, 'Export Word documents'));
+      await activate(button(packet(view), 'Check this save'));
+      expect(calls('check_application_packet_save')).toEqual([
+        ['check_application_packet_save', { input: operation }], ['check_application_packet_save', { input: secondOperation }],
+      ]);
+      expect(localStorage.getItem(key)).toBeNull();
+      const confirmed = packet(view);
+      expect(confirmed.textContent).toContain(rivalDraft.narrative);
+      expect(confirmed.textContent).toContain(newerSavedAt);
+      expect(confirmed.textContent).not.toContain(updated);
+      await activate(button(confirmed, 'Export Word documents'));
+      expect(calls('export_application_packet')).toEqual([operation, secondOperation].map(attempt =>
+        ['export_application_packet', { input: { ...scopeFor(original), operationId: attempt.operationId } }]));
+      await activate(button(packet(view), 'Resume my draft'));
+      const editor = packet(view);
+      expectDraft(editor, newerDraft, [secondFact.contribution, fact.contribution]);
+      const latest = { ...newerDraft, baseVersion: 2 };
+      const next = { ...newerOperation, operationId: id(196) };
+      f.expectReview(latest, next);
+      await activate(button(editor, 'Review CV and cover letter'));
+      expect(calls('preview_application_packet').at(-1)).toEqual(['preview_application_packet', { input: latest }]);
+      expect(calls('save_application_packet')).toEqual([operation, secondOperation].map(attempt =>
+        ['save_application_packet', { input: attempt }]));
+      expect(localStorage.getItem(key)).toBeNull();
+    });
+
+    it.each(['changed', 'removed'] as const)('keeps earlier excluded words through a failed reload when a second fact is %s', async fault => {
+      const { f, view, pending } = await competingVisit(entry, 'Check');
+      await activate(button(pending, 'Check this save'));
+      const receipt = expectWinner(view);
+      const history = [{ operationId: operation.operationId, version: 1, savedAt }];
+      const firstChanged = { ...fact, revision: id(197), contribution: 'Mapped a newly confirmed sample boundary.' };
+      f.replaceContext({ facts: [firstChanged, secondFact], history });
+      await activate(button(receipt, 'Resume my draft'));
+      const firstEditor = packet(view);
+      const excludedFirst = newerDraft.facts[1], excludedSecond = newerDraft.facts[0];
+      expectExcluded(firstEditor, excludedFirst);
+      expect(checked(firstEditor, 'Include ' + firstChanged.contribution)).toBe(false);
+      expectDraft(firstEditor, { ...newerDraft, facts: [excludedSecond] }, [secondFact.contribution]);
+
+      const secondChanged = { ...secondFact, revision: id(198), contribution: 'Confirmed new readings for the sampling stations.' };
+      f.replaceContext({ facts: fault === 'removed' ? [firstChanged] : [firstChanged, secondChanged], history });
+      f.refuseStaleReview();
+      await activate(button(firstEditor, 'Review CV and cover letter'));
+      expect(calls('preview_application_packet').at(-1)).toEqual(['preview_application_packet', {
+        input: { ...newerDraft, baseVersion: 1, facts: [excludedSecond] },
+      }]);
+      f.loseCurrentFacts();
+      await activate(button(firstEditor, 'Refresh listing and facts'));
+      expectExcluded(packet(view), excludedFirst);
+      f.restoreCurrentFacts();
+      await activate(button(packet(view), 'Refresh listing and facts'));
+      const current = packet(view);
+      expectExcluded(current, excludedFirst, excludedSecond);
+      expectDraft(current, { ...newerDraft, facts: [] }, []);
+      expect(checked(current, 'Include ' + firstChanged.contribution)).toBe(false);
+      if (fault === 'removed') expect(current.textContent).not.toContain('Include ' + secondFact.contribution);
+      else expect(checked(current, 'Include ' + secondChanged.contribution)).toBe(false);
+      const eligible = fault === 'removed' ? firstChanged : secondChanged;
+      const corrected = { ...excludedSecond, id: eligible.id, revision: eligible.revision,
+        cv: 'Recorded the new level comparisons.', letter: 'My current notes compare the confirmed readings.' };
+      input(current, 'Include ' + eligible.contribution).click();
+      writeFact(wordings(current)[0], corrected);
+      const accepted = { ...newerDraft, baseVersion: 1, facts: [corrected] };
+      const attempt = { ...newerOperation, operationId: id(199) };
+      f.expectReview(accepted, attempt);
+      await activate(button(current, 'Review CV and cover letter'));
+      const reviewed = packet(view);
+      expect(calls('preview_application_packet').at(-1)).toEqual(['preview_application_packet', { input: accepted }]);
+      expectExcluded(reviewed, excludedFirst, excludedSecond);
+      expectNoExcludedDocuments(reviewed, excludedFirst, excludedSecond);
+      const back = button(reviewed, 'Back to listing');
+      await activate(back);
+      await activate(button(reviewed, 'Keep editing'));
+      expect(document.activeElement).toBe(back);
+      expectExcluded(reviewed, excludedFirst, excludedSecond);
+      expect(calls('save_application_packet')).toEqual([['save_application_packet', { input: operation }]]);
+      expect(calls('export_application_packet')).toEqual([]);
+    });
+
     it.each(['Check', 'Retry', 'Close with a winner', 'Close without a winner'] as const)(
       'preserves the mounted draft through %s and explicit departure choices', async recovery => {
         const { f, view, key, pending, staleSave, finishOriginal, before } = await competingVisit(entry, recovery);
@@ -1696,6 +2022,7 @@ describe('leaving a saved goal with an entered application', () => {
       expect(editor.textContent).toContain(revisedFact.contribution);
       expect(checked(editor, 'Include ' + revisedFact.contribution)).toBe(false);
       expectDraft(editor, { ...newerDraft, facts: [newerDraft.facts[0]] }, [secondFact.contribution]);
+      expectExcluded(editor, newerDraft.facts[1]);
       expect(effects().slice(before.length)).toEqual(Array(4).fill(['get_packet_context', { input: scopeFor(original) }]));
       staleResume.click();
       expect(effects().slice(before.length)).toHaveLength(4);
@@ -1712,6 +2039,8 @@ describe('leaving a saved goal with an entered application', () => {
       const reviewed = packet(view);
       expect(reviewed.textContent).toContain(updated);
       expect(reviewed.textContent).toContain(corrected.cv);
+      expectExcluded(reviewed, newerDraft.facts[1]);
+      expectNoExcludedDocuments(reviewed, newerDraft.facts[1]);
       expect(calls('save_application_packet')).toEqual([['save_application_packet', { input: operation }]]);
       expect(calls('check_application_packet_save')).toEqual(Array(2).fill(['check_application_packet_save', { input: operation }]));
       expect(calls('export_application_packet')).toEqual([]);
