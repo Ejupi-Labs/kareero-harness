@@ -636,3 +636,215 @@ async fn unpolled_authorization_and_rolled_back_clock_have_zero_send_edges() {
         assert_eq!(std::fs::read(ledger).unwrap(), before);
     }
 }
+
+fn open_competing_writer(path: &std::path::Path) -> rusqlite::Connection {
+    let db = rusqlite::Connection::open(path).unwrap();
+    db.busy_timeout(Duration::ZERO).unwrap();
+    let mode: String = db
+        .query_row("PRAGMA journal_mode=PERSIST", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(mode, "persist");
+    db
+}
+
+fn commit_hold(db: &rusqlite::Connection) -> rusqlite::Result<()> {
+    db.execute_batch("BEGIN EXCLUSIVE")?;
+    assert_eq!(
+        db.execute(
+            "UPDATE provider SET hold_until=?1 WHERE singleton=1",
+            [clock() + 60_000],
+        )?,
+        1
+    );
+    db.execute_batch("COMMIT")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn final_protected_read_excludes_writer_but_releases_before_reply_and_failed_guard_drains() {
+    use super::retained_dispatch::with_handoff_test_hooks;
+    use std::sync::mpsc::sync_channel;
+    let dir = tempdir().unwrap();
+    let goal = Uuid::new_v4();
+    let stamp = RetainedEntryStamp::issue();
+    let charged = RetainedSearches::new(dir.path())
+        .with_current_goal(
+            goal,
+            |_, _| Ok(()),
+            |current| {
+                let review = current
+                    .review_start_for_entry(synthetic_brief(), true, clock(), &stamp)?
+                    .unwrap();
+                current.reserve_start_for_entry(review.consent, clock(), &stamp)
+            },
+        )
+        .unwrap();
+    let ledger = dir
+        .path()
+        .join("swiss-listing-access/request-budget-v3.sqlite3");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let (arrived, first_arrival) = sync_channel(0);
+    let (reply, reply_allowed) = sync_channel(0);
+    listener.set_nonblocking(true).unwrap();
+    let receiver = std::thread::spawn(move || {
+        let until = Instant::now() + Duration::from_secs(4);
+        let mut socket = loop {
+            match listener.accept() {
+                Ok((socket, _)) => break socket,
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < until =>
+                {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(error) => panic!("controlled receiver failed: {error}"),
+            }
+        };
+        socket.set_nonblocking(false).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut reader = BufReader::new(&socket);
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        assert_eq!(
+            line,
+            "GET /api/v1/jobs?q=synthetic+engineer&limit=5 HTTP/1.1\r\n"
+        );
+        loop {
+            line.clear();
+            assert!(reader.read_line(&mut line).unwrap() > 0);
+            if line == "\r\n" {
+                break;
+            }
+        }
+        arrived.send(()).unwrap();
+        reply_allowed.recv_timeout(Duration::from_secs(2)).unwrap();
+        socket.write_all(b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 80\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    });
+    let profile = dir.path().to_owned();
+    let writer = open_competing_writer(&ledger);
+    let polls = Arc::new(AtomicUsize::new(0));
+    let wait = charged
+        .launch_first_observed_fixture(address, Arc::clone(&polls), move |send| {
+            with_handoff_test_hooks(
+                move || {
+                    let error = std::thread::spawn(move || commit_hold(&writer))
+                        .join()
+                        .unwrap()
+                        .unwrap_err();
+                    assert_eq!(
+                        error.sqlite_error_code(),
+                        Some(rusqlite::ErrorCode::DatabaseBusy)
+                    );
+                },
+                true,
+                || {
+                    let result = RetainedSearches::new(&profile).with_current_goal(
+                        goal,
+                        |_, _| Ok(()),
+                        |current| send.poll_current(current, &stamp, true),
+                    );
+                    assert!(result.is_err());
+                    // A positive owner response cannot restore the disputed guard.
+                    HandoffDecision::Authorized
+                },
+            )
+        })
+        .unwrap();
+    first_arrival.recv_timeout(Duration::from_secs(5)).unwrap();
+    std::thread::spawn(move || commit_hold(&open_competing_writer(&ledger)))
+        .join()
+        .unwrap()
+        .unwrap();
+    reply.send(()).unwrap();
+    assert_eq!(wait.wait().await, RetainedDispatchStatus::Uncertain);
+    receiver.join().unwrap();
+    assert_eq!(polls.load(Ordering::Acquire), 1);
+    let outcome = RetainedSearches::new(dir.path())
+        .with_current_goal(
+            goal,
+            |_, _| Ok(()),
+            |current| {
+                let origin = current.pin_shelf()?;
+                current.with_original_first_result(&origin, charged.collection, charged.consent, Ok)
+            },
+        )
+        .unwrap();
+    assert!(matches!(
+        outcome,
+        RetainedFirstResult::Settled {
+            outcome: RetainedFirstOutcome::Failure {
+                failure: RetainedFirstFailure::Response {
+                    failure: crate::ProviderFailure::RateLimited(_),
+                    ..
+                },
+                ..
+            },
+            ..
+        }
+    ));
+}
+
+#[tokio::test]
+async fn earlier_committed_hold_and_expired_prepared_deadline_refuse_without_a_poll() {
+    use crate::transport::RETAINED_TEST_TIME_ADVANCE;
+    for prior_hold in [true, false] {
+        let dir = tempdir().unwrap();
+        let goal = Uuid::new_v4();
+        let stamp = RetainedEntryStamp::issue();
+        let charged = RetainedSearches::new(dir.path())
+            .with_current_goal(
+                goal,
+                |_, _| Ok(()),
+                |current| {
+                    let review = current
+                        .review_start_for_entry(synthetic_brief(), true, clock(), &stamp)?
+                        .unwrap();
+                    current.reserve_start_for_entry(review.consent, clock(), &stamp)
+                },
+            )
+            .unwrap();
+        let ledger = dir
+            .path()
+            .join("swiss-listing-access/request-budget-v3.sqlite3");
+        if prior_hold {
+            commit_hold(&open_competing_writer(&ledger)).unwrap();
+        }
+        let bytes = std::fs::read(&ledger).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let destination = listener.local_addr().unwrap();
+        let profile = dir.path().to_owned();
+        let polls = Arc::new(AtomicUsize::new(0));
+        let wait = charged
+            .launch_first_observed_fixture(destination, Arc::clone(&polls), move |send| {
+                if !prior_hold {
+                    RETAINED_TEST_TIME_ADVANCE.set(Duration::from_secs(8));
+                }
+                let result = RetainedSearches::new(&profile).with_current_goal(
+                    goal,
+                    |_, _| Ok(()),
+                    |current| send.poll_current(current, &stamp, true),
+                );
+                RETAINED_TEST_TIME_ADVANCE.set(Duration::ZERO);
+                assert!(result.is_err());
+                HandoffDecision::Authorized
+            })
+            .unwrap();
+        assert_eq!(wait.wait().await, RetainedDispatchStatus::Uncertain);
+        assert!(matches!(
+            charged.launch_first_fixture(destination, |_| panic!("second claim")),
+            Err(AccessError::AlreadyAttempted)
+        ));
+        assert_eq!(polls.load(Ordering::Acquire), 0);
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        assert_eq!(std::fs::read(ledger).unwrap(), bytes);
+    }
+}

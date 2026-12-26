@@ -12,6 +12,68 @@ use std::{
 };
 use time::OffsetDateTime;
 
+#[cfg(test)]
+thread_local! {
+    static HANDOFF_TEST_HOOKS: std::cell::RefCell<Option<HandoffTestHooks>> = const {
+        std::cell::RefCell::new(None)
+    };
+}
+
+#[cfg(test)]
+struct HandoffTestHooks {
+    before: Option<Box<dyn FnOnce()>>,
+    refuse_after_poll: bool,
+}
+
+#[cfg(test)]
+pub(super) fn with_handoff_test_hooks<T>(
+    before: impl FnOnce() + 'static,
+    refuse_after_poll: bool,
+    action: impl FnOnce() -> T,
+) -> T {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            HANDOFF_TEST_HOOKS.with(|hooks| hooks.replace(None));
+        }
+    }
+    HANDOFF_TEST_HOOKS.with(|hooks| {
+        assert!(
+            hooks
+                .replace(Some(HandoffTestHooks {
+                    before: Some(Box::new(before)),
+                    refuse_after_poll,
+                }))
+                .is_none()
+        );
+    });
+    let _reset = Reset;
+    action()
+}
+
+#[cfg(test)]
+fn before_first_poll() {
+    let before = HANDOFF_TEST_HOOKS.with(|hooks| hooks.borrow_mut().as_mut()?.before.take());
+    if let Some(before) = before {
+        before();
+    }
+}
+
+#[cfg(test)]
+fn after_first_poll() -> Result<(), AccessError> {
+    HANDOFF_TEST_HOOKS.with(|hooks| {
+        if hooks
+            .borrow()
+            .as_ref()
+            .is_some_and(|hooks| hooks.refuse_after_poll)
+        {
+            Err(UNAVAILABLE)
+        } else {
+            Ok(())
+        }
+    })
+}
+
 /// An opaque identity allocated by the native entry owner, never a renderer key.
 #[derive(Clone)]
 pub struct RetainedEntryStamp(Arc<()>);
@@ -153,7 +215,12 @@ impl ChargedSearchStart {
         self.history.verify_profile(&current.searches.profile)?;
         self.history
             .verify_before_retained_send(charge, wall_clock().ok_or(UNAVAILABLE)?)?;
-        Ok(prepared.start(cx))
+        #[cfg(test)]
+        before_first_poll();
+        let started = prepared.start(cx);
+        #[cfg(test)]
+        let _ = after_first_poll();
+        Ok(started)
     }
 }
 

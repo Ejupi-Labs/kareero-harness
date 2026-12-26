@@ -7,6 +7,13 @@ use url::Url;
 use crate::{ErrorBodyState, ErrorDiagnostic, ReadFailure, Response, error_diagnostic};
 
 const DEADLINE: Duration = Duration::from_secs(8);
+#[cfg(all(test, target_os = "linux"))]
+thread_local! {
+    pub(crate) static RETAINED_TEST_TIME_ADVANCE: std::cell::Cell<Duration> = const {
+        std::cell::Cell::new(Duration::ZERO)
+    };
+}
+
 const ERROR_BODY_LIMIT: usize = 4096;
 const ERROR_BODY_BUDGET: Duration = Duration::from_millis(100);
 pub(crate) const MAX_BYTES: usize = 512 * 1024;
@@ -204,7 +211,10 @@ mod retained_send {
         /// Invoked only inside the native authority callback. Construct and poll
         /// the actual request together, preserving that future for the wait.
         pub(crate) fn start(&self, cx: &mut Context<'_>) -> StartedSend {
-            let until = tokio::time::Instant::now() + DEADLINE;
+            let now = tokio::time::Instant::now();
+            #[cfg(test)]
+            let now = now + RETAINED_TEST_TIME_ADVANCE.get();
+            let until = now + DEADLINE;
             let mut future: SendFuture = Box::pin(send_request(&self.client, self.url.clone()));
             let first = future.as_mut().poll(cx);
             #[cfg(any(test, feature = "fixture-responses"))]
@@ -219,6 +229,15 @@ mod retained_send {
         }
     }
 
+    pub(super) async fn retained_timeout<T>(
+        until: tokio::time::Instant,
+        future: impl Future<Output = T>,
+    ) -> Result<T, ReadFailure> {
+        tokio::time::timeout_at(until, future)
+            .await
+            .map_err(|_| ReadFailure::Timeout)
+    }
+
     pub(crate) struct StartedSend {
         future: SendFuture,
         first: Poll<Result<reqwest::Response, reqwest::Error>>,
@@ -229,9 +248,7 @@ mod retained_send {
         pub(crate) async fn finish(self) -> Result<Reply, ReadFailure> {
             let response = match self.first {
                 Poll::Ready(value) => value,
-                Poll::Pending => tokio::time::timeout_at(self.until, self.future)
-                    .await
-                    .map_err(|_| ReadFailure::Timeout)?,
+                Poll::Pending => retained_timeout(self.until, self.future).await?,
             }
             .map_err(classify_error)?;
             read_response(response, self.until).await
@@ -352,6 +369,32 @@ mod tests {
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpListener,
     };
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn retained_cutoff_rejects_ready_and_pending_stages_without_polling() {
+        use super::retained_send::retained_timeout;
+        use std::{future::poll_fn, task::Poll};
+
+        for ready in [true, false] {
+            let polls = std::cell::Cell::new(0);
+            let cutoff = tokio::time::Instant::now() - Duration::from_millis(1);
+            let result = retained_timeout(
+                cutoff,
+                poll_fn(|_| {
+                    polls.set(polls.get() + 1);
+                    if ready {
+                        Poll::Ready(())
+                    } else {
+                        Poll::Pending
+                    }
+                }),
+            )
+            .await;
+            assert!(matches!(result, Err(ReadFailure::Timeout)));
+            assert_eq!(polls.get(), 0);
+        }
+    }
 
     #[tokio::test]
     async fn bad_request_body_is_bounded_closed_and_never_exposed() {
