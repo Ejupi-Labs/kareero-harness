@@ -1,7 +1,7 @@
 import { savedGroup, savedLabels, savedSourceReads } from './saved-opportunities';
 import { focusWorkspaceControl } from './workspace-focus';
 import type { RetainedSearchEntry } from './retained-search-entry';
-import { mountApplicationPacket } from './application-packet';
+import { mountApplicationPacket, type RegisterGoalPacket } from './application-packet';
 import './vacancy-search.css';
 import { mountVacancyAssessment } from './vacancy-assessment';
 import { mountPantaAdvance } from './panta-advance';
@@ -68,7 +68,7 @@ type AgentVacancyNavigation = { initial: 'brief'; onUseSaved: (item: SavedVacanc
 
 export function mountVacancySearch(
   host: HTMLElement, goalId: string, api: VacancyAdapter = createVacancyAdapter(), agent?: AgentVacancyNavigation,
-  references?: HTMLElement, entry?: RetainedSearchEntry,
+  references?: HTMLElement, entry?: RetainedSearchEntry, registerPacket?: RegisterGoalPacket,
 ) {
   const doc = host.ownerDocument;
   let alive = true;
@@ -627,7 +627,8 @@ export function mountVacancySearch(
       },true),action('Prepare application packet', () => {
         if(!saved)return;
         const place=el('div');body.replaceChildren(place);status.textContent='';
-        assessment=mountApplicationPacket(place,{goalId,vacancyId:saved.vacancyId},()=>go('saved'));
+        assessment=mountApplicationPacket(place,{goalId,vacancyId:saved.vacancyId},()=>go('saved'),
+          undefined, undefined, undefined, undefined, registerPacket && { register: registerPacket });
       }),action('Back to saved vacancies', () => localHome())));
     } else {
       title = heading(panel, 'Search with Panta');

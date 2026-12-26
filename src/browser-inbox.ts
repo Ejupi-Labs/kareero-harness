@@ -1,4 +1,4 @@
-import { mountApplicationPacket } from './application-packet';
+import { mountApplicationPacket, type RegisterGoalPacket } from './application-packet';
 import { savedGroup, savedLabels, savedSourceReads } from './saved-opportunities';
 import { browserAssessmentId, sameListing, validBrowserListing, type BrowserInbox, type BrowserListing } from './browser-listings';
 import { mountVacancyAssessment } from './vacancy-assessment';
@@ -188,6 +188,7 @@ export function mountBrowserInbox(
 
 export function mountGoalBrowserListings(
   host: HTMLElement, goalId: string, api: BrowserInbox, openInbox: () => void, entry: HTMLElement = host,
+  registerPacket?: RegisterGoalPacket,
 ) {
   const doc = host.ownerDocument;
   const { group, toggle, body, report, setExpanded } = savedGroup(doc, 'From your browser');
@@ -199,8 +200,9 @@ export function mountGoalBrowserListings(
 
   let live = true;
   let busy = false;
-  let assessment: ReturnType<typeof mountVacancyAssessment> | null = null;
+  let assessment: { dispose(): void; interruptGoalDeparture?(): void } | null = null;
   let returnTo: { item: BrowserListing; kind: 'assessment' | 'packet' } | null = null;
+  toggle.addEventListener('click', () => { if (body.hidden) assessment?.interruptGoalDeparture?.(); });
 
   function renderRow(item: BrowserListing, label: string) {
     const article = evidence(doc, item);
@@ -223,7 +225,8 @@ export function mountGoalBrowserListings(
         void refresh(owner instanceof HTMLElement && review.contains(owner) ? owner : undefined);
       };
       assessment = kind === 'packet'
-        ? mountApplicationPacket(review, scope, back, undefined, undefined, { origin: 'goal', listing: retainedItem })
+        ? mountApplicationPacket(review, scope, back, undefined, undefined, { origin: 'goal', listing: retainedItem },
+          undefined, registerPacket && { register: registerPacket, reveal: () => setExpanded(true) })
         : mountVacancyAssessment(review, scope, back);
     };
     const assess = control(doc, 'Assess for this goal', () => open('assessment'));
