@@ -14,7 +14,9 @@ _FILTERS = "All cantons · Any Swiss location · Internships only"
 _UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 _PRIOR_PHASE = {"preview": None, "kept": "preview", "forgotten": "kept", "acknowledged": "forgotten"}
 _SHELF_CARD = Target("article", "", anchor=Target("heading", _TERMS))
-_SHELF_OPEN = Target("button", re.compile(rf"Open search for {_TERMS} · {_UUID}"), (_SHELF_CARD,))
+_SHELF_OPEN_NAME = re.compile(rf"Open search for {_TERMS} · {_UUID}")
+_SHELF_OPEN = Target("button", _SHELF_OPEN_NAME, (_SHELF_CARD,))
+_SHELF_EMPTY = re.compile(r"No searches kept for this goal yet\.|Kareero could not check the retained searches for this goal\.")
 _CHECK_PANEL = Target("region", f"Saved item checks for {_TITLE}")
 _SAVED_ROW = Target("article", "", anchor=Target("heading", "Synthetic role"))
 _SOURCE_ROW = Target("article", "", anchor=Target("heading", "Synthetic lead"))
@@ -144,7 +146,7 @@ def _forget(window: Window) -> None:
     window.activate(_button("Confirm removal"))
     _observe(window, "status", "Retained search removed.")
     _observe(window, "text", "No searches kept for this goal yet.")
-    window.assert_absent(_SHELF_OPEN)
+    window.assert_absent(Target("button", _SHELF_OPEN_NAME))
 
 
 def _acknowledge(window: Window, saved: str, source: str) -> None:
@@ -211,7 +213,8 @@ def run_visit(window: Window, phase: Phase, origin: Origin, previous: PreviousCu
         window.activate(_button("Retained Panta searches"))
         _observe(window, "heading", "Retained Panta searches")
         if phase == "acknowledged":
-            window.assert_absent(_SHELF_OPEN)
+            window.observe(Target("text", _SHELF_EMPTY))
+            window.assert_absent(Target("button", _SHELF_OPEN_NAME))
         _open_checks(window)
         _check_destination(window, saved, saved=True)
         _check_destination(window, source, saved=False)
