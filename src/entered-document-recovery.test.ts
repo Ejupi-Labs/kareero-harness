@@ -426,7 +426,9 @@ describe.each(surface)('reading and recognizing manual applications from %s', en
       readCv.focus();
       expect(enterKey(readCv, 'keydown')).toBe(true);
       readCv.click(); // jsdom does not dispatch the native click for Enter.
+      await flush();
       expect(document.activeElement).toBe(cv);
+      expect(scroll).toHaveBeenCalledTimes(1);
       expect(scroll).toHaveBeenLastCalledWith({ top: window.scrollY + 85, behavior: 'instant' });
       save.focus();
       expect(enterKey(save, 'keydown', true)).toBe(false);
@@ -475,11 +477,25 @@ describe.each(surface)('reading and recognizing manual applications from %s', en
     await activate(button(packet(view), 'Save reviewed version'));
     const focuses: EventTarget[] = [];
     view.host.addEventListener('focusin', event => { if (event.target) focuses.push(event.target); });
-    acknowledge();
-    await flush();
-    const panel = packet(view);
-    expect(focuses).toEqual([resultHeading(panel, f.saved!, 'Saved copy')]);
-    expect(panel.textContent).not.toContain('Latest saved');
+    const height = window.innerHeight;
+    const originalBounds = HTMLElement.prototype.getBoundingClientRect;
+    const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.matches('.packet-saved-receipt-heading')) return new DOMRect(10, height + 20, 200, 30);
+      if (this.matches('.packet-saved-receipt-heading + p')) return new DOMRect(10, height + 55, 200, 20);
+      return originalBounds.call(this);
+    });
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    try {
+      acknowledge();
+      await flush();
+      const panel = packet(view);
+      expect(focuses).toEqual([resultHeading(panel, f.saved!, 'Saved copy')]);
+      expect(panel.textContent).not.toContain('Latest saved');
+      expect(scroll.mock.calls).toEqual([[{ top: window.scrollY + 85, behavior: 'instant' }]]);
+    } finally {
+      scroll.mockRestore();
+      bounds.mockRestore();
+    }
     expect(localStorage.getItem(storageKey(original))).toBeNull();
     expect(native.mock.calls.slice(before)).toEqual([['save_application_packet', { input: operation }]]);
   });

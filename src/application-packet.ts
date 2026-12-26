@@ -31,7 +31,7 @@ import {
   type CapturedPacketEntry,
 } from './captured-packet';
 import { followPacketVisit, updatePacketStatus } from './application-packet-visit';
-import { focusWorkspaceControl, revealWorkspaceControl } from './workspace-focus';
+import { focusWithoutMovingReadingPosition, focusWorkspaceControl, revealWorkspaceControl } from './workspace-focus';
 
 let nextPacketLabel = 0;
 const hiddenPacketAncestor = '[hidden], [inert], [aria-hidden="true"], details:not([open])';
@@ -356,7 +356,8 @@ export function mountApplicationPacket(
           const canJump = () => alive && !pending && host.contains(heading) && doc.getSelection()?.isCollapsed !== false
             && (!manual || visibleManualPacket(heading));
           if (!canJump()) return;
-          heading.focus({ preventScroll: true });
+          if (manual) focusWithoutMovingReadingPosition(heading);
+          else heading.focus({ preventScroll: true });
           if (doc.activeElement === heading && canJump()) revealWorkspaceControl(heading, section.querySelector('p'));
         });
         read.setAttribute('data-packet-read-document', '');
@@ -1268,7 +1269,8 @@ export function mountApplicationPacket(
       const isCurrent = () => alive && resultHeading.isConnected && host.contains(resultHeading) &&
         (!manual || (visibleManualPacket(resultHeading) && !readingPacket()));
       if (!isCurrent()) return;
-      resultHeading.focus({ preventScroll: true });
+      if (manual) focusWithoutMovingReadingPosition(resultHeading);
+      else resultHeading.focus({ preventScroll: true });
       if (isCurrent() && doc.activeElement === resultHeading) revealWorkspaceControl(resultHeading, time);
     } else if (focus === true && !preserveFocus) {
       // Saving replaces the review at its bottom with the pending heading.
