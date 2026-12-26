@@ -932,6 +932,22 @@ async fn exercise_retained_first_dispatch(agent: bool, replacement: Option<(&str
     let stale = cold
         .compute_first_result(&f.caller, returned, selection)
         .unwrap();
+    let goals = f.caller.profile.join("goals.sqlite3");
+    Connection::open(&goals)
+        .unwrap()
+        .execute(
+            "UPDATE goals SET title=?1 WHERE id=?2",
+            params!["Changed after Check", f.first.to_string()],
+        )
+        .unwrap();
+    assert!(
+        cold.release_first_result(&f.caller, returned, selection, stale)
+            .is_err()
+    );
+    let returned = open_first_search(&f, &cold, agent);
+    let stale = cold
+        .compute_first_result(&f.caller, returned, selection)
+        .unwrap();
     let main = f
         .caller
         .profile
@@ -1037,6 +1053,15 @@ async fn retained_first_teardown_before_the_worker_polls_records_only_withdrawal
         );
         let cold = Entries::default();
         let reopened = open_first_search(&f, &cold, agent);
+        let reply = released_first_json(
+            &cold,
+            &f.caller,
+            reopened,
+            (review.collection, review.consent),
+        );
+        assert_eq!(reply["result"]["status"], "withdrawn");
+        assert!(reply["result"].get("leads").is_none());
+        assert!(reply["result"].get("wait").is_none());
         let original = cold.get(&f.caller, reopened).unwrap();
         original
             .with_current(
@@ -1106,6 +1131,15 @@ async fn retained_first_lost_goal_evidence_before_poll_stays_uncertain_and_passi
         let bytes = original_files(&f.caller.profile);
         let cold = Entries::default();
         let reopened = open_first_search(&f, &cold, agent);
+        let reply = released_first_json(
+            &cold,
+            &f.caller,
+            reopened,
+            (review.collection, review.consent),
+        );
+        assert_eq!(reply["result"]["status"], "unresolvedDebit");
+        assert!(reply["result"].get("leads").is_none());
+        assert!(reply["result"].get("wait").is_none());
         assert_eq!(cold.list(&f.caller, reopened, || ()).unwrap().rows.len(), 1);
         let entry = cold.get(&f.caller, reopened).unwrap();
         entry
