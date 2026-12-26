@@ -55,10 +55,11 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-function fixture({ acknowledgement, contextReady, saveReply, versionReady }: {
+function fixture({ acknowledgement, contextReady, saveReply, versionReply, versionReady }: {
   acknowledgement?: Promise<void>;
   contextReady?: Promise<void>;
   saveReply?: (receipt: Saved) => Saved;
+  versionReply?: (receipt: Saved) => Saved | null;
   versionReady?: Promise<void>;
 } = {}) {
   const sessions = new Map<string, AgentSnapshot>();
@@ -146,7 +147,8 @@ function fixture({ acknowledgement, contextReady, saveReply, versionReady }: {
         expect(input).toEqual({ ...scopeFor(original), operationId: selected === newerOperation.operationId
           ? newerOperation.operationId : operation.operationId });
         if (versionReady) await versionReady;
-        return !versionUnavailable && version ? structuredClone(version) : null;
+        if (versionUnavailable || !version) return null;
+        return versionReply ? versionReply(structuredClone(version)) : structuredClone(version);
       }
       case 'export_application_packet':
         expect(input).toEqual({ ...scopeFor(original), operationId: operation.operationId });
@@ -542,7 +544,7 @@ describe.each(surface)('reading and recognizing manual applications from %s', en
     expect(calls('export_application_packet')).toHaveLength(0);
   });
 
-  it('uses neutral wording for an exact copy when other history rows contradict each other', async () => {
+  it('refuses duplicate version numbers before presenting any cold History Open', async () => {
     const f = await saveBeforeHistory();
     f.replaceContext({ facts: [fact], history: [
       { version: 2, operationId: newerOperation.operationId, savedAt: newerSavedAt },
@@ -551,9 +553,133 @@ describe.each(surface)('reading and recognizing manual applications from %s', en
     ] });
     const view = f.mount();
     await enter(view, entry, original);
+    const panel = packet(view);
+    expect(panel.querySelector('[role=status]')?.textContent).toMatch(/saved versions could not be verified/i);
+    expect(panel.querySelector('.packet-history')).toBeNull();
+    expect(button(panel, 'Load packet')).toBeTruthy();
+    expect(calls('get_application_packet')).toEqual([]);
+  });
+
+  it('uses neutral wording for an exact copy from distinct out-of-order history rows', async () => {
+    const f = await saveBeforeHistory();
+    f.retainNewerVersion();
+    f.replaceContext({ facts: [fact], history: [
+      { version: 1, operationId: operation.operationId, savedAt },
+      { version: 2, operationId: newerOperation.operationId, savedAt: newerSavedAt },
+    ] });
+    const view = f.mount();
+    await enter(view, entry, original);
+    expect(button(packet(view), newerLabel)).toBeTruthy();
     const before = native.mock.calls.length;
     await activate(button(packet(view), firstLabel));
     resultHeading(packet(view), f.saved!, 'Saved copy');
+    expect(native.mock.calls.slice(before)).toEqual([['get_application_packet', {
+      input: { ...scopeFor(original), operationId: operation.operationId },
+    }]]);
+  });
+
+  it.each([
+    ['missing', 'newer', 'Earlier copy'],
+    ['wrong time', 'unavailable', 'Saved copy'],
+    ['missing', 'contradictory', 'Saved copy'],
+  ] as const)('updates an open copy in place after a %s Open and a %s refresh', async (refusal, refresh, label) => {
+    let refuse = false;
+    const f = await saveBeforeHistory({ versionReply: receipt => {
+      if (!refuse) return receipt;
+      if (refusal === 'missing') return null;
+      return { ...receipt, savedAt: newerSavedAt };
+    } });
+    const view = f.mount();
+    await enter(view, entry, original);
+    await activate(button(packet(view), firstLabel));
+    const panel = packet(view);
+    const heading = resultHeading(panel, f.saved!, 'Latest saved');
+    const time = heading.nextElementSibling;
+    const reading = readingControls(panel, f.saved!.reviewed.documents);
+    const history = panel.querySelector('.packet-history');
+    const historyButton = button(panel, firstLabel);
+    const before = native.mock.calls.length;
+    refuse = true;
+    await activate(historyButton);
+    expect(document.activeElement).toBe(historyButton);
+    expect(heading.textContent).toBe('CV and letter · Version 1 · Saved copy');
+
+    if (refresh === 'newer') f.retainNewerVersion();
+    if (refresh === 'unavailable') f.loseCurrentFacts();
+    if (refresh === 'contradictory') f.replaceContext({ facts: [fact], history: [
+      { version: 2, operationId: newerOperation.operationId, savedAt: newerSavedAt },
+      { version: 1, operationId: operation.operationId, savedAt: newerSavedAt },
+    ] });
+    const settle = f.delayContext();
+    const selection = document.getSelection()!;
+    const page = document.documentElement;
+    const previousTop = page.scrollTop;
+    try {
+      await activate(button(panel, 'Load packet'));
+      reading.letter.focus();
+      const text = reading.letter.nextElementSibling!.firstChild!;
+      selection.setBaseAndExtent(text, 0, text, 12);
+      page.scrollTop = previousTop + 51;
+      page.dispatchEvent(new Event('scroll'));
+      settle();
+      await flush();
+      expect(packet(view)).toBe(panel);
+      expect(heading.isConnected).toBe(true);
+      expect(heading.textContent).toBe(`CV and letter · Version 1 · ${label}`);
+      expect(heading.nextElementSibling).toBe(time);
+      expect(document.activeElement).toBe(reading.letter);
+      expect(selection.anchorNode).toBe(text);
+      expect(selection.toString()).toBe(motivation.slice(0, 12));
+      expect(page.scrollTop).toBe(previousTop + 51);
+      const retained = readingControls(panel, f.saved!.reviewed.documents);
+      expect(retained.cv).toBe(reading.cv);
+      expect(retained.letter).toBe(reading.letter);
+      if (refresh === 'newer') expect(button(panel, newerLabel)).toBeTruthy();
+      else {
+        expect(panel.querySelector('.packet-history')).toBe(history);
+        expect(panel.querySelector('[role=status]')?.textContent).toMatch(/saved versions could not be verified/i);
+        expect(button(panel, 'Load packet')).toBeTruthy();
+      }
+      expect(native.mock.calls.slice(before)).toEqual([
+        ['get_application_packet', { input: { ...scopeFor(original), operationId: operation.operationId } }],
+        ['get_packet_context', { input: scopeFor(original) }],
+      ]);
+    } finally {
+      settle();
+      selection.removeAllRanges();
+      page.scrollTop = previousTop;
+    }
+  });
+
+  it('refuses changed documents for a previously observed operation and keeps the open pair', async () => {
+    const replacement = 'This is a different cover letter for the same operation.';
+    let replaceFirst = false;
+    const f = await saveBeforeHistory({ versionReply: receipt => {
+      if (replaceFirst && receipt.operation.operationId === operation.operationId)
+        receipt.reviewed.documents.letter[0].text = replacement;
+      return receipt;
+    } });
+    const newer = f.retainNewerVersion();
+    const view = f.mount();
+    await enter(view, entry, original);
+    await activate(button(packet(view), firstLabel));
+    resultHeading(packet(view), f.saved!, 'Earlier copy');
+    await activate(button(packet(view), newerLabel));
+    const panel = packet(view);
+    const heading = resultHeading(panel, newer, 'Latest saved');
+    const reading = readingControls(panel, newer.reviewed.documents);
+    const requested = button(panel, firstLabel);
+    const before = native.mock.calls.length;
+    replaceFirst = true;
+    await activate(requested);
+    expect(packet(view)).toBe(panel);
+    expect(heading.isConnected).toBe(true);
+    expect(document.activeElement).toBe(requested);
+    expect(heading.textContent).toBe('CV and letter · Version 2 · Saved copy');
+    expect(readingControls(panel, newer.reviewed.documents).letter).toBe(reading.letter);
+    expect(panel.textContent).not.toContain(replacement);
+    expect(panel.querySelector('[role=status]')?.textContent).toMatch(/could not verify this version/i);
+    expect(button(panel, 'Load packet')).toBeTruthy();
     expect(native.mock.calls.slice(before)).toEqual([['get_application_packet', {
       input: { ...scopeFor(original), operationId: operation.operationId },
     }]]);
