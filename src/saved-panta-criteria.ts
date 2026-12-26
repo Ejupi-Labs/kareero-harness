@@ -2,7 +2,7 @@ import { newGoalId } from './local-goals';
 import { isPantaCriteria, pantaCantons, pantaLocations, samePantaCriteria, type PantaCriteriaSnapshot } from './panta-criteria';
 import type { RetainedSearchEntry } from './retained-search-entry';
 import type { VacancyBrief } from './vacancy-reads';
-import { focusWithoutMovingReadingPosition, focusWorkspaceControl, revealWorkspaceControl, watchReadingPosition } from './workspace-focus';
+import { focusWithoutMovingReadingPosition, focusWorkspaceControl, restoringReadingPosition, revealWorkspaceControl, watchReadingPosition } from './workspace-focus';
 
 type Controls = { read(): VacancyBrief; fill(criteria: VacancyBrief): void; terms: HTMLInputElement };
 type Operation = 'fill' | 'save' | 'remove';
@@ -12,7 +12,7 @@ type BusyOperation = 'read' | 'fill' | 'change';
 const actionLabels: Record<Operation, string> = { fill: 'Fill form', save: 'Save current criteria', remove: 'Remove saved criteria' };
 const confirmationLabels: Record<Operation, string> = { fill: 'Confirm fill', save: 'Confirm save', remove: 'Confirm removal' };
 
-export function mountSavedPantaCriteria(form: HTMLFormElement, controls: Controls, goalId: string, entry?: RetainedSearchEntry) {
+export function mountSavedPantaCriteria(form: HTMLFormElement, controls: Controls, goalId: string, identity: HTMLElement | null, entry?: RetainedSearchEntry) {
   const doc = form.ownerDocument;
   function el<K extends keyof HTMLElementTagNameMap>(tag: K, value?: string, style?: string) {
     const node = doc.createElement(tag);
@@ -34,14 +34,13 @@ export function mountSavedPantaCriteria(form: HTMLFormElement, controls: Control
   const status = el('p', '', 'vacancy-notice'); status.setAttribute('role', 'status');
   let currentMessage: HTMLSpanElement | null = null;
   const earlierMessages = new Map<HTMLSpanElement, [HTMLSpanElement, HTMLBRElement]>();
-  const answer = el('div');
-  title.dataset.focusIdentity = '';
-  answer.append(title, status);
   const body = el('div');
   const actions = el('div', undefined, 'actions');
   const cancel = button('Cancel', cancelCurrent);
   const actionArea = el('div', undefined, 'actions'); actionArea.append(actions, cancel);
-  panel.append(answer, body, actionArea);
+  panel.append(title, status);
+  if (identity) panel.append(identity);
+  panel.append(body, actionArea);
   const reading = watchReadingPosition(doc);
   let answerVisit: AbortController | undefined;
   let alive = true;
@@ -53,7 +52,8 @@ export function mountSavedPantaCriteria(form: HTMLFormElement, controls: Control
   let unconfirmed: Unconfirmed | null = null;
   let inFlight = false;
   let working: HTMLParagraphElement | null = null;
-  const active = (sequence: number) => alive && !panel.hidden && token === sequence;
+  const attached = () => alive && form.isConnected && form.nextElementSibling === panel;
+  const active = (sequence: number) => attached() && !panel.hidden && token === sequence;
   const ownsFocus = () => panel.contains(doc.activeElement);
   const formatLocation = (value: VacancyBrief['location']) => value === null ? 'Any Swiss location' : pantaLocations[value];
   function isSelected(node: Node) {
@@ -91,6 +91,7 @@ export function mountSavedPantaCriteria(form: HTMLFormElement, controls: Control
   form.addEventListener('input', edited);
   form.addEventListener('change', edited);
   doc.addEventListener('focusin', focusChanged, true);
+  panel.addEventListener('focusin', revealFocusedControl);
   doc.addEventListener('selectionchange', releaseEarlierMessages);
 
   function facts(criteria: VacancyBrief) {
@@ -110,7 +111,9 @@ export function mountSavedPantaCriteria(form: HTMLFormElement, controls: Control
   function resetComparison() { body.replaceChildren(); actions.replaceChildren(); working = null; }
   function focusAction(label: string) {
     const target = Array.from(actions.querySelectorAll('button')).find(node => node.textContent === label);
-    focusWorkspaceControl(target ?? title, status.textContent ? answer : undefined);
+    const destination = target ?? title;
+    focusWithoutMovingReadingPosition(destination);
+    if (doc.activeElement === destination) revealAnswer(destination);
   }
   function idle(focus?: string) {
     cancel.textContent = inFlight || unconfirmed ? 'Close' : 'Cancel';
@@ -131,8 +134,14 @@ export function mountSavedPantaCriteria(form: HTMLFormElement, controls: Control
     if (shouldFocus && focus) focusAction(focus);
   }
   function revealAnswer(anchor: HTMLElement) {
-    // The title and short answer can fit together even when the comparison cannot.
-    revealWorkspaceControl(anchor, answer);
+    // The heading is between the disclosure and the status, and the status
+    // is between the heading and any comparison action.
+    revealWorkspaceControl(anchor, anchor === trigger || anchor === title ? status : title);
+  }
+  function revealFocusedControl(event: FocusEvent) {
+    const target = event.target;
+    if (attached() && !panel.hidden && target instanceof HTMLElement && doc.activeElement === target
+        && !restoringReadingPosition(target) && doc.getSelection()?.isCollapsed !== false) revealAnswer(target);
   }
   function followAnswer() {
     answerVisit?.abort();
@@ -177,12 +186,13 @@ export function mountSavedPantaCriteria(form: HTMLFormElement, controls: Control
     if (restore && alive && trigger.isConnected) focusWorkspaceControl(trigger);
   }
   function toggle() {
-    if (!alive) return;
+    if (!attached()) return;
     if (!panel.hidden) { close(); return; }
     panel.hidden = false; trigger.setAttribute('aria-expanded', 'true');
     void check();
   }
   function cancelCurrent() {
+    if (!attached() || panel.hidden) return;
     if (prepared) {
       const target = actionLabels[prepared.operation]; prepared = null; report(''); idle(target);
     } else close();
@@ -191,7 +201,7 @@ export function mountSavedPantaCriteria(form: HTMLFormElement, controls: Control
     return entry ? entry.readPantaCriteria(goalId) : Promise.reject('unavailable');
   }
   async function check() {
-    if (busy) return;
+    if (!attached() || panel.hidden || busy) return;
     prepared = null; snapshot = null;
     const waiting = 'The earlier change can still finish after closing. Check saved criteria again before making another change.';
     const { sequence, anchor, claim } = startBusy('read', inFlight ? 'Checking saved criteria on this device… ' + waiting : 'Checking saved criteria on this device…');
@@ -220,7 +230,7 @@ export function mountSavedPantaCriteria(form: HTMLFormElement, controls: Control
     if (reveal) revealAnswer(anchor);
   }
   function prepare(operation: Operation) {
-    if (!snapshot || busy || inFlight) return;
+    if (!attached() || panel.hidden || !snapshot || busy || inFlight) return;
     const formValues = controls.read();
     if (operation === 'save' && !isPantaCriteria(formValues)) {
       report('Check the role terms. Enter up to 12 role terms and 200 UTF-8 bytes, with no leading or trailing spaces or personal details.');
@@ -254,7 +264,7 @@ export function mountSavedPantaCriteria(form: HTMLFormElement, controls: Control
   }
   function confirm() {
     const comparison = prepared;
-    if (!comparison || busy || inFlight) return;
+    if (!attached() || panel.hidden || !comparison || busy || inFlight) return;
     prepared = null;
     if (!stillSame(comparison)) {
       report('Your form changed. Review the current values again.'); idle(actionLabels[comparison.operation]); return;
@@ -333,6 +343,7 @@ export function mountSavedPantaCriteria(form: HTMLFormElement, controls: Control
   return { trigger, panel, dispose() {
     alive = false; close(false); form.removeEventListener('input', edited); form.removeEventListener('change', edited);
     doc.removeEventListener('focusin', focusChanged, true);
+    panel.removeEventListener('focusin', revealFocusedControl);
     doc.removeEventListener('selectionchange', releaseEarlierMessages); reading.dispose();
   } };
 }

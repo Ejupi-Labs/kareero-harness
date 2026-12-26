@@ -544,6 +544,7 @@ export function mountVacancySearch(
     const typeLabel = el('label', undefined, 'vacancy-check'); typeLabel.append(internship, 'Internships only');
     const submit = el('button', 'Review search', 'button button-primary'); submit.type = 'submit';
     const suggestions = el('div');
+    suggestions.style.marginBlockStart = '1.25rem';
     const currentValues = (): VacancyBrief => ({ terms: terms.value, canton: region.control.value || null,
       location: (loc.control.value || null) as SwissLocation | null, internshipOnly: internship.checked });
     const ownsForm = () => alive && screen === 'brief' && !busy && body.contains(form);
@@ -571,7 +572,7 @@ export function mountVacancySearch(
       remember();
     };
     termProposals?.dispose(); savedCriteria?.dispose();
-    savedCriteria = mountSavedPantaCriteria(form, { read: currentValues, fill, terms }, goalId, entry);
+    savedCriteria = mountSavedPantaCriteria(form, { read: currentValues, fill, terms }, goalId, goalIdentity(), entry);
     const scope = el('p', 'Panta covers vacancies connected to Switzerland. Role terms, the canton and the internships filter go to Panta after confirmation. Kareero checks work location on this device.', 'supporting');
     const currentScope = el('p', 'Your current form stays with this goal while Kareero is open. Use Saved criteria to keep a set after quitting.', 'supporting');
     const clear = action('Clear current form', () => {
@@ -584,10 +585,8 @@ export function mountVacancySearch(
       status.textContent = note;
       focusWorkspaceControl(terms, field);
     });
-    const comparisonIdentity = goalIdentity();
-    if (comparisonIdentity) savedCriteria.panel.prepend(comparisonIdentity);
     form.append(field, filters, typeLabel, scope, currentScope,
-      actions(submit, action('Keep working locally', () => localHome()), savedCriteria.trigger, clear), savedCriteria.panel);
+      actions(submit, action('Keep working locally', () => localHome()), savedCriteria.trigger, clear));
     termProposals = mountRoleProposals(suggestions, goalId, terms);
     form.addEventListener('submit', event => {
       event.preventDefault();
@@ -601,7 +600,7 @@ export function mountVacancySearch(
       void prepare({ operation: 'search', goalId, ...submitted });
     });
     if (result) form.prepend(el('p', 'Review search prepares a fresh search. Saved criteria fill this form only.', 'supporting'));
-    parent.append(form, suggestions);
+    parent.append(form, savedCriteria.panel, suggestions);
   }
   function drawReview(parent: HTMLElement, current: VacancyReview) {
     parent.className = 'panta-review';
