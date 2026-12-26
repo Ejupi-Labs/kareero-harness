@@ -124,3 +124,27 @@ When a goal read fails, I can see which action its explanation belongs to. After
 ## Hear a complete wrapped search answer
 
 For a deliberate search or **Try again**, the [whole result](contracts/desktop-interaction.md#read-the-complete-search-answer) should be available on arrival even when my text settings make it wrap. Keep the existing action sequence and the original words. Check actual sound at the compact doubled size separately from visible and programmatic text.
+
+## Find the browser handoff on Today
+
+**US1 and US3 · FR-001, FR-005, FR-009 to FR-011 · SC-001, SC-003, SC-005 to SC-007.** The paired extension tells me to open **Browser inbox** in Kareero. After returning to the desktop I want to find exactly that action without working through a long history of goals. I may have a draft to recover first. I may also arrive before a transfer or with no goals at all.
+
+- Keep one primary decision. Present the applicable draft action or saved goal and its own read status first. Offer a title-only start when permitted. Preserve the difference between confirmed, current and last-known work, including recovery when a read fails.
+- Place one **Browser inbox** action first in **Saved work**, following the current decision and its read status and preceding expandable goal history. The visible explanation identifies a check on this device and leaves linking up to me. A local handoff implies neither an assigned goal nor an application. Keep the remaining local work, other goals and profile tasks easy to find, with no second copy for small screens.
+- My place survives late goal reads. The browser action and its explanation stay together at keyboard arrival. If I have started reading elsewhere, respect the new position. A visit to Today makes no inquiry about the waiting listing. Opening the inbox deliberately is the first opportunity to read it. Returning from the inbox restores that exact action.
+
+Use [the handoff contract](contracts/desktop-interaction.md#return-from-the-extension-to-today) and [the paired comparison](quickstart.md#find-browser-inbox-from-today).
+
+## Keep one exit from opening the inbox again
+
+**US3 · FR-005, FR-009 and FR-011 · SC-003 and SC-007.** When I hold Return on **Review later** or the inbox **Back** action, Today restores **Browser inbox**. That same physical press must not open it again or read a second waiting item. Require the same behavior on the keypad, including when a modifier edge interrupts the repeat flag. The next fresh activation must work promptly. Preserve the existing exit, goal navigation, choice and local receipt rules.
+
+## Reach the inbox with the pointer and with enlarged text
+
+**US1 and US3 · FR-001, FR-005 and FR-010 · SC-001, SC-003 and SC-005.** I can use the arrow drawn for **Browser inbox** to check a listing. I can also select and copy its explanation without opening anything. Enlarging text must not squeeze the goal title or ordinary action words into unreadable fragments alongside decoration or other destinations.
+
+## See the whole inbox explanation on an empty Today screen
+
+When I first open Kareero, I can start with one goal title or check for a listing sent to this device. At 600 × 480 with the standard text size, I can read both the question and its example, the single create action, the saved-goal status and the complete Browser inbox explanation without having to scroll. The help must make clear that I choose whether to link the listing to a goal. A check must not imply a listing exists.
+
+On an enlarged screen I can scroll and move through the same decisions in the same order. Keep the existing requirements for selected text, truthful states, passive reading and complete focused explanations.

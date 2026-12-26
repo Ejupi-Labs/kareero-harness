@@ -56,12 +56,13 @@ function consistentListings(items: BrowserListing[]) {
 }
 
 export function mountBrowserInbox(
-  host: HTMLElement, api: BrowserInbox, goals: ListingGoals, back: () => void, openingPress?: ListingEnterPress,
+  host: HTMLElement, api: BrowserInbox, goals: ListingGoals, back: (exit: HTMLButtonElement) => void, openingPress?: ListingEnterPress,
 ) {
   const doc = host.ownerDocument;
   const exit = control(doc, 'Back', () => {
-    if (screen.hasBack() && available(exit)) leave();
+    if (screen.hasBack() && available(exit)) leave(exit);
   });
+  exit.dataset.inboxExit = '';
   if ('sessionGoalId' in goals) exit.setAttribute('aria-label', 'Back to agent session');
   const screen = listingDecision(host, 'browser-inbox', exit, openingPress);
   const title = 'Browser inbox';
@@ -69,9 +70,9 @@ export function mountBrowserInbox(
   let busy = false;
   let continuation: HTMLButtonElement | undefined;
 
-  function leave() {
+  function leave(exit: HTMLButtonElement) {
     screen.stopInboxRead();
-    back();
+    back(exit);
   }
 
   function available(button: HTMLButtonElement) {
@@ -157,7 +158,8 @@ export function mountBrowserInbox(
       present('', chooser.controls);
       void chooser.load(focus);
     });
-    const defer = screen.action('Review later', leave);
+    const defer = screen.action('Review later', () => leave(defer));
+    defer.dataset.inboxExit = '';
     finish(title, 'Received on this device. This listing is waiting for a goal.', {
       item: observation, controls: [choose], exit: { label: 'Review later' },
     }, choose, defer);
