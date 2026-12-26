@@ -144,10 +144,38 @@ class BoundQualificationTests(unittest.TestCase):
             for role in ("producer", "writer", "cold-reader", "competitor"):
                 with self.subTest(preceding=preceding, role=role):
                     inputs, receipt = self.inputs(preceding, role)
-                    if preceding < 3 and role == "competitor":
+                    if (preceding < 3 and role == "competitor") or (preceding >= 3 and role == "producer"):
                         self.incomplete(**inputs)
                     else:
                         self.assertEqual(self.result(**inputs), receipt)
+
+    def test_named_producer_cutoff_requires_the_exact_route_status_and_independent_disposal(self):
+        for preceding, route, phase, cutoff in (
+            (3, "campaign", "commit", "command"),
+            (3, "campaign", "completion", "read"),
+            (4, "panta", "interruption", "verify"),
+            (4, "panta", "retirement", "wait"),
+        ):
+            category = f"bound-actor-deadline-producer-{route}-{phase}-{cutoff}"
+            inputs, receipt = self.refusal_inputs(preceding, category, status=1)
+            with self.subTest(category=category):
+                self.assertEqual(self.result(**inputs), receipt)
+                trace = inputs["trace"]
+                raw = inputs["raw"]
+                for change in (
+                    dict(cleanup="unconfirmed"), dict(status=0), dict(status=124), dict(status=True),
+                    dict(raw=raw.rstrip()), dict(raw=raw + b"{}"), dict(raw=encode(PASS)),
+                    dict(raw=encode({**receipt, "counts": COUNTS})),
+                    dict(raw=encode({**receipt, "cleanup": True})),
+                    dict(raw=encode({**receipt, "tree": "d" * 40})),
+                    dict(trace=trace + b"extra\n"), dict(trace=trace + trace.splitlines(keepends=True)[-1]),
+                    dict(trace=trace.replace(IMAGE.encode(), b"d" * 64)),
+                    dict(raw=encode({**receipt, "refusal": category + "-extra"})),
+                ):
+                    self.incomplete(**{**inputs, **change})
+                for wrong in (preceding - 1, preceding + 1):
+                    moved, _ = self.refusal_inputs(wrong, category, status=1)
+                    self.incomplete(**moved)
 
     def test_malformed_ambiguous_moved_or_unretired_deadlines_withhold_the_category(self):
         inputs, receipt = self.inputs(3, "competitor")
@@ -260,7 +288,7 @@ class BoundQualificationTests(unittest.TestCase):
 
         before, cutoff = 729.999, 730.0
         visit = "bound-visit-deadline"
-        actor = "bound-actor-deadline-producer"
+        actor = "bound-actor-deadline-producer-campaign-commit-command"
         inspection = "inspection-first-campaign-commit-check"
         for failure, count, moment, status, reason in (
             ("success", 6, before, 0, None), ("success", 6, cutoff, 124, visit),
@@ -288,7 +316,7 @@ class BoundQualificationTests(unittest.TestCase):
                             raise RuntimeError("private unwind failure")
                     now = moment
                     if failure == "actor":
-                        raise bound.BoundActorDeadline("producer")
+                        raise bound.BoundActorDeadline("producer", route="campaign", phase="commit", cutoff="command")
                     if failure == "unlatched-exception":
                         raise progress.VisitTimeout()
                     if failure == "before-account":
@@ -311,6 +339,57 @@ class BoundQualificationTests(unittest.TestCase):
                     self.assertEqual(result["status"], status)
                     self.assertEqual(json.loads(result["raw"]), self.result(**result))
                     self.assertEqual(self.incomplete(**result), STEPS[count - 1])
+
+    def test_first_producer_cutoff_survives_teardown_failure_until_the_visit_clock_latches(self):
+        import subprocess
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock, patch
+
+        import bound_reservation as bound
+        import ordinary_publication as publication
+        import visit_progress as progress
+
+        for unwind, status, reason in (
+            (729.999, 1, "bound-actor-deadline-producer-campaign-commit-command"),
+            (730, 124, "bound-visit-deadline"),
+        ):
+            with self.subTest(unwind=unwind):
+                now = 10
+
+                def run(args, observed, mark, deadline):
+                    nonlocal now
+                    now = 725
+                    for step in STEPS[:3]:
+                        mark(step)
+                    args.inspection_failure = bound.InspectionFirstFailure("campaign")
+                    args.inspection_failure.stage("commit", protocol=True)
+                    actor = bound.actor_type()(SimpleNamespace(args=args), SimpleNamespace(root=args.home),
+                                               "campaign", "bound-inspection-first")
+                    actor.deadline = 725
+                    actor.process = MagicMock(pid=41)
+                    actor.process.poll.return_value = None
+
+                    def forced_wait(*, timeout):
+                        nonlocal now
+                        self.assertEqual(timeout, 5)
+                        now = unwind
+                        raise subprocess.TimeoutExpired("synthetic", timeout)
+
+                    actor.process.wait.side_effect = forced_wait
+                    try:
+                        actor.reply(phase="commit")
+                    except BaseException as error:
+                        actor.__exit__(type(error), error, error.__traceback__)
+                        raise
+                    self.fail("the expired command ran")
+
+                with (patch.object(progress.time, "monotonic", side_effect=lambda: now),
+                      patch.object(progress.signal, "setitimer"),
+                      patch.object(publication.os, "killpg")):
+                    result = self.run_observer(run)
+                expected, _ = self.refusal_inputs(3, reason, status=status)
+                self.assertEqual(result, expected)
+                self.incomplete(**result, cleanup="unconfirmed")
 
     def test_visit_alarm_interrupts_an_actual_blocking_bound_actor_read(self):
         import os

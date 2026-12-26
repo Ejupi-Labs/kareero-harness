@@ -372,8 +372,15 @@ class BoundProcessDeadlineControls(unittest.TestCase):
             for boundary in ("pre-read", "selector"):
                 with self.subTest(role=role, boundary=boundary):
                     selector = MagicMock()
-                    selector.__enter__.return_value.select.return_value = []
-                    with (patch.object(publication.time, "monotonic", return_value=30 if boundary == "pre-read" else 29),
+                    now = 30 if boundary == "pre-read" else 29
+
+                    def select(*, timeout):
+                        nonlocal now
+                        now = 30
+                        return []
+
+                    selector.__enter__.return_value.select.side_effect = select
+                    with (patch.object(publication.time, "monotonic", side_effect=lambda: now),
                           patch.object(publication.selectors, "DefaultSelector", return_value=selector) as opened):
                         if role is None:
                             with self.assertRaises(observe.Refusal) as failure:
@@ -411,6 +418,290 @@ class BoundProcessDeadlineControls(unittest.TestCase):
         with self.assertRaises(observe.Refusal) as failure:
             actor.accept("unexpected actor message")
         self.assertNotIsInstance(failure.exception, bound.BoundActorDeadline)
+
+    def bound_producer(self, route="campaign"):
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock
+
+        import bound_reservation as bound
+
+        run = SimpleNamespace(args=SimpleNamespace(home=Path("/synthetic")))
+        case = SimpleNamespace(root=Path("/synthetic/case"))
+        producer = bound.actor_type()(run, case, route, "bound-inspection-first")
+        producer.process = MagicMock(pid=41)
+        producer.process.poll.return_value = None
+        producer.process.stdin.write.return_value = len(b"continue\n")
+        producer.deadline = 130
+        return producer
+
+    def assert_cutoff(self, phase, cutoff, action, *, route="campaign"):
+        import bound_reservation as bound
+        from bound_receipt import deadline_refusal, STEPS
+
+        with self.assertRaises(bound.BoundActorDeadline) as raised:
+            action()
+        error = raised.exception
+        preceding = 3 if route == "campaign" else 4
+        self.assertEqual(error.role, "producer")
+        self.assertEqual(deadline_refusal(error.role, STEPS[:preceding],
+                                         route=error.route, phase=error.phase, cutoff=error.cutoff),
+                         f"bound-actor-deadline-producer-{route}-{phase}-{cutoff}")
+
+    def test_bound_launch_readiness_includes_the_original_launch_to_attestation_allowance(self):
+        from unittest.mock import patch
+
+        import ordinary_publication as publication
+
+        for finished_at in (129.999, 130):
+            with self.subTest(finished_at=finished_at):
+                producer = self.bound_producer()
+                producer.run.args.executable = "/synthetic/image"
+                producer.run.image = object()
+                now = 10
+
+                def attest(*, fresh):
+                    nonlocal now
+                    self.assertTrue(fresh)
+                    now = finished_at
+
+                process = producer.process
+                process.wait.return_value = 0
+                producer.buffer = bytearray(b"running 1 test\nINSPECTION ready -\n")
+                with (patch.object(producer.run, "principal", create=True),
+                      patch.object(producer.case, "locations_current", create=True),
+                      patch.object(publication.subprocess, "Popen", return_value=process),
+                      patch.object(publication.os, "set_blocking"),
+                      patch.object(publication.time, "monotonic", side_effect=lambda: now),
+                      patch.object(publication.observe, "exited", return_value=True),
+                      patch.object(publication.os, "killpg"),
+                      patch.object(publication.Actor, "attest", side_effect=attest)):
+                    if finished_at < 130:
+                        self.assertIs(producer.__enter__(), producer)
+                        process.wait.assert_not_called()
+                    else:
+                        self.assert_cutoff("readiness", "verify", producer.__enter__)
+                        process.wait.assert_called_once_with(timeout=5)
+                self.assertEqual(producer.deadline, 130)
+
+    def test_bound_producer_rejects_late_buffered_lines_and_preserves_known_invalid_output(self):
+        from unittest.mock import patch
+
+        import ordinary_publication as publication
+
+        producer = self.bound_producer()
+        producer.buffer = bytearray(b"INSPECTION ready -\nsecond\n")
+        with patch.object(publication.time, "monotonic", return_value=129.999):
+            self.assertEqual(producer.line(), "INSPECTION ready -")
+        with patch.object(publication.time, "monotonic", return_value=130):
+            self.assert_cutoff("readiness", "read", producer.line)
+        self.assertEqual(producer.buffer, b"second\n")
+
+        producer.buffer = bytearray(b"\xff\n")
+        with patch.object(publication.time, "monotonic", return_value=129.999):
+            with self.assertRaisesRegex(observe.Refusal, "^ORDINARY_ACTOR$"):
+                producer.line()
+
+    def test_bound_producer_checks_before_consuming_post_selector_output_and_after_read(self):
+        from unittest.mock import MagicMock, patch
+
+        import ordinary_publication as publication
+
+        for boundary in ("missing-response", "ready-at-cutoff", "read-at-cutoff", "before-cutoff"):
+            with self.subTest(boundary=boundary):
+                producer = self.bound_producer()
+                now = 129.5
+                selector = MagicMock()
+
+                def select(*, timeout):
+                    nonlocal now
+                    self.assertEqual(timeout, 0.5)
+                    if boundary in ("missing-response", "ready-at-cutoff"):
+                        now = 130
+                    return [] if boundary == "missing-response" else [object()]
+
+                def read(*args):
+                    nonlocal now
+                    now = 130 if boundary == "read-at-cutoff" else 129.999
+                    return b"INSPECTION ready -\n"
+
+                selector.__enter__.return_value.select.side_effect = select
+                with (patch.object(publication.time, "monotonic", side_effect=lambda: now),
+                      patch.object(publication.selectors, "DefaultSelector", return_value=selector),
+                      patch.object(publication.os, "read", side_effect=read) as os_read):
+                    if boundary == "before-cutoff":
+                        self.assertEqual(producer.line(), "INSPECTION ready -")
+                    else:
+                        self.assert_cutoff("readiness", "read", producer.line)
+                    self.assertEqual(os_read.call_count, int(boundary in ("read-at-cutoff", "before-cutoff")))
+
+    def test_bound_producer_commit_is_pending_only_after_the_command_flush_succeeds(self):
+        from unittest.mock import patch
+
+        import ordinary_publication as publication
+
+        for boundary in ("entry", "poll", "write", "flush", "pending"):
+            with self.subTest(boundary=boundary):
+                producer = self.bound_producer()
+                now = 130 if boundary == "entry" else 129.999
+
+                def cross_at(stage, result):
+                    def action(*args):
+                        nonlocal now
+                        if stage == boundary:
+                            now = 130
+                        return result
+                    return action
+
+                process = producer.process
+                process.poll.side_effect = cross_at("poll", None)
+                process.stdin.write.side_effect = cross_at("write", len(b"continue\n"))
+                process.stdin.flush.side_effect = cross_at("flush", None)
+                with patch.object(publication.time, "monotonic", side_effect=lambda: now):
+                    if boundary == "pending":
+                        producer.reply(phase="commit")
+                        now = 130
+                        self.assert_cutoff("commit", "read", producer.line)
+                    else:
+                        self.assert_cutoff("commit", "command", lambda: producer.reply(phase="commit"))
+                self.assertEqual(process.stdin.write.call_count, int(boundary in ("write", "flush", "pending")))
+                self.assertEqual(process.stdin.flush.call_count, int(boundary in ("flush", "pending")))
+
+    def test_bound_producer_reports_the_actual_prior_choice_pending_when_reading_stops(self):
+        from unittest.mock import patch
+
+        import bound_reservation as bound
+        import ordinary_publication as publication
+
+        previous = ("INSPECTION stale-refused -", "INSPECTION sibling-refused -")
+        for index, phase in enumerate(("stale-choice", "sibling-choice", "current-request")):
+            with self.subTest(phase=phase):
+                producer = self.bound_producer()
+                producer.buffer = bytearray("".join(line + "\n" for line in previous[:index]), "ascii")
+                now = 129.999
+                process = producer.process
+
+                def select(*, timeout):
+                    nonlocal now
+                    self.assertGreater(timeout, 0)
+                    now = 130
+                    return []
+
+                with (patch.object(publication.time, "monotonic", side_effect=lambda: now),
+                      patch.object(publication.Actor, "attest"),
+                      patch.object(publication.selectors, "DefaultSelector") as selector):
+                    selector.return_value.__enter__.return_value.select.side_effect = select
+                    self.assert_cutoff(phase, "read",
+                                       lambda: bound.prior_choices_refused(producer, digest(ORIGINAL), lambda: None))
+                self.assertEqual(process.stdin.flush.call_count, index + 1)
+
+    def test_bound_producer_final_completion_is_separate_from_the_campaign_answer(self):
+        from unittest.mock import patch
+
+        import ordinary_publication as publication
+
+        producer = self.bound_producer()
+        producer.buffer = bytearray(b"INSPECTION answered -\n")
+        with (patch.object(publication.Actor, "attest"),
+              patch.object(publication.time, "monotonic", return_value=129.999)):
+            producer.reply(phase="answer")
+            producer.paused("answered")
+
+        with patch.object(publication.time, "monotonic", return_value=130):
+            self.assert_cutoff("completion", "command", producer.finish)
+        producer.process.stdin.write.assert_called_once_with(b"continue\n")
+
+    def test_bound_producer_retirement_uses_only_remaining_time_and_checks_successful_exit_observation(self):
+        import subprocess
+        from unittest.mock import patch
+
+        import ordinary_publication as publication
+
+        for route in ("campaign", "panta"):
+            for boundary in ("ordinary-timeout", "allowance-timeout", "wait-return", "exit-observation", "success"):
+                with self.subTest(route=route, boundary=boundary):
+                    producer = self.bound_producer(route)
+                    producer.point = "before-reply" if route == "panta" else "answered"
+                    producer.eof = True
+                    process = producer.process
+                    process.returncode = 0 if route == "campaign" else -publication.signal.SIGKILL
+                    if route == "campaign":
+                        producer.buffer = bytearray(
+                            b"FIRST RESERVATION COMPLETE\n" + producer.test_prefix.encode() + b"ok\n"
+                            b"test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; "
+                            b"finished in 0.00s\n"
+                        )
+                    now = 124 if boundary == "ordinary-timeout" else 128.75
+
+                    def wait(*, timeout):
+                        nonlocal now
+                        if boundary in ("ordinary-timeout", "allowance-timeout"):
+                            now += timeout
+                            raise subprocess.TimeoutExpired("synthetic", timeout)
+                        if boundary == "wait-return":
+                            now = 130
+                        return process.returncode
+
+                    def exited(_):
+                        nonlocal now
+                        if boundary == "exit-observation":
+                            now = 130
+                        return True
+
+                    process.wait.side_effect = wait
+                    finish = producer.finish if route == "campaign" else producer.interrupt
+                    with (patch.object(publication.Actor, "attest"),
+                          patch.object(publication.os, "killpg") as kill,
+                          patch.object(publication.observe, "exited", side_effect=exited) as observed,
+                          patch.object(publication.time, "monotonic", side_effect=lambda: now)):
+                        if boundary == "ordinary-timeout":
+                            with self.assertRaises(subprocess.TimeoutExpired):
+                                finish()
+                        elif boundary in ("wait-return", "exit-observation", "allowance-timeout"):
+                            cutoff = "verify" if boundary == "exit-observation" else "wait"
+                            self.assert_cutoff("retirement", cutoff, finish, route=route)
+                        else:
+                            finish()
+                    process.wait.assert_called_once_with(timeout=5 if boundary == "ordinary-timeout" else 1.25)
+                    self.assertEqual(kill.call_count, int(route == "panta"))
+                    self.assertEqual(observed.call_count, int(boundary in ("exit-observation", "success")))
+
+    def test_planned_panta_interruption_requires_fresh_attestation_within_the_allowance(self):
+        from unittest.mock import patch
+
+        import ordinary_publication as publication
+
+        producer = self.bound_producer("panta")
+        producer.point = "before-reply"
+        now = 129.999
+
+        def attest(fresh=False):
+            nonlocal now
+            now = 130
+
+        with (patch.object(publication.Actor, "attest", side_effect=attest) as attested,
+              patch.object(publication.os, "killpg") as kill,
+              patch.object(publication.time, "monotonic", side_effect=lambda: now)):
+            self.assert_cutoff("interruption", "verify", producer.interrupt, route="panta")
+        attested.assert_called_once()
+        kill.assert_not_called()
+        producer.process.wait.assert_not_called()
+
+    def test_forced_teardown_keeps_its_independent_five_seconds_after_a_command_refusal(self):
+        from unittest.mock import patch
+
+        import ordinary_publication as publication
+
+        producer = self.bound_producer()
+        with (patch.object(publication.time, "monotonic", return_value=130),
+              patch.object(publication.os, "killpg") as kill,
+              patch.object(publication.observe, "exited", return_value=True)):
+            self.assert_cutoff("commit", "command", lambda: producer.reply(phase="commit"))
+            producer.cleanup()
+        kill.assert_called_once_with(41, publication.signal.SIGKILL)
+        producer.process.wait.assert_called_once_with(timeout=5)
+        producer.process.stdin.close.assert_called_once()
+        producer.process.stdout.close.assert_called_once()
 
     def test_inspection_first_records_the_failed_check_before_actor_teardown(self):
         from contextlib import contextmanager

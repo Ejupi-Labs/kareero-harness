@@ -99,3 +99,43 @@ class BoundReceiptControls(unittest.TestCase):
                 self.verify(cleanup=cleanup, raw=raw, refusal=refusal)
         with self.assertRaises(observe.Refusal):
             self.verify(cleanup={**cleanup, "actorsRetired": True}, raw=encode(payload), refusal=refusal)
+
+    def test_inspection_first_producer_refusals_have_only_reachable_phases_and_cutoffs(self):
+        from bound_receipt import eligible_refusals
+
+        common = {
+            "readiness": ("read", "verify"),
+            "confirmations": ("command", "read", "verify"),
+            "stale-choice": ("command", "read", "verify"),
+            "sibling-choice": ("command", "read", "verify"),
+            "current-request": ("command", "read", "verify"),
+            "materials-hold": ("command", "read"),
+            "proposal": ("read", "verify"),
+            "commit": ("command", "read", "verify"),
+            "release": ("command", "read", "verify"),
+        }
+        route_phases = {
+            "campaign": {"answer": ("command", "read", "verify"), "completion": ("command", "read"),
+                         "retirement": ("wait", "verify")},
+            "panta": {"interruption": ("command", "verify"), "retirement": ("read", "wait", "verify")},
+        }
+        base = "bound-actor-deadline-producer"
+        for preceding, route in ((3, "campaign"), (4, "panta")):
+            with self.subTest(route=route):
+                prefix = STEPS[:preceding]
+                expected = {
+                    f"{base}-{route}-{phase}-{cutoff}"
+                    for phase, cutoffs in {**common, **route_phases[route]}.items()
+                    for cutoff in cutoffs
+                }
+                actual = {category for category in eligible_refusals(prefix) if category.startswith(base)}
+                self.assertEqual(actual, expected)
+                self.assertFalse(any(category.startswith(base) for category in eligible_refusals(
+                    (*prefix[:1], *reversed(prefix[1:]))
+                )))
+                for category in expected:
+                    payload = {key: value for key, value in self.payload.items() if key != "counts"}
+                    payload.update(outcome="INCOMPLETE", lastStep=prefix[-1], cleanup=False, refusal=category)
+                    raw = (json.dumps(payload, sort_keys=True, separators=(",", ":")) + "\n").encode("ascii")
+                    cleanup = dict.fromkeys(CLEAN, False)
+                    self.assertEqual(self.verify(trace=prefix, raw=raw, cleanup=cleanup, refusal=category), payload)
