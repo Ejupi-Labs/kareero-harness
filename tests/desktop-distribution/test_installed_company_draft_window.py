@@ -137,6 +137,98 @@ class CompanyDraftWindowTests(unittest.TestCase):
         self.assertEqual(keys, ['Return'])
         self.assertFalse(app._word_draft_exact_inventory)
 
+    def test_discard_preserves_the_saved_note_on_the_same_employer(self):
+        for fault in ('none', 'other text', 'another employer', 'new privacy', 'ambiguous decision', 'missing body',
+                      'incomplete question', 'lost unsaved words', 'changed decision'):
+            with self.subTest(fault=fault):
+                self.exercise_discard(fault)
+
+    def exercise_discard(self, fault):
+        app = Mock()
+        app._word_draft_exact_inventory = False
+        company = driver.company_heading(driver.ORIGINAL)
+        step, written = 0, False
+        keys = []
+        focus = ('Edit note', 'Your private note', 'Your private note', 'Prepare an open application',
+                 'Keep editing', 'Your private note', 'Cancel', 'Keep editing', 'Discard changes', 'Edit note')
+        actions = ('Return', 'ctrl+a', 'Tab', 'Return', 'Return', 'Tab', 'Return', 'Tab', 'Return')
+
+        def key(value):
+            nonlocal step
+            self.assertEqual(value, actions[step])
+            step += 1
+            keys.append(value)
+
+        def write(owner, value):
+            nonlocal written
+            self.assertIs(owner, app)
+            self.assertEqual((step, value, written), (2, driver.UNSAVED, False))
+            written = True
+
+        app.key.side_effect = key
+        note = (0, 1)
+
+        def item(path, role, name, identity):
+            result = {**row(path, role, name), 'identity': identity}
+            if name == focus[step]:
+                result['states'].add('FOCUSED')
+            return result
+
+        def snapshot(*_args, **_kwargs):
+            result = [item((0,), 'landmark', driver.COMPANY_REGION, 'company'),
+                      item((0, 0), 'heading', company, 'title'),
+                      item(note, 'landmark', driver.NOTE_REGION, 'note'),
+                      item((*note, 0), 'heading', driver.NOTE_REGION, 'note-title'),
+                      item((*note, 1), 'paragraph', company, 'employer'),
+                      item((*note, 2), 'paragraph', driver.NOTE_PRIVACY, 'privacy')]
+            if step in (0, 9):
+                value = driver.UNSAVED if step == 9 and fault == 'other text' else driver.NOTE
+                if step != 9 or fault != 'missing body':
+                    result.append(item((*note, 3), 'paragraph', value, 'body'))
+                if step == 9 and fault == 'another employer':
+                    result[0]['identity'] = 'another'
+                if step == 9 and fault == 'new privacy':
+                    result[5]['identity'] = 'replacement'
+                names = ('Edit note', 'Remove note', 'Close private note')
+            elif step in (4, 7, 8):
+                if step != 8 or fault != 'incomplete question':
+                    result.append(item((*note, 3), 'paragraph', 'Discard your unsaved note changes?', 'prompt'))
+                names = ('Keep editing', 'Discard changes')
+                if step == 8 and fault == 'ambiguous decision':
+                    names += ('Leave without checking',)
+                if step == 8 and fault == 'changed decision':
+                    result[4]['identity'] = 'other employer'
+            else:
+                field = item((*note, 3), 'entry', 'Your private note', 'field' if step < 4 else 'return')
+                value = driver.UNSAVED if written else driver.NOTE
+                if step == 6 and fault == 'lost unsaved words':
+                    value = driver.NOTE
+                field.update(raw_note=value, description=company + ' ' + driver.NOTE_PRIVACY,
+                             note_description_targets=('employer', 'privacy'))
+                field['states'].add('EDITABLE')
+                result.append(field)
+                names = ('Save note', 'Cancel')
+            result.extend(item((*note, i + 4), 'push button', name, name) for i, name in enumerate(names))
+            result.append(item((0, 2), 'push button', 'Prepare an open application', 'prepare'))
+            return result
+
+        with (patch.object(driver, 'snapshot', side_effect=snapshot), patch.object(driver, 'keyboard'),
+              patch.object(driver, 'write_note_text', side_effect=write),
+              patch.object(driver, 'await_destination', return_value=('note', note)),
+              patch.object(driver.time, 'sleep')):
+            with driver.exact_inventory(app):
+                if fault == 'none':
+                    driver.discard_private_edit(app, company)
+                else:
+                    stage = {'lost unsaved words': 'cancel', 'ambiguous decision': 'discard',
+                             'changed decision': 'discard', 'incomplete question': 'discard'}.get(fault, 'original')
+                    with self.assertRaisesRegex(CheckFailure, '^company-draft-private-edit-' + stage + '$'):
+                        driver.discard_private_edit(app, company)
+        self.assertTrue(written)
+        length = {'lost unsaved words': 6, 'changed decision': 8, 'ambiguous decision': 8,
+                  'incomplete question': 8}.get(fault, len(actions))
+        self.assertEqual(keys, list(actions[:length]))
+
     def native_tree(self):
         def node(*children, owner=7):
             item = Mock()
