@@ -39,10 +39,15 @@ WRITING_FORM_REFUSALS = {
     "writing-add", "writing-text", "writing-italian", "writing-review", "writing-save-confirmation",
     "writing-italian-binding", "writing-italian-focus", "writing-italian-visibility", "writing-italian-readback",
 }
+WINDOW_CLOSE_REFUSALS = {
+    "window-close-already-closed", "window-close-timeout", "window-close-exit", "window-close-group",
+    "window-close-descendants", "window-close-image", "window-close-unclosed",
+}
 REASONS = {"complete", "first-use-unavailable", "account-preflight", "package-verification", "occupied-workspace",
            "session-start", "window-start", "window-identity", "accessibility-unavailable", "control-unavailable",
            "review-association", "setup-unavailable", "enrollment-unavailable", "writing-unavailable",
            "native-state", "window-close", "scope-retirement", "unexpected-failure", "carrier-incomplete"}
+REASONS |= WINDOW_CLOSE_REFUSALS
 PIN_LENGTHS = {"sourceRevision": 40, "tree": 40, "archiveSha256": 64, "desktopSha256": 64}
 MAX_OUTPUT = 16384
 RESULT_NAME = "installed-applicant-result.json"
@@ -153,6 +158,8 @@ def valid_receipt(receipt, route, pins, returncode):
         return None
     reason, outcome = receipt["reason"], receipt["outcome"]
     if not isinstance(reason, str) or reason not in reasons(route):
+        return None
+    if reason in WINDOW_CLOSE_REFUSALS and outcome != "FAIL":
         return None
     if reason in WRITING_FORM_REFUSALS:
         at_review = expected[:expected.index("empty-visible") + 1]

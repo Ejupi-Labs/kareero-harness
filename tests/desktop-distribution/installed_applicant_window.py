@@ -351,7 +351,7 @@ class Desktop:
             app = Window(process, generation, self.image, self.digest)
             app.ready()
             yield app
-            require(app.closed, "window-close")
+            require(app.closed, "window-close-unclosed")
         finally:
             if not app or not app.closed:
                 force_group(process)
@@ -661,16 +661,37 @@ class Window:
         self.read_direction(direction, expected_time)
 
     def close(self):
-        require(not self.closed, "window-close")
+        require(not self.closed, "window-close-already-closed")
         self.descendants.update(owned_descendants(self.process.pid))
         self.key("Alt+F4")
         try:
-            require(self.process.wait(timeout=18) == 0, "window-close")
+            status = self.process.wait(timeout=18)
         except subprocess.TimeoutExpired:
-            raise CheckFailure("window-close") from None
+            raise CheckFailure("window-close-timeout") from None
+        except (OSError, ValueError):
+            raise CheckFailure("window-close-exit") from None
+        require(type(status) is int and status == 0, "window-close-exit")
+
+        def original_group_gone():
+            try:
+                return group_gone(self.process.pid)
+            except OSError:
+                raise CheckFailure("window-close-group") from None
+
+        def original_descendants_gone():
+            try:
+                return descendants_gone(self.descendants)
+            except (OSError, IndexError, ValueError):
+                raise CheckFailure("window-close-descendants") from None
+
         deadline = time.monotonic() + 8
-        while (not group_gone(self.process.pid) or not descendants_gone(self.descendants)) and time.monotonic() < deadline:
+        while (not original_group_gone() or not original_descendants_gone()) and time.monotonic() < deadline:
             time.sleep(0.1)
-        require(group_gone(self.process.pid) and descendants_gone(self.descendants)
-                and sha(self.image.read_bytes()) == self.digest, "window-close")
+        require(original_group_gone(), "window-close-group")
+        require(original_descendants_gone(), "window-close-descendants")
+        try:
+            image_matches = sha(self.image.read_bytes()) == self.digest
+        except OSError:
+            raise CheckFailure("window-close-image") from None
+        require(image_matches, "window-close-image")
         self.closed = True
