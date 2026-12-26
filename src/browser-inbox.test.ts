@@ -4,7 +4,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mountApp } from './main';
 import { revealWorkspaceControl, watchReadingPosition } from './workspace-focus';
 import { mountBrowserInbox, mountGoalBrowserListings } from './browser-inbox';
-import { createBrowserInbox, type BrowserListing } from './browser-listings';
+import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
+import { browserAssessmentId, createBrowserInbox, type BrowserListing } from './browser-listings';
 import type { Goal, GoalAdapter } from './local-goals';
 
 const preciseTime = (goal: Goal) => new Intl.DateTimeFormat(undefined, {
@@ -25,7 +26,8 @@ const settle = () => new Promise(resolve => setTimeout(resolve, 0));
 const cleanup: (() => void)[] = [];
 afterEach(() => { for (const dispose of cleanup.splice(0)) dispose(); document.body.replaceChildren(); });
 
-function setup(mode: 'ok' | 'lost' | 'read-error' | 'busy' | 'silent' = 'ok') {
+function setup(mode: 'ok' | 'lost' | 'read-error' | 'busy' | 'silent' = 'ok',
+  children: Pick<NonNullable<Parameters<typeof mountApp>[1]>, 'readCampaignShortlist' | 'careerDocumentsInvoke'> = {}) {
   const root = document.createElement('div');
   document.body.append(root);
   let pending: BrowserListing | null = listing;
@@ -60,7 +62,7 @@ function setup(mode: 'ok' | 'lost' | 'read-error' | 'busy' | 'silent' = 'ok') {
     return target;
   };
   const click = async (label: string) => { button(label).click(); await settle(); };
-  cleanup.push(mountApp(root, { entrance: false, adapter: goals, inboxAdapter: createBrowserInbox(native, mode === 'silent' ? 8 : 10_000) }).dispose);
+  cleanup.push(mountApp(root, { entrance: false, adapter: goals, ...children, inboxAdapter: createBrowserInbox(native, mode === 'silent' ? 8 : 10_000) }).dispose);
   async function pickEarlier() {
     await click('Choose a goal');
     await click('Show more goals');
@@ -96,6 +98,118 @@ describe('reviewing a listing received from the browser', () => {
     await view.click('Browser inbox');
     expect(view.root.textContent).toContain('No browser listing is waiting');
   });
+
+  it.each(['the linked listing', 'another goal', 'another receipt', 'a replacement excerpt', 'a replacement URL'] as const)(
+    'keeps a browser packet apart from a same-title Campaign CV when it receives %s', async answer => {
+      const attached = { goalId: first.id, vacancyId: browserAssessmentId(listing) };
+      const documentCalls = vi.fn(async () => { throw new Error('No sourced document was selected'); });
+      const packetReads: { command: string; args: unknown }[] = [];
+      const goalReads: unknown[] = [];
+      const unexpected: string[] = [];
+      const posting = (item: BrowserListing, goalId: string) => {
+        const scope = { goalId, vacancyId: browserAssessmentId(item) };
+        return {
+          selection: { ...scope, postingIndex: null, revision: 'a'.repeat(64) },
+          source: { ...scope, goalTitle: first.title, listingTitle: item.payload.title,
+            listingId: item.payload.source.listingId, provider: 'Browser', postingIndex: null, source: null,
+            observedAt: item.payload.observedAt, lastCheckedAt: null, referenceState: 'attached',
+            advertisedType: null, browserObservation: item },
+        };
+      };
+      mockIPC((command, args) => {
+        switch (command) {
+          case 'list_assessment_postings':
+          case 'list_vacancy_assessments':
+          case 'get_packet_context': {
+            packetReads.push({ command, args });
+            if (command === 'list_assessment_postings') return [posting(listing, first.id)];
+            if (command === 'list_vacancy_assessments') return [];
+            const item = structuredClone(listing);
+            if (answer === 'another receipt') item.commitReceiptId = second.id;
+            if (answer === 'a replacement excerpt') item.payload.excerpt = 'Changed job and team.';
+            if (answer === 'a replacement URL') item.payload.source.originalUrl += '?changed';
+            const goalId = answer === 'another goal' ? second.id : first.id;
+            return { postings: [posting(item, goalId)], facts: [], history: [] };
+          }
+          case 'list_goal_manual_listings': return [];
+          case 'list_goal_vacancies':
+            goalReads.push(args);
+            return { vacancies: [] };
+          case 'get_goal_search':
+          case 'return_to_goal_search': return null;
+          default:
+            unexpected.push(command);
+            throw new Error('Unexpected request in the browser visit');
+        }
+      }, { shouldMockEvents: true });
+      const view = setup('ok', {
+        careerDocumentsInvoke: documentCalls,
+        readCampaignShortlist: async goalId => ({
+          goalId, otherDecisions: [], eligible: [{
+            campaignId: '00000000-0000-4000-8000-000000000077', assessmentId: '00000000-0000-4000-8000-000000000078',
+            title: listing.payload.title, disposition: 'eligible', rank: 1, sourceHost: 'boards.greenhouse.io',
+            findings: [], location: null, holds: [], unresolvedCitations: [],
+          }],
+        }),
+      });
+      cleanup.push(clearMocks);
+      await settle();
+      await view.click('Browser inbox');
+      await view.pickEarlier();
+      expect(view.assigned.get(first.id)).toEqual([listing]);
+      expect(view.assigned.has(second.id)).toBe(false);
+      await view.click('Back');
+      await view.click('Find an earlier goal');
+      await view.click('Show more goals');
+      const earlier = view.root.querySelector<HTMLButtonElement>(`[data-action="open-earlier-goal"][data-goal-id="${first.id}"]`)!;
+      earlier.focus(); earlier.click(); await settle();
+      const namesake = view.root.querySelector<HTMLElement>('.goal-shortlist')!;
+      expect(namesake.textContent).toContain(listing.payload.title);
+      expect(namesake.textContent).toContain('Prepare application');
+      const group = view.root.querySelector<HTMLDetailsElement>('.browser-shelf details')!;
+      group.open = true;
+      const button = (label: string) => {
+        const control = [...group.querySelectorAll('button')].find(item => item.textContent === label);
+        if (!control) throw new Error('Missing browser action ' + label);
+        return control;
+      };
+      const press = async (label: string) => {
+        const control = button(label);
+        control.focus(); control.click(); await settle();
+      };
+      expect(button('Assess for this goal').getAttribute('aria-label')).toContain(listing.payload.title);
+      await press('Assess for this goal');
+      expect(group.textContent).toContain(listing.commitReceiptId);
+      expect(group.textContent).toContain(listing.payload.source.originalUrl);
+      await press('Back to vacancy');
+      expect(button('Prepare or reopen CV and letter').getAttribute('aria-label')).toContain('from your browser');
+      await press('Prepare or reopen CV and letter');
+      const review = group.querySelector<HTMLElement>('.packet-editor')!;
+      expect(review.querySelector('h2')?.textContent).toBe('Application packet');
+      if (answer === 'the linked listing') {
+        expect(review.querySelector('h3')?.textContent).toBe(listing.payload.title);
+        expect(review.textContent).toContain(first.title + ' · Browser');
+        expect(review.textContent).toContain(listing.payload.source.originalUrl);
+        expect(review.textContent).toContain(listing.commitReceiptId);
+        expect(review.textContent).toContain(listing.payload.observedAt);
+        expect(review.textContent).toContain(listing.payload.excerpt!);
+        expect(review.querySelector('a, iframe')).toBeNull();
+        expect(review.querySelector('textarea')).not.toBeNull();
+      } else {
+        expect(review.textContent).toContain('Load packet');
+        expect(review.querySelector('textarea')).toBeNull();
+        expect(review.querySelector('h3')).toBeNull();
+      }
+      expect(view.root.querySelector('[data-packet-focus], .campaign-cv-draft')).toBeNull();
+      await press('Back to listing');
+      expect(document.activeElement).toBe(button('Prepare or reopen CV and letter'));
+      expect(packetReads).toEqual(['list_assessment_postings', 'list_vacancy_assessments', 'get_packet_context']
+        .map(command => ({ command, args: { input: attached } })));
+      expect(view.native.mock.calls.filter(([name]) => name === 'assign_browser_listing')).toHaveLength(1);
+      expect(goalReads).toEqual([{ input: { goalId: first.id } }]);
+      expect(documentCalls).not.toHaveBeenCalled();
+      expect(unexpected).toEqual([]);
+    });
 
   it('recovers the exact linked item after a lost response without writing twice', async () => {
     const view = setup('lost');
@@ -603,7 +717,7 @@ describe('saved listings from the browser', () => {
     toggle.click();
     toggle.focus();
     await settle();
-    for (const action of ['Assess for this goal', 'Prepare application packet']) {
+    for (const action of ['Assess for this goal', 'Prepare or reopen CV and letter']) {
       const controls = [...group.querySelectorAll('button')].filter(button => button.textContent === action);
       expect(controls).toHaveLength(2);
       const names = controls.map(button => button.getAttribute('aria-label'));

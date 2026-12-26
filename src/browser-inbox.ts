@@ -211,19 +211,23 @@ export function mountGoalBrowserListings(
     actions.className = 'actions saved-actions';
     const open = (kind: 'assessment' | 'packet') => {
       if (!live || busy || assessment || !group.isConnected || body.hidden || !body.contains(article)) return;
-      returnTo = { item, kind };
+      const retainedItem = structuredClone(item);
+      returnTo = { item: retainedItem, kind };
       const review = doc.createElement('section');
       review.className = 'vacancy-search';
       body.replaceChildren(review);
-      const mount = kind === 'packet' ? mountApplicationPacket : mountVacancyAssessment;
-      assessment = mount(review, { goalId, vacancyId: browserAssessmentId(item) }, () => {
-        if (!live) return;
+      const scope = { goalId, vacancyId: browserAssessmentId(retainedItem) };
+      const back = () => {
+        if (!live || !body.contains(review)) return;
         const owner = doc.activeElement;
         void refresh(owner instanceof HTMLElement && review.contains(owner) ? owner : undefined);
-      });
+      };
+      assessment = kind === 'packet'
+        ? mountApplicationPacket(review, scope, back, undefined, undefined, { origin: 'goal', listing: retainedItem })
+        : mountVacancyAssessment(review, scope, back);
     };
     const assess = control(doc, 'Assess for this goal', () => open('assessment'));
-    const packet = control(doc, 'Prepare application packet', () => open('packet'));
+    const packet = control(doc, 'Prepare or reopen CV and letter', () => open('packet'));
     for (const button of [assess, packet]) {
       button.setAttribute('aria-label', `${button.textContent} for ${item.payload.title}, from your browser, ${label}`);
     }
@@ -236,7 +240,7 @@ export function mountGoalBrowserListings(
     decision.append(identity, actions);
     article.prepend(decision);
     body.append(article);
-    return returnTo && sameListing(returnTo.item, item) ? (returnTo.kind === 'packet' ? packet : assess) : null;
+    return returnTo && exactCapture(returnTo.item, item) ? (returnTo.kind === 'packet' ? packet : assess) : null;
   }
 
   async function refresh(owner?: HTMLElement) {
@@ -262,8 +266,10 @@ export function mountGoalBrowserListings(
       read.update(() => {
         body.replaceChildren();
         for (const [i, item] of items.entries()) target = renderRow(item, labels[i]) ?? target;
+        const missing = returnTo && target === toggle;
         returnTo = null;
-        report(items.length ? `${items.length} linked` : 'No browser listings linked to this goal.');
+        const count = items.length ? `${items.length} linked` : 'No browser listings linked to this goal.';
+        report(missing ? 'The previously opened Browser listing could not be matched. ' + count : count);
         if (!items.length) body.append('Review the browser inbox to link a listing to this goal.');
       });
     } catch {

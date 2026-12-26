@@ -146,6 +146,7 @@
   border-block-start: 1px solid var(--border);
 }
 .agent-assessment-identity { margin-block-start: .75rem; overflow-wrap: anywhere; }
+#agent-packet-reference { overflow-wrap: anywhere; }
 .agent-selected-work h4 { font-size: 1rem; margin-block: 0 .6rem; }
 .agent-selected-work .actions { gap: .75rem; }
 .agent-detail-heading .saved-caption { margin-block-start: .6rem; }
