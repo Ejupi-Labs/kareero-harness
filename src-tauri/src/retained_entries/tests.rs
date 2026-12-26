@@ -654,7 +654,7 @@ async fn retained_first_review_and_departure_remain_passive_for_direct_and_agent
 #[tokio::test]
 async fn retained_first_confirmation_dispatches_once_and_settles_after_entry_departure() {
     for agent in [false, true] {
-        exercise_retained_first_dispatch(agent, None).await;
+        exercise_retained_first_dispatch(agent, None, None, Some("10")).await;
     }
 }
 
@@ -662,8 +662,21 @@ async fn retained_first_confirmation_dispatches_once_and_settles_after_entry_dep
 async fn retained_first_prepoll_review_changes_keep_the_original_request_and_cold_page() {
     for agent in [false, true] {
         for replacement in [("", true), ("surveying", true), ("", false)] {
-            exercise_retained_first_dispatch(agent, Some(replacement)).await;
+            let snapshot = match replacement {
+                ("", true) => Some("2026-12-01T01:30:45.123+01:30"),
+                ("surveying", true) => Some("2026-12-01T00:00:00Z"),
+                _ => None,
+            };
+            exercise_retained_first_dispatch(agent, Some(replacement), snapshot, None).await;
         }
+    }
+}
+
+#[tokio::test]
+async fn retained_first_passive_reply_distinguishes_indefinite_provider_wait_from_no_wait() {
+    for agent in [false, true] {
+        exercise_retained_first_dispatch(agent, None, None, Some("18446744073709551616")).await;
+        exercise_retained_first_dispatch(agent, None, None, None).await;
     }
 }
 
@@ -686,7 +699,12 @@ fn released_first_json(
     serde_json::from_str(&body).unwrap()
 }
 
-async fn exercise_retained_first_dispatch(agent: bool, replacement: Option<(&str, bool)>) {
+async fn exercise_retained_first_dispatch(
+    agent: bool,
+    replacement: Option<(&str, bool)>,
+    snapshot: Option<&'static str>,
+    retry_header: Option<&'static str>,
+) {
     use panta_source::{
         ProviderFailure, RetainedFirstFailure, RetainedFirstOutcome, RetainedFirstResult,
         RetryDelay,
@@ -749,14 +767,22 @@ async fn exercise_retained_first_dispatch(agent: bool, replacement: Option<(&str
         arrived.send(()).unwrap();
         reply.recv_timeout(Duration::from_secs(3)).unwrap();
         if keep_original_page {
-            let body = br#"{"count":null,"page_count":2,"limit":5,"offset":0,"has_more":true,"next_offset":18,"snapshot_at":"2026-12-01T00:00:00Z","query":"synthetic engineer","interpreted_terms":["synthetic","engineer"],"query_truncated":false,"jobs":[{"id":"native-original","title":"Synthetic role","source_enabled":true,"location_class":"physical_ch","employment_type":"Internship","job_url":"https://example.invalid/match","source_url":"https://example.invalid/match"},{"id":"native-unresolved","title":"Synthetic lead","source_enabled":true,"location_class":"physical_ch","job_url":"https://example.invalid/unresolved","source_url":"https://example.invalid/unresolved"}]}"#;
+            let body = r#"{"count":null,"page_count":2,"limit":5,"offset":0,"has_more":true,"next_offset":18,"snapshot_at":"SNAPSHOT_FIXTURE","query":"synthetic engineer","interpreted_terms":["synthetic","engineer"],"query_truncated":false,"jobs":[{"id":"native-original","title":"Synthetic role","source_enabled":true,"location_class":"physical_ch","employment_type":"Internship","job_url":"https://example.invalid/match","source_url":"https://example.invalid/match"},{"id":"native-unresolved","title":"Synthetic lead","source_enabled":true,"location_class":"physical_ch","job_url":"https://example.invalid/unresolved","source_url":"https://example.invalid/unresolved"}]}"#.replace("SNAPSHOT_FIXTURE", snapshot.unwrap_or("not recorded"));
             write!(&socket,
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-Request-ID: first-observed\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                     body.len()).unwrap();
-            (&socket).write_all(body).unwrap();
+            (&socket).write_all(body.as_bytes()).unwrap();
             return;
         }
-        (&socket).write_all(b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 10\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+        if let Some(retry) = retry_header {
+            write!(&socket, "HTTP/1.1 429 Too Many Requests\r\nRetry-After: {retry}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+        } else {
+            (&socket)
+                .write_all(
+                    b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .unwrap();
+        }
     });
     tokio::time::timeout(Duration::from_secs(5), request)
         .await
@@ -860,7 +886,17 @@ async fn exercise_retained_first_dispatch(agent: bool, replacement: Option<(&str
             cold_reply["result"]["unresolvedLeads"][0]["reasons"][0],
             "engagement"
         );
-        assert_eq!(cold_reply["result"]["snapshotAt"], "2026-12-01T00:00:00Z");
+        let ordinary_snapshot = crate::vacancies::source_time(snapshot);
+        assert_eq!(
+            cold_reply["result"]["snapshotAt"],
+            serde_json::json!(ordinary_snapshot)
+        );
+        if snapshot == Some("2026-12-01T01:30:45.123+01:30") {
+            assert_eq!(
+                cold_reply["result"]["snapshotAt"],
+                "2026-12-01T00:00:45.123Z"
+            );
+        }
         assert!(cold_reply["result"]["receivedAt"].is_string());
         assert!(cold_reply["result"]["observedMs"].is_string());
         let serialized = cold_reply.to_string();
@@ -875,8 +911,28 @@ async fn exercise_retained_first_dispatch(agent: bool, replacement: Option<(&str
         }
     } else {
         assert_eq!(cold_reply["result"]["status"], "responseFailure");
-        assert_eq!(cold_reply["result"]["reason"], "rateLimited");
-        assert_eq!(cold_reply["result"]["wait"]["kind"], "until");
+        let result = &cold_reply["result"];
+        match retry_header {
+            Some("10") => {
+                let observed: i64 = result["observedMs"].as_str().unwrap().parse().unwrap();
+                assert_eq!(result["reason"], "rateLimited");
+                assert_eq!(
+                    result["wait"],
+                    serde_json::json!({
+                        "kind": "until",
+                        "deadlineMs": (observed + 10_001).to_string(),
+                    })
+                );
+            }
+            Some(_) => {
+                assert_eq!(result["reason"], "rateLimited");
+                assert_eq!(result["wait"], serde_json::json!({ "kind": "indefinite" }));
+            }
+            None => {
+                assert_eq!(result["reason"], "invalidBrief");
+                assert_eq!(result["wait"], serde_json::json!({ "kind": "none" }));
+            }
+        }
     }
     assert_eq!(original_files(&f.caller.profile), bytes);
     let original = cold.get(&f.caller, handle).unwrap();
@@ -891,29 +947,41 @@ async fn exercise_retained_first_dispatch(agent: bool, replacement: Option<(&str
                     reviewed.consent,
                     |result| {
                         if keep_original_page {
-                            assert!(matches!(
-                                result,
-                                RetainedFirstResult::Settled {
-                                    outcome: RetainedFirstOutcome::Page { .. },
-                                    ..
-                                }
-                            ));
+                            let RetainedFirstResult::Settled {
+                                outcome: RetainedFirstOutcome::Page { page, .. },
+                                ..
+                            } = result
+                            else {
+                                panic!("expected the original retained page");
+                            };
+                            // Storage keeps the source's civil time and offset. The reply
+                            // applies the same UTC presentation as the ordinary vacancy read.
+                            assert_eq!(page.snapshot_at.as_deref(), snapshot);
                         } else {
                             let RetainedFirstResult::Settled {
                                 observed,
-                                outcome: RetainedFirstOutcome::Failure {
-                                    failure: RetainedFirstFailure::Response {
-                                        failure: ProviderFailure::RateLimited(RetryDelay::Seconds(10)),
-                                        retry_at: Some(retry_at),
+                                outcome:
+                                    RetainedFirstOutcome::Failure {
+                                        failure:
+                                            RetainedFirstFailure::Response { failure, retry_at },
+                                        request_id: None,
                                     },
-                                    request_id: None,
-                                },
                             } = result
                             else {
-                                panic!("expected the original receiver's rate limit and retry deadline");
+                                panic!("expected the original receiver's recorded response");
                             };
-                            // The committed hold rounds outward from the observed millisecond.
-                            assert_eq!(retry_at, observed + 10_001);
+                            let expected = match retry_header {
+                                Some("10") => (
+                                    ProviderFailure::RateLimited(RetryDelay::Seconds(10)),
+                                    Some(observed + 10_001),
+                                ),
+                                Some(_) => (
+                                    ProviderFailure::RateLimited(RetryDelay::Indefinite),
+                                    Some(i64::MAX),
+                                ),
+                                None => (ProviderFailure::InvalidBrief, None),
+                            };
+                            assert_eq!((failure, retry_at), expected);
                         }
                         Ok(())
                     },
@@ -921,6 +989,51 @@ async fn exercise_retained_first_dispatch(agent: bool, replacement: Option<(&str
             },
         )
         .unwrap();
+    let stale = cold
+        .compute_first_result(&f.caller, handle, selection)
+        .unwrap();
+    let moved = if agent {
+        cold.transition(&f.caller, handle, Move::LeaveAgentView, |_, _| {
+            Err(Unavailable)
+        })
+        .unwrap()
+    } else {
+        let parent = cold
+            .transition(&f.caller, handle, Move::OpenAgent, check_session)
+            .unwrap();
+        cold.transition(
+            &f.caller,
+            Uuid::parse_str(&parent).unwrap(),
+            Move::OpenSearch,
+            |_, _| Err(Unavailable),
+        )
+        .unwrap()
+    };
+    let moved = Uuid::parse_str(&moved).unwrap();
+    assert!(
+        cold.release_first_result(&f.caller, moved, selection, stale)
+            .is_err()
+    );
+    if agent {
+        assert!(
+            cold.compute_first_result(&f.caller, moved, selection)
+                .is_err()
+        );
+    }
+    let handle = open_first_search(&f, &cold, agent);
+    let stale = cold
+        .compute_first_result(&f.caller, handle, selection)
+        .unwrap();
+    let other = f.open(&cold, f.other);
+    assert!(
+        cold.release_first_result(&f.caller, other, selection, stale)
+            .is_err()
+    );
+    assert!(
+        cold.compute_first_result(&f.caller, other, selection)
+            .is_err()
+    );
+    let handle = open_first_search(&f, &cold, agent);
     let stale = cold
         .compute_first_result(&f.caller, handle, selection)
         .unwrap();
