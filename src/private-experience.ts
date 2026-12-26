@@ -1,4 +1,5 @@
 import './private-experience.css';
+import { editableStart, focusBeforeReveal } from './workspace-focus';
 
 export type NoteTarget = { kind: 'company', evidence: string } | { kind: 'history', note: string };
 export type OpenNote = { status: 'ready', editor: string, text: string | null };
@@ -32,6 +33,38 @@ function control(text: string, activate: (event: MouseEvent) => void) {
   element.textContent = text;
   element.addEventListener('click', activate);
   return element;
+}
+
+/** Reveal this entry once. Subsequent scrolling and selection belong to the writer. */
+function revealCompanyNote(
+  field: HTMLTextAreaElement, employer: HTMLElement, privacy: HTMLElement, actions: HTMLElement,
+) {
+  const view = field.ownerDocument.defaultView;
+  const label = field.labels?.[0];
+  if (!view || !label || !field.form?.contains(label) || !field.form.contains(actions)) return;
+  const viewport = view.visualViewport;
+  const start = viewport?.offsetTop ?? 0;
+  const height = viewport?.height ?? view.innerHeight;
+  const bounds = field.getBoundingClientRect();
+  if (bounds.height <= 0 || height <= 0) return;
+  const ring = 6;
+  let top = employer.getBoundingClientRect().top;
+  let bottom = Math.max(bounds.bottom + ring, actions.getBoundingClientRect().bottom);
+  if (bottom - top > height) {
+    // When the whole group is taller than the viewport, keep the prompt and
+    // first writable line, extending upward through the original context.
+    top = Math.min(label.getBoundingClientRect().top, bounds.top - ring);
+    bottom = editableStart(bounds, view.getComputedStyle(field)) + ring;
+    for (const context of [privacy, employer]) {
+      const earlier = context.getBoundingClientRect().top;
+      if (bottom - earlier > height) break;
+      top = earlier;
+    }
+  }
+  const margin = Math.min(10, Math.max(0, (height - (bottom - top)) / 2));
+  const delta = top < start + margin ? Math.floor(top - start - margin)
+    : bottom > start + height - margin ? Math.ceil(bottom - start - height + margin) : 0;
+  if (delta) view.scrollTo({ top: view.scrollY + delta, behavior: 'instant' });
 }
 
 function validNote(text: string) {
@@ -175,7 +208,7 @@ export function mountPrivateExperience(options: {
     panel.querySelector<HTMLElement>('[data-note-focus]')?.focus();
   }
 
-  function render(focus = false, preferredAction?: string, outcome?: string, handoff?: EditorHandoff) {
+  function render(focus: boolean | 'enter-editor' = false, preferredAction?: string, outcome?: string, handoff?: EditorHandoff) {
     if (!live()) return;
     let editor: HTMLTextAreaElement | undefined;
     const content = doc.createDocumentFragment();
@@ -213,7 +246,7 @@ export function mountPrivateExperience(options: {
         view = 'editing';
         draft = note?.text ?? '';
         status.textContent = '';
-        render(true, undefined, undefined, captureEditorActivation?.(edit, event));
+        render('enter-editor', undefined, undefined, captureEditorActivation?.(edit, event));
       }, true);
       if (note.text !== null) action('Remove note', () => {
         view = 'remove';
@@ -234,7 +267,10 @@ export function mountPrivateExperience(options: {
         content.append(latest);
       }
       const form = document.createElement('form');
-      if (ordinary) form.setAttribute('aria-labelledby', employerLabel.id + ' ' + privacy.id);
+      if (ordinary) {
+        form.className = 'company-note-editor';
+        form.setAttribute('aria-labelledby', employerLabel.id + ' ' + privacy.id);
+      }
       const label = document.createElement('label');
       label.textContent = 'Your private note';
       const input = document.createElement('textarea');
@@ -305,7 +341,12 @@ export function mountPrivateExperience(options: {
     panel.setAttribute('aria-busy', active ? 'true' : 'false');
     if (ordinary) section.setAttribute('aria-busy', active ? 'true' : 'false');
     if (focus) {
-      if (preferred) preferred.focus();
+      if (focus === 'enter-editor' && ordinary && editor) {
+        if (!admitsControl(editor)) return;
+        focusBeforeReveal(editor);
+        if (doc.activeElement !== editor || !admitsControl(editor)) return;
+        revealCompanyNote(editor, employerLabel, privacy, actions);
+      } else if (preferred) preferred.focus();
       else focusPrimary();
       if (editor) handoff?.(editor);
     }

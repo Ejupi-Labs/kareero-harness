@@ -1,3 +1,10 @@
+/** Bottom edge of the first usable line, including the leading field inset. */
+export function editableStart(target: DOMRect, style: CSSStyleDeclaration) {
+  const lineHeight = Number.parseFloat(style.lineHeight) || (Number.parseFloat(style.fontSize) || 16) * 1.5;
+  const inset = (Number.parseFloat(style.paddingTop) || 0) + (Number.parseFloat(style.borderTopWidth) || 0);
+  return target.top + Math.max(44, inset + lineHeight);
+}
+
 /** Keep the entire ring and, when it fits, the associated label or decision in view. */
 export function revealWorkspaceControl(control: HTMLElement, context?: HTMLElement | null) {
   const view = control.ownerDocument.defaultView;
@@ -12,10 +19,7 @@ export function revealWorkspaceControl(control: HTMLElement, context?: HTMLEleme
   if (bottom - top > max - min && context?.hasAttribute('data-focus-editable-start')
       && control instanceof HTMLTextAreaElement) {
     // When the whole field cannot fit, keep the first line and its label together if possible.
-    const style = view.getComputedStyle(control);
-    const lineHeight = Number.parseFloat(style.lineHeight) || (Number.parseFloat(style.fontSize) || 16) * 1.5;
-    const inset = (Number.parseFloat(style.paddingTop) || 0) + (Number.parseFloat(style.borderTopWidth) || 0);
-    const start = target.top + Math.max(44, inset + lineHeight) + clearance;
+    const start = editableStart(target, view.getComputedStyle(control)) + clearance;
     const questionTop = Math.min(top, context.getBoundingClientRect().top - clearance);
     if (start - questionTop <= max - min) top = questionTop;
     bottom = Math.min(start, top + max - min);
@@ -175,14 +179,19 @@ export function restoringReadingPosition(target: HTMLElement) {
   return passiveFocus.has(target);
 }
 
+/** Let the caller position its group without scheduling a second reveal on focusin. */
+export function focusBeforeReveal(control: HTMLElement) {
+  passiveFocus.add(control);
+  try { control.focus({ preventScroll: true }); }
+  finally { passiveFocus.delete(control); }
+}
+
 /** Native focus changes can collapse a document selection even when both endpoints remain mounted. */
 export function focusWithoutMovingReadingPosition(control: HTMLElement) {
   const selection = control.ownerDocument.getSelection();
   const range = selection && !selection.isCollapsed && selection.anchorNode && selection.focusNode
     ? [selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset] as const : null;
-  passiveFocus.add(control);
-  try { control.focus({ preventScroll: true }); }
-  finally { passiveFocus.delete(control); }
+  focusBeforeReveal(control);
   if (range && selection?.isCollapsed && range[0].isConnected && range[2].isConnected) {
     selection.setBaseAndExtent(...range);
   }
