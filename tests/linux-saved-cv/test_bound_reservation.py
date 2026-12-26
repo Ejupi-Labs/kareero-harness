@@ -411,3 +411,71 @@ class BoundProcessDeadlineControls(unittest.TestCase):
         with self.assertRaises(observe.Refusal) as failure:
             actor.accept("unexpected actor message")
         self.assertNotIsInstance(failure.exception, bound.BoundActorDeadline)
+
+    def test_inspection_first_records_the_failed_check_before_actor_teardown(self):
+        from contextlib import contextmanager
+
+        import bound_reservation as bound
+
+        @contextmanager
+        def actor():
+            try:
+                yield
+            finally:
+                raise observe.Refusal("ORDINARY_RETIREMENT")
+
+        for route in ("campaign", "panta"):
+            for stage, protocol in (
+                ("prepare-original", False), ("producer-ready", True),
+                ("materials-hold", True), ("proposal-payload", True),
+                ("held-inventory", False), ("held-locks", False),
+                ("held-comparison", False), ("held-events", False),
+                ("competitor-refusal", True), ("writer-blocked", True),
+                ("commit", False), ("release", False), ("response", True),
+                ("writer-resumed", True), ("cold-first", False), ("cold-second", True),
+            ):
+                with self.subTest(route=route, stage=stage, protocol=protocol):
+                    failure = bound.InspectionFirstFailure(route)
+                    with self.assertRaisesRegex(observe.Refusal, "^ORDINARY_RETIREMENT$"):
+                        with failure.at("release"):
+                            with actor():
+                                with failure.at(stage, protocol=protocol):
+                                    raise observe.Refusal("RESERVATION_SEQUENCE" if protocol else "BOUND_RESERVATION")
+                    kind = "protocol" if protocol else "check"
+                    self.assertEqual(failure.category, f"inspection-first-{route}-{stage}-{kind}")
+
+    def test_inspection_first_keeps_actor_and_group_deadlines_and_unknown_exceptions_separate(self):
+        import bound_reservation as bound
+        from visit_progress import VisitTimeout
+
+        for error in (bound.BoundActorDeadline("producer"), VisitTimeout(), RuntimeError("private")):
+            with self.subTest(error=type(error)):
+                failure = bound.InspectionFirstFailure("campaign")
+                with self.assertRaises(type(error)) as raised:
+                    with failure.at("proposal-payload", protocol=True):
+                        raise error
+                self.assertIs(raised.exception, error)
+                self.assertIsNone(failure.category)
+        failure = bound.InspectionFirstFailure("panta")
+        with failure.at("cold-second"):
+            pass
+        self.assertIsNone(failure.category)
+
+    def test_unexpected_materials_response_is_attributed_before_the_proposal(self):
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        import bound_reservation as bound
+
+        run = SimpleNamespace(args=SimpleNamespace(home=Path("/synthetic")))
+        case = SimpleNamespace(root=Path("/synthetic/case"))
+        actor = bound.actor_type()(run, case, "campaign", "bound-inspection-first")
+        failure = bound.InspectionFirstFailure("campaign")
+        with patch.object(actor, "nonempty", side_effect=("RESERVATION MATERIALS BEGIN", "private line")):
+            with self.assertRaises(observe.Refusal):
+                with failure.at("materials-hold", protocol=True):
+                    actor.materials("HELD")
+                with failure.at("proposal-payload", protocol=True):
+                    self.fail("proposal must not be read after an unexpected hold response")
+        self.assertEqual(failure.category, "inspection-first-campaign-materials-hold-protocol")
