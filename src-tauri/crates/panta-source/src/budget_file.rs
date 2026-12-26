@@ -401,6 +401,41 @@ mod windows_ordinary_tests {
     use crate::budget::Budget;
 
     #[test]
+    fn windows_first_creation_holds_the_published_directory_and_an_existing_name_cannot_recreate_it()
+     {
+        use std::os::windows::io::AsRawHandle;
+
+        let profile = tempfile::tempdir().unwrap();
+        let root = WindowsReviewRoot::pin(profile.path()).unwrap();
+        let guard = root.guard(profile.path()).unwrap();
+        let (directory, leaf, created) = guard.prepare_history().unwrap();
+        let provider = profile.path().join("swiss-listing-access");
+        let moved = profile.path().join("moved-provider");
+        assert!(created);
+        assert_eq!(
+            windows_handle_identity(directory.as_raw_handle(), true).unwrap(),
+            identity(&provider, true, true).unwrap()
+        );
+        assert_eq!(fs::read_dir(profile.path()).unwrap().count(), 1);
+        assert!(fs::rename(&provider, &moved).is_err());
+
+        let (_, _, created_again) = guard.prepare_history().unwrap();
+        assert!(!created_again);
+        assert_eq!(fs::read_dir(provider.clone()).unwrap().count(), 1);
+        drop(leaf);
+        drop(directory);
+        drop(guard);
+        fs::rename(&provider, &moved).unwrap();
+        fs::create_dir(&provider).unwrap();
+        let guard = root.guard(profile.path()).unwrap();
+        assert!(matches!(
+            guard.prepare_history(),
+            Err(AccessError::LocalStateUnavailable)
+        ));
+        assert_eq!(fs::read_dir(provider).unwrap().count(), 0);
+    }
+
+    #[test]
     fn windows_operation_excludes_renames_until_its_ancestor_profile_and_history_guards_close() {
         let fixture = tempfile::tempdir().unwrap();
         let ancestor = fixture.path().join("ancestor");

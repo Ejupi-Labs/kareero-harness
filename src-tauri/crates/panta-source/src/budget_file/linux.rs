@@ -678,6 +678,72 @@ mod ordinary_open_tests {
     use std::{fs, os::unix::fs::symlink};
     use uuid::Uuid;
 
+    // Let the new first-pin cuts run against the eager baseline until the
+    // creation observer owns this boundary.
+    trait FirstDirectoryCut: Sized {
+        fn open_review_after_creation(
+            profile: &Path,
+            cut: impl FnOnce(&CStr, &OwnedFd),
+        ) -> Result<Self, AccessError>;
+    }
+
+    impl FirstDirectoryCut for Budget {
+        fn open_review_after_creation(
+            profile: &Path,
+            _cut: impl FnOnce(&CStr, &OwnedFd),
+        ) -> Result<Self, AccessError> {
+            Self::open(profile)
+        }
+    }
+
+    #[test]
+    fn replacing_the_fresh_stage_before_its_first_pin_cannot_initialize_the_substitute() {
+        use std::{
+            ffi::OsStr,
+            os::unix::{ffi::OsStrExt, fs::DirBuilderExt},
+        };
+
+        let profile = tempfile::tempdir().unwrap();
+        let retired = profile.path().join("original-directory");
+        let mut substitute = None;
+        let opened = Budget::open_review_after_creation(profile.path(), |name, _| {
+            let stage = profile.path().join(OsStr::from_bytes(name.to_bytes()));
+            fs::rename(&stage, &retired).unwrap();
+            fs::DirBuilder::new().mode(0o700).create(&stage).unwrap();
+            fs::write(stage.join("evidence"), b"synthetic replacement").unwrap();
+            substitute = Some(stage);
+        });
+        assert!(matches!(opened, Err(AccessError::LocalStateUnavailable)));
+        assert_eq!(fs::read_dir(retired).unwrap().count(), 0);
+        let substitute = substitute.unwrap();
+        assert_eq!(
+            fs::read(substitute.join("evidence")).unwrap(),
+            b"synthetic replacement"
+        );
+        assert_eq!(fs::read_dir(substitute).unwrap().count(), 1);
+        assert!(!profile.path().join("swiss-listing-access").exists());
+    }
+
+    #[test]
+    fn a_fresh_stage_without_its_creation_event_remains_uninitialized() {
+        use rustix::fs::inotify::{ReadFlags, Reader};
+        use std::{ffi::OsStr, mem::MaybeUninit, os::unix::ffi::OsStrExt};
+
+        let profile = tempfile::tempdir().unwrap();
+        let mut witnessed = None;
+        let opened = Budget::open_review_after_creation(profile.path(), |name, events| {
+            let mut buffer = [MaybeUninit::uninit(); 4096];
+            let mut reader = Reader::new(events, &mut buffer);
+            let event = reader.next().unwrap();
+            assert_eq!(event.file_name(), Some(name));
+            assert_eq!(event.events(), ReadFlags::CREATE | ReadFlags::ISDIR);
+            witnessed = Some(profile.path().join(OsStr::from_bytes(name.to_bytes())));
+        });
+        assert!(matches!(opened, Err(AccessError::LocalStateUnavailable)));
+        assert_eq!(fs::read_dir(witnessed.unwrap()).unwrap().count(), 0);
+        assert!(!profile.path().join("swiss-listing-access").exists());
+    }
+
     #[test]
     fn exchanging_a_staged_provider_directory_neither_publishes_nor_initializes_the_substitute() {
         use std::{
