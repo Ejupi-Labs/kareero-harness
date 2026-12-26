@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RetainedSearchEntry, type RetainedHeader } from './retained-search-entry';
 import { createRetainedSearchRequests, type RetainedFirst, type RetainedResult, type RetainedSearchRequests } from './retained-search-requests';
+import type { RetainedSearchActions } from './retained-search-actions';
 import { briefFields, createVacancyAdapter, type VacancyBrief } from './vacancy-reads';
 import { mountVacancySearch } from './vacancy-search';
 
@@ -42,7 +43,7 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-function mounted(area: typeof areas[number], override: Partial<RetainedSearchRequests> = {}) {
+function mounted(area: typeof areas[number], override: Partial<RetainedSearchRequests> = {}, rowActions?: RetainedSearchActions) {
   const ordinary = vi.fn(async (command: string) => {
     if (command === 'list_goal_vacancies') return { vacancies: [] };
     if (command === 'prepare_vacancy_read') return {
@@ -63,7 +64,7 @@ function mounted(area: typeof areas[number], override: Partial<RetainedSearchReq
   const entry = new RetainedSearchEntry(async () => null, id(1), Promise.resolve(id(77)));
   const agent = area === 'Agent' ? { initial: 'brief' as const, onUseSaved: vi.fn() } : undefined;
   const screen = mountVacancySearch(host, id(1), createVacancyAdapter(ordinary), agent, undefined, entry,
-    { requests: tracked, goalTitle: 'A new role by the river' });
+    { requests: tracked, rowActions, goalTitle: 'A new role by the river' });
   close.push(screen.dispose);
   const visible = (el: HTMLElement) => !el.closest('[hidden]');
   const buttons = (name: string) => [...host.querySelectorAll('button')].filter(el => visible(el) && el.textContent === name);
@@ -315,6 +316,185 @@ describe.each(areas)('Keep this search in %s', area => {
     expect(v.dismiss).not.toHaveBeenCalled();
     expect(v.mainText()).toBe('');
     expect(v.opt()?.checked).toBe(false);
+  });
+
+
+  function withActions(overrides: Partial<RetainedSearchActions> = {}, records = [header]) {
+    const handle = id(52), operation = id(53);
+    const save = { kind: 'saveMatch' as const, listingId: lead.listingId, operation: id(54) };
+    const keep = { kind: 'keepSource' as const, listingId: 'other-33', operation: id(55) };
+    const displayed = { header, result: page, display: handle, canForget: true, actions: [save, keep] };
+    const api: RetainedSearchActions = {
+      display: async () => displayed, dismiss: async () => {},
+      keep: async (_, action) => action.kind === 'saveMatch' ? 'saved' : 'sourceKept',
+      reviewForget: async () => ({ operation, goalTitle: 'A new role by the river', brief: header.brief,
+        scope: { ...selection, pages: 1 } }),
+      cancelForget: async () => {}, confirmForget: async () => 'confirmed', checkForget: async () => 'confirmed',
+      ...overrides,
+    };
+    const rowActions = { display: vi.fn(api.display), dismiss: vi.fn(api.dismiss), keep: vi.fn(api.keep),
+      reviewForget: vi.fn(api.reviewForget), cancelForget: vi.fn(api.cancelForget),
+      confirmForget: vi.fn(api.confirmForget), checkForget: vi.fn(api.checkForget) };
+    const v = mounted(area, { list: async () => records }, rowActions);
+    const openOriginal = async () => {
+      v.press('Retained Panta searches');
+      await flush();
+      const items = v.buttons('Open search');
+      items[0]!.focus();
+      items[0]!.click();
+      await flush();
+      return items;
+    };
+    return { v, rowActions, handle, operation, openOriginal, displayed, save, keep };
+  }
+
+  it('uses deliberate Open for each exact row, keeping source verification distinct from Save', async () => {
+    const { v, rowActions, handle, openOriginal, save, keep } = withActions();
+    const [opening] = await openOriginal();
+    expect(rowActions.display).toHaveBeenCalledExactlyOnceWith(selection);
+    expect(v.open).not.toHaveBeenCalled();
+    const match = v.button('Save with this goal'), pending = v.button('Keep source to verify');
+    expect(match.closest('article')?.textContent).toContain('River Works');
+    expect(pending.closest('article')?.textContent).toContain('Hill Works');
+    expect(match.closest('article')?.textContent).not.toContain('Keep source to verify');
+    expect(v.mainText()).toMatch(/check.*after.*forget/i);
+    const heldEnter = new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true });
+    match.dispatchEvent(heldEnter);
+    expect(heldEnter.defaultPrevented).toBe(true);
+    match.focus();
+    match.click();
+    match.click();
+    await flush();
+    expect(match.closest('article')?.textContent).toMatch(/saved with this goal/i);
+    expect(document.activeElement).toBe(match);
+    pending.click();
+    await flush();
+    expect(pending.closest('article')?.textContent).toMatch(/kept.*verify/i);
+    expect(rowActions.keep.mock.calls).toEqual([[handle, save], [handle, keep]]);
+    v.press('Back to retained searches');
+    await flush();
+    expect(rowActions.dismiss).toHaveBeenCalledExactlyOnceWith(handle);
+    expect(document.activeElement).toBe(opening);
+    expect(v.confirm).not.toHaveBeenCalled();
+  });
+
+  it('does not turn a lost Save reply into a retry or a verified vacancy', async () => {
+    const { v, rowActions, openOriginal } = withActions({ keep: async () => { throw new Error('lost'); } });
+    await openOriginal();
+    const save = v.press('Save with this goal');
+    await flush();
+    expect(save.closest('article')?.textContent).toMatch(/could not confirm/i);
+    expect(save.getAttribute('aria-disabled')).toBe('true');
+    save.click();
+    expect(rowActions.keep).toHaveBeenCalledTimes(1);
+    expect(v.confirm).not.toHaveBeenCalled();
+  });
+
+  it('does not mint row actions during a passive check after confirmation', async () => {
+    const { v, rowActions } = withActions();
+    await v.preview();
+    v.press('Search with Panta');
+    await flush();
+    expect(v.open).toHaveBeenCalledExactlyOnceWith(selection);
+    expect(v.buttons('Save with this goal')).toHaveLength(0);
+    expect(rowActions.display).not.toHaveBeenCalled();
+    v.press('Open retained search');
+    await flush();
+    expect(rowActions.display).toHaveBeenCalledExactlyOnceWith(selection);
+    expect(v.button('Save with this goal')).toBeTruthy();
+    expect(v.confirm).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses a disputed display without making a passive request or a second choice', async () => {
+    const { v, rowActions, openOriginal } = withActions({ display: async () => { throw new Error('unavailable'); } });
+    await openOriginal();
+    expect(v.mainText()).toMatch(/could not verify/i);
+    expect(rowActions.keep).not.toHaveBeenCalled();
+    expect(v.open).not.toHaveBeenCalled();
+    expect(v.buttons('Check page 1 result')).toHaveLength(0);
+    expect(v.buttons('Forget retained search')).toHaveLength(0);
+  });
+
+  it('blocks writes during removal and restores the original action after cancellation', async () => {
+    const { v, rowActions, handle, operation, openOriginal } = withActions();
+    await openOriginal();
+    const save = v.button('Save with this goal');
+    const trigger = v.press('Forget retained search');
+    save.click();
+    await flush();
+    expect(v.mainText()).toContain('Only page 1');
+    expect(rowActions.keep).not.toHaveBeenCalled();
+    expect(rowActions.reviewForget).toHaveBeenCalledExactlyOnceWith(handle);
+    v.press('Cancel');
+    await flush();
+    expect(rowActions.cancelForget).toHaveBeenCalledExactlyOnceWith(handle, operation);
+    expect(document.activeElement).toBe(trigger);
+    save.click();
+    await flush();
+    expect(rowActions.keep).toHaveBeenCalledTimes(1);
+    expect(rowActions.confirmForget).not.toHaveBeenCalled();
+  });
+
+  it('purges the exact display and its original card before an uncertain removal and returns to the next row', async () => {
+    const peer = { ...header, collection: id(8), originalRead: id(9), created: header.created + 1 };
+    const { v, rowActions, handle, operation, openOriginal } = withActions({ confirmForget: async () => 'uncertain' },
+      [header, peer]);
+    const [first, second] = await openOriginal();
+    const stale = v.button('Keep source to verify');
+    v.press('Forget retained search');
+    await flush();
+    const remove = v.press('Confirm removal');
+    expect(first?.isConnected).toBe(false);
+    expect(second?.isConnected).toBe(true);
+    expect(v.mainText()).not.toContain('River Works');
+    remove.click();
+    stale.click();
+    await flush();
+    expect(rowActions.confirmForget).toHaveBeenCalledExactlyOnceWith(handle, operation);
+    expect(rowActions.keep).not.toHaveBeenCalled();
+    v.press('Check removal');
+    await flush();
+    expect(rowActions.checkForget).toHaveBeenCalledExactlyOnceWith({ ...selection, operation });
+    expect(v.buttons('Open search')).toEqual([second]);
+    expect(document.activeElement).toBe(second);
+    expect(rowActions.dismiss).not.toHaveBeenCalled();
+    expect(v.confirm).not.toHaveBeenCalled();
+  });
+
+  it('keeps an uncertain removal check local after a deliberate return to the shelf', async () => {
+    const { v, rowActions, operation, openOriginal } = withActions({ confirmForget: async () => 'uncertain' });
+    await openOriginal();
+    v.press('Forget retained search');
+    await flush();
+    v.press('Confirm removal');
+    await flush();
+    v.press('Back to retained searches');
+    expect(v.buttons('Open search')).toHaveLength(0);
+    expect(v.mainText()).not.toContain('water engineer');
+    v.press('Check removal');
+    await flush();
+    expect(rowActions.checkForget).toHaveBeenCalledExactlyOnceWith({ ...selection, operation });
+    expect(v.buttons('Check removal')).toHaveLength(0);
+    expect(v.mainText()).toMatch(/No searches kept/i);
+    expect(document.activeElement?.textContent).toBe('Retained Panta searches');
+  });
+
+  it('keeps a later deliberate focus while removing the only open row', async () => {
+    let finish!: (value: 'confirmed') => void;
+    const pending = new Promise<'confirmed'>(resolve => { finish = resolve; });
+    const { v, openOriginal } = withActions({ confirmForget: () => pending });
+    await openOriginal();
+    v.press('Forget retained search');
+    await flush();
+    v.press('Confirm removal');
+    const outside = document.createElement('button');
+    document.body.append(outside);
+    outside.focus();
+    finish('confirmed');
+    await flush();
+    expect(document.activeElement).toBe(outside);
+    expect(v.mainText()).not.toContain('River Works');
+    expect(v.buttons('Open search')).toHaveLength(0);
   });
 
   it('drops a later result after Back without stealing the new focus', async () => {
