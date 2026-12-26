@@ -24,11 +24,11 @@ export function mountRetainedDestinationChecks(area: HTMLElement, { api, goalTit
     control.className = 'button button-secondary';
     control.textContent = text;
     control.addEventListener('keydown', event => {
-      if ((event.key === 'Enter' || event.key === ' ') && control.getAttribute('aria-disabled') === 'true')
+      if ((event.key === 'Enter' || event.key === ' ') && (event.repeat || control.getAttribute('aria-disabled') === 'true'))
         event.preventDefault();
     });
     control.addEventListener('click', event => {
-      if (control.getAttribute('aria-disabled') === 'true') {
+      if (event.detail > 1 || control.getAttribute('aria-disabled') === 'true') {
         event.preventDefault();
         event.stopImmediatePropagation();
       }
@@ -169,7 +169,7 @@ export function mountRetainedDestinationChecks(area: HTMLElement, { api, goalTit
     checked.hidden = true;
     const reportCheck = (text: string) => {
       checked.hidden = false;
-      checked.textContent = text;
+      checked.textContent = 'Last check · ' + text;
       publish(`Reference ${reference.operation}: ${text}`);
     };
     checkButtons.set(item, check);
@@ -225,6 +225,9 @@ export function mountRetainedDestinationChecks(area: HTMLElement, { api, goalTit
       disposed = true;
       ++generation;
       elements.abort();
+      const retiring = acknowledgement;
+      clearOffer();
+      if (retiring && !busy) void api.cancel(retiring.operation, retiring.consent).catch(() => {});
       root.remove();
     },
   };

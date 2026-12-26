@@ -1,6 +1,8 @@
 import type { RetainedHeader } from './retained-search-entry';
 import type { RetainedReview, RetainedSearchRequests, RetainedSelection } from './retained-search-requests';
 import type { RetainedDisplay, RetainedRemovalReference, RetainedSearchActions } from './retained-search-actions';
+import type { RetainedDestinationChecks } from './retained-destination-checks';
+import { mountRetainedDestinationChecks } from './retained-destination-view';
 import { retainedListingActions } from './retained-listing-actions';
 import { mountRetainedRemoval } from './retained-search-removal';
 import { retainedEvidence } from './retained-search-evidence';
@@ -13,6 +15,7 @@ export type RetainedSearchMount = {
   goalTitle: string;
   requests: RetainedSearchRequests;
   rowActions?: RetainedSearchActions;
+  destinationChecks?: RetainedDestinationChecks;
 };
 
 type History = Awaited<ReturnType<RetainedSearchRequests['history']>>;
@@ -28,7 +31,7 @@ function sameOriginal(expected: Origin, actual: RetainedHeader) {
 
 /** One visit owns the review. The underlying brief and its selection stay mounted. */
 export function mountRetainedSearch(host: HTMLElement, body: HTMLElement, status: HTMLElement,
-  { requests, goalTitle, rowActions }: RetainedSearchMount, labels: Parameters<typeof retainedEvidence>[1],
+  { requests, goalTitle, rowActions, destinationChecks }: RetainedSearchMount, labels: Parameters<typeof retainedEvidence>[1],
   references?: HTMLElement, refresh?: () => void) {
   const doc = host.ownerDocument;
   const { tag, parameters, identity, review, outcome } = retainedEvidence(doc, labels);
@@ -99,6 +102,7 @@ export function mountRetainedSearch(host: HTMLElement, body: HTMLElement, status
     reading.dispose();
     retireReview();
     retireDisplay();
+    closeChecks();
     if (surface.contains(status)) host.append(status);
     library.replaceChildren();
     detail.replaceChildren();
@@ -181,6 +185,19 @@ export function mountRetainedSearch(host: HTMLElement, body: HTMLElement, status
   const suppressed = new Map<string, string>();
   const pendingRemovals = new Map<string, RetainedRemovalReference>();
   let shelfTitle: HTMLElement | undefined;
+  let checksPanel: { dispose(): void } | undefined;
+  const destinations = tag('div', '', 'retained-destinations');
+  function closeChecks() {
+    checksPanel?.dispose();
+    checksPanel = undefined;
+  }
+  function offerChecks() {
+    if (!destinationChecks) return;
+    const visit = generation;
+    checksPanel = mountRetainedDestinationChecks(destinations, {
+      api: destinationChecks, goalTitle, status, active: () => active(visit) && !library.hidden,
+    });
+  }
   const rows = tag('div', '', 'retained-list');
   const receipts = tag('div', '', 'retained-receipts');
   const empty = tag('p', 'No searches kept for this goal yet.');
@@ -246,7 +263,8 @@ export function mountRetainedSearch(host: HTMLElement, body: HTMLElement, status
     shelfTitle = title;
     rows.replaceChildren(tag('p', 'Checking this goal on your device…'));
     showReceipts();
-    library.append(actions(back()), receipts, rows);
+    library.append(actions(back()), receipts, destinations, rows);
+    offerChecks();
     focusWorkspaceControl(title);
     try {
       const records = await requests.list();
@@ -319,6 +337,7 @@ export function mountRetainedSearch(host: HTMLElement, body: HTMLElement, status
   function inspect(expected: Origin, owner?: HTMLButtonElement, sendConsent?: string) {
     const visit = ++generation;
     reading.dispose();
+    closeChecks();
     library.hidden = true;
     detail.hidden = false;
     detail.replaceChildren();
@@ -346,6 +365,7 @@ export function mountRetainedSearch(host: HTMLElement, body: HTMLElement, status
       detail.replaceChildren();
       library.hidden = false;
       showReceipts();
+      offerChecks();
       status.textContent = message;
       if (restore) {
         const target = destination?.isConnected ? destination : shelfTitle;

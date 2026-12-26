@@ -31,3 +31,14 @@
 .retained-search-view .retained-listing .vacancy-evidence { margin-block: .6rem 0; }
 .retained-search-view h3 { margin-block-start: 1rem; }
 .retained-search-view .retained-summary h3 { margin-block-start: 0; }
+.retained-removal:not(:empty), .retained-receipts:not(:empty), .retained-destinations .retained-choice {
+  border-block-start: 1px solid var(--border);
+  padding-block: .9rem;
+  margin-block: 1rem 0;
+}
+.retained-destinations ul { padding: 0; margin: 0; list-style: none; }
+.retained-destinations li { padding-block: .75rem; }
+.retained-destinations li + li { border-block-start: 1px solid var(--border); }
+.retained-destinations li h4 { margin: 0; }
+.retained-destinations li p:not([hidden]) { margin-block: .45rem .75rem; }
+.retained-search-view .retained-listing .retained-observation { display: block; margin-block-start: .25rem; }

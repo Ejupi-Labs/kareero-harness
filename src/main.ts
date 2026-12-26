@@ -51,6 +51,7 @@ import { nativeVerifiedOpenings } from './native-verified-openings';
 import { openPersonGoal, type RetainedSearchEntry, type SavedGoalFeatureEntry } from './retained-search-entry';
 import type { RetainedSearchRequests } from './retained-search-requests';
 import type { RetainedSearchActions } from './retained-search-actions';
+import type { RetainedDestinationChecks } from './retained-destination-checks';
 import { mountVacancySearch } from './vacancy-search';
 import { mountLocalSearchSchedule } from './local-search-schedule';
 import type { VacancyAdapter } from './vacancy-reads';
@@ -88,6 +89,7 @@ type Options = {
   retainedInvoke?: Invoke;
   retainedSearch?: (entry: RetainedSearchEntry) => RetainedSearchRequests;
   retainedSearchActions?: (entry: RetainedSearchEntry) => RetainedSearchActions;
+  retainedDestinationChecks?: (entry: RetainedSearchEntry) => RetainedDestinationChecks;
   profileAdapter?: ProfileAdapter;
   directionAdapter?: DirectionAdapter;
   draftAdapter?: DraftAdapter;
@@ -582,7 +584,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       vacancies = mountVacancySearch(place('.goal-panta'), searchGoal.id, options.vacancyAdapter, undefined,
         place('.panta-shelf'), mountedEntry, mountedEntry && options.retainedSearch
           ? { goalTitle: searchGoal.title, requests: options.retainedSearch(mountedEntry),
-              rowActions: options.retainedSearchActions?.(mountedEntry) } : undefined);
+              rowActions: options.retainedSearchActions?.(mountedEntry),
+              destinationChecks: options.retainedDestinationChecks?.(mountedEntry) } : undefined);
       if (route.kind === 'detail') for (const name of route.expandedSources ?? []) {
         const group = content.querySelector<HTMLDetailsElement>('.' + name + ' .saved-group');
         if (group) group.open = true;
@@ -865,7 +868,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       },
     }, undefined, page.entry, page.entry && options.retainedSearch
       ? { goalTitle: from.goal.title, requests: options.retainedSearch(page.entry),
-          rowActions: options.retainedSearchActions?.(page.entry) } : undefined);
+          rowActions: options.retainedSearchActions?.(page.entry),
+          destinationChecks: options.retainedDestinationChecks?.(page.entry) } : undefined);
     const scope = { goalId: from.goal.id, vacancyId: tool.vacancyId };
     if (tool.kind === 'assessment') return mountVacancyAssessment(child, scope, () => back());
     const packet = mountApplicationPacket(child, scope, () => back(), undefined, item => {
