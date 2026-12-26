@@ -5,7 +5,9 @@ from pathlib import Path
 import re
 import sys
 
-from bound_receipt import CLEANUP, STEPS, VISIT_DEADLINE, deadline_trace, eligible_refusals, verify_receipt
+from bound_receipt import (
+    CLEANUP, SCHEMA, STEPS, TRACE, VISIT_DEADLINE, deadline_trace, eligible_refusals, verify_receipt,
+)
 import observe
 
 
@@ -16,7 +18,7 @@ def identity(value, width):
 
 
 def evaluate(*, revision, tree, executable, trace, raw, status, cleanup):
-    result = {"schema": "linux-confirmed-passages-v1", "outcome": "INCOMPLETE",
+    result = {"schema": SCHEMA, "outcome": "INCOMPLETE",
               "revision": identity(revision, 40), "tree": identity(tree, 40),
               "executableSha256": identity(executable, 64), "lastStep": "none", "cleanup": False}
     if (None in result.values() or type(trace) is not bytes or len(trace) > 32768
@@ -25,7 +27,7 @@ def evaluate(*, revision, tree, executable, trace, raw, status, cleanup):
     offset = 0
     observed = []
     for step in STEPS:
-        expected = f"BOUND-VISIT-1 {executable} {step}\n".encode("ascii")
+        expected = f"{TRACE} {executable} {step}\n".encode("ascii")
         if not trace.startswith(expected, offset):
             break
         offset += len(expected)

@@ -15,7 +15,7 @@ ORIGINAL = COMMON | {
     "later_word_save.py", "reorder_images.py", "reorder_during_inspection.py",
     "reorder_during_inspection_records.py",
 }
-BOUND = COMMON | {"bound_reservation.py", "bound_receipt.py", "bound-source"}
+BOUND = COMMON | {"bound_reservation.py", "bound_recorded_snapshot.py", "bound_receipt.py", "bound-source"}
 
 
 def observer_inventory():

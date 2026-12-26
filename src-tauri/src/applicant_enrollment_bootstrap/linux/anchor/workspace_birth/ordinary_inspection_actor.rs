@@ -387,6 +387,120 @@ fn bound_ordinary_check(root: &Path, goal: &str, receipt: &Value, expected: &str
     result
 }
 
+fn exercise_bound_publication(
+    root: &Path,
+    original: &crate::campaign_materials::draft_order::saved_binding::Lookup,
+    peer: &crate::campaign_materials::draft_order::saved_binding::Lookup,
+    mode: &str,
+    goal: &str,
+    receipt: &Value,
+) {
+    use super::{
+        Unconfirmed,
+        ordinary::inspection::{
+            Consent, check, check_bound_reservation,
+            passages::{qualify_bound_publication, qualify_recorded_reservation},
+        },
+    };
+
+    struct LiveConsent;
+    impl Consent for LiveConsent {
+        fn current(&self) -> bool {
+            true
+        }
+
+        fn reserve(
+            &self,
+            write: &mut dyn FnMut() -> Result<(), Unconfirmed>,
+        ) -> Result<(), Unconfirmed> {
+            write()
+        }
+    }
+
+    let journey = std::env::var("KAREERO_BOUND_JOURNEY").unwrap();
+    let (operation, attempt) = match journey.as_str() {
+        "campaign" => ("campaign-confirmed-first", "campaign-confirmed-attempt"),
+        "panta" => ("panta-confirmed-first", "panta-confirmed-attempt"),
+        _ => panic!("unsupported bound publication journey"),
+    };
+    let verify_claim =
+        |reservation: &crate::saved_cv_inspection::contract::AdmissionReservation| {
+            assert_eq!(reservation.request.operation_id, operation);
+            assert_eq!(reservation.attempt_id, attempt);
+            assert_eq!(
+                reservation.requested_configuration,
+                sha256(b"confirmed passages reservation configuration")
+            );
+            assert!(reservation.first_snapshot && reservation.passage_commitment.is_some());
+        };
+    if mode == "bound-cold-recorded" {
+        let public = bound_ordinary_check(root, goal, receipt, "recorded");
+        let reservation = qualify_recorded_reservation(root, original).ok().unwrap();
+        verify_claim(&reservation);
+        assert!(
+            public == json!({"state": "recorded", "binding": &reservation.request.binding}),
+            "ordinary recorded answer must expose only the original saved binding"
+        );
+        assert!(qualify_recorded_reservation(root, peer).is_err());
+        trace_bound_reservation("cold-recorded", &reservation);
+        return;
+    }
+
+    let pending = check(root, original, &|| true).ok().unwrap();
+    let reservation = pending.unpublished_reservation().unwrap();
+    verify_claim(&reservation);
+    assert_eq!(pending.binding, reservation.request.binding);
+    let continuation = reservation.continuation().unwrap();
+    assert!(check_bound_reservation(root, peer, &continuation, &|| true).is_err());
+    trace_bound_reservation("publication-current", &reservation);
+
+    if mode == "bound-publication-contender" {
+        let refused =
+            qualify_bound_publication(root, original, &continuation, &LiveConsent, &|_, _| {
+                panic!("competing claimant reached the publication boundary")
+            });
+        assert_eq!(refused, ReservationResult::Refused);
+        pause("publication-refused", None);
+        return;
+    }
+
+    assert_eq!(mode, "bound-publication");
+    let stages = [
+        "publication-held",
+        "publication-fenced",
+        "publication-witnessed",
+        "publication-claimed",
+        "publication-completed",
+        "publication-before-reply",
+    ];
+    let next = std::cell::Cell::new(0);
+    let result = qualify_bound_publication(
+        root,
+        original,
+        &continuation,
+        &LiveConsent,
+        &|point, held| {
+            assert_eq!(stages.get(next.get()), Some(&point));
+            assert!(
+                held == &reservation,
+                "publication changed the independently recovered claim"
+            );
+            next.set(next.get() + 1);
+            trace_bound_reservation(point, held);
+            if point == "publication-before-reply" {
+                assert_eq!(
+                    journey, "campaign",
+                    "Panta producer must be interrupted before reply"
+                );
+            }
+        },
+    );
+    assert_eq!(next.get(), stages.len());
+    assert_eq!(result, ReservationResult::Confirmed);
+    assert!(qualify_recorded_reservation(root, original).ok().as_ref() == Some(&reservation));
+    trace_bound_reservation("publication-answered", &reservation);
+}
+
 fn exercise_bound_reservation(
     root: &Path,
     original: &crate::campaign_materials::draft_order::saved_binding::Lookup,
@@ -705,6 +819,86 @@ fn exercise_bound_reservation(
     }
     if let Some(journey) = journey.as_deref() {
         let intent = intent();
+        let current = if mode == "bound-inspection-first" {
+            use crate::saved_cv_inspection::native_custody::bound_reservation_actor::observing_stale;
+
+            let earlier = stale.inspection.as_ref().unwrap().commitment().unwrap();
+            assert_ne!(earlier, exact);
+            let fresh = read(original);
+            assert_eq!(fresh.record.binding, current.record.binding);
+            assert_eq!(fresh.confirmation, current.confirmation);
+            assert_eq!(
+                fresh.inspection.as_ref().unwrap().commitment().unwrap(),
+                exact
+            );
+            let stale_intent = passages::FirstPassageReservation {
+                request: AdmissionRequest {
+                    operation_id: format!("{journey}-stale-first"),
+                    binding: fresh.record.binding.clone(),
+                    intent: AdmissionIntent::Start {},
+                },
+                attempt_id: format!("{journey}-stale-attempt"),
+                requested_configuration: configuration.clone(),
+            };
+            let refused = observing(
+                |point, proposal| match point {
+                    "BEGIN" | "HELD" => assert!(proposal.is_none()),
+                    "stale-comparison-released" => pause(
+                        point,
+                        Some(&serde_json::to_value(&proposal.unwrap().request.binding).unwrap()),
+                    ),
+                    _ => panic!("unexpected stale comparison boundary"),
+                },
+                || {
+                    observing_stale(
+                        earlier,
+                        |proposal, latest| {
+                            let binding = &proposal.request.binding;
+                            let request_digest = sha256(
+                                &serde_json::to_vec(&(
+                                    "bound-current-request-v1",
+                                    &proposal.request.operation_id,
+                                    &proposal.attempt_id,
+                                    &proposal.requested_configuration,
+                                    binding,
+                                ))
+                                .unwrap(),
+                            );
+                            let evidence = sha256(
+                                &serde_json::to_vec(&(
+                                    "bound-stale-comparison-v1",
+                                    request_digest,
+                                    proposal.lock,
+                                    proposal.passage_commitment.as_ref().unwrap(),
+                                    latest,
+                                ))
+                                .unwrap(),
+                            );
+                            println!("RESERVATION STALE {evidence}");
+                            std::io::stdout().flush().unwrap();
+                            pause(
+                                "stale-comparison-held",
+                                Some(&serde_json::to_value(binding).unwrap()),
+                            );
+                        },
+                        || passages::reserve_confirmed(root, original, &fresh, stale_intent, &live),
+                    )
+                },
+            );
+            assert_eq!(refused, ReservationResult::Refused);
+            assert_eq!(ordered, confirmations());
+            assert_eq!(before, bytes());
+            let reopened = read(original);
+            assert_eq!(reopened.record.binding, current.record.binding);
+            assert_eq!(reopened.confirmation, current.confirmation);
+            assert_eq!(
+                reopened.inspection.as_ref().unwrap().commitment().unwrap(),
+                exact
+            );
+            reopened
+        } else {
+            current
+        };
         pause_current(&intent);
         let reserve = || passages::reserve_confirmed(root, original, &current, intent, &live);
         if mode == "bound-writer-first" {
@@ -956,6 +1150,11 @@ fn first_reservation_actor() {
         std::io::stdout().flush().unwrap();
     };
     if matches!(
+        mode.as_str(),
+        "bound-publication" | "bound-publication-contender" | "bound-cold-recorded"
+    ) {
+        exercise_bound_publication(&root, &selected, &peer, &mode, goal, &receipts[0]);
+    } else if matches!(
         mode.as_str(),
         "bound-writer-first"
             | "bound-inspection-first"

@@ -7,7 +7,7 @@ verifier=$(realpath "$(dirname "$0")" 2>/dev/null)
 repository=Ejupi-Labs/kareero-harness
 ref=refs/heads/feature/verify-original-saved-cv
 revision= tree= executable= scope= entered=no
-fallback='{"schema":"linux-confirmed-passages-v1","outcome":"INCOMPLETE","revision":null,"tree":null,"executableSha256":null,"lastStep":"none","cleanup":false}'
+fallback='{"schema":"linux-confirmed-passages-v2","outcome":"INCOMPLETE","revision":null,"tree":null,"executableSha256":null,"lastStep":"none","cleanup":false}'
 if ! logs=$(mktemp -d "${RUNNER_TEMP:?}/kareero-bound-logs.XXXXXXXX" 2>/dev/null); then
   printf '%s\n' "$fallback" >&3
   exit 1
@@ -88,7 +88,7 @@ require_source
 [[ $revision =~ ^[0-9a-f]{40}$ && $tree =~ ^[0-9a-f]{40}$ ]]
 (
   cd "$verifier"
-  python3 -B -E -s -m unittest -q test_bound_qualification test_bound_reservation test_bound_receipt \
+  python3 -B -E -s -m unittest -q test_bound_qualification test_bound_reservation test_bound_recorded_snapshot test_bound_receipt \
     test_scope_controls test_first_reservation test_interrupted_reservation test_runner
 )
 export RUSTUP_TOOLCHAIN=1.96.0 CARGO_TARGET_DIR="$root/src-tauri/target"
@@ -132,7 +132,7 @@ stage_helper scope_helpers.sh "$scope/scope_helpers.sh" 0400
 fixed="$scope/jail/kareero-cv-scope"
 for helper in account_bootstrap.py native_scope.py observe.py case_results.py ordinary_publication.py \
     ordinary_publication_records.py published_save_records.py first_reservation.py interrupted_reservation.py \
-    visit_progress.py bound_reservation.py bound_receipt.py; do
+    visit_progress.py bound_reservation.py bound_recorded_snapshot.py bound_receipt.py; do
   stage_helper "$helper" "$fixed/helpers/$helper" 0444
 done
 printf 'revision %s\ntree %s\n' "$revision" "$tree" >"$logs/bound-source"

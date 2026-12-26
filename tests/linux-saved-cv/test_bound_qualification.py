@@ -10,12 +10,14 @@ HEAD = "a" * 40
 TREE = "b" * 40
 IMAGE = "c" * 64
 STEPS = ("account-ready", "campaign-writer-first", "panta-writer-first",
-         "campaign-inspection-first", "panta-inspection-first", "final-verification")
-TRACE = b"".join(f"BOUND-VISIT-1 {IMAGE} {step}\n".encode() for step in STEPS)
-COUNTS = dict(actors=44, normalExits=43, plannedInterruptions=1, confirmations=12,
+         "campaign-inspection-first", "panta-inspection-first",
+         "campaign-recorded", "panta-recorded", "final-verification")
+TRACE = b"".join(f"BOUND-VISIT-2 {IMAGE} {step}\n".encode() for step in STEPS)
+COUNTS = dict(actors=56, normalExits=54, plannedInterruptions=2, confirmations=12,
               busyRefusals=2, competingRefusals=2, blockedWritersCompleted=2,
-              durableWinners=2, uninspectedReads=4, reservedReads=4)
-PASS = dict(schema="linux-confirmed-passages-v1", revision=HEAD, tree=TREE,
+              durableWinners=2, uninspectedReads=4, reservedReads=4, insideStaleRefusals=2,
+              recordedOriginals=2, publicationRefusals=2, draftUpdates=4, recordedReads=8)
+PASS = dict(schema="linux-confirmed-passages-v2", revision=HEAD, tree=TREE,
             executableSha256=IMAGE, outcome="PASS", lastStep=STEPS[-1], cleanup=True, counts=COUNTS)
 
 
@@ -74,6 +76,18 @@ class BoundQualificationTests(unittest.TestCase):
         self.assertEqual(self.incomplete(raw=encode(partial), trace=prefix, cleanup="unconfirmed"), STEPS[2])
         self.assertEqual(self.incomplete(raw=b"", trace=lines[1], status=1), "none")
 
+    def test_the_first_read_cannot_stand_in_for_recorded_recovery(self):
+        prefix = b"".join(TRACE.splitlines(keepends=True)[:5])
+        self.assertEqual(self.incomplete(trace=prefix), "panta-inspection-first")
+        self.incomplete(trace=TRACE.replace(b"BOUND-VISIT-2", b"BOUND-VISIT-1"))
+        self.incomplete(raw=encode({**PASS, "schema": "linux-confirmed-passages-v1"}))
+        for key in ("recordedOriginals", "publicationRefusals", "draftUpdates", "recordedReads"):
+            with self.subTest(key=key):
+                self.incomplete(raw=encode({**PASS, "counts": {**COUNTS, key: 0}}))
+        import account_bootstrap
+        self.assertIn("bound_recorded_snapshot.py", account_bootstrap.BOUND)
+        self.assertNotIn("bound_recorded_snapshot.py", account_bootstrap.COMMON)
+
     def test_only_one_fixed_job_on_the_original_dispatch_without_an_alternate_writer(self):
         runner = (HERE / "qualify_bound.sh").read_text()
         workflow = (HERE.parents[1] / ".github/workflows/check.yml").read_text()
@@ -93,6 +107,7 @@ class BoundQualificationTests(unittest.TestCase):
                         "cargo metadata", "--locked --package kareero --lib --no-run", "select_artifact.py",
                         "stage_helper scope.sh", "stage_helper scope_helpers.sh", "bound-source",
                         "bound_reservation.py", "bound_receipt.py", "finish_bound_visit.py",
+                        "bound_recorded_snapshot.py", "test_bound_recorded_snapshot", "linux-confirmed-passages-v2",
                         "--kill-after=5s 26m", "--mount --net --pid --fork --kill-child --ipc",
                         'sudo -n /usr/bin/test ! -e "/proc/$host_init"', "findmnt", "sha256sum"):
             self.assertIn(literal, runner)
@@ -105,7 +120,7 @@ class BoundQualificationTests(unittest.TestCase):
 
     def refusal_inputs(self, preceding, category, *, status):
         prefix = b"".join(TRACE.splitlines(keepends=True)[:preceding])
-        trace = prefix + f"BOUND-VISIT-1 {IMAGE} refusal {category}\n".encode()
+        trace = prefix + f"BOUND-VISIT-2 {IMAGE} refusal {category}\n".encode()
         receipt = {key: value for key, value in PASS.items() if key != "counts"}
         receipt.update(outcome="INCOMPLETE", cleanup=False, refusal=category,
                        lastStep=STEPS[preceding - 1] if preceding else "none")
@@ -193,6 +208,7 @@ class BoundQualificationTests(unittest.TestCase):
             dict(raw=encode({**receipt, "tree": "d" * 40})),
             dict(raw=encode({**receipt, "executableSha256": "d" * 64})),
             dict(trace=trace.rstrip()), dict(trace=trace + b"secret\n"),
+            dict(trace=b"".join(lines[:-1]) + lines[-1].replace(b"BOUND-VISIT-2", b"BOUND-VISIT-1")),
             dict(trace=trace + lines[-1]), dict(trace=trace.replace(b"competitor", b"producer")),
             dict(trace=b"".join([lines[1], lines[0], *lines[2:]])),
             dict(trace=b"".join([*lines[:-1], lines[-1].replace(IMAGE.encode(), b"d" * 64)])),
@@ -292,7 +308,7 @@ class BoundQualificationTests(unittest.TestCase):
         actor = "bound-actor-deadline-producer-campaign-commit-command"
         inspection = "inspection-first-campaign-commit-check"
         for failure, count, moment, status, reason in (
-            ("success", 6, before, 0, None), ("success", 6, cutoff, 124, visit),
+            ("success", len(STEPS), before, 0, None), ("success", len(STEPS), cutoff, 124, visit),
             ("before-account", 0, cutoff, 124, visit),
             ("actor", 3, before, 1, actor), ("actor", 3, cutoff, 124, visit),
             ("inspection-unwind", 3, before, 1, inspection), ("inspection-unwind", 3, cutoff, 124, visit),
@@ -427,7 +443,8 @@ class BoundQualificationTests(unittest.TestCase):
         self.assertEqual(self.result(**result), receipt)
         self.assertEqual(self.incomplete(**result, cleanup="unconfirmed"), STEPS[2])
 
-    def run_midpoint_visit(self, *, change=None, midpoint=729.5, terminal=1449.499, interrupt=False):
+    def run_midpoint_visit(self, *, change=None, midpoint=729.5, terminal=1449.499,
+                           interrupt=False, recorded_timeout=None):
         from types import SimpleNamespace
         from unittest.mock import patch
 
@@ -439,6 +456,7 @@ class BoundQualificationTests(unittest.TestCase):
         visits, preparations, checks = [], [], []
         image, namespaces = (8, 84), {"mnt": "synthetic original"}
         actual = {}
+        candidates = {}
         earlier = None
         timer_calls = []
         setitimer = progress.signal.setitimer
@@ -544,6 +562,7 @@ class BoundQualificationTests(unittest.TestCase):
                 native.report["blockedWritersCompleted"] += 1
                 native.report["durableWinners"] += 1
                 native.report["reservedReads"] += 2
+                native.report["insideStaleRefusals"] += 1
                 native.report["plannedInterruptions"] += int(route == "panta")
             for number in range(11):
                 native.identities.add((100 * len(visits) + number, 200 * len(visits) + number))
@@ -607,6 +626,29 @@ class BoundQualificationTests(unittest.TestCase):
                 )
                 with patch.object(publication.Actor, "attest"):
                     allowances.confirm(route, producer, latest, lambda: None)
+            if not first:
+                candidate = object()
+                candidates[route] = (case, journey, candidate)
+                return candidate
+            return None
+
+        def record(owned, case, route, journey, candidate, deadline):
+            nonlocal now
+            self.assertIs(owned, native)
+            self.assertEqual((case, journey, candidate), candidates[route])
+            self.assertEqual(deadline, visits[-1][-1])
+            checks.append(("recorded", route, deadline))
+            native.report["boundActors"] += 4
+            native.report["reservationWriterActors"] += 2
+            native.report["plannedInterruptions"] += int(route == "panta")
+            native.report["publicationRefusals"] += 1
+            native.report["recordedOriginals"] += 1
+            native.report["draftUpdates"] += 2
+            native.report["recordedReads"] += 4
+            for number in range(6):
+                native.identities.add((500 + len(native.identities), number))
+            if route == recorded_timeout:
+                now = deadline / 1_000_000_000
 
         native = SimpleNamespace(principal=principal, no_actors=no_actors, prepare_inspection=prepare,
                                  identities=set(), specimen_identities=set(), retained={})
@@ -622,7 +664,8 @@ class BoundQualificationTests(unittest.TestCase):
               patch.object(bound.observe, "installed_image", installed),
               patch.object(bound.observe, "verify_retained", verify_retained),
               patch.object(bound.observe, "snapshot", physical),
-              patch.object(publication, "Run", create), patch.object(bound, "run_case", compete)):
+              patch.object(publication, "Run", create), patch.object(bound, "run_case", compete),
+              patch.object(bound, "run_recorded_case", record)):
             result = self.run_observer()
         isolate.assert_called_once()
         return result, visits, preparations, checks, timer_calls
@@ -639,6 +682,9 @@ class BoundQualificationTests(unittest.TestCase):
         for check in ("principal", "retired", "retained", "physical", "image"):
             self.assertIn((check, 2), checks[:third_preparation])
         self.assertEqual(checks[:third_preparation].count(("physical", 2)), 2)
+        self.assertEqual([check for check in checks if check[0] == "recorded"], [
+            ("recorded", "campaign", 1_449_500_000_000), ("recorded", "panta", 1_449_500_000_000),
+        ])
         self.assertEqual(result, dict(status=0, raw=encode(PASS), trace=TRACE))
         self.assertEqual(self.result(**result), PASS)
 
@@ -658,7 +704,8 @@ class BoundQualificationTests(unittest.TestCase):
                        "missing generation", "crossed originals", "missing original", "missing actor",
                        "boundActors", "reservationWriterActors", "confirmations", "busyRefusals",
                        "uninspectedReads", "plannedInterruptions", "competingRefusals", "blockedWritersCompleted",
-                       "durableWinners", "reservedReads"):
+                       "durableWinners", "reservedReads", "insideStaleRefusals", "recordedOriginals",
+                       "publicationRefusals", "draftUpdates", "recordedReads"):
             with self.subTest(change=change):
                 result, visits, preparations, _, arms = self.run_midpoint_visit(change=change)
                 self.assertEqual(preparations, ["campaign", "panta"])
@@ -672,6 +719,8 @@ class BoundQualificationTests(unittest.TestCase):
         for parameters, prefix, expected_arms, prepared in (
             (dict(midpoint=730.0), 3, [720, 0], 2),
             (dict(terminal=1449.5), 5, [720, 720, 0], 4),
+            (dict(recorded_timeout="campaign"), 5, [720, 720, 0], 4),
+            (dict(recorded_timeout="panta"), 6, [720, 720, 0], 4),
             (dict(terminal=1449.5, change="late unwind"), 3, [720, 720, 0], 3),
         ):
             with self.subTest(parameters=parameters):
@@ -727,7 +776,7 @@ class BoundQualificationTests(unittest.TestCase):
                 with self.subTest(route=route, stage=stage):
                     category = f"inspection-first-{route}-{stage}-{kind}"
                     prefix = b"".join(lines[:preceding])
-                    suffix = f"BOUND-VISIT-1 {IMAGE} refusal {category}\n".encode()
+                    suffix = f"BOUND-VISIT-2 {IMAGE} refusal {category}\n".encode()
                     receipt = {key: value for key, value in PASS.items() if key != "counts"}
                     receipt.update(outcome="INCOMPLETE", cleanup=False, refusal=category,
                                    lastStep=STEPS[preceding - 1])
@@ -740,6 +789,7 @@ class BoundQualificationTests(unittest.TestCase):
                         dict(raw=encode({**receipt, "cleanup": True})),
                         dict(raw=encode({**receipt, "tree": "d" * 40})),
                         dict(trace=prefix), dict(trace=prefix + suffix * 2),
+                        dict(trace=prefix + suffix.replace(b"BOUND-VISIT-2", b"BOUND-VISIT-1")),
                         dict(trace=prefix + suffix.replace(IMAGE.encode(), b"d" * 64)),
                         dict(trace=b"".join(lines[:2]) + suffix),
                         dict(trace=b"".join(lines[:7 - preceding]) + suffix),
