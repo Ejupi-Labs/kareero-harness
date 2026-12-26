@@ -428,7 +428,8 @@ def manual_text_row(row, children):
         return row
     if len(nested) == 1 and nested[0]["role"] in MANUAL_TEXT_CHILDREN and not children.get(nested[0]["id"]):
         child = nested[0]
-        if not text_values(row) or text_values(row) == text_values(child):
+        if (not {"EDITABLE", "FOCUSABLE", "FOCUSED"} & child["states"]
+                and (not text_values(row) or text_values(row) == text_values(child))):
             return child
     return None
 
@@ -449,6 +450,14 @@ def manual_pair(rows, label, children):
     if len(values) != 1:
         return None, len(values) > 1
     return values[0], False
+
+
+def manual_path_collapsed(row, index):
+    while row is not None:
+        if "COLLAPSED" in row["states"]:
+            return True
+        row = index.get(row["parent"])
+    return False
 
 
 def manual_article_sample(rows, reference):
@@ -472,7 +481,7 @@ def manual_article_sample(rows, reference):
         return None
     action = named_actions[0]
     parent = index.get(action["parent"])
-    if parent is None or "VISIBLE" not in parent["states"]:
+    if parent is None or "VISIBLE" not in parent["states"] or manual_path_collapsed(action, index):
         return None
     if (parent["role"] == "article" or any(row["role"] in ("heading", "description list")
                                           for row in children.get(parent["id"], ()))):
@@ -500,7 +509,8 @@ def manual_article_sample(rows, reference):
     headings, lists = articles[0]
     if len(headings) > 1 or len(lists) > 1:
         return False if action["name"] == label else None
-    if not headings or not lists or "VISIBLE" not in lists[0]["states"]:
+    if (not headings or not lists or "VISIBLE" not in lists[0]["states"]
+            or manual_path_collapsed(lists[0], index) or "COLLAPSED" in headings[0]["states"]):
         return None
 
     heading = headings[0]
