@@ -3195,6 +3195,95 @@ it('protects dirty review and requires a fresh company detail before preparing t
   }]);
 });
 
+async function openNoteWhileReturnIsHeld(text: string | null, code: 'Enter' | 'NumpadEnter') {
+  enableCompanyNotes();
+  const call = vi.fn<Invoke>(async command => {
+    if (command === 'read_followed_companies_shelf') return { status: 'available', companies: [railCompany] };
+    if (command === 'read_followed_company') return beforeOfficialCheck;
+    if (command === 'visit_company_note') return { status: 'ready', editor: id(451), text };
+    return nativeCompanyRoute(command);
+  });
+  await openCompanyDetail(call, railCompany, false);
+  await vi.waitFor(() => expect(companyButton('Open private note')).toBeTruthy());
+  pressPrivateNote('Open private note');
+  const opener = await vi.waitFor(() => companyButton(text === null ? 'Add note' : 'Edit note'));
+  const key = (target: EventTarget, options: KeyboardEventInit = {}, type = 'keydown') =>
+    target.dispatchEvent(new KeyboardEvent(type, { key: 'Enter', code, bubbles: true, cancelable: true, ...options }));
+  opener.focus();
+  expect(key(opener)).toBe(true);
+  opener.click(); // The first native keydown would synthesize this click.
+  const field = root.querySelector<HTMLTextAreaElement>('.private-experience textarea')!;
+  expect(document.activeElement).toBe(field);
+  expect(opener.isConnected).toBe(false);
+  return { field, key, call };
+}
+
+it.each([
+  [null, 'Enter'], [null, 'NumpadEnter'], ['An existing private note.', 'Enter'],
+  ['An existing private note.', 'NumpadEnter'],
+] as const)('protects the replacement private note during held Return (%s, %s)', async (text, code) => {
+  const { field, key, call } = await openNoteWhileReturnIsHeld(text, code);
+  const position = text === null ? 0 : 2;
+  field.setSelectionRange(position, position);
+  const insertLine = (repeat: boolean) => {
+    const allowed = key(field, { repeat });
+    // jsdom does not implement the textarea keyboard default action.
+    if (allowed) {
+      field.setRangeText('\n', field.selectionStart, field.selectionEnd, 'end');
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    return allowed;
+  };
+  expect(insertLine(true)).toBe(false);
+  expect(field.value).toBe(text ?? '');
+  expect(field.selectionStart).toBe(position);
+  expect(field.selectionEnd).toBe(position);
+  expect(document.activeElement).toBe(field);
+  const alternate = code === 'Enter' ? 'NumpadEnter' : 'Enter';
+  expect(key(field, { code: alternate, repeat: true })).toBe(true);
+  expect(key(field, { code: alternate }, 'keyup')).toBe(true);
+  expect(key(field, { repeat: true, isComposing: true })).toBe(true);
+  expect(key(field, { key: ' ', code: 'Space', repeat: true })).toBe(true);
+  expect(insertLine(true)).toBe(false);
+  expect(key(field, {}, 'keyup')).toBe(false);
+  expect(insertLine(false)).toBe(true);
+  expect(insertLine(true)).toBe(true);
+  expect(key(field, {}, 'keyup')).toBe(true);
+  expect(field.value).toBe((text ?? '').slice(0, position) + '\n\n' + (text ?? '').slice(position));
+  expect(call.mock.calls.filter(([command]) => command === 'visit_company_note')).toHaveLength(1);
+});
+
+it.each(['field focus loss', 'window blur', 'hidden document', 'dispose'] as const)(
+  'retires the replacement note guard on %s', async boundary => {
+    const { field, key } = await openNoteWhileReturnIsHeld(null, 'Enter');
+    const unrelated = document.createElement('textarea');
+    root.append(unrelated);
+    if (boundary === 'field focus loss') {
+      unrelated.focus();
+      expect(key(unrelated, { repeat: true })).toBe(true);
+      field.focus();
+      expect(key(field, { repeat: true })).toBe(true);
+      expect(key(field, {}, 'keyup')).toBe(false);
+    } else {
+      if (boundary === 'window blur') window.dispatchEvent(new Event('blur'));
+      if (boundary === 'hidden document') {
+        const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+        document.dispatchEvent(new Event('visibilitychange'));
+        hidden.mockReturnValue(false);
+      }
+      if (boundary === 'dispose') {
+        dispose?.();
+        dispose = undefined;
+        root.append(field);
+        field.focus();
+      }
+      expect(key(field, { repeat: true })).toBe(true);
+      expect(key(field, {}, 'keyup')).toBe(true);
+    }
+    expect(field.value).toBe('');
+  },
+);
+
 it.each(['save', 'check'] as const)('retires the ordinary private company note after a stale %s', async loss => {
   enableCompanyNotes();
   const text = 'Private text belonging to the original company';
