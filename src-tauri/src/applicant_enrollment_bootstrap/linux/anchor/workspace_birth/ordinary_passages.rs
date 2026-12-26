@@ -4,7 +4,7 @@ use super::*;
 use crate::{
     campaign_materials::draft_order::{
         original_export::reservation_guard::OriginalHoldError,
-        saved_binding::required_passages::MatchedPassages,
+        saved_binding::required_passages::{InspectionPassageEvidence, MatchedPassages},
     },
     saved_cv_inspection::native_custody::{
         PassageAppend, PassageClaim, PassageConfirmation, PassagePositions,
@@ -16,6 +16,9 @@ pub(crate) struct Reading {
     pub record: Record,
     pub matched: MatchedPassages,
     pub confirmation: Option<PassageConfirmation>,
+    // The later admission step consumes this passive snapshot. No IPC exposes it.
+    #[allow(dead_code, reason = "consumed by the separate inspection admission step")]
+    pub inspection: Option<InspectionPassageEvidence>,
 }
 
 /// The view receives neither the account commitment nor the physical witnesses.
@@ -112,6 +115,23 @@ pub(crate) fn read(
     {
         return Err(Failure::Inspection);
     }
+    let inspection = if operation.is_none() {
+        confirmation
+            .as_ref()
+            .map(|entry| {
+                matched.inspection_evidence(
+                    &source.version().binding().review,
+                    setup.generation,
+                    &matched.claim,
+                    entry,
+                    entry.operation,
+                )
+            })
+            .transpose()
+            .map_err(|_| Failure::Inspection)?
+    } else {
+        None
+    };
     let record = held.release(source, evidence)?;
     if !live() {
         return Err(Failure::Workspace);
@@ -120,6 +140,7 @@ pub(crate) fn read(
         record,
         matched,
         confirmation,
+        inspection,
     })
 }
 

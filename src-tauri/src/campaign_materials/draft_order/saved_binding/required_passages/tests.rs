@@ -133,6 +133,9 @@ fn inspection_roles_keep_original_word_occurrences_and_confirmation_identity() {
         )
         .unwrap();
     assert_eq!(mapped.claim, matched.claim);
+    let page_binding = sha256(&serde_json::to_vec(source.binding()).unwrap());
+    assert_eq!(mapped.page_binding_digest, page_binding);
+    assert_ne!(mapped.page_binding_digest, mapped.claim.binding_digest);
     assert_eq!(mapped.generation, generation);
     assert_eq!(mapped.operation, current.operation);
     assert_eq!(mapped.revision, current.revision);

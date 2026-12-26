@@ -1,7 +1,7 @@
 //! Ordered comparison for the independently decoded output of a supported generated DOCX.
 use super::{
     contract::{
-        Hash, PageKey, PageSet, ReviewKey, Reviewer, SavedBinding, VerifiedSavedVersion,
+        Hash, PageKey, PageSet, ReviewKey, SavedBinding, VerifiedSavedVersion,
         coverage_commitment, sha256, valid_hash, valid_id,
     },
     plain_content::{self, ContentError, TextIssue, canonical},
@@ -10,6 +10,9 @@ use serde::Serialize;
 use std::{collections::HashSet, ops::Range};
 
 pub use super::plain_content::{Provenance, RetainedReview};
+pub use crate::saved_cv_inspection::role_evidence::{
+    ApprovedSpan, Role, RoleAuthority, RoleEvidence, RoleMapping,
+};
 
 const DOCUMENT_LIMIT: usize = 512 * 1024;
 const PAGE_LIMIT: usize = 128;
@@ -368,39 +371,6 @@ fn complete_occurrence(
     });
     text.clear();
     Ok(())
-}
-
-#[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize)]
-pub enum Role {
-    ApprovedName,
-    ApprovedContact,
-    EssentialSection(String),
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub enum ApprovedSpan {
-    Occurrences(Range<usize>),
-    Omitted { approved_passage: String },
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub struct RoleMapping {
-    pub role: Role,
-    pub span: ApprovedSpan,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub enum RoleAuthority {
-    IdentifiedSource,
-    ExplicitConfirmation(Reviewer),
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub struct RoleEvidence {
-    pub review: ReviewKey,
-    /// The bound source or explicit confirmation vouches for the complete required set.
-    pub authority: RoleAuthority,
-    pub roles: Vec<RoleMapping>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]

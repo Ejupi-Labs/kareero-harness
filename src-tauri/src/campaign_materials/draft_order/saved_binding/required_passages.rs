@@ -2,17 +2,34 @@
 //! Only the structural commitments and positions enter the inspection ledger.
 use super::{ComparedParagraph, OriginalObservation, Reason};
 use crate::saved_cv_inspection::{
-    contract::{VerifiedSavedVersion, sha256, valid_hash},
-    native_custody::{PassageClaim, PassagePositions},
+    contract::{ReviewKey, Reviewer, VerifiedSavedVersion, sha256, valid_hash},
+    native_custody::{PassageClaim, PassageConfirmation, PassagePositions},
     plain_content::{self, Provenance, RetainedReview, Style},
+    role_evidence::{ApprovedSpan, Role, RoleAuthority, RoleEvidence, RoleMapping},
 };
 use serde::Serialize;
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use uuid::Uuid;
 
 #[cfg(test)]
 #[path = "required_passages/tests.rs"]
 mod tests;
 
+#[derive(Serialize)]
+pub(crate) struct InspectionPassageEvidence {
+    pub(crate) claim: PassageClaim,
+    /// Untagged saved binding digest used by the ordered page comparison.
+    pub(crate) page_binding_digest: String,
+    pub(crate) generation: Uuid,
+    pub(crate) operation: Uuid,
+    pub(crate) revision: u32,
+    pub(crate) confirmed_at_ms: i64,
+    pub(crate) roles: RoleEvidence,
+}
+
 pub(crate) struct MatchedPassages {
+    review: ReviewKey,
+    page_binding_digest: String,
     pub(crate) claim: PassageClaim,
     pub(crate) paragraphs: Vec<ComparedParagraph>,
 }
@@ -86,7 +103,72 @@ impl MatchedPassages {
             ))?,
             owner_digest,
         };
-        Ok(Self { claim, paragraphs })
+        Ok(Self {
+            review: review.key.clone(),
+            page_binding_digest: digest(saved.binding())?,
+            claim,
+            paragraphs,
+        })
+    }
+
+    pub(crate) fn inspection_evidence(
+        &self,
+        review: &ReviewKey,
+        generation: Uuid,
+        claim: &PassageClaim,
+        latest: &PassageConfirmation,
+        expected_operation: Uuid,
+    ) -> Result<InspectionPassageEvidence, Reason> {
+        if review != &self.review
+            || claim != &self.claim
+            || generation.get_version_num() != 4
+            || latest.operation.get_version_num() != 4
+            || latest.operation != expected_operation
+            || latest.revision == 0
+            || latest.confirmed_at_ms <= 0
+            || !self.accepts(&latest.positions)
+        {
+            return Err(Reason::Evidence);
+        }
+        let timestamp = i128::from(latest.confirmed_at_ms) * 1_000_000;
+        let time = OffsetDateTime::from_unix_timestamp_nanos(timestamp)
+            .map_err(|_| Reason::Evidence)?
+            .format(&Rfc3339)
+            .map_err(|_| Reason::Evidence)?;
+        let map = |role, ordinal| {
+            let from = usize::from(ordinal) - 1;
+            RoleMapping {
+                role,
+                span: ApprovedSpan::Occurrences(from..from + 1),
+            }
+        };
+        let positions = &latest.positions;
+        let mut roles = vec![map(Role::ApprovedName, positions.name)];
+        roles.extend(
+            positions
+                .contact
+                .iter()
+                .map(|&ordinal| map(Role::ApprovedContact, ordinal)),
+        );
+        roles.extend(positions.essential.iter().map(|&ordinal| {
+            map(Role::EssentialSection(format!("saved-passage-{ordinal}")), ordinal)
+        }));
+        Ok(InspectionPassageEvidence {
+            claim: claim.clone(),
+            page_binding_digest: self.page_binding_digest.clone(),
+            generation,
+            operation: latest.operation,
+            revision: latest.revision,
+            confirmed_at_ms: latest.confirmed_at_ms,
+            roles: RoleEvidence {
+                review: review.clone(),
+                authority: RoleAuthority::ExplicitConfirmation(Reviewer {
+                    name: claim.owner_digest.clone(),
+                    time,
+                }),
+                roles,
+            },
+        })
     }
 
     pub(crate) fn accepts(&self, positions: &PassagePositions) -> bool {

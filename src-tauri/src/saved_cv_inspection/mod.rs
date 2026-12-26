@@ -3,6 +3,11 @@ pub(crate) mod contract;
 #[cfg(any(test, all(target_os = "linux", feature = "cv-inspection-workspace")))]
 pub(crate) mod native_custody;
 pub(crate) mod plain_content;
+#[cfg(any(
+    all(test, unix),
+    all(target_os = "linux", feature = "cv-inspection-workspace")
+))]
+pub(crate) mod role_evidence;
 pub(crate) mod saved_file;
 
 #[cfg(all(test, target_os = "linux", target_arch = "aarch64"))]
