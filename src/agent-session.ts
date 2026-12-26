@@ -1,6 +1,6 @@
 import { createAssessmentAdapter } from './local-assessments';
 import { mountVacancyAssessment } from './vacancy-assessment';
-import { mountEnteredApplication, type ApplicationProfile } from './application-packet';
+import { mountEnteredApplication, preventRepeatedPacketOpen, type ApplicationProfile } from './application-packet';
 import './agent-session.css';
 import { visibleResultText } from './visible-result-text';
 import {
@@ -1506,6 +1506,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     };
     const assess = button('Assess for this goal', 'manual-assess-' + listing.listingId, () => prepare('assessment', assess));
     const packet = button('Prepare application packet', 'manual-packet-' + listing.listingId, () => prepare('packet', packet));
+    packet.addEventListener('keydown', preventRepeatedPacketOpen);
     for (const control of [assess, packet])
       control.setAttribute('aria-label', control.textContent + ' for ' + listing.title + ', entered manually, listing ' + listing.listingId);
     contents.append(actions(assess, packet));
