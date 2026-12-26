@@ -848,3 +848,7 @@ pub(crate) mod retained_settlement;
 pub use retained_settlement::{
     FirstSettlement, RetainedFirstFailure, RetainedFirstOutcome, RetainedFirstResult,
 };
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "retained_dispatch_tests.rs"]
+mod retained_dispatch_tests;

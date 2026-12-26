@@ -1,0 +1,221 @@
+use super::*;
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+use tempfile::tempdir;
+use time::OffsetDateTime;
+
+fn clock() -> i64 {
+    i64::try_from(OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000).unwrap()
+}
+
+fn synthetic_brief() -> ReviewedBrief {
+    ReviewedBrief::new(
+        "synthetic engineer",
+        None,
+        Some(SwissLocation::Physical),
+        false,
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn detached_original_send_reaches_only_one_receiver_and_settles_without_entry_reply() {
+    let dir = tempdir().unwrap();
+    let goal = Uuid::new_v4();
+    let stamp = RetainedEntryStamp::issue();
+    let mut searches = RetainedSearches::new(dir.path());
+    let charged = searches
+        .with_current_goal(
+            goal,
+            |_, _| Ok(()),
+            |current| {
+                let review = current
+                    .review_start_for_entry(synthetic_brief(), true, clock(), &stamp)?
+                    .unwrap();
+                current.reserve_start_for_entry(review.consent, clock(), &stamp)
+            },
+        )
+        .unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let destination = listener.local_addr().unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let arrivals = Arc::new(AtomicUsize::new(0));
+    let receiver_arrivals = Arc::clone(&arrivals);
+    let entry_guard = Arc::new(std::sync::Mutex::new(()));
+    let receiver_guard = Arc::clone(&entry_guard);
+    let receiver = std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut socket = loop {
+            match listener.accept() {
+                Ok((socket, _)) => break socket,
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::WouldBlock
+                        && Instant::now() < deadline =>
+                {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(error) => panic!("controlled receiver did not get a request: {error}"),
+            }
+        };
+        socket.set_nonblocking(false).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut reader = BufReader::new(&socket);
+        let mut request = String::new();
+        reader.read_line(&mut request).unwrap();
+        assert_eq!(
+            request,
+            "GET /api/v1/jobs?q=synthetic+engineer&limit=5 HTTP/1.1\r\n"
+        );
+        loop {
+            let mut line = String::new();
+            assert!(reader.read_line(&mut line).unwrap() > 0);
+            if line == "\r\n" {
+                break;
+            }
+        }
+        receiver_arrivals.fetch_add(1, Ordering::SeqCst);
+        let _entry = receiver_guard.lock().unwrap();
+        socket.write_all(b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 10\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+        assert!(listener.accept().is_err());
+    });
+
+    let path = dir.path().to_owned();
+    let view_stamp = stamp.clone();
+    let duplicate = charged.clone();
+    let wait = charged
+        .launch_first_fixture(destination, move |send| {
+            let _entry = entry_guard.lock().unwrap();
+            RetainedSearches::new(&path)
+                .with_current_goal(
+                    goal,
+                    |_, _| Ok(()),
+                    |current| send.poll_current(current, &view_stamp, true),
+                )
+                .unwrap();
+            HandoffDecision::Unknown
+        })
+        .unwrap();
+    assert!(matches!(
+        duplicate.launch_first_fixture(destination, |_| panic!("duplicate callback")),
+        Err(AccessError::AlreadyAttempted)
+    ));
+    assert_eq!(wait.wait().await, RetainedDispatchStatus::Uncertain);
+    receiver.join().unwrap();
+    assert_eq!(arrivals.load(Ordering::SeqCst), 1);
+
+    let result = searches
+        .with_current_goal(
+            goal,
+            |_, _| Ok(()),
+            |current| {
+                let origin = current.pin_shelf()?;
+                current.with_original_first_result(&origin, charged.collection, charged.consent, Ok)
+            },
+        )
+        .unwrap();
+    assert!(matches!(
+        result,
+        RetainedFirstResult::Settled {
+            outcome: RetainedFirstOutcome::Failure {
+                failure: RetainedFirstFailure::Response {
+                    failure: crate::ProviderFailure::RateLimited(crate::RetryDelay::Seconds(10)),
+                    retry_at: Some(_)
+                },
+                ..
+            },
+            ..
+        }
+    ));
+}
+
+#[tokio::test]
+async fn withdrawal_and_failed_preflight_cannot_call_the_receiver() {
+    for contradictory in [false, true] {
+        let dir = tempdir().unwrap();
+        let goal = Uuid::new_v4();
+        let stamp = RetainedEntryStamp::issue();
+        let mut searches = RetainedSearches::new(dir.path());
+        let charged = searches
+            .with_current_goal(
+                goal,
+                |_, _| Ok(()),
+                |current| {
+                    let review = current
+                        .review_start_for_entry(synthetic_brief(), true, clock(), &stamp)?
+                        .unwrap();
+                    current.reserve_start_for_entry(review.consent, clock(), &stamp)
+                },
+            )
+            .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let path = dir.path().to_owned();
+        let wait = charged
+            .launch_first_fixture(listener.local_addr().unwrap(), move |send| {
+                if contradictory {
+                    RetainedSearches::new(&path)
+                        .with_current_goal(
+                            goal,
+                            |_, _| Ok(()),
+                            |current| {
+                                assert!(
+                                    send.poll_current(current, &RetainedEntryStamp::issue(), true)
+                                        .is_err()
+                                );
+                                Ok(())
+                            },
+                        )
+                        .unwrap();
+                }
+                HandoffDecision::Withdrawn
+            })
+            .unwrap();
+        let result = wait.wait().await;
+        assert_eq!(
+            result,
+            if contradictory {
+                RetainedDispatchStatus::Uncertain
+            } else {
+                RetainedDispatchStatus::Settled
+            }
+        );
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        let state = searches
+            .with_current_goal(
+                goal,
+                |_, _| Ok(()),
+                |current| {
+                    let origin = current.pin_shelf()?;
+                    current.with_original_first_result(
+                        &origin,
+                        charged.collection,
+                        charged.consent,
+                        Ok,
+                    )
+                },
+            )
+            .unwrap();
+        if contradictory {
+            assert!(matches!(state, RetainedFirstResult::InFlight));
+        } else {
+            assert!(matches!(
+                state,
+                RetainedFirstResult::Settled {
+                    outcome: RetainedFirstOutcome::Failure {
+                        failure: RetainedFirstFailure::Withdrawn,
+                        ..
+                    },
+                    ..
+                }
+            ));
+        }
+    }
+}
