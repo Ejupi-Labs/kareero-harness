@@ -3,12 +3,15 @@
 use super::*;
 
 mod panta_history;
-#[cfg(test)]
-pub(crate) use panta_history::initialize_prior_panta_history_fixture;
 pub use panta_history::{
     PantaFirstIdentity, PantaForget, PantaOutcomeWitness, PantaRemovedAccounting,
     PantaRemovedSettlement, forget_panta_first, initialize_panta_history, read_panta_history,
     settle_removed_panta_first, write_panta_history,
+};
+#[cfg(test)]
+pub(crate) use panta_history::{
+    initialize_followup_panta_history_fixture, initialize_prior_panta_history_fixture,
+    read_followup_panta_history_fixture,
 };
 
 use rusqlite::{Params, Row};

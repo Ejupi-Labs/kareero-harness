@@ -855,9 +855,12 @@ mod linux {
     pub use vacancy_history::*;
 
     mod prepared_pair;
-    #[cfg(test)]
-    pub(crate) use prepared_pair::initialize_prior_panta_history_fixture;
     pub use prepared_pair::*;
+    #[cfg(test)]
+    pub(crate) use prepared_pair::{
+        initialize_followup_panta_history_fixture, initialize_prior_panta_history_fixture,
+        read_followup_panta_history_fixture,
+    };
 
     /// Release a read only while the original product authority, directory and
     /// SQLite-owned main still agree. Unproved journal or recovery paths close admission.

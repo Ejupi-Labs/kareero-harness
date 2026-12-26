@@ -89,15 +89,55 @@ const INDEXED_COLLECTIONS: &str = "CREATE TABLE retained_collections (
 const ACTIVE_INDEX_NAME: &str = "active_collections_by_goal";
 const ACTIVE_INDEX: &str = "CREATE INDEX active_collections_by_goal ON retained_collections(goal,created,collection) WHERE removed=0";
 
+// Qualification installs only this fixed schema delta. Production still
+// accepts only version three and cannot bootstrap or open version four.
+#[cfg(test)]
+const FOLLOWUP_TABLES: &[(&str, &str, &str)] = &[
+    (
+        "retained_followups",
+        "sqlite_autoindex_retained_followups_1",
+        "CREATE TABLE retained_followups (
+        consent TEXT PRIMARY KEY NOT NULL CHECK(length(consent)=36) REFERENCES collection_attempts(consent),
+        predecessor TEXT NOT NULL CHECK(length(predecessor)=36) REFERENCES collection_attempts(consent),
+        predecessor_digest BLOB NOT NULL CHECK(length(predecessor_digest)=32),
+        page INTEGER NOT NULL CHECK(page IN (1,2)),
+        requested_offset INTEGER NOT NULL CHECK((page=1 AND requested_offset=0)
+            OR (page=2 AND requested_offset BETWEEN 1 AND 5000)),
+        retry INTEGER NOT NULL CHECK(retry IN (0,1))
+    ) STRICT",
+    ),
+    (
+        "retained_followup_outcomes",
+        "sqlite_autoindex_retained_followup_outcomes_1",
+        "CREATE TABLE retained_followup_outcomes (
+        consent TEXT PRIMARY KEY NOT NULL CHECK(length(consent)=36) REFERENCES retained_followups(consent),
+        format INTEGER NOT NULL CHECK(format=2),
+        observed INTEGER NOT NULL CHECK(observed>=0),
+        outcome BLOB NOT NULL CHECK(length(outcome) BETWEEN 1 AND 65536),
+        digest BLOB NOT NULL CHECK(length(digest)=32)
+    ) STRICT",
+    ),
+];
+
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Layout {
     Prior,
     Indexed,
+    #[cfg(test)]
+    FollowupFixture,
 }
 
 impl Layout {
     fn indexed(self) -> bool {
-        self == Self::Indexed
+        self != Self::Prior
+    }
+
+    fn user_version(self) -> i64 {
+        match self {
+            Self::Prior | Self::Indexed => 3,
+            #[cfg(test)]
+            Self::FollowupFixture => 4,
+        }
     }
 }
 
@@ -251,13 +291,42 @@ fn require(condition: bool) -> Result<(), PrivateStoreUnavailable> {
 // No caller-supplied SQL runs with this authorizer installed. Each schema
 // event, including SQLite's implicit primary and unique indexes, is bounded
 // to the same fixed set of main objects.
-fn bootstrap(context: AuthContext<'_>) -> Authorization {
+fn bootstrap(context: AuthContext<'_>, layout: Layout) -> Authorization {
     use AuthAction::*;
     use Authorization::{Allow, Deny};
     if context.accessor.is_some() {
         return Deny;
     }
     if context.database_name == Some("main") {
+        #[cfg(test)]
+        if layout == Layout::FollowupFixture {
+            match context.action {
+                CreateTable { table_name }
+                    if FOLLOWUP_TABLES
+                        .iter()
+                        .any(|(table, _, _)| *table == table_name) =>
+                {
+                    return Allow;
+                }
+                CreateIndex {
+                    index_name,
+                    table_name,
+                } if FOLLOWUP_TABLES
+                    .iter()
+                    .any(|(table, index, _)| *table == table_name && *index == index_name) =>
+                {
+                    return Allow;
+                }
+                Reindex { index_name }
+                    if FOLLOWUP_TABLES
+                        .iter()
+                        .any(|(_, index, _)| *index == index_name) =>
+                {
+                    return Allow;
+                }
+                _ => {}
+            }
+        }
         match context.action {
             CreateTable { table_name } if TABLES.iter().any(|(t, _)| *t == table_name) => {
                 return Allow;
@@ -288,11 +357,13 @@ fn bootstrap(context: AuthContext<'_>) -> Authorization {
             Pragma {
                 pragma_name: "application_id",
                 pragma_value: Some("1263554132"),
-            }
-            | Pragma {
-                pragma_name: "user_version",
-                pragma_value: Some("3"),
             } => return Allow,
+            Pragma {
+                pragma_name: "user_version",
+                pragma_value: Some(value),
+            } if value == if layout.user_version() == 3 { "3" } else { "4" } => {
+                return Allow;
+            }
             _ => {}
         }
     }
@@ -343,7 +414,9 @@ fn create(
             && integer(db, "PRAGMA main.user_version")? == 0
             && integer(db, "SELECT count(*) FROM main.sqlite_schema")? == 0,
     )?;
-    db.authorizer(Some(bootstrap))?;
+    db.authorizer(Some(move |context: AuthContext<'_>| {
+        bootstrap(context, layout)
+    }))?;
     for (name, sql) in TABLES {
         db.execute(table_definition(layout, name, sql), [])?;
     }
@@ -355,7 +428,18 @@ fn create(
     if layout.indexed() {
         db.execute(ACTIVE_INDEX, [])?;
     }
-    db.execute_batch("PRAGMA main.application_id=1263554132; PRAGMA main.user_version=3")?;
+    #[cfg(test)]
+    if layout == Layout::FollowupFixture {
+        for (_, _, sql) in FOLLOWUP_TABLES {
+            db.execute(sql, [])?;
+        }
+    }
+    db.execute_batch("PRAGMA main.application_id=1263554132")?;
+    db.execute_batch(match layout {
+        Layout::Prior | Layout::Indexed => "PRAGMA main.user_version=3",
+        #[cfg(test)]
+        Layout::FollowupFixture => "PRAGMA main.user_version=4",
+    })?;
     require(db.execute("INSERT INTO provider VALUES (1,0,0)", [])? == 1)?;
     require(
         db.execute(
@@ -373,19 +457,19 @@ fn table_definition<'a>(layout: Layout, name: &str, prior: &'a str) -> &'a str {
     }
 }
 
-fn definitions(db: &Connection) -> Result<Layout, PrivateStoreUnavailable> {
+fn definitions(db: &Connection, user_version: i64) -> Result<Layout, PrivateStoreUnavailable> {
     require(
         integer(db, "PRAGMA main.application_id")? == APPLICATION
-            && integer(db, "PRAGMA main.user_version")? == 3,
+            && integer(db, "PRAGMA main.user_version")? == user_version,
     )?;
     let objects = integer(db, "SELECT count(*) FROM main.sqlite_schema")?;
     let prior = (TABLES.len() + INDEXES.len()) as i64;
-    let layout = if objects == prior {
-        Layout::Prior
-    } else if objects == prior + 1 {
-        Layout::Indexed
-    } else {
-        return Err(UNAVAILABLE);
+    let layout = match (user_version, objects - prior) {
+        (3, 0) => Layout::Prior,
+        (3, 1) => Layout::Indexed,
+        #[cfg(test)]
+        (4, 5) => Layout::FollowupFixture,
+        _ => return Err(UNAVAILABLE),
     };
     let mut definition = db.prepare(
         "SELECT count(*) FROM main.sqlite_schema
@@ -413,6 +497,19 @@ fn definitions(db: &Connection) -> Result<Layout, PrivateStoreUnavailable> {
             |row| row.get(0),
         )?;
         require(n == 1)?;
+    }
+    #[cfg(test)]
+    if layout == Layout::FollowupFixture {
+        for (table, index, sql) in FOLLOWUP_TABLES {
+            let count: i64 =
+                definition.query_row(params!["table", table, table, sql], |row| row.get(0))?;
+            require(count == 1)?;
+            let count: i64 = definition.query_row(
+                params!["index", index, table, Option::<&str>::None],
+                |row| row.get(0),
+            )?;
+            require(count == 1)?;
+        }
     }
     Ok(layout)
 }
@@ -449,7 +546,26 @@ fn validated(
     db: &Connection,
     binding: &[u8; 32],
 ) -> Result<(Clock, Layout), PrivateStoreUnavailable> {
-    let layout = definitions(db)?;
+    validated_layout(db, binding, 3)
+}
+
+fn validated_layout(
+    db: &Connection,
+    binding: &[u8; 32],
+    user_version: i64,
+) -> Result<(Clock, Layout), PrivateStoreUnavailable> {
+    let layout = definitions(db, user_version)?;
+    #[cfg(test)]
+    if layout == Layout::FollowupFixture {
+        require(
+            integer(
+                db,
+                "SELECT NOT EXISTS(SELECT 1 FROM retained_followups)
+                AND NOT EXISTS(SELECT 1 FROM retained_followup_outcomes)
+                AND NOT EXISTS(SELECT 1 FROM collection_attempts WHERE ordinal>1)",
+            )? == 1,
+        )?;
+    }
     let ok: String = db.query_row("PRAGMA main.integrity_check(1)", [], |r| r.get(0))?;
     require(
         ok == "ok"
@@ -633,7 +749,7 @@ fn apply<T>(
             panta_removal_index: layout.indexed(),
         })?;
         db.authorizer(Some(domain_read))?;
-        let (current, resulting_layout) = validated(db, binding)?;
+        let (current, resulting_layout) = validated_layout(db, binding, layout.user_version())?;
         require(
             resulting_layout == layout
                 && current.last >= previous.last
@@ -668,6 +784,33 @@ pub(crate) fn initialize_prior_panta_history_fixture<T>(
     change: impl FnOnce(&PreparedRows<'_>) -> Result<T, PrivateStoreUnavailable>,
 ) -> PreparedPairResult<T> {
     initialize(pair, guard, binding, first, Layout::Prior, change)
+}
+
+#[cfg(test)]
+pub(crate) fn initialize_followup_panta_history_fixture<T>(
+    pair: PreparedPair<'_>,
+    guard: &impl PreparedPairCustody,
+    binding: &[u8; 32],
+    first: &Uuid,
+    change: impl FnOnce(&PreparedRows<'_>) -> Result<T, PrivateStoreUnavailable>,
+) -> PreparedPairResult<T> {
+    initialize(pair, guard, binding, first, Layout::FollowupFixture, change)
+}
+
+#[cfg(test)]
+pub(crate) fn read_followup_panta_history_fixture<T>(
+    pair: PreparedPair<'_>,
+    guard: &impl PreparedPairCustody,
+    binding: &[u8; 32],
+    read: impl FnOnce(&PreparedRows<'_>) -> Result<T, PrivateStoreUnavailable>,
+) -> Result<T, PrivateStoreUnavailable> {
+    require(reserved(&pair.main))?;
+    read_prepared_pair(pair, guard, |rows| {
+        let (_, layout) =
+            validated_layout(rows.db, binding, Layout::FollowupFixture.user_version())?;
+        require(layout == Layout::FollowupFixture)?;
+        read(&indexed_rows(rows.db))
+    })
 }
 
 fn initialize<T>(
