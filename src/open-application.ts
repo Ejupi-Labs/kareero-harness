@@ -62,6 +62,7 @@ export function mountOpenApplication(options: Options) {
   const companyContext = `<p class="supporting open-application-context">${escapeHtml(goal)} · ${escapeHtml(identity)}</p>`;
   root.innerHTML = `
     <h3 id="open-application-heading" tabindex="-1">Open application</h3>
+    <p class="open-application-status" data-open-status role="status" aria-atomic="true" tabindex="-1"></p>
     <div data-open-stage="home">
       ${companyContext}
       <div class="actions">${buttonMarkup('prepare', 'Prepare an open application')}${buttonMarkup('history', 'Saved drafts')}</div>
@@ -105,7 +106,6 @@ export function mountOpenApplication(options: Options) {
       <p data-open-discard-copy></p>
       <div class="actions">${buttonMarkup('keep', 'Keep working')}${buttonMarkup('discard', 'Discard local changes')}</div>
     </section>
-    <p class="open-application-status" data-open-status role="status" aria-atomic="true" tabindex="-1"></p>
   `;
 
   const find = <T extends HTMLElement = HTMLElement>(key: string) => root.querySelector<T>(key)!;
@@ -152,7 +152,6 @@ export function mountOpenApplication(options: Options) {
     stage = next;
     for (const section of root.querySelectorAll<HTMLElement>('[data-open-stage]')) {
       section.hidden = section.dataset.openStage !== next;
-      if (!section.hidden) section.append(status);
     }
     update();
     if (target && canAct()) target.focus();

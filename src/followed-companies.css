@@ -95,5 +95,12 @@
   padding-block-start: .85rem;
 }
 .company-open-application [data-open-history] { padding-inline-start: 1.35rem; }
-.company-open-application .open-application-status:not(:empty) { margin-block-start: .8rem; }
+.company-open-application > .open-application-status { margin: 0; }
+.company-open-application > .open-application-status:not(:empty) {
+  margin-block: .6rem .9rem;
+  padding-inline-start: .7rem;
+  border-inline-start: .2rem solid var(--focus);
+  max-inline-size: 65ch;
+  overflow-wrap: anywhere;
+}
 .company-open-application [tabindex="-1"]:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
