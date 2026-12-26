@@ -721,7 +721,8 @@ describe('manual application workspace from the saved Agent listing', () => {
 
   it('keeps literal personal and excluded wording but never copies defaults or source evidence after retirement', async () => {
     const authored: Fact = { id: '123e4567-e89b-42d3-a456-426614174074', revision: '123e4567-e89b-42d3-a456-426614174075',
-      kind: 'project', contribution: 'Default source contribution', source: 'Private source identifier', confirmedAt: enteredAt };
+      kind: 'project', contribution: 'Default source contribution', source: 'Private source identifier',
+      confirmedAt: new Date(enteredAt).toISOString() };
     const included = { ...authored, id: '123e4567-e89b-42d3-a456-426614174076',
       revision: '123e4567-e89b-42d3-a456-426614174077', contribution: 'Second untouched source contribution' };
     const view = fixture([authored, included]);

@@ -520,7 +520,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   const personalReferences = el('div', undefined, 'agent-personal-references');
   let referenceRegistration: ReturnType<RegisterGoalPacket> | undefined;
   let referenceRevision = 0;
-  panel.append(saved, personalReferences, conversation, work);
+  panel.append(saved, conversation, work, personalReferences);
   host.replaceChildren(panel);
   if (openSavedSearch) {
     saved.hidden = false;
@@ -1654,6 +1654,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       });
       for (const control of [keep, leave]) {
         control.dataset.packetDeparture = '';
+        control.dataset.personalWordingDecision = '';
         control.setAttribute('aria-describedby', message.id);
       }
       choice.append(message, actions(keep, leave));
@@ -1687,6 +1688,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       referenceRegistration?.changed();
       if (restore) focusWorkspaceControl(other?.querySelector<HTMLElement>('h3') ?? check);
     });
+    remove.dataset.personalWordingDecision = '';
     remove.setAttribute('aria-describedby', heading.id);
     reference.append(heading, context, explanation, fields, remove);
     personalReferences.append(reference);

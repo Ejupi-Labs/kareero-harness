@@ -1434,7 +1434,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     // WebKit can reset repeat after a modifier edge. Retain the actual key
     // through focus moves and successive decisions until its own release.
     if (held?.departure && !held.start.defaultPrevented) {
-      if (choice || opener) event.preventDefault();
+      if (choice || opener || target.hasAttribute('data-personal-wording-decision')) event.preventDefault();
       return;
     }
     if (canStartGoalDeparture() &&
@@ -1448,7 +1448,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     if (pendingOpeningPress && isListingEnterModifier(event)) pendingOpeningPress.modifierChanged = true;
     const target = event.target;
     if (canStartGoalDeparture() && event.repeat && (event.key === 'Enter' || event.key === ' ') &&
-        target instanceof HTMLButtonElement && target.matches(goalDepartureControls)) {
+        target instanceof HTMLButtonElement &&
+        (target.matches(goalDepartureControls) || target.hasAttribute('data-personal-wording-decision'))) {
       event.preventDefault();
       return;
     }
@@ -1472,7 +1473,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       const press = goalDepartureKeys.get(key);
       goalDepartureKeys.delete(key);
       if (event.key === ' ' && press?.departure && event.target instanceof HTMLButtonElement &&
-          event.target !== press.start.target && (isGoalDepartureChoice(event.target) || event.target.matches(goalDepartureControls))) {
+          event.target !== press.start.target && (isGoalDepartureChoice(event.target) ||
+            event.target.matches(goalDepartureControls) || event.target.hasAttribute('data-personal-wording-decision'))) {
         event.preventDefault();
       }
     }
