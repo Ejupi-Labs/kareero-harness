@@ -2118,14 +2118,14 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
         preparation.show(true);
         restorePreparationControl(origin, top);
       };
-      const instance = kind === 'assessment'
+      const instance: Pick<ListingPreparation, 'dispose' | 'takePersonalWording'> = kind === 'assessment'
         ? mountVacancyAssessment(editor, scope, back, createAssessmentAdapter(undefined, expected))
         : mountEnteredApplication(editor, scope, back, expected, options.profile,
           options.registerPacket && { register: options.registerPacket });
       // Initial focus can synchronously close the session before mounting returns.
       if (inspection.preparation === visit) {
         mounted = instance;
-        if ('takePersonalWording' in instance) visit.takePersonalWording = instance.takePersonalWording;
+        if (instance.takePersonalWording) visit.takePersonalWording = instance.takePersonalWording;
       } else instance.dispose();
     };
     const assess = button('Assess for this goal', 'manual-assess-' + listing.listingId, () => prepare('assessment', assess));
