@@ -354,3 +354,238 @@ fn stale_and_refused_changes_preserve_the_original_cold_account_and_outcome() {
     assert_eq!(main_bytes(&store), after_charge);
     assert_eq!(accounting(&store), (31, 0, 2, 1, 1, 0));
 }
+
+fn cold_refusal(store: &Original) {
+    let before = original_pair_bytes(store);
+    assert!(
+        read_followup_fixture(store, |_| -> Result<(), _> {
+            panic!("damaged original was released")
+        })
+        .is_err()
+    );
+    let owner = Current::default();
+    assert!(!matches!(
+        charge_panta_followup_fixture(
+            store.pair(&store.journal(true)),
+            &owner,
+            &BINDING,
+            |_| panic!("damaged pair reached the domain callback"),
+            |_| Ok(())
+        ),
+        PreparedPairResult::CommittedCandidate(())
+    ));
+    assert!(!owner.used.get());
+    assert_eq!(original_pair_bytes(store), before);
+}
+
+fn ordinary(db: &Connection, brief: Uuid, op: u8, started: i64, state: &str, retry_at: i64) {
+    db.execute(
+        "INSERT INTO attempts VALUES (?1,?2,?3,?4,?5,?6,3)",
+        params![
+            Uuid::new_v4().to_string(),
+            brief.to_string(),
+            &[op; 32][..],
+            started,
+            state,
+            retry_at
+        ],
+    )
+    .unwrap();
+}
+
+#[test]
+fn the_shared_minute_and_operation_limits_include_ordinary_reads_and_retries() {
+    let (store, first) = opened_first();
+    assert_eq!(
+        settle(
+            &store,
+            &first,
+            PantaLiveAttempt::First,
+            30,
+            finished(),
+            |_| Ok(())
+        ),
+        PreparedPairResult::CommittedCandidate(())
+    );
+    edit_between_visits(&store, |db| {
+        let ordinary_brief = Uuid::new_v4();
+        ordinary(db, ordinary_brief, 42, 30, "retryable", 31);
+        ordinary(db, ordinary_brief, 42, 31, "finished", 0);
+        for started in 32..=34 {
+            ordinary(db, Uuid::new_v4(), 42, started, "finished", 0);
+        }
+        db.execute("UPDATE provider SET last_clock=34,hold_until=60030", [])
+            .unwrap();
+    });
+    let edge = attempt(2, first.consent, 2, false, 60029);
+    let next = attempt(2, first.consent, 2, false, 60030);
+    let before = main_bytes(&store);
+    assert_eq!(
+        charge(&store, &first, &edge, |_| panic!(
+            "earliest debit is still in the minute"
+        )),
+        PreparedPairResult::RolledBack
+    );
+    assert_eq!(main_bytes(&store), before);
+    assert_eq!(accounting(&store), (34, 60030, 6, 0, 1, 0));
+    assert_eq!(
+        charge(&store, &first, &next, |_| Ok(())),
+        PreparedPairResult::CommittedCandidate(())
+    );
+    assert_eq!(accounting(&store), (60030, 60030, 7, 1, 1, 0));
+
+    let (store, first) = opened_first();
+    assert_eq!(
+        settle(
+            &store,
+            &first,
+            PantaLiveAttempt::First,
+            30,
+            finished(),
+            |_| Ok(())
+        ),
+        PreparedPairResult::CommittedCandidate(())
+    );
+    edit_between_visits(&store, |db| {
+        ordinary(db, first.brief, 7, 30, "retryable", 31);
+        ordinary(db, first.brief, 7, 31, "finished", 0);
+        db.execute("UPDATE provider SET last_clock=31", []).unwrap();
+    });
+    let next = attempt(2, first.consent, 2, false, 32);
+    let before = main_bytes(&store);
+    assert_eq!(
+        charge(&store, &first, &next, |_| panic!(
+            "an ordinary detail used the other operation"
+        )),
+        PreparedPairResult::RolledBack
+    );
+    let mut impersonator = next;
+    impersonator.operation = [7; 32];
+    assert_eq!(
+        charge(&store, &first, &impersonator, |_| panic!(
+            "an ordinary debit became a retained one"
+        )),
+        PreparedPairResult::RolledBack
+    );
+    assert_eq!(main_bytes(&store), before);
+    assert_eq!(accounting(&store), (31, 0, 3, 0, 1, 0));
+}
+
+#[test]
+fn v4_refuses_crossed_or_damaged_later_links_and_outcomes() {
+    for fault in [
+        "gap",
+        "brief",
+        "predecessor",
+        "digest",
+        "missing",
+        "retry",
+        "operation",
+        "wrong-table",
+        "oversize",
+        "orphan",
+    ] {
+        let (store, first) = opened_first();
+        assert_eq!(
+            settle(
+                &store,
+                &first,
+                PantaLiveAttempt::First,
+                30,
+                finished(),
+                |_| Ok(())
+            ),
+            PreparedPairResult::CommittedCandidate(())
+        );
+        let next = attempt(2, first.consent, 2, false, 31);
+        assert_eq!(
+            charge(&store, &first, &next, |_| Ok(())),
+            PreparedPairResult::CommittedCandidate(())
+        );
+        assert_eq!(
+            settle(
+                &store,
+                &first,
+                PantaLiveAttempt::Followup(next.clone()),
+                32,
+                finished(),
+                |_| Ok(())
+            ),
+            PreparedPairResult::CommittedCandidate(())
+        );
+        edit_between_visits(&store, |db| {
+            let consent = next.consent.to_string();
+            match fault {
+                "gap" => db.execute("UPDATE collection_attempts SET ordinal=3 WHERE consent=?1", [&consent]),
+                "brief" => db.execute("UPDATE attempts SET brief=?2 WHERE consent=?1", params![consent, Uuid::new_v4().to_string()]),
+                "predecessor" => db.execute("UPDATE retained_followups SET predecessor=consent WHERE consent=?1", [&consent]),
+                "digest" => db.execute("UPDATE retained_followups SET predecessor_digest=zeroblob(32) WHERE consent=?1", [&consent]),
+                "missing" => {
+                    db.execute("DELETE FROM retained_followup_outcomes WHERE consent=?1", [&consent]).unwrap();
+                    db.execute("DELETE FROM retained_followups WHERE consent=?1", [&consent])
+                }
+                "retry" => db.execute("UPDATE retained_followups SET retry=1 WHERE consent=?1", [&consent]),
+                "operation" => db.execute("UPDATE attempts SET operation=?2 WHERE consent=?1", params![consent, &first.operation[..]]),
+                "wrong-table" => db.execute("INSERT INTO retained_outcomes VALUES (?1,1,32,?2,?3)", params![consent, RESPONSE, &RESPONSE_DIGEST[..]]),
+                "oversize" => {
+                    db.execute_batch("PRAGMA ignore_check_constraints=ON").unwrap();
+                    db.execute("UPDATE retained_followup_outcomes SET outcome=zeroblob(65537) WHERE consent=?1", [&consent])
+                }
+                "orphan" => {
+                    db.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
+                    db.execute("DELETE FROM collection_attempts WHERE consent=?1", [&consent])
+                }
+                _ => unreachable!(),
+            }.unwrap();
+        });
+        cold_refusal(&store);
+    }
+}
+
+#[test]
+fn removed_chains_keep_only_contiguous_opaque_links_and_original_accounting() {
+    let (store, first) = opened_first();
+    assert_eq!(
+        settle(
+            &store,
+            &first,
+            PantaLiveAttempt::First,
+            30,
+            finished(),
+            |_| Ok(())
+        ),
+        PreparedPairResult::CommittedCandidate(())
+    );
+    let next = attempt(2, first.consent, 2, false, 31);
+    assert_eq!(
+        charge(&store, &first, &next, |_| Ok(())),
+        PreparedPairResult::CommittedCandidate(())
+    );
+    edit_between_visits(&store, |db| {
+        let mut marker = [1u8; 53];
+        marker[..5].copy_from_slice(b"\0KRF\x01");
+        db.execute_batch("DELETE FROM retained_followups; DELETE FROM retained_outcomes;")
+            .unwrap();
+        db.execute(
+            "UPDATE retained_collections SET removed=1,header=?1",
+            [&marker[..]],
+        )
+        .unwrap();
+    });
+    assert_eq!(accounting(&store), (31, 0, 2, 1, 0, 0));
+    let before = main_bytes(&store);
+    assert_eq!(
+        settle(
+            &store,
+            &first,
+            PantaLiveAttempt::Followup(next),
+            32,
+            finished(),
+            |_| panic!("the live settlement tried to restore removed evidence")
+        ),
+        PreparedPairResult::RolledBack
+    );
+    assert_eq!(main_bytes(&store), before);
+    edit_between_visits(&store, |db| raw_outcome(db, first.consent));
+    cold_refusal(&store);
+}
