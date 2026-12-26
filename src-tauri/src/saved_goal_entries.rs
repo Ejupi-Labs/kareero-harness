@@ -70,6 +70,17 @@ pub(crate) enum Route {
     AwayFromAgent {
         parent: Uuid,
     },
+    #[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
+    MaterialsHistory,
+    #[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
+    MaterialsDiscovery {
+        session: Uuid,
+    },
+    #[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
+    MaterialsDocuments {
+        session: Uuid,
+        discovery: bool,
+    },
 }
 #[derive(Clone, Copy)]
 pub(crate) enum Move {
@@ -103,6 +114,71 @@ impl Default for Current {
 }
 #[derive(Default)]
 pub(crate) struct Entries(Mutex<Current>);
+
+#[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
+mod inspection_scope {
+    use super::*;
+
+    /// A navigation identity, never an applicant credential or a path from the renderer.
+    #[derive(Clone, PartialEq, Eq)]
+    pub(crate) struct InspectionOwner {
+        caller: Caller,
+        handle: Uuid,
+        window_instance: Uuid,
+        goal: Uuid,
+    }
+
+    impl Entries {
+        pub(crate) fn inspection_owner(
+            &self,
+            caller: &Caller,
+            goal: Uuid,
+        ) -> Option<InspectionOwner> {
+            let state = self.0.lock().ok()?;
+            let entry = state.entry.as_ref()?;
+            if caller.window != "main"
+                || &entry.caller != caller
+                || entry.goal.id != goal
+                || entry.window_instance != state.window_instance
+                || !matches!(
+                    entry.route,
+                    Route::Direct | Route::MaterialsHistory | Route::MaterialsDocuments { .. }
+                )
+            {
+                return None;
+            }
+            Some(InspectionOwner {
+                caller: caller.clone(),
+                handle: entry.handle,
+                window_instance: entry.window_instance,
+                goal,
+            })
+        }
+    }
+
+    impl InspectionOwner {
+        pub(crate) fn current(&self, entries: &Entries) -> bool {
+            entries.inspection_owner(&self.caller, self.goal).as_ref() == Some(self)
+        }
+
+        pub(crate) fn verified(&self, entries: &Entries) -> bool {
+            let Ok(entry) = entries.get(&self.caller, self.handle) else {
+                return false;
+            };
+            entry
+                .goal
+                .read(
+                    || self.current(entries),
+                    |actual| (actual == entry.opened).then_some(()).ok_or(Unavailable),
+                )
+                .is_ok()
+                && self.current(entries)
+        }
+    }
+}
+
+#[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
+pub(crate) use inspection_scope::InspectionOwner;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -201,6 +277,16 @@ impl Entries {
             (Route::AgentSearch { parent } | Route::AwayFromAgent { parent }, Move::OpenAgent) => {
                 Route::Agent { session: parent }
             }
+            #[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
+            (
+                Route::MaterialsDocuments { session, .. } | Route::MaterialsDiscovery { session },
+                Move::OpenAgent,
+            ) => Route::Agent { session },
+            #[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
+            (
+                Route::MaterialsDocuments { session, .. } | Route::MaterialsDiscovery { session },
+                Move::LeaveAgentView,
+            ) => Route::AwayFromAgent { parent: session },
             (Route::Agent { session }, Move::OpenSearch) => Route::AgentSearch { parent: session },
             (Route::Agent { session }, Move::LeaveAgentView) => {
                 Route::AwayFromAgent { parent: session }
@@ -227,6 +313,77 @@ impl Entries {
             .filter(|e| e.handle == handle && e.caller == *caller)
             .ok_or(Unavailable)?;
         entry.handle = next_handle;
+        entry.route = next;
+        Ok(entry.handle.to_string())
+    }
+
+    #[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
+    pub(crate) fn move_materials(
+        &self,
+        caller: &Caller,
+        handle: Uuid,
+        step: MaterialsStep,
+    ) -> Result<String, Unavailable> {
+        if caller.window != "main" {
+            return Err(Unavailable);
+        }
+        let original = self.get(caller, handle)?;
+        let session = matches!(
+            original.route,
+            Route::Agent { .. }
+                | Route::MaterialsDiscovery { .. }
+                | Route::MaterialsDocuments { .. }
+        );
+        let next = match (original.route.clone(), step) {
+            (Route::Direct | Route::MaterialsDocuments { .. }, MaterialsStep::OpenHistory) => {
+                Route::MaterialsHistory
+            }
+            (Route::MaterialsHistory, MaterialsStep::ReturnToGoal) => Route::Direct,
+            (Route::Agent { session }, MaterialsStep::OpenDiscovery) => {
+                Route::MaterialsDiscovery { session }
+            }
+            (Route::Agent { session }, MaterialsStep::OpenDocuments) => Route::MaterialsDocuments {
+                session,
+                discovery: false,
+            },
+            (Route::MaterialsDiscovery { session }, MaterialsStep::OpenDocuments) => {
+                Route::MaterialsDocuments {
+                    session,
+                    discovery: true,
+                }
+            }
+            (
+                Route::MaterialsDocuments {
+                    session,
+                    discovery: true,
+                },
+                MaterialsStep::ReturnToDiscovery,
+            ) => Route::MaterialsDiscovery { session },
+            _ => return Err(Unavailable),
+        };
+        original.goal.read(
+            || self.get(caller, handle).is_ok(),
+            |actual| {
+                if actual != original.opened {
+                    return Err(Unavailable);
+                }
+                if session {
+                    crate::goal_agent::original_person_session(
+                        &caller.profile,
+                        &original.goal.id.to_string(),
+                    )
+                    .map_err(|_| Unavailable)?;
+                }
+                Ok(())
+            },
+        )?;
+        let mut state = self.0.lock().map_err(|_| Unavailable)?;
+        let entry = state
+            .entry
+            .as_mut()
+            .filter(|entry| entry.handle == handle && entry.caller == *caller)
+            .ok_or(Unavailable)?;
+        entry.handle = Uuid::new_v4();
         entry.route = next;
         Ok(entry.handle.to_string())
     }
@@ -364,4 +521,66 @@ pub(crate) fn leave_saved_goal_entry(
     input: EntryInput,
 ) -> Result<(), Unavailable> {
     state.leave(&Caller::from_window(&window)?, handle(input)?)
+}
+
+#[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum MaterialsStep {
+    OpenHistory,
+    ReturnToGoal,
+    OpenDocuments,
+    OpenDiscovery,
+    ReturnToDiscovery,
+}
+
+#[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
+fn materials_step(body: &tauri::ipc::InvokeBody) -> Result<(Uuid, MaterialsStep), Unavailable> {
+    let tauri::ipc::InvokeBody::Json(payload) = body else {
+        return Err(Unavailable);
+    };
+    let request = payload
+        .as_object()
+        .filter(|map| map.len() == 1)
+        .ok_or(Unavailable)?;
+    let input = request
+        .get("input")
+        .and_then(|v| v.as_object())
+        .filter(|map| map.len() == 2)
+        .ok_or(Unavailable)?;
+    let entry = input
+        .get("entry")
+        .and_then(|v| v.as_str())
+        .filter(|s| s.len() == 36)
+        .ok_or(Unavailable)?;
+    let id = Uuid::parse_str(entry).map_err(|_| Unavailable)?;
+    if id.get_version_num() != 4
+        || id.get_variant() != uuid::Variant::RFC4122
+        || entry != id.to_string()
+    {
+        return Err(Unavailable);
+    }
+    let step = input
+        .get("step")
+        .filter(|v| v.is_string())
+        .ok_or(Unavailable)?;
+    Ok((
+        id,
+        MaterialsStep::deserialize(step).map_err(|_| Unavailable)?,
+    ))
+}
+
+#[cfg(all(target_os = "linux", feature = "cv-inspection-workspace"))]
+#[tauri::command]
+pub(crate) async fn move_saved_materials_entry(
+    window: WebviewWindow,
+    state: State<'_, Arc<Entries>>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<String, Unavailable> {
+    let caller = Caller::from_window(&window)?;
+    let (handle, step) = materials_step(request.body())?;
+    let entries = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || entries.move_materials(&caller, handle, step))
+        .await
+        .map_err(|_| Unavailable)?
 }

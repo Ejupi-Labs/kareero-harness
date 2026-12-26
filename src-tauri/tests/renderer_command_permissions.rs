@@ -41,14 +41,104 @@ fn allow<'a>(manifests: &'a Value, permission: &str) -> impl Iterator<Item = &'a
         .map(|command| command.as_str().unwrap())
 }
 
-fn registered_main_commands() -> BTreeSet<&'static str> {
+// This checks the source inventory even on builds where the optional
+// commands are not compiled. Consume the complete condition before looking
+// for the comma after the command. An unfamiliar registration must fail.
+fn command_inventory(mut body: &str) -> Option<(BTreeSet<&str>, BTreeSet<&str>)> {
+    const CV: &str = r#"#[cfg(all(target_os = "linux", feature = "cv-inspection-workspace"))]"#;
+    let mut all = BTreeSet::new();
+    let mut optional = BTreeSet::new();
+    body = body.trim();
+    while !body.is_empty() {
+        let condition = body.strip_prefix(CV);
+        let entry = condition.unwrap_or(body);
+        let (path, rest) = entry.split_once(',').unwrap_or((entry, ""));
+        let path = path.trim();
+        for part in path.split("::") {
+            if !part.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+                || !part
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+            {
+                return None;
+            }
+        }
+        let name = path.rsplit("::").next()?;
+        if !all.insert(name) {
+            return None;
+        }
+        if condition.is_some() {
+            optional.insert(name);
+        }
+        body = rest.trim_start();
+    }
+    (!all.is_empty()).then_some((all, optional))
+}
+
+fn main_command_inventory() -> (BTreeSet<&'static str>, BTreeSet<&'static str>) {
     let (_, after_open) = HOST.split_once("tauri::generate_handler![").unwrap();
     let (body, _) = after_open.split_once("])").unwrap();
-    body.split(',')
-        .map(str::trim)
-        .filter(|handler| !handler.is_empty())
-        .map(|handler| handler.rsplit("::").next().unwrap())
-        .collect()
+    command_inventory(body).expect("Invalid or duplicate main-window command")
+}
+
+fn registered_main_commands() -> BTreeSet<&'static str> {
+    main_command_inventory().0
+}
+
+#[test]
+fn handler_conditions_belong_to_one_command_and_never_hide_the_next() {
+    let list = r#"before,
+        #[cfg(all(target_os = "linux", feature = "cv-inspection-workspace"))]
+        first::read,
+        #[cfg(all(target_os = "linux", feature = "cv-inspection-workspace"))]
+        second::setup,
+        last::after"#;
+    let (all, optional) = command_inventory(list).unwrap();
+    assert_eq!(all, BTreeSet::from(["before", "read", "setup", "after"]));
+    assert_eq!(optional, BTreeSet::from(["read", "setup"]));
+    for malformed in [
+        "",
+        "one, one",
+        "first::one, other::one",
+        "one,,two",
+        "one two",
+        "one, #[cfg(test)] two",
+        "one, #[cfg(all(target_os =",
+        "one, #[cfg(all(target_os = \"linux\", feature = \"cv-inspection-workspace\"))]",
+        "one, #[cfg(all(target_os = \"linux\", feature = \"cv-inspection-workspace\"))] #[cfg(test)] two",
+    ] {
+        assert!(command_inventory(malformed).is_none());
+    }
+}
+
+#[test]
+fn only_the_optional_linux_cv_commands_receive_their_own_main_window_permissions() {
+    let expected = [
+        (
+            "allow-check-saved-campaign-cv-inspection",
+            "check_saved_campaign_cv_inspection",
+        ),
+        (
+            "allow-setup-saved-campaign-cv-inspection",
+            "setup_saved_campaign_cv_inspection",
+        ),
+        (
+            "allow-saved-campaign-cv-passages",
+            "saved_campaign_cv_passages",
+        ),
+        (
+            "allow-move-saved-materials-entry",
+            "move_saved_materials_entry",
+        ),
+    ];
+    let (_, optional) = main_command_inventory();
+    assert_eq!(
+        optional,
+        expected.map(|(_, command)| command).into_iter().collect()
+    );
+    for (permission, command) in expected {
+        assert_local_presentation_command(permission, command);
+    }
 }
 
 #[test]

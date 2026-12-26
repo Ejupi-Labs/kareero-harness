@@ -34,7 +34,7 @@ pub(crate) enum SavedFileEntry<'a> {
     },
 }
 
-#[derive(Clone)]
+#[derive(Clone, Eq, PartialEq)]
 pub(crate) struct DraftRevision {
     pub review: ReviewKey,
     pub parent: Option<ReviewKey>,

@@ -4,6 +4,11 @@ import { isGoal, isGoalId, waitForNativeResponse, type Goal, type Invoke } from 
 
 type RetainedBrief = { terms: string; canton: string | null; location: 'physical' | 'remote_eligible' | 'multi_country' | null; internshipOnly: boolean };
 export type RetainedHeader = { collection: string; originalRead: string; briefId: string; brief: RetainedBrief; created: number };
+export type MaterialsStep = 'open_history' | 'return_to_goal' | 'open_documents' | 'open_discovery' | 'return_to_discovery';
+export function materialsNavigationEnabled(): boolean {
+  return typeof window !== 'undefined' && window.__KAREERO_CV_INSPECTION_RECORDS__ === true;
+}
+
 type Step = 'enter_person_agent' | 'enter_agent_panta_search' | 'suspend_person_agent_view';
 
 const featureMoves = {
@@ -100,6 +105,29 @@ export class RetainedSearchEntry {
     return owner;
   }
 
+  moveMaterials(step: MaterialsStep): RetainedSearchEntry | undefined {
+    if (!materialsNavigationEnabled() || this.state !== 'current') return;
+    this.state = 'transferred';
+    let cancelled = false;
+    const next = this.handle.then(async entry => {
+      if (!entry || cancelled) return null;
+      const request = Promise.resolve().then(() => this.call('move_saved_materials_entry', { input: { entry, step } }));
+      try {
+        const value = await waitForNativeResponse(request, agentReadTimeoutMs);
+        if (isGoalId(value) && value !== entry) {
+          if (cancelled) { void this.releaseHandle(value); return null; }
+          return value;
+        }
+      } catch {
+        void request.then(late => { if (isGoalId(late) && late !== entry) void this.releaseHandle(late); }, () => {});
+      }
+      void this.release();
+      return null;
+    });
+    return new RetainedSearchEntry(this.call, this.goalId, next,
+      () => { cancelled = true; void this.release(); }, step === 'return_to_goal' ? 'saved_goal' : null);
+  }
+
   /** Transfer this existing goal or person-operated Agent parent to one native feature. */
   openFeature<F extends SavedGoalFeature>(feature: F): SavedGoalFeatureEntry<F> | undefined {
     if (this.state !== 'current' || !this.featureParent || (this.featureParent === 'person_agent' && feature !== 'verified_openings')) return;
@@ -183,6 +211,11 @@ export class RetainedSearchEntry {
       },
       close,
     };
+  }
+
+  async ready(): Promise<boolean> {
+    try { return !!await this.handle && this.state === 'current'; }
+    catch { return false; }
   }
 
   async list(): Promise<RetainedHeader[] | null> {

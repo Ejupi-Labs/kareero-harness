@@ -55,3 +55,10 @@
 - [ ] Cover delayed context, version, preview, save and Check results, later editing and reading, Back and fresh reopening before changing ownership handling. Retain the exact pending operation after interruption and bound each presentation to the active visit and capture.
 - [ ] Run the focused and full checks in the [plan](plan.md#resume-the-captured-listing-documents). Obtain independent acceptance of the mounted Direct to Agent to Direct comparison, including the negative controls and exact command counts.
 - [ ] Exercise the separate installed cold-reopen comparisons on the exact candidate. Compare stored versions and session selection, lost reply and changed evidence recovery, readable focus, keyboard and pointer access and actual spoken status. Record each result and remaining cross-product or release gate independently.
+
+## Identify the selected vacancy before reviewing its documents
+
+- [ ] Obtain independent specification approval for the [selected vacancy caption](contracts/packet-document-identity.md#identify-the-selected-vacancy-before-reviewing-its-documents) before editing the picker.
+- [ ] Add failing mounted controls using the actual selected Campaign and retained Panta paths in `src/campaign-packet-row.test.ts` or its focused companions. Check individual caption semantics, exact action description and name, separate adoption confirmation, current and retired ownership, delayed responses, focus and Back.
+- [ ] Implement the separate caption and current action ownership in `src/campaign-packet-picker.ts`, using existing focus-context and styling conventions. Keep the native decision, actual packet and separate return paths unchanged.
+- [ ] Qualify the actual picker in compact and regular desktop comparisons and the [installed original-CV qualification](../inspect-saved-campaign-cv/contracts/read-the-original-word-in-the-installed-workspace.md#prove-the-selected-publication-before-opening-the-packet). Obtain independent functional and interaction evidence on the assembled candidate.

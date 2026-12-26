@@ -1,0 +1,213 @@
+"""Bound the separate installed Campaign evidence receipt and native fixture reply."""
+
+import ast
+import inspect
+import json
+import sys
+import unittest
+from types import SimpleNamespace
+from unittest.mock import MagicMock, Mock, patch
+
+if sys.platform == 'linux':
+    import installed_campaign_cv_visit as visit
+
+
+@unittest.skipUnless(sys.platform == 'linux', 'The installed journey uses a disposable Linux service.')
+class VisitControls(unittest.TestCase):
+    def test_only_the_initial_application_session_requires_empty_today(self):
+        calls = sorted((node for node in ast.walk(ast.parse(inspect.getsource(visit.desktop_visit)))
+                        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                        and node.func.id == 'app_session'), key=lambda node: node.lineno)
+        self.assertEqual(len(calls), 3)
+        self.assertEqual([[ast.literal_eval(keyword.value) for keyword in call.keywords
+                           if keyword.arg == 'empty_today'] for call in calls], [[True], [], []])
+
+        for empty_today in (True, False):
+            desktop, app, action = MagicMock(), Mock(), Mock()
+            desktop.__enter__.return_value = desktop
+            desktop.launch.return_value.__enter__.return_value = app
+            with patch.object(visit.windows, 'Desktop', return_value=desktop):
+                self.assertEqual(visit.app_session('launcher', 'digest', Mock(), action,
+                                                   empty_today=empty_today), action.return_value)
+            app.ready_ordinary.assert_called_once_with(empty_today=empty_today)
+            action.assert_called_once_with(app)
+            app.close.assert_called_once_with()
+
+    def test_native_reply_requires_the_exact_successful_filtered_entry(self):
+        value = {'schema': 'installed-campaign-source-input-v1', 'goalId': 'synthetic'}
+        lines = ['running 1 test', f'test {visit.SELECTOR} ... ', json.dumps(value), 'ok',
+                 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 870 filtered out; finished in 0.21s']
+        self.assertEqual(visit.native_reply(('\n' + '\n'.join(lines) + '\n').encode(), 0), value)
+        for changed, code in ((lines, 1), (lines[:1] + lines[2:], 0), (lines[:-1], 0),
+                              (lines + [json.dumps(value)], 0), (lines[:2] + [json.dumps(value), json.dumps(value)] + lines[3:], 0),
+                              (lines[:-1] + [lines[-1].replace('1 passed', '0 passed')], 0)):
+            with self.assertRaises((ValueError, RuntimeError)):
+                visit.native_reply(('\n'.join(changed) + '\n').encode(), code)
+
+    def test_window_diagnostics_are_fixed_receipt_reasons(self):
+        pins = SimpleNamespace(fields=lambda: {'syntheticPin': 'a' * 64})
+        for reason in ('campaign-readiness', 'campaign-tree', 'campaign-keyboard',
+                       'campaign-shortlist-ready', 'campaign-shortlist-identity', 'campaign-shortlist-activation',
+                       'campaign-shortlist-goal-workspace', 'campaign-shortlist-goal-heading-branch',
+                       'campaign-picker-ready', 'campaign-picker-identity', 'campaign-picker-activation',
+                       *(f'campaign-{view}-{detail}' for view in ('shortlist', 'picker')
+                         for detail in ('choice', 'description', 'relation', 'caption-projection', 'enclosing-view',
+                                        'document-count', 'document-native-role', 'document-visibility', 'document-lineage',
+                                        'embedding-shape', 'embedding-visibility', 'embedding-process', 'embedding-frame-parent',
+                                        'embedding-document-parent', 'embedding-pane-position', 'embedding-return-parent',
+                                        'embedding-host-content', 'embedding-forward-content', 'embedding-pane-content',
+                                        'embedding-children', 'embedding-focus', 'embedding-interaction',
+                                        'embedding-layout-count', 'embedding-layout-role', 'embedding-layout-process',
+                                        'embedding-layout-parent', 'embedding-layout-visibility', 'embedding-layout-content',
+                                        'embedding-layout-children', 'embedding-layout-focus'))):
+            progress = visit.Progress()
+            progress.mark('birth-verified')
+            progress.reason = reason
+            receipt = visit.result(pins, progress, passed=False)
+            self.assertEqual(receipt['reason'], reason)
+            self.assertEqual(visit.validate_result(receipt, pins, 1).reason, reason)
+            with self.assertRaises(RuntimeError):
+                visit.validate_result(dict(receipt, reason=reason + ' private value'), pins, 1)
+
+    def test_initial_tree_reasons_are_closed_and_require_the_workspace_birth_prefix(self):
+        pins = SimpleNamespace(fields=lambda: {'syntheticPin': 'a' * 64})
+        for reason in ('campaign-startup-tree', 'campaign-input-tree', 'campaign-unknown-tree'):
+            for length in (0, 1, 2):
+                progress = visit.Progress()
+                progress.phases = list(visit.PHASES[:length])
+                progress.reason = reason
+                report = visit.result(pins, progress, passed=False)
+                if length == 1 and reason != 'campaign-unknown-tree':
+                    self.assertEqual(report['reason'], reason)
+                    visit.validate_result(report, pins, 1)
+                else:
+                    self.assertEqual(report['reason'], 'receipt')
+                    with self.assertRaises(RuntimeError):
+                        visit.validate_result(dict(report, reason=reason), pins, 1)
+
+    def test_draft_entry_refusals_are_confined_to_the_selected_publication(self):
+        pins = SimpleNamespace(fields=lambda: {'syntheticPin': 'a' * 64})
+        review = visit.PHASES.index('campaign-publication-selected') + 1
+        for reason in visit.actor.DRAFT_ENTRY_REASONS:
+            with self.subTest(reason=reason):
+                progress = visit.Progress()
+                progress.phases = list(visit.PHASES[:review])
+                progress.reason = reason
+                receipt = visit.result(pins, progress, passed=False)
+                self.assertEqual(receipt['reason'], reason)
+                self.assertEqual(visit.validate_result(receipt, pins, 1).reason, reason)
+                for end in (review - 1, review + 1):
+                    wrong_stage = dict(receipt, observations=list(visit.PHASES[:end]))
+                    with self.assertRaises(RuntimeError):
+                        visit.validate_result(wrong_stage, pins, 1)
+        progress.phases = list(visit.PHASES[:review + 1])
+        progress.reason = 'campaign-draft'
+        receipt = visit.result(pins, progress, passed=False)
+        self.assertEqual(visit.validate_result(receipt, pins, 1).reason, 'campaign-draft')
+
+    def test_installed_receipt_requires_the_real_comparison_and_its_close_in_order(self):
+        at = visit.PHASES.index('cold-original-text-compared') + 1
+        self.assertEqual(visit.PHASES[at:at+3], ('cold-draft-comparison-confirmed',
+            'cold-draft-comparison-closed', 'cold-inspection-uninspected'))
+        pins = SimpleNamespace(fields=lambda: {'syntheticPin': 'a' * 64})
+        passed = visit.Progress()
+        for phase in visit.PHASES:
+            passed.mark(phase)
+        receipt = visit.result(pins, passed, passed=True)
+        for observations in (list(visit.PHASES[:at] + visit.PHASES[at+1:]),
+                             list(visit.PHASES[:at] + tuple(reversed(visit.PHASES[at:at+2])) + visit.PHASES[at+2:]),
+                             list(visit.PHASES[:at+1] + visit.PHASES[at:])):
+            with self.assertRaises(RuntimeError):
+                visit.validate_result(dict(receipt, observations=observations), pins, 0)
+
+    def test_observations_cannot_skip_repeat_or_extend_a_phase(self):
+        observed = visit.Progress()
+        for phase in visit.PHASES:
+            observed.mark(phase)
+        self.assertEqual(tuple(observed.phases), visit.PHASES)
+        for names in ((visit.PHASES[1],), (visit.PHASES[0], visit.PHASES[0]), (*visit.PHASES, 'invented')):
+            observed = visit.Progress()
+            with self.assertRaises(RuntimeError):
+                for phase in names:
+                    observed.mark(phase)
+
+
+
+class PostDraftReceiptDiagnostics(unittest.TestCase):
+    def test_live_inspection_diagnostics_require_the_exact_bound_file_checkpoint(self):
+        pins = SimpleNamespace(fields=lambda: {'syntheticPin': 'a' * 64})
+        at = visit.PHASES.index('campaign-file-bound') + 1
+        for stage in ('control', 'focus', 'read', 'position', 'arrival-owner', 'arrival-refused',
+                      'arrival-progress-timeout', 'arrival-readiness', 'arrival-first-section',
+                      'arrival-second-section'):
+            reason = 'campaign-draft-original-inspect-' + stage
+            for count in (at - 1, at, at + 1):
+                with self.subTest(stage=stage, count=count):
+                    progress = visit.Progress()
+                    progress.phases = list(visit.PHASES[:count])
+                    progress.reason = reason
+                    receipt = visit.result(pins, progress, passed=False)
+                    self.assertEqual(receipt['reason'], reason if count == at else 'receipt')
+                    if count == at:
+                        self.assertEqual(visit.validate_result(receipt, pins, 1).reason, reason)
+                    else:
+                        with self.assertRaises(RuntimeError):
+                            visit.validate_result(dict(receipt, reason=reason), pins, 1)
+
+    def test_post_draft_tree_and_editor_diagnostics_are_confined_to_original_save(self):
+        pins = SimpleNamespace(fields=lambda: {'syntheticPin': 'a' * 64})
+        at = visit.PHASES.index('campaign-draft-created') + 1
+        for reason in ('campaign-draft-tree-recheck-content', 'campaign-draft-tree-document',
+                       'campaign-draft-original-facts', 'campaign-draft-original-save-control',
+                       'campaign-draft-original-review-arrival-timeout',
+                       'campaign-draft-original-review-arrival-binding',
+                       'campaign-draft-original-review-arrival-document',
+                       'campaign-draft-original-review-arrival-registration',
+                       'campaign-draft-original-review-arrival-section',
+                       'campaign-draft-original-review-arrival-presentation',
+                       'campaign-draft-original-review-arrival-no-signal-timeout',
+                       'campaign-draft-original-review-arrival-progress-timeout',
+                       'campaign-draft-original-review-arrival-presentation-timeout',
+                       'campaign-draft-original-review-arrival-read-timeout',
+                       'campaign-draft-original-review-arrival-position-timeout',
+                       'campaign-draft-original-review-arrival-refused',
+                       'campaign-draft-original-save-arrival-editor',
+                       'campaign-draft-original-save-arrival-file-section',
+                       'campaign-draft-original-save-arrival-heading',
+                       'campaign-draft-original-save-arrival-editor-heading',
+                       'campaign-draft-original-save-arrival-file-heading',
+                       'campaign-draft-original-save-arrival-flat-count',
+                       'campaign-draft-original-save-arrival-invalid-child',
+                       'campaign-draft-original-save-arrival-children',
+                       'campaign-draft-original-save-arrival-recheck',
+                       'campaign-draft-original-save-arrival-teardown'):
+            with self.subTest(reason=reason):
+                for count in (at - 1, at, at + 1):
+                    progress = visit.Progress()
+                    progress.phases = list(visit.PHASES[:count])
+                    progress.reason = reason
+                    receipt = visit.result(pins, progress, passed=False)
+                    self.assertEqual(receipt['reason'], reason if count == at else 'receipt')
+                    if count == at:
+                        self.assertEqual(visit.validate_result(receipt, pins, 1).reason, reason)
+                    else:
+                        with self.assertRaises(RuntimeError):
+                            visit.validate_result(dict(receipt, reason=reason), pins, 1)
+
+    def test_precise_save_structure_reasons_do_not_validate_for_other_actions(self):
+        pins = SimpleNamespace(fields=lambda: {'syntheticPin': 'a' * 64})
+        for action, phase in (('review', 'campaign-draft-created'), ('inspect', 'campaign-file-bound')):
+            for detail in ('editor-heading', 'file-heading', 'flat-count', 'invalid-child'):
+                with self.subTest(action=action, detail=detail):
+                    progress = visit.Progress()
+                    progress.phases = list(visit.PHASES[:visit.PHASES.index(phase) + 1])
+                    reason = f'campaign-draft-original-{action}-arrival-{detail}'
+                    progress.reason = reason
+                    receipt = visit.result(pins, progress, passed=False)
+                    self.assertEqual(receipt['reason'], 'receipt')
+                    with self.assertRaises(RuntimeError):
+                        visit.validate_result(dict(receipt, reason=reason), pins, 1)
+
+
+if __name__ == '__main__':
+    unittest.main()

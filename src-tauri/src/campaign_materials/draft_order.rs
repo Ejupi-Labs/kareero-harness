@@ -11,6 +11,8 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
 
 mod historical_file;
+#[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
+pub(crate) mod original_export;
 #[cfg(all(test, unix))]
 pub(super) use historical_file::row_reads as historical_row_reads;
 pub(crate) mod saved_binding;
@@ -1891,7 +1893,39 @@ pub(crate) fn save_file(
     root: &Path,
     input: ExportInput,
 ) -> Result<ExportReceipt, Error> {
+    #[cfg(all(test, target_os = "linux"))]
+    tests::reservation_file_route(root, "direct-draft");
     save_file_at_commit(reviews, root, input, crate::campaign::now)
+}
+
+/// Actual modern File Save. If no qualifying native publication can supply an
+/// owner, the ordinary Save remains available. Once the callback is entered,
+/// preserve its exact ordinary result even if evidence or release is held.
+#[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
+pub(crate) fn save_file_with_published_owner(
+    reviews: &super::Reviews,
+    root: &Path,
+    input: ExportInput,
+) -> Result<ExportReceipt, Error> {
+    use crate::applicant_enrollment_bootstrap::linux::anchor::workspace_birth::ordinary::with_published_materials;
+    let mut attempted = None;
+    let _ = with_published_materials(root, true, |owner| {
+        #[cfg(test)]
+        tests::reservation_file_route(root, "published-owner");
+        attempted = Some(original_export::save_published(
+            owner,
+            reviews,
+            input.clone(),
+        ));
+    });
+    match attempted {
+        Some(result) => result,
+        None => {
+            #[cfg(test)]
+            tests::reservation_file_route(root, "published-fallback");
+            save_file(reviews, root, input)
+        }
+    }
 }
 
 fn save_file_at_commit(
@@ -1899,6 +1933,24 @@ fn save_file_at_commit(
     root: &Path,
     input: ExportInput,
     clock: impl FnOnce() -> i64,
+) -> Result<ExportReceipt, Error> {
+    save_with_claim(
+        reviews,
+        root,
+        input,
+        clock,
+        #[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
+        None,
+    )
+}
+
+fn save_with_claim(
+    reviews: &super::Reviews,
+    root: &Path,
+    input: ExportInput,
+    clock: impl FnOnce() -> i64,
+    #[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
+    mut trace: Option<&mut original_export::WinningSave<'_, '_>>,
 ) -> Result<ExportReceipt, Error> {
     validate_export(&input)?;
     match file_claim(root, &input)? {
@@ -1930,14 +1982,31 @@ fn save_file_at_commit(
         // guard is released after committing the exact scoped file marker.
         #[cfg(test)]
         tests::pause_at(root, "before-draft-file-marker");
-        let mut marker = store(root, true)?.ok_or(Error::StoreUnavailable)?;
+        let ordinary = || store(root, true)?.ok_or(Error::StoreUnavailable);
+        #[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
+        let mut marker = match trace.as_deref() {
+            Some(controlled) => controlled.marker()?,
+            None => ordinary()?,
+        };
+        #[cfg(not(all(target_os = "linux", any(test, feature = "cv-inspection-workspace"))))]
+        let mut marker = ordinary()?;
+        #[cfg(all(test, target_os = "linux"))]
+        tests::reservation_writer_point(root, "draft-file-begin", None);
         let tx = marker
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::StoreUnavailable)?;
+        #[cfg(all(test, target_os = "linux"))]
+        tests::reservation_writer_point(root, "draft-file-begin", Some(&tx));
         let frozen = current_export(&tx, &input)?;
         if frozen.save_attempted || &frozen.draft != selected {
             return Err(Error::ReviewUnavailable);
+        }
+        #[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
+        if let Some(controlled) = trace.as_deref_mut() {
+            controlled
+                .reserve(&tx, &marker.witness, &input, &frozen)
+                .map_err(|_| Error::StoreUnavailable)?;
         }
         let changed = tx.execute(
             "UPDATE material_reviews SET save_attempted=1 WHERE operation=? AND review_digest=? AND save_attempted=0",
@@ -1957,15 +2026,35 @@ fn save_file_at_commit(
         .map_err(|_| Error::StoreUnavailable)?;
         career_document_db::check_binding(&marker.witness, &marker.root, marker.leaf)
             .map_err(|_| Error::StoreUnavailable)?;
+        #[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
+        if let Some(controlled) = trace.as_deref() {
+            controlled
+                .pending(&tx, &marker.witness, &input)
+                .map_err(|_| Error::StoreUnavailable)?;
+        }
         commit_with_live_authority(&tx, expires_at, clock)?;
         tx.commit().map_err(|_| Error::WriteOutcomeUnknown)?;
         // A later writer may have its own journal. That does not undo this marker.
         career_document_db::check_binding(&marker.witness, &marker.root, marker.leaf)
             .map_err(|_| Error::WriteOutcomeUnknown)?;
+        #[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
+        if let Some(controlled) = trace.as_deref_mut() {
+            // The one-shot claim already committed. A missing evidence record
+            // cannot change the ordinary import or turn a retry into an issuer.
+            let _ = controlled.committed(marker, &input);
+        } else {
+            drop(marker);
+        }
+        #[cfg(not(all(target_os = "linux", any(test, feature = "cv-inspection-workspace"))))]
         drop(marker);
         #[cfg(test)]
         tests::pause_at(root, "after-draft-file-marker");
-        super::import_frozen(root, &input.revision, frozen)
+        let document = super::import_frozen(root, &input.revision, frozen)?;
+        #[cfg(all(target_os = "linux", any(test, feature = "cv-inspection-workspace")))]
+        if let Some(controlled) = trace {
+            controlled.imported();
+        }
+        Ok(document)
     });
     let document = match result {
         Ok(document) => document,

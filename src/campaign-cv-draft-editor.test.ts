@@ -575,17 +575,15 @@ describe('shared campaign CV order editor', () => {
       if (input === 'later scroll') scroll.scrollTop = 95;
 
       const focusResult = vi.spyOn(HTMLElement.prototype, 'focus');
-      const replaceChildren = root.replaceChildren.bind(root);
-      const rerender = vi.spyOn(root, 'replaceChildren').mockImplementationOnce((...nodes) => {
-        replaceChildren(...nodes);
-        if (input === 'later scroll') scroll.scrollTop = 0;
-      });
+      const rerender = vi.spyOn(root, 'replaceChildren');
       try {
         confirm(ready(receipt));
         await wait();
         const target = input === 'later focus' ? 'back' : 'file-saved';
         expect(doc.activeElement).toBe(control(root, target));
-        expect(focusResult.mock.calls.at(-1)).toEqual([{ preventScroll: true }]);
+        if (input === 'later focus') expect(focusResult).not.toHaveBeenCalled();
+        else expect(focusResult.mock.calls.at(-1)).toEqual([{ preventScroll: true }]);
+        expect(rerender).not.toHaveBeenCalled();
         expect(scroll.scrollTop).toBe(input === 'later scroll' ? 95 : startingTop);
         expect(editor.confirmedFileReceipt()).toEqual(receipt);
         expect(root.textContent).toContain('CV file saved on this device.');

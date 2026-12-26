@@ -3642,3 +3642,29 @@ it('accepts a still-current delayed Agent generation and its nonempty shelf befo
   await vi.advanceTimersByTimeAsync(1);
   expect(retained).not.toHaveBeenCalledWith('leave_saved_goal_entry', { input: { entry: requestId } });
 });
+
+it('keeps the active person Agent through documents and discovery with distinct retained handles', async () => {
+  Object.defineProperty(window, '__KAREERO_CV_INSPECTION_RECORDS__', { configurable: true, value: true });
+  const direct = requestId, session = applicationId, documents = mandateId, returned = operationId;
+  const discovered = '123e4567-e89b-42d3-a456-426614179009';
+  const retained = vi.fn<Call>(async (command, args) => {
+    if (command === 'open_saved_goal_entry') return { goal: earlier, entry: direct };
+    if (command === 'enter_person_agent') return { entry: (args!.input as { entry: string }).entry === direct ? session : returned, session: empty() };
+    if (command === 'move_saved_materials_entry') return (args!.input as { step: string }).step === 'open_documents' ? documents : discovered;
+    return [];
+  });
+  try {
+    const view = setup(async command => { if (command === 'get_goal_agent_session') return empty(); throw Error(command); }, undefined,
+      { retainedInvoke: retained, careerDocumentsInvoke: async () => { throw Error('unavailable'); } });
+    await view.open();
+    view.button('Review campaign documents').click(); await flush();
+    expect(retained).toHaveBeenCalledWith('move_saved_materials_entry', { input: { entry: session, step: 'open_documents' } });
+    view.button('Back to agent session').click(); await flush();
+    expect(retained).toHaveBeenCalledWith('enter_person_agent', { input: { entry: documents } });
+    view.button('Choose a source').click(); view.button('Search online').click(); await flush();
+    expect(retained).toHaveBeenCalledWith('move_saved_materials_entry', { input: { entry: returned, step: 'open_discovery' } });
+    expect(retained.mock.calls.filter(([name]) => name === 'open_saved_goal_entry')).toHaveLength(1);
+    view.dispose(); await flush();
+    expect(retained).toHaveBeenCalledWith('leave_saved_goal_entry', { input: { entry: discovered } });
+  } finally { Reflect.deleteProperty(window, '__KAREERO_CV_INSPECTION_RECORDS__'); }
+});

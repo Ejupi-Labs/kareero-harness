@@ -1,0 +1,450 @@
+"""Refusal controls for the independent native first-reservation observer."""
+
+from contextlib import closing, nullcontext
+from pathlib import Path
+import sqlite3
+from types import SimpleNamespace
+import unittest
+import uuid
+from unittest.mock import Mock, patch
+
+import observe
+import ordinary_publication as publication
+import ordinary_publication_records as records
+import published_save_records
+
+
+class ReservationProcessDiagnostics(unittest.TestCase):
+    def actor(self, mode, *, case_name="FIRST_RESERVATION", schema="linux-saved-cv-v9"):
+        from first_reservation import ReservationActor, WriterActor
+
+        run = SimpleNamespace(args=SimpleNamespace(home=Path("/fixture"), executable=Path("/fixture/image"),
+                              uid=61001, gid=61001), image="fixture-image", principal=Mock(),
+                              report={"case": case_name, "schema": schema})
+        case = SimpleNamespace(root=Path("/fixture/case"), locations_current=Mock())
+        actor = WriterActor(run, case, "baseline") if mode == "writer" else ReservationActor(run, case, mode)
+        actor.process = Mock(pid=101, returncode=0)
+        actor.process.stdout.fileno.return_value = 10
+        actor.process.poll.return_value = None
+        actor.deadline = 20
+        return actor
+
+    def refuses(self, function, reason):
+        with self.assertRaises(observe.Refusal) as failure:
+            function()
+        self.assertEqual(failure.exception.args, (reason,))
+
+    def test_existing_actor_output_boundary_distinguishes_deadline_eof_and_invalid_output(self):
+        for mode, role in (("choose-passages", "CHOICE"), ("reserve-recorded", "WINNER"),
+                           ("refuse", "COMPETITOR"), ("race-lose", "COMPETITOR"),
+                           ("writer", "WRITER"), ("cold", "COLD"), ("empty", "COLD"),
+                           ("lock-without-proof", "COLD")):
+            with self.subTest(role=role, mode=mode):
+                actor = self.actor(mode)
+                with patch.object(publication.time, "monotonic", return_value=20):
+                    self.refuses(actor.read_more, f"RESERVATION_PROCESS_{role}_STARTUP_DEADLINE")
+                actor.eof = True
+                self.refuses(actor.nonempty, f"RESERVATION_PROCESS_{role}_STARTUP_EOF")
+                for raw in (b"partial private token", b"\xff/private token\n", b"a" * 1025 + b"\n"):
+                    actor.buffer[:] = raw
+                    self.refuses(actor.nonempty, f"RESERVATION_PROCESS_{role}_STARTUP_OUTPUT")
+
+    def test_output_budget_uses_existing_read_limit_and_does_not_repeat_the_read(self):
+        actor = self.actor("reserve-recorded")
+        actor.total = 32 * 1024
+        selector = Mock()
+        selector.__enter__ = Mock(return_value=selector)
+        selector.__exit__ = Mock(return_value=False)
+        selector.select.return_value = [object()]
+        with patch.object(publication.selectors, "DefaultSelector", return_value=selector), \
+                patch.object(publication.time, "monotonic", return_value=10), \
+                patch.object(publication.os, "read", return_value=b"x") as read:
+            self.refuses(actor.read_more, "RESERVATION_PROCESS_WINNER_STARTUP_OUTPUT")
+        read.assert_called_once_with(10, 4096)
+
+    def test_boundary_changes_only_after_the_original_marker_and_attestation(self):
+        actor = self.actor("choose-passages")
+        actor.buffer[:] = b"running 1 test\nINSPECTION ready -\n"
+        with patch.object(publication.subprocess, "Popen", return_value=actor.process), \
+                patch.object(publication.os, "set_blocking"), patch.object(actor, "attest") as attest:
+            self.assertIs(actor.__enter__(), actor)
+        attest.assert_called_once_with(fresh=True)
+        actor.eof = True
+        self.refuses(actor.nonempty, "RESERVATION_PROCESS_CHOICE_READY_EOF")
+
+        actor.buffer[:] = b"INSPECTION unexpected-marker -\n"
+        self.refuses(lambda: actor.paused("passages-confirmed"), "RESERVATION_SEQUENCE")
+        self.refuses(actor.nonempty, "RESERVATION_PROCESS_CHOICE_READY_EOF")
+        actor.buffer[:] = b"INSPECTION passages-confirmed -\n"
+        actor.process.poll.return_value = 1
+        self.refuses(lambda: actor.paused("passages-confirmed"), "RESERVATION_PROCESS_CHOICE_READY_IDENTITY")
+
+        actor.buffer[:] = b"INSPECTION passages-confirmed -\n"
+        with patch.object(actor, "attest") as attest:
+            actor.paused("passages-confirmed")
+        attest.assert_called_once_with()
+        self.refuses(actor.nonempty, "RESERVATION_PROCESS_CHOICE_CHECKPOINT_EOF")
+
+    def test_completion_requires_the_actual_harness_and_legacy_context_keeps_generic_refusal(self):
+        actor = self.actor("cold")
+        actor.buffer[:] = b"FIRST RESERVATION COMPLETE\nprivate-invalid-harness\n"
+        actor.eof = True
+        self.refuses(actor.finish, "RESERVATION_PROCESS_COLD_COMPLETION_HARNESS")
+        for options in ({"case_name": "LATER_WORD_SAVE"}, {"case_name": "INTERRUPTED_RESERVATION"},
+                        {"schema": "linux-confirmed-passages-v1"}, {"schema": "linux-saved-cv-v8"}):
+            with self.subTest(options=options):
+                actor = self.actor("writer", **options)
+                actor.eof = True
+                self.refuses(actor.nonempty, "ORDINARY_ACTOR")
+
+
+class ChoiceCorrectionDeadlineTests(unittest.TestCase):
+    def launch(self, mode="choose-passages", **scope):
+        actor = ReservationProcessDiagnostics().actor(mode, **scope)
+        actor.run.progress = SimpleNamespace(_time=Mock())
+        actor.buffer[:] = b"running 1 test\nINSPECTION ready -\n"
+        with patch.object(publication.time, "monotonic", return_value=100), \
+                patch.object(publication.subprocess, "Popen", return_value=actor.process), \
+                patch.object(publication.os, "set_blocking"), patch.object(actor, "attest"):
+            self.assertIs(actor.__enter__(), actor)
+        self.assertEqual(actor.deadline, 220)
+        return actor
+
+    def first_marker(self, actor, now=219, point="passages-confirmed"):
+        digest = "d" * 64
+        actor.buffer[:] = f"INSPECTION {point} {digest}\n".encode()
+        with patch.object(publication.time, "monotonic", return_value=now), patch.object(actor, "attest"):
+            actor.paused(point, digest)
+
+    def test_only_a_timely_verified_confirmation_earns_one_launch_relative_deadline(self):
+        for route in ("campaign", "panta"):
+            for verified_at in (140, 219.99):
+                with self.subTest(route=route, verified_at=verified_at):
+                    actor = self.launch()
+                    self.first_marker(actor, 139)
+                    with patch.object(publication.time, "monotonic", return_value=verified_at):
+                        actor.grant_choice_correction(route)
+                        self.assertEqual(actor.deadline, 280)
+                        with self.assertRaises(observe.Refusal):
+                            actor.grant_choice_correction(route)
+                    self.assertEqual(actor.deadline, 280)
+
+    def test_first_cutoff_stops_buffered_marker_and_late_independent_evidence(self):
+        actor = self.launch()
+        with self.assertRaisesRegex(observe.Refusal, "^RESERVATION_PROCESS_CHOICE_READY_DEADLINE$"):
+            self.first_marker(actor, 220)
+        actor = self.launch()
+        self.first_marker(actor)
+        with patch.object(publication.time, "monotonic", return_value=220), \
+                self.assertRaisesRegex(observe.Refusal, "^RESERVATION_PROCESS_CHOICE_CHECKPOINT_DEADLINE$"):
+            actor.grant_choice_correction("campaign")
+        self.assertEqual(actor.deadline, 220)
+
+    def test_wrong_role_route_scope_or_first_marker_never_grants(self):
+        for mode, scope, route, point in (
+            ("choose-passages", {}, "unknown", "passages-confirmed"),
+            ("choose-passages", {}, "campaign", None),
+            ("choose-passages", {}, "campaign", "passages-corrected"),
+            ("reserve-recorded", {}, "campaign", "passages-confirmed"),
+            ("cold", {}, "campaign", "passages-confirmed"),
+            ("choose-passages", {"case_name": "LATER_WORD_SAVE"}, "campaign", "passages-confirmed"),
+            ("choose-passages", {"schema": "linux-confirmed-passages-v1"}, "campaign", "passages-confirmed"),
+            ("choose-passages", {"schema": "linux-confirmed-passages-v2"}, "panta", "passages-confirmed"),
+        ):
+            with self.subTest(mode=mode, scope=scope, route=route, point=point):
+                actor = self.launch(mode, **scope)
+                if point:
+                    self.first_marker(actor, point=point)
+                with patch.object(publication.time, "monotonic", return_value=219), self.assertRaises(observe.Refusal):
+                    actor.grant_choice_correction(route)
+                self.assertEqual(actor.deadline, 220)
+        actor = self.launch()
+        actor.buffer[:] = b"INSPECTION passages-confirmed unexpected\n"
+        with patch.object(publication.time, "monotonic", return_value=219):
+            with self.assertRaisesRegex(observe.Refusal, "^RESERVATION_SEQUENCE$"):
+                actor.paused("passages-confirmed", "d" * 64)
+            with self.assertRaises(observe.Refusal):
+                actor.grant_choice_correction("campaign")
+        self.assertEqual(actor.deadline, 220)
+
+    def test_absolute_correction_cutoff_covers_buffered_completion_and_retirement(self):
+        actor = self.launch()
+        self.first_marker(actor)
+        with patch.object(publication.time, "monotonic", return_value=219):
+            actor.grant_choice_correction("panta")
+        actor.buffer[:] = b"FIRST RESERVATION COMPLETE\n"
+        actor.retire = Mock(return_value=True)
+        with patch.object(publication.time, "monotonic", return_value=280), \
+                self.assertRaisesRegex(observe.Refusal, "_DEADLINE$"):
+            actor.finish()
+        actor.retire.assert_not_called()
+        actor.process.stdin.write.assert_not_called()
+
+        actor.prefixed = True
+        actor.buffer[:] = b"ok\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n"
+        actor.eof = True
+        now = [279]
+        actor.retire.side_effect = lambda: now.__setitem__(0, 280) or True
+        with patch.object(publication.time, "monotonic", side_effect=lambda: now[0]), \
+                self.assertRaisesRegex(observe.Refusal, "^RESERVATION_PROCESS_CHOICE_COMPLETION_DEADLINE$"):
+            actor.completed_process()
+        actor.retire.assert_called_once_with()
+
+    def test_earlier_group_timeout_prevents_grant_and_buffered_correction(self):
+        from visit_progress import VisitTimeout
+
+        actor = self.launch()
+        self.first_marker(actor)
+        actor.run.progress._time.side_effect = VisitTimeout()
+        with patch.object(publication.time, "monotonic", return_value=219), self.assertRaises(VisitTimeout):
+            actor.grant_choice_correction("campaign")
+        self.assertEqual(actor.deadline, 220)
+        actor.run.progress._time.side_effect = None
+        with patch.object(publication.time, "monotonic", return_value=219):
+            actor.grant_choice_correction("campaign")
+        actor.run.progress._time.side_effect = VisitTimeout()
+        with self.assertRaises(VisitTimeout):
+            self.first_marker(actor, 240, "passages-corrected")
+
+
+    def test_choice_flow_grants_only_after_all_first_evidence_and_before_second_permit(self):
+        import first_reservation as first
+
+        initial = {first.LEDGER: "empty"}
+        confirmed = {first.LEDGER: "first", first.LOCK: "lock", first.ORIGINAL: "source"}
+        corrected = {**confirmed, first.LEDGER: "second"}
+        material = {"source": "unchanged"}
+        for verified in (True, False):
+            with self.subTest(verified=verified):
+                trace = Mock()
+                run = SimpleNamespace(report={"reservationPassageConfirmations": 0}, no_actors=Mock())
+                case = SimpleNamespace(root=Path("/fixture/case"), unchanged=Mock(),
+                                       snapshot=Mock(side_effect=(confirmed, corrected)))
+                actor = SimpleNamespace(reply=trace.permit, materials=trace.materials, paused=trace.pause,
+                                        grant_choice_correction=trace.grant, finish=trace.finish)
+                movement = SimpleNamespace(watch_passive=Mock(), quiet=Mock())
+                trace.records.side_effect = ((("first-row",), ("first-row", "second-row")) if verified
+                                             else observe.Refusal("RESERVATION_RECORDS"))
+                trace.owner.return_value = None
+                trace.material.return_value = material
+                trace.lock.return_value = "same-native-lock"
+                with patch.object(publication, "Movement", return_value=nullcontext(movement)), \
+                        patch.multiple(first, ReservationActor=Mock(return_value=nullcontext(actor)),
+                                       expected_passages=Mock(return_value=("claim", ("position-one", "position-two"))),
+                                       unchanged_files=trace.inventory, materials_rows=trace.material,
+                                       lock_identity=trace.lock, read_unreserved_passages=trace.records,
+                                       reserved_owner=trace.owner, observe_events=trace.movement):
+                    def exercise():
+                        return first.choose_passages(run, case, initial, material, {"source": "original"},
+                                                     "generation", route="campaign")
+
+                    if verified:
+                        self.assertEqual(exercise(), (corrected, ("claim", ("position-one", "position-two"),
+                                                                ("first-row", "second-row"))))
+                    else:
+                        with self.assertRaisesRegex(observe.Refusal, "^RESERVATION_RECORDS$"):
+                            exercise()
+                operations = [event[0] for event in trace.mock_calls]
+                if verified:
+                    self.assertEqual(operations, [
+                        "permit", "materials", "pause", "inventory", "material", "lock", "records",
+                        "owner", "movement", "grant", "permit", "materials", "pause", "inventory",
+                        "lock", "material", "records", "owner", "movement", "finish",
+                    ])
+                    trace.grant.assert_called_once_with("campaign")
+                    self.assertEqual(run.report["reservationPassageConfirmations"], 2)
+                else:
+                    self.assertEqual(operations, [
+                        "permit", "materials", "pause", "inventory", "material", "lock", "records",
+                    ])
+                    trace.grant.assert_not_called()
+                    trace.permit.assert_called_once_with()
+                    self.assertEqual(run.report["reservationPassageConfirmations"], 0)
+
+
+class FirstReservationControls(unittest.TestCase):
+    def test_reserved_byte_requires_the_exact_process_and_original_inode(self):
+        from first_reservation import require_kernel_lock
+
+        device = (8, 17)
+        inode = 201
+        entry = '19: POSIX ADVISORY WRITE 501 08:11:201 1073741825 1073741825'
+        require_kernel_lock(entry, 501, device, inode, 'POSIX', '1073741825', '1073741825')
+        for changed in (entry.replace('501', '502'), entry.replace('08:11:201', '08:11:202'),
+                        entry.replace('08:11:201', '08:12:201'), entry.replace('POSIX', 'FLOCK'),
+                        entry.replace('WRITE', 'READ'), entry.replace('1073741825 1073741825', '0 EOF'),
+                        '', entry + '\n' + entry, entry.replace('19:', '19: ->')):
+            with self.subTest(changed=changed), self.assertRaises(observe.Refusal):
+                require_kernel_lock(changed, 501, device, inode, 'POSIX', '1073741825', '1073741825')
+
+    def test_inspection_flock_is_a_distinct_whole_file_hold(self):
+        from first_reservation import require_kernel_lock
+
+        entry = '3: FLOCK ADVISORY WRITE 501 08:11:202 0 EOF'
+        require_kernel_lock(entry, 501, (8, 17), 202, 'FLOCK', '0', 'EOF')
+        for changed in (entry.replace('FLOCK', 'POSIX'), entry.replace('WRITE', 'READ'),
+                        entry.replace('0 EOF', '0 12'), entry.replace('501', '502')):
+            with self.assertRaises(observe.Refusal):
+                require_kernel_lock(changed, 501, (8, 17), 202, 'FLOCK', '0', 'EOF')
+
+    def test_guard_records_cannot_accept_a_published_phase_or_equal_byte_peer(self):
+        from first_reservation import verify_row
+        owner = str(uuid.uuid4())
+        version, peer = str(uuid.uuid4()), str(uuid.uuid4())
+        generation, nonce, store = (str(uuid.uuid4()) for _ in range(3))
+        lock = [[41, 501], [41, 502]]
+        binding = {'fileVersionId': version, 'contentDigest': 'a' * 64}
+        reservation = {'request': {'operationId': 'original-first-reservation', 'binding': binding,
+                                   'intent': {'action': 'start'}}, 'attempt_id': 'original-first-attempt',
+                       'requested_configuration': observe.digest(b'disposable reservation configuration'),
+                       'store_witness': store, 'first_snapshot': True, 'lock': {'file': lock, 'nonce': nonce}}
+        payload = {'generation': generation, 'reservation': reservation, 'legacy': None}
+        raw = records.canonical(payload).decode()
+        digest = observe.digest(raw.encode())
+        proof = observe.digest(records.canonical(reservation))
+        row = (1, 'original-first-reservation', version, 'original-first-attempt', raw, digest, 0)
+        self.assertEqual(verify_row(row, generation, binding, lock, nonce, proof), reservation)
+        for changed in (row[:-1] + (1,), row[:-1] + (2,), row[:2] + (peer,) + row[3:],
+                        row[:1] + (owner,) + row[2:], row[:5] + ('b' * 64, 0)):
+            with self.assertRaises(observe.Refusal):
+                verify_row(changed, generation, binding, lock, nonce, proof)
+        with self.assertRaises(observe.Refusal):
+            verify_row(row, generation, {**binding, 'fileVersionId': peer}, lock, nonce, proof)
+        with self.assertRaises(observe.Refusal):
+            verify_row(row, generation, binding, lock, nonce, 'b' * 64)
+
+    def test_passage_chain_requires_the_exact_original_claim_and_preserved_first_row(self):
+        from first_reservation import verify_passage_chain
+
+        generation, version, peer, nonce, first_operation, second_operation = (str(uuid.uuid4()) for _ in range(6))
+        claim = {'fileVersionId': version, 'bindingDigest': 'a' * 64,
+                 'comparisonDigest': 'b' * 64, 'ownerDigest': 'c' * 64}
+        lock = {'file': [[41, 501], [41, 502]], 'nonce': nonce}
+        first_positions = {'name': 2, 'contact': [2], 'essential': [2]}
+        second_positions = {'name': 2, 'contact': [5], 'essential': [2, 5]}
+
+        def row(ordinal, operation, previous, predecessor, positions, *, changes=None, **confirmation_changes):
+            payload = {'generation': generation, 'ordinal': ordinal, 'previousDigest': previous,
+                       'lock': lock, 'claim': claim, 'confirmation': {'operation': operation,
+                           'predecessor': predecessor, 'revision': ordinal, 'positions': positions,
+                           'confirmedAtMs': 1800000000000 + ordinal, **confirmation_changes},
+                       **(changes or {})}
+            raw = records.canonical(payload)
+            return ordinal, operation, version, raw.decode(), observe.digest(raw)
+
+        first = row(1, first_operation, None, None, first_positions)
+        second = row(2, second_operation, first[-1], first_operation, second_positions)
+
+        def verify(rows, *, prior=(), head=None):
+            expected_head = head or [(1, generation, len(rows), rows[-1][-1])]
+            return verify_passage_chain(expected_head, rows, generation, claim, lock,
+                                        (first_positions, second_positions)[:len(rows)], prior=prior)
+
+        self.assertEqual(verify([first]), (first,))
+        self.assertEqual(verify([first, second], prior=(first,)), (first, second))
+        for changed in (
+                row(2, second_operation, first[-1], first_operation, second_positions, confirmedAtMs=True),
+                row(2, second_operation, first[-1], first_operation, second_positions, confirmedAtMs=0),
+                row(2, second_operation, first[-1], first_operation, second_positions, revision=3),
+                row(2, first_operation, first[-1], first_operation, second_positions),
+                row(2, second_operation, 'd' * 64, first_operation, second_positions),
+                row(2, second_operation, first[-1], None, second_positions),
+                row(2, second_operation, first[-1], first_operation, {'name': 1, 'contact': [5], 'essential': [2, 5]}),
+                row(2, second_operation, first[-1], first_operation, second_positions,
+                    changes={'claim': {**claim, 'fileVersionId': peer}}),
+                row(2, second_operation, first[-1], first_operation, second_positions,
+                    changes={'claim': {**claim, 'ownerDigest': 'd' * 64}}),
+                row(2, second_operation, first[-1], first_operation, second_positions,
+                    changes={'claim': {**claim, 'comparisonDigest': 'd' * 64}}),
+                row(2, second_operation, first[-1], first_operation, second_positions,
+                    changes={'lock': {**lock, 'nonce': str(uuid.uuid4())}}),
+                row(2, second_operation, first[-1], first_operation, second_positions, extra='unknown'),
+                (*second[:-1], 'd' * 64)):
+            with self.subTest(changed=changed), self.assertRaises(observe.Refusal):
+                verify([first, changed], prior=(first,))
+        with self.assertRaises(observe.Refusal):
+            verify([first, second], prior=(first,), head=[(1, generation, 2, first[-1])])
+        overwritten = row(1, first_operation, None, None, first_positions, confirmedAtMs=1800000000999)
+        replacement = row(2, second_operation, overwritten[-1], first_operation, second_positions)
+        with self.assertRaises(observe.Refusal):
+            verify([overwritten, replacement], prior=(first,))
+
+    def test_real_material_review_append_binds_uuid_token_and_original_context(self):
+        from first_reservation import verify_review_append
+
+        def new_id():
+            return str(uuid.uuid4())
+
+        for context_key in ('campaignId', 'pantaContextId'):
+            with self.subTest(context=context_key), closing(sqlite3.connect(':memory:')) as db:
+                db.execute(publication.DATABASE_SCHEMA)
+                db.execute(published_save_records.MATERIALS_SCHEMA['cv_drafts'])
+                goal, context, draft, head, operation, token = (new_id() for _ in range(6))
+                selection = {'goalId': goal, 'vacancyId': 'a' * 64, 'postingIndex': 0, 'revision': 'b' * 64}
+                anchor = {context_key: context, 'assessmentId': new_id(), 'selection': selection}
+                scope = {'context': anchor, 'publication': {'title': 'Synthetic original'}}
+                request = {'operationId': head, **anchor, 'kind': 'cv', 'language': 'en',
+                           'facts': [], 'narrative': None}
+                content = b'PK synthetic reviewed content'
+                content_digest = observe.digest(content)
+
+                def row(key, import_token, attempted, **changes):
+                    value = {'request': {**request, 'operationId': key, **changes},
+                             'eligibility': {}, 'source': {}, 'facts': [], 'paragraphs': []}
+                    raw = records.canonical(value).decode()
+                    review = observe.digest(records.canonical([value, content_digest]))
+                    return (key, value['request']['selection']['goalId'], review,
+                            observe.digest(raw.encode()), import_token, raw, content, content_digest, attempted)
+
+                db.execute('INSERT INTO cv_drafts VALUES(?,?,?,?,?,?)',
+                           (draft, context, draft, records.canonical(scope).decode(), head, head))
+                old_token = new_id()
+                db.execute('INSERT INTO material_reviews VALUES(?,?,?,?,?,?,?,?,?)', (row(head, old_token, 1)))
+                before = {name: db.execute('SELECT * FROM ' + name + ' ORDER BY 1').fetchall()
+                          for name in ('cv_drafts', 'material_reviews')}
+                expected = row(operation, token, 0)
+
+                def check(appended):
+                    db.execute('INSERT INTO material_reviews VALUES(?,?,?,?,?,?,?,?,?)', appended)
+                    try:
+                        after = dict(before, material_reviews=db.execute('SELECT * FROM material_reviews ORDER BY 1').fetchall())
+                        return verify_review_append(before, after)
+                    finally:
+                        db.execute('DELETE FROM material_reviews WHERE operation=?', (operation,))
+
+                self.assertEqual(check(expected), expected)
+                for changed in (row(operation, 'a' * 64, 0), row(operation, old_token, 0),
+                                row(operation, token, 1), row(operation, token, 0, **{context_key: new_id()}),
+                                row(operation, token, 0, selection={**selection, 'goalId': new_id()})):
+                    with self.assertRaises(observe.Refusal):
+                        check(changed)
+
+    def test_only_exact_source_close_events_during_the_native_writer(self):
+        from first_reservation import CLOSE, writer_source_closes
+
+        root = observe.WORKSPACE + '/'
+        self.assertEqual(writer_source_closes('campaign', 'before-held'),
+                         {root + leaf: CLOSE for leaf in ('career-profile.sqlite3', 'goal-vacancies.sqlite3')})
+        self.assertEqual(writer_source_closes('campaign', 'after-held'), {root + 'campaigns.sqlite3': CLOSE})
+        self.assertEqual(writer_source_closes('panta', 'before-held'), {})
+        self.assertEqual(writer_source_closes('panta', 'after-held'), {root + 'career-profile.sqlite3': CLOSE})
+        for route in ('campaign', 'panta'):
+            with self.assertRaises(observe.Refusal):
+                writer_source_closes(route, 'cold')
+
+    def test_worker_must_reach_begin_before_the_real_lock_or_busy_refusal(self):
+        from first_reservation import WriterActor
+
+        actor = object.__new__(WriterActor)
+        actor.attest = lambda: None
+        actor.reply = lambda: None
+        actor.completed_process = lambda: True
+        for sequence in (['WRITER HELD store-begin'], ['WRITER BEFORE store-open', 'WRITER BLOCKED'],
+                         ['WRITER BEFORE store-open', 'WRITER BEFORE store-begin', 'WRITER BEFORE store-begin']):
+            with self.subTest(sequence=sequence), patch.object(actor, 'nonempty', side_effect=iter(sequence)):
+                with self.assertRaises(observe.Refusal):
+                    actor.begin('WRITER HELD store-begin')
+
+
+if __name__ == '__main__':
+    unittest.main()

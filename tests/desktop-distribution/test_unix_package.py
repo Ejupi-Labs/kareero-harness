@@ -21,9 +21,15 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools/distribution"))
 import package_unix as package
 
+INSPECTION_INPUT = "tools/distribution/linux-cv-inspection.txt"
+INSPECTION_TITLE = b"Create workspace for CV inspection records"
+INSPECTION_GUIDANCE = INSPECTION_TITLE + b"\n\nSynthetic independently reviewed instruction.\n"
+INSPECTION_VARIANT = "cv-inspection-workspace"
+
 
 class DesktopBuildTests(unittest.TestCase):
-    def assert_builds_pair(self, system, target, machine, enable_counter_on_second_build=False):
+    def assert_builds_pair(self, system, target, machine, enable_counter_on_second_build=False,
+                           enable_inspection_on_second_build=False):
         with tempfile.TemporaryDirectory() as temp, contextlib.ExitStack() as context:
             product = Path(temp) / "product"
             config_dir = product / "src-tauri"
@@ -46,11 +52,13 @@ class DesktopBuildTests(unittest.TestCase):
             context.enter_context(patch.object(package, "output", return_value=json.dumps({"target_directory": str(target_dir)})))
             invoked = context.enter_context(patch.object(package, "command"))
             if system == "linux":
-                def source_snapshot(product, _rev, _counter):
+                def source_snapshot(product, _rev, _counter, *, cv_inspection_workspace=False):
                     paths = {"src-tauri/tauri.conf.json": (product / "src-tauri/tauri.conf.json").read_bytes()}
                     selected = product / package.LINUX_OVERLAY
                     if selected.exists():
                         paths[package.LINUX_OVERLAY] = selected.read_bytes()
+                    if cv_inspection_workspace:
+                        paths[INSPECTION_INPUT] = INSPECTION_GUIDANCE
                     return "b" * 40, paths
                 context.enter_context(patch.object(package, "capture_linux_source", side_effect=source_snapshot))
             context.enter_context(patch.object(package, "verify_counter_source"))
@@ -68,7 +76,11 @@ class DesktopBuildTests(unittest.TestCase):
                         file.unlink()
                     invoked.reset_mock()
                     source = Path(temp) / "pinned llama source" if enable_counter_on_second_build and run in (1, 2) else None
-                    package.build(product, Path(temp) / f"distribution-{run}", source)
+                    inspection = enable_inspection_on_second_build and run == 1
+                    if inspection:
+                        package.build(product, Path(temp) / f"distribution-{run}", cv_inspection_workspace=True)
+                    else:
+                        package.build(product, Path(temp) / f"distribution-{run}", source)
                     calls = [call.args[0] for call in invoked.call_args_list]
                     desktop, = [call for call in invoked.call_args_list if call.args[0][0] == "node"]
                     tauri, _, desktop_env = desktop.args
@@ -82,7 +94,10 @@ class DesktopBuildTests(unittest.TestCase):
                         self.assertEqual(cargo_bins, ["kareero-connection-secret", "kareero-listing-host"])
                         self.assertIn("--no-bundle", tauri)
                         self.assertEqual(desktop_env[package.LINUX_PACKAGE_REVISION], "a" * 40)
-                        self.assertEqual(archive.call_args.kwargs, {"local_letter_counter": source is not None})
+                        options = {"local_letter_counter": source is not None}
+                        if inspection:
+                            options["cv_inspection_workspace"] = True
+                        self.assertEqual(archive.call_args.kwargs, options)
                     else:
                         self.assertEqual(cargo_bins, ["kareero-connection-secret"])
                         self.assertEqual(tauri[tauri.index("--bundles") + 1], "app")
@@ -95,6 +110,10 @@ class DesktopBuildTests(unittest.TestCase):
                         self.assertRegex(request, r"^[a-f0-9]{32}$")
                         self.assertNotIn(request, counter_builds)
                         counter_builds.add(request)
+                    elif inspection:
+                        self.assertEqual(tauri[tauri.index("--features") + 1], INSPECTION_VARIANT)
+                        self.assertNotIn(package.LOCAL_LETTER_COUNTER_SOURCE, desktop_env)
+                        self.assertNotIn(package.LOCAL_LETTER_COUNTER_PACKAGE_BUILD, desktop_env)
                     else:
                         self.assertNotIn("--features", tauri)
 
@@ -106,6 +125,39 @@ class DesktopBuildTests(unittest.TestCase):
 
     def test_linux_arm64_can_package_fresh_counter_builds_between_two_default_builds(self):
         self.assert_builds_pair("linux", "linux", "aarch64", enable_counter_on_second_build=True)
+
+    def test_linux_inspection_packages_both_programs_between_default_builds(self):
+        for machine in ("x86_64", "aarch64"):
+            self.assert_builds_pair("linux", "linux", machine, enable_inspection_on_second_build=True)
+
+    def test_inspection_is_explicit_linux_only_and_cannot_combine_with_the_counter(self):
+        for system, machine, source in (("darwin", "arm64", None), ("linux", "aarch64", ROOT)):
+            with (self.subTest(system=system, source=source), patch.object(package.sys, "platform", system),
+                  patch.object(package.platform, "machine", return_value=machine),
+                  patch.object(package, "revision", return_value="a" * 40), patch.object(package, "command") as command):
+                with self.assertRaises(ValueError):
+                    package.build(ROOT, ROOT, source, cv_inspection_workspace=True)
+                command.assert_not_called()
+
+    def test_command_selects_only_the_explicit_inspection_option(self):
+        args = ["package_unix.py", "--product", str(ROOT), "--output", str(ROOT)]
+        with patch.object(package, "build") as build, patch.object(package.sys, "argv", args + ["--cv-inspection-workspace"]):
+            package.main()
+            build.assert_called_once_with(ROOT.resolve(), ROOT.resolve(), None, cv_inspection_workspace=True)
+        with patch.object(package, "build") as build, patch.object(package.sys, "argv", args):
+            package.main()
+            build.assert_called_once_with(ROOT.resolve(), ROOT.resolve(), None)
+        counter_args = ["--local-letter-counter-source", str(ROOT)]
+        with patch.object(package, "build") as build, patch.object(package.sys, "argv", args + counter_args):
+            package.main()
+            build.assert_called_once_with(ROOT.resolve(), ROOT.resolve(), ROOT.resolve())
+        for invalid in (["--cv-inspection-workspace", *counter_args], ["--cv-inspection-workspac"],
+                        ["--cv"], ["--cv-inspection-workspace", "--cv-inspection-workspace"]):
+            with (self.subTest(invalid=invalid), patch.object(package, "build") as build,
+                  patch.object(package.sys, "argv", args + invalid), patch.object(package.sys, "stderr")):
+                with self.assertRaises(SystemExit):
+                    package.main()
+                build.assert_not_called()
 
     def test_other_platforms_refuse_the_optional_counter_before_building(self):
         for system, machine in [("linux", "x86_64"), ("darwin", "arm64")]:
@@ -139,6 +191,28 @@ class DesktopBuildTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "did not verify"):
                 package.verify_linux_package_program(binary, ROOT, rev, enabled=True)
 
+    def test_inspection_diagnostic_requires_exact_variant_and_revision_on_both_programs(self):
+        rev = "a" * 40
+        for binary in (Path("kareero"), Path("kareero-cli")):
+            with (self.subTest(binary=binary),
+                  patch.object(package.subprocess, "run", return_value=SimpleNamespace(stdout=f"{rev} {INSPECTION_VARIANT}\n".encode(), stderr=b"")) as run,
+                  patch.object(package, "output", return_value="Shared library: [libstdc++.so.6]")):
+                package.verify_linux_package_program(binary, ROOT, rev, enabled=False, cv_inspection_workspace=True)
+                self.assertEqual(run.call_args.args[0], [binary, "--check-linux-package"])
+                for bad in (f"{rev} default\n", f"{rev} counter\n", f"{rev} counter {INSPECTION_VARIANT}\n",
+                            f"{'b' * 40} {INSPECTION_VARIANT}\n", f" {rev} {INSPECTION_VARIANT}\n",
+                            f"{rev} {INSPECTION_VARIANT}\n\n", f"{rev} {INSPECTION_VARIANT}\r\n"):
+                    run.return_value.stdout = bad.encode()
+                    with self.assertRaisesRegex(ValueError, "did not verify"):
+                        package.verify_linux_package_program(binary, ROOT, rev, enabled=False, cv_inspection_workspace=True)
+                run.return_value.stdout = f"{rev} {INSPECTION_VARIANT}\n".encode()
+                run.return_value.stderr = b"unexpected"
+                with self.assertRaisesRegex(ValueError, "did not verify"):
+                    package.verify_linux_package_program(binary, ROOT, rev, enabled=False, cv_inspection_workspace=True)
+                run.return_value.stdout = f"{rev} {INSPECTION_VARIANT}\n"
+                with self.assertRaisesRegex(ValueError, "did not verify"):
+                    package.verify_linux_package_program(binary, ROOT, rev, enabled=False)
+
 
 def committed_product(root):
     """Small genuine Git fixture; no product checkout or application is used."""
@@ -148,6 +222,7 @@ def committed_product(root):
         target = product / name
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / name, target)
+    (product / INSPECTION_INPUT).write_bytes(INSPECTION_GUIDANCE)
     def git(*args):
         return subprocess.check_output(["git", "-C", str(product), *args], text=True).strip()
     git("init", "--quiet")
@@ -179,6 +254,22 @@ class LinuxArchiveTests(unittest.TestCase):
     def archive(self):
         with patch.object(package.platform, "machine", return_value="x86_64"):
             return package.linux_archive(self.product, self.root, self.root, self.rev, "0.1.0")
+
+    def inspection_archive(self):
+        with patch.object(package.platform, "machine", return_value="x86_64"):
+            return package.linux_archive(self.product, self.root, self.root, self.rev, "0.1.0", cv_inspection_workspace=True)
+
+    def recommit(self, path, body):
+        file = self.product / path
+        if body is None:
+            file.unlink()
+        else:
+            file.write_bytes(body)
+        subprocess.run(["git", "-C", str(self.product), "add", "--", path], check=True)
+        subprocess.run(["git", "-C", str(self.product), "-c", "user.name=Local fixture",
+                        "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
+                        "commit", "--quiet", "-m", "change synthetic package input"], check=True)
+        self.rev = package.revision(self.product, pinned=True)
 
     def test_archive_records_the_exact_executable_helper(self):
         archive = self.archive()
@@ -219,6 +310,51 @@ class LinuxArchiveTests(unittest.TestCase):
             install = payload.extractfile(f"{base}/INSTALL.txt").read()
             for name, body in (("LICENSE", license_bytes), ("INSTALL.txt", install)):
                 self.assertEqual(manifest["files"][name], {"bytes": len(body), "sha256": hashlib.sha256(body).hexdigest()})
+
+    def test_inspection_archive_prepends_the_exact_tracked_guidance_only_for_that_variant(self):
+        ordinary, inspection = self.archive(), self.inspection_archive()
+        self.assertTrue(inspection.name.endswith("-cv-inspection-workspace.tar.gz"))
+        self.assertNotIn(INSPECTION_VARIANT, ordinary.name)
+        with tarfile.open(ordinary) as default_tar, tarfile.open(inspection) as inspection_tar:
+            left, right = ordinary.name[:-7], inspection.name[:-7]
+            normal = default_tar.extractfile(left + '/INSTALL.txt').read()
+            guided = inspection_tar.extractfile(right + '/INSTALL.txt').read()
+            self.assertEqual(guided, INSPECTION_GUIDANCE + b"\n" + normal)
+            self.assertEqual(guided.splitlines()[0], INSPECTION_TITLE)
+            self.assertNotIn(INSPECTION_TITLE, normal)
+            record = json.load(inspection_tar.extractfile(right + '/SOURCE.json'))
+            baseline = json.load(default_tar.extractfile(left + '/SOURCE.json'))
+            manifest = json.load(inspection_tar.extractfile(right + '/release.json'))
+            standard_manifest = json.load(default_tar.extractfile(left + '/release.json'))
+            self.assertEqual(record['variant'], INSPECTION_VARIANT)
+            self.assertIsNone(record['counterSource'])
+            self.assertEqual(record['inputs'], {**baseline['inputs'], INSPECTION_INPUT: package.identity(INSPECTION_GUIDANCE)})
+            self.assertEqual(record['install'], package.identity(guided))
+            self.assertEqual(manifest['format'], 3)
+            self.assertEqual(set(manifest['files']), set(standard_manifest['files']))
+        self.assertEqual([call.kwargs for call in self.verify.call_args_list],
+                         [{}, {}, {'cv_inspection_workspace': True}, {'cv_inspection_workspace': True}])
+
+    def test_invalid_guidance_and_combined_variants_do_not_create_an_archive(self):
+        with patch.object(package.platform, 'machine', return_value='aarch64'):
+            with self.assertRaises(ValueError):
+                package.linux_archive(self.product, self.root, self.root, self.rev, '0.1.0',
+                                      local_letter_counter=True, cv_inspection_workspace=True)
+        for body in (b"\n" + INSPECTION_GUIDANCE, INSPECTION_GUIDANCE + b"\n",
+                     INSPECTION_GUIDANCE.rstrip(), INSPECTION_GUIDANCE + INSPECTION_TITLE + b"\n", None):
+            with self.subTest(body=body):
+                self.recommit(INSPECTION_INPUT, body)
+                with self.assertRaises((ValueError, subprocess.CalledProcessError)):
+                    self.inspection_archive()
+                self.assertEqual(list(self.root.glob('*.tar.gz')), [])
+        self.assertEqual(self.verify.call_count, 0)
+
+    def test_the_optional_input_must_be_an_ordinary_tracked_file(self):
+        self.recommit(INSPECTION_INPUT, None)
+        (self.product / INSPECTION_INPUT).write_bytes(INSPECTION_GUIDANCE)
+        with self.assertRaises((ValueError, subprocess.CalledProcessError)):
+            self.inspection_archive()
+        self.assertEqual(list(self.root.glob('*.tar.gz')), [])
 
     def test_dirty_source_holds_before_archive(self):
         (self.product / "LICENSE").write_bytes(b"changed")
@@ -393,7 +529,7 @@ class LinuxArchiveTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "source composition"):
                         linux_install.manifest(directory)
 
-    def host_archive(self):
+    def host_archive(self, *, cv_inspection_workspace=False):
         machine = platform.machine()
         code = {"x86_64": 62, "aarch64": 183}[machine]
         for name in package.LINUX_BINS:
@@ -401,6 +537,8 @@ class LinuxArchiveTests(unittest.TestCase):
             data = bytearray(path.read_bytes())
             data[18:20] = code.to_bytes(2, "little")
             path.write_bytes(data)
+        if cv_inspection_workspace:
+            return package.linux_archive(self.product, self.root, self.root, self.rev, "0.1.0", cv_inspection_workspace=True)
         return package.linux_archive(self.product, self.root, self.root, self.rev, "0.1.0")
 
     def extracted(self, archive, name):
@@ -430,6 +568,161 @@ class LinuxArchiveTests(unittest.TestCase):
         obj = json.loads(path.read_bytes())
         obj["files"][name] = package.identity((directory / name).read_bytes())
         path.write_text(json.dumps(obj))
+
+    def inspection_reader(self):
+        sys.path.insert(0, str(ROOT / 'tools'))
+        try:
+            import linux_install
+        finally:
+            sys.path.pop(0)
+        return linux_install
+
+    def test_inspection_extraction_refuses_rehashed_but_incorrect_guidance_and_variant(self):
+        linux_install = self.inspection_reader()
+        archive = self.host_archive(cv_inspection_workspace=True)
+        good = self.extracted(archive, 'inspection-extracted')
+        self.assertEqual(linux_install.manifest(good)['revision'], self.rev)
+        for change in ('missing', 'duplicate', 'misplaced', 'stale', 'first-line', 'extra-lf',
+                       'missing-input', 'unexpected-input', 'default', 'counter', 'combined'):
+            with self.subTest(change=change):
+                bad = self.extracted(archive, 'inspection-' + change)
+                source_path = bad / 'SOURCE.json'
+                record = json.loads(source_path.read_bytes())
+                body = (bad / 'INSTALL.txt').read_bytes()
+                ordinary = body[len(INSPECTION_GUIDANCE) + 1:]
+                if change == 'missing':
+                    body = ordinary
+                elif change == 'duplicate':
+                    body = INSPECTION_GUIDANCE + b'\n' + body
+                elif change == 'misplaced':
+                    body = ordinary + b'\n\n' + INSPECTION_GUIDANCE
+                elif change == 'stale':
+                    body = body.replace(b'Synthetic', b'Obsolete!')
+                elif change == 'first-line':
+                    changed = b'X' + INSPECTION_GUIDANCE[1:]
+                    record['inputs'][INSPECTION_INPUT] = package.identity(changed)
+                    body = changed + b'\n' + ordinary
+                elif change == 'extra-lf':
+                    changed = INSPECTION_GUIDANCE + b'\n'
+                    record['inputs'][INSPECTION_INPUT] = package.identity(changed)
+                    body = changed + b'\n' + ordinary
+                elif change == 'missing-input':
+                    del record['inputs'][INSPECTION_INPUT]
+                elif change == 'unexpected-input':
+                    record['inputs']['tools/distribution/unexpected.txt'] = package.identity(b'other')
+                elif change in ('default', 'counter'):
+                    record['variant'] = {'default': 'default', 'counter': 'local-letter-counter'}[change]
+                else:
+                    record['counterSource'] = {'repository': 'unexpected counter'}
+                (bad / 'INSTALL.txt').write_bytes(body)
+                record['install'] = package.identity(body)
+                source_path.write_text(json.dumps(record, sort_keys=True, indent=2) + '\n')
+                self.rehash(bad, 'INSTALL.txt')
+                self.rehash(bad, 'SOURCE.json')
+                with self.assertRaises(ValueError):
+                    linux_install.manifest(bad)
+
+    def install_locations(self, name):
+        root = self.root / name
+        programs, bins, apps = root / 'programs', root / 'bin', root / 'applications'
+        for path in (root, programs, programs / 'releases', programs / 'activations', bins, apps):
+            path.mkdir(mode=0o700)
+        (programs / '.installation').write_bytes(b'Kareero Linux installation v1\n')
+        (programs / '.installation').chmod(0o600)
+        return programs, bins, apps
+
+    def test_inspection_installed_diagnostics_survive_extraction_retirement_and_rollback(self):
+        linux_install = self.inspection_reader()
+        revision = self.rev
+        normal = self.extracted(self.host_archive(), 'same-revision-default')
+        inspection = self.extracted(self.host_archive(cv_inspection_workspace=True), 'inspection-install')
+        self.recommit('package.json', (self.product / 'package.json').read_bytes() + b'\n')
+        next_revision = self.rev
+        next_default = self.extracted(self.host_archive(), 'next-default')
+        root, bins, apps = self.install_locations('installed-inspection')
+        checked = []
+
+        def diagnostic(args, **options):
+            self.assertEqual(args[1:], ['--check-linux-package'])
+            path = Path(args[0])
+            self.assertIn(path.name, ('kareero', 'kareero-cli'))
+            fd, = options['pass_fds']
+            self.assertEqual(options['executable'], f'/proc/self/fd/{fd}')
+            self.assertEqual((os.fstat(fd).st_dev, os.fstat(fd).st_ino), (path.stat().st_dev, path.stat().st_ino))
+            checked.append(path)
+            return SimpleNamespace(stdout=f'{revision} {INSPECTION_VARIANT}\n'.encode(), stderr=b'')
+
+        with patch.object(linux_install.subprocess, 'run', side_effect=diagnostic):
+            linux_install.install(root, inspection, None, bins, apps)
+            first = linux_install.state(root)
+            self.assertEqual(first['active']['revision'], revision)
+            payload = linux_install.checked_release(root, first['active'])
+            self.assertTrue((payload / 'INSTALL.txt').read_bytes().startswith(INSPECTION_GUIDANCE + b'\n'))
+            self.assertEqual({path.name for path in checked}, {'kareero', 'kareero-cli'})
+            self.assertEqual(len(checked), 2)
+            self.assertTrue(all(path.parent != payload and path.parent.name == 'release' for path in checked))
+            self.assertNotIn('--prepare-cv-inspection-workspace', (apps / 'com.ejupilabs.kareero.desktop').read_text())
+            shutil.rmtree(inspection)
+            checked.clear()
+            linux_install.checked_release(root, first['active'])
+            with (patch.object(linux_install, 'paths', return_value=(root, bins, apps)),
+                  patch.object(linux_install.sys, 'argv', ['linux_install.py', 'status']), patch('builtins.print')):
+                linux_install.main()
+            self.assertEqual(checked, [])
+            with self.assertRaises(ValueError):
+                linux_install.install(root, normal, first, bins, apps)
+            self.assertEqual(linux_install.state(root), first)
+
+            linux_install.install(root, next_default, first, bins, apps)
+            self.assertEqual(linux_install.state(root)['active']['revision'], next_revision)
+            with (patch.object(linux_install, 'paths', return_value=(root, bins, apps)),
+                  patch.object(linux_install.sys, 'argv', ['linux_install.py', 'rollback']), patch('builtins.print')):
+                linux_install.main()
+            self.assertEqual(linux_install.state(root)['active'], first['active'])
+            self.assertEqual(checked, [])
+
+            alternate, alt_bins, alt_apps = self.install_locations('installed-default')
+            linux_install.install(alternate, normal, None, alt_bins, alt_apps)
+            alternate_state = linux_install.state(alternate)
+            # Use the verified retained optional directory as the source for a
+            # collision check through the same extracted-package admission.
+            with self.assertRaises(ValueError):
+                linux_install.install(alternate, payload, alternate_state, alt_bins, alt_apps)
+            self.assertEqual(linux_install.state(alternate), alternate_state)
+            self.assertEqual(checked, [])
+
+    def test_wrong_installed_inspection_diagnostic_or_identity_drift_stops_before_activation(self):
+        linux_install = self.inspection_reader()
+        archive = self.extracted(self.host_archive(cv_inspection_workspace=True), 'inspection-invalid-program')
+        expected = f'{self.rev} {INSPECTION_VARIANT}\n'.encode()
+        for failure in ('default', 'counter', 'wrong-revision', 'extra-output', 'stderr', 'identity-drift'):
+            with self.subTest(failure=failure):
+                root, bins, apps = self.install_locations('failed-inspection-' + failure)
+
+                def diagnostic(args, **_options):
+                    path = Path(args[0])
+                    if path.name != 'kareero-cli':
+                        return SimpleNamespace(stdout=expected, stderr=b'')
+                    output = expected
+                    stderr = b''
+                    if failure == 'identity-drift':
+                        path.write_bytes(path.read_bytes() + b'x')
+                    elif failure == 'stderr':
+                        stderr = b'unexpected'
+                    elif failure == 'extra-output':
+                        output += b'\n'
+                    elif failure == 'wrong-revision':
+                        output = f"{'b' * 40} {INSPECTION_VARIANT}\n".encode()
+                    else:
+                        output = f'{self.rev} {failure}\n'.encode()
+                    return SimpleNamespace(stdout=output, stderr=stderr)
+
+                with patch.object(linux_install.subprocess, 'run', side_effect=diagnostic):
+                    with self.assertRaises((ValueError, OSError)):
+                        linux_install.install(root, archive, None, bins, apps)
+                self.assertIsNone(linux_install.state(root))
+                self.assertFalse((root / 'releases' / self.rev).exists())
+                self.assertEqual(list(bins.iterdir()), [])
 
     def test_format3_installed_metadata_and_rehashed_source_refusals(self):
         archive = self.host_archive()

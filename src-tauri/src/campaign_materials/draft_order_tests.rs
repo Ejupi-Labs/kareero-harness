@@ -834,11 +834,7 @@ fn child(root: &Path, action: &str) -> Output {
 fn wait_for_signal(path: &Path) {
     let deadline = Instant::now() + Duration::from_secs(8);
     while !path.is_file() {
-        assert!(
-            Instant::now() < deadline,
-            "barrier did not signal {}",
-            path.display()
-        );
+        assert!(Instant::now() < deadline, "barrier did not signal");
         std::thread::sleep(Duration::from_millis(5));
     }
 }
@@ -4087,6 +4083,13 @@ pub(super) fn inspect_next_commit(root: &Path, connection: &Connection, expires_
     });
 }
 
+#[cfg(target_os = "linux")]
+#[path = "original_export_journeys.rs"]
+mod original_export_journeys;
+#[cfg(target_os = "linux")]
+#[path = "original_export_processes.rs"]
+mod original_processes;
+
 #[path = "authored_storage_tests.rs"]
 mod authored_storage;
 pub(in crate::campaign_materials) use authored_storage::project_predecessor;
@@ -4108,3 +4111,138 @@ mod section_restore;
 
 #[path = "section_drag_baseline_tests.rs"]
 mod section_drag_baseline;
+
+#[cfg(target_os = "linux")]
+struct ReservationWriter {
+    root: std::path::PathBuf,
+    original: crate::store_file::StoreFile,
+    identity: crate::store_file::Witness,
+    pause_first: bool,
+    before: usize,
+    acquired: usize,
+    file_route: Option<&'static str>,
+}
+
+#[cfg(target_os = "linux")]
+thread_local! {
+    static RESERVATION_WRITER: std::cell::RefCell<Option<ReservationWriter>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(target_os = "linux")]
+fn reservation_writer_ready() {
+    reservation_writer_pause("WRITER PREPARED");
+}
+
+#[cfg(target_os = "linux")]
+fn reservation_writer_pause(message: &str) {
+    use std::io::{BufRead, Write};
+    println!("{message}");
+    std::io::stdout().flush().unwrap();
+    let mut reply = String::new();
+    std::io::stdin()
+        .lock()
+        .take(18)
+        .read_line(&mut reply)
+        .unwrap();
+    assert_eq!(reply, "continue\n");
+    crate::applicant_enrollment_bootstrap::linux::anchor::workspace_birth::ordinary::require_disposable_publication_account().unwrap();
+}
+
+#[cfg(target_os = "linux")]
+fn reservation_writer_arm(root: &Path, pause_first: bool) {
+    RESERVATION_WRITER.with(|writer| {
+        assert!(writer.borrow().is_none());
+        let original = crate::store_file::StoreFile::bind(root, super::super::FILE, true).unwrap();
+        let identity = original.witness().unwrap();
+        *writer.borrow_mut() = Some(ReservationWriter {
+            root: root.to_owned(),
+            original,
+            identity,
+            pause_first,
+            before: 0,
+            acquired: 0,
+            file_route: None,
+        });
+    });
+}
+
+#[cfg(target_os = "linux")]
+fn reservation_writer_finish() -> (usize, usize) {
+    RESERVATION_WRITER.with(|writer| {
+        let writer = writer.borrow_mut().take().unwrap();
+        (writer.before, writer.acquired)
+    })
+}
+
+// Report the real branch taken by the ordinary Save dispatcher, never the
+// requested route alone. The fallback's nested direct call is one attempt.
+#[cfg(target_os = "linux")]
+pub(crate) fn reservation_file_route(root: &Path, route: &'static str) {
+    use std::io::Write;
+    RESERVATION_WRITER.with(|writer| {
+        let mut writer = writer.borrow_mut();
+        let Some(writer) = writer.as_mut().filter(|writer| writer.root == root) else {
+            return;
+        };
+        if let Some(previous) = writer.file_route {
+            assert_eq!((previous, route), ("published-fallback", "direct-draft"));
+            return;
+        }
+        writer.file_route = Some(route);
+        println!("WRITER ROUTE {route}");
+        std::io::stdout().flush().unwrap();
+    });
+}
+
+// Pause after the real exclusive provenance directory creation, before its
+// first record, so the independent supervisor can attach a watch to it.
+#[cfg(target_os = "linux")]
+pub(crate) fn reservation_file_directory(root: &Path) {
+    RESERVATION_WRITER.with(|writer| {
+        if writer.borrow().as_ref().is_some_and(|writer| {
+            writer.root == root && writer.file_route == Some("published-owner")
+        }) {
+            reservation_writer_pause("WRITER EVIDENCE DIRECTORY");
+        }
+    });
+}
+
+// Called only by real domain write entry points. No synthetic SQL actor can
+// issue the acquired marker on their behalf.
+#[cfg(target_os = "linux")]
+pub(crate) fn reservation_writer_point(root: &Path, point: &str, connection: Option<&Connection>) {
+    use std::io::Write;
+    RESERVATION_WRITER.with(|writer| {
+        let mut writer = writer.borrow_mut();
+        let Some(writer) = writer.as_mut().filter(|writer| writer.root == root) else {
+            return;
+        };
+        if let Some(connection) = connection {
+            // The Linux native StoreFile implementation uses symlink_metadata
+            // exclusively. No additional inode descriptor can release this hold.
+            assert!(
+                writer.original.witness().unwrap() == writer.identity
+                    && crate::career_document_db::original_handle(connection)
+                    && !connection.is_autocommit()
+                    && crate::career_document_db::reserved_byte_held(writer.identity.1)
+            );
+            writer.acquired += 1;
+            // A direct file Save first acquires and releases the store's
+            // schema transaction. Hold the later claim itself for this order.
+            let chosen = match writer.file_route {
+                Some(_) => point == "draft-file-begin",
+                None => writer.acquired == 1,
+            };
+            if writer.pause_first && chosen {
+                reservation_writer_pause(&format!("WRITER HELD {point}"));
+            } else {
+                println!("WRITER HELD {point}");
+                std::io::stdout().flush().unwrap();
+            }
+        } else {
+            writer.before += 1;
+            println!("WRITER BEFORE {point}");
+            std::io::stdout().flush().unwrap();
+        }
+    });
+}

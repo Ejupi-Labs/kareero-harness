@@ -67,6 +67,7 @@ async fn goal_shortlist_projects_only_the_exact_retained_panta_adoption() {
             goal_id: goal,
             context_id: context,
             assessment_id: panta.assessment,
+            draft_source: None,
         },
         at,
     )
@@ -160,6 +161,7 @@ async fn goal_shortlist_projects_only_the_exact_retained_panta_adoption() {
                 goal_id: goal,
                 context_id: context,
                 assessment_id: panta.assessment,
+                draft_source: None,
             },
             now()
         ),
@@ -187,6 +189,7 @@ struct Fixture {
     hours: &'static str,
     skill: &'static str,
     titles: [&'static str; 3],
+    employers: [Option<&'static str>; 3],
     postings: [&'static str; 3],
 }
 
@@ -310,7 +313,7 @@ async fn save_assessments(root: &Path, fixture: Fixture) -> Uuid {
             tenant: "synthetic".into(),
             posting_id: (index + 1).to_string(),
             title: leads[index].title.clone(),
-            company_name: None,
+            company_name: fixture.employers[index].map(str::to_owned),
             location: Some("Synthetic market".into()),
             content: fixture.postings[index].into(),
             response_sha256: "d".repeat(64),
@@ -442,6 +445,7 @@ fn bakery_and_operations_shortlists_reopen_from_native_matching_receipts() {
                         "Sourdough baker",
                         "Bakery assistant with unknown hours",
                     ],
+                    employers: [None; 3],
                     postings: [
                         "<p>Weekly hours: 18 to 22 hours</p><h2>Requirements</h2><p>Preferred skill: pastry</p>",
                         "<p>Weekly hours: 18 to 22 hours</p><h2>Requirements</h2><p>Preferred skill: sourdough</p>",
@@ -461,6 +465,7 @@ fn bakery_and_operations_shortlists_reopen_from_native_matching_receipts() {
                         "Platform technician",
                         "Operations role with unknown hours",
                     ],
+                    employers: [None; 3],
                     postings: [
                         "<p>Weekly hours: 36 to 40 hours</p><h2>Requirements</h2><p>Preferred skill: systems</p>",
                         "<p>Weekly hours: 38 to 42 hours</p><h2>Requirements</h2><p>Preferred skill: platform</p>",
@@ -514,4 +519,129 @@ fn bakery_and_operations_shortlists_reopen_from_native_matching_receipts() {
             assert!(foreign.eligible.is_empty() && foreign.other_decisions.is_empty());
         }
     });
+}
+
+#[tokio::test]
+async fn eligible_shortlist_keeps_verified_current_posting_when_original_history_is_unavailable() {
+    let profile = tempfile::tempdir().unwrap();
+    let root = profile.path();
+    let goal = save_assessments(root, Fixture {
+        profile: "Part-time bakery",
+        hours: "20 hours",
+        skill: "sourdough",
+        titles: ["Bakery role"; 3],
+        employers: [Some("Synthetic Bakery"), None, Some("Another Bakery")],
+        postings: [
+            "<p>Weekly hours: 18 to 22 hours</p><h2>Requirements</h2><p>Preferred skill: sourdough</p>",
+            "<p>Weekly hours: 18 to 22 hours</p><h2>Requirements</h2><p>Preferred skill: pastry</p>",
+            "<h2>Requirements</h2><p>Preferred skill: sourdough</p>",
+        ],
+    }).await;
+    let read = |at| serde_json::to_value(list(root, goal, at).unwrap()).unwrap();
+    let original = read(12);
+    let eligible = original["eligible"].as_array().unwrap();
+    assert_eq!(eligible.len(), 2);
+    assert_eq!(
+        eligible[0]["sourceUrl"],
+        "https://boards.greenhouse.io/synthetic/jobs/1"
+    );
+    assert_eq!(eligible[0]["organization"], "Synthetic Bakery");
+    assert_eq!(
+        eligible[1]["sourceUrl"],
+        "https://boards.greenhouse.io/synthetic/jobs/2"
+    );
+    assert!(eligible[1].get("organization").is_none());
+    assert!(
+        eligible
+            .iter()
+            .all(|row| row.get("currentPosting").is_none())
+    );
+
+    // History requires the original producer admission. Eligibility independently
+    // verifies the current saved official observation against this assessment.
+    let db = open(root, false).unwrap().unwrap();
+    assert_eq!(
+        db.execute(
+            "UPDATE requests SET digest='damaged' WHERE id LIKE 'campaign-publication-producer:%'",
+            [],
+        )
+        .unwrap(),
+        3
+    );
+    drop(db);
+    let before = std::fs::read(root.join(FILE)).unwrap();
+    let current = read(12);
+    let rows = current["eligible"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    for (row, old) in rows.iter().zip(eligible) {
+        assert_eq!(row["campaignId"], old["campaignId"]);
+        assert_eq!(row["assessmentId"], old["assessmentId"]);
+        assert_eq!(row["title"], old["title"]);
+        assert_eq!(row["rank"], old["rank"]);
+        assert_eq!(row["findings"], old["findings"]);
+        assert_eq!(
+            row["currentPosting"],
+            json!({
+                "sourceUrl": old["sourceUrl"], "organization": old["organization"]
+            })
+        );
+        assert!(row.get("organization").is_none() && row.get("sourceUrl").is_none());
+    }
+    let other = current["otherDecisions"].as_array().unwrap();
+    assert_eq!(other.len(), 1);
+    assert_eq!(other[0]["disposition"], "needs_review");
+    assert!(other[0].get("currentPosting").is_none());
+    let expired = read(21);
+    assert_eq!(expired["eligible"], json!([]));
+    assert!(
+        expired["otherDecisions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row.get("currentPosting").is_none())
+    );
+    assert_eq!(read(12), current);
+    assert_eq!(std::fs::read(root.join(FILE)).unwrap(), before);
+}
+
+#[tokio::test]
+async fn current_shortlist_context_refuses_a_crossed_official_source() {
+    let profile = tempfile::tempdir().unwrap();
+    let root = profile.path();
+    let goal = Uuid::new_v4();
+    GoalStore::new(root)
+        .create_goal(crate::goals::CreateGoalInput {
+            id: goal.to_string(),
+            title: "Synthetic search".into(),
+            aim: None,
+        })
+        .unwrap();
+    let adoption =
+        crate::campaign::draft_order_fixture::current_campaign(root, goal, "87242").await;
+    let crate::campaign_document_packet::Scope::Campaign(campaign) = adoption.scope else {
+        panic!("expected Campaign scope");
+    };
+    let crossed = "https://job-boards.greenhouse.io/synthetic/jobs/9999";
+    let db = open(root, false).unwrap().unwrap();
+    assert_eq!(db.execute(
+        "UPDATE attempts SET evidence=json_set(evidence,'$.leads[0].sourceUrl',?1,
+            '$.postings[0].sourceUrl',?1,'$.postings[0].observation.sourceUrl',?1) WHERE campaign=?2",
+        params![crossed, campaign.to_string()],
+    ).unwrap(), 1);
+    assert_eq!(db.execute(
+        "UPDATE requests SET receipt=json_set(receipt,'$.assessment.observation.sourceUrl',?1) WHERE id=?2",
+        params![crossed, adoption.assessment.to_string()],
+    ).unwrap(), 1);
+    drop(db);
+    let before = std::fs::read(root.join(FILE)).unwrap();
+    let view = serde_json::to_value(list(root, goal, now()).unwrap()).unwrap();
+    // A public source label must not treat a structurally matching but crossed
+    // URL as the verified publication for a human-facing current row.
+    assert_eq!(
+        view["eligible"][0]["assessmentId"],
+        json!(adoption.assessment)
+    );
+    assert!(view["eligible"][0].get("currentPosting").is_none());
+    assert!(view["eligible"][0].get("sourceUrl").is_none());
+    assert_eq!(std::fs::read(root.join(FILE)).unwrap(), before);
 }

@@ -1,0 +1,14 @@
+# Keep my place while choosing the facts for a CV
+
+## Experience
+
+When I choose **CV variant** and check the experiences I want to include, the current selector and checkboxes stay connected. Keyboard focus, reading position, the language I typed, the displayed source labels and other choices survive each edit. I can uncheck a fact or switch to **Cover letter** without a replacement form. A changed choice immediately removes an obsolete review and any earlier action that could save that review. One deliberate Review uses the exact current facts in their existing order.
+
+This is a product change to the material form. The earlier [installed journey](reach-the-editable-cv-for-the-chosen-publication.md) retains its activation, identity and review requirements. A previously observed structural refusal between publication selection and draft creation establishes the unverified interval only. It cannot establish the specific cause.
+
+## Implementation and verification
+
+1. Add mounted checks for a keyboard change to the document type, two individual fact selections, toggling one choice and changing the type after a review. Require stable control identity and focus, the correct visible values and a single explicit review invocation. Confirm obsolete text, action and save feedback disappear, and held operations, delayed replies, language composition and saved files retain their existing protections.
+2. In the actual preparation form, update selection and Review readiness in place, using the language edit invalidation pattern for ordinary choice changes. Preserve ownership, pending and stale control checks and any existing differences between CV and letter. No new navigation, file, model or submission operation.
+3. In the installed Linux visit, wait for the real, original preparation form. Two headings alone while sources are loading do not establish readiness. Require one available language input, the intended type selector and the two exact fact choices in order before first input, including their source labels. Accommodate only positively identified loading in the original document within the same existing deadline. A contradictory, partial, replaced or structurally disputed complete acquisition holds. Never retry a failed complete acquisition, repeat input, widen the deadline or adopt another document.
+4. Distinguish a structural hold while entering the packet, making choices, reading the review or taking over editing, using only fixed reason names in the existing pre-draft phase. Preserve earlier incomplete receipts and all post-draft checks. Cover loading, wrong identity, disabled controls, missing or duplicated facts, correct positive entry, exact order, single action, and a refusal that stays terminal even if a later acquisition would succeed. Run the existing controller and desktop checks and verify the installed application before accepting the journey.

@@ -1,14 +1,17 @@
 //! Versioned, app-local inspection records and serialized explicit mutations.
 use super::contract::*;
-use super::ordered_content::{VerifiedPageCoverage, coverage_commitment};
-use crate::store_file::{StoreFile, directory_exists};
+#[cfg(test)]
+use super::ordered_content::VerifiedPageCoverage;
+#[cfg(test)]
+use crate::store_file::StoreFile;
+use crate::store_file::directory_exists;
 use serde::{Deserialize, Serialize};
+use std::{collections::HashSet, fs, io::ErrorKind, path::PathBuf, sync::Arc};
+#[cfg(test)]
 use std::{
-    collections::HashSet,
-    fs::{self, File, OpenOptions},
-    io::{ErrorKind, Read, Write},
-    path::{Path, PathBuf},
-    sync::Arc,
+    fs::{File, OpenOptions},
+    io::{Read, Write},
+    path::Path,
 };
 use uuid::Uuid;
 
@@ -21,18 +24,21 @@ const RECORD_LIMIT: u64 = 16 * 1024 * 1024;
 type Failure = UnresolvedReason;
 type Result<T> = std::result::Result<T, Failure>;
 
+#[cfg(test)]
 #[derive(Debug, Eq, PartialEq)]
 enum ChangeFailure {
     Refused(Failure),
     Unconfirmed(Failure),
 }
 
+#[cfg(test)]
 impl From<Failure> for ChangeFailure {
     fn from(reason: Failure) -> Self {
         Self::Refused(reason)
     }
 }
 
+#[cfg(test)]
 impl ChangeFailure {
     fn reason(self) -> Failure {
         match self {
@@ -48,6 +54,7 @@ pub trait ArtifactAccess {
     /// Read-only native verification of current availability for the exact frozen release.
     fn configuration_available(&self, configuration: &str) -> bool;
     /// The controlled worker checks its terminal fence at the snapshot's publication boundary.
+    #[cfg(test)]
     fn before_publication(&self) -> Result<()> {
         Ok(())
     }
@@ -91,12 +98,14 @@ impl SnapshotReadback {
     }
 }
 
+#[cfg(test)]
 struct InspectionLock {
     held: InspectionFileLock,
     owner: StoreFile,
     nonce: Option<Uuid>,
 }
 
+#[cfg(test)]
 impl InspectionLock {
     fn witness(&self) -> Result<Option<AdmissionLockWitness>> {
         let file = self
@@ -115,6 +124,18 @@ impl InspectionLock {
             self.nonce = Some(nonce);
         }
         self.witness()?.ok_or(Failure::InspectionStateUnreadable)
+    }
+}
+
+// The setup-only product route accepts only an independently pristine child.
+// A physical inspection lock is an unexpected effect, so it remains held.
+#[cfg(not(test))]
+enum InspectionLock {}
+
+#[cfg(not(test))]
+impl InspectionLock {
+    fn witness(&self) -> Result<Option<AdmissionLockWitness>> {
+        match *self {}
     }
 }
 
@@ -167,6 +188,7 @@ struct PendingPosition {
     artifact_refused: bool,
 }
 
+#[cfg(test)]
 impl PendingPosition {
     fn retired(&self) -> bool {
         self.artifact_refused || self.owner.as_ref().is_some_and(PositionOwner::exited)
@@ -191,6 +213,7 @@ struct PositionOwner {
     start_ticks: u64,
 }
 
+#[cfg(test)]
 impl PositionOwner {
     #[cfg(target_os = "linux")]
     fn current() -> Option<Self> {
@@ -320,6 +343,28 @@ impl DecisionRecord {
 }
 
 impl Attempt {
+    fn admitted(request: &AdmissionRequest, id: Id, configuration: &str) -> Self {
+        Self {
+            operation_id: request.operation_id.clone(),
+            intent: request.intent.clone(),
+            id,
+            requested_configuration: configuration.into(),
+            stage: Stage::Admitted,
+            status: AttemptStatus::Open {},
+            text_evidence: None,
+            pages: None,
+            coverage_commitment: None,
+            position: None,
+            position_revision: 0,
+            position_visit: None,
+            pending_positions: Vec::new(),
+            checks: Vec::new(),
+            findings: Vec::new(),
+            settlement_revision: 0,
+            decisions: Vec::new(),
+        }
+    }
+
     fn request(&self, binding: &SavedBinding) -> AdmissionRequest {
         AdmissionRequest {
             operation_id: self.operation_id.clone(),
@@ -348,6 +393,7 @@ impl Attempt {
             })
     }
 
+    #[cfg(test)]
     fn reviewed(&self) -> bool {
         self.decision()
             .is_some_and(|decision| decision.request.disposition == Disposition::Reviewed {})
@@ -602,6 +648,7 @@ impl Record {
         })
     }
 
+    #[cfg(test)]
     fn attempt_mut(&mut self, id: &str) -> Result<&mut Attempt> {
         self.attempts
             .iter_mut()
@@ -609,6 +656,7 @@ impl Record {
             .ok_or(Failure::OperationUnobserved)
     }
 
+    #[cfg(test)]
     fn position_attempt(
         &mut self,
         position: &ResumePosition,
@@ -718,14 +766,15 @@ impl InspectionStore {
         }
     }
 
-    fn require_unused(&self, binding: &SavedBinding, snapshot_present: bool) -> Result<()> {
+    fn require_unused(&self, binding: &SavedBinding, _snapshot_present: bool) -> Result<()> {
         match self
             .provenance
             .as_ref()
             .map(|source| source.history(binding))
         {
             Some(AdmissionHistory::VerifiedUnusedStore) => Ok(()),
-            Some(AdmissionHistory::VerifiedUnusedBinding) if snapshot_present => Ok(()),
+            #[cfg(test)]
+            Some(AdmissionHistory::VerifiedUnusedBinding) if _snapshot_present => Ok(()),
             _ => Err(Failure::InspectionStateUnreadable),
         }
     }
@@ -823,7 +872,10 @@ impl InspectionStore {
         lock: Option<AdmissionLockWitness>,
     ) -> bool {
         let reservation = &entry.reservation;
-        if entry.phase != ReservationPhase::Unpublished || lock != Some(reservation.lock) {
+        if entry.phase != ReservationPhase::Unpublished
+            || lock != Some(reservation.lock)
+            || reservation.passage_commitment.is_some()
+        {
             return false;
         }
         let request = &reservation.request;
@@ -939,6 +991,7 @@ impl InspectionStore {
         }
     }
 
+    #[cfg(test)]
     fn bind_lock(
         &self,
         create_for: Option<&SavedBinding>,
@@ -997,12 +1050,26 @@ impl InspectionStore {
         Ok(Some(lock))
     }
 
+    #[cfg(not(test))]
+    fn bind_lock(
+        &self,
+        create_for: Option<&SavedBinding>,
+        passive: bool,
+    ) -> Result<Option<InspectionLock>> {
+        if create_for.is_none() && passive && self.lock_absent() {
+            Ok(None)
+        } else {
+            Err(Failure::InspectionStateUnreadable)
+        }
+    }
+
     fn lock_absent(&self) -> bool {
         matches!(directory_exists(&self.root), Ok(true))
             && fs::symlink_metadata(self.root.join(LOCK_FILE))
                 .is_err_and(|error| error.kind() == ErrorKind::NotFound)
     }
 
+    #[cfg(test)]
     fn load_snapshot(&self) -> Result<Option<Snapshot>> {
         self.read_snapshot()?.into_snapshot()
     }
@@ -1034,6 +1101,7 @@ impl InspectionStore {
 
     // Both leaves are read through the owned-file guard. The admission witness is immutable.
     // Reading it last prevents a partially published first admission from proving absence.
+    #[cfg(test)]
     fn read_leaf(&self, leaf: &str, limit: u64) -> Result<Option<Vec<u8>>> {
         let unavailable = Failure::InspectionStateUnreadable;
         let path = self.root.join(leaf);
@@ -1058,6 +1126,17 @@ impl InspectionStore {
         Ok(Some(bytes))
     }
 
+    #[cfg(not(test))]
+    fn read_leaf(&self, leaf: &str, _limit: u64) -> Result<Option<Vec<u8>>> {
+        // This increment has no artifact or prior-attempt authority. Existing state
+        // is preserved and held instead of opening a snapshot on a weaker proof.
+        match fs::symlink_metadata(self.root.join(leaf)) {
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+            _ => Err(Failure::InspectionStateUnreadable),
+        }
+    }
+
+    #[cfg(test)]
     fn save(
         &self,
         snapshot: &Snapshot,
@@ -1144,6 +1223,7 @@ impl InspectionStore {
             .map_err(ChangeFailure::Unconfirmed)
     }
 
+    #[cfg(test)]
     fn sync_published_snapshot(&self) -> Result<()> {
         #[cfg(test)]
         if self.fail_published_snapshot_sync {
@@ -1152,6 +1232,7 @@ impl InspectionStore {
         self.sync_directory()
     }
 
+    #[cfg(test)]
     fn sync_directory(&self) -> Result<()> {
         #[cfg(unix)]
         File::open(&self.root)
@@ -1160,6 +1241,7 @@ impl InspectionStore {
         Ok(())
     }
 
+    #[cfg(test)]
     fn change<T>(
         &self,
         verified: &VerifiedSavedVersion,
@@ -1172,6 +1254,7 @@ impl InspectionStore {
         .map_err(ChangeFailure::reason)
     }
 
+    #[cfg(test)]
     fn change_checked<T>(
         &self,
         verified: &VerifiedSavedVersion,
@@ -1189,6 +1272,7 @@ impl InspectionStore {
         .map_err(ChangeFailure::reason)
     }
 
+    #[cfg(test)]
     fn change_with_publication<T>(
         &self,
         verified: &VerifiedSavedVersion,
@@ -1209,6 +1293,7 @@ impl InspectionStore {
 
     // The local lock orders the snapshot and the independent profile reservation. Keep it
     // through publication, and never hold a source-store read when entering this guard.
+    #[cfg(test)]
     fn change_at_publication<T>(
         &self,
         verified: &VerifiedSavedVersion,
@@ -1325,6 +1410,7 @@ impl InspectionStore {
                     requested_configuration: attempt.requested_configuration.clone(),
                     store_witness: snapshot.admission_witness,
                     first_snapshot: first_admission,
+                    passage_commitment: None,
                     lock: lock.initialize()?,
                 };
                 self.sync_directory()?;
@@ -1355,6 +1441,100 @@ impl InspectionStore {
             })?;
         }
         Ok(value)
+    }
+
+    /// Encode the exact first bound snapshot for native publication and passive readback.
+    /// The generic snapshot decoder has no authority to read this inspection record.
+    #[cfg(any(test, target_os = "linux"))]
+    pub(crate) fn confirmed_first_snapshot(reservation: &AdmissionReservation) -> Result<Vec<u8>> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct BoundSnapshot<'a> {
+            version: u32,
+            admission_witness: Uuid,
+            records: [BoundRecord<'a>; 1],
+        }
+
+        #[derive(Serialize)]
+        struct BoundRecord<'a> {
+            binding: &'a SavedBinding,
+            attempts: [BoundAttempt; 1],
+        }
+
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct BoundAttempt {
+            #[serde(flatten)]
+            attempt: Attempt,
+            reservation_digest: Hash,
+        }
+
+        let request = &reservation.request;
+        let unavailable = Failure::InspectionStateUnreadable;
+        if !request.valid()
+            || !matches!(&request.binding.lineage, SavedLineage::Draft { .. })
+            || !matches!(request.intent, AdmissionIntent::Start {})
+            || !reservation.first_snapshot
+            || reservation.passage_commitment.is_none()
+            || !valid_id(&reservation.attempt_id)
+            || !valid_hash(&reservation.requested_configuration)
+            || [reservation.store_witness, reservation.lock.nonce]
+                .iter()
+                .any(|id| id.get_version_num() != 4 || id.get_variant() != uuid::Variant::RFC4122)
+        {
+            return Err(unavailable);
+        }
+        let proof = reservation.continuation().map_err(|_| unavailable)?;
+        let bytes = serde_json::to_vec(&BoundSnapshot {
+            version: VERSION,
+            admission_witness: reservation.store_witness,
+            records: [BoundRecord {
+                binding: &request.binding,
+                attempts: [BoundAttempt {
+                    attempt: Attempt::admitted(
+                        request,
+                        reservation.attempt_id.clone(),
+                        &reservation.requested_configuration,
+                    ),
+                    reservation_digest: proof.reservation_digest,
+                }],
+            }],
+        })
+        .map_err(|_| unavailable)?;
+        if bytes.len() as u64 > RECORD_LIMIT {
+            return Err(unavailable);
+        }
+        Ok(bytes)
+    }
+
+    /// The ordinary native reader already holds the original, existing lock
+    /// and has read the sole first ledger row. Prove the narrower passive state
+    /// without issuing a continuation or consulting installed configuration.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn check_unpublished_first(
+        &self,
+        verified: &VerifiedSavedVersion,
+        entry: &ReservedAdmission,
+        lock: AdmissionLockWitness,
+    ) -> Result<()> {
+        let reservation = &entry.reservation;
+        if &reservation.request.binding != verified.binding()
+            || !matches!(&verified.binding().lineage, SavedLineage::Draft { .. })
+        {
+            return Err(Failure::BindingUnconfirmed);
+        }
+        if !matches!(self.read_snapshot()?, SnapshotReadback::Absent)
+            || entry.phase != ReservationPhase::Unpublished
+            || reservation.lock != lock
+            || !reservation.first_snapshot
+            || reservation.request.intent.predecessor().is_some()
+            || !reservation.request.valid()
+            || !valid_id(&reservation.attempt_id)
+            || !valid_hash(&reservation.requested_configuration)
+        {
+            return Err(Failure::InspectionStateUnreadable);
+        }
+        Ok(())
     }
 
     pub fn check(
@@ -1589,6 +1769,7 @@ impl InspectionStore {
         read().unwrap_or_else(|reason| AdmissionReadback::Unconfirmed { reason })
     }
 
+    #[cfg(test)]
     pub fn admit(
         &self,
         verified: &VerifiedSavedVersion,
@@ -1600,6 +1781,7 @@ impl InspectionStore {
     }
 
     /// Revalidate the exact reservation returned by Check for a separate Continue action.
+    #[cfg(test)]
     pub fn continue_admission(
         &self,
         verified: &VerifiedSavedVersion,
@@ -1615,6 +1797,7 @@ impl InspectionStore {
         )
     }
 
+    #[cfg(test)]
     fn admit_request(
         &self,
         verified: &VerifiedSavedVersion,
@@ -1720,28 +1903,14 @@ impl InspectionStore {
             {
                 return Err(Failure::EvidenceUnconfirmed);
             }
-            let attempt = Attempt {
-                operation_id: request.operation_id.clone(),
-                intent: request.intent.clone(),
-                id: reservation.map_or_else(
+            let attempt = Attempt::admitted(
+                request,
+                reservation.map_or_else(
                     || Uuid::new_v4().to_string(),
                     |reserved| reserved.attempt_id.clone(),
                 ),
-                requested_configuration: requested_configuration.into(),
-                stage: Stage::Admitted,
-                status: AttemptStatus::Open {},
-                text_evidence: None,
-                pages: None,
-                coverage_commitment: None,
-                position: None,
-                position_revision: 0,
-                position_visit: None,
-                pending_positions: Vec::new(),
-                checks: Vec::new(),
-                findings: Vec::new(),
-                settlement_revision: 0,
-                decisions: Vec::new(),
-            };
+                requested_configuration,
+            );
             let mut receipt = attempt.readback(binding, true, artifacts);
             receipt.reservation_digest = continuation.map(|proof| proof.reservation_digest.clone());
             record.attempts.push(attempt);
@@ -1765,6 +1934,7 @@ impl InspectionStore {
 
     /// The caller must receive this durable permit before invoking conversion. A lost
     /// acknowledgement is uncertain launch status and leaves the attempt fenced from replay launch.
+    #[cfg(test)]
     pub fn claim_launch(
         &self,
         verified: &VerifiedSavedVersion,
@@ -1794,6 +1964,7 @@ impl InspectionStore {
     }
 
     #[cfg(all(test, target_os = "linux", target_arch = "aarch64"))]
+    #[cfg(test)]
     pub(crate) fn refuse_unclaimed_launch(
         &self,
         verified: &VerifiedSavedVersion,
@@ -1821,6 +1992,7 @@ impl InspectionStore {
         })
     }
 
+    #[cfg(test)]
     pub fn end_attempt(
         &self,
         verified: &VerifiedSavedVersion,
@@ -1838,6 +2010,7 @@ impl InspectionStore {
         })
     }
 
+    #[cfg(test)]
     pub fn confirm_cleanup(
         &self,
         verified: &VerifiedSavedVersion,
@@ -1861,6 +2034,7 @@ impl InspectionStore {
         })
     }
 
+    #[cfg(test)]
     pub fn publish_text(
         &self,
         fresh_original: &VerifiedSavedVersion,
@@ -1870,6 +2044,7 @@ impl InspectionStore {
         self.publish_text_checked(fresh_original, staged_digest, text, || Ok(()))
     }
 
+    #[cfg(test)]
     pub(crate) fn publish_text_checked(
         &self,
         fresh_original: &VerifiedSavedVersion,
@@ -1899,6 +2074,7 @@ impl InspectionStore {
         )
     }
 
+    #[cfg(test)]
     pub fn publish_pages(
         &self,
         fresh_original: &VerifiedSavedVersion,
@@ -1955,6 +2131,7 @@ impl InspectionStore {
 
     /// Order an explicit visit without changing the last confirmed reading position.
     /// An earlier local visit or positive retirement evidence can release a pending order.
+    #[cfg(test)]
     pub fn reserve_position(
         &self,
         verified: &VerifiedSavedVersion,
@@ -2049,6 +2226,7 @@ impl InspectionStore {
         }
     }
 
+    #[cfg(test)]
     pub fn view_page(
         &self,
         verified: &VerifiedSavedVersion,
@@ -2124,6 +2302,7 @@ impl InspectionStore {
         }
     }
 
+    #[cfg(test)]
     pub fn record_check(
         &self,
         verified: &VerifiedSavedVersion,
@@ -2144,6 +2323,7 @@ impl InspectionStore {
         })
     }
 
+    #[cfg(test)]
     pub fn record_finding(
         &self,
         verified: &VerifiedSavedVersion,
@@ -2156,6 +2336,7 @@ impl InspectionStore {
         })
     }
 
+    #[cfg(test)]
     fn update_progress(
         &self,
         verified: &VerifiedSavedVersion,
@@ -2175,6 +2356,7 @@ impl InspectionStore {
         })
     }
 
+    #[cfg(test)]
     pub fn begin_decision(
         &self,
         verified: &VerifiedSavedVersion,
@@ -2244,6 +2426,7 @@ impl InspectionStore {
         write().unwrap_or_else(|reason| DecisionReadback::Unconfirmed { reason })
     }
 
+    #[cfg(test)]
     pub fn settle_decision(
         &self,
         verified: &VerifiedSavedVersion,
@@ -2312,6 +2495,7 @@ impl InspectionStore {
         write().unwrap_or_else(|reason| DecisionReadback::Unconfirmed { reason })
     }
 
+    #[cfg(test)]
     pub fn check_decision(
         &self,
         verified: &VerifiedSavedVersion,
@@ -2331,6 +2515,7 @@ impl InspectionStore {
     }
 }
 
+#[cfg(test)]
 fn open_owned(path: &Path, write: bool, create: bool) -> std::io::Result<File> {
     let mut options = OpenOptions::new();
     options.read(true).write(write).create_new(create);
@@ -2349,6 +2534,7 @@ fn open_owned(path: &Path, write: bool, create: bool) -> std::io::Result<File> {
     options.open(path)
 }
 
+#[cfg(test)]
 fn current_pages<'a>(
     attempt: &'a Attempt,
     binding: &SavedBinding,
@@ -2369,12 +2555,14 @@ fn current_pages<'a>(
         .ok_or(Failure::EvidenceUnconfirmed)
 }
 
+#[cfg(test)]
 fn next_revision(revision: u32) -> Result<u32> {
     revision
         .checked_add(1)
         .ok_or(Failure::InspectionStateUnreadable)
 }
 
+#[cfg(test)]
 fn update_finding(findings: &mut Vec<Finding>, finding: Finding) {
     if let Some(existing) = findings.iter_mut().find(|item| item.id == finding.id) {
         *existing = finding;
@@ -2383,6 +2571,7 @@ fn update_finding(findings: &mut Vec<Finding>, finding: Finding) {
     }
 }
 
+#[cfg(test)]
 fn validate_decision_scope(
     verified: &VerifiedSavedVersion,
     request: &DecisionRequest,
@@ -2396,6 +2585,7 @@ fn validate_decision_scope(
     Ok(())
 }
 
+#[cfg(test)]
 fn exact_decision<'a>(
     record: &'a Record,
     request: &DecisionRequest,
@@ -2424,6 +2614,243 @@ mod tests {
     };
 
     const ARTIFACTS: Artifacts = Artifacts::AVAILABLE;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn ordinary_first_start_needs_exact_binding_lock_and_positive_snapshot_absence() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = InspectionStore::new(temp.path(), None);
+        let binding = binding();
+        let saved = verified(&binding);
+        let lock = AdmissionLockWitness {
+            file: ((1, 2), (1, 3)),
+            nonce: Uuid::new_v4(),
+        };
+        let original = ReservedAdmission {
+            reservation: AdmissionReservation {
+                request: start(&binding, "ordinary-original"),
+                attempt_id: "ordinary-attempt".into(),
+                requested_configuration: CONFIGURATION.into(),
+                store_witness: Uuid::new_v4(),
+                first_snapshot: true,
+                passage_commitment: None,
+                lock,
+            },
+            phase: ReservationPhase::Unpublished,
+        };
+        let check = |entry: &ReservedAdmission| store.check_unpublished_first(&saved, entry, lock);
+        assert!(check(&original).is_ok());
+        assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
+
+        let mut changed = original.clone();
+        changed.phase = ReservationPhase::PublicationFenced;
+        assert!(check(&changed).is_err());
+        changed.phase = ReservationPhase::SnapshotPublicationClaimed;
+        assert!(check(&changed).is_err());
+        changed = original.clone();
+        changed.reservation.request.binding.file_version_id = "another-saved-version".into();
+        assert_eq!(check(&changed), Err(Failure::BindingUnconfirmed));
+        changed = original.clone();
+        changed.reservation.request.intent = AdmissionIntent::Retry {
+            expected_predecessor: "earlier-attempt".into(),
+        };
+        assert!(check(&changed).is_err());
+        changed = original.clone();
+        changed.reservation.first_snapshot = false;
+        assert!(check(&changed).is_err());
+        changed = original.clone();
+        changed.reservation.lock.nonce = Uuid::new_v4();
+        assert!(check(&changed).is_err());
+
+        let witness = temp.path().join(ADMISSION_WITNESS_FILE);
+        fs::write(&witness, original.reservation.store_witness.as_bytes()).unwrap();
+        assert!(check(&original).is_err());
+        fs::remove_file(witness).unwrap();
+        let snapshot = temp.path().join(RECORD_FILE);
+        fs::write(&snapshot, b"unreadable snapshot").unwrap();
+        assert!(check(&original).is_err());
+        fs::remove_file(snapshot).unwrap();
+        assert!(check(&original).is_ok());
+        assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
+    }
+
+    fn first_confirmed_reservation() -> AdmissionReservation {
+        AdmissionReservation {
+            request: start(&binding(), "bound-original"),
+            attempt_id: "bound-attempt".into(),
+            requested_configuration: CONFIGURATION.into(),
+            store_witness: Uuid::from_u128(0x00000000_0000_4000_8000_000000000001),
+            first_snapshot: true,
+            lock: AdmissionLockWitness {
+                file: ((1, 2), (1, 3)),
+                nonce: Uuid::from_u128(0x00000000_0000_4000_8000_000000000002),
+            },
+            passage_commitment: PassageCommitment::new(
+                Uuid::from_u128(0x00000000_0000_4000_8000_000000000003),
+                2,
+                "d".repeat(64),
+            ),
+        }
+    }
+
+    fn legacy_first_snapshot_bytes(reservation: &AdmissionReservation) -> String {
+        format!(
+            concat!(
+                r#"{{"version":2,"admissionWitness":"{}","records":[{{"binding":{},"attempts":["#,
+                r#"{{"operationId":"{}","intent":{{"action":"start"}},"id":"{}","requestedConfiguration":"{}","#,
+                r#""stage":"admitted","status":{{"kind":"open"}},"textEvidence":null,"pages":null,"#,
+                r#""coverageCommitment":null,"position":null,"positionRevision":0,"checks":[],"findings":[],"#,
+                r#""settlementRevision":0,"decisions":[]}}]}}]}}"#,
+            ),
+            reservation.store_witness,
+            serde_json::to_string(&reservation.request.binding).unwrap(),
+            reservation.request.operation_id,
+            reservation.attempt_id,
+            reservation.requested_configuration,
+        )
+    }
+
+    #[test]
+    fn confirmed_first_snapshot_encodes_the_one_open_attempt_and_complete_reservation_digest() {
+        let reservation = first_confirmed_reservation();
+        let encoded = InspectionStore::confirmed_first_snapshot(&reservation).unwrap();
+        let digest = sha256(&serde_json::to_vec(&reservation).unwrap());
+        let expected = legacy_first_snapshot_bytes(&reservation).replace(
+            r#""decisions":[]"#,
+            &format!(r#""decisions":[],"reservationDigest":"{digest}""#),
+        );
+        assert_eq!(encoded, expected.as_bytes());
+        assert_eq!(
+            reservation.continuation().unwrap().reservation_digest,
+            digest
+        );
+
+        let mut changed_commitment = reservation.clone();
+        changed_commitment.passage_commitment =
+            PassageCommitment::new(Uuid::new_v4(), 3, "d".repeat(64));
+        let mut changed_lock = reservation.clone();
+        changed_lock.lock.nonce = Uuid::new_v4();
+        let mut changed_store = reservation.clone();
+        changed_store.store_witness = Uuid::new_v4();
+        for changed in [changed_commitment, changed_lock, changed_store] {
+            let new_digest = sha256(&serde_json::to_vec(&changed).unwrap());
+            assert_ne!(new_digest, digest);
+            let fresh = InspectionStore::confirmed_first_snapshot(&changed).unwrap();
+            assert_ne!(fresh, encoded);
+            assert!(String::from_utf8(fresh).unwrap().contains(&new_digest));
+        }
+    }
+
+    #[test]
+    fn confirmed_first_snapshot_refuses_unbound_retry_nonfirst_and_invalid_requests() {
+        let original = first_confirmed_reservation();
+        let mut cases = Vec::new();
+        let mut changed = original.clone();
+        changed.passage_commitment = None;
+        cases.push(changed);
+        let mut changed = original.clone();
+        changed.first_snapshot = false;
+        cases.push(changed);
+        let mut changed = original.clone();
+        changed.request.intent = AdmissionIntent::Retry {
+            expected_predecessor: "other-attempt".into(),
+        };
+        cases.push(changed);
+        let mut changed = original.clone();
+        changed.request.binding.lineage = SavedLineage::Legacy {
+            proof: LegacyProof::SavedUnderV1,
+        };
+        assert!(changed.request.valid());
+        cases.push(changed);
+        let mut changed = original.clone();
+        changed.request.operation_id.clear();
+        cases.push(changed);
+        let mut changed = original.clone();
+        changed.attempt_id.clear();
+        cases.push(changed);
+        let mut changed = original.clone();
+        changed.requested_configuration = "malformed".into();
+        cases.push(changed);
+        let mut changed = original.clone();
+        changed.store_witness = Uuid::nil();
+        cases.push(changed);
+        let mut changed = original;
+        changed.lock.nonce = Uuid::nil();
+        cases.push(changed);
+
+        for rejected in cases {
+            assert!(InspectionStore::confirmed_first_snapshot(&rejected).is_err());
+        }
+    }
+
+    #[test]
+    fn generic_readback_keeps_legacy_bytes_and_refuses_a_bound_first_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = InspectionStore::new(dir.path(), None);
+        let reservation = first_confirmed_reservation();
+        let witness = dir.path().join(ADMISSION_WITNESS_FILE);
+        let file = dir.path().join(RECORD_FILE);
+        let encoded = InspectionStore::confirmed_first_snapshot(&reservation).unwrap();
+        let bound = String::from_utf8(encoded.clone()).unwrap();
+        let digest = reservation.continuation().unwrap().reservation_digest;
+        let old = legacy_first_snapshot_bytes(&reservation);
+        let write_owned = |path: &Path, bytes: &[u8]| {
+            open_owned(path, true, true)
+                .unwrap()
+                .write_all(bytes)
+                .unwrap();
+        };
+        write_owned(&witness, reservation.store_witness.as_bytes());
+
+        write_owned(&file, old.as_bytes());
+        let read = store.load_snapshot().unwrap().unwrap();
+        assert_eq!(serde_json::to_vec(&read).unwrap(), old.as_bytes());
+
+        let prefix = format!(
+            r#""version":2,"admissionWitness":"{}""#,
+            reservation.store_witness
+        );
+        let reordered = format!(
+            r#""admissionWitness":"{}","version":2"#,
+            reservation.store_witness
+        );
+        let attempt = bound
+            .split_once(r#""attempts":["#)
+            .unwrap()
+            .1
+            .strip_suffix("]}]}")
+            .unwrap();
+        for changed in [
+            bound.clone(),
+            bound.replace(r#""stage":"admitted""#, r#""stage":"rendering""#),
+            bound.replace(
+                &reservation.store_witness.to_string(),
+                &Uuid::new_v4().to_string(),
+            ),
+            bound.replace(&digest, &"0".repeat(64)),
+            bound.replace(
+                &format!(r#""reservationDigest":"{digest}""#),
+                r#""reservationDigest":null"#,
+            ),
+            bound.replacen(&prefix, &reordered, 1),
+            bound.replacen(attempt, &format!("{attempt},{attempt}"), 1),
+        ] {
+            fs::write(&file, changed.as_bytes()).unwrap();
+            assert!(matches!(
+                store.load_snapshot(),
+                Err(Failure::InspectionStateUnreadable)
+            ));
+            assert_eq!(fs::read(&file).unwrap(), changed.as_bytes());
+            assert_eq!(changed.as_bytes() == encoded, changed == bound);
+        }
+
+        fs::write(&file, old.as_bytes()).unwrap();
+        fs::write(witness, Uuid::new_v4().as_bytes()).unwrap();
+        assert!(matches!(
+            store.load_snapshot(),
+            Err(Failure::InspectionStateUnreadable)
+        ));
+    }
 
     fn counts(
         store: &InspectionStore,
@@ -2745,6 +3172,63 @@ mod tests {
     #[test]
     fn continuing_retry_after_reservation_withdrawal_cannot_allocate_or_publish() {
         assert_withdrawn_reservation_cannot_publish(true);
+    }
+
+    #[test]
+    fn a_legacy_reservation_cannot_continue_with_claimed_passage_authority() {
+        let (profile, saved, execution, request, _) = interrupted_reservation(false);
+        let cold = profile.store();
+        let original = cold
+            .custody(saved.binding(), Some(&request.operation_id))
+            .unwrap()
+            .operation
+            .unwrap();
+        let proof = original.reservation.continuation().unwrap();
+        let mut claimed = serde_json::to_value(original.reservation).unwrap();
+        assert_eq!(claimed.as_object().unwrap().len(), 6);
+        claimed["passage_commitment"] = serde_json::json!({
+            "operation": Uuid::new_v4(),
+            "revision": 1,
+            "evidence_digest": "a".repeat(64),
+        });
+        let claimed: AdmissionReservation = serde_json::from_value(claimed).unwrap();
+        let claimed_proof = claimed.continuation().unwrap();
+        assert_ne!(proof, claimed_proof);
+        let files = snapshot(profile.path());
+        let effects = counts(&cold, saved.binding(), &execution);
+        let reservations = profile.reservation_counts();
+
+        assert_eq!(
+            cold.check(
+                &saved,
+                &AdmissionCheck::OriginalReservation {
+                    reservation: claimed_proof.clone(),
+                },
+                &ARTIFACTS,
+            ),
+            AdmissionReadback::Unconfirmed {
+                reason: Failure::ChangedIntent
+            }
+        );
+        assert_eq!(
+            cold.continue_admission(&saved, &claimed_proof, &ARTIFACTS),
+            AdmissionResult::Refused {
+                reason: Failure::ChangedIntent
+            }
+        );
+        assert_eq!(
+            *checked_continuation(cold.check(
+                &saved,
+                &AdmissionCheck::OriginalReservation {
+                    reservation: proof.clone()
+                },
+                &ARTIFACTS,
+            )),
+            proof
+        );
+        assert_eq!(snapshot(profile.path()), files);
+        assert_eq!(counts(&cold, saved.binding(), &execution), effects);
+        assert_eq!(profile.reservation_counts(), reservations);
     }
 
     fn assert_check_retains_original_after_replacement(retrying: bool) {
@@ -6137,6 +6621,7 @@ mod tests {
                     requested_configuration: CONFIGURATION.into(),
                     store_witness,
                     first_snapshot: true,
+                    passage_commitment: None,
                     lock: AdmissionLockWitness { file, nonce },
                 },
             );
@@ -6503,6 +6988,7 @@ mod tests {
                     lock: AdmissionLockWitness { file, nonce },
                     first_snapshot: true,
                     requested_configuration: CONFIGURATION.into(),
+                    passage_commitment: None,
                 },
             );
             if role == "read" {
