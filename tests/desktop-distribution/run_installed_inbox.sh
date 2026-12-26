@@ -35,7 +35,10 @@ pins=(--sourceRevision "$revision" --tree "$tree" --archiveSha256 "$archive_sha"
 
 if [[ $# == 5 ]]; then
     pins+=(--documents)
-    extra_sources=(installed_capture_records.py installed_capture_window.py installed_packet_check.py installed_packet_records.py)
+    extra_sources=(
+        installed_capture_records.py installed_capture_window.py installed_packet_check.py installed_packet_records.py
+        installed_packet_question.py installed_form_reader.py installed_webkit_bridge.py
+    )
 fi
 
 reports=$(mktemp -d "${RUNNER_TEMP:?}/kareero-inbox-reports.XXXXXXXXXX")
