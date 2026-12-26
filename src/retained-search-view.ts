@@ -192,17 +192,28 @@ export function mountRetainedSearch(host: HTMLElement, body: HTMLElement, status
     receipts.replaceChildren();
     if (!rowActions) return;
     const api = rowActions;
+    const checks = new Map<HTMLButtonElement, string>();
+    function reserve(current?: HTMLButtonElement) {
+      for (const [control, operation] of checks) {
+        const label = !current ? 'Check removal' : current === control ? 'Checking removal…' : 'Check unavailable';
+        control.textContent = label;
+        control.setAttribute('aria-label', label + ' · ' + operation);
+        if (current) control.setAttribute('aria-disabled', 'true');
+        else control.removeAttribute('aria-disabled');
+      }
+    }
     for (const reference of pendingRemovals.values()) {
       const area = tag('div');
       const check = button('Check removal', source => { void checkReceipt(source); });
       check.setAttribute('aria-label', 'Check removal · ' + reference.operation);
+      checks.set(check, reference.operation);
       area.append(tag('p', 'Removal unconfirmed · Local reference ' + reference.operation), check);
       receipts.append(area);
 
       async function checkReceipt(source: HTMLButtonElement) {
         const visit = generation;
         const read = reading.begin(source);
-        source.setAttribute('aria-disabled', 'true');
+        reserve(source);
         status.textContent = 'Checking removal on this device…';
         let confirmed = false;
         try { confirmed = await api.checkForget({ ...reference }) === 'confirmed'; }
@@ -211,13 +222,14 @@ export function mountRetainedSearch(host: HTMLElement, body: HTMLElement, status
         read.update(() => {
           if (confirmed) {
             pendingRemovals.delete(reference.operation);
+            checks.delete(source);
             area.remove();
             showEmpty();
             status.textContent = 'Retained search removed.';
           } else {
-            source.removeAttribute('aria-disabled');
             status.textContent = 'Removal could not be confirmed. You can check again on this device.';
           }
+          reserve();
         });
         read.finish(confirmed ? shelfTitle : source);
       }
