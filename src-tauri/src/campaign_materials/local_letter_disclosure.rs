@@ -4,6 +4,7 @@ pub(crate) mod input_budget;
 pub(crate) mod native_counter;
 mod provided_excerpt;
 pub(crate) mod review;
+pub(crate) mod reviewed_connection;
 
 use super::valid_language;
 use crate::{
@@ -16,10 +17,8 @@ use crate::{
         official_observation::{OfficialIdentity, OfficialObservation},
     },
 };
-pub(crate) use generation_request::SelectedText;
-use generation_request::{
-    FACT_BYTES, FACT_LIMIT, FrozenLetterRequest, LITERAL_BYTES, VACANCY_BYTES,
-};
+use generation_request::{FACT_BYTES, FACT_LIMIT, LITERAL_BYTES, VACANCY_BYTES};
+pub(crate) use generation_request::{FrozenLetterRequest, SelectedText};
 use provided_excerpt::ProvidedExcerpt;
 use serde::Serialize;
 use std::{
@@ -317,7 +316,7 @@ pub(crate) fn disclose(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{
         career_documents::{self, DocumentStore},
@@ -351,7 +350,7 @@ mod tests {
         }
     }
 
-    pub(super) fn input(root: &Path) -> DisclosureInput {
+    pub(crate) fn input(root: &Path) -> DisclosureInput {
         let goal = Uuid::new_v4();
         DisclosureInput {
             expected_applicant: ApplicantBinding {
