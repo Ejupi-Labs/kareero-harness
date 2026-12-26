@@ -98,6 +98,13 @@ fn a_general_writer_cannot_initialize_the_reserved_pair() {
 use rusqlite::params;
 use uuid::Uuid;
 const BINDING: [u8; 32] = [41; 32];
+const FIRST_OUTCOME: &str = "INSERT INTO retained_outcomes(consent,format,observed,outcome,digest) SELECT ?1,1,?2,?3,?4 WHERE EXISTS(SELECT 1 FROM attempts a JOIN collection_attempts l ON a.consent=l.consent WHERE a.consent=?1 AND a.state='in_flight' AND a.started<=?2 AND l.ordinal=1)";
+const SETTLE: &str =
+    "UPDATE attempts SET state=?1,retry_at=?2 WHERE consent=?3 AND state='in_flight'";
+const ADVANCE: &str =
+    "UPDATE provider SET last_clock=?1,hold_until=max(hold_until,?2) WHERE singleton=1";
+const RESPONSE: &[u8] = b"synthetic outcome";
+const RESPONSE_DIGEST: [u8; 32] = [42; 32];
 
 #[derive(Default)]
 struct Current {
@@ -180,6 +187,107 @@ fn cold(store: &Original, binding: &[u8; 32]) -> Result<(String, String), Privat
     )
 }
 
+fn record_first(
+    rows: &PreparedRows<'_>,
+    consent: Uuid,
+    observed: i64,
+) -> Result<usize, PrivateStoreUnavailable> {
+    Ok(rows.execute(
+        FIRST_OUTCOME,
+        params![
+            consent.to_string(),
+            observed,
+            RESPONSE,
+            &RESPONSE_DIGEST[..]
+        ],
+    )?)
+}
+
+fn cold_outcome_count(store: &Original) -> Result<i64, PrivateStoreUnavailable> {
+    read_panta_history(
+        store.pair(&store.journal(false)),
+        &Unrelated,
+        &BINDING,
+        |rows| {
+            Ok(
+                rows.query_row("SELECT count(*) FROM retained_outcomes", [], |row| {
+                    row.get(0)
+                })?,
+            )
+        },
+    )
+}
+
+fn main_bytes(store: &Original) -> Vec<u8> {
+    fs::read(store.temporary.path().join(DIRECTORY).join(MAIN)).unwrap()
+}
+
+fn edit_between_visits(store: &Original, edit: impl FnOnce(&Connection)) {
+    let db = Connection::open(store.temporary.path().join(DIRECTORY).join(MAIN)).unwrap();
+    db.execute_batch("PRAGMA journal_mode=PERSIST; PRAGMA foreign_keys=ON")
+        .unwrap();
+    edit(&db);
+    db.close().unwrap();
+}
+
+fn alternate_attempt(db: &Connection, consent: Uuid, ordinal: Option<i64>, state: &str) {
+    let (mut collection, mut brief): (String, String) = db
+        .query_row(
+            "SELECT collection,brief FROM retained_collections",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    if ordinal != Some(2) {
+        brief = Uuid::new_v4().to_string();
+    }
+    if ordinal == Some(1) {
+        collection = Uuid::new_v4().to_string();
+        db.execute(
+            "INSERT INTO retained_collections VALUES (?1,?2,?3,'Panta',?4,31)",
+            params![
+                collection,
+                Uuid::new_v4().to_string(),
+                brief,
+                &b"other review"[..]
+            ],
+        )
+        .unwrap();
+    }
+    db.execute(
+        "INSERT INTO attempts VALUES (?1,?2,?3,31,?4,0,3)",
+        params![consent.to_string(), brief, &[6u8; 32][..], state],
+    )
+    .unwrap();
+    if let Some(ordinal) = ordinal {
+        db.execute(
+            "INSERT INTO collection_attempts VALUES (?1,?2,?3,?4)",
+            params![collection, consent.to_string(), ordinal, &[7u8; 32][..]],
+        )
+        .unwrap();
+    }
+}
+
+fn raw_outcome(db: &Connection, consent: Uuid) {
+    assert_eq!(
+        db.execute(
+            "INSERT INTO retained_outcomes VALUES (?1,1,31,?2,?3)",
+            params![consent.to_string(), RESPONSE, &RESPONSE_DIGEST[..]]
+        )
+        .unwrap(),
+        1
+    );
+}
+
+fn require_original_pending(store: &Original, first: Uuid, before: &[u8]) {
+    assert_eq!(main_bytes(store).as_slice(), before);
+    assert_eq!(
+        cold(store, &BINDING),
+        Ok((first.to_string(), "in_flight".into()))
+    );
+    assert_eq!(cold_outcome_count(store), Ok(0));
+}
+
 #[test]
 fn the_first_charge_survives_close_and_remains_bound_across_settlement() {
     let (store, first) = funded();
@@ -188,25 +296,44 @@ fn the_first_charge_survives_close_and_remains_bound_across_settlement() {
         Ok((first.to_string(), "in_flight".into()))
     );
     assert!(cold(&store, &[0; 32]).is_err());
+    assert_eq!(cold_outcome_count(&store), Ok(0));
     let owner = Current::default();
     let result = write_panta_history(store.pair(&store.journal(true)), &owner, &BINDING, |rows| {
+        assert_eq!(record_first(rows, first, 31)?, 1);
         assert_eq!(
-            rows.execute(
-                "UPDATE attempts SET state=?1,retry_at=?2 WHERE consent=?3 AND state='in_flight'",
-                params!["finished", 0, first.to_string()]
-            )?,
+            rows.execute(SETTLE, params!["finished", 0, first.to_string()])?,
             1
         );
-        rows.execute(
-            "UPDATE provider SET last_clock=?1,hold_until=max(hold_until,?2) WHERE singleton=1",
-            params![31, 0],
-        )?;
+        assert_eq!(rows.execute(ADVANCE, params![31, 0])?, 1);
         Ok(())
     });
     assert_eq!(result, PreparedPairResult::CommittedCandidate(()));
     assert_eq!(
         cold(&store, &BINDING),
         Ok((first.to_string(), "finished".into()))
+    );
+    assert_eq!(cold_outcome_count(&store), Ok(1));
+    assert_eq!(
+        read_panta_history(
+            store.pair(&store.journal(false)),
+            &Unrelated,
+            &BINDING,
+            |rows| {
+                Ok(rows.query_row(
+                    "SELECT format,observed,outcome,digest FROM retained_outcomes WHERE consent=?1",
+                    [first.to_string()],
+                    |row| {
+                        Ok((
+                            row.get::<_, i64>(0)?,
+                            row.get::<_, i64>(1)?,
+                            row.get::<_, Vec<u8>>(2)?,
+                            row.get::<_, Vec<u8>>(3)?,
+                        ))
+                    },
+                )?)
+            }
+        ),
+        Ok((1, 31, RESPONSE.to_vec(), RESPONSE_DIGEST.to_vec()))
     );
     assert_eq!(
         write_panta_history(
@@ -227,6 +354,308 @@ fn the_first_charge_survives_close_and_remains_bound_across_settlement() {
         ),
         PreparedPairResult::CheckOriginal
     );
+}
+
+#[test]
+fn a_linked_charge_cannot_finish_without_recording_its_own_outcome() {
+    let (store, first) = funded();
+    let before = main_bytes(&store);
+    let result = write_panta_history(
+        store.pair(&store.journal(true)),
+        &Unrelated,
+        &BINDING,
+        |rows| {
+            assert_eq!(
+                rows.execute(SETTLE, params!["retryable", 37, first.to_string()])?,
+                1
+            );
+            assert_eq!(rows.execute(ADVANCE, params![31, 37])?, 1);
+            Ok(())
+        },
+    );
+    assert_eq!(result, PreparedPairResult::RolledBack);
+    require_original_pending(&store, first, &before);
+}
+
+#[test]
+fn a_terminal_link_without_its_own_outcome_never_reaches_a_cold_or_writable_view() {
+    let (store, first) = funded();
+    edit_between_visits(&store, |db| {
+        assert_eq!(
+            db.execute(SETTLE, params!["finished", 0, first.to_string()])
+                .unwrap(),
+            1
+        );
+        assert_eq!(db.execute(ADVANCE, params![31, 0]).unwrap(), 1);
+        let other = Uuid::new_v4();
+        alternate_attempt(db, other, Some(1), "finished");
+        raw_outcome(db, other);
+    });
+    let before = main_bytes(&store);
+    let read = Cell::new(false);
+    let changed = Cell::new(false);
+    let result = read_panta_history(
+        store.pair(&store.journal(false)),
+        &Unrelated,
+        &BINDING,
+        |_| {
+            read.set(true);
+            Ok(())
+        },
+    );
+    let write = write_panta_history(
+        store.pair(&store.journal(true)),
+        &Unrelated,
+        &BINDING,
+        |_| {
+            changed.set(true);
+            Ok(())
+        },
+    );
+    assert_eq!(main_bytes(&store), before);
+    assert!(
+        result.is_err() && !read.get(),
+        "torn terminal history reached a cold reader"
+    );
+    assert_eq!(write, PreparedPairResult::RolledBack);
+    assert!(
+        !changed.get(),
+        "torn terminal history reached an application write"
+    );
+}
+
+#[test]
+fn no_outcome_is_admitted_before_the_first_debit() {
+    let store = Original::new();
+    let first = Uuid::new_v4();
+    let result = initialize_panta_history(
+        store.pair(&store.journal(true)),
+        &Current::default(),
+        &BINDING,
+        &first,
+        |rows| {
+            assert_eq!(
+                rows.query_row("SELECT count(*) FROM attempts", [], |row| row
+                    .get::<_, i64>(0))?,
+                0
+            );
+            assert!(!record_first(rows, first, 31).is_ok_and(|count| count != 0));
+            Ok(())
+        },
+    );
+    assert_eq!(result, PreparedPairResult::RolledBack);
+    assert_eq!(store.leaf.metadata().unwrap().len(), 0);
+    assert!(cold_outcome_count(&store).is_err());
+}
+
+#[test]
+fn an_unknown_ordinary_or_later_consent_cannot_receive_a_first_response() {
+    for (known, ordinal) in [(false, None), (true, None), (true, Some(2))] {
+        let (store, first) = funded();
+        let other = Uuid::new_v4();
+        edit_between_visits(&store, |db| {
+            raw_outcome(db, first);
+            assert_eq!(
+                db.execute(SETTLE, params!["finished", 0, first.to_string()])
+                    .unwrap(),
+                1
+            );
+            assert_eq!(db.execute(ADVANCE, params![31, 0]).unwrap(), 1);
+            if known {
+                alternate_attempt(db, other, ordinal, "in_flight");
+            }
+        });
+        let before = main_bytes(&store);
+        assert_eq!(cold_outcome_count(&store), Ok(1));
+        let reached = Cell::new(false);
+        let result = write_panta_history(
+            store.pair(&store.journal(true)),
+            &Unrelated,
+            &BINDING,
+            |rows| {
+                reached.set(true);
+                assert!(!record_first(rows, other, 32).is_ok_and(|count| count != 0));
+                assert_eq!(
+                    rows.query_row("SELECT count(*) FROM retained_outcomes", [], |row| row
+                        .get::<_, i64>(0))?,
+                    1
+                );
+                Err(PrivateStoreUnavailable)
+            },
+        );
+        assert!(
+            reached.get(),
+            "valid original refused before the crossed insert"
+        );
+        assert_eq!(result, PreparedPairResult::<()>::RolledBack);
+        assert_eq!(main_bytes(&store), before);
+        assert_eq!(cold_outcome_count(&store), Ok(1));
+        if known && ordinal.is_none() {
+            let ordinary = write_panta_history(
+                store.pair(&store.journal(true)),
+                &Unrelated,
+                &BINDING,
+                |rows| {
+                    assert_eq!(
+                        rows.execute(SETTLE, params!["finished", 0, other.to_string()])?,
+                        1
+                    );
+                    assert_eq!(rows.execute(ADVANCE, params![32, 0])?, 1);
+                    Ok(())
+                },
+            );
+            assert_eq!(ordinary, PreparedPairResult::CommittedCandidate(()));
+            assert_eq!(cold_outcome_count(&store), Ok(1));
+        }
+    }
+}
+
+#[test]
+fn a_cold_outcome_for_the_wrong_ordinal_is_refused_even_when_terminal() {
+    let (store, first) = funded();
+    edit_between_visits(&store, |db| {
+        raw_outcome(db, first);
+        assert_eq!(
+            db.execute(SETTLE, params!["finished", 0, first.to_string()])
+                .unwrap(),
+            1
+        );
+        let later = Uuid::new_v4();
+        alternate_attempt(db, later, Some(2), "finished");
+        raw_outcome(db, later);
+        assert_eq!(db.execute(ADVANCE, params![31, 0]).unwrap(), 1);
+    });
+    let before = main_bytes(&store);
+    assert!(cold_outcome_count(&store).is_err());
+    assert_eq!(main_bytes(&store), before);
+}
+
+#[test]
+fn an_outcome_cannot_commit_without_the_exact_attempt_and_provider_updates() {
+    for stop in [
+        "after-insert",
+        "wrong-attempt",
+        "before-clock",
+        "stale-clock",
+    ] {
+        let (store, first) = funded();
+        let before = main_bytes(&store);
+        let inserted = Cell::new(false);
+        let result = write_panta_history(
+            store.pair(&store.journal(true)),
+            &Unrelated,
+            &BINDING,
+            |rows| {
+                assert_eq!(record_first(rows, first, 31)?, 1);
+                inserted.set(true);
+                if stop == "after-insert" {
+                    return Ok(()); // The linked attempt is still in flight.
+                }
+                if stop == "wrong-attempt" {
+                    assert_eq!(
+                        rows.execute(SETTLE, params!["finished", 0, Uuid::new_v4().to_string()])?,
+                        0
+                    );
+                    return Err(PrivateStoreUnavailable);
+                }
+                assert_eq!(
+                    rows.execute(SETTLE, params!["finished", 0, first.to_string()])?,
+                    1
+                );
+                if stop == "stale-clock" {
+                    assert_eq!(rows.execute(ADVANCE, params![30, 0])?, 1);
+                }
+                Ok(())
+            },
+        );
+        assert!(
+            inserted.get(),
+            "the original slot was never filled before {stop}"
+        );
+        assert_eq!(result, PreparedPairResult::RolledBack, "{stop}");
+        require_original_pending(&store, first, &before);
+    }
+}
+
+#[test]
+fn the_original_slot_refuses_duplicate_replacement_and_query_writes() {
+    let (store, first) = funded();
+    let before = main_bytes(&store);
+    let inserted = Cell::new(false);
+    let result = write_panta_history(
+        store.pair(&store.journal(true)),
+        &Unrelated,
+        &BINDING,
+        |rows| {
+            let consent = first.to_string();
+            assert!(
+                rows.query_row(
+                    FIRST_OUTCOME,
+                    params![consent, 31, RESPONSE, &RESPONSE_DIGEST[..]],
+                    |_| Ok(())
+                )
+                .is_err()
+            );
+            assert!(
+                rows.query_row(
+                    &format!("{FIRST_OUTCOME} RETURNING observed"),
+                    params![consent, 31, RESPONSE, &RESPONSE_DIGEST[..]],
+                    |_| Ok(())
+                )
+                .is_err()
+            );
+            assert!(
+                rows.execute(
+                    &FIRST_OUTCOME.replacen("SELECT ?1,1", "SELECT ?1,2", 1),
+                    params![consent, 31, RESPONSE, &RESPONSE_DIGEST[..]]
+                )
+                .is_err()
+            );
+            assert!(!record_first(rows, first, 28).is_ok_and(|count| count != 0));
+            assert_eq!(
+                rows.query_row("SELECT count(*) FROM retained_outcomes", [], |row| row
+                    .get::<_, i64>(0))?,
+                0
+            );
+            assert_eq!(record_first(rows, first, 31)?, 1);
+            inserted.set(true);
+            assert!(record_first(rows, first, 32).is_err());
+            assert!(
+                rows.execute(
+                    &FIRST_OUTCOME.replacen("INSERT INTO", "INSERT OR REPLACE INTO", 1),
+                    params![consent, 32, RESPONSE, &RESPONSE_DIGEST[..]]
+                )
+                .is_err()
+            );
+            assert!(
+                rows.execute(
+                    "UPDATE retained_outcomes SET observed=?2 WHERE consent=?1",
+                    params![consent, 32]
+                )
+                .is_err()
+            );
+            assert_eq!(
+                rows.query_row("SELECT observed FROM retained_outcomes", [], |row| row
+                    .get::<_, i64>(0))?,
+                31
+            );
+            Err(PrivateStoreUnavailable)
+        },
+    );
+    assert!(
+        inserted.get(),
+        "the original insert must reach the duplicate controls"
+    );
+    assert_eq!(result, PreparedPairResult::<()>::RolledBack);
+    assert_eq!(
+        write_prepared_pair(
+            store.pair(&store.journal(true)),
+            &Unrelated,
+            |_| -> Result<(), _> { panic!("the generic writer reached provider rows") }
+        ),
+        PreparedPairResult::CheckOriginal
+    );
+    require_original_pending(&store, first, &before);
 }
 
 #[test]
