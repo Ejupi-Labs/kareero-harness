@@ -1,3 +1,4 @@
+mod competing_removal;
 mod original_profile;
 
 use super::*;
