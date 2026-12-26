@@ -589,7 +589,7 @@ export function mountVacancySearch(
       panel.append(actions(action('Keep working locally', () => localHome()), action('Edit search', () => go('brief'))));
     } else if (screen === 'brief') {
       title = heading(panel, 'Find Swiss vacancies');
-      if (agent) retained?.shelf(panel);
+      retained?.shelf(panel);
       drawBrief(panel);
     } else if (screen === 'review' && review) {
       title = heading(panel, 'Review your Panta request'); drawReview(panel, review);

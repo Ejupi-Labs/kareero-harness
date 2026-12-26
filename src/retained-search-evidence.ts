@@ -24,7 +24,7 @@ export function retainedEvidence(doc: Document, labels: Labels) {
   function time(ms: string | number) {
     const date = new Date(Number(ms));
     if (!Number.isFinite(date.getTime())) return tag('span', 'Time unavailable');
-    const stamp = tag('time', dates.format(date) + ' UTC');
+    const stamp = tag('time', dates.format(date) + '.' + date.toISOString().slice(-4, -1) + ' UTC');
     stamp.dateTime = date.toISOString();
     return stamp;
   }

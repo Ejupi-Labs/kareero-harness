@@ -84,6 +84,7 @@ export function mountRetainedSearch(host: HTMLElement, body: HTMLElement, status
     ++generation;
     reading.dispose();
     retireReview();
+    if (surface.contains(status)) host.append(status);
     library.replaceChildren();
     detail.replaceChildren();
     surface.hidden = true;
@@ -251,12 +252,15 @@ export function mountRetainedSearch(host: HTMLElement, body: HTMLElement, status
       ++generation;
       reading.dispose();
       detail.hidden = true;
+      host.append(status);
       detail.replaceChildren();
       library.hidden = false;
       status.textContent = '';
       focusWorkspaceControl(owner);
     }) : back();
-    detail.append(tag('p', parameters(expected.brief)), provenance, actions(exit), result, controls);
+    const section = tag('h3', 'Page 1 result');
+    section.tabIndex = -1;
+    detail.append(tag('p', parameters(expected.brief)), provenance, actions(exit), section, status, result, controls);
     focusWorkspaceControl(title);
 
     // Check stays on this selection. No acknowledgement, including "settled", is a page.
@@ -268,9 +272,7 @@ export function mountRetainedSearch(host: HTMLElement, body: HTMLElement, status
       const read = reading.begin(source);
       status.textContent = 'Checking page 1 on this device…';
       const next = tag('div');
-      const summary = tag('h3');
-      summary.tabIndex = -1;
-      next.append(summary);
+      let summary: string;
       let stamp: HTMLElement | undefined;
       let complete = false;
       try {
@@ -280,11 +282,11 @@ export function mountRetainedSearch(host: HTMLElement, body: HTMLElement, status
         if (!active(visit)) return;
         if (!sameOriginal(expected, header)) throw new Error('Different retained search');
         stamp = identity(header);
-        summary.textContent = outcome(next, reply);
+        summary = outcome(next, reply);
         complete = reply.status === 'page';
       } catch {
         if (!active(visit)) return;
-        summary.textContent = 'Kareero could not verify the page 1 result.';
+        summary = 'Kareero could not verify the page 1 result.';
         next.append(tag('p', 'Check this original search again on this device. Checking does not contact Panta.'));
       }
       pending = false;
@@ -294,13 +296,13 @@ export function mountRetainedSearch(host: HTMLElement, body: HTMLElement, status
         result.replaceChildren(next);
         controls.replaceChildren();
         if (!complete) controls.append(button('Check page 1 result', action => void check(action)));
-        status.textContent = expected.brief.terms + ' · ' + summary.textContent;
+        status.textContent = expected.brief.terms + ' · Search ' + expected.collection + ' · ' + summary;
       }
       const selected = doc.getSelection();
       if (selected && !selected.isCollapsed && selected.containsNode(result, true)) {
         const reveal = button('Show checked result', () => {
           show();
-          focusWorkspaceControl(summary);
+          focusWorkspaceControl(section);
         });
         read.update(() => {
           controls.replaceChildren(reveal);
@@ -309,7 +311,7 @@ export function mountRetainedSearch(host: HTMLElement, body: HTMLElement, status
         read.finish(reveal);
       } else {
         read.update(show);
-        read.finish(summary);
+        read.finish(section);
       }
     }
 
