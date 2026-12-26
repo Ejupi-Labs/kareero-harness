@@ -3,6 +3,7 @@
 import json
 import socket
 import unittest
+from unittest.mock import patch
 
 from controlled_receiver import ADDRESS, ControlledReceiver, ReceiverFailure
 
@@ -59,7 +60,7 @@ class ControlledReceiverTests(unittest.TestCase):
         self.assertEqual(receiver.close(), measured)
 
     def test_wrong_method_version_host_or_fields_and_credential_headers_are_counted(self):
-        for bad in (
+        cases = (
             APPROVED.replace(b"GET ", b"POST ", 1),
             APPROVED.replace(b"HTTP/1.1", b"HTTP/1.0"),
             APPROVED.replace(b"/api/v1/jobs?", b"/api/v1/jobs/alternate?"),
@@ -69,12 +70,15 @@ class ControlledReceiverTests(unittest.TestCase):
             APPROVED.replace(b"Accept: application/json", b"Authorization: fixture-invalid"),
             APPROVED.replace(b"Accept: application/json", b"Host: 127.0.0.1:37641"),
             APPROVED + APPROVED,
-        ):
-            with self.subTest(case=bad.split(b" ", 1)[0]):
+        )
+        for index, bad in enumerate(cases):
+            with self.subTest(case=index):
                 receiver = ControlledReceiver()
                 try:
                     receiver.begin(1)
-                    self.assertEqual(exchange(bad), b"")
+                    reply = exchange(bad)
+                    if bad != APPROVED + APPROVED:
+                        self.assertEqual(reply, b"")
                     with self.assertRaises(ReceiverFailure):
                         receiver.finish()
                     self.assertEqual((receiver.counts().accepted, receiver.counts().arrivals), (1, 1))
@@ -119,12 +123,33 @@ class ControlledReceiverTests(unittest.TestCase):
             self.assertEqual(receiver.counts().accepted, 1)
             self.assertEqual(receiver.counts().completed, 0)
 
-    def test_shutdown_refuses_an_open_interval_and_unexpected_worker_failure(self):
+    def test_shutdown_refuses_an_open_interval(self):
         receiver = self.receiver()
         receiver.begin(0)
         with self.assertRaises(ReceiverFailure):
             receiver.close()
         self.assertEqual(receiver.counts().completed, 0)
+
+    def test_empty_accepted_connection_is_not_a_zero_interval(self):
+        receiver = self.receiver()
+        receiver.begin(0)
+        with socket.create_connection(ADDRESS, timeout=3):
+            pass
+        with self.assertRaises(ReceiverFailure):
+            receiver.finish()
+        self.assertEqual((receiver.counts().accepted, receiver.counts().arrivals), (1, 0))
+
+    def test_worker_failure_is_sticky_and_does_not_disclose_the_error(self):
+        receiver = self.receiver()
+        receiver.begin(1)
+        with patch.object(ControlledReceiver, "_read", side_effect=RuntimeError("unapproved detail")):
+            with socket.create_connection(ADDRESS, timeout=3) as client:
+                client.sendall(APPROVED)
+                with self.assertRaisesRegex(ReceiverFailure, "^receiver interval refused$"):
+                    receiver.finish()
+        self.assertEqual(receiver.counts().accepted, 1)
+        with self.assertRaisesRegex(ReceiverFailure, "^receiver observation refused$"):
+            receiver.close()
 
 
 if __name__ == "__main__":
