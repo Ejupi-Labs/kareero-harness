@@ -367,7 +367,7 @@ async fn deliberate_display_wire_binds_exact_rows_and_removal_without_exporting_
     use serde_json::{Value, json};
 
     for agent in [false, true] {
-        let f = fixture();
+        let f = Fixture::new();
         let page = first_page(&f, agent).await;
         let entries = page.owner.as_ref();
         let caller = &f.caller;
