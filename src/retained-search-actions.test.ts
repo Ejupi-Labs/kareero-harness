@@ -103,6 +103,81 @@ describe('deliberate retained display adapter', () => {
     expect(invoke).toHaveBeenCalledTimes(2);
   });
 
+  it('retires a matching released or opening display only after confirmed removal', async () => {
+    const reference = { ...selection, operation: removal.operation };
+    for (const alreadyReleased of [true, false]) {
+      let finish!: (value: unknown) => void;
+      let started!: () => void;
+      const began = new Promise<void>(resolve => { started = resolve; });
+      const invoke = vi.fn<Invoke>();
+      if (alreadyReleased) invoke.mockResolvedValueOnce(first);
+      else invoke.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; started(); }));
+      invoke.mockResolvedValueOnce('confirmed');
+      const { actions } = fixture(invoke);
+      const opening = actions.display(selection);
+      if (alreadyReleased) await opening;
+      else await began;
+      expect(await actions.checkForget(reference)).toBe('confirmed');
+      if (!alreadyReleased) {
+        finish(first);
+        await expect(opening).rejects.toThrow();
+      }
+      await expect(actions.keep(display, matched)).rejects.toThrow();
+      await expect(actions.reviewForget(display)).rejects.toThrow();
+      expect(invoke).toHaveBeenCalledTimes(2);
+    }
+  });
+
+  it.each(['confirmed', 'uncertain'] as const)('leaves an unrelated display intact on a %s receipt', async status => {
+    const otherSelection = { collection: id(15), originalRead: id(16) };
+    const other = { ...first, header: { ...header, ...otherSelection } };
+    const invoke = vi.fn<Invoke>().mockResolvedValueOnce(other).mockResolvedValueOnce(status).mockResolvedValueOnce('saved');
+    const { actions } = fixture(invoke);
+    await actions.display(otherSelection);
+    expect(await actions.checkForget({ ...selection, operation: removal.operation })).toBe(status);
+    expect(await actions.keep(display, matched)).toBe('saved');
+  });
+
+  it('keeps the matching display on an uncertain receipt and discards a late Keep after positive removal', async () => {
+    let finish!: (value: unknown) => void;
+    let started!: () => void;
+    const began = new Promise<void>(resolve => { started = resolve; });
+    const invoke = vi.fn<Invoke>().mockResolvedValueOnce(first).mockResolvedValueOnce('uncertain')
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; started(); }))
+      .mockResolvedValueOnce('confirmed');
+    const { actions } = fixture(invoke);
+    await actions.display(selection);
+    const reference = { ...selection, operation: removal.operation };
+    expect(await actions.checkForget(reference)).toBe('uncertain');
+    const keep = actions.keep(display, matched);
+    await began;
+    expect(await actions.checkForget(reference)).toBe('confirmed');
+    finish('saved');
+    await expect(keep).rejects.toThrow();
+  });
+
+  it.each(['review', 'cancel'] as const)('keeps writes blocked after disputed %s until Back and a new explicit display', async phase => {
+    const replacement = { ...first, display: id(12),
+      actions: [{ ...matched, operation: id(13) }, { ...pending, operation: id(14) }] };
+    const invoke = vi.fn<Invoke>().mockResolvedValueOnce(first);
+    if (phase === 'review') invoke.mockResolvedValueOnce({ ...removal, scope: { ...removal.scope, pages: 2 } });
+    else invoke.mockResolvedValueOnce(removal).mockRejectedValueOnce(new Error('Lost Cancel acknowledgement'));
+    invoke.mockResolvedValueOnce(null).mockResolvedValueOnce(replacement).mockResolvedValueOnce('saved');
+    const { actions } = fixture(invoke);
+    await actions.display(selection);
+    if (phase === 'review') await expect(actions.reviewForget(display)).rejects.toThrow();
+    else {
+      await actions.reviewForget(display);
+      await expect(actions.cancelForget(display, removal.operation)).rejects.toThrow();
+    }
+    await expect(actions.keep(display, matched)).rejects.toThrow();
+    await expect(actions.reviewForget(display)).rejects.toThrow();
+    await actions.dismiss(display);
+    const next = await actions.display(selection);
+    await expect(actions.keep(display, matched)).rejects.toThrow();
+    expect(await actions.keep(next.display, next.actions[0]!)).toBe('saved');
+  });
+
   it('does not request unindexed Forget and discards a replacement display that arrives after leaving the child', async () => {
     const invoke = vi.fn<Invoke>().mockResolvedValueOnce({ ...first, canForget: false }).mockResolvedValueOnce(null);
     const { parent } = fixture(invoke);
