@@ -62,6 +62,68 @@ class InstalledInboxReceiptTests(unittest.TestCase):
                                     cwd=stage, capture_output=True, text=True, timeout=10)
             self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_staged_readers_keep_reviewed_folder_imports_inside_the_browser_route(self):
+        driver = Path(__file__).parent
+        browser_runner = (driver / "run_installed_inbox.sh").read_text(encoding="utf-8")
+        manual_runner = (driver / "run_installed_packet.sh").read_text(encoding="utf-8")
+        common = re.search(r'for source in (.*?)"\$\{extra_sources\[@\]\}"', browser_runner, re.S)
+        documents = re.search(r'extra_sources=\(([^)]+)\)', browser_runner)
+        manual = re.search(r'for source in ([^;\n]+); do', manual_runner)
+        self.assertIsNotNone(common)
+        self.assertIsNotNone(documents)
+        self.assertIsNotNone(manual)
+        probe = """
+from pathlib import Path
+import sys
+from types import ModuleType, SimpleNamespace
+
+stage = Path(sys.argv[1])
+route = sys.argv[2]
+sys.path.insert(0, str(stage))
+gi = ModuleType("gi")
+gi.repository = ModuleType("gi.repository")
+gi.repository.GLib = SimpleNamespace(Error=type("SyntheticGLibError", (Exception,), {}))
+sys.modules.update({"gi": gi, "gi.repository": gi.repository, "pyatspi": ModuleType("pyatspi")})
+import installed_form_reader as reader
+
+assert Path(reader.__file__).parent == stage
+assert "installed_capture_window" not in sys.modules
+sys.argv = ["installed_form_reader.py", "42", "42"]
+if route == "browser":
+    class FolderRequest:
+        def read(self, limit):
+            assert limit == reader.MAX_REPLY + 1
+            capture = sys.modules["installed_capture_window"]
+            assert Path(capture.__file__).parent == stage
+            assert callable(capture.reviewed_folder_receipt_projection)
+            assert Path(sys.modules["installed_desktop_window"].__file__).parent == stage
+            raise ValueError("reviewed-word-folder-field")
+
+    sys.stdin = SimpleNamespace(buffer=FolderRequest())
+    sys.argv.extend(["reviewed-folder", "0", "0", "850", "690"])
+else:
+    def refuse_owner(pid, generation):
+        assert (pid, generation) == (42, "42")
+        assert "installed_capture_window" not in sys.modules
+        raise ValueError("reader-owner")
+
+    reader.original_process = refuse_owner
+    assert reader.main() == 1
+    sys.argv.append("--manual-history")
+raise SystemExit(reader.main())
+"""
+        for route, leaves, expected in (
+                ("browser", (common[1] + " " + documents[1]).split(), "reviewed-word-folder-field"),
+                ("manual", manual[1].split(), "reader-fault:owner")):
+            with self.subTest(route=route), tempfile.TemporaryDirectory() as stage:
+                for leaf in leaves:
+                    self.assertRegex(leaf, r"^[a-z_]+\.py$")
+                    shutil.copyfile(driver / leaf, Path(stage) / leaf)
+                result = subprocess.run([sys.executable, "-ISB", "-c", probe, stage, route],
+                                        cwd=stage, capture_output=True, text=True, timeout=10)
+                self.assertEqual((result.returncode, result.stdout), (1, expected), result.stderr)
+                self.assertEqual(result.stderr, "")
+
     def test_require_the_installed_receiver_and_desktop_and_both_complete_visits(self):
         self.assertIn('receiverSha256', self.pins)
         self.assertEqual(check.checked_result(self.passed, self.pins, 0), self.passed)
@@ -151,6 +213,138 @@ class InstalledInboxReceiptTests(unittest.TestCase):
                 env={'SAVED_SEARCH': value, 'PATH': '/usr/bin:/bin'}, capture_output=True, text=True, timeout=5,
             )
             self.assertEqual((run.returncode, run.stdout.strip(), run.stderr), (0, expected, ''))
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux package visits')
+    def test_export_visits_both_manual_homes_and_stops_before_reusing_an_uncertain_account(self):
+        workflow = (Path(__file__).resolve().parents[2] / '.github/workflows/linux-desktop.yml').read_text(encoding='utf-8')
+        start = '            # Preserve a cleanly retired packet failure'
+        end = '            exit "$entered"'
+        self.assertEqual((workflow.count(start), workflow.count(end)), (1, 1))
+        commands = workflow.split(start, 1)[1].split('\n', 1)[1].split(end, 1)[0] + end
+        # Run the actual sequence without touching a package or a login.
+        runner = r'''
+set -eu
+output='saved folder'
+tree=verified-tree
+EXPECTED_REVISION=original
+bash() {
+    test "$2" = 'same archive' && test "$3" = 'saved folder/package.json' &&
+        test "$4" = "$EXPECTED_REVISION" && test "$5" = "$tree" || exit 98
+    case "$1" in
+      tests/desktop-distribution/run_installed_packet.sh)
+        if [ "$#" = 5 ]; then echo existing; return "$PRIOR"; fi
+        if [ "$#" = 6 ] && [ "$6" = first-fact ]; then echo first; return "$FIRST"; fi ;;
+      tests/desktop-distribution/run_installed_inbox.sh)
+        if [ "$#" = 6 ]; then echo "$6"; return "$BROWSER"; fi ;;
+    esac
+    exit 99
+}
+'''
+        full = ['existing', 'first', 'saved-search-word-export']
+        for passive, export, prior, first, browser, expected, code in [
+            (False, False, 97, 0, 0, ['first', 'first-fact-attachment-handback'], 0),
+            (True, False, 97, 0, 0, ['first', 'saved-search'], 0),
+            (True, True, 0, 0, 0, [], 2),
+            (False, True, 0, 0, 0, full, 0),
+            (False, True, 42, 0, 0, full, 42),
+            (False, True, 0, 42, 0, full, 42),
+            (False, True, 42, 42, 0, full, 42),
+            (False, True, 42, 0, 7, full, 7),
+            (False, True, 97, 0, 0, ['existing'], 97),
+            (False, True, 1, 0, 0, ['existing'], 1),
+            (False, True, 42, 97, 0, ['existing', 'first'], 97),
+        ]:
+            with self.subTest(passive=passive, export=export, prior=prior, first=first, browser=browser):
+                result = subprocess.run(
+                    ['bash', '--noprofile', '--norc', '-c', runner + commands, 'visit', 'same archive'],
+                    env={'PATH': '/usr/bin:/bin', 'SAVED_SEARCH': str(passive).lower(),
+                         'SAVED_SEARCH_WORD_EXPORT': str(export).lower(), 'PRIOR': str(prior),
+                         'FIRST': str(first), 'BROWSER': str(browser)},
+                    capture_output=True, text=True, timeout=5,
+                )
+                self.assertEqual((result.returncode, result.stdout.splitlines(), result.stderr),
+                                 (code, expected, ''))
+
+    def test_only_the_deliberate_word_export_runs_the_additional_save(self):
+        workflow = (Path(__file__).resolve().parents[2] / '.github/workflows/linux-desktop.yml').read_text(encoding='utf-8')
+        settings = workflow.split('      saved_search_word_export:', 1)[1].split('permissions:', 1)[0]
+        self.assertIn('type: boolean', settings)
+        self.assertIn('default: false', settings)
+        self.assertIn("github.event_name == 'workflow_dispatch' && inputs.saved_search_word_export == true", workflow)
+        decision = workflow.split('case "$entered" in 0|42) ;; *) exit "$entered" ;; esac', 1)[1].split(
+            'bash tests/desktop-distribution/run_installed_inbox.sh', 1)[0]
+        for passive, export, expected in [('false', 'true', 'saved-search-word-export'),
+                                          ('true', 'false', 'saved-search'),
+                                          ('false', 'false', 'first-fact-attachment-handback'),
+                                          ('true', 'true', None)]:
+            run = subprocess.run(['bash', '--noprofile', '--norc', '-c', decision + 'echo "$route"'],
+                env={'SAVED_SEARCH': passive, 'SAVED_SEARCH_WORD_EXPORT': export, 'PATH': '/usr/bin:/bin'},
+                capture_output=True, text=True, timeout=5)
+            if expected is None:
+                self.assertNotEqual(run.returncode, 0)
+                self.assertEqual(run.stdout, '')
+            else:
+                self.assertEqual((run.returncode, run.stdout.strip(), run.stderr), (0, expected, ''))
+
+    def test_only_the_reviewed_save_receipt_proves_the_second_copy_and_the_same_return(self):
+        options = dict(saved_search_word_export=True)
+        route = check.new_receipt(self.pins, **options)
+        schema, steps, failures = check.contract(False, False, **options)
+        _, passive, earlier_failures = check.contract(False, False, saved_search=True)
+        self.assertEqual(schema, 'installed-browser-saved-search-word-export-v1')
+        self.assertEqual(route['schema'], schema)
+        at = passive.index('saved-search-word-pair-matched') + 1
+        self.assertEqual(steps, (*passive[:at], 'reviewed-word-save-activated', 'reviewed-word-folder-confirmed',
+                                 *passive[at:-1], 'reviewed-word-files-verified', 'scope-retired'))
+        before_write = {'reviewed-word-origin', 'reviewed-word-digest-focus', 'reviewed-word-save-focus',
+                        'reviewed-word-window', 'reviewed-word-tab', 'reviewed-word-save'}
+        boundaries = {f'reviewed-word-{stage}-{detail}'
+                      for stage in ('pre-tab', 'pre-return')
+                      for detail in ('client', 'foreground', 'keyboard', 'inventory',
+                                     'reader-local-parent', 'reader-unclassified', 'disagreement', 'cleanup',
+                                     *('reader-' + detail for detail in ('process-generation', 'process-account',
+                                       'handle-process', 'handle-generation', 'handle-bus', 'handle-path',
+                                       'handle-repeated', 'role-missing', 'reverse-position', 'handle-serialized')))}
+        self.assertTrue(boundaries <= failures - earlier_failures)
+        self.assertIn('reviewed-word-folder', failures - earlier_failures)
+        viewport = {'width': 960, 'height': 700}
+        route.update(outcome='PASS', reason='complete', observations=list(steps),
+                     viewports=[viewport] * 4, recordsSha256='b' * 64)
+        self.assertEqual(check.checked_result(route, self.pins, 0, **options), route)
+        self.assertIsNone(check.checked_result(route, self.pins, 0, saved_search=True))
+        self.assertIsNone(check.checked_result({**route, 'observations': list(passive)}, self.pins, 0, **options))
+        self.assertIsNone(check.checked_result({**route, 'folder': 'private'}, self.pins, 0, **options))
+        self.assertIsNone(check.checked_result({**route, 'viewports': [viewport] * 3}, self.pins, 0, **options))
+        with self.assertRaises(ValueError):
+            check.contract(False, False, saved_search=True, **options)
+        for index in (at, at + 1, len(steps) - 2):
+            for bad in (steps[:index] + steps[index+1:], steps[:index+1] + steps[index:]):
+                self.assertIsNone(check.checked_result({**route, 'observations': list(bad)}, self.pins, 0, **options))
+        for reason in sorted(before_write | boundaries | {'reviewed-word-folder'}):
+            offset = at + 1 if reason == 'reviewed-word-folder' else at
+            for position in (offset - 1, offset, offset + 1):
+                stopped = {**route, 'reason': reason, 'observations': list(steps[:position]), 'outcome': 'FAIL'}
+                result = check.checked_result(stopped, self.pins, 0, **options)
+                self.assertEqual(result, stopped if position == offset else None)
+                self.assertFalse(check.accepted(result))
+
+    def test_reviewed_folder_failure_categories_are_closed_and_only_follow_the_save(self):
+        options = dict(saved_search_word_export=True)
+        base = check.new_receipt(self.pins, **options)
+        _, steps, _ = check.contract(False, False, **options)
+        after_save = steps.index('reviewed-word-save-activated') + 1
+        viewport = {'width': 960, 'height': 700}
+        for category in ('status', 'binding', 'field', 'literal-text', 'unexpected'):
+            reason = 'reviewed-word-folder-' + category
+            for offset in (after_save - 1, after_save, after_save + 1):
+                receipt = {**base, 'outcome': 'FAIL', 'reason': reason,
+                           'recordsSha256': 'b' * 64,
+                           'observations': list(steps[:offset]), 'viewports': [viewport] * 4}
+                with self.subTest(category=category, offset=offset):
+                    decoded = check.checked_result(receipt, self.pins, 0, **options)
+                    self.assertEqual(decoded, receipt if category != 'unexpected' and offset == after_save else None)
+                    self.assertIsNone(check.checked_result(receipt, self.pins, 0, saved_search=True))
+                    self.assertFalse(check.accepted(decoded))
 
     def test_saved_search_requires_the_same_three_visits_followed_by_the_other_and_original_results(self):
         options = dict(saved_search=True)

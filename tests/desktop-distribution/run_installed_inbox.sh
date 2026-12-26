@@ -3,11 +3,15 @@
 set -euo pipefail
 umask 077
 
-if [[ $# != 4 && ( $# != 5 || ( ${5:-} != documents && ${5:-} != attachments && ${5:-} != first-fact-attachments && ${5:-} != first-fact-attachment-handback && ${5:-} != saved-search ) ) ]]; then exit 2; fi
+if [[ $# != 4 && ( $# != 5 || ( ${5:-} != documents && ${5:-} != attachments && ${5:-} != first-fact-attachments && ${5:-} != first-fact-attachment-handback && ${5:-} != saved-search && ${5:-} != saved-search-word-export ) ) ]]; then exit 2; fi
 # Reserve one more bounded visit for each additional application window.
 visit_limit=480s
 if [[ ${5:-} == first-fact-attachment-handback ]]; then visit_limit=720s; fi
-if [[ ${5:-} == saved-search ]]; then visit_limit=960s; fi
+if [[ ${5:-} == saved-search || ${5:-} == saved-search-word-export ]]; then visit_limit=960s; fi
+if [[ ${5:-} == saved-search-word-export ]]; then
+    test "${GITHUB_EVENT_NAME:-}" = workflow_dispatch
+    test "${GITHUB_REPOSITORY:-}" = Ejupi-Labs/kareero-harness
+fi
 readonly visit_limit
 extra_sources=()
 archive=$(realpath "$1")

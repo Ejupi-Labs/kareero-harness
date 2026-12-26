@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mountApplicationPacket } from './application-packet';
 import * as packets from './local-packets';
@@ -10,6 +12,10 @@ import { browserVacancy, facts, goal, listing, namesake, scope, secondGoalVersio
 type Caller = (command: string, args: Record<string, unknown>) => Promise<unknown>;
 type AttachmentReader = (value: Saved, call?: Caller) => Promise<AttachmentReview>;
 const command = 'get_captured_packet_attachments';
+const exportCommand = 'export_captured_packet_attachments';
+const saveBoth = 'Save both Word files';
+const copyPath = 'Copy folder path';
+const folder = '/home/synthetic/application-exports/packet-Ab12Cd34/Version 2';
 const reviewLabel = 'Review Word attachments';
 const continueLabel = 'Continue to Gmail in Agent';
 const backLabel = /^Back to (?:the )?saved (?:version|packet)$/;
@@ -124,6 +130,7 @@ function fixture(origin: 'goal' | 'agent', withContinuation = true) {
     packet: { vacancyId: scope.vacancyId, operationId: version1.operation.operationId, version: version1.version,
       facts: version1.reviewed.facts.map(({ id, revision }) => ({ id, revision })) } };
   let context = () => structuredClone(initialContext);
+  let exported: () => unknown = () => ({ ...request.input, attachments: structuredClone(valid.attachments), folder });
   let response: () => unknown = () => structuredClone(valid);
   let versionRead = (packet: Saved): unknown => structuredClone(packet);
   const calls = vi.fn<Caller>(async (name, args) => {
@@ -133,6 +140,7 @@ function fixture(origin: 'goal' | 'agent', withContinuation = true) {
       expect(args).toEqual({ input: { ...scope, operationId: packet!.operation.operationId } });
       return versionRead(packet!);
     }
+    if (name === exportCommand) return exported();
     if (name === command) { expect(args).toEqual(request); return response(); }
     if (name === 'export_application_packet') return { cv: 'local/Frozen CV.docx', letter: 'local/Frozen cover letter.docx' };
     throw new Error('Unexpected request: ' + name);
@@ -164,6 +172,7 @@ function fixture(origin: 'goal' | 'agent', withContinuation = true) {
   const inputs = (name: string) => calls.mock.calls.filter(([command]) => command === name).map(([, args]) => args);
   return { host, calls, continuation, use, back, mount, dispose, button, press, openVersion, available, inputs,
     context: (value: PacketContext) => { context = () => structuredClone(value); }, response: (value: () => unknown) => { response = value; },
+    exported: (value: () => unknown) => { exported = value; },
     versionRead: (value: typeof versionRead) => { versionRead = value; } };
 }
 
@@ -497,5 +506,319 @@ describe('returning to the exact saved Browser documents after the local compari
     expect(f.host.textContent).not.toContain(motivation);
     expect(f.available(continueLabel)).toBe(false);
     noHandoff(f);
+  });
+});
+
+describe('Save the two reviewed Word files locally', () => {
+  async function opened() {
+    const f = fixture('goal');
+    f.mount(); await settle(); await f.openVersion(2); await f.press(reviewLabel);
+    return f;
+  }
+
+  it.each(['goal', 'agent'] as const)('puts Copy and the selectable path before leaving the %s review', async origin => {
+    const f = fixture(origin, origin === 'agent');
+    f.mount(); await settle(); await f.openVersion(2); await f.press(reviewLabel);
+    const save = f.button(saveBoth)!;
+    const back = f.button(backLabel)!;
+    const next = f.button(continueLabel);
+    const otherChoices = next ? [next, back] : [back];
+    expect(!!next).toBe(origin === 'agent');
+    const order = () => [...f.host.querySelectorAll<HTMLElement>('button, a[href], textarea, input, select, summary, [tabindex]')]
+      .filter(el => el.tabIndex >= 0 && !el.matches(':disabled') && !el.closest('[hidden], [inert], [aria-hidden=true]'));
+    const afterSave = () => order().slice(order().indexOf(save) + 1);
+    expect(order()).toContain(save);
+    expect(afterSave().slice(0, otherChoices.length)).toEqual(otherChoices);
+    let finish!: (value: unknown) => void;
+    f.exported(() => new Promise(resolve => { finish = resolve; }));
+    await f.press(saveBoth);
+    expect(afterSave().slice(0, otherChoices.length)).toEqual(otherChoices);
+    const longFolder = '/Local/Interviews/Research teams/' + 'Library and field notes/'.repeat(8)
+      + 'application-exports/packet-Ab12Cd34/Version 2';
+    finish({ ...request.input, attachments: valid.attachments, folder: longFolder });
+    await settle();
+    const copy = f.button(copyPath)!;
+    const path = f.host.querySelector<HTMLTextAreaElement>('.packet-attachment-location textarea')!;
+    expect(document.activeElement).toBe(save);
+    expect(save.getAttribute('aria-disabled')).toBe('true');
+    const route = [save, copy, path, ...otherChoices];
+    expect(order().slice(order().indexOf(save), order().indexOf(save) + route.length)).toEqual(route);
+    for (const control of route) expect(control.tabIndex).toBe(0);
+    expect(path.readOnly).toBe(true);
+    expect(path.value).toBe(longFolder);
+    path.focus(); path.select();
+    expect([path.selectionStart, path.selectionEnd]).toEqual([0, longFolder.length]);
+    expect(f.inputs(exportCommand)).toHaveLength(1);
+    expect(f.continuation).not.toHaveBeenCalled();
+    await f.press(backLabel);
+    expect(document.activeElement).toBe(f.button(reviewLabel));
+    expect(f.host.textContent).not.toContain(longFolder);
+  });
+
+  function expectReceiptButtonLine(control: HTMLButtonElement) {
+    const sheet = document.createElement('style');
+    sheet.textContent = readFileSync(join(import.meta.dirname, 'vacancy-search.css'), 'utf8');
+    document.head.append(sheet);
+    try {
+      const style = getComputedStyle(control);
+      expect(style.display).toBe('block');
+      expect(style.getPropertyValue('max-inline-size')).toBe('100%');
+      expect(style.whiteSpace).toBe('normal');
+    } finally {
+      sheet.remove();
+    }
+  }
+
+  it.each(['immediate', 'delayed'] as const)('names the literal folder group after Save with a %s response', async timing => {
+    const f = await opened();
+    const save = f.button(saveBoth)!;
+    const review = save.closest('.packet-editor')!;
+    const receiptSelector = 'section[aria-label="Word file save result"]';
+    const receipt = review.querySelector(receiptSelector);
+    expect(receipt).not.toBeNull();
+    expect(review.querySelectorAll(receiptSelector)).toHaveLength(1);
+    const status = receipt!.querySelector('[role=status]')!;
+    expect(status).not.toBeNull();
+    const originalControls = () => {
+      expect(receipt!.firstElementChild).toBe(save);
+      expectReceiptButtonLine(save);
+      expect(save.nextElementSibling).toBe(status);
+      expect(status.parentElement).toBe(receipt);
+      expect(status.getAttribute('aria-atomic')).toBe('true');
+    };
+    originalControls();
+    expect(receipt!.children).toHaveLength(2);
+    expect(receipt!.querySelector('[role=group], textarea')).toBeNull();
+
+    const literal = '/home/Résumé  and field notes/application-exports/packet-Ab12Cd34/Version 2';
+    const result = { ...request.input, attachments: valid.attachments, folder: literal };
+    if (timing === 'delayed') {
+      let finish!: (value: unknown) => void;
+      f.exported(() => new Promise(resolve => { finish = resolve; }));
+      await f.press(saveBoth);
+      expect(review.querySelector(receiptSelector)).toBe(receipt);
+      expect(receipt!.querySelector('[role=status]')).toBe(status);
+      originalControls();
+      expect(receipt!.children).toHaveLength(2);
+      expect(status.textContent).toBe('Saving the two Word files on this device…');
+      expect(receipt!.querySelector('[role=group], textarea')).toBeNull();
+      expect(f.button(copyPath)).toBeUndefined();
+      finish(result);
+      await settle();
+    } else {
+      f.exported(() => result);
+      await f.press(saveBoth);
+    }
+    expect(review.querySelector(receiptSelector)).toBe(receipt);
+    expect(receipt!.querySelector('[role=status]')).toBe(status);
+    expect(status.textContent).toBe('Saved CV.docx and Cover letter.docx in a new local folder.');
+    const copy = f.button(copyPath)!;
+    const groups = receipt!.querySelectorAll('[role=group]');
+    expect(groups).toHaveLength(1);
+    const group = groups[0];
+    const fields = receipt!.querySelectorAll<HTMLTextAreaElement>('textarea');
+    expect(fields).toHaveLength(1);
+    const field = fields[0];
+    const [heading, path, instructions, feedback] = Array.from(group.children);
+    expect(group.children).toHaveLength(4);
+    expect([heading?.tagName, heading?.textContent]).toEqual(['H3', 'Folder path for this visit']);
+    expect(document.getElementById(group.getAttribute('aria-labelledby')!)).toBe(heading);
+    expect(field.hasAttribute('aria-labelledby')).toBe(false);
+    expect(heading.childElementCount).toBe(1);
+    const caption = heading.querySelector('label');
+    expect(caption?.textContent).toBe(heading.textContent);
+    expect(field.id).not.toBe('');
+    expect(caption?.htmlFor).toBe(field.id);
+    expect(caption?.control).toBe(field);
+    expect(Array.from(field.labels)).toEqual([caption]);
+    expect(path).toBe(field);
+    expect(document.getElementById(field.getAttribute('aria-describedby')!)).toBe(instructions);
+    expect(instructions?.textContent).toBe(
+      'Copy this path or select it by hand, then paste it into your file manager’s location field.');
+    expect(feedback?.getAttribute('role')).toBe('status');
+    expect(feedback?.getAttribute('aria-atomic')).toBe('true');
+    expect(feedback?.textContent).toBe('');
+    originalControls();
+    expect(Array.from(receipt!.children)).toEqual([save, status, copy, group]);
+    expectReceiptButtonLine(copy);
+    expect(field.dir).toBe('auto');
+    expect(field.readOnly).toBe(true);
+    expect(field.value).toBe(literal);
+    expect(save.getAttribute('aria-disabled')).toBe('true');
+    expect(document.activeElement).toBe(save);
+    expect(f.inputs(exportCommand)).toHaveLength(1);
+  });
+
+  it('directs each visible caption to the selectable path of its own saved review', async () => {
+    const first = await opened();
+    const second = await opened();
+    const reviews = [first, second];
+    const fields: HTMLTextAreaElement[] = [];
+    const clicks = [vi.fn(), vi.fn()];
+    for (const [index, review] of reviews.entries()) {
+      review.exported(() => ({ ...request.input, attachments: valid.attachments, folder }));
+      await review.press(saveBoth);
+      const field = review.host.querySelector<HTMLTextAreaElement>('.packet-attachment-location textarea')!;
+      field.addEventListener('click', clicks[index]);
+      fields.push(field);
+    }
+    expect(fields[0]).not.toBe(fields[1]);
+    expect(fields[0].id).not.toBe(fields[1].id);
+    for (const [index, review] of reviews.entries()) {
+      const label = review.host.querySelector<HTMLLabelElement>('.packet-attachment-location label')!;
+      expect(label.control).toBe(fields[index]);
+      expect(document.getElementById(label.htmlFor)).toBe(fields[index]);
+      label.click();
+      expect(clicks[index]).toHaveBeenCalledOnce();
+      expect(fields[index].value).toBe(folder);
+      expect(review.inputs(exportCommand)).toHaveLength(1);
+    }
+    expect(clicks[0]).toHaveBeenCalledOnce();
+  });
+
+  it('keeps a later keyboard choice while the export finishes', async () => {
+    const f = await opened();
+    let finish!: (value: unknown) => void;
+    f.exported(() => new Promise(resolve => { finish = resolve; }));
+    await f.press(saveBoth);
+    const back = f.button(backLabel)!;
+    back.focus();
+    finish({ ...request.input, attachments: valid.attachments, folder });
+    await settle();
+    expect(f.button(backLabel)).toBe(back);
+    expect(document.activeElement).toBe(back);
+    expect(f.inputs(exportCommand)).toHaveLength(1);
+    expect(f.continuation).not.toHaveBeenCalled();
+  });
+
+  it('rechecks once, exports once and preserves the review and later focus without copying automatically', async () => {
+    const f = await opened();
+    const clipboard = vi.fn().mockResolvedValue(undefined);
+    const previous = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    Object.defineProperty(navigator, 'clipboard', {configurable: true, value: {writeText: clipboard}});
+    try {
+      const digest = f.host.querySelector<HTMLDetailsElement>('.packet-attachment details')!;
+      digest.open = true;
+      let done!: (value: unknown) => void;
+      f.exported(() => new Promise(resolve => { done = resolve; }));
+      const save = f.button(saveBoth)!;
+      save.focus(); save.click(); save.click();
+      await settle();
+      expect(f.inputs(command)).toEqual([request, request]);
+      expect(f.inputs(exportCommand)).toEqual([{ input: { ...request.input, attachments: valid.attachments } }]);
+      const later = digest.querySelector('summary')!;
+      later.focus();
+      done({ ...request.input, attachments: valid.attachments, folder }); await settle();
+      expect(document.activeElement).toBe(later);
+      expect(f.host.querySelector('.packet-attachment details')).toBe(digest);
+      expect(digest.open).toBe(true);
+      expect(f.host.textContent).toContain(folder);
+      const pathField = f.host.querySelector<HTMLTextAreaElement>('.packet-attachment-location textarea');
+      expect(pathField?.readOnly).toBe(true);
+      expect(pathField?.value).toBe(folder);
+      const group = pathField!.closest('[role=group]')!;
+      expect(group).not.toBeNull();
+      const feedback = group.querySelector('[role=status]')!;
+      const savedStatus = save.nextElementSibling!;
+      const savedMessage = 'Saved CV.docx and Cover letter.docx in a new local folder.';
+      expect(savedStatus.textContent).toBe(savedMessage);
+      expect(feedback.textContent).toBe('');
+      const caption = group.querySelector('h3 > label');
+      expect(caption?.textContent).toBe('Folder path for this visit');
+      expect(Array.from(pathField!.labels)).toEqual([caption]);
+      expect(pathField!.hasAttribute('aria-labelledby')).toBe(false);
+      expect(document.getElementById(group.getAttribute('aria-labelledby')!)).toBe(caption?.parentElement);
+      expect(f.host.textContent).toMatch(/paste.*file manager/i);
+      expect(clipboard).not.toHaveBeenCalled();
+      expect(f.available(saveBoth)).toBe(false);
+      await f.press(copyPath);
+      expect(clipboard).toHaveBeenCalledExactlyOnceWith(folder);
+      expect(feedback.textContent).toBe('Folder path copied.');
+      expect(savedStatus.textContent).toBe(savedMessage);
+      clipboard.mockRejectedValueOnce(new Error('private clipboard diagnostic'));
+      await f.press(copyPath);
+      expect(f.host.textContent).toContain(folder);
+      expect(feedback.textContent).toBe('Kareero could not copy the path. Select and copy the path by hand.');
+      expect(group.querySelector('[role=status]')).toBe(feedback);
+      expect(savedStatus.textContent).toBe(savedMessage);
+      expect(f.host.querySelector('.packet-attachment-location textarea')).toBe(pathField);
+      expect(pathField!.value).toBe(folder);
+      expect(f.inputs(exportCommand)).toHaveLength(1);
+      expect(f.host.textContent).not.toContain('private clipboard diagnostic');
+      await f.press(backLabel);
+      expect(document.activeElement).toBe(f.button(reviewLabel));
+      expect(f.host.textContent).not.toContain(folder);
+    } finally {
+      if (previous) Object.defineProperty(navigator, 'clipboard', previous);
+      else Reflect.deleteProperty(navigator, 'clipboard');
+    }
+  });
+
+  it.each(['back', 'detached and returned', 'replaced attachment'] as const)(
+    'withholds the write when the exact comparison is lost through %s during revalidation', async loss => {
+      const f = await opened();
+      let done!: (value: unknown) => void;
+      f.response(() => new Promise(resolve => { done = resolve; }));
+      await f.press(saveBoth);
+      if (loss === 'back') await f.press(backLabel);
+      if (loss === 'detached and returned') { f.host.remove(); document.body.append(f.host); }
+      const result = structuredClone(valid);
+      if (loss === 'replaced attachment') result.attachments[1].sha256 = 'f'.repeat(64);
+      done(result); await settle();
+      expect(f.inputs(exportCommand)).toEqual([]);
+      if (loss === 'replaced attachment') expect(f.host.textContent).toMatch(/files changed or could not be verified/i);
+    },
+  );
+
+  it('holds the original version export in place while a reviewed write finishes after Back', async () => {
+    const f = await opened();
+    let done!: (value: unknown) => void;
+    f.exported(() => new Promise(resolve => { done = resolve; }));
+    await f.press(saveBoth);
+    await f.press(backLabel);
+    const previous = 'Export Word documents';
+    const original = f.button(previous)!;
+    expect(f.available(previous)).toBe(false);
+    original.focus();
+    original.click();
+    await settle();
+    expect(f.inputs('export_application_packet')).toHaveLength(0);
+    expect(f.inputs(exportCommand)).toHaveLength(1);
+    done({ ...request.input, attachments: valid.attachments, folder });
+    await settle();
+    expect(f.button(previous)).toBe(original);
+    expect(document.activeElement).toBe(original);
+    expect(f.host.textContent).not.toContain(folder);
+    expect(f.available(previous)).toBe(true);
+    await f.press(previous);
+    expect(f.inputs('export_application_packet')).toHaveLength(1);
+  });
+
+  it('never restores a completed write into a deliberately reopened review', async () => {
+    const f = await opened();
+    let done!: (value: unknown) => void;
+    f.exported(() => new Promise(resolve => { done = resolve; }));
+    await f.press(saveBoth);
+    await f.press(backLabel);
+    await f.press(reviewLabel);
+    expect(f.available(saveBoth)).toBe(false);
+    done({ ...request.input, attachments: valid.attachments, folder }); await settle();
+    expect(f.host.textContent).not.toContain(folder);
+    expect(f.available(saveBoth)).toBe(true);
+    expect(f.inputs(exportCommand)).toHaveLength(1);
+  });
+
+  it('does not retry or display a folder after an unconfirmed export', async () => {
+    const f = await opened();
+    f.exported(() => { throw new Error('private native diagnostic'); });
+    const save = f.button(saveBoth)!;
+    await f.press(saveBoth);
+    save.click(); await settle();
+    expect(f.inputs(exportCommand)).toHaveLength(1);
+    expect(f.host.textContent).toMatch(/files may already exist/i);
+    expect(f.host.textContent).not.toContain('private native diagnostic');
+    expectReceiptButtonLine(save);
+    expect(f.button(copyPath)).toBeUndefined();
+    expect(f.host.querySelector('.packet-attachment-location')).toBeNull();
   });
 });

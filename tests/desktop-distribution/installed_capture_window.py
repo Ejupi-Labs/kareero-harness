@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from installed_form_reader import form_observation
-from installed_first_fact import empty_application, first_fact as exercise_first_fact, observe_document_pair, require_return_evidence
-from installed_packet_question import CONTRIBUTION_DETAILS
+from installed_form_reader import (folder_receipt_read, form_observation, rectangle_contains,
+                                   reviewed_word_session, tree_index)
+from installed_first_fact import (empty_application, first_fact as exercise_first_fact, observe_document_pair,
+                                  require_return_evidence)
+from installed_packet_question import CONTRIBUTION_DETAILS, owns_keyboard
 import re
 import time
 
@@ -392,16 +394,24 @@ def row_text(node):
     return (node["name"] or node["text"]).removeprefix("\ufffc")
 
 
-def attachment_sections(rows):
+def attachment_sections(rows, reason="attachment-word-pair"):
     """Use the named document headings to keep repeated SHA-256 controls separate."""
     headings = [(index, row_text(node)) for index, node in enumerate(rows)
                 if node["role"] == "heading" and "VISIBLE" in node["states"]
                 and row_text(node).endswith(".docx")]
-    require(tuple(name for _, name in headings) == ATTACHMENT_NAMES, "attachment-word-pair")
+    require(tuple(name for _, name in headings) == ATTACHMENT_NAMES, reason)
     first, second = (index for index, _ in headings)
-    end = next((index for index in range(second + 1, len(rows))
-                if rows[index]["role"] in BUTTONS and row_text(rows[index]) in
-                ("Continue to Gmail in Agent", "Back to saved version")), len(rows))
+    # The local-copy explanation belongs to the actions. Keep every paragraph
+    # before that exact last explanation in the comparison, even a duplicate.
+    actions = [index for index, row in enumerate(rows)
+               if row["role"] in BUTTONS and row_text(row) == REVIEWED_SAVE and "VISIBLE" in row["states"]]
+    require(len(actions) == 1 and actions[0] > second, reason)
+    end = next((index for index in range(actions[0] - 1, second, -1)
+                if rows[index]["role"] in ("paragraph", "heading", *BUTTONS)
+                and "VISIBLE" in rows[index]["states"] and row_text(rows[index])), None)
+    require(end is not None and rows[end]["role"] == "paragraph"
+            and row_text(rows[end]) == "Saving creates a new local copy in Kareero’s application data. Nothing is sent.",
+            reason)
     return rows[first:second], rows[second:end]
 
 
@@ -439,23 +449,23 @@ def focus_summary(window, locate, reason):
     require(False, reason)
 
 
-def attachment_observations(tree, viewport, original, expected_files):
+def attachment_observations(tree, viewport, original, expected_files, *, reason=None):
     """Require both ordered complete documents and record only fully visible evidence."""
     marks = set()
-    for section, (name, size, digest), paragraphs in zip(attachment_sections(tree), expected_files,
+    for section, (name, size, digest), paragraphs in zip(attachment_sections(tree, reason or "attachment-word-pair"), expected_files,
                                                          (original.cv, original.letter)):
         semantic = [(node, row_text(node)) for node in section[1:]
                     if node["role"] in ("heading", "paragraph") and "VISIBLE" in node["states"] and row_text(node)]
-        require(len(semantic) == len(paragraphs) + 2, "attachment-word-pair")
+        require(len(semantic) == len(paragraphs) + 2, reason or "attachment-word-pair")
         (size_node, size_text), (digest_node, digest_text) = semantic[:2]
-        require(re.fullmatch(byte_label(size), size_text) is not None, "attachment-file-size")
-        require(digest_text == digest, "attachment-file-digest")
+        require(re.fullmatch(byte_label(size), size_text) is not None, reason or "attachment-file-size")
+        require(digest_text == digest, reason or "attachment-file-digest")
         for node, label in ((section[0], "name"), (size_node, "size"), (digest_node, "digest")):
             if in_view(node, viewport):
                 marks.add((name, label))
         for index, ((node, actual), (style, expected)) in enumerate(zip(semantic[2:], paragraphs)):
             require(node["role"] == ("paragraph" if style == "body" else "heading") and actual == expected,
-                    "attachment-word-pair")
+                    reason or "attachment-word-pair")
             if in_view(node, viewport):
                 marks.add((name, index))
     return marks
@@ -767,7 +777,340 @@ def verify_search_selection(window, first, second, original):
     require(matches(window.snapshot()), reason)
 
 
-def review_saved_search(window, first, second, original, expected_files, mark):
+REVIEWED_SAVE = "Save both Word files"
+REVIEWED_RESULT = "Saved CV.docx and Cover letter.docx in a new local folder."
+REVIEWED_FOLDER = "Folder path for this visit"
+REVIEWED_WORD_REASONS = {
+    "reviewed-word-origin", "reviewed-word-digest-focus", "reviewed-word-save-focus",
+    "reviewed-word-window", "reviewed-word-tab", "reviewed-word-save", "reviewed-word-folder",
+}
+
+
+def reviewed_folder_projection(rows, viewport, *, allow_clipped=False):
+    reason = "reviewed-word-folder"
+    labels = [row for row in rows if REVIEWED_FOLDER in text_values(row) and "VISIBLE" in row["states"]]
+    headings = [row for row in labels if row["role"] == "heading"]
+    fields = [row for row in labels if row["role"] in ENTRIES]
+    require(len(headings) == len(fields) == 1, reason)
+    field = fields[0]
+    require({"VISIBLE", "FOCUSABLE", "ENABLED", "SENSITIVE"} <= field["states"]
+            and "EDITABLE" not in field["states"], reason)
+    path = field["text"]
+    require(re.fullmatch(r"/(?:[A-Za-z0-9._ -]+/)*application-exports/packet-[A-Za-z0-9]+/Version 1", path)
+            and not {".", ".."}.intersection(path.split("/")) and len(path) <= 1024, reason)
+    if not in_view(field, viewport) or not in_view(headings[0], viewport):
+        require(allow_clipped, reason)
+        return None
+    return field
+
+
+def finish_reviewed_pair(window):
+    reason = "attachment-digest-control"
+    ready = False
+
+    def collect(rows, viewport):
+        nonlocal ready
+        letter = attachment_sections(rows, reason)[1]
+        digest = summary_control(letter, "SHA-256", reason)
+        require({"FOCUSED", "FOCUSABLE", "VISIBLE", "ENABLED", "SENSITIVE"} <= digest["states"], reason)
+        ready = in_view(digest, viewport)
+
+    # The complete two-document sweep may end below the focused summary.
+    # Restore its view without changing which control owns keyboard focus.
+    window.scan(collect, lambda: ready, reason)
+
+
+def reviewed_word_subject(window):
+    return window.process.pid, window.generation, window.window
+
+
+def reviewed_word_viewport(window, subject, boundary):
+    from installed_desktop_window import CheckFailure
+
+    foreground = boundary + "-foreground"
+    require(reviewed_word_subject(window) == subject, foreground)
+    try:
+        window.active()
+        expected = int(subject[2], 16)
+    except (CheckFailure, OSError, TypeError, ValueError):
+        raise CheckFailure(foreground) from None
+    try:
+        viewport = window.client()
+    except (CheckFailure, OSError, TypeError, ValueError):
+        raise CheckFailure(boundary + "-client") from None
+    reviewed_word_keyboard(window, subject, boundary, expected)
+    return viewport
+
+
+def reviewed_word_keyboard(window, subject, boundary, expected):
+    from installed_desktop_window import CheckFailure, input_command
+
+    reason = boundary + "-keyboard"
+    try:
+        focused = input_command("xdotool", "getwindowfocus", reason=reason).strip()
+    except (CheckFailure, OSError, TypeError, ValueError):
+        raise CheckFailure(reason) from None
+    require(reviewed_word_subject(window) == subject, boundary + "-foreground")
+    require(focused.isascii() and focused.isdecimal() and int(focused) == expected, reason)
+
+
+def reviewed_word_key(window, key, reason, boundary, subject, *, before_dispatch):
+    from installed_desktop_window import CheckFailure
+
+    def guard():
+        reviewed_word_keyboard(window, subject, boundary, int(subject[2], 16))
+        before_dispatch()
+
+    try:
+        window.key(key, reason, before_dispatch=guard)
+    except CheckFailure as error:
+        if str(error) == "window-identity":
+            raise CheckFailure(boundary + "-foreground") from None
+        raise
+
+
+def reviewed_original(rows, cv, chosen, other, original):
+    reason = "reviewed-word-origin"
+    require(not foreign_receipt_visible(rows, other)
+            and chosen.url.rsplit("/", 1)[-1] == chosen.posting_id, reason)
+    semantic = [(index, row) for index, row in enumerate(rows)
+                if row["role"] in ("heading", "paragraph") and "VISIBLE" in row["states"] and row_text(row)]
+
+    def one(pattern, role):
+        matches = [(index, row) for index, row in semantic if row["role"] == role and pattern.fullmatch(row_text(row))]
+        require(len(matches) == 1, reason)
+        return matches[0]
+
+    review_index, _ = one(re.compile("Review Word attachments"), "heading")
+    version_index, version = one(re.compile(re.escape(SAVED_HEADING)), "heading")
+    header = [row for index, row in semantic if review_index <= index < version_index]
+    require([(row["role"], row_text(row)) for row in header] == [
+        ("heading", "Review Word attachments"), ("paragraph", GOAL + " · Browser"),
+        ("heading", chosen.title), ("paragraph", "Captured " + chosen.observed_at),
+        ("paragraph", "Receipt " + chosen.receipt_id), ("paragraph", chosen.url),
+    ], reason)
+    listing = summary_control(rows[review_index:version_index], "Original listing", reason)
+    require(rows.index(header[-2]) < rows.index(listing) < rows.index(header[-1]), reason)
+    saved_index, saved = one(re.compile(rf"Saved {STAMP} · evidence reviewed {STAMP}"), "paragraph")
+    operation_index, operation = one(re.compile(r"Saved operation · .+"), "paragraph")
+    require(version_index < saved_index < operation_index < rows.index(cv[0])
+            and row_text(saved).startswith("Saved " + original.packet_time + " · evidence reviewed ")
+            and row_text(operation) == "Saved operation · " + original.packet_operation, reason)
+    return (*header, listing, version, saved, operation)
+
+
+def reviewed_native(rows, reason):
+    handles = tuple(row.get("native") for row in rows)
+    require(all(isinstance(handle, tuple) and handle for handle in handles)
+            and len(handles) == len(set(handles)), reason)
+    return handles
+
+
+def reviewed_save_proof(window, subject, chosen, other, original, expected_files, *, on_save, observer):
+    origin_reason = "reviewed-word-origin"
+    digest_reason = "reviewed-word-digest-focus"
+    save_reason = "reviewed-word-save-focus"
+    boundary = "reviewed-word-pre-return" if on_save else "reviewed-word-pre-tab"
+    rows, observed_client = observer.snapshot(boundary)
+    viewport = reviewed_word_viewport(window, subject, boundary)
+    require(viewport == observed_client, boundary + "-client")
+    saves = [row for row in rows if REVIEWED_SAVE in text_values(row) and "VISIBLE" in row["states"]]
+    require(len(saves) == 1 and saves[0]["role"] in BUTTONS and row_text(saves[0]) == REVIEWED_SAVE
+            and {"FOCUSABLE", "ENABLED", "SENSITIVE"} <= saves[0]["states"], save_reason)
+    save = saves[0]
+    cv, letter = attachment_sections(rows, origin_reason)
+    origin = reviewed_original(rows, cv, chosen, other, original)
+    digests = tuple(summary_control(section, "SHA-256", digest_reason) for section in (cv, letter))
+    # Validate all revealed content again. The earlier sweep supplied
+    # the visual evidence for paragraphs, labels and digests away from focus.
+    attachment_observations(rows, viewport, original, expected_files, reason=origin_reason)
+    target, reason = (save, save_reason) if on_save else (digests[1], digest_reason)
+    require(owns_keyboard(rows, target)
+            and {"FOCUSED", "FOCUSABLE", "VISIBLE", "ENABLED", "SENSITIVE"} <= target["states"]
+            and in_view(target, viewport), reason)
+    scrolled = [row for row in rows if row["role"] == "document web" and "SHOWING" not in row["states"]]
+    if scrolled:
+        require(len(scrolled) == 1 and "SHOWING" in target["states"]
+                and rectangle_contains(viewport, target["rect"])
+                and rectangle_contains(scrolled[0]["rect"], target["rect"]), reason)
+    return (reviewed_native(origin, origin_reason), reviewed_native(digests, digest_reason),
+            reviewed_native((save,), save_reason), viewport)
+
+
+WORD_FILE_RECEIPT = "Word file save result"
+WORD_FILE_RECEIPT_ROLES = frozenset(("section", "panel", "grouping", "landmark"))
+WORD_FILE_PENDING = {"Checking the two reviewed Word files…", "Saving the two Word files on this device…"}
+
+
+def reviewed_folder_receipt_carrier(rows, reason):
+    carriers = [row for row in rows if row["role"] in WORD_FILE_RECEIPT_ROLES
+                and WORD_FILE_RECEIPT in text_values(row)]
+    require(len(carriers) == 1 and "VISIBLE" in carriers[0]["states"]
+            and carriers[0]["name"] == WORD_FILE_RECEIPT, reason)
+    return carriers[0]
+
+
+def receipt_descendants(rows, parent):
+    descendants = {parent["id"]}
+    found = []
+    for row in rows:
+        if row["parent"] in descendants:
+            descendants.add(row["id"])
+            found.append(row)
+    return found
+
+
+def reviewed_folder_path(path):
+    return (isinstance(path, str) and 0 < len(path) <= 1024 and path.startswith("/")
+            and not any(ord(char) < 32 or 127 <= ord(char) <= 159
+                        or char in "\u061c\u200e\u200f\u2028\u2029\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
+                        for char in path)
+            and all(part not in ("", ".", "..") for part in path[1:].split("/"))
+            and re.search(r"/application-exports/packet-[A-Za-z0-9]+/Version 1\Z", path) is not None)
+
+
+def reviewed_folder_receipt_projection(rows, viewport, other, original):
+    binding = "reviewed-word-folder-binding"
+    status = "reviewed-word-folder-status"
+    field_reason = "reviewed-word-folder-field"
+    literal = "reviewed-word-folder-literal-text"
+    visible = [row for row in rows if "VISIBLE" in row["states"]]
+    require(not foreign_receipt_visible(rows, other), binding)
+
+    def one(name, roles, reason=binding):
+        candidates = [row for row in visible if (not roles or row["role"] in roles)
+                      and name in text_values(row)]
+        require(len(candidates) == 1, reason)
+        return candidates[0]
+
+    receipt = reviewed_folder_receipt_carrier(rows, binding)
+    owned = receipt_descendants(rows, receipt)
+    origin = [one("Review Word attachments", ("heading",)),
+              one("Saved operation · " + original.packet_operation, ("paragraph",)),
+              *(one(name, ("heading",)) for name in ATTACHMENT_NAMES)]
+    require(all(row["native"][:2] == receipt["native"][:2] for row in origin), binding)
+    try:
+        parents = tree_index(rows)
+    except ValueError:
+        require(False, binding)
+    origin_ids = {row["id"] for row in origin}
+    branch = receipt
+    while branch["parent"] is not None:
+        branch = parents[branch["parent"]]
+        if origin_ids <= {row["id"] for row in receipt_descendants(rows, branch)}:
+            break
+    require(origin_ids <= {row["id"] for row in receipt_descendants(rows, branch)}
+            and branch["role"] not in ("application", "frame", "document web", "scroll pane"), binding)
+    require(not any(row_text(row).startswith(("Kareero could not confirm the export.",
+                                               "The reviewed Word files changed",
+                                               "The files may already exist.")) for row in visible), status)
+    statuses = [row for row in owned if row in visible and row["role"] in
+                ("status", "status bar", "paragraph", "section-text", "text", "static", "section") and
+                row_text(row) in WORD_FILE_PENDING | {REVIEWED_RESULT}]
+    # A status and its text child may expose the same exact message.
+    roots = [row for row in statuses if not any(row in receipt_descendants(rows, other_row)
+                                              for other_row in statuses if row is not other_row)]
+    require(len(roots) == 1 and all(row_text(row) == row_text(roots[0]) for row in statuses)
+            and all(row["native"][:2] == receipt["native"][:2] for row in statuses), status)
+    if row_text(roots[0]) in WORD_FILE_PENDING:
+        require(not any(REVIEWED_FOLDER in text_values(row) for row in visible)
+                and not any("Copy folder path" in text_values(row) for row in visible), status)
+        return None
+
+    label = one(REVIEWED_FOLDER, ("heading",), field_reason)
+    field = one(REVIEWED_FOLDER, ENTRIES, field_reason)
+    copy = one("Copy folder path", BUTTONS, field_reason)
+    save = one("Word files saved", BUTTONS, field_reason)
+    require(all(row in owned and row["native"][:2] == receipt["native"][:2]
+                for row in (label, field, copy, save, *statuses))
+            and label["parent"] == field["parent"] and field["labelled_by"] == REVIEWED_FOLDER
+            and ("label_ids" not in field or field["label_ids"] == (label["id"],))
+            and all(row.get("actual_parent", row["parent"]) == row["parent"]
+                    for row in (label, field, copy, save, *statuses))
+            and {"VISIBLE", "SHOWING", "FOCUSABLE", "ENABLED", "SENSITIVE"} <= field["states"]
+            and "EDITABLE" not in field["states"] and in_view(label, viewport) and in_view(field, viewport),
+            field_reason)
+    require(reviewed_folder_path(field["text"]), literal)
+    return field
+
+
+def folder_receipt_plan(rows, proof):
+    reason = "reviewed-word-origin"
+    children = {}
+    paths = {}
+    index = tree_index(rows)
+    for row in sorted(rows, key=lambda row: row["id"]):
+        siblings = children.setdefault(row["parent"], [])
+        paths[row["id"]] = (*paths.get(row["parent"], ()), len(siblings))
+        siblings.append(row)
+    region = reviewed_folder_receipt_carrier(rows, reason)
+    anchors = set((*proof[0], *proof[1]))
+    selected = [row for row in rows if row["native"] in anchors]
+    require(len(selected) == len(anchors), reason)
+    for section, summary in zip(attachment_sections(rows, reason), proof[1], strict=True):
+        headings = [row for row in section if row["role"] == "heading" and row_text(row) in ATTACHMENT_NAMES]
+        summaries = [row for row in section if row["native"] == summary]
+        require(len(headings) == len(summaries) == 1, reason)
+        index_after_summary = section.index(summaries[0]) + 1
+        digests = [row for row in section[index_after_summary:] if row["role"] in VISIBLE_TEXT_ROLES
+                   and "VISIBLE" in row["states"] and re.fullmatch(r"[a-f0-9]{64}", row_text(row))]
+        require(len(digests) == 1, reason)
+        selected.extend((headings[0], digests[0]))
+    save = next((row for row in rows if row["native"] == proof[2][0]), None)
+    require(save is not None and save["parent"] == region["id"]
+            and save.get("actual_parent", save["parent"]) == region["id"], reason)
+    expected = {}
+    for row in [region, save, *selected]:
+        pin_text = row in selected or row is region
+        while row is not None:
+            expected.setdefault(paths[row["id"]], (row["native"][:2], row["role"],
+                                row["name"] if pin_text else None,
+                                row["text"] if pin_text and row is not region else None))
+            row = index[row["parent"]] if row["parent"] is not None else None
+            pin_text = False
+    return paths[region["id"]], tuple(expected.items()), paths[save["id"]]
+
+
+def read_reviewed_folder(window, other, original, *, plan=None, subject=None, viewport=None):
+    reason = "reviewed-word-folder"
+    require(plan is not None and subject is not None and viewport is not None, reason)
+    deadline = time.monotonic() + 15
+    require(reviewed_word_viewport(window, subject, "reviewed-word-pre-return") == viewport, reason)
+    result = folder_receipt_read(window, viewport, plan, other, original, deadline)
+    require(reviewed_word_viewport(window, subject, "reviewed-word-pre-return") == viewport
+            and time.monotonic() < deadline and reviewed_folder_path(result), reason)
+    return result
+
+
+def save_reviewed_word_files(window, first, second, original, expected_files, mark):
+    subject = reviewed_word_subject(window)
+    with reviewed_word_session(window) as observer:
+        before = reviewed_save_proof(window, subject, second, first, original, expected_files,
+                                     on_save=False, observer=observer)
+        reviewed_word_key(window, "Tab", "reviewed-word-tab", "reviewed-word-pre-tab", subject,
+                          before_dispatch=observer.before_tab)
+        after = reviewed_save_proof(window, subject, second, first, original, expected_files,
+                                    on_save=True, observer=observer)
+        for retained, current, reason in zip(before, after, (
+                "reviewed-word-origin", "reviewed-word-digest-focus", "reviewed-word-save-focus")):
+            require(retained == current, reason)
+        receipt_rows = getattr(observer, "receipt_rows", None)
+        plan = folder_receipt_plan(receipt_rows, after) if receipt_rows is not None else None
+        deadline = observer.finish()
+    require(reviewed_word_viewport(window, subject, "reviewed-word-pre-return") == after[3],
+            "reviewed-word-pre-return-client")
+    def before_return():
+        require(time.monotonic() < deadline, "reviewed-word-pre-return-reader-timeout")
+
+    reviewed_word_key(window, "Return", "reviewed-word-save", "reviewed-word-pre-return", subject,
+                      before_dispatch=before_return)
+    mark("reviewed-word-save-activated")
+    folder = read_reviewed_folder(window, first, original, plan=plan, subject=subject, viewport=after[3])
+    mark("reviewed-word-folder-confirmed")
+    return folder
+
+
+def review_saved_search(window, first, second, original, expected_files, mark, *, save_word_files=False):
     """Fourth cold launch: deliberately search once and return to the original goal."""
     validate_attachment_input(second, original, expected_files)
     require(first.title == second.title and all(getattr(first, field) != getattr(second, field)
@@ -815,7 +1158,10 @@ def review_saved_search(window, first, second, original, expected_files, mark):
     window.observe(SAVED_HEADING, "Saved operation · " + original.packet_operation, reason=files)
     require(packet_time(window) == original.packet_time, files)
     read_attachment_pair(window, original, expected_files)
+    if save_word_files:
+        finish_reviewed_pair(window)
     mark("saved-search-word-pair-matched")
+    folder = save_reviewed_word_files(window, first, second, original, expected_files, mark) if save_word_files else None
 
     window.click("Back to saved version", "saved-search-return")
     window.expect("Review Word attachments", reason="saved-search-return")
@@ -839,3 +1185,4 @@ def review_saved_search(window, first, second, original, expected_files, mark):
     window.observe(GOAL, "Saved on this device", reason="saved-search-return")
     mark("saved-search-goal-returned")
     mark("saved-search-agent-selection-preserved")
+    return folder

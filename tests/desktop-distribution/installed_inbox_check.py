@@ -19,7 +19,7 @@ import time
 
 from installed_packet_question import CONTRIBUTION_DETAILS
 from installed_first_fact import STAGES as FIRST_FACT_VISIT, FAILURES as FIRST_FACT_FAILURES
-from installed_form_reader import FIRST_FACT_READER_FAILURES
+from installed_form_reader import FIRST_FACT_READER_FAILURES, REVIEWED_FOLDER_FAILURES, REVIEWED_READER_FAILURES
 from linux_installed import unpack
 from linux_package_smoke import MEMBERS, identity, inspect_install, read_json
 
@@ -145,6 +145,18 @@ SEARCH_FAILURES = {
 }
 
 
+REVIEWED_WORD_STAGES = {
+    **dict.fromkeys(REVIEWED_READER_FAILURES, 'saved-search-word-pair-matched'),
+    'reviewed-word-origin': 'saved-search-word-pair-matched',
+    'reviewed-word-digest-focus': 'saved-search-word-pair-matched',
+    'reviewed-word-save-focus': 'saved-search-word-pair-matched',
+    'reviewed-word-window': 'saved-search-word-pair-matched',
+    'reviewed-word-tab': 'saved-search-word-pair-matched',
+    'reviewed-word-save': 'saved-search-word-pair-matched',
+    **dict.fromkeys(REVIEWED_FOLDER_FAILURES | {'reviewed-word-folder'}, 'reviewed-word-save-activated'),
+}
+
+
 FIRST_FACT_HANDBACK_SCHEMA = 'installed-browser-first-fact-attachment-handback-v1'
 HANDBACK_VISIT = ('attachment-handback-focus', 'attachment-handback-version', 'attachment-handback-pair-matched',
                   'attachment-handback-returned')
@@ -154,7 +166,16 @@ CLOSE_FAILURES = {'window-close-timeout', 'window-close-exit', 'window-close-gro
                   'window-close-image'}
 
 
-def contract(documents, attachments, first_fact_attachments=False, first_fact_attachment_handback=False, saved_search=False):
+def contract(documents, attachments, first_fact_attachments=False, first_fact_attachment_handback=False,
+             saved_search=False, saved_search_word_export=False):
+    if saved_search_word_export:
+        if saved_search or documents or attachments or first_fact_attachments or first_fact_attachment_handback:
+            raise ValueError('Choose a single installed visit.')
+        _, passive, failures = contract(False, False, saved_search=True)
+        measured = passive.index('saved-search-word-pair-matched') + 1
+        steps = (*passive[:measured], 'reviewed-word-save-activated', 'reviewed-word-folder-confirmed',
+                 *passive[measured:-1], 'reviewed-word-files-verified', 'scope-retired')
+        return 'installed-browser-saved-search-word-export-v1', steps, failures | set(REVIEWED_WORD_STAGES)
     if saved_search:
         _, handback, failures = contract(False, False, first_fact_attachment_handback=True)
         linked = handback.index('second-capture-linked') + 1
@@ -360,14 +381,18 @@ def read_private_result(home):
         return read_json(data)
 
 
-def new_receipt(pins, *, documents=False, attachments=False, first_fact_attachments=False, first_fact_attachment_handback=False, saved_search=False):
-    schema, _, _ = contract(documents, attachments, first_fact_attachments, first_fact_attachment_handback, saved_search)
+def new_receipt(pins, *, documents=False, attachments=False, first_fact_attachments=False, first_fact_attachment_handback=False,
+                 saved_search=False, saved_search_word_export=False):
+    schema, _, _ = contract(documents, attachments, first_fact_attachments, first_fact_attachment_handback,
+                                     saved_search, saved_search_word_export)
     return {'schema': schema, 'package': dict(pins), 'outcome': 'FAIL', 'reason': 'unexpected-failure',
             'observations': [], 'viewports': [], 'recordsSha256': None}
 
 
-def checked_result(data, pins, status, *, documents=False, attachments=False, first_fact_attachments=False, first_fact_attachment_handback=False, saved_search=False):
-    schema, required, failures = contract(documents, attachments, first_fact_attachments, first_fact_attachment_handback, saved_search)
+def checked_result(data, pins, status, *, documents=False, attachments=False, first_fact_attachments=False, first_fact_attachment_handback=False,
+                 saved_search=False, saved_search_word_export=False):
+    schema, required, failures = contract(documents, attachments, first_fact_attachments, first_fact_attachment_handback,
+                                     saved_search, saved_search_word_export)
     if (type(status) is not int or status != 0 or not isinstance(data, dict) or set(data) != set(new_receipt(pins))
             or set(pins) != set(PIN_LENGTHS) or data['package'] != pins
             or not all(exact_hex(pins[k], length) for k, length in PIN_LENGTHS.items()) or data['schema'] != schema):
@@ -381,7 +406,8 @@ def checked_result(data, pins, status, *, documents=False, attachments=False, fi
     if not all(isinstance(v, dict) and set(v) == {'width', 'height'} and all(type(n) is int for n in v.values())
                and 600 <= v['width'] <= 1280 and 480 <= v['height'] <= 800 for v in views):
         return None
-    if (documents or attachments or first_fact_attachments or first_fact_attachment_handback or saved_search) and any(v != {'width': 960, 'height': 700} for v in views):
+    if (documents or attachments or first_fact_attachments or first_fact_attachment_handback or saved_search or
+            saved_search_word_export) and any(v != {'width': 960, 'height': 700} for v in views):
         return None
     if 'first-records-verified' in steps:
         if not exact_hex(digest, 64):
@@ -390,11 +416,12 @@ def checked_result(data, pins, status, *, documents=False, attachments=False, fi
         return None
     if data['outcome'] == 'PASS':
         return data if steps == list(required) and data['reason'] == 'complete' else None
-    if saved_search and isinstance(data['reason'], str) and data['reason'].startswith('saved-search-'):
+    if (saved_search or saved_search_word_export) and isinstance(data['reason'], str) and data['reason'].startswith('saved-search-'):
         if 'fourth-window' not in steps or 'fourth-window-closed' in steps:
             return None
     if (data['outcome'] == 'FAIL' and isinstance(data['reason'], str) and data['reason'] in failures
             and len(steps) < len(required)
+            and (data['reason'] not in REVIEWED_WORD_STAGES or steps[-1:] == [REVIEWED_WORD_STAGES[data['reason']]])
             and (data['reason'] not in LINKED_PREPARE_STAGES or steps[-1:] == [LINKED_PREPARE_STAGES[data['reason']]])
             and (data['reason'] not in FIRST_FACT_READER_FAILURES or steps[-1:] == ['fact-draft-entered'])
             and (data['reason'] not in CLOSE_FAILURES or steps[-1:] in (
@@ -427,15 +454,17 @@ def native_reason(error, fallback):
 
 
 def prove_documents(desktop, receiver, workspace, receipt, *, attachments=False, first_fact_attachments=False,
-                    first_fact_attachment_handback=False, saved_search=False):
+                    first_fact_attachment_handback=False,
+                    saved_search=False, saved_search_word_export=False):
     from installed_capture_records import confirm_export, snapshot
     from installed_capture_window import prepare, reopen
     from installed_inbox_receipts import A, B, VerificationError
 
     observed = receipt['observations']
-    handback = first_fact_attachment_handback or saved_search
+    search = saved_search or saved_search_word_export
+    handback = first_fact_attachment_handback or search
     options = {'first_fact': True} if first_fact_attachments or handback else {}
-    prepare_options = {**options, 'saved_search': True} if saved_search else options
+    prepare_options = {**options, 'saved_search': True} if search else options
     close_options = {'qualified': True} if handback else {}
     handback_options = {'handback': True} if handback else {}
     try:
@@ -486,25 +515,31 @@ def prove_documents(desktop, receiver, workspace, receipt, *, attachments=False,
                                               export_identity=identity, assessment_saved_at=seen,
                                               packet_saved_at=reopened, **options)
             observed.append('original-selection-and-files-verified')
-            if saved_search:
+            if search:
                 from installed_capture_records import confirm_after_search
                 from installed_capture_window import review_saved_search
 
                 with desktop.launch() as fourth_window:
                     receipt['viewports'].append(fourth_window.viewport)
                     observed.append('fourth-window')
-                    review_saved_search(fourth_window, first, second, saved, files, observed.append)
+                    visit = {'save_word_files': True} if saved_search_word_export else {}
+                    folder = review_saved_search(fourth_window, first, second, saved, files, observed.append, **visit)
                     fourth_window.close(**close_options)
                 require(len(desktop.past_processes) == 4, 'window-identity')
                 observed.append('fourth-window-closed')
                 require(tuple(receiver.checks) == checks, 'receiver-exchange-ledger-mismatch')
+                disk = {'reviewed_folder': folder} if saved_search_word_export else {}
                 confirm_after_search(workspace, first, second, saved, files, checks=checks, export_identity=identity,
                                      assessment_saved_at=seen, packet_saved_at=reopened, before_search=before_search,
-                                     **options)
+                                     **options, **disk)
                 observed.append('saved-search-records-and-files-verified')
+                if saved_search_word_export:
+                    observed.append('reviewed-word-files-verified')
     except VerificationError as failed:
         reason = failed.args[0] if len(failed.args) == 1 else None
-        if not isinstance(reason, str) or reason not in contract(True, attachments, first_fact_attachments, first_fact_attachment_handback, saved_search)[2]:
+        if not isinstance(reason, str) or reason not in contract(
+                not search, attachments, first_fact_attachments, first_fact_attachment_handback,
+                saved_search, saved_search_word_export)[2]:
             reason = native_reason(failed, 'capture-native-state-unconfirmed')
         raise CheckFailure(reason) from None
 
@@ -543,11 +578,13 @@ def prove_route(args, pins, receipt):
     first_fact_attachments = getattr(args, "first_fact_attachments", False)
     first_fact_attachment_handback = getattr(args, "first_fact_attachment_handback", False)
     saved_search = getattr(args, "saved_search", False)
-    if args.documents or args.attachments or first_fact_attachments or first_fact_attachment_handback or saved_search:
+    export = getattr(args, "saved_search_word_export", False)
+    if args.documents or args.attachments or first_fact_attachments or first_fact_attachment_handback or saved_search or export:
         with Desktop(launcher, pins['desktopSha256']) as desktop:
             prove_documents(desktop, receiver, workspace, receipt, attachments=args.attachments,
                             first_fact_attachments=first_fact_attachments,
-                            first_fact_attachment_handback=first_fact_attachment_handback, saved_search=saved_search)
+                            first_fact_attachment_handback=first_fact_attachment_handback, saved_search=saved_search,
+                            saved_search_word_export=export)
         observed.append('scope-retired')
         receipt.update(outcome='PASS', reason='complete')
         return
@@ -603,6 +640,7 @@ def main():
     route.add_argument('--first-fact-attachments', action='store_true')
     route.add_argument('--first-fact-attachment-handback', action='store_true')
     route.add_argument('--saved-search', action='store_true')
+    route.add_argument('--saved-search-word-export', action='store_true')
     sub = parser.add_subparsers(dest='action', required=True)
     run = sub.add_parser('run')
     run.add_argument('archive', type=Path)
@@ -613,7 +651,8 @@ def main():
     report.add_argument('status', type=int)
     args = parser.parse_args()
     options = dict(documents=args.documents, attachments=args.attachments, first_fact_attachments=args.first_fact_attachments,
-                   first_fact_attachment_handback=args.first_fact_attachment_handback, saved_search=args.saved_search)
+                   first_fact_attachment_handback=args.first_fact_attachment_handback, saved_search=args.saved_search,
+                   saved_search_word_export=args.saved_search_word_export)
     _, _, failures = contract(**options)
     pins = {name: getattr(args, name) for name in PIN_LENGTHS}
     if not all(exact_hex(pins[name], length) for name, length in PIN_LENGTHS.items()):

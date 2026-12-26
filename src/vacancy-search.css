@@ -129,3 +129,31 @@
 @media (max-width: 44rem) {
   .goal-panta .vacancy-filters { grid-template-columns: minmax(0, 1fr); gap: 0; }
 }
+
+.packet-word-copy-local {
+  min-inline-size: 0;
+  margin-block: 1.25rem 1rem;
+  padding: clamp(.75rem, 3vw, 1.15rem);
+  border: 1px solid var(--border);
+  border-radius: .55rem;
+  background: var(--surface);
+}
+.packet-word-copy-local > p:first-child { margin-block: 0 .55rem; }
+.packet-word-copy-receipt > button {
+  display: block;
+  inline-size: fit-content;
+  max-inline-size: 100%;
+  white-space: normal;
+}
+.packet-word-copy-local [role=status]:not(:empty) { margin-block: .35rem .65rem; }
+.packet-attachment-location { min-inline-size: 0; margin-block-start: .65rem; overflow-wrap: anywhere; }
+.packet-attachment-location h3 { margin-block: 0 .3rem; }
+.packet-attachment-location textarea { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.packet-attachment-location p { margin-block: .5rem 0; }
+.packet-word-copy-actions button[aria-disabled='true'] {
+  background: var(--soft);
+  color: var(--muted);
+  border-color: var(--border);
+  cursor: default;
+}
+.packet-word-copy-actions :is(button, textarea) { scroll-margin-block: .65rem; }
