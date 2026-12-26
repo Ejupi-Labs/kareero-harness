@@ -642,12 +642,21 @@ class Actor:
         self.identity = None
         self.prefixed = False
         self.eof = False
+        self._process_boundary = "STARTUP"
         self.command = ACTOR_ARGS
         self.test_prefix = TEST_PREFIX
         self.environment = {"PATH": "/usr/bin:/bin", "LANG": "C", "LC_ALL": "C", "RUST_BACKTRACE": "0",
                             "HOME": str(run.args.home), "XDG_CONFIG_HOME": str(case.root / "configuration"),
                             "XDG_DATA_HOME": str(case.root / DATA), "KAREERO_ORDINARY_CV_PUBLICATION_TEST": action,
                             "KAREERO_ORDINARY_CV_PUBLICATION_PAUSE": "all"}
+
+    def _process_refusal(self, failure):
+        role = getattr(self, "_reservation_process_role", None)
+        report = getattr(self.run, "report", {})
+        if (role is not None and report.get("schema") == "linux-saved-cv-v9"
+                and report.get("case") == "FIRST_RESERVATION"):
+            return f"RESERVATION_PROCESS_{role}_{self._process_boundary}_{failure}"
+        return "ORDINARY_ACTOR"
 
     def execution_image(self):
         if self.reorder_writer is None:
@@ -669,13 +678,14 @@ class Actor:
         self.deadline = time.monotonic() + 120
         os.set_blocking(self.process.stdout.fileno(), False)
         try:
-            require(self.nonempty() == "running 1 test", "ORDINARY_ACTOR")
+            require(self.nonempty() == "running 1 test", self._process_refusal("HARNESS"))
             token = self.nonempty()
             if token.startswith(self.test_prefix):
                 self.prefixed = True
                 token = token.removeprefix(self.test_prefix)
             self.activity.accept(token)
             self.attest(fresh=True)
+            self._process_boundary = "READY"
             return self
         except BaseException:
             self.cleanup()
@@ -685,38 +695,40 @@ class Actor:
         self.cleanup()
 
     def read_more(self):
-        require(not self.eof and time.monotonic() < self.deadline, "ORDINARY_ACTOR")
+        require(not self.eof, self._process_refusal("EOF"))
+        require(time.monotonic() < self.deadline, self._process_refusal("DEADLINE"))
         with selectors.DefaultSelector() as selector:
             selector.register(self.process.stdout, selectors.EVENT_READ)
-            require(selector.select(timeout=max(0, self.deadline - time.monotonic())), "ORDINARY_ACTOR")
+            require(selector.select(timeout=max(0, self.deadline - time.monotonic())),
+                    self._process_refusal("DEADLINE"))
         raw = os.read(self.process.stdout.fileno(), 4096)
         if not raw:
             self.eof = True
             return
         self.total += len(raw)
-        require(self.total <= 32 * 1024, "ORDINARY_ACTOR")
+        require(self.total <= 32 * 1024, self._process_refusal("OUTPUT"))
         self.buffer.extend(raw)
 
     def line(self):
         while b"\n" not in self.buffer:
             if self.eof:
-                require(not self.buffer, "ORDINARY_ACTOR")
+                require(not self.buffer, self._process_refusal("OUTPUT"))
                 return None
             self.read_more()
         end = self.buffer.index(b"\n")
         raw = bytes(self.buffer[:end])
         del self.buffer[:end + 1]
-        require(len(raw) <= 1024, "ORDINARY_ACTOR")
+        require(len(raw) <= 1024, self._process_refusal("OUTPUT"))
         try:
             return raw.decode("ascii")
         except UnicodeError:
-            raise observe.Refusal("ORDINARY_ACTOR") from None
+            raise observe.Refusal(self._process_refusal("OUTPUT")) from None
 
     def nonempty(self):
         line = self.line()
         while line == "":
             line = self.line()
-        require(line is not None, "ORDINARY_ACTOR")
+        require(line is not None, self._process_refusal("EOF"))
         return line
 
     def attest(self, fresh=False):
@@ -724,18 +736,25 @@ class Actor:
         self.run.principal()
         self.case.locations_current()
         process = self.process
-        require(process.poll() is None, "ORDINARY_ACTOR")
+        refusal = self._process_refusal("IDENTITY")
+        require(process.poll() is None, refusal)
         executable, identity = self.execution_image()
-        current = observe.process_identity(process.pid, os.getpid(), args.uid, args.gid,
-                                           executable, identity, self.run.namespaces, self.command)
         proc = Path("/proc") / str(process.pid)
-        raw = (proc / "environ").read_bytes()
+        try:
+            current = observe.process_identity(process.pid, os.getpid(), args.uid, args.gid,
+                                               executable, identity, self.run.namespaces, self.command)
+            raw = (proc / "environ").read_bytes()
+        except (FileNotFoundError, ProcessLookupError, observe.Refusal) as error:
+            if refusal != "ORDINARY_ACTOR" and (
+                    isinstance(error, (FileNotFoundError, ProcessLookupError)) or error.args == ("ACTOR",)):
+                raise observe.Refusal(refusal) from None
+            raise
         expected = {os.fsencode(key + "=" + value) for key, value in self.environment.items()}
         fields = raw.split(b"\0")
         require(len(raw) <= 4096 and fields[-1] == b"" and len(fields) == len(expected) + 1
-                and set(fields[:-1]) == expected, "ORDINARY_ACTOR")
+                and set(fields[:-1]) == expected, refusal)
         if fresh:
-            require(current not in self.run.identities, "ORDINARY_ACTOR")
+            require(current not in self.run.identities, refusal)
             self.run.identities.add(current)
             self.identity = current
             require(all(not os.readlink(fd).startswith(str(args.home)) for fd in (proc / "fd").iterdir()),
@@ -747,10 +766,11 @@ class Actor:
                            "nativeChoiceActors" if isinstance(self.case, ChoiceCase) else "ordinaryActors")
             self.run.report[counter] += 1
         else:
-            require(self.identity == current, "ORDINARY_ACTOR")
+            require(self.identity == current, refusal)
 
     def reply(self, answer="continue"):
-        require(answer in ("continue", "withdraw") and self.process.poll() is None, "ORDINARY_ACTOR")
+        require(answer in ("continue", "withdraw"), "ORDINARY_ACTOR")
+        require(self.process.poll() is None, self._process_refusal("IDENTITY"))
         self.process.stdin.write((answer + "\n").encode("ascii"))
         self.process.stdin.flush()
 
@@ -765,13 +785,15 @@ class Actor:
         return True
 
     def completed_process(self):
+        self._process_boundary = "COMPLETION"
+        refusal = self._process_refusal("HARNESS")
         reply = "ok" if self.prefixed else self.test_prefix + "ok"
-        require(self.nonempty() == reply, "ORDINARY_ACTOR")
-        require(TEST_SUMMARY.fullmatch(self.nonempty()) is not None, "ORDINARY_ACTOR")
+        require(self.nonempty() == reply, refusal)
+        require(TEST_SUMMARY.fullmatch(self.nonempty()) is not None, refusal)
         while (line := self.line()) is not None:
-            require(line == "", "ORDINARY_ACTOR")
+            require(line == "", refusal)
         retired = self.retire()
-        require(self.process.returncode == 0, "ORDINARY_ACTOR")
+        require(self.process.returncode == 0, refusal)
         return retired
 
     def finish(self, expected):
