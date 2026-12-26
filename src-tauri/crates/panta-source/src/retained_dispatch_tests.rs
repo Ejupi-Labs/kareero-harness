@@ -903,7 +903,8 @@ pub(super) fn first_response_before_settlement(
 }
 
 fn child_barrier(marker: &str) {
-    println!("{marker}");
+    // Libtest can print the test name without a trailing newline.
+    println!("\n{marker}");
     std::io::stdout().flush().unwrap();
     let mut resume = String::new();
     std::io::stdin().read_line(&mut resume).unwrap();
