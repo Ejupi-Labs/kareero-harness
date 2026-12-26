@@ -294,3 +294,36 @@ class BoundLedgerControls(unittest.TestCase):
                 verify_producer_exit("panta", producer, {**pause, **changed}, exit_observation)
         with self.assertRaises(observe.Refusal):
             verify_producer_exit("campaign", producer, pause, exit_observation)
+
+class PublicationOwnershipTests(unittest.TestCase):
+    def test_only_the_two_pre_fence_observations_require_the_publisher_reservation(self):
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        from bound_reservation import require_publication_ledger
+
+        case = SimpleNamespace(root=Path("original"))
+        actor = SimpleNamespace(process=SimpleNamespace(pid=13))
+        entry = object()
+        snapshot = {first_reservation.LEDGER: entry}
+        path = case.root / first_reservation.LEDGER
+        for stage in ("publication-held", "publication-refused"):
+            with self.subTest(stage=stage), patch.object(first_reservation, "require_actor_inode") as held:
+                require_publication_ledger(actor, case, snapshot, stage)
+                held.assert_called_once_with(actor, case, first_reservation.LEDGER, entry)
+                held.side_effect = observe.Refusal("RESERVATION_LOCK")
+                with self.assertRaises(observe.Refusal):
+                    require_publication_ledger(actor, case, snapshot, stage)
+        for stage in ("publication-fenced", "publication-witnessed", "publication-claimed", "publication-completed"):
+            with self.subTest(stage=stage), patch.object(first_reservation, "reserved_owner", return_value=None) as owner:
+                require_publication_ledger(actor, case, snapshot, stage)
+                owner.assert_called_once_with(path, entry)
+                for owner.return_value in (13, 14):
+                    with self.assertRaises(observe.Refusal):
+                        require_publication_ledger(actor, case, snapshot, stage)
+        for stage in ("publication-held", "publication-refused", "publication-completed", "unknown"):
+            with self.subTest(stage=stage), self.assertRaises(observe.Refusal):
+                require_publication_ledger(actor, case, {**snapshot, first_reservation.JOURNAL: object()}, stage)
+        with self.assertRaises(observe.Refusal):
+            require_publication_ledger(actor, case, snapshot, "unknown")
