@@ -123,12 +123,13 @@ const INDEXES: &[(&str, &str, Option<&str>)] = &[
 ];
 
 // Authorizer actions alone do not distinguish INSERT from INSERT OR REPLACE.
-// Only the existing parameterized statements may change application rows.
+// Only these parameterized statements may change application rows.
 const CHANGES: &[&str] = &[
     "INSERT INTO attempts(consent,brief,operation,started,state,retry_at,admission_version)
         VALUES (?1,?2,?3,?4,'in_flight',0,3)",
     "INSERT INTO retained_collections(collection,goal,brief,provider,header,created) VALUES (?1,?2,?3,'Panta',?4,?5)",
     "INSERT INTO collection_attempts(collection,consent,ordinal,origin) VALUES (?1,?2,1,?3)",
+    "INSERT INTO retained_outcomes(consent,format,observed,outcome,digest) SELECT ?1,1,?2,?3,?4 WHERE EXISTS(SELECT 1 FROM attempts a JOIN collection_attempts l ON a.consent=l.consent WHERE a.consent=?1 AND a.state='in_flight' AND a.started<=?2 AND l.ordinal=1)",
     "UPDATE provider SET last_clock=?1 WHERE singleton=1",
     "UPDATE attempts SET state=?1,retry_at=?2 WHERE consent=?3 AND state='in_flight'",
     "UPDATE provider SET last_clock=?1,hold_until=max(hold_until,?2) WHERE singleton=1",
@@ -205,7 +206,10 @@ fn modify(context: AuthContext<'_>) -> Authorization {
         && matches!(
             context.action,
             Insert {
-                table_name: "attempts" | "retained_collections" | "collection_attempts"
+                table_name: "attempts"
+                    | "retained_collections"
+                    | "collection_attempts"
+                    | "retained_outcomes"
             } | Update {
                 table_name: "provider",
                 column_name: "last_clock" | "hold_until"
@@ -345,8 +349,13 @@ fn validated(db: &Connection, binding: &[u8; 32]) -> Result<Clock, PrivateStoreU
                  JOIN retained_collections c ON c.collection=l.collection
                  JOIN attempts a ON a.consent=l.consent
                  WHERE a.brief<>c.brief OR (l.ordinal=1 AND a.started<>c.created))
-             OR EXISTS(SELECT 1 FROM retained_outcomes o JOIN attempts a ON a.consent=o.consent
-                       WHERE a.state='in_flight' OR o.observed<a.started OR o.observed>?1)",
+             OR EXISTS(SELECT 1 FROM collection_attempts l JOIN attempts a ON a.consent=l.consent
+                 LEFT JOIN retained_outcomes o ON o.consent=l.consent
+                 WHERE (o.consent IS NULL AND a.state<>'in_flight')
+                    OR (o.consent IS NOT NULL AND (l.ordinal<>1 OR a.state='in_flight'
+                        OR o.observed<a.started OR o.observed>?1
+                        OR (a.state='retryable' AND a.retry_at<=o.observed
+                            AND a.retry_at<9223372036854775807))))",
         [clock.last],|row|row.get(0))?;
     require(!disputed)?;
     Ok(clock)
