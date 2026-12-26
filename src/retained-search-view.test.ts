@@ -160,7 +160,15 @@ describe.each(areas)('Keep this search in %s', area => {
   it('returns to the same entry in a list of matching titles without erasing the unfinished search', async () => {
     const peer = { ...header, collection: id(5), originalRead: id(6), created: header.created + 1 };
     const v = mounted(area, { list: async () => [peer, header] });
-    if (area === 'Agent') await v.start();
+    await v.start();
+    const terms = v.host.querySelector<HTMLInputElement>('[name=terms]')!;
+    terms.value = 'water engineer in Basel';
+    terms.setSelectionRange(3, 8, 'backward');
+    const canton = v.host.querySelector<HTMLSelectElement>('[name=canton]')!;
+    canton.value = 'BS';
+    const location = v.host.querySelector<HTMLSelectElement>('[name=location]')!;
+    location.value = 'remote_ch_eligible';
+    v.opt()!.click();
     const shelf = v.press('Retained Panta searches');
     await flush();
     const items = v.buttons('Open search');
@@ -174,7 +182,10 @@ describe.each(areas)('Keep this search in %s', area => {
     expect(document.activeElement).toBe(items[1]);
     v.press('Back to search');
     expect(document.activeElement).toBe(shelf);
-    if (area === 'Agent') expect(v.host.querySelector<HTMLInputElement>('[name=terms]')?.value).toBe(brief.terms);
+    expect(v.host.querySelector('[name=terms]')).toBe(terms);
+    expect([terms.value, terms.selectionStart, terms.selectionEnd, terms.selectionDirection])
+      .toEqual(['water engineer in Basel', 3, 8, 'backward']);
+    expect([canton.value, location.value, v.opt()?.checked]).toEqual(['BS', 'remote_ch_eligible', true]);
     expect(v.confirm).not.toHaveBeenCalled();
   });
 
@@ -190,10 +201,16 @@ describe.each(areas)('Keep this search in %s', area => {
     v.press('Search with Panta');
     await flush();
     expect(v.mainText()).toMatch(words);
+    if (result.status === 'transportFailure') expect(v.mainText()).toContain('10:01:10.001');
+    const notice = v.host.querySelector('.vacancy-notice[role=status]')!;
+    expect(notice.textContent).toContain(collection);
+    expect(notice.textContent).toMatch(words);
     expect(v.mainText()).not.toContain('No matches');
     v.press('Check page 1 result');
     await flush();
     expect(v.open).toHaveBeenCalledTimes(2);
+    expect(document.activeElement?.textContent ?? '').not.toMatch(words);
+    expect(v.mainText().match(new RegExp(words.source, 'ig'))).toHaveLength(1);
     expect(v.confirm).toHaveBeenCalledTimes(1);
     expect(v.host.querySelectorAll('.vacancy-notice[role=status]')).toHaveLength(1);
   });
