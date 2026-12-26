@@ -1795,7 +1795,7 @@ describe('leaving a goal with application edits', () => {
     },
   );
 
-  it.each(['persisted marker', 'failed marker write'] as const)('keeps an active Save with a %s in the live packet', async durability => {
+  it('keeps an active Save with a persisted marker in the live packet', async () => {
     const peer = capturedApplicationPeer();
     const native = peer.native.getMockImplementation()!;
     const dispatched = vi.fn();
@@ -1810,17 +1810,10 @@ describe('leaving a goal with application edits', () => {
     enterFirstDraft(f.view);
     await press(button(f.view.panel(), review));
     const panel = f.view.panel();
-    if (durability === 'failed marker write') {
-      const setItem = Storage.prototype.setItem;
-      vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
-        if (key === marker) throw new DOMException('Synthetic storage failure', 'QuotaExceededError');
-        setItem.call(this, key, value);
-      });
-    }
     try {
       await press(button(panel, save));
       expect(dispatched).toHaveBeenCalledExactlyOnceWith({ input: version1.operation });
-      expect(localStorage.getItem(marker)).toBe(durability === 'persisted marker' ? JSON.stringify(version1.operation) : null);
+      expect(localStorage.getItem(marker)).toBe(JSON.stringify(version1.operation));
       await press(button(f.view.root, 'Open agent session'));
       f.stayed();
       expect(f.view.panel()).toBe(panel);
@@ -1829,6 +1822,49 @@ describe('leaving a goal with application edits', () => {
     f.stayed();
     expect(f.view.root.querySelector(panelSelector)).not.toBeNull();
     expect(peer.requestsBy('save_application_packet')).toEqual([{ input: version1.operation }]);
+    expect(peer.requestsBy('check_application_packet_save')).toEqual([]);
+    expect(peer.requestsBy('update_goal_agent_session')).toEqual([]);
+  });
+
+  it('retains the Browser review and departure choice when the recovery reference cannot be written', async () => {
+    const peer = capturedApplicationPeer();
+    const f = await goalVisit(peer);
+    await f.openBrowser();
+    enterFirstDraft(f.view);
+    await press(button(f.view.panel(), review));
+    const setItem = Storage.prototype.setItem;
+    const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+      if (key === marker) throw new DOMException('Synthetic storage failure', 'QuotaExceededError');
+      setItem.call(this, key, value);
+    });
+    try {
+      await press(button(f.view.panel(), save));
+      const refused = f.view.panel();
+      expect(refused.textContent).toContain('Your review is still here.');
+      expect(refused.textContent).toContain(motivation1);
+      expect(refused.textContent).toContain(version1.reviewed.documents.cv[0].text);
+      expect(localStorage.getItem(marker)).toBeNull();
+      expect(peer.requestsBy('save_application_packet')).toEqual([]);
+      expect(peer.requestsBy('check_application_packet_save')).toEqual([]);
+      await press(button(f.view.root, 'Open agent session'));
+      f.stayed();
+      await press(decision(f.view.root, refused, listing.payload.title).keep);
+      expect(f.view.panel()).toBe(refused);
+    } finally { write.mockRestore(); }
+
+    await press(button(f.view.panel(), 'Read save status again'));
+    const reviewed = f.view.panel();
+    expect(reviewed.textContent).toContain(motivation1);
+    expect(reviewed.textContent).toContain(version1.reviewed.documents.cv[0].text);
+    expect(button(reviewed, save)).toBeTruthy();
+    await press(button(reviewed, 'Back to listing'));
+    await press(button(reviewed, 'Discard edits and go back'));
+    expect(f.view.root.querySelector(panelSelector)).toBeNull();
+    expect(document.activeElement).toBe(button(f.view.directRow(listing), resume));
+    f.stayed();
+    expect(localStorage.getItem(marker)).toBeNull();
+    expect(peer.saved()).toEqual([]);
+    expect(peer.requestsBy('save_application_packet')).toEqual([]);
     expect(peer.requestsBy('check_application_packet_save')).toEqual([]);
     expect(peer.requestsBy('update_goal_agent_session')).toEqual([]);
   });
