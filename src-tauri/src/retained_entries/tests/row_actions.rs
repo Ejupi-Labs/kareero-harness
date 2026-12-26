@@ -357,3 +357,301 @@ async fn retained_eligibility_validates_the_original_protected_pair_without_send
         no_more_reads(&page).await;
     }
 }
+
+#[tokio::test]
+async fn deliberate_display_wire_binds_exact_rows_and_removal_without_exporting_custody() {
+    use crate::retained_entries::display_requests::{
+        DisplayFirstInput, DisplayInput, ForgetCheckInput, ForgetInput, RowInput, cancel_forget,
+        check_forget, confirm_forget, dismiss_display, display_first, keep_row, review_forget,
+    };
+    use serde_json::{Value, json};
+
+    for agent in [false, true] {
+        let f = Fixture::new();
+        let page = first_page(&f, agent).await;
+        let entries = page.owner.as_ref();
+        let caller = &f.caller;
+        let current_caller = || Ok(caller.clone());
+        let entry = page.entry;
+        let selection = json!({
+            "entry": entry, "collection": page.selection.0, "originalRead": page.selection.1
+        });
+        let open = || {
+            display_first(
+                entries,
+                caller,
+                current_caller,
+                serde_json::from_value(selection.clone()).unwrap(),
+            )
+            .unwrap()
+        };
+        let row = |display: &Value, operation: &Value, kind: &str| -> RowInput {
+            serde_json::from_value(json!({
+                "entry": entry, "display": display, "operation": operation, "kind": kind
+            }))
+            .unwrap()
+        };
+        let forget = |display: &Value, operation: &Value| -> ForgetInput {
+            serde_json::from_value(json!({
+                "entry": entry, "display": display, "operation": operation
+            }))
+            .unwrap()
+        };
+        let shown = |display: &Value| -> DisplayInput {
+            serde_json::from_value(json!({ "entry": entry, "display": display })).unwrap()
+        };
+        let first = open();
+        let replacement = open();
+        let (old, current) = (&first["display"], &replacement["display"]);
+        assert_ne!(old, current);
+        assert!(dismiss_display(entries, caller, current_caller, shown(old)).is_err());
+
+        let actions = replacement["actions"].as_array().unwrap();
+        assert_eq!(actions.len(), 2);
+        let matched = &actions[0];
+        let pending = &actions[1];
+        assert_eq!(matched["kind"], "saveMatch");
+        assert_eq!(pending["kind"], "keepSource");
+        assert_eq!(
+            matched["listingId"],
+            replacement["result"]["leads"][0]["listingId"]
+        );
+        assert_eq!(
+            pending["listingId"],
+            replacement["result"]["unresolvedLeads"][0]["lead"]["listingId"]
+        );
+        assert_eq!(matched.as_object().unwrap().len(), 3);
+        assert_eq!(pending.as_object().unwrap().len(), 3);
+        assert_eq!(replacement.as_object().unwrap().len(), 5);
+        assert_eq!(replacement["canForget"], true);
+        assert!(
+            keep_row(
+                entries,
+                caller,
+                current_caller,
+                row(current, &first["actions"][0]["operation"], "saveMatch")
+            )
+            .is_err()
+        );
+        assert!(
+            keep_row(
+                entries,
+                caller,
+                current_caller,
+                row(current, &matched["operation"], "keepSource")
+            )
+            .is_err()
+        );
+
+        let removal = review_forget(entries, caller, current_caller, shown(current)).unwrap();
+        assert_eq!(removal.as_object().unwrap().len(), 4);
+        assert_eq!(
+            removal["scope"],
+            json!({
+                "collection": page.selection.0, "originalRead": page.selection.1, "pages": 1
+            })
+        );
+        assert!(review_forget(entries, caller, || Err(Unavailable), shown(current)).is_err());
+        assert!(
+            confirm_forget(
+                entries,
+                caller,
+                current_caller,
+                forget(old, &removal["operation"])
+            )
+            .is_err()
+        );
+        assert!(
+            keep_row(
+                entries,
+                caller,
+                current_caller,
+                row(current, &matched["operation"], "saveMatch")
+            )
+            .is_err()
+        );
+        assert!(
+            cancel_forget(
+                entries,
+                caller,
+                current_caller,
+                forget(current, &matched["operation"])
+            )
+            .is_err()
+        );
+        cancel_forget(
+            entries,
+            caller,
+            current_caller,
+            forget(current, &removal["operation"]),
+        )
+        .unwrap();
+
+        assert_eq!(
+            keep_row(
+                entries,
+                caller,
+                current_caller,
+                row(current, &matched["operation"], "saveMatch")
+            )
+            .unwrap(),
+            "saved"
+        );
+        assert_eq!(
+            keep_row(
+                entries,
+                caller,
+                current_caller,
+                row(current, &pending["operation"], "keepSource")
+            )
+            .unwrap(),
+            "sourceKept"
+        );
+        assert!(
+            keep_row(
+                entries,
+                caller,
+                current_caller,
+                row(current, &matched["operation"], "saveMatch")
+            )
+            .is_err()
+        );
+        let next = review_forget(entries, caller, current_caller, shown(current)).unwrap();
+        assert!(
+            confirm_forget(
+                entries,
+                caller,
+                current_caller,
+                forget(current, &removal["operation"])
+            )
+            .is_err()
+        );
+        assert_eq!(
+            confirm_forget(
+                entries,
+                caller,
+                current_caller,
+                forget(current, &next["operation"])
+            )
+            .unwrap(),
+            "confirmed"
+        );
+        assert!(dismiss_display(entries, caller, current_caller, shown(current)).is_err());
+        let removal_check = || {
+            serde_json::from_value::<ForgetCheckInput>(json!({
+                "entry": entry, "collection": page.selection.0, "originalRead": page.selection.1,
+                "operation": next["operation"]
+            }))
+            .unwrap()
+        };
+        assert!(check_forget(entries, caller, || Err(Unavailable), removal_check()).is_err());
+        assert_eq!(
+            check_forget(entries, caller, current_caller, removal_check()).unwrap(),
+            "confirmed"
+        );
+
+        assert!(
+            serde_json::from_value::<DisplayFirstInput>(json!([
+                entry,
+                page.selection.0,
+                page.selection.1
+            ]))
+            .is_err()
+        );
+        assert!(serde_json::from_value::<DisplayInput>(json!([entry, current])).is_err());
+        assert!(
+            serde_json::from_value::<ForgetInput>(json!([entry, current, next["operation"]]))
+                .is_err()
+        );
+        assert!(
+            serde_json::from_value::<ForgetCheckInput>(json!([
+                entry,
+                page.selection.0,
+                page.selection.1,
+                next["operation"]
+            ]))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<RowInput>(json!([
+                entry,
+                current,
+                matched["operation"],
+                "saveMatch"
+            ]))
+            .is_err()
+        );
+        assert!(serde_json::from_value::<RowInput>(json!({
+            "entry": entry, "display": current, "operation": matched["operation"], "kind": {"saveMatch":null}
+        })).is_err());
+
+        let mut forbidden = selection.clone();
+        forbidden["goal"] = json!(f.first);
+        assert!(serde_json::from_value::<DisplayFirstInput>(forbidden).is_err());
+        assert!(serde_json::from_value::<RowInput>(json!({
+            "entry": entry, "display": current, "operation": matched["operation"], "kind": "saveMatch",
+            "listingId": matched["listingId"]
+        })).is_err());
+        no_more_reads(&page).await;
+    }
+}
+
+#[tokio::test]
+async fn older_protected_first_page_grants_no_forget_affordance() {
+    use crate::retained_entries::display_requests::{DisplayInput, display_first, review_forget};
+    use serde_json::json;
+    let f = Fixture::new();
+    let page = first_page(&f, false).await;
+    let caller = &f.caller;
+    let current_caller = || Ok(caller.clone());
+
+    // Fixture-only conversion to the recognized original unindexed schema.
+    // Preserve the main inode, first-page bytes and every other table.
+    let ledger = caller
+        .profile
+        .join("swiss-listing-access/request-budget-v3.sqlite3");
+    let db =
+        Connection::open_with_flags(ledger, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
+    db.execute_batch(
+        "PRAGMA foreign_keys=OFF;
+         PRAGMA legacy_alter_table=ON;
+         PRAGMA journal_mode=PERSIST;
+         BEGIN IMMEDIATE;
+         DROP INDEX active_collections_by_goal;
+         ALTER TABLE retained_collections RENAME TO indexed_collections;
+         CREATE TABLE retained_collections (
+        collection TEXT PRIMARY KEY NOT NULL CHECK(length(collection)=36),
+        goal TEXT NOT NULL CHECK(length(goal)=36),
+        brief TEXT NOT NULL UNIQUE CHECK(length(brief)=36),
+        provider TEXT NOT NULL CHECK(provider='Panta'),
+        header BLOB NOT NULL CHECK(length(header) BETWEEN 1 AND 4096),
+        created INTEGER NOT NULL CHECK(created>=0)
+    ) STRICT;
+         INSERT INTO retained_collections SELECT collection,goal,brief,provider,header,created
+             FROM indexed_collections;
+         DROP TABLE indexed_collections;
+         CREATE INDEX collections_by_goal ON retained_collections(goal,created,collection);
+         COMMIT;",
+    )
+    .unwrap();
+    db.close().unwrap();
+
+    let display = display_first(
+        &page.owner,
+        caller,
+        current_caller,
+        serde_json::from_value(json!({
+            "entry": page.entry, "collection": page.selection.0, "originalRead": page.selection.1
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(display["result"]["status"], "page");
+    assert_eq!(display["canForget"], false);
+    let input: DisplayInput = serde_json::from_value(json!({
+        "entry": page.entry, "display": display["display"]
+    }))
+    .unwrap();
+    assert!(review_forget(&page.owner, caller, current_caller, input).is_err());
+    no_more_reads(&page).await;
+}

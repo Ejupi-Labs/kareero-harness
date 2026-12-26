@@ -103,6 +103,7 @@ impl ChargedSearchStart {
 #[derive(Clone, PartialEq, Eq)]
 pub struct RetainedFirstWitness {
     store: [u8; 32],
+    removal_supported: bool,
     goal: Uuid,
     collection: Uuid,
     consent: Uuid,
@@ -142,6 +143,10 @@ pub enum RetainedForgetStatus {
 }
 
 impl RetainedFirstWitness {
+    pub fn removal_supported(&self) -> bool {
+        self.removal_supported
+    }
+
     fn identity(&self) -> PantaFirstIdentity {
         PantaFirstIdentity {
             goal: self.goal,
@@ -161,13 +166,22 @@ impl CurrentRetainedGoal<'_> {
         origin: &RetainedShelfOrigin,
         witness: &RetainedFirstWitness,
     ) -> Result<RetainedForgetReview, AccessError> {
+        self.with_forget_review(origin, witness, Ok)
+    }
+
+    pub fn with_forget_review<T>(
+        &self,
+        origin: &RetainedShelfOrigin,
+        witness: &RetainedFirstWitness,
+        project: impl FnOnce(RetainedForgetReview) -> Result<T, AccessError>,
+    ) -> Result<T, AccessError> {
         let history = self.original_forget_history(origin)?;
         if witness.goal != self.goal || witness.store != history.binding() {
             return Err(AccessError::NoCurrentReview);
         }
         history.read(|rows| {
             exact_forget_witness(rows, witness)?;
-            Ok(RetainedForgetReview {
+            project(RetainedForgetReview {
                 witness: witness.clone(),
                 operation: Uuid::new_v4(),
             })
@@ -193,6 +207,17 @@ impl CurrentRetainedGoal<'_> {
         consent: Uuid,
         operation: Uuid,
     ) -> Result<RetainedForgetStatus, AccessError> {
+        self.with_checked_forget(origin, collection, consent, operation, Ok)
+    }
+
+    pub fn with_checked_forget<T>(
+        &self,
+        origin: &RetainedShelfOrigin,
+        collection: Uuid,
+        consent: Uuid,
+        operation: Uuid,
+        project: impl FnOnce(RetainedForgetStatus) -> Result<T, AccessError>,
+    ) -> Result<T, AccessError> {
         let history = self.original_forget_history(origin)?;
         if operation.is_nil() {
             return Err(AccessError::NoCurrentReview);
@@ -201,7 +226,7 @@ impl CurrentRetainedGoal<'_> {
             if !rows.has_removal_index() {
                 return Err(AccessError::NoCurrentReview);
             }
-            Ok(
+            project(
                 if removed_link(rows, history.binding(), self.goal, collection, consent)?
                     .is_some_and(|link| link.operation == operation)
                 {
@@ -277,7 +302,7 @@ impl CurrentRetainedGoal<'_> {
                 created: first.started,
                 brief: first.brief.clone(),
             };
-            let witness = first.witness(history.binding(), consent);
+            let witness = first.witness(history.binding(), consent, rows.has_removal_index());
             project(header, first.result, witness)
         })
     }
@@ -299,9 +324,15 @@ struct FirstLink {
 }
 
 impl FirstLink {
-    fn witness(&self, store: [u8; 32], consent: Uuid) -> RetainedFirstWitness {
+    fn witness(
+        &self,
+        store: [u8; 32],
+        consent: Uuid,
+        removal_supported: bool,
+    ) -> RetainedFirstWitness {
         RetainedFirstWitness {
             store,
+            removal_supported,
             goal: self.goal,
             collection: self.collection,
             consent,
@@ -371,7 +402,7 @@ fn exact_forget_witness(
         Some((witness.goal, witness.collection)),
     )?
     .ok_or(AccessError::NoCurrentReview)?;
-    if live.witness(witness.store, witness.consent) != *witness {
+    if live.witness(witness.store, witness.consent, true) != *witness {
         return Err(AccessError::NoCurrentReview);
     }
     Ok(())

@@ -91,6 +91,21 @@ impl Entries {
         selection: FirstSelection,
         computed: ComputedFirst,
     ) -> Result<(Response, Uuid, Vec<RetainedRowReference>), Unavailable> {
+        self.release_first_encoded(caller, handle, selection, computed, |reply, _, _, _| {
+            serde_json::to_string(&reply)
+                .map(Response::new)
+                .map_err(|_| AccessError::LocalStateUnavailable)
+        })
+    }
+
+    pub(super) fn release_first_encoded<T>(
+        &self,
+        caller: &Caller,
+        handle: Uuid,
+        selection: FirstSelection,
+        computed: ComputedFirst,
+        encode: impl FnOnce(Value, Uuid, &[RetainedRowReference], bool) -> Result<T, AccessError>,
+    ) -> Result<(T, Uuid, Vec<RetainedRowReference>), Unavailable> {
         if &computed.owner.caller != caller
             || computed.handle != handle
             || computed.selection != selection
@@ -125,13 +140,17 @@ impl Entries {
                                 if reply != computed.reply {
                                     return Err(AccessError::NoCurrentReview);
                                 }
-                                serde_json::to_string(&reply)
-                                    .map(|json| (json, brief, actions))
-                                    .map_err(|_| AccessError::LocalStateUnavailable)
+                                let encoded = encode(
+                                    reply,
+                                    computed.request,
+                                    &actions,
+                                    witness.removal_supported(),
+                                )?;
+                                Ok((encoded, brief, actions))
                             },
                         )?;
                         active.verify_shelf_origin(origin)?;
-                        Ok((Response::new(serialized), brief, actions))
+                        Ok((serialized, brief, actions))
                     },
                 )
             },

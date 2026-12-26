@@ -5,9 +5,7 @@
     reason = "The internal first-use flow is not registered for IPC"
 )]
 mod forget;
-pub(crate) use forget::row_actions::RetainedRowReference;
-#[cfg(test)]
-pub(crate) use forget::row_actions::{RetainedRowKind, RetainedRowStatus};
+pub(crate) use forget::row_actions::{RetainedRowKind, RetainedRowReference, RetainedRowStatus};
 
 use super::{Caller, Current, Entries, Entry, Route, Unavailable};
 use panta_source::{
