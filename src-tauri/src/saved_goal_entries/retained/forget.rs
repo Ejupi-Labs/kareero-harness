@@ -1,9 +1,11 @@
 //! A local removal review belongs to one released first result, never to the last query.
+pub(crate) mod row_actions;
 use super::{Caller, Entries, Entry, Unavailable, eligible};
 use panta_source::{
     RetainedFirstWitness, RetainedForgetReview, RetainedForgetStatus, RetainedShelfOrigin,
     ReviewedBrief,
 };
+use row_actions::RetainedRowReference;
 use uuid::Uuid;
 
 pub(super) struct FirstVisit {
@@ -17,6 +19,7 @@ struct Displayed {
     witness: RetainedFirstWitness,
     brief: ReviewedBrief,
     removal: Option<RetainedForgetReview>,
+    actions: Vec<RetainedRowReference>,
 }
 
 /// These identifiers can be retained for a passive Check after an uncertain reply.
@@ -97,8 +100,9 @@ impl Entries {
             &Entry,
             &RetainedShelfOrigin,
             &RetainedFirstWitness,
-        ) -> Result<(T, ReviewedBrief), Unavailable>,
-    ) -> Result<(T, Uuid), Unavailable> {
+        )
+            -> Result<(T, ReviewedBrief, Vec<RetainedRowReference>), Unavailable>,
+    ) -> Result<(T, Uuid, Vec<RetainedRowReference>), Unavailable> {
         let mut state = self.0.lock().map_err(|_| Unavailable)?;
         let entry = eligible(&state, caller, handle)?;
         let visit = state
@@ -107,14 +111,15 @@ impl Entries {
             .as_mut()
             .filter(|visit| visit.request == request && visit.displayed.is_none())
             .ok_or(Unavailable)?;
-        let (response, brief) = project(&entry, &origin, &witness)?;
+        let (response, brief, actions) = project(&entry, &origin, &witness)?;
         visit.displayed = Some(Box::new(Displayed {
             origin,
             witness,
             brief,
             removal: None,
+            actions: actions.clone(),
         }));
-        Ok((response, request))
+        Ok((response, request, actions))
     }
 
     pub(crate) fn dismiss_retained_display(

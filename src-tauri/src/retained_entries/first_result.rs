@@ -1,5 +1,6 @@
 //! Passive first-page computation and final release under the native entry owner.
 use super::{Caller, Entries, Entry, Unavailable};
+use crate::saved_goal_entries::RetainedRowReference;
 use crate::vacancies::{Lead, UnresolvedLead, source_time, stamp};
 use panta_source::{
     AccessError, ProviderFailure, ReadFailure, RetainedFirstFailure, RetainedFirstOutcome,
@@ -79,6 +80,17 @@ impl Entries {
         selection: FirstSelection,
         computed: ComputedFirst,
     ) -> Result<(Response, Uuid), Unavailable> {
+        self.release_first_with_actions(caller, handle, selection, computed)
+            .map(|(response, display, _)| (response, display))
+    }
+
+    pub(super) fn release_first_with_actions(
+        &self,
+        caller: &Caller,
+        handle: Uuid,
+        selection: FirstSelection,
+        computed: ComputedFirst,
+    ) -> Result<(Response, Uuid, Vec<RetainedRowReference>), Unavailable> {
         if &computed.owner.caller != caller
             || computed.handle != handle
             || computed.selection != selection
@@ -98,7 +110,7 @@ impl Entries {
                 entry.with_original_retained(
                     || true,
                     |active| {
-                        let (serialized, brief) = active.with_original_first_selection(
+                        let (serialized, brief, actions) = active.with_original_first_selection(
                             origin,
                             selection.0,
                             selection.1,
@@ -107,17 +119,18 @@ impl Entries {
                                     return Err(AccessError::NoCurrentReview);
                                 }
                                 let brief = header.brief.clone();
+                                let actions = RetainedRowReference::for_page(&header, &result);
                                 let reply = project(header, result)?;
                                 if reply != computed.reply {
                                     return Err(AccessError::NoCurrentReview);
                                 }
                                 serde_json::to_string(&reply)
-                                    .map(|json| (json, brief))
+                                    .map(|json| (json, brief, actions))
                                     .map_err(|_| AccessError::LocalStateUnavailable)
                             },
                         )?;
                         active.verify_shelf_origin(origin)?;
-                        Ok((Response::new(serialized), brief))
+                        Ok((Response::new(serialized), brief, actions))
                     },
                 )
             },
