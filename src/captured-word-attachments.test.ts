@@ -117,7 +117,7 @@ afterEach(() => {
 
 function fixture(origin: 'goal' | 'agent', withContinuation = true) {
   const host = document.body.appendChild(document.createElement('main'));
-  const continuation = vi.fn<(review: AttachmentReview, stillHere?: () => boolean) => void>();
+  const continuation = vi.fn<(review: AttachmentReview, stillHere: () => boolean, opener: HTMLButtonElement) => void>();
   const use = vi.fn<(value: Saved) => void>();
   const back = vi.fn();
   const entry: CapturedPacketEntry = origin === 'goal' ? { origin, listing } : { origin, vacancy: browserVacancy,
@@ -230,8 +230,10 @@ describe('Review Word attachments from the saved Browser version', () => {
     expect(f.back).not.toHaveBeenCalled();
     await f.press(reviewLabel);
     expect(f.inputs(command)).toEqual([request, request]);
+    const opener = f.button(continueLabel);
     await f.press(continueLabel);
-    expect(f.continuation).toHaveBeenCalledExactlyOnceWith(valid, expect.any(Function));
+    expect(f.continuation).toHaveBeenCalledExactlyOnceWith(valid, expect.any(Function), opener);
+    expect(f.continuation.mock.calls[0][2]).toBe(opener);
     expect(f.continuation.mock.calls[0][1]?.()).toBe(true);
     expect(f.use).not.toHaveBeenCalled();
     expect(f.calls.mock.calls.map(([name]) => name)).toEqual(['get_packet_context', 'get_application_packet', command, command]);
@@ -260,8 +262,10 @@ describe('Review Word attachments from the saved Browser version', () => {
     document.activeElement?.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true }));
     expect(f.inputs(command)).toEqual([request]);
     noHandoff(f);
+    const opener = f.button(continueLabel);
     await f.press(continueLabel);
-    expect(f.continuation).toHaveBeenCalledExactlyOnceWith(valid, expect.any(Function));
+    expect(f.continuation).toHaveBeenCalledExactlyOnceWith(valid, expect.any(Function), opener);
+    expect(f.continuation.mock.calls[0][2]).toBe(opener);
   });
 
   it('withdraws a delayed parent continuation when the comparison is left, even after reopening the exact same version', async () => {
