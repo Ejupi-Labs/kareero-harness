@@ -1047,8 +1047,11 @@ export function mountApplicationPacket(
         const ownedFocus = group.contains(doc.activeElement);
         cancel();
         if (!ownedFocus) return;
-        if (opener?.isConnected && !opener.closest(hiddenPacketAncestor)) focusWithoutMovingReadingPosition(opener);
-        else focusWithoutMovingReadingPosition(panel.querySelector<HTMLElement>(':scope > h2')!);
+        const target = opener?.isConnected && !opener.closest(hiddenPacketAncestor)
+          ? opener : panel.querySelector<HTMLElement>(':scope > h2')!;
+        focusWithoutMovingReadingPosition(target);
+        if (manual && current() && doc.activeElement === target && doc.getSelection()?.isCollapsed !== false)
+          revealWorkspaceControl(target);
       }, false, true);
       const discard = button('Discard edits and continue', () => {
         if (eligible()) finish({ current });
@@ -1068,7 +1071,8 @@ export function mountApplicationPacket(
       cancelGoalChoice = cancel;
       signal.addEventListener('abort', cancel, { once: true });
       panel.append(group);
-      keep.focus({ preventScroll: true });
+      if (manual) focusWithoutMovingReadingPosition(keep);
+      else keep.focus({ preventScroll: true });
       if (!eligible() || doc.activeElement !== keep) { cancel(); return; }
       revealWorkspaceControl(keep, group);
     });
