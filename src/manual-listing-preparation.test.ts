@@ -405,7 +405,8 @@ describe('short descriptions in the saved manual goal article', () => {
         expect([value.textContent, selection.toString(), value.getAttribute('aria-label')]).toEqual([text, text, name]);
       }
       expect(facts.querySelectorAll(':scope > dd')).toHaveLength(7);
-      expect(term('Entered in Kareero').nextElementSibling?.querySelector(':scope > time')?.dateTime).toBe(item.enteredAt);
+      const stamp = term('Entered in Kareero').nextElementSibling?.querySelector<HTMLTimeElement>(':scope > time');
+      expect(stamp?.dateTime).toBe(item.enteredAt);
     } finally { mounted.dispose(); }
   });
 });
