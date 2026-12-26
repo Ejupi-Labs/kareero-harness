@@ -501,6 +501,29 @@ class ManualListingEvidenceDiagnostics(unittest.TestCase):
                 self.assertIsNone(self.refused(self.driver([early] * 23 + [last])))
                 self.assertEqual(self.refusal.manual_listing_public_reason, "listing-evidence-binding")
 
+    def test_extra_value_in_pair_refuses_even_when_the_first_value_matches(self):
+        for label, wrong, detail in (("Listing ID", CROSSED_LISTING, "binding"),
+                                     ("Excerpt", "A different excerpt.", "excerpt")):
+            with self.subTest(label=label):
+                rows = self.article()
+                at = next(i for i, row in enumerate(rows) if row["name"] == label) + 1
+                rows.insert(at + 1, dict(rows[at], id=23, name=wrong))
+                self.assertIsNone(self.refused(self.driver([rows] * 24)))
+                self.assertEqual(self.refusal.manual_listing_public_reason, "listing-evidence-" + detail)
+
+    def test_conflicting_final_field_vetoes_earlier_credit_on_the_same_listing(self):
+        early = self.article({"excerpt": {"rect": (20, 715, 220, 30)}})
+        for conflict in ("different employer", "duplicate employer term"):
+            with self.subTest(conflict=conflict):
+                final = self.article()
+                at = next(i for i, row in enumerate(final) if row["name"] == "Employer")
+                if conflict == "different employer":
+                    final[at + 1]["name"] = "Another employer"
+                else:
+                    final[at + 2:at + 2] = [dict(final[at], id=23), dict(final[at + 1], id=24)]
+                self.assertIsNone(self.refused(self.driver([early] * 23 + [final])))
+                self.assertEqual(self.refusal.manual_listing_public_reason, "listing-evidence-employer")
+
     def test_absent_article_never_supplies_evidence(self):
         rows = [dict(record(window.EXCERPT), id=0, parent=None, depth=0)]
         self.assertIsNone(self.refused(self.driver([rows] * 24)))
