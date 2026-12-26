@@ -8,6 +8,7 @@ type GoalArrival = (target: HTMLElement | null, explanation?: string) => void;
 type Observation = { title: string; source: string; evidence: HTMLElement };
 type Review = {
   item?: Observation;
+  verifiedAssignment?: true;
   controls?: HTMLElement[];
   content?: HTMLElement[];
   exit?: false | { label: string; primary?: boolean };
@@ -198,6 +199,10 @@ export function listingDecision(
   let readingDestination: AbortController | undefined;
   let readingInbox: AbortController | undefined;
   function clearAssignment(liveStatus = true) {
+    if (decision.dataset.focusFrom) {
+      if (heading.id === decision.dataset.focusFrom) heading.removeAttribute('id');
+      delete decision.dataset.focusFrom;
+    }
     if (named || !status.hasAttribute('role')) {
       named?.removeAttribute('aria-labelledby');
       named?.removeAttribute('id');
@@ -248,6 +253,10 @@ export function listingDecision(
     if (source.textContent !== (item?.source ?? '')) source.textContent = item?.source ?? '';
     report(message, continuation, undefined, !inboxRead);
     if (continuation) status.dataset.focusIdentity = '';
+    if (kind === 'manual-listings' && continuation && view.verifiedAssignment) {
+      heading.id = continuation.id + '-heading';
+      decision.dataset.focusFrom = heading.id;
+    }
     // Keep the return control and surviving evidence mounted through local reads.
     const children = view.controls ?? [];
     displayed = children;

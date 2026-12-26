@@ -42,6 +42,10 @@ export function followPacketVisit(host: HTMLElement) {
 
 // Keep one live region. A selected status can itself be the text being copied.
 export function updatePacketStatus(node: HTMLElement, message: string) {
+  return updateUnselectedPacketText(node, () => { node.textContent = message; });
+}
+
+export function updateUnselectedPacketText(node: HTMLElement, apply: () => void) {
   const doc = node.ownerDocument;
   const cancel = () => doc.removeEventListener('selectionchange', update);
   function update() {
@@ -52,7 +56,7 @@ export function updatePacketStatus(node: HTMLElement, message: string) {
       }
     }
     cancel();
-    node.textContent = message;
+    apply();
   }
   doc.addEventListener('selectionchange', update);
   update();
