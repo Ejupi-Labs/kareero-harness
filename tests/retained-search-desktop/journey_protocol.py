@@ -43,11 +43,14 @@ class Window(Protocol):
         """Prove no semantically visible match under the existing exact owner."""
         ...
 
-    def activate(self, target: Target, *, before_return: Callable[[], None] | None = None) -> None:
+    def activate(
+        self, target: Target, *, scope_guard: Callable[[], None] | None = None, confirm: bool = False,
+    ) -> None:
         """Reach by keyboard and prove unique expected ownership, focus and enablement.
 
-        Require the target to be SHOWING in the window. Run before_return
-        after the final control guard, immediately before sending one Return.
+        Run the optional scope guard before the final same-control check.
+        For the provider confirmation, mark the interval immediately before
+        sending one Return, after all native observation and eligibility checks.
         """
         ...
 

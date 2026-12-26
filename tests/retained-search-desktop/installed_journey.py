@@ -14,8 +14,7 @@ _FILTERS = "All cantons · Any Swiss location · Internships only"
 _UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 _PRIOR_PHASE = {"preview": None, "kept": "preview", "forgotten": "kept", "acknowledged": "forgotten"}
 _SHELF_CARD = Target("article", "", anchor=Target("heading", _TERMS))
-_SHELF_OPEN_NAME = re.compile(rf"Open search for {_TERMS} · {_UUID}")
-_SHELF_OPEN = Target("button", _SHELF_OPEN_NAME, (_SHELF_CARD,))
+_SHELF_OPEN_NAME = re.compile(r"Open search for .+")
 _SHELF_EMPTY = re.compile(r"No searches kept for this goal yet\.|Kareero could not check the retained searches for this goal\.")
 _CHECK_PANEL = Target("region", f"Saved item checks for {_TITLE}")
 _SAVED_ROW = Target("article", "", anchor=Target("heading", "Synthetic role"))
@@ -98,15 +97,14 @@ def _destination_note(window: Window, row: Target, note: str) -> str:
     return match[1]
 
 
-def _keep(window: Window) -> None:
+def _keep(window: Window) -> tuple[str, str]:
     confirm = _button("Search with Panta")
 
-    def mark_confirmation() -> None:
+    def verify_confirmation_scope() -> None:
         _review_scope(window, True)
         window.observe(confirm, require_focus=True)
-        window.before_confirm()
 
-    window.activate(confirm, before_return=mark_confirmation)
+    window.activate(confirm, scope_guard=verify_confirmation_scope, confirm=True)
     _page(window)
     window.activate(_button("Open retained search"))
     _page(window)
@@ -116,6 +114,7 @@ def _keep(window: Window) -> None:
     source = _destination_note(window, _SOURCE_ROW, "Kept in Sources to verify. This is not a verified match.")
     if saved == source:
         raise JourneyFailure("scope")
+    return saved, source
 
 
 def _reference_row(operation: str) -> Target:
@@ -135,8 +134,17 @@ def _open_checks(window: Window) -> None:
     _observe(window, "region", f"Saved item checks for {_TITLE}")
 
 
-def _forget(window: Window) -> None:
-    window.activate(_SHELF_OPEN)
+def _forget(window: Window, collection: str) -> None:
+    expected = f"Open search for {_TERMS} · {collection}"
+
+    def verify_original_shelf() -> None:
+        # Count the original across the entire visible shelf and refuse any
+        # different Open control, even one whose title differs from the fixture.
+        window.observe(_button(expected), require_focus=True)
+        other = re.compile(rf"(?!{re.escape(expected)}\Z)Open search for .+")
+        window.assert_absent(Target("button", other))
+
+    window.activate(_button(expected, _SHELF_CARD), scope_guard=verify_original_shelf)
     _page(window)
     window.activate(_button("Forget retained search"))
     _observe(window, "heading", "Review removal")
@@ -182,12 +190,23 @@ def _operations(phase: Phase, origin: Origin, previous: PreviousCut | None) -> t
     return saved, source
 
 
-def run_visit(window: Window, phase: Phase, origin: Origin, previous: PreviousCut | None = None) -> None:
-    """Prove one cold visit. The caller owns launch, process and storage evidence."""
+def _original_collection(previous: PreviousCut | None) -> str:
+    history = getattr(previous, "_history", None)
+    collection = str(getattr(history, "collection", ""))
+    if not re.fullmatch(_UUID, collection):
+        raise JourneyFailure("cut")
+    return collection
+
+
+def run_visit(
+    window: Window, phase: Phase, origin: Origin, previous: PreviousCut | None = None,
+) -> tuple[str, str] | None:
+    """Prove one cold visit and privately return the kept match and source references."""
     if phase not in _PRIOR_PHASE or origin not in ("opportunities", "agent"):
         raise JourneyFailure("phase")
     try:
         operations = _operations(phase, origin, previous)
+        collection = _original_collection(previous) if phase == "forgotten" else None
         _observe(window, "heading", "Today")
         if phase == "preview":
             _create_goal(window, "Other workshop")
@@ -202,9 +221,8 @@ def run_visit(window: Window, phase: Phase, origin: Origin, previous: PreviousCu
                 window.activate(_button("Edit search"))
                 _observe(window, "heading", "Find Swiss vacancies")
                 window.assert_absent(_button("Search with Panta"))
-            else:
-                _keep(window)
-            return
+                return None
+            return _keep(window)
 
         if operations is None:
             raise JourneyFailure("cut")
@@ -218,8 +236,8 @@ def run_visit(window: Window, phase: Phase, origin: Origin, previous: PreviousCu
         _open_checks(window)
         _check_destination(window, saved, saved=True)
         _check_destination(window, source, saved=False)
-        if phase == "forgotten":
-            _forget(window)
+        if collection is not None:
+            _forget(window, collection)
         else:
             _acknowledge(window, saved, source)
     except JourneyFailure:
