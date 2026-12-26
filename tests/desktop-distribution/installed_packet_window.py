@@ -249,6 +249,64 @@ def text_values(node):
     return {value for value in (node["name"], node["text"]) if value}
 
 
+def short_manual_result(rows, viewport, heading, status, action):
+    reason = "listing-link"
+    try:
+        index = tree_index(rows)
+    except (TypeError, ValueError):
+        raise CheckFailure(reason) from None
+
+    def ancestors(row):
+        chain = []
+        while row["parent"] is not None:
+            chain.append(row["parent"])
+            row = index[chain[-1]]
+        return tuple(chain)
+
+    def statement(scope, wording, roles):
+        matching = {row["id"] for row in scope if row["role"] in roles and "VISIBLE" in row["states"]
+                    and text_values(row) == {wording}}
+        # A text leaf can repeat its containing paragraph's exact words.
+        outer = [index[key] for key in matching if matching.isdisjoint(ancestors(index[key]))]
+        require(len(outer) <= 1, reason)
+        return outer[0] if outer else None
+
+    choices = controls(rows, assignment_action(action, status), BUTTONS)
+    require(len(choices) <= 1, reason)
+    if not choices or choices[0]["name"] != f"{action} {status}":
+        return False
+    target = choices[0]
+    path = ancestors(target)
+    arrival = statement(rows, heading, {"heading"})
+    if arrival is None or arrival["parent"] not in path:
+        return False
+
+    # The result heading precedes the decision area. Keep the listing evidence
+    # and stand-alone result in the same branch as the continuation.
+    parent = arrival["parent"]
+    position = path.index(parent)
+    branch = path[position - 1] if position else None
+    scope = []
+    for row in rows:
+        chain = ancestors(row)
+        local = branch in chain if branch is not None else row["parent"] == parent
+        if local and not any(index[key]["role"] in BUTTONS for key in chain):
+            scope.append(row)
+    passive = {"paragraph", "label", "heading", "text", "static", "status bar", "alert", "section-text"}
+    evidence = (arrival, statement(scope, TITLE, passive),
+                statement(scope, f"{EMPLOYER} · Entered manually", passive),
+                statement(scope, status, passive), target)
+    if not all(row is not None and in_view(row, viewport) for row in evidence):
+        return False
+
+    # The native application and frame may report focus along the same path.
+    # The existing ownership check still rejects focus in a different branch.
+    focus_rows = [dict(row, states=row["states"] - {"FOCUSED"})
+                  if row["id"] in path and row["role"] in ("application", "frame")
+                  and "EDITABLE" not in row["states"] else row for row in rows]
+    return owns_keyboard(focus_rows, target)
+
+
 def opening_failure(tree):
     visible = {value for node in tree if "VISIBLE" in node["states"] for value in text_values(node)}
     for label, reason in (
@@ -785,6 +843,12 @@ class Window:
                      missing_reasons=((CONTRIBUTION, "packet-evidence-contribution"),
                                       (SOURCE, "packet-evidence-source")))
 
+    def continue_short_manual_result(self, heading, status, action):
+        reason = "listing-link"
+        with form_observation(self):
+            self.wait(lambda rows: short_manual_result(rows, self.client(), heading, status, action), reason)
+            self.key("Return", reason)
+
     def prepare(self):
         self.click("Career profile", "fact-review")
         self.click("Add a fact", "fact-review")
@@ -819,18 +883,12 @@ class Window:
         self.mark("listing-reviewed")
         self.click("Save listing", "listing-link")
         unassigned = "This listing is saved without a goal."
-        choose = assignment_action("Choose a saved goal", unassigned)
-        self.expect(choose, reason="listing-link")
-        self.observe("Listing saved", unassigned, reason="listing-link")
-        self.click(choose, "listing-link")
+        self.continue_short_manual_result("Listing saved", unassigned, "Choose a saved goal")
         self.expect("Saved goal", SELECTS, "listing-link")
         self.observe("Destination · " + GOAL, reason="listing-link")
         self.click("Link to selected goal", "listing-link")
         linked = "Linked to " + GOAL + " on this device."
-        back = assignment_action("Return to this goal", linked)
-        self.expect(back, reason="listing-link")
-        self.observe("Listing linked", linked, reason="listing-link")
-        self.click(back, "listing-link")
+        self.continue_short_manual_result("Listing linked", linked, "Return to this goal")
         self.expect("Entered manually, 1 linked", DISCLOSURES, "listing-link")
         self.mark("listing-linked")
 

@@ -555,6 +555,82 @@ describe('manual listing decisions before the evidence', () => {
   const choose = 'Choose a saved goal';
   const recovery = 'kareero.manual-listing.pending';
 
+  function measureManualResult(app: ManualView, action: string, layout: 'short' | 'tall' | 'visible' = 'short') {
+    const heading = app.root.querySelector<HTMLElement>('main h1')!;
+    const decision = app.root.querySelector<HTMLElement>('.listing-decision')!;
+    const status = decision.querySelector<HTMLElement>('.listing-status')!;
+    const initial = 310;
+    let position = initial;
+    vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(480);
+    vi.spyOn(window, 'scrollY', 'get').mockImplementation(() => position);
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation((p?: ScrollToOptions | number) => {
+      if (typeof p === 'object' && p.top !== undefined) position = p.top;
+    });
+    const offset = layout === 'visible' ? 65 : 0;
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const rect = (top: number, height: number) => new DOMRect(38, top + initial - position + offset, 524, height);
+      if (heading.textContent !== 'Listing saved' && heading.textContent !== 'Listing linked') return new DOMRect();
+      if (this === heading) return rect(layout === 'tall' ? -370 : -48, 77);
+      if (this === decision) return rect(layout === 'tall' ? -278 : 44, 830);
+      if (this === status) return rect(layout === 'tall' ? 142 : 166, layout === 'tall' ? 261 : 100);
+      if (this.tagName === 'BUTTON' && this.textContent === action) return rect(layout === 'tall' ? 430 : 290, 97);
+      return new DOMRect();
+    });
+    return { scroll, heading, status };
+  }
+
+  it.each(['Save', 'Check save', 'Link', 'Check link', 'Link from Today'])(
+    'keeps the short %s result and its exact next action together above the remaining evidence', async step => {
+      const link = step === 'Link' || step === 'Check link' || step === 'Link from Today';
+      const fromToday = step === 'Link from Today';
+      const { f, app } = link ? await assignFrom(fromToday ? 'Today' : 'goal', recent) : await firstSave('goal');
+      const action = !link ? choose : fromToday ? 'Back to Listings' : 'Return to this goal';
+      const { scroll, heading, status } = measureManualResult(app, action);
+      f.faults.saveLost = step === 'Check save';
+      f.faults.linkLost = step === 'Check link';
+      await activate(app, link ? 'Link to selected goal' : 'Save listing');
+      if (step.startsWith('Check')) {
+        expect(scroll).not.toHaveBeenCalled();
+        await activate(app, link ? 'Check this link' : 'Check this save');
+      }
+      const target = continuation(app, action, link ? /Linked to/ : saved);
+      expect(heading.textContent).toBe(link ? 'Listing linked' : 'Listing saved');
+      expect(scroll).toHaveBeenCalledExactlyOnceWith({ top: 252, behavior: 'instant' });
+      expect(heading.getBoundingClientRect().top).toBe(10);
+      expect(status.getBoundingClientRect().top).toBeGreaterThan(heading.getBoundingClientRect().bottom);
+      expect(target.getBoundingClientRect().bottom).toBeLessThanOrEqual(470);
+      expect(f.calls('save_manual_listing')).toHaveLength(1);
+      expect(f.calls('link_manual_listing')).toHaveLength(link ? 1 : 0);
+      window.dispatchEvent(new WheelEvent('wheel', { deltaY: 123 }));
+      window.dispatchEvent(new Event('resize')); await settle();
+      expect(scroll).toHaveBeenCalledTimes(1);
+      expect(document.activeElement).toBe(target);
+    });
+
+  it.each(['tall', 'visible'] as const)('prioritizes the status and ring for a %s saved result', async layout => {
+    const { app } = await firstSave('Today');
+    const { scroll, status } = measureManualResult(app, choose, layout);
+    await activate(app, 'Save listing');
+    const target = continuation(app, choose, saved);
+    if (layout === 'visible') expect(scroll).not.toHaveBeenCalled();
+    else expect(scroll).toHaveBeenCalledExactlyOnceWith({ top: 367, behavior: 'instant' });
+    expect(status.getBoundingClientRect().top).toBeGreaterThanOrEqual(10);
+    expect(target.getBoundingClientRect().bottom).toBeLessThanOrEqual(470);
+  });
+
+  it('leaves the later reading position alone when the manual save finishes', async () => {
+    const { app, f } = await firstSave('goal');
+    let complete!: () => void;
+    f.faults.holdSave = new Promise(resolve => { complete = resolve; });
+    const { scroll } = measureManualResult(app, choose);
+    await activate(app, 'Save listing');
+    window.dispatchEvent(new WheelEvent('wheel', { deltaY: -120 }));
+    complete(); await settle();
+    expect(document.activeElement).not.toBe(app.action(choose));
+    expect(scroll).not.toHaveBeenCalled();
+    expect(f.calls('link_manual_listing')).toHaveLength(0);
+  });
+
   it.each((['Today', 'goal'] as const).flatMap(from => ['Enter', 'NumpadEnter', 'pointer', 'without focus'].flatMap(input =>
     ['immediate', 'delayed', 'lost', 'retry'].map(response => ({ from, input, response })))))(
     'names the first unassigned Save once from $from with $input and $response response',
