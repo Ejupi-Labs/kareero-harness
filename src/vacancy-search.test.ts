@@ -674,3 +674,213 @@ it('keeps the complete chosen location readable beside the native control before
   expect(view.root.querySelector('[name=terms]')!.closest('[data-focus-context]')?.textContent).toContain('Role terms');
   expect(calls(view, 'prepare_vacancy_read')).toHaveLength(0);
 });
+
+describe('follow-up review in the open search', () => {
+  const nextFields = [...fields, { name: 'offset', value: '7' }];
+  const nextReview = { ...review, reviewId: 'page:2', operation: 'next_page', fields: nextFields };
+  const detailReview = { ...review, reviewId: 'detail:2', operation: 'detail', fields: [{ name: 'id', value: lead.listingId }] };
+  const secondAt = '2026-11-29T13:42:00.123456Z';
+  const unresolved = { ...lead, listingId: 'unresolved-1', title: 'Unresolved field work' };
+  const second = { ...lead, listingId: 'data-46', title: 'New research internship' };
+  const initial = { ...page, status: 'partial', unresolved: 1, loaded: 2,
+    unresolvedLeads: [{ lead: unresolved, reasons: ['workplace'] }] };
+
+  it('returns from page and detail previews without spending a read and retires the original controls', async () => {
+    const view = setup(); view.replies.confirm_vacancy_read = initial; await search(view);
+    expect(view.root.textContent).toContain('one remaining distinct operation');
+    const oldPageTrigger = view.button('Review next page');
+    view.replies.prepare_vacancy_read = nextReview;
+    oldPageTrigger.focus(); oldPageTrigger.click(); await flush();
+    const oldConfirm = view.button('Read next page with Panta');
+    const oldBack = view.button('Back to search results');
+    expect(view.root.textContent).toContain('Starting offset7');
+    oldBack.click(); await flush();
+    expect(document.activeElement).toBe(view.button('Review next page'));
+    expect(view.root.textContent).toContain(lead.title);
+    expect(view.root.textContent).toContain(unresolved.title);
+    view.replies.prepare_vacancy_read = detailReview;
+    view.button('Review detail request').click(); await flush();
+    oldConfirm.click(); oldBack.click(); oldPageTrigger.click(); await flush();
+    expect(view.button('Read details with Panta')).toBeTruthy();
+    expect(calls(view, 'confirm_vacancy_read')).toHaveLength(1);
+    expect(calls(view, 'prepare_vacancy_read')).toHaveLength(3);
+    expect(calls(view, 'dismiss_vacancy_read')).toEqual([['dismiss_vacancy_read', { input: { goalId: goal, reviewId: nextReview.reviewId } }]]);
+    view.button('Back to search results').click(); await flush();
+    expect(document.activeElement).toBe(view.button('Review detail request'));
+    expect(calls(view, 'dismiss_vacancy_read').at(-1)?.[1]).toEqual({ input: { goalId: goal, reviewId: detailReview.reviewId } });
+    view.button('Save with this goal').click(); await flush();
+    expect(calls(view, 'keep_goal_vacancy').at(-1)?.[1]).toEqual({ input: { goalId: goal, readId: page.readId, listingId: lead.listingId } });
+  });
+
+  it('cancels a pending preview and dismisses its late identifier without stealing the replacement review', async () => {
+    const view = setup(); await search(view);
+    const slow = deferred();
+    view.replies.prepare_vacancy_read = slow.promise;
+    view.button('Review next page').click();
+    view.button('Back to search results').click();
+    view.replies.prepare_vacancy_read = detailReview;
+    view.button('Review detail request').click(); await flush();
+    const confirm = view.button('Read details with Panta'); confirm.focus();
+    slow.resolve(nextReview); await flush();
+    expect(document.activeElement).toBe(confirm);
+    expect(calls(view, 'dismiss_vacancy_read')).toEqual([['dismiss_vacancy_read', { input: { goalId: goal, reviewId: nextReview.reviewId } }]]);
+    expect(calls(view, 'confirm_vacancy_read')).toHaveLength(1);
+  });
+
+  it('counts completed pages separately from combined observations and uses original read for overlapping rows', async () => {
+    const view = setup(); view.replies.confirm_vacancy_read = initial; await search(view);
+    view.replies.prepare_vacancy_read = nextReview;
+    view.button('Review next page').click(); await flush();
+    view.replies.confirm_vacancy_read = { ...page, readId: nextReview.reviewId, receivedAt: secondAt, leads: [{ ...lead, title: 'Later overlapping version' }, second],
+      loaded: 2, hasMore: true, canReadNext: false, canReadDetail: false, duplicates: 1 };
+    view.button('Read next page with Panta').click(); await flush();
+    expect(view.root.textContent).toContain('2 pages read');
+    expect(view.root.textContent).toContain('Latest page');
+    expect(view.root.textContent).toContain('2 matching leads');
+    expect(view.root.textContent).toContain('Panta reported another page');
+    expect(view.root.textContent).toContain(lead.title);
+    expect(view.root.textContent).not.toContain('Later overlapping version');
+    const original = [...view.root.querySelectorAll('article')].find(row => row.textContent?.includes(lead.title))!;
+    const added = [...view.root.querySelectorAll('article')].find(row => row.textContent?.includes(second.title))!;
+    expect(original.textContent).toContain(at);
+    expect(added.textContent).toContain(secondAt);
+    expect(view.root.textContent).toContain(unresolved.title);
+    [...original.querySelectorAll('button')].find(b => b.textContent === 'Save with this goal')!.click(); await flush();
+    expect(calls(view, 'keep_goal_vacancy').at(-1)?.[1]).toEqual({ input: { goalId: goal, readId: page.readId, listingId: lead.listingId } });
+    expect(view.root.textContent).not.toContain('Review next page');
+  });
+
+  it('keeps the first page and its reported time on a failed second read and returns to the retry control', async () => {
+    const view = setup(); await search(view);
+    view.replies.prepare_vacancy_read = nextReview;
+    view.button('Review next page').click(); await flush();
+    view.replies.confirm_vacancy_read = { ...page, readId: nextReview.reviewId, status: 'failed', receivedAt: secondAt,
+      errorCode: 'timeout', leads: [], canReadNext: false, canReadDetail: false, canRetry: true,
+      loaded: null, excluded: null, unresolved: null, duplicates: null };
+    view.button('Read next page with Panta').click(); await flush();
+    expect(view.root.textContent).toContain('1 page read');
+    expect(view.root.textContent).toContain('Latest page');
+    expect(view.root.textContent).toContain(at);
+    expect(view.root.textContent).toContain(lead.title);
+    view.replies.prepare_vacancy_read = { ...nextReview, reviewId: 'retry:2', retry: true };
+    view.button('Review retry').click(); await flush();
+    view.button('Back to search results').click(); await flush();
+    expect(document.activeElement).toBe(view.button('Review retry'));
+    expect(calls(view, 'confirm_vacancy_read')).toHaveLength(2);
+  });
+});
+
+describe('open-search review keyboard custody and empty continuation', () => {
+  const followUp = { ...review, reviewId: 'page:2', operation: 'next_page', fields: [...fields, { name: 'offset', value: '7' }] };
+  function edge(target: HTMLElement, type: 'keydown' | 'keyup', key: string, repeat = false) {
+    return target.dispatchEvent(new KeyboardEvent(type, { key, code: key === ' ' ? 'Space' : 'Enter',
+      repeat, bubbles: true, cancelable: true }));
+  }
+  it('describes an empty second page without claiming the earlier search contains no matches', async () => {
+    const view = setup(); await search(view);
+    view.replies.prepare_vacancy_read = followUp;
+    view.button('Review next page').click(); await flush();
+    view.replies.confirm_vacancy_read = { ...page, readId: followUp.reviewId, status: 'empty', leads: [], loaded: 0,
+      hasMore: false, canReadNext: false, canReadDetail: false };
+    view.button('Read next page with Panta').click(); await flush();
+    expect(view.root.textContent).toContain('No listings returned on the latest page');
+    expect(view.root.textContent).not.toContain('No listings returned for this search');
+    expect(view.root.textContent).toContain(lead.title);
+    expect(view.root.textContent).toContain('2 pages read');
+    expect(view.root.textContent).toContain('1 matching lead kept in view');
+  });
+
+  it.each(['Enter', ' '])('holds %s through Back restoration and requires a newly pressed key for another review', async key => {
+    const view = setup(); await search(view);
+    view.replies.prepare_vacancy_read = followUp;
+    view.button('Review next page').click(); await flush();
+    const back = view.button('Back to search results');
+    back.focus();
+    expect(edge(back, 'keydown', key)).toBe(true);
+    // jsdom does not implement native button activation; represent that
+    // activation once, then probe the remainder of the same held press.
+    back.click(); await flush();
+    const restored = view.button('Review next page');
+    expect(document.activeElement).toBe(restored);
+    expect(edge(restored, 'keydown', key, true)).toBe(false);
+    const released = edge(restored, 'keyup', key);
+    if (key === ' ') expect(released).toBe(false);
+    expect(calls(view, 'prepare_vacancy_read')).toHaveLength(2);
+    expect(calls(view, 'confirm_vacancy_read')).toHaveLength(1);
+    view.replies.prepare_vacancy_read = { ...followUp, reviewId: 'page:3' };
+    expect(edge(restored, 'keydown', key)).toBe(true);
+    expect(edge(restored, 'keyup', key)).toBe(true);
+    restored.click(); await flush();
+    expect(view.button('Read next page with Panta')).toBeTruthy();
+    expect(calls(view, 'prepare_vacancy_read')).toHaveLength(3);
+  });
+
+  it('does not focus the new review if the waiting reader moved to a different workspace control', async () => {
+    const view = setup(); await search(view);
+    const slow = deferred(); view.replies.prepare_vacancy_read = slow.promise;
+    view.button('Review next page').click();
+    const outside = document.body.appendChild(document.createElement('button'));
+    outside.textContent = 'Other workspace action'; outside.focus();
+    slow.resolve(followUp); await flush();
+    expect(document.activeElement).toBe(outside);
+    expect(view.button('Read next page with Panta')).toBeTruthy();
+    expect(calls(view, 'confirm_vacancy_read')).toHaveLength(1);
+  });
+});
+
+describe('physical Tab reveal for open-search actions', () => {
+  function tabTo(target: HTMLElement) {
+    document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', {
+      key: 'Tab', code: 'Tab', bubbles: true, cancelable: true,
+    }));
+    target.focus();
+    target.dispatchEvent(new KeyboardEvent('keyup', { key: 'Tab', code: 'Tab', bubbles: true }));
+  }
+  function clipped(button: HTMLButtonElement) {
+    // Set the measured longhands explicitly in the DOM test environment.
+    button.style.outlineWidth = '3px';
+    button.style.outlineStyle = 'solid';
+    button.style.outlineOffset = '3px';
+    expect(getComputedStyle(button).outlineWidth).toBe('3px');
+    expect(getComputedStyle(button).outlineOffset).toBe('3px');
+    vi.spyOn(button, 'getBoundingClientRect').mockReturnValue(
+      new DOMRect(30, window.innerHeight - 51, 200, 48));
+  }
+  it('reveals the full ring after native Tab without replacing or refocusing the action', async () => {
+    const view = setup(); await search(view);
+    const next = view.button('Review next page');
+    clipped(next);
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    const queue: FrameRequestCallback[] = [];
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => { queue.push(callback); return queue.length; });
+    tabTo(next);
+    expect(document.activeElement).toBe(next);
+    expect(queue.length).toBeGreaterThanOrEqual(1);
+    expect(scroll).not.toHaveBeenCalled();
+    for (const callback of queue.splice(0)) callback(0);
+    expect(scroll).toHaveBeenCalledWith({ top: window.scrollY + 7, behavior: 'instant' });
+    expect(document.activeElement).toBe(next);
+    expect(calls(view, 'prepare_vacancy_read')).toHaveLength(1);
+  });
+
+  it.each(['outside', 'wheel', 'visible'])('does not reposition a later %s reading choice', async scenario => {
+    const view = setup(); await search(view);
+    const next = view.button('Review next page');
+    if (scenario !== 'visible') clipped(next);
+    else vi.spyOn(next, 'getBoundingClientRect').mockReturnValue(new DOMRect(30, 50, 200, 48));
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    const queue: FrameRequestCallback[] = [];
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => { queue.push(callback); return queue.length; });
+    let outside: HTMLButtonElement | undefined;
+    tabTo(next);
+    if (scenario === 'outside') {
+      outside = document.body.appendChild(document.createElement('button'));
+      outside.focus();
+    } else if (scenario === 'wheel') {
+      next.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 100 }));
+    }
+    for (const callback of queue.splice(0)) callback(0);
+    expect(scroll).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(outside ?? next);
+  });
+});

@@ -104,8 +104,18 @@
 @container (min-width: 25rem) {
   .panta-fields .selected-filter { display: none; }
 }
-.panta-fields + div, .panta-review > .actions, .panta-fields > .actions { margin-block-start: 1.25rem; }
+.saved-panta-criteria + div, .panta-review > .actions, .panta-fields > .actions { margin-block-start: 1.25rem; }
 .panta-review > p { max-width: 70ch; }
 @media (max-width: 44rem) {
   .goal-panta .vacancy-filters { grid-template-columns: minmax(0, 1fr); gap: 0; }
 }
+
+.saved-panta-criteria { margin-block-start: 1.25rem; padding-block-start: 1rem; border-block-start: 1px solid var(--border); min-width: 0; }
+.saved-panta-criteria[hidden] { display: none; }
+.saved-panta-criteria h4 { margin-block-start: .9rem; }
+.saved-panta-criteria > .actions { margin-block-start: .75rem; align-items: flex-start; }
+.saved-panta-criteria .actions { min-width: 0; }
+.saved-panta-criteria .vacancy-facts dd { white-space: pre-wrap; }
+
+.panta-coverage { border-block: 1px solid var(--border); padding-block: .85rem; margin-block: 1.25rem; }
+.panta-coverage > p { margin-block: .45rem; max-width: 70ch; }

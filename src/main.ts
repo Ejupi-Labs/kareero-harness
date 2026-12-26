@@ -50,6 +50,7 @@ import type { SearchAdapter } from './local-search';
 import { nativeVerifiedOpenings } from './native-verified-openings';
 import { openPersonGoal, type RetainedSearchEntry, type SavedGoalFeatureEntry } from './retained-search-entry';
 import { mountVacancySearch } from './vacancy-search';
+import { createCurrentPantaForms } from './current-panta-form';
 import { mountLocalSearchSchedule } from './local-search-schedule';
 import type { VacancyAdapter } from './vacancy-reads';
 import type { ProfileAdapter } from './local-profile-facts';
@@ -109,6 +110,7 @@ type Options = {
 };
 export function mountApp(root: HTMLElement, options: Options = {}): { dispose(): void; listRetainedCollections(): ReturnType<RetainedSearchEntry['list']> } {
   const adapter = options.adapter ?? createGoalAdapter();
+  const currentPantaForms = createCurrentPantaForms();
   const makeId = options.makeId ?? newGoalId;
   const agentAdapter = options.agentAdapter ?? createAgentAdapter();
   const onlineDiscovery = options.onlineDiscovery ?? createOnlineDiscovery();
@@ -174,7 +176,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   let mountedEntry: RetainedSearchEntry | undefined;
   let mountedVerifiedChild: VerifiedChild | undefined;
   let mountedFollowedCompanies: SavedGoalFeatureEntry<'followed_companies'> | undefined;
-  let mountedSearchGoal: string | null = null;
+  let mountedSearchGoal: GoalSummary | null = null;
   let leavingGoal = false;
   let checkCvWordingLeave: (() => true | Promise<boolean>) | undefined;
   const localCvOrder = new Map<string, LocalOrderIntent>();
@@ -342,7 +344,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       mountedFollowedCompanies = companyEntry;
     }
     const searchGoal = route.kind === 'detail' && route.state === 'ready' ? route.goal ?? null : null;
-    if (searchGoal && searchGoal.id === mountedSearchGoal) {
+    if (searchGoal && searchGoal.id === mountedSearchGoal?.id && searchGoal.createdAt === mountedSearchGoal.createdAt) {
       restoreFocus(focus);
       return;
     }
@@ -575,13 +577,14 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       const entry = place('.listing-entry');
       goalListings = mountGoalBrowserListings(place('.browser-shelf'), searchGoal.id, inboxApi, openInbox, entry);
       goalManualListings = mountGoalManualListings(place('.manual-shelf'), searchGoal.id, manualApi, () => openListingRoute('listings'), entry);
-      vacancies = mountVacancySearch(place('.goal-panta'), searchGoal.id, options.vacancyAdapter, undefined, place('.panta-shelf'), mountedEntry);
+      vacancies = mountVacancySearch(place('.goal-panta'), searchGoal.id, options.vacancyAdapter, undefined, place('.panta-shelf'), mountedEntry,
+        { goal: searchGoal, form: currentPantaForms.open(searchGoal) });
       if (route.kind === 'detail') for (const name of route.expandedSources ?? []) {
         const group = content.querySelector<HTMLDetailsElement>('.' + name + ' .saved-group');
         if (group) group.open = true;
       }
       schedule = mountLocalSearchSchedule(place('.local-search-schedule'), searchGoal);
-      mountedSearchGoal = searchGoal.id;
+      mountedSearchGoal = searchGoal;
       search.mount(place('.goal-search-host'), searchGoal);
     }
     if (position.top !== undefined && doc.scrollingElement) doc.scrollingElement.scrollTop = position.top;
@@ -856,7 +859,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       onUseSaved: item => {
         if (item.goalId === from.goal.id) back({ kind: 'record_vacancy_search', vacancyId: item.vacancyId });
       },
-    }, undefined, page.entry);
+    }, undefined, page.entry, { goal: from.goal, form: currentPantaForms.open(from.goal) });
     const scope = { goalId: from.goal.id, vacancyId: tool.vacancyId };
     if (tool.kind === 'assessment') return mountVacancyAssessment(child, scope, () => back());
     const packet = mountApplicationPacket(child, scope, () => back(), undefined, item => {
@@ -1251,7 +1254,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       target.closest('.today-summary, .today-destinations, .goal-editor, .app-header, [data-action="back-detail"], ' +
         '.goal-heading, .goal-task, .saved-group > summary, .saved-rows > .button, .saved-actions, ' +
         '.saved-pagination, .vacancy-saved-row, .goal-shortlist > .campaign-shortlist, ' +
-        '.panta-start, .goal-panta .panta-fields, .goal-panta .panta-review, .listing-workspace, ' +
+        '.panta-start, .vacancy-search .panta-fields, .vacancy-search .panta-review, .listing-workspace, ' +
         '.agent-heading, .agent-saved');
     const preserve = target instanceof HTMLElement && restoringReadingPosition(target);
     // A shortlist retry lands at the heading once. It must not scroll back there after publication.
@@ -1275,6 +1278,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     if (route.kind === 'agent-tool' && route.tool.kind === 'panta') return agentTool?.listRetainedCollections?.() ?? null;
     return null;
   }, dispose() {
+    currentPantaForms.dispose();
     unconfirmedAssessments.clear();
     schedule?.dispose();
     disposed = true;
