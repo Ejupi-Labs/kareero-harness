@@ -614,8 +614,11 @@ describe('leaving a goal with application edits', () => {
       return panel;
     }
     function sourceStates() {
-      return ['browser-shelf', 'manual-shelf', 'panta-shelf'].map(name =>
-        action(view.root, '.' + name + ' .saved-group > button').getAttribute('aria-expanded'));
+      const pantaShelf = view.root.querySelector<HTMLElement>('.panta-shelf')!;
+      if (pantaShelf.hidden) expect(pantaShelf.querySelector('.saved-group')).toBeNull();
+      return [view.browserShelf().toggle.getAttribute('aria-expanded'),
+        action(view.root, '.manual-shelf .saved-group > button').getAttribute('aria-expanded'),
+        pantaShelf.hidden ? 'false' : action(pantaShelf, '.saved-group > button').getAttribute('aria-expanded')];
     }
     async function arriveAndReturn(exit: GoalExit, states: ReturnType<typeof sourceStates>) {
       const heading = view.root.querySelector('h1');
@@ -648,6 +651,30 @@ describe('leaving a goal with application edits', () => {
     expect(discard[0].textContent).toMatch(/leave|continue|open/i);
     expect(discard[0].textContent).not.toMatch(/go back|version/i);
     return { keep, discard: discard[0] };
+  }
+
+  type ReturnCode = 'Enter' | 'NumpadEnter';
+  function returnKey(target: HTMLElement, type: 'keydown' | 'keyup', code: ReturnCode, shiftKey = false) {
+    return target.dispatchEvent(new KeyboardEvent(type, { key: 'Enter', code, shiftKey,
+      location: code === 'NumpadEnter' ? 3 : 0, repeat: false, bubbles: true, cancelable: true }));
+  }
+  async function activateReturn(target: HTMLButtonElement, code: ReturnCode, shiftKey = false) {
+    target.focus();
+    const allowed = returnKey(target, 'keydown', code, shiftKey);
+    if (allowed) target.click(); // Represent the ordinary activation default absent from jsdom.
+    await settle();
+    return allowed;
+  }
+  function tabToDiscard(choice: ReturnType<typeof decision>) {
+    expect(document.activeElement).toBe(choice.keep);
+    expect(choice.keep.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', code: 'Tab', bubbles: true, cancelable: true }))).toBe(true);
+    choice.discard.focus();
+    choice.discard.dispatchEvent(new KeyboardEvent('keyup', { key: 'Tab', code: 'Tab', bubbles: true }));
+  }
+  function shiftEdge(target: HTMLElement, down: boolean) {
+    target.dispatchEvent(new KeyboardEvent(down ? 'keydown' : 'keyup', {
+      key: 'Shift', code: 'ShiftLeft', shiftKey: down, bubbles: true,
+    }));
   }
 
   it.each(exits.flatMap(exit => [false, true].map(collapsed => ({ exit, collapsed }))))(
@@ -809,6 +836,143 @@ describe('leaving a goal with application edits', () => {
     expect(field(panel, motivation).value).toBe(answer);
     f.noEffects();
   });
+
+  function deliveryPeer() {
+    const peer = capturedApplicationPeer(true);
+    const native = peer.native.getMockImplementation()!;
+    const historyRead = vi.fn(async () => []);
+    peer.native.mockImplementation((name, args) => name === 'list_application_history' ? historyRead() : native(name, args));
+    return { peer, historyRead };
+  }
+
+  async function openDelivery(visit: Awaited<ReturnType<typeof goalVisit>>) {
+    const packet = await visit.openBrowser();
+    await press(historyRow(packet, version2));
+    assertSaved(visit.view, version2);
+    await press(button(visit.view.panel(), 'Review application'));
+    expect(visit.view.root.querySelector(panelSelector)).toBeNull();
+    const child = visit.view.root.querySelector<HTMLElement>('.application-send')!;
+    expect(child?.querySelector('h2')?.textContent).toBe('Review application');
+    expect(field(child, 'Message').value).toBe('');
+    expect(button(child, 'Preview documents and destination')).toBeDefined();
+    return child;
+  }
+
+  it('leaves the live, pristine Review application child of the exact saved Browser packet', async () => {
+    const { peer, historyRead } = deliveryPeer();
+    const f = await goalVisit(peer);
+    const child = await openDelivery(f);
+    expect(historyRead).toHaveBeenCalledTimes(1);
+    const states = f.sourceStates();
+    await press(button(f.view.root, 'Open agent session'));
+    expect(child.isConnected).toBe(false);
+    expect(buttons(f.view.root, 'Keep editing')).toHaveLength(0);
+    await f.arriveAndReturn('Open agent session', states);
+    expect(peer.calls.filter(([name]) => packetCommands.includes(name))).toEqual([contextRequest, getRequest(version2)]);
+    expect(peer.requestsBy('update_goal_agent_session')).toEqual([]);
+    expect(historyRead).toHaveBeenCalledTimes(1);
+    expect(peer.unexpected).toEqual([]);
+  });
+
+  it('invalidates an approved departure if the saved application child returns before the local check finishes', async () => {
+    const { peer, historyRead } = deliveryPeer();
+    let release!: (result: WithdrawResult) => void;
+    const deferred = new Promise<WithdrawResult>(resolve => { release = resolve; });
+    const withdraw = vi.fn<SearchAdapter['withdraw']>(() => deferred);
+    const start = vi.fn<SearchAdapter['start']>(async () => ({ status: 'unavailable' }));
+    const search: SearchAdapter = { withdraw, start, get: async () => ({ status: 'absent' }),
+      prepare: async () => ({ status: 'review', review: { reviewId: requestId, goalId: goal.id,
+        tool: 'local_listing_fixture_v1', fixtureInput: { title: goal.title, aim: goal.aim } } }) };
+    const f = await goalVisit(peer, search);
+    const local = f.view.root.querySelector<HTMLElement>('.goal-search-host')!;
+    await press(button(local, 'Prepare search'));
+    await press(button(local, 'Review search'));
+    const child = await openDelivery(f);
+    try {
+      await press(button(f.view.root, 'Open agent session'));
+      expect(withdraw).toHaveBeenCalledExactlyOnceWith({ reviewId: requestId });
+      f.stayed();
+      await press(button(child, 'Back to saved packet'));
+      expect(child.isConnected).toBe(false);
+      assertSaved(f.view, version2);
+    } finally { release({ status: 'withdrawn' }); await settle(); }
+    f.stayed();
+    assertSaved(f.view, version2);
+    expect(start).not.toHaveBeenCalled();
+    expect(historyRead).toHaveBeenCalledTimes(1);
+    expect(peer.calls.filter(([name]) => packetCommands.includes(name))).toEqual([contextRequest, getRequest(version2)]);
+    expect(peer.unexpected).toEqual([]);
+  });
+
+  it.each(['heading Return', 'first discard keypad Enter'] as const)(
+    'keeps the physical %s through a modifier reset, focus traversal and release', async owner => {
+      const peer = capturedApplicationPeer();
+      const native = peer.native.getMockImplementation()!;
+      const localSearch = vi.fn(async () => ({ ...peer.session(), revision: peer.session().revision + 1 }));
+      peer.native.mockImplementation((name, args) => {
+        if (name === 'update_goal_agent_session') {
+          expect(args).toEqual({ input: { goalId: goal.id, requestId, expectedRevision: peer.session().revision,
+            action: { kind: 'search_saved_vacancies', terms: 'local field notes' } } });
+          return localSearch();
+        }
+        return native(name, args);
+      });
+      const f = await goalVisit(peer);
+      const browser = await f.openBrowser();
+      const twoPackets = owner === 'first discard keypad Enter';
+      const pantaPanel = twoPackets ? await f.openPanta() : null;
+      setText(browser, motivation, answer);
+      if (pantaPanel) setText(pantaPanel, motivation, laterAnswer);
+      const opener = button(f.view.root, 'Search saved vacancies');
+      const held: ReturnCode = twoPackets ? 'NumpadEnter' : 'Enter';
+      const other: ReturnCode = twoPackets ? 'Enter' : 'NumpadEnter';
+      const currentDecision = () => {
+        const browserOwnsFocus = browser.contains(document.activeElement);
+        return decision(f.view.root, browserOwnsFocus ? browser : pantaPanel!, browserOwnsFocus ? listing.payload.title : pantaTitle);
+      };
+      if (twoPackets) {
+        await press(opener);
+        const first = currentDecision();
+        tabToDiscard(first);
+        expect(await activateReturn(first.discard, held)).toBe(true);
+        expect(browser.isConnected && pantaPanel!.isConnected).toBe(true);
+      } else expect(await activateReturn(opener, held)).toBe(true);
+      f.stayed();
+      const next = currentDecision();
+      tabToDiscard(next);
+      shiftEdge(next.discard, true);
+      expect(await activateReturn(next.discard, held, true)).toBe(false);
+      shiftEdge(next.discard, false);
+      returnKey(next.discard, 'keyup', other);
+      expect(await activateReturn(next.discard, held)).toBe(false);
+      f.stayed();
+      expect(field(browser, motivation).value).toBe(answer);
+      if (pantaPanel) expect(field(pantaPanel, motivation).value).toBe(laterAnswer);
+
+      if (!twoPackets) returnKey(next.discard, 'keyup', held);
+      const accepted = twoPackets ? other : held;
+      expect(await activateReturn(next.discard, accepted)).toBe(true);
+      const terms = field(f.view.root, 'Search terms for saved vacancies');
+      expect(document.activeElement).toBe(terms);
+      setText(f.view.root, 'Search terms for saved vacancies', 'local field notes');
+      returnKey(terms, 'keydown', held);
+      if (twoPackets) returnKey(terms, 'keydown', other);
+      await settle();
+      expect(localSearch).not.toHaveBeenCalled();
+      returnKey(terms, 'keyup', accepted);
+      if (twoPackets) {
+        returnKey(terms, 'keydown', held);
+        expect(localSearch).not.toHaveBeenCalled();
+        returnKey(terms, 'keyup', held);
+      }
+      returnKey(terms, 'keydown', accepted);
+      await settle();
+      expect(localSearch).toHaveBeenCalledTimes(1);
+      returnKey(terms, 'keyup', accepted);
+      expect(peer.requestsBy('save_application_packet')).toEqual([]);
+      expect(peer.unexpected).toEqual([]);
+    },
+  );
 
   it.each(['failed search withdrawal', 'replaced exit and later answers'] as const)(
     'keeps the packet when asynchronous departure meets %s', async scenario => {
