@@ -147,7 +147,7 @@ pub(super) fn read_completion<W: Eq + Serialize + serde::de::DeserializeOwned>(
                 reservation.request.operation_id,
                 reservation.request.binding.file_version_id,
                 reservation.attempt_id,
-                MAX_RECORD_BYTES
+                i64::try_from(MAX_RECORD_BYTES).checked()?
             ],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
@@ -176,7 +176,7 @@ pub(super) fn recorded_reservation(
         .query_row(
             "SELECT payload FROM inspection_reservations WHERE ordinal=1 AND phase=2
          AND operation=?1 AND length(CAST(payload AS BLOB))<=?2",
-            params![operation, MAX_RECORD_BYTES],
+            params![operation, i64::try_from(MAX_RECORD_BYTES).checked()?],
             |row| row.get(0),
         )
         .checked()?;
