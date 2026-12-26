@@ -30,7 +30,7 @@ import {
   validateRecoveredCapture,
   type CapturedPacketEntry,
 } from './captured-packet';
-import { followPacketVisit, updatePacketStatus } from './application-packet-visit';
+import { followPacketVisit, updatePacketStatus, updateUnselectedPacketText } from './application-packet-visit';
 import { focusWithoutMovingReadingPosition, focusWorkspaceControl, revealWorkspaceControl } from './workspace-focus';
 
 let nextPacketLabel = 0;
@@ -57,6 +57,7 @@ export function mountApplicationPacket(
   let context: PacketContext, draft: PacketDraft;
   let verifiedManualHistory: PacketContext['history'] | undefined;
   let manualSavedHeading: HTMLHeadingElement | undefined;
+  let cancelManualSavedHeading: (() => void) | undefined;
   // An operation already read in this visit must always return the same frozen copy.
   const observedManualVersions = new Map<string, Saved>();
   let preview: Preview | null = null, saved: Saved | null = null;
@@ -1157,12 +1158,19 @@ export function mountApplicationPacket(
       !matchesSavedRow(value, row)) ?? false;
   }
   function updateManualSavedHeading() {
-    if (!saved || !manualSavedHeading || !visibleManualPacket(manualSavedHeading)) return;
-    const text = manualSavedHeading.firstChild;
-    const prefix = manualSavedPrefix(saved);
-    const label = manualSavedLabel(saved);
-    if (text instanceof Text && text.data.startsWith(prefix) && text.data !== prefix + label)
-      text.replaceData(prefix.length, text.length - prefix.length, label);
+    cancelManualSavedHeading?.();
+    cancelManualSavedHeading = undefined;
+    const value = saved, heading = manualSavedHeading;
+    if (!value || !heading || !visibleManualPacket(heading)) return;
+    const text = heading.firstChild;
+    const prefix = manualSavedPrefix(value);
+    if (!(text instanceof Text) || !text.data.startsWith(prefix) || text.data === prefix + manualSavedLabel(value)) return;
+    cancelManualSavedHeading = updateUnselectedPacketText(heading, () => {
+      if (!alive || saved !== value || manualSavedHeading !== heading ||
+          heading.firstChild !== text || !visibleManualPacket(heading)) return;
+      const label = manualSavedLabel(value);
+      if (text.data !== prefix + label) text.replaceData(prefix.length, text.length - prefix.length, label);
+    });
   }
   function draw(focus: boolean | 'saved receipt' = false) {
     if (!alive) return;
@@ -1170,6 +1178,8 @@ export function mountApplicationPacket(
     confirmation = null;
     departureFrom = null;
     enteredTitleHeading = undefined;
+    cancelManualSavedHeading?.();
+    cancelManualSavedHeading = undefined;
     manualSavedHeading = undefined;
     const panel = el('section');
     panel.className = captured ? 'packet-editor captured-packet' : 'packet-editor';
@@ -1438,6 +1448,8 @@ export function mountApplicationPacket(
     dispose() {
       alive = false;
       observedManualVersions.clear();
+      cancelManualSavedHeading?.();
+      cancelManualSavedHeading = undefined;
       confirmation?.remove();
       confirmation = departureFrom = null;
       activationLifetime.abort();
