@@ -404,7 +404,10 @@ async fn authorized_page_has_one_first_poll_and_one_arrival_across_concurrent_la
             let deadline = Instant::now() + Duration::from_secs(8);
             loop {
                 let completed = done.load(Ordering::Acquire);
-                assert!(Instant::now() < deadline, "receiver expired before cold reads");
+                assert!(
+                    Instant::now() < deadline,
+                    "receiver expired before cold reads"
+                );
                 match listener.accept() {
                     Ok((mut socket, _)) => {
                         socket.set_nonblocking(false).unwrap();
