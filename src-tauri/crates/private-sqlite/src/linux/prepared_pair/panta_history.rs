@@ -73,6 +73,34 @@ const TABLES: &[(&str, &str)] = &[
     ),
 ];
 
+const INDEXED_COLLECTIONS: &str = "CREATE TABLE retained_collections (
+        collection TEXT PRIMARY KEY NOT NULL CHECK(length(collection)=36),
+        goal TEXT NOT NULL CHECK(length(goal)=36),
+        brief TEXT NOT NULL UNIQUE CHECK(length(brief)=36),
+        provider TEXT NOT NULL CHECK(provider='Panta'),
+        header BLOB NOT NULL CHECK(length(header) BETWEEN 1 AND 4096),
+        created INTEGER NOT NULL CHECK(created>=0),
+        removed INTEGER NOT NULL DEFAULT 0 CHECK(removed IN (0,1)),
+        CHECK((removed=0 AND substr(header,1,1)<>X'00') OR
+            (removed=1 AND length(header)=53 AND substr(header,1,5)=X'004b524601'
+             AND substr(header,6,16)<>X'00000000000000000000000000000000'))
+    ) STRICT";
+
+const ACTIVE_INDEX_NAME: &str = "active_collections_by_goal";
+const ACTIVE_INDEX: &str = "CREATE INDEX active_collections_by_goal ON retained_collections(goal,created,collection) WHERE removed=0";
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Layout {
+    Prior,
+    Indexed,
+}
+
+impl Layout {
+    fn indexed(self) -> bool {
+        self == Self::Indexed
+    }
+}
+
 const INDEXES: &[(&str, &str, Option<&str>)] = &[
     (
         "one_in_flight",
@@ -129,11 +157,81 @@ const CHANGES: &[&str] = &[
         VALUES (?1,?2,?3,?4,'in_flight',0,3)",
     "INSERT INTO retained_collections(collection,goal,brief,provider,header,created) VALUES (?1,?2,?3,'Panta',?4,?5)",
     "INSERT INTO collection_attempts(collection,consent,ordinal,origin) VALUES (?1,?2,1,?3)",
-    "INSERT INTO retained_outcomes(consent,format,observed,outcome,digest) SELECT ?1,1,?2,?3,?4 WHERE EXISTS(SELECT 1 FROM attempts a JOIN collection_attempts l ON a.consent=l.consent WHERE a.consent=?1 AND a.state='in_flight' AND a.started<=?2 AND l.ordinal=1)",
+    INSERT_OUTCOME,
     "UPDATE provider SET last_clock=?1 WHERE singleton=1",
-    "UPDATE attempts SET state=?1,retry_at=?2 WHERE consent=?3 AND state='in_flight'",
-    "UPDATE provider SET last_clock=?1,hold_until=max(hold_until,?2) WHERE singleton=1",
+    SETTLE_ATTEMPT,
+    SETTLE_PROVIDER,
 ];
+
+const INSERT_OUTCOME: &str = "INSERT INTO retained_outcomes(consent,format,observed,outcome,digest) SELECT ?1,1,?2,?3,?4 WHERE EXISTS(SELECT 1 FROM attempts a JOIN collection_attempts l ON a.consent=l.consent WHERE a.consent=?1 AND a.state='in_flight' AND a.started<=?2 AND l.ordinal=1)";
+const SETTLE_ATTEMPT: &str =
+    "UPDATE attempts SET state=?1,retry_at=?2 WHERE consent=?3 AND state='in_flight'";
+const SETTLE_PROVIDER: &str =
+    "UPDATE provider SET last_clock=?1,hold_until=max(hold_until,?2) WHERE singleton=1";
+const INDEXED_INSERT_OUTCOME: &str =
+    "INSERT INTO retained_outcomes(consent,format,observed,outcome,digest) SELECT ?1,1,?2,?3,?4
+     WHERE EXISTS(SELECT 1 FROM attempts a JOIN collection_attempts l ON a.consent=l.consent
+        JOIN retained_collections c ON c.collection=l.collection
+        WHERE a.consent=?1 AND a.state='in_flight' AND a.started<=?2 AND l.ordinal=1 AND c.removed=0)";
+const INDEXED_SETTLE_ATTEMPT: &str =
+    "UPDATE attempts SET state=?1,retry_at=?2 WHERE consent=?3 AND state='in_flight'
+     AND NOT EXISTS(SELECT 1 FROM collection_attempts l JOIN retained_collections c ON c.collection=l.collection
+        WHERE l.consent=?3 AND c.removed=1)";
+
+pub(super) fn indexed_accounting_statement(sql: &str) -> &str {
+    if sql
+        .split_ascii_whitespace()
+        .eq(SETTLE_ATTEMPT.split_ascii_whitespace())
+    {
+        INDEXED_SETTLE_ATTEMPT
+    } else if sql
+        .split_ascii_whitespace()
+        .eq(INSERT_OUTCOME.split_ascii_whitespace())
+    {
+        INDEXED_INSERT_OUTCOME
+    } else {
+        sql
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct PantaFirstIdentity {
+    pub goal: Uuid,
+    pub collection: Uuid,
+    pub brief: Uuid,
+    pub consent: Uuid,
+    pub started: i64,
+    pub operation: [u8; 32],
+    pub origin: [u8; 32],
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct PantaOutcomeWitness {
+    pub observed: i64,
+    pub digest: [u8; 32],
+}
+
+#[derive(Clone)]
+pub struct PantaForget {
+    pub first: PantaFirstIdentity,
+    pub header: Vec<u8>,
+    pub outcome: Option<PantaOutcomeWitness>,
+    pub marker: [u8; 53],
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum PantaRemovedAccounting {
+    Finished { hold_until: i64 },
+    Retryable { retry_at: i64, hold_until: i64 },
+}
+
+#[derive(Clone, Debug)]
+pub struct PantaRemovedSettlement {
+    pub first: PantaFirstIdentity,
+    pub marker: [u8; 53],
+    pub observed: i64,
+    pub accounting: PantaRemovedAccounting,
+}
 
 pub(super) fn reserved(store: &PrivateStore<'_>) -> bool {
     store.directory_name == DIRECTORY && store.leaf_name == MAIN
@@ -167,13 +265,17 @@ fn bootstrap(context: AuthContext<'_>) -> Authorization {
             CreateIndex {
                 index_name,
                 table_name,
-            } if INDEXES
-                .iter()
-                .any(|(i, t, _)| *i == index_name && *t == table_name) =>
+            } if (index_name == ACTIVE_INDEX_NAME && table_name == "retained_collections")
+                || INDEXES
+                    .iter()
+                    .any(|(i, t, _)| *i == index_name && *t == table_name) =>
             {
                 return Allow;
             }
-            Reindex { index_name } if INDEXES.iter().any(|(i, _, _)| *i == index_name) => {
+            Reindex { index_name }
+                if index_name == ACTIVE_INDEX_NAME
+                    || INDEXES.iter().any(|(i, _, _)| *i == index_name) =>
+            {
                 return Allow;
             }
             Insert {
@@ -232,6 +334,7 @@ fn create(
     db: &mut Connection,
     binding: &[u8; 32],
     first: &Uuid,
+    layout: Layout,
 ) -> Result<(), PrivateStoreUnavailable> {
     db.authorizer(Some(domain_read))?;
     require(
@@ -241,13 +344,16 @@ fn create(
             && integer(db, "SELECT count(*) FROM main.sqlite_schema")? == 0,
     )?;
     db.authorizer(Some(bootstrap))?;
-    for (_, sql) in TABLES {
-        db.execute(sql, [])?;
+    for (name, sql) in TABLES {
+        db.execute(table_definition(layout, name, sql), [])?;
     }
     for (_, _, sql) in INDEXES {
         if let Some(sql) = sql {
             db.execute(sql, [])?;
         }
+    }
+    if layout.indexed() {
+        db.execute(ACTIVE_INDEX, [])?;
     }
     db.execute_batch("PRAGMA main.application_id=1263554132; PRAGMA main.user_version=3")?;
     require(db.execute("INSERT INTO provider VALUES (1,0,0)", [])? == 1)?;
@@ -259,29 +365,59 @@ fn create(
     )
 }
 
-fn definitions(db: &Connection) -> Result<(), PrivateStoreUnavailable> {
+fn table_definition<'a>(layout: Layout, name: &str, prior: &'a str) -> &'a str {
+    if layout.indexed() && name == "retained_collections" {
+        INDEXED_COLLECTIONS
+    } else {
+        prior
+    }
+}
+
+fn definitions(db: &Connection) -> Result<Layout, PrivateStoreUnavailable> {
     require(
         integer(db, "PRAGMA main.application_id")? == APPLICATION
-            && integer(db, "PRAGMA main.user_version")? == 3
-            && integer(db, "SELECT count(*) FROM main.sqlite_schema")?
-                == (TABLES.len() + INDEXES.len()) as i64,
+            && integer(db, "PRAGMA main.user_version")? == 3,
     )?;
+    let objects = integer(db, "SELECT count(*) FROM main.sqlite_schema")?;
+    let prior = (TABLES.len() + INDEXES.len()) as i64;
+    let layout = if objects == prior {
+        Layout::Prior
+    } else if objects == prior + 1 {
+        Layout::Indexed
+    } else {
+        return Err(UNAVAILABLE);
+    };
     let mut definition = db.prepare(
         "SELECT count(*) FROM main.sqlite_schema
          WHERE type=?1 AND name=?2 AND tbl_name=?3 AND sql IS ?4 AND rootpage>0",
     )?;
     for (name, sql) in TABLES {
-        let n: i64 = definition.query_row(params!["table", name, name, sql], |row| row.get(0))?;
+        let n: i64 = definition.query_row(
+            params!["table", name, name, table_definition(layout, name, sql)],
+            |row| row.get(0),
+        )?;
         require(n == 1)?;
     }
     for (name, table, sql) in INDEXES {
         let n: i64 = definition.query_row(params!["index", name, table, sql], |row| row.get(0))?;
         require(n == 1)?;
     }
-    Ok(())
+    if layout.indexed() {
+        let n: i64 = definition.query_row(
+            params![
+                "index",
+                ACTIVE_INDEX_NAME,
+                "retained_collections",
+                ACTIVE_INDEX
+            ],
+            |row| row.get(0),
+        )?;
+        require(n == 1)?;
+    }
+    Ok(layout)
 }
 
-#[derive(Default)]
+#[derive(Default, Eq, PartialEq)]
 struct Clock {
     last: i64,
     hold: i64,
@@ -309,8 +445,11 @@ fn validate_identifiers(db: &Connection) -> Result<(), PrivateStoreUnavailable> 
     Ok(())
 }
 
-fn validated(db: &Connection, binding: &[u8; 32]) -> Result<Clock, PrivateStoreUnavailable> {
-    definitions(db)?;
+fn validated(
+    db: &Connection,
+    binding: &[u8; 32],
+) -> Result<(Clock, Layout), PrivateStoreUnavailable> {
+    let layout = definitions(db)?;
     let ok: String = db.query_row("PRAGMA main.integrity_check(1)", [], |r| r.get(0))?;
     require(
         ok == "ok"
@@ -324,6 +463,7 @@ fn validated(db: &Connection, binding: &[u8; 32]) -> Result<Clock, PrivateStoreU
     let clock = db.query_row(
         "SELECT p.last_clock,p.hold_until FROM provider p, retention_store s
          JOIN attempts a ON a.consent=s.first_consent
+         JOIN collection_attempts f ON f.consent=a.consent AND f.ordinal=1
          WHERE p.singleton=1 AND s.singleton=1 AND s.binding=?1 AND a.admission_version=3",
         [&binding[..]],
         |r| {
@@ -341,24 +481,54 @@ fn validated(db: &Connection, binding: &[u8; 32]) -> Result<Clock, PrivateStoreU
              OR EXISTS(SELECT 1 FROM attempts GROUP BY brief
                        HAVING count(*)>4 OR count(DISTINCT operation)>2)
              OR EXISTS(SELECT 1 FROM attempts GROUP BY brief,operation HAVING count(*)>2)
-             OR EXISTS(SELECT 1 FROM retained_collections LIMIT 1 OFFSET 64)
-             OR EXISTS(SELECT 1 FROM retained_collections GROUP BY goal HAVING count(*)>16)
              OR EXISTS(SELECT 1 FROM retained_collections c WHERE NOT EXISTS(
                  SELECT 1 FROM collection_attempts l WHERE l.collection=c.collection AND l.ordinal=1))
              OR EXISTS(SELECT 1 FROM collection_attempts l
                  JOIN retained_collections c ON c.collection=l.collection
                  JOIN attempts a ON a.consent=l.consent
                  WHERE a.brief<>c.brief OR (l.ordinal=1 AND a.started<>c.created))
-             OR EXISTS(SELECT 1 FROM collection_attempts l JOIN attempts a ON a.consent=l.consent
-                 LEFT JOIN retained_outcomes o ON o.consent=l.consent
-                 WHERE (o.consent IS NULL AND a.state<>'in_flight')
+             ",
+        [clock.last], |row| row.get(0),
+    )?;
+    require(!disputed)?;
+    validate_retained_members(db, clock.last, layout)?;
+    Ok((clock, layout))
+}
+
+fn validate_retained_members(
+    db: &Connection,
+    last: i64,
+    layout: Layout,
+) -> Result<(), PrivateStoreUnavailable> {
+    let invalid: bool = if layout.indexed() {
+        db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM retained_collections INDEXED BY active_collections_by_goal
+                           WHERE removed=0 LIMIT 1 OFFSET 64)
+              OR EXISTS(SELECT 1 FROM retained_collections INDEXED BY active_collections_by_goal
+                        WHERE removed=0 GROUP BY goal HAVING count(*)>16)
+              OR EXISTS(SELECT 1 FROM collection_attempts l JOIN retained_collections c ON c.collection=l.collection
+                  JOIN attempts a ON a.consent=l.consent LEFT JOIN retained_outcomes o ON o.consent=l.consent
+                  WHERE (c.removed=1 AND (l.ordinal<>1 OR o.consent IS NOT NULL))
+                    OR (c.removed=0 AND o.consent IS NULL AND a.state<>'in_flight')
                     OR (o.consent IS NOT NULL AND (l.ordinal<>1 OR a.state='in_flight'
                         OR o.observed<a.started OR o.observed>?1
-                        OR (a.state='retryable' AND a.retry_at<=o.observed
-                            AND a.retry_at<9223372036854775807))))",
-        [clock.last],|row|row.get(0))?;
-    require(!disputed)?;
-    Ok(clock)
+                        OR (a.state='retryable' AND a.retry_at<=o.observed AND a.retry_at<9223372036854775807))))",
+            [last], |row| row.get(0),
+        )?
+    } else {
+        db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM retained_collections LIMIT 1 OFFSET 64)
+              OR EXISTS(SELECT 1 FROM retained_collections GROUP BY goal HAVING count(*)>16)
+              OR EXISTS(SELECT 1 FROM collection_attempts l JOIN attempts a ON a.consent=l.consent
+                  LEFT JOIN retained_outcomes o ON o.consent=l.consent
+                  WHERE (o.consent IS NULL AND a.state<>'in_flight')
+                    OR (o.consent IS NOT NULL AND (l.ordinal<>1 OR a.state='in_flight'
+                        OR o.observed<a.started OR o.observed>?1
+                        OR (a.state='retryable' AND a.retry_at<=o.observed AND a.retry_at<9223372036854775807))))",
+            [last], |row| row.get(0),
+        )?
+    };
+    require(!invalid)
 }
 
 fn first_charge(db: &Connection, first: &Uuid) -> Result<(), PrivateStoreUnavailable> {
@@ -439,7 +609,7 @@ fn apply<T>(
     pair: PreparedPair<'_>,
     guard: &impl PreparedPairCustody,
     binding: &[u8; 32],
-    first: Option<&Uuid>,
+    first: Option<(&Uuid, Layout)>,
     journal_ready: impl FnOnce() -> bool,
     change: impl FnOnce(&PreparedRows<'_>) -> Result<T, PrivateStoreUnavailable>,
 ) -> PreparedPairResult<T> {
@@ -447,10 +617,10 @@ fn apply<T>(
         return PreparedPairResult::CheckOriginal;
     }
     change_pair(pair, guard, |db| {
-        let previous = if let Some(consent) = first {
+        let (previous, layout) = if let Some((consent, layout)) = first {
             require(guard.owns_empty_panta_history())?;
-            create(db, binding, consent)?;
-            Clock::default()
+            create(db, binding, consent, layout)?;
+            (Clock::default(), layout)
         } else {
             require(journal_ready())?;
             db.authorizer(Some(domain_read))?;
@@ -460,11 +630,16 @@ fn apply<T>(
         let value = change(&PreparedRows {
             db,
             permitted_changes: Some(CHANGES),
+            panta_removal_index: layout.indexed(),
         })?;
         db.authorizer(Some(domain_read))?;
-        let current = validated(db, binding)?;
-        require(current.last >= previous.last && current.hold >= previous.hold)?;
-        if let Some(consent) = first {
+        let (current, resulting_layout) = validated(db, binding)?;
+        require(
+            resulting_layout == layout
+                && current.last >= previous.last
+                && current.hold >= previous.hold,
+        )?;
+        if let Some((consent, _)) = first {
             first_charge(db, consent)?;
         }
         Ok(value)
@@ -481,6 +656,28 @@ pub fn initialize_panta_history<T>(
     first: &Uuid,
     change: impl FnOnce(&PreparedRows<'_>) -> Result<T, PrivateStoreUnavailable>,
 ) -> PreparedPairResult<T> {
+    initialize(pair, guard, binding, first, Layout::Indexed, change)
+}
+
+#[cfg(test)]
+pub(crate) fn initialize_prior_panta_history_fixture<T>(
+    pair: PreparedPair<'_>,
+    guard: &impl PreparedPairCustody,
+    binding: &[u8; 32],
+    first: &Uuid,
+    change: impl FnOnce(&PreparedRows<'_>) -> Result<T, PrivateStoreUnavailable>,
+) -> PreparedPairResult<T> {
+    initialize(pair, guard, binding, first, Layout::Prior, change)
+}
+
+fn initialize<T>(
+    pair: PreparedPair<'_>,
+    guard: &impl PreparedPairCustody,
+    binding: &[u8; 32],
+    first: &Uuid,
+    layout: Layout,
+    change: impl FnOnce(&PreparedRows<'_>) -> Result<T, PrivateStoreUnavailable>,
+) -> PreparedPairResult<T> {
     if !reserved(&pair.main)
         || first.is_nil()
         || !guard.owns_empty_panta_history()
@@ -493,7 +690,14 @@ pub fn initialize_panta_history<T>(
         owner: guard,
         started: std::cell::Cell::new(false),
     };
-    apply(pair, &initial, binding, Some(first), || true, change)
+    apply(
+        pair,
+        &initial,
+        binding,
+        Some((first, layout)),
+        || true,
+        change,
+    )
 }
 
 /// Reserve or settle against a recognized original. No fallback or migration.
@@ -516,6 +720,201 @@ pub fn write_panta_history<T>(
     apply(pair, &held, binding, None, || held.inactive(), change)
 }
 
+const REMOVE_OUTCOME: &str =
+    "DELETE FROM retained_outcomes WHERE consent=?1 AND format=1 AND observed=?2 AND digest=?3";
+const REPLACE_HEADER: &str = "UPDATE retained_collections SET header=?1,removed=1 WHERE collection=?2 AND removed=0 AND header=?3";
+
+fn forget_changes(context: AuthContext<'_>) -> Authorization {
+    use AuthAction::*;
+    if context.accessor.is_none()
+        && context.database_name == Some("main")
+        && matches!(
+            context.action,
+            Delete {
+                table_name: "retained_outcomes"
+            } | Update {
+                table_name: "retained_collections",
+                column_name: "header" | "removed"
+            }
+        )
+    {
+        Authorization::Allow
+    } else {
+        domain_read(context)
+    }
+}
+
+fn indexed_rows(db: &Connection) -> PreparedRows<'_> {
+    PreparedRows {
+        db,
+        permitted_changes: None,
+        panta_removal_index: true,
+    }
+}
+
+// This only checks the closed envelope's shape. The domain validates its
+// bound digest and the reviewed authority before producing the typed input.
+fn valid_marker(marker: &[u8; 53]) -> bool {
+    marker.starts_with(b"\0KRF\x01") && marker[5..21] != [0; 16]
+}
+
+fn exact_first(
+    db: &Connection,
+    first: &PantaFirstIdentity,
+    removed: bool,
+) -> Result<bool, PrivateStoreUnavailable> {
+    Ok(db.query_row(
+        "SELECT a.state='in_flight' FROM retained_collections c
+         JOIN collection_attempts l ON l.collection=c.collection AND l.ordinal=1
+         JOIN attempts a ON a.consent=l.consent
+         WHERE c.collection=?1 AND c.goal=?2 AND c.brief=?3 AND c.provider='Panta'
+           AND c.created=?4 AND c.removed=?5 AND a.consent=?6 AND a.brief=c.brief
+           AND a.started=c.created AND a.admission_version=3 AND a.operation=?7 AND l.origin=?8
+           AND NOT EXISTS(SELECT 1 FROM collection_attempts extra WHERE extra.collection=c.collection AND extra.ordinal<>1)",
+        params![first.collection.to_string(), first.goal.to_string(), first.brief.to_string(),
+                first.started, removed, first.consent.to_string(), &first.operation[..], &first.origin[..]],
+        |row| row.get(0),
+    )?)
+}
+
+fn indexed_change<T>(
+    pair: PreparedPair<'_>,
+    guard: &impl PreparedPairCustody,
+    binding: &[u8; 32],
+    change: impl FnOnce(&Connection, Clock) -> Result<Clock, PrivateStoreUnavailable>,
+    after: impl FnOnce(&PreparedRows<'_>) -> Result<T, PrivateStoreUnavailable>,
+) -> PreparedPairResult<T> {
+    if !reserved(&pair.main) {
+        return PreparedPairResult::CheckOriginal;
+    }
+    let Ok(handle) = pair.journal.try_clone_to_owned() else {
+        return PreparedPairResult::CheckOriginal;
+    };
+    let held = ExistingHistory {
+        owner: guard,
+        journal: handle.into(),
+    };
+    if !held.inactive() {
+        return PreparedPairResult::CheckOriginal;
+    }
+    change_pair(pair, &held, |db| {
+        require(held.inactive())?;
+        db.authorizer(Some(domain_read))?;
+        let (previous, layout) = validated(db, binding)?;
+        require(layout.indexed())?;
+        let expected = change(db, previous)?;
+        db.authorizer(Some(domain_read))?;
+        let (actual, layout) = validated(db, binding)?;
+        require(layout.indexed() && actual == expected)?;
+        after(&indexed_rows(db))
+    })
+}
+
+/// Remove only the reviewed first page and header in the original exclusive transaction.
+/// Both domain callbacks may read the held pair. Neither receives a writable row interface.
+pub fn forget_panta_first<T>(
+    pair: PreparedPair<'_>,
+    guard: &impl PreparedPairCustody,
+    binding: &[u8; 32],
+    before: impl FnOnce(&PreparedRows<'_>) -> Result<PantaForget, PrivateStoreUnavailable>,
+    after: impl FnOnce(&PreparedRows<'_>) -> Result<T, PrivateStoreUnavailable>,
+) -> PreparedPairResult<T> {
+    indexed_change(
+        pair,
+        guard,
+        binding,
+        |db, previous| {
+            let request = before(&indexed_rows(db))?;
+            require(valid_marker(&request.marker) && (1..=4096).contains(&request.header.len()))?;
+            let pending = exact_first(db, &request.first, false)?;
+            require(pending == request.outcome.is_none())?;
+            db.authorizer(Some(forget_changes))?;
+            if let Some(outcome) = request.outcome {
+                require(
+                    db.execute(
+                        REMOVE_OUTCOME,
+                        params![
+                            request.first.consent.to_string(),
+                            outcome.observed,
+                            &outcome.digest[..]
+                        ],
+                    )? == 1,
+                )?;
+            }
+            require(
+                db.execute(
+                    REPLACE_HEADER,
+                    params![
+                        &request.marker[..],
+                        request.first.collection.to_string(),
+                        &request.header[..]
+                    ],
+                )? == 1,
+            )?;
+            Ok(previous)
+        },
+        after,
+    )
+}
+
+/// Settle only accounting on the exact removed in-flight first charge.
+pub fn settle_removed_panta_first<T>(
+    pair: PreparedPair<'_>,
+    guard: &impl PreparedPairCustody,
+    binding: &[u8; 32],
+    before: impl FnOnce(&PreparedRows<'_>) -> Result<PantaRemovedSettlement, PrivateStoreUnavailable>,
+    after: impl FnOnce(&PreparedRows<'_>) -> Result<T, PrivateStoreUnavailable>,
+) -> PreparedPairResult<T> {
+    indexed_change(
+        pair,
+        guard,
+        binding,
+        |db, previous| {
+            let settlement = before(&indexed_rows(db))?;
+            require(
+                valid_marker(&settlement.marker)
+                    && settlement.observed >= previous.last
+                    && settlement.observed >= settlement.first.started,
+            )?;
+            require(exact_first(db, &settlement.first, true)?)?;
+            let marker_matches: bool = db.query_row(
+                "SELECT header=?1 FROM retained_collections WHERE collection=?2 AND removed=1",
+                params![
+                    &settlement.marker[..],
+                    settlement.first.collection.to_string()
+                ],
+                |row| row.get(0),
+            )?;
+            require(marker_matches)?;
+            let (state, retry_at, hold_until) = match settlement.accounting {
+                PantaRemovedAccounting::Finished { hold_until: 0 } => ("finished", 0, 0),
+                PantaRemovedAccounting::Retryable {
+                    retry_at,
+                    hold_until,
+                } if (retry_at > settlement.observed || retry_at == i64::MAX)
+                    && (hold_until == 0 || hold_until == retry_at) =>
+                {
+                    ("retryable", retry_at, hold_until)
+                }
+                _ => return Err(UNAVAILABLE),
+            };
+            db.authorizer(Some(modify))?;
+            require(
+                db.execute(
+                    SETTLE_ATTEMPT,
+                    params![state, retry_at, settlement.first.consent.to_string()],
+                )? == 1,
+            )?;
+            require(db.execute(SETTLE_PROVIDER, params![settlement.observed, hold_until])? == 1)?;
+            Ok(Clock {
+                last: settlement.observed,
+                hold: previous.hold.max(hold_until),
+            })
+        },
+        after,
+    )
+}
+
 /// Read one validated snapshot under its independent physical owner.
 pub fn read_panta_history<T>(
     pair: PreparedPair<'_>,
@@ -525,7 +924,11 @@ pub fn read_panta_history<T>(
 ) -> Result<T, PrivateStoreUnavailable> {
     require(reserved(&pair.main))?;
     read_prepared_pair(pair, guard, |rows| {
-        validated(rows.db, binding)?;
-        read(rows)
+        let (_, layout) = validated(rows.db, binding)?;
+        read(&PreparedRows {
+            db: rows.db,
+            permitted_changes: None,
+            panta_removal_index: layout.indexed(),
+        })
     })
 }
