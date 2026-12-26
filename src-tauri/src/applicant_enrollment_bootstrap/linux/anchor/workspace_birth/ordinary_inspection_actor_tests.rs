@@ -141,3 +141,75 @@ fn the_withheld_reply_boundary_cannot_run_readback_or_retry() {
     }));
     assert!(refused.is_err() && !entered.get());
 }
+
+#[test]
+fn recorded_completion_rechecks_the_exact_durable_pair_after_reply() {
+    use super::{FirstReservationCompletion, verify_reservation_completion};
+    use std::{cell::Cell, fs, os::unix::fs::MetadataExt};
+
+    let leaves = ["saved-cv-inspection.json", "saved-cv-inspection-admission"];
+    for mode in ["bound-publication", "bound-cold-recorded"] {
+        for change in [None, Some((0, false)), Some((1, false)), Some((0, true)), Some((1, true))] {
+            let child = tempfile::tempdir().unwrap();
+            let paths = leaves.map(|leaf| child.path().join(leaf));
+            for (index, path) in paths.iter().enumerate() {
+                fs::write(path, [index as u8]).unwrap();
+            }
+            let originals = paths.each_ref().map(|path| fs::File::open(path).unwrap());
+            if let Some((index, replace)) = change {
+                fs::remove_file(&paths[index]).unwrap();
+                if replace {
+                    // Same bytes under the same name must not transfer the original proof.
+                    fs::write(&paths[index], [index as u8]).unwrap();
+                }
+            }
+
+            let reads = Cell::new(0);
+            let accepted = verify_reservation_completion(
+                child.path(),
+                FirstReservationCompletion::for_mode(mode),
+                || {
+                    reads.set(reads.get() + 1);
+                    paths.iter().zip(&originals).all(|(path, original)| {
+                        let Ok(current) = fs::symlink_metadata(path) else {
+                            return false;
+                        };
+                        let original = original.metadata().unwrap();
+                        current.is_file()
+                            && (current.dev(), current.ino()) == (original.dev(), original.ino())
+                    })
+                },
+            );
+            assert_eq!(accepted, change.is_none(), "mode={mode} change={change:?}");
+            assert_eq!(reads.get(), 1, "mode={mode} change={change:?}");
+        }
+    }
+}
+
+#[test]
+fn unpublished_completion_refuses_unexpected_durable_members_and_dangling_links() {
+    use super::{FirstReservationCompletion, verify_reservation_completion};
+    use std::{fs, os::unix::fs::symlink};
+
+    let leaves = ["saved-cv-inspection.json", "saved-cv-inspection-admission"];
+    for mode in ["bound-publication-contender", "bound-inspection-first", "bound-cold-reserved"] {
+        let child = tempfile::tempdir().unwrap();
+        let verify = || {
+            verify_reservation_completion(
+                child.path(),
+                FirstReservationCompletion::for_mode(mode),
+                || panic!("an unpublished mode has no recorded proof to adopt"),
+            )
+        };
+        assert!(verify());
+        for leaf in leaves {
+            let path = child.path().join(leaf);
+            fs::write(&path, b"unexpected").unwrap();
+            assert!(!verify(), "mode={mode} leaf={leaf}");
+            fs::remove_file(&path).unwrap();
+            symlink("missing-original", &path).unwrap();
+            assert!(!verify(), "mode={mode} leaf={leaf} dangling link");
+            fs::remove_file(path).unwrap();
+        }
+    }
+}

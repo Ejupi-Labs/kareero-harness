@@ -979,6 +979,52 @@ class BoundProcessDeadlineControls(unittest.TestCase):
                 self.assertEqual(timer.deadline, visit_cutoff)
                 self.assertEqual(timer.timed_out, boundary in ("visit", "both"))
 
+    def test_campaign_publication_receiver_requires_answer_and_final_completion(self):
+        from unittest.mock import call, patch
+
+        import bound_reservation as bound
+        import ordinary_publication as publication
+
+        binding = "a" * 64
+        reservation = "b" * 64
+        for fault in (None, "reservation", "binding", "completion"):
+            with self.subTest(fault=fault):
+                fixture = self.bound_producer()
+                publisher = bound.actor_type()(fixture.run, fixture.case, "campaign", "bound-publication")
+                publisher.process = fixture.process
+                publisher.process.returncode = 0
+                publisher.process.wait.return_value = 0
+                publisher.deadline = 130
+                publisher.prefixed = True
+                publisher.eof = True
+                answer_digest = "c" * 64 if fault == "reservation" else reservation
+                binding_digest = "d" * 64 if fault == "binding" else binding
+                completion = "incomplete" if fault == "completion" else "FIRST RESERVATION COMPLETE"
+                publisher.buffer = bytearray((
+                    f"RESERVATION PAYLOAD publication-answered {answer_digest}\n"
+                    f"INSPECTION publication-answered {binding_digest}\n{completion}\n"
+                    "ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; "
+                    "99 filtered out; finished in 0.01s\n"
+                ).encode("ascii"))
+
+                def handshake():
+                    publisher.reply()
+                    self.assertEqual(publisher.payload("publication-answered", binding, reservation), reservation)
+                    publisher.finish()
+
+                with (patch.object(publication.Actor, "attest"),
+                      patch.object(publication.time, "monotonic", return_value=129),
+                      patch.object(publication.observe, "exited", return_value=True) as retired):
+                    if fault is None:
+                        handshake()
+                        retired.assert_called_once_with(publisher.process.pid)
+                    else:
+                        with self.assertRaisesRegex(observe.Refusal, "^RESERVATION_SEQUENCE$"):
+                            handshake()
+                        retired.assert_not_called()
+                writes = 1 if fault in ("reservation", "binding") else 2
+                self.assertEqual(publisher.process.stdin.write.call_args_list, [call(b"continue\n")] * writes)
+
     def test_bound_producer_final_completion_is_separate_from_the_campaign_answer(self):
         from unittest.mock import patch
 
