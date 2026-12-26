@@ -465,3 +465,74 @@ fn a_racing_retry_invalidates_review_and_removed_original_has_only_accounting() 
         (30, 42, 0, 42)
     );
 }
+
+#[test]
+fn disputed_close_leaves_the_original_removed_state_for_an_independent_check() {
+    let (store, review, read) = four_attempts();
+    let owner = Current {
+        refuse_close: true,
+        ..Current::default()
+    };
+    let proposed = Cell::new(false);
+    assert_eq!(
+        forget_panta_followups_fixture(
+            store.pair(&store.journal(true)),
+            &owner,
+            &BINDING,
+            |_| Ok(review.clone()),
+            |rows| {
+                assert_eq!(content(rows)?, (1, 4, 4, 0, 0, 0));
+                proposed.set(true);
+                Ok(())
+            },
+        ),
+        PreparedPairResult::CheckOriginal
+    );
+    assert!(proposed.get());
+    let committed = main_bytes(&store);
+    assert_eq!(
+        read_followup_fixture(&store, content).unwrap(),
+        (1, 4, 4, 0, 0, 0)
+    );
+    assert_eq!(
+        forget(&store, review.clone(), |_| panic!(
+            "disputed removal was repeated"
+        )),
+        PreparedPairResult::RolledBack
+    );
+    assert_eq!(main_bytes(&store), committed);
+
+    let settlement = PantaLateSettlement {
+        first: review.first,
+        marker: review.marker,
+        attempt: PantaLiveAttempt::Followup(read),
+        observed: 35,
+        accounting: first_retryable(72),
+    };
+    let owner = Current {
+        refuse_close: true,
+        ..Current::default()
+    };
+    assert_eq!(
+        settle_removed_panta_followup_fixture(
+            store.pair(&store.journal(true)),
+            &owner,
+            &BINDING,
+            |_| Ok(settlement.clone()),
+            |_| Ok(()),
+        ),
+        PreparedPairResult::CheckOriginal
+    );
+    assert_eq!(
+        read_followup_fixture(&store, clock).unwrap(),
+        (35, 72, 0, 72)
+    );
+    let settled = main_bytes(&store);
+    assert_eq!(
+        late(&store, settlement, |_| panic!(
+            "disputed accounting was repeated"
+        )),
+        PreparedPairResult::RolledBack
+    );
+    assert_eq!(main_bytes(&store), settled);
+}
